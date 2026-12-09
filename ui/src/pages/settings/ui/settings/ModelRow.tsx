@@ -2,6 +2,7 @@ import { createEffect, createSignal, Show } from "solid-js";
 import type { Model, ModelOverrideField, ModelOverrides } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { deprecated, metadataUnavailable } from "@/shared/lib/domain";
+import { modelEnabled } from "@/shared/lib/modelPresentation";
 import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
 import ModelCaps from "@/shared/ui/ModelCaps";
@@ -24,6 +25,11 @@ export default function ModelRow(props: {
   onDefault?: (model: string) => Promise<boolean>;
 }) {
   const [configuring, setConfiguring] = createSignal(false);
+  // The switch answers the press at once. A failed write puts the record's
+  // value back; a successful one clears the local value when the refreshed
+  // Model arrives.
+  const [toggling, setToggling] = createSignal<boolean | null>(null);
+  const [savingState, setSavingState] = createSignal(false);
   // An Admin who disables Personal Providers while this dialog is open takes
   // the editor away with the permission that opened it.
   createEffect(
@@ -34,14 +40,25 @@ export default function ModelRow(props: {
   );
   const model = () => props.model;
   const name = () => model().display_name ?? model().name;
+  const enabled = () => modelEnabled(model());
+  const checked = () => toggling() ?? enabled();
+  createEffect(
+    () => model().overrides?.enabled,
+    () => {
+      setToggling(null);
+    },
+  );
   return (
     <>
-      <div class="model-row">
+      <div class={enabled() ? "model-row" : "model-row is-disabled"}>
         <div class="model-row__text">
           <div class="model-row__title">
             <span class="model-row__name">{name()}</span>
             <Show when={model().is_default}>
               <span class="badge badge--default">{t("model.default")}</span>
+            </Show>
+            <Show when={!enabled()}>
+              <span class="badge">{t("model.disabled")}</span>
             </Show>
             <Show when={deprecated(model())}>
               <span class="badge badge--warning">{t("model.deprecated")}</span>
@@ -65,7 +82,43 @@ export default function ModelRow(props: {
           </div>
         </div>
         <div class="model-row__actions">
-          <Show when={props.admin && props.onDefault && !model().is_default && model().tools}>
+          <Show when={props.admin && props.configurable !== false}>
+            <label
+              class="model-row__enable"
+              title={
+                model().is_default
+                  ? t("settings.models.disable.default")
+                  : enabled()
+                    ? t("settings.models.disable")
+                    : t("settings.models.enable")
+              }
+            >
+              <input
+                type="checkbox"
+                checked={checked()}
+                disabled={props.busy || savingState() || model().is_default}
+                aria-label={
+                  enabled()
+                    ? t("settings.models.disable.named", { name: name() })
+                    : t("settings.models.enable.named", { name: name() })
+                }
+                onChange={async (event) => {
+                  const next = event.currentTarget.checked;
+                  setToggling(next);
+                  setSavingState(true);
+                  const saved = await props.onSet(model().id, { enabled: next });
+                  setSavingState(false);
+                  if (!saved) setToggling(null);
+                }}
+              />
+              <span>{t("settings.models.filter.enabled")}</span>
+            </label>
+          </Show>
+          <Show
+            when={
+              props.admin && props.onDefault && !model().is_default && model().tools && enabled()
+            }
+          >
             <button
               class="row-action"
               type="button"

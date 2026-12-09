@@ -172,6 +172,17 @@ fn resolve_review_model(
     if provider.owner.is_some() || model.scope == neha::usage::ProviderScope::Personal {
         return None;
     }
+    // A paused Provider or Model cannot review: the approval gate falls back to
+    // its Standard answer rather than sending a request into a paused target.
+    if provider.enabled == Some(false)
+        || model
+            .overrides
+            .as_ref()
+            .and_then(|overrides| overrides.enabled)
+            == Some(false)
+    {
+        return None;
+    }
     let protocol = serde_json::from_value(Value::String(provider.protocol.clone())).ok()?;
     Some((model, provider, protocol))
 }

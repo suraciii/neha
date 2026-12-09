@@ -1174,15 +1174,23 @@ A Space with no default says so and asks an Admin to choose one. Every Bot witho
 
 Below it, **Connected** lists each Space Provider as a card: a monogram, the Provider's name, its state, and how many Models it offers. A card opens in place into its Models.
 
-Its quiet menu keeps Refresh Models, Replace key, and Remove. Remove asks first, and its confirmation says that the Provider's Models and saved key go with it and that Bots using them fail their next request.
+Connecting a Provider when the Space already has a default Model never replaces that default. The Admin chooses a new default from the picker.
+
+Its quiet menu keeps Rename, Pause or Enable, Refresh Models, Replace key, and Remove. A paused Provider keeps its Models in Settings but runs nothing until it is enabled again.
+
+The Provider that holds the Space default Model cannot be paused; choose another default first. Remove asks first, and its confirmation says that the Provider's Models and saved key go with it and that Bots using them fail their next request.
 
 Each Model row shows its display name, its identifier when that differs from the name, and one compact capability line: context window, image support, tool calling, thinking levels, and rate. The name carries the default marker, and a deprecated Model says so.
+
+A switch on the row pauses or enables that Model. A paused Model stays listed, leaves every picker, and is refused before a Run.
+
+The default Model's switch stays disabled; the Space refuses to pause it. A filter above the cards shows all Models or only enabled ones.
 
 The row's gear opens the Model configuration dialog, and a Model that can call tools offers **Set as default** in place.
 
 The Model configuration dialog edits one Model on one screen: context limit and max output with common presets, image and tool support, thinking levels, and pricing (`input`, `output`, and cache rates). Every field starts at its resolved value and says when the Admin already stated it.
 
-**Save changes** sends one sparse `model_set` with the fields the Admin changed; a field returned to its inherited value is cleared with `model_reset`. **Restore defaults** clears every override. Opening the dialog writes nothing, and a change applies only to that Model.
+**Save changes** sends one sparse `model_set` with the fields the Admin changed; a field returned to its inherited value is cleared with `model_reset`. **Restore defaults** clears every resolved override but keeps the row's pause switch. Opening the dialog writes nothing, and a change applies only to that Model.
 
 Thinking uses the same sparse override model. **Inherit** clears the override, **Off** sends `ThinkingOverride::Disabled`, and **Custom levels** sends `ThinkingOverride::Mapping`.
 

@@ -4,6 +4,8 @@ import type { CatalogVendor, Model, Provider } from "@/shared/api";
 // host of a custom endpoint, or the identifier the Space still holds. The same
 // rule names a Provider in Settings and in a Model chooser.
 export function providerDisplayName(provider: Provider, vendors: CatalogVendor[]): string {
+  const named = provider.name?.trim() ?? "";
+  if (named !== "") return named;
   const known = vendors.find((vendor) => vendor.id === provider.vendor);
   if (known) return known.name;
   try {
@@ -32,4 +34,15 @@ export function modelThinks(model: Model): boolean {
 export function modelLevels(model: Model): string[] {
   if (model.thinking !== null) return model.thinking.levels.map((option) => option.level);
   return model.thinking_levels ?? [];
+}
+
+// Whether a Provider may serve its Models. The record defaults an absent
+// field to enabled, so only an explicit false pauses it.
+export function providerEnabled(provider: Provider): boolean {
+  return provider.enabled !== false;
+}
+
+// Whether a Model may be chosen. A Model without an override is enabled.
+export function modelEnabled(model: Model): boolean {
+  return model.overrides?.enabled !== false;
 }

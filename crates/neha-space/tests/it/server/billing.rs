@@ -36,6 +36,7 @@ fn priced_provider_add(
                 tools: Some(true),
                 thinking: None,
                 pricing: Some(pricing),
+                enabled: None,
             },
         }],
         metadata_vendor: None,
@@ -722,6 +723,7 @@ async fn unpriced_space_model_blocked_under_finite_limit_and_board_task_does_not
                         tools: Some(true),
                         thinking: None,
                         pricing: None,
+                        enabled: None,
                     },
                 },
                 ModelDeclaration {
@@ -733,6 +735,7 @@ async fn unpriced_space_model_blocked_under_finite_limit_and_board_task_does_not
                         tools: Some(false),
                         thinking: None,
                         pricing: None,
+                        enabled: None,
                     },
                 },
             ],

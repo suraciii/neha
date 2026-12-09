@@ -1228,6 +1228,62 @@ fn a_users_approval_mode_is_a_state_delta() {
 }
 
 #[test]
+fn a_provider_update_is_a_state_delta() {
+    let (base, owner, _bot, _chat) = vault_state();
+    let provider = Id::new();
+    let mut direct = base.clone();
+    let mut overlay = OverlayState::new(&base, ReadSet::all());
+    apply_both_ok(
+        &mut direct,
+        &mut overlay,
+        &event(
+            EventKind::ProviderAdded,
+            Author::User(owner),
+            serde_json::json!({
+                "provider": provider,
+                "protocol": "chat_completions",
+                "base_url": "http://127.0.0.1:9000/v1",
+                "models": [],
+                "default_model": null,
+            }),
+            4,
+        ),
+    );
+    apply_both_ok(
+        &mut direct,
+        &mut overlay,
+        &event(
+            EventKind::ProviderUpdated,
+            Author::User(owner),
+            serde_json::json!({
+                "provider": provider,
+                "name": "Atlas",
+                "enabled": false,
+            }),
+            5,
+        ),
+    );
+
+    let expected = overlay.materialize();
+    let delta = overlay.into_delta();
+    assert_eq!(
+        delta.providers.changes.len(),
+        1,
+        "the add and its update coalesce into one Provider change"
+    );
+    let (changed, change) = &delta.providers.changes[0];
+    assert_eq!(*changed, provider);
+    let Change::Upsert(touch) = change else {
+        panic!("a Provider update is an upsert");
+    };
+    assert_eq!(touch.seq, seq(5));
+    assert_eq!(touch.value.name.as_deref(), Some("Atlas"));
+    assert_eq!(touch.value.enabled, Some(false));
+    assert_eq!(direct.providers[&provider].enabled, Some(false));
+    assert_state_eq_ignoring_ephemeral(&delta.materialize(&base), &expected);
+}
+
+#[test]
 fn delta_test_registry_covers_every_event_kind() {
     let source = concat!(include_str!("overlay.rs"), include_str!("delta.rs"));
     for kind in EventKind::ALL {

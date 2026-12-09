@@ -367,6 +367,7 @@ pub(crate) fn candidate_accounts_with_routing(
         | EventKind::BotAccessChanged
         | EventKind::PluginRemoved => return None,
         EventKind::ProviderAdded
+        | EventKind::ProviderUpdated
         | EventKind::ProviderModelsUpdated
         | EventKind::ProviderKeyReplaced
         | EventKind::ProviderRemoved
@@ -505,6 +506,7 @@ pub(crate) fn candidate_accounts_with_routing(
         | EventKind::McpServerUpdated
         | EventKind::McpServerRemoved
         | EventKind::ProviderAdded
+        | EventKind::ProviderUpdated
         | EventKind::ProviderModelsUpdated
         | EventKind::ProviderKeyReplaced
         | EventKind::ProviderRemoved

@@ -906,7 +906,7 @@ data: Record<string, unknown>, };
 /**
  * The kinds of event the record carries.
  */
-export type EventKind = "neha.user.joined" | "neha.user.removed" | "neha.user.updated" | "neha.user.transferred" | "neha.invitation.changed" | "neha.space.updated" | "neha.space.quotas_updated" | "neha.provider.added" | "neha.provider.models_updated" | "neha.provider.key_replaced" | "neha.provider.removed" | "neha.bot.created" | "neha.bot.moved" | "neha.bot.updated" | "neha.bot.renamed" | "neha.bot.access.changed" | "neha.bot.deleted" | "neha.computer.created" | "neha.computer.updated" | "neha.computer.renamed" | "neha.computer.deleted" | "neha.chat.created" | "neha.group.created" | "neha.group.member_added" | "neha.group.member_removed" | "neha.group.deleted" | "neha.group.grant_set" | "neha.group.grant_revoked" | "neha.group.bot_subscription_set" | "neha.group.state_changed" | "neha.group.board_set" | "neha.group.canvas_saved" | "neha.task.created" | "neha.task.updated" | "neha.task.state_changed" | "neha.board.created" | "neha.board.updated" | "neha.board.deleted" | "neha.message.added" | "neha.file.added" | "neha.page.created" | "neha.page.saved" | "neha.page.renamed" | "neha.page.access.changed" | "neha.page.deleted" | "neha.page.transferred" | "neha.page.archived" | "neha.run.queued" | "neha.run.started" | "neha.run.context" | "neha.run.access" | "neha.run.finished" | "neha.run.step" | "neha.action.started" | "neha.action.finished" | "neha.run.reply" | "neha.run.steered" | "neha.subagent.answered" | "neha.approval.requested" | "neha.approval.decided" | "neha.approval.expired" | "neha.rule.added" | "neha.rule.removed" | "neha.skill.added" | "neha.skill.updated" | "neha.skill.removed" | "neha.bot.skill.enabled" | "neha.bot.skill.disabled" | "neha.mcp.server.added" | "neha.mcp.server.updated" | "neha.mcp.server.removed" | "neha.bot.mcp.enabled" | "neha.bot.mcp.disabled" | "neha.plugin.installed" | "neha.plugin.updated" | "neha.plugin.removed" | "neha.plugin.enabled" | "neha.plugin.disabled" | "neha.plugin.reported" | "neha.memory.added" | "neha.memory.removed" | "neha.memory.answered" | "neha.chat.compacted" | "neha.run.planned" | "neha.vault.requested" | "neha.vault.saved" | "neha.vault.answered" | "neha.vault.declined" | "neha.credential.expired" | "neha.vault.removed" | "neha.vault.used" | "neha.vault.updated" | "neha.computer.control" | "neha.run.waiting" | "neha.run.resumed" | "neha.question.requested" | "neha.question.decided" | "neha.question.expired" | "neha.standing_work.added" | "neha.standing_work.updated" | "neha.standing_work.removed" | "neha.standing_work.fired" | "neha.standing_work.fingerprint" | "neha.standing_work.auto_paused" | "neha.standing_work.stopped" | "neha.notification.muted" | "neha.user.in_flight_mode" | "neha.user.approval_mode" | "neha.user.primary_bot_set";
+export type EventKind = "neha.user.joined" | "neha.user.removed" | "neha.user.updated" | "neha.user.transferred" | "neha.invitation.changed" | "neha.space.updated" | "neha.space.quotas_updated" | "neha.provider.added" | "neha.provider.models_updated" | "neha.provider.updated" | "neha.provider.key_replaced" | "neha.provider.removed" | "neha.bot.created" | "neha.bot.moved" | "neha.bot.updated" | "neha.bot.renamed" | "neha.bot.access.changed" | "neha.bot.deleted" | "neha.computer.created" | "neha.computer.updated" | "neha.computer.renamed" | "neha.computer.deleted" | "neha.chat.created" | "neha.group.created" | "neha.group.member_added" | "neha.group.member_removed" | "neha.group.deleted" | "neha.group.grant_set" | "neha.group.grant_revoked" | "neha.group.bot_subscription_set" | "neha.group.state_changed" | "neha.group.board_set" | "neha.group.canvas_saved" | "neha.task.created" | "neha.task.updated" | "neha.task.state_changed" | "neha.board.created" | "neha.board.updated" | "neha.board.deleted" | "neha.message.added" | "neha.file.added" | "neha.page.created" | "neha.page.saved" | "neha.page.renamed" | "neha.page.access.changed" | "neha.page.deleted" | "neha.page.transferred" | "neha.page.archived" | "neha.run.queued" | "neha.run.started" | "neha.run.context" | "neha.run.access" | "neha.run.finished" | "neha.run.step" | "neha.action.started" | "neha.action.finished" | "neha.run.reply" | "neha.run.steered" | "neha.subagent.answered" | "neha.approval.requested" | "neha.approval.decided" | "neha.approval.expired" | "neha.rule.added" | "neha.rule.removed" | "neha.skill.added" | "neha.skill.updated" | "neha.skill.removed" | "neha.bot.skill.enabled" | "neha.bot.skill.disabled" | "neha.mcp.server.added" | "neha.mcp.server.updated" | "neha.mcp.server.removed" | "neha.bot.mcp.enabled" | "neha.bot.mcp.disabled" | "neha.plugin.installed" | "neha.plugin.updated" | "neha.plugin.removed" | "neha.plugin.enabled" | "neha.plugin.disabled" | "neha.plugin.reported" | "neha.memory.added" | "neha.memory.removed" | "neha.memory.answered" | "neha.chat.compacted" | "neha.run.planned" | "neha.vault.requested" | "neha.vault.saved" | "neha.vault.answered" | "neha.vault.declined" | "neha.credential.expired" | "neha.vault.removed" | "neha.vault.used" | "neha.vault.updated" | "neha.computer.control" | "neha.run.waiting" | "neha.run.resumed" | "neha.question.requested" | "neha.question.decided" | "neha.question.expired" | "neha.standing_work.added" | "neha.standing_work.updated" | "neha.standing_work.removed" | "neha.standing_work.fired" | "neha.standing_work.fingerprint" | "neha.standing_work.auto_paused" | "neha.standing_work.stopped" | "neha.notification.muted" | "neha.user.in_flight_mode" | "neha.user.approval_mode" | "neha.user.primary_bot_set";
 
 /**
  * The data of `neha.file.added`.
@@ -1652,6 +1652,42 @@ provider: string,
  * The User who owns this Provider when it is a Personal Provider.
  */
 owner?: string | null, };
+
+/**
+ * The data of `neha.provider.updated`.
+ *
+ * Each absent field stays as it was. An empty name or metadata vendor clears
+ * it; `none` is not a state a Provider's own fields can hold.
+ */
+export type ProviderUpdated = { 
+/**
+ * The Provider that changed.
+ */
+provider: string, 
+/**
+ * The User who owns this Provider when it is a Personal Provider.
+ */
+owner?: string | null, 
+/**
+ * The friendly name; an empty string clears it.
+ */
+name?: string | null, 
+/**
+ * Whether the Provider is enabled.
+ */
+enabled?: boolean | null, 
+/**
+ * The base address.
+ */
+base_url?: string | null, 
+/**
+ * The protocol it speaks.
+ */
+protocol?: string | null, 
+/**
+ * A catalog vendor whose metadata its Models inherit; empty clears it.
+ */
+metadata_vendor?: string | null, };
 
 /**
  * The data of `neha.question.decided`.

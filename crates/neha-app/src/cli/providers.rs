@@ -5,8 +5,8 @@ use clap::Subcommand;
 use neha::id::Id;
 use neha::surface::{
     CommandCall, ModelDeclaration, ModelOverrideField, ModelOverrides, ModelSet, ProviderAdd,
-    ProviderConnect, ProviderPreview, ProviderProtocol, Thinking, ThinkingApi, ThinkingLevel,
-    ThinkingLevelInput, ThinkingOption, ThinkingOverride,
+    ProviderConnect, ProviderEdit, ProviderPreview, ProviderProtocol, Thinking, ThinkingApi,
+    ThinkingLevel, ThinkingLevelInput, ThinkingOption, ThinkingOverride,
 };
 use neha::usage::{ModelPricing, format_micro_usd, parse_usd_to_micro_usd};
 use serde_json::Value;
@@ -107,6 +107,33 @@ pub(super) enum ProviderCommand {
         #[arg(long)]
         personal: bool,
     },
+    /// Enable a disabled Provider again.
+    Enable {
+        /// The Provider identifier.
+        provider: Id,
+    },
+    /// Disable a Provider without removing it or its saved key.
+    Disable {
+        /// The Provider identifier.
+        provider: Id,
+    },
+    /// Change a Provider's name, address, protocol, or metadata vendor.
+    Edit {
+        /// The Provider identifier.
+        provider: Id,
+        /// A friendly name; an empty value clears it.
+        #[arg(long)]
+        name: Option<String>,
+        /// The Provider's base URL, such as http://127.0.0.1:8000/v1.
+        #[arg(long)]
+        base_url: Option<String>,
+        /// The protocol: chat-completions, openai-responses, or anthropic-messages.
+        #[arg(long, value_parser = parse_protocol)]
+        protocol: Option<ProviderProtocol>,
+        /// The catalog vendor whose metadata its Models inherit; an empty value clears it.
+        #[arg(long)]
+        metadata_vendor: Option<String>,
+    },
     /// Refresh a Provider's Models from its endpoint or the catalog.
     Refresh {
         /// The Provider identifier.
@@ -145,6 +172,16 @@ pub(super) enum ModelCommand {
     List,
     /// Make a Model the Space's default Model.
     Default {
+        /// The Model identifier or exact Model name.
+        model: String,
+    },
+    /// Enable a disabled Model again.
+    Enable {
+        /// The Model identifier or exact Model name.
+        model: String,
+    },
+    /// Disable a Model without removing it.
+    Disable {
         /// The Model identifier or exact Model name.
         model: String,
     },
@@ -391,6 +428,30 @@ pub(super) async fn provider(command: ProviderCommand) -> Result<()> {
                 );
             }
         }
+        ProviderCommand::Enable { provider } | ProviderCommand::Disable { provider } => {
+            let enabled = matches!(command, ProviderCommand::Enable { .. });
+            let result = client::command(
+                &credential,
+                CommandCall::ProviderEdit(provider_state_edit(provider, enabled)),
+            )
+            .await?;
+            println!(
+                "{} Provider {}.",
+                if enabled { "Enabled" } else { "Disabled" },
+                id_of(&result, "provider")?
+            );
+        }
+        ProviderCommand::Edit {
+            provider,
+            name,
+            base_url,
+            protocol,
+            metadata_vendor,
+        } => {
+            let edit = provider_edit(provider, name, base_url, protocol, metadata_vendor)?;
+            let result = client::command(&credential, CommandCall::ProviderEdit(edit)).await?;
+            println!("Updated Provider {}.", id_of(&result, "provider")?);
+        }
         ProviderCommand::Remove { provider } => {
             client::command(&credential, CommandCall::ProviderRemove { provider }).await?;
             println!("Removed Provider {provider}.");
@@ -547,6 +608,8 @@ pub(super) async fn model(command: ModelCommand) -> Result<()> {
                 visible_text(text_of(selected, "name")?)
             );
         }
+        ModelCommand::Enable { model } => set_model_enabled(&credential, &model, true).await?,
+        ModelCommand::Disable { model } => set_model_enabled(&credential, &model, false).await?,
         ModelCommand::Set {
             model,
             context_limit,
@@ -636,6 +699,7 @@ pub(super) async fn model(command: ModelCommand) -> Result<()> {
                 tools: stated_bool(tools, no_tools),
                 thinking: no_thinking.then_some(ThinkingOverride::Disabled),
                 pricing,
+                enabled: None,
             };
             if !levels.is_empty() {
                 let protocol = model_protocol(&credential, model).await?;
@@ -656,13 +720,13 @@ pub(super) async fn model(command: ModelCommand) -> Result<()> {
                 CommandCall::ModelSet(ModelSet { model, overrides }),
             )
             .await?;
-            print_model_update(&result, model)?;
+            print_model_update(&result, model, None)?;
         }
         ModelCommand::Reset { model, fields } => {
             let model = resolve_model(&credential, &model).await?;
             let result =
                 client::command(&credential, CommandCall::ModelReset { model, fields }).await?;
-            print_model_update(&result, model)?;
+            print_model_update(&result, model, None)?;
         }
         ModelCommand::Thinking { action } => {
             let (reference, levels) = match action {
@@ -702,6 +766,24 @@ async fn model_list(credential: &Credential) -> Result<Vec<Value>> {
         .as_array()
         .context("no Models in the answer")?
         .clone())
+}
+
+/// Enables or disables a Model through its stated `enabled` override.
+async fn set_model_enabled(credential: &Credential, reference: &str, enabled: bool) -> Result<()> {
+    let model = resolve_model(credential, reference).await?;
+    let result = client::command(credential, model_state_set(model, enabled)).await?;
+    print_model_update(&result, model, Some(enabled))
+}
+
+/// The `model_set` call that states only whether a Model is enabled.
+fn model_state_set(model: Id, enabled: bool) -> CommandCall {
+    CommandCall::ModelSet(ModelSet {
+        model,
+        overrides: ModelOverrides {
+            enabled: Some(enabled),
+            ..ModelOverrides::default()
+        },
+    })
 }
 
 /// Resolves a Model id, or an exact name held by exactly one Model.
@@ -945,13 +1027,18 @@ fn effective_thinking(model: &Value, wanted: ThinkingLevel) -> Option<ThinkingLe
         .min_by_key(|level| i32::from(*level as u8).abs_diff(i32::from(wanted as u8)))
 }
 
-/// Prints the Model a set or reset command changed.
-fn print_model_update(result: &Value, model: Id) -> Result<()> {
+/// Prints the Model a state command changed.
+///
+/// A stated `enabled` names the new state of `neha model enable|disable`; no
+/// state is a set or reset that leaves enabled as it was.
+fn print_model_update(result: &Value, model: Id, state: Option<bool>) -> Result<()> {
     let selected = response_model(result, model).context("no updated Model in the answer")?;
-    println!(
-        "Updated Model {model} ({}).",
-        visible_text(text_of(selected, "name")?)
-    );
+    let name = visible_text(text_of(selected, "name")?);
+    match state {
+        Some(true) => println!("Enabled Model {model} ({name})."),
+        Some(false) => println!("Disabled Model {model} ({name})."),
+        None => println!("Updated Model {model} ({name})."),
+    }
     Ok(())
 }
 
@@ -988,7 +1075,44 @@ fn provider_add_overrides(
         tools: no_tools.then_some(false),
         thinking: thinks.then(|| ThinkingOverride::Mapping(Thinking::defaults(protocol))),
         pricing: None,
+        enabled: None,
     }
+}
+
+/// The `provider_edit` parameters that state only whether a Provider is enabled.
+fn provider_state_edit(provider: Id, enabled: bool) -> ProviderEdit {
+    ProviderEdit {
+        provider,
+        name: None,
+        enabled: Some(enabled),
+        base_url: None,
+        protocol: None,
+        metadata_vendor: None,
+    }
+}
+
+/// The `provider_edit` parameters of `neha provider edit`.
+///
+/// An edit that names no field is refused before the round trip. An empty
+/// name or metadata vendor is a stated field: it clears what was set.
+fn provider_edit(
+    provider: Id,
+    name: Option<String>,
+    base_url: Option<String>,
+    protocol: Option<ProviderProtocol>,
+    metadata_vendor: Option<String>,
+) -> Result<ProviderEdit> {
+    if name.is_none() && base_url.is_none() && protocol.is_none() && metadata_vendor.is_none() {
+        bail!("provider edit needs at least one field to change");
+    }
+    Ok(ProviderEdit {
+        provider,
+        name,
+        enabled: None,
+        base_url,
+        protocol,
+        metadata_vendor,
+    })
 }
 
 /// Converts a CLI thinking value to the typed value `model_set` carries.
@@ -1111,7 +1235,12 @@ fn provider_key_optional() -> Option<String> {
 mod tests {
     use super::parse_override_field;
     use super::provider_add_overrides;
-    use neha::surface::{ModelOverrideField, ProviderProtocol, ThinkingOverride};
+    use super::{model_state_set, provider_edit, provider_state_edit};
+    use neha::id::Id;
+    use neha::surface::{
+        CommandCall, ModelOverrideField, ModelOverrides, ModelSet, ProviderProtocol,
+        ThinkingOverride,
+    };
 
     #[test]
     fn a_provider_declaration_without_capability_flags_inherits_everything() {
@@ -1159,5 +1288,61 @@ mod tests {
             assert_eq!(parse_override_field(name).unwrap(), field);
         }
         assert!(parse_override_field("context-limit").is_err());
+    }
+
+    #[test]
+    fn provider_edit_states_only_the_fields_it_names() {
+        let provider = Id::new();
+        let edit = provider_edit(
+            provider,
+            Some(String::new()),
+            Some("http://127.0.0.1:9000/v1".to_owned()),
+            Some(ProviderProtocol::AnthropicMessages),
+            None,
+        )
+        .unwrap();
+        assert_eq!(edit.provider, provider);
+        assert_eq!(edit.name.as_deref(), Some(""));
+        assert_eq!(edit.enabled, None);
+        assert_eq!(edit.base_url.as_deref(), Some("http://127.0.0.1:9000/v1"));
+        assert_eq!(edit.protocol, Some(ProviderProtocol::AnthropicMessages));
+        assert_eq!(edit.metadata_vendor, None);
+
+        assert!(provider_edit(provider, None, None, None, None).is_err());
+    }
+
+    #[test]
+    fn provider_enable_and_disable_state_only_enabled() {
+        let provider = Id::new();
+        for (enabled, stated) in [(true, Some(true)), (false, Some(false))] {
+            let edit = provider_state_edit(provider, enabled);
+            assert_eq!(edit.enabled, stated);
+            assert_eq!(edit.name, None);
+            assert_eq!(edit.base_url, None);
+            assert_eq!(edit.protocol, None);
+            assert_eq!(edit.metadata_vendor, None);
+        }
+    }
+
+    #[test]
+    fn model_enable_and_disable_state_only_enabled() {
+        let model = Id::new();
+        for (enabled, stated) in [(true, Some(true)), (false, Some(false))] {
+            let CommandCall::ModelSet(ModelSet {
+                model: selected,
+                overrides,
+            }) = model_state_set(model, enabled)
+            else {
+                panic!("expected model set");
+            };
+            assert_eq!(selected, model);
+            assert_eq!(
+                overrides,
+                ModelOverrides {
+                    enabled: stated,
+                    ..ModelOverrides::default()
+                }
+            );
+        }
     }
 }

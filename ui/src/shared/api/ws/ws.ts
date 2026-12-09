@@ -108,6 +108,7 @@ const ARGUMENT_COMMAND_NAMES = [
   "provider_connect",
   "provider_preview",
   "provider_update",
+  "provider_edit",
   "provider_remove",
   "provider_refresh",
   "computer_add",
@@ -522,6 +523,7 @@ export class Commands {
             "model_metadata",
             "model_metadata_fields",
             "model_pricing",
+            "provider_management",
             "cursor_expiry",
           ],
         };

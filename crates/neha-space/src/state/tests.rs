@@ -775,6 +775,83 @@ fn a_replayed_provider_added_event_keeps_its_legacy_thinking_levels() {
     );
 }
 
+#[test]
+fn a_replayed_provider_update_keeps_its_name_and_enabled_state() {
+    let owner = Id::new();
+    let provider = Id::new();
+    let mut state = State::default();
+    state
+        .apply(&event(
+            EventKind::ProviderAdded,
+            Author::User(owner),
+            serde_json::json!({
+                "provider": provider,
+                "protocol": "chat_completions",
+                "base_url": "http://127.0.0.1:9000/v1",
+                "models": [],
+                "default_model": null,
+            }),
+            1,
+        ))
+        .unwrap();
+    assert_eq!(state.providers[&provider].name, None);
+    assert_eq!(
+        state.providers[&provider].enabled, None,
+        "a connected Provider starts enabled"
+    );
+
+    state
+        .apply(&event(
+            EventKind::ProviderUpdated,
+            Author::User(owner),
+            serde_json::json!({
+                "provider": provider,
+                "name": "Atlas",
+                "enabled": false,
+                "base_url": "http://127.0.0.1:9000/v2",
+                "protocol": "openai_responses",
+                "metadata_vendor": "openai",
+            }),
+            2,
+        ))
+        .unwrap();
+    let updated = &state.providers[&provider];
+    assert_eq!(updated.name.as_deref(), Some("Atlas"));
+    assert_eq!(updated.enabled, Some(false));
+    assert_eq!(updated.base_url, "http://127.0.0.1:9000/v2");
+    assert_eq!(updated.protocol, "openai_responses");
+    assert_eq!(updated.metadata_vendor.as_deref(), Some("openai"));
+
+    // A field the event omits keeps its value; an empty name clears the name.
+    state
+        .apply(&event(
+            EventKind::ProviderUpdated,
+            Author::User(owner),
+            serde_json::json!({"provider": provider, "name": "", "enabled": true}),
+            3,
+        ))
+        .unwrap();
+    let cleared = &state.providers[&provider];
+    assert_eq!(cleared.name, None);
+    assert_eq!(cleared.enabled, None);
+    assert_eq!(
+        cleared.base_url, "http://127.0.0.1:9000/v2",
+        "an omitted address keeps its value"
+    );
+
+    // A replay cannot apply an update to a Provider the record never added.
+    assert!(
+        state
+            .apply(&event(
+                EventKind::ProviderUpdated,
+                Author::User(owner),
+                serde_json::json!({"provider": Id::new(), "enabled": false}),
+                4,
+            ))
+            .is_err()
+    );
+}
+
 /// A Space with an owner, a Bot, its Computer, and the owner's Chat.
 ///
 /// The owner is a joined User as well, so an event that names the owner of

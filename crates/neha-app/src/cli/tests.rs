@@ -327,6 +327,77 @@ fn provider_connect_catalog_and_bot_model_parse() {
 }
 
 #[test]
+fn provider_edit_and_model_state_parse() {
+    let provider = Id::new();
+    let Top::Provider {
+        command: providers::ProviderCommand::Enable { provider: enabled },
+    } = parse(&["provider", "enable", &provider.to_string()])
+    else {
+        panic!("expected provider enable");
+    };
+    assert_eq!(enabled, provider);
+
+    let Top::Provider {
+        command: providers::ProviderCommand::Disable { provider: disabled },
+    } = parse(&["provider", "disable", &provider.to_string()])
+    else {
+        panic!("expected provider disable");
+    };
+    assert_eq!(disabled, provider);
+
+    let Top::Provider {
+        command:
+            providers::ProviderCommand::Edit {
+                provider: edited,
+                name,
+                base_url,
+                protocol,
+                metadata_vendor,
+            },
+    } = parse(&[
+        "provider",
+        "edit",
+        &provider.to_string(),
+        "--name",
+        "",
+        "--base-url",
+        "http://127.0.0.1:9000/v1",
+        "--protocol",
+        "openai_responses",
+        "--metadata-vendor",
+        "",
+    ])
+    else {
+        panic!("expected provider edit");
+    };
+    assert_eq!(edited, provider);
+    assert_eq!(name.as_deref(), Some(""));
+    assert_eq!(base_url.as_deref(), Some("http://127.0.0.1:9000/v1"));
+    assert_eq!(
+        protocol,
+        Some(neha::surface::ProviderProtocol::OpenAiResponses)
+    );
+    assert_eq!(metadata_vendor.as_deref(), Some(""));
+
+    let model = Id::new();
+    let Top::Model {
+        command: providers::ModelCommand::Enable { model: enabled },
+    } = parse(&["model", "enable", &model.to_string()])
+    else {
+        panic!("expected model enable");
+    };
+    assert_eq!(enabled, model.to_string());
+
+    let Top::Model {
+        command: providers::ModelCommand::Disable { model: disabled },
+    } = parse(&["model", "disable", &model.to_string()])
+    else {
+        panic!("expected model disable");
+    };
+    assert_eq!(disabled, model.to_string());
+}
+
+#[test]
 fn the_bot_computer_choice_parses_local_hosted_and_an_id() {
     assert_eq!(
         parse_bot_computer("local").unwrap(),

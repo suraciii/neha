@@ -2124,6 +2124,8 @@ mod tests {
                 discovery_mode: None,
                 owner: None,
                 scope: ProviderScope::Space,
+                name: None,
+                enabled: None,
             },
         );
         state.providers.insert(
@@ -2137,6 +2139,8 @@ mod tests {
                 discovery_mode: None,
                 owner: Some(user_id),
                 scope: ProviderScope::Personal,
+                name: None,
+                enabled: None,
             },
         );
         let mk_model = |id: Id, provider: Id, name: &str, tools: bool, scope: ProviderScope| {

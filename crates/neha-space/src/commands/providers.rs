@@ -10,7 +10,8 @@ use std::sync::Arc;
 use neha::id::Id;
 use neha::record::{Author, EventDraft, EventKind};
 use neha::surface::{
-    ProviderProtocol, ProviderUpdate, Thinking, ThinkingApi, ThinkingLevel, ThinkingOption,
+    ProviderEdit, ProviderProtocol, ProviderUpdate, Thinking, ThinkingApi, ThinkingLevel,
+    ThinkingOption,
 };
 use serde_json::{Value, json};
 
@@ -21,9 +22,12 @@ use crate::store::{AppendRequest, CommandRecord, QuotaPolicyWrite};
 
 use super::provider_metadata::{ensure_event_fits, recorded_model_view};
 use super::{
-    CommandContext, Outcome, append_request, append_with_secrets, ensure_primary_bot, existing,
-    existing_outcome, json_error, recorded_outcome, store_error,
+    CommandContext, Outcome, append, append_request, append_with_secrets, ensure_primary_bot,
+    existing, existing_outcome, json_error, recorded_outcome, store_error,
 };
+
+/// The longest Provider name an Admin may set, in UTF-8 bytes.
+const MAX_PROVIDER_NAME_BYTES: usize = 80;
 
 /// Checks whether `account` may modify `provider` (`owner` for Personal, Admin for Space).
 ///
@@ -77,6 +81,23 @@ pub(super) fn check_provider_replay_access(
     Ok(())
 }
 
+/// Reads the Deployment's catalog for a write that must not guess.
+///
+/// A read failure is not "no hosted Models": a stale policy or a funded
+/// recommendation can only be checked against a real catalog, so writes that
+/// may move the default surface the failure and leave the record alone. Read
+/// commands use `load_deployment_catalog`, which degrades to the local view.
+pub(crate) async fn try_load_deployment_catalog(
+    deployment: Option<(Id, &Arc<dyn crate::server::DelegatedModels>)>,
+) -> Result<Option<DeploymentModelCatalog>, ApiError> {
+    let Some((space_id, delegated)) = deployment else {
+        return Ok(None);
+    };
+    delegated.catalog(space_id).await.map(Some).map_err(|_| {
+        ApiError::unavailable("the Deployment's hosted Models could not be read; try again")
+    })
+}
+
 /// Resolves the single effective Space default Model across Space and Deployment scopes.
 pub(crate) fn effective_space_default_model_id(
     state: &State,
@@ -93,7 +114,17 @@ pub(crate) fn effective_space_default_model_id(
     {
         return Some(dep_default);
     }
-    if let Some(space_default) = state.default_model() {
+    if let Some(space_default) = state.default_model()
+        && space_default
+            .overrides
+            .as_ref()
+            .and_then(|overrides| overrides.enabled)
+            != Some(false)
+        && state
+            .providers
+            .get(&space_default.provider)
+            .is_none_or(|provider| provider.enabled != Some(false))
+    {
         return Some(space_default.id);
     }
     deployment.and_then(|catalog| {
@@ -364,6 +395,141 @@ pub(super) async fn provider_update(
     })
 }
 
+/// Changes a Provider's own fields. The key has its own command, so an edit
+/// never spends or rewrites it.
+pub(super) async fn provider_edit(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: String,
+    arguments: ProviderEdit,
+) -> Result<Outcome, ApiError> {
+    if let Some(record) = existing(context.store, command_id, &fingerprint).await? {
+        check_provider_replay_access(&record, account)?;
+        return existing_outcome(context.store, command_id, record).await;
+    }
+    let _provider_write = context.provider_writes.lock().await;
+    if let Some(record) = existing(context.store, command_id, &fingerprint).await? {
+        check_provider_replay_access(&record, account)?;
+        return existing_outcome(context.store, command_id, record).await;
+    }
+    if arguments.name.is_none()
+        && arguments.enabled.is_none()
+        && arguments.base_url.is_none()
+        && arguments.protocol.is_none()
+        && arguments.metadata_vendor.is_none()
+    {
+        return Err(ApiError::invalid_argument(
+            "a Provider edit changes no field",
+        ));
+    }
+    let policy = context.store.quota_policy().await.map_err(store_error)?;
+    let deployment = try_load_deployment_catalog(context.delegated_models()).await?;
+    let owner = {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let provider = state
+            .providers
+            .get(&arguments.provider)
+            .ok_or_else(|| ApiError::not_found("no such Provider"))?;
+        require_provider_write_access(&state, provider, account, "changes a Provider", false)?;
+        if arguments.enabled == Some(false) {
+            let effective = effective_space_default_model_id(&state, &policy, deployment.as_ref());
+            if let Some(default) = effective
+                && state
+                    .models
+                    .get(&default)
+                    .is_some_and(|model| model.provider == arguments.provider)
+            {
+                return Err(ApiError::invalid_argument(
+                    "the Provider that holds the Space's default Model cannot be disabled; choose another default first",
+                ));
+            }
+        }
+        if let Some(protocol) = arguments.protocol {
+            for model in state
+                .models
+                .values()
+                .filter(|model| model.provider == arguments.provider)
+            {
+                if let Some(thinking) = &model.thinking {
+                    checked_thinking(thinking.levels.clone(), protocol).map_err(|error| {
+                        ApiError::invalid_argument(format!(
+                            "the Model {} keeps thinking values the new protocol does not read: {error}",
+                            model.name
+                        ))
+                    })?;
+                }
+            }
+        }
+        provider.owner
+    };
+    if let Some(name) = &arguments.name
+        && name.len() > MAX_PROVIDER_NAME_BYTES
+    {
+        return Err(ApiError::invalid_argument("a Provider name is too long"));
+    }
+    if let Some(base_url) = &arguments.base_url {
+        let base_url = base_url.trim();
+        if base_url.is_empty()
+            || base_url.split_whitespace().count() != 1
+            || !(base_url.starts_with("http://") || base_url.starts_with("https://"))
+        {
+            return Err(ApiError::invalid_argument(
+                "a Provider address must be one http or https URL",
+            ));
+        }
+    }
+    let mut data = json!({"provider": arguments.provider});
+    if let Some(name) = &arguments.name {
+        data["name"] = json!(name.trim());
+    }
+    if let Some(enabled) = arguments.enabled {
+        data["enabled"] = json!(enabled);
+    }
+    if let Some(base_url) = &arguments.base_url {
+        data["base_url"] = json!(base_url.trim());
+    }
+    if let Some(protocol) = arguments.protocol {
+        data["protocol"] = serde_json::to_value(protocol).unwrap_or(Value::Null);
+    }
+    if let Some(metadata_vendor) = &arguments.metadata_vendor {
+        data["metadata_vendor"] = json!(metadata_vendor.trim());
+    }
+    if let Some(owner) = owner {
+        data["owner"] = json!(owner);
+    }
+    ensure_event_fits(&data)?;
+    let mut result = data.clone();
+    result["scope"] = json!(if owner.is_some() { "personal" } else { "space" });
+    let _commit = context.provider_commit.lock().await;
+    let appended = append(
+        context.store,
+        context.state,
+        command_id,
+        fingerprint,
+        vec![EventDraft::new(
+            EventKind::ProviderUpdated,
+            Author::User(account.id),
+            data,
+        )],
+        Some(result.clone()),
+        None,
+    )
+    .await?;
+    if appended.existing {
+        return recorded_outcome(context.store, command_id).await;
+    }
+    Ok(Outcome {
+        committed: appended.events.last().map(|event| event.seq),
+        result,
+        queued: Vec::new(),
+        events: appended.events,
+    })
+}
+
 pub(super) async fn provider_remove(
     context: &CommandContext<'_>,
     account: &Account,
@@ -474,6 +640,11 @@ pub(super) async fn model_default(
                         "a Personal Model cannot be the Space's default Model",
                     ));
                 }
+                if provider_view.enabled == Some(false) {
+                    return Err(ApiError::invalid_argument(
+                        "a paused Provider cannot hold the Space's default Model",
+                    ));
+                }
                 check_default_model(selected)?;
                 let mut provider_models: Vec<&ModelView> = state
                     .models
@@ -529,7 +700,7 @@ pub(super) async fn model_default(
                 events: appended.events,
             }
         } else {
-            let deployment = load_deployment_catalog(context.delegated_models()).await;
+            let deployment = try_load_deployment_catalog(context.delegated_models()).await?;
             let selected = deployment
                 .as_ref()
                 .and_then(|catalog| catalog.models.iter().find(|view| view.id == model))
@@ -631,6 +802,16 @@ pub(super) fn catalog_error(error: crate::catalog::CatalogError) -> ApiError {
 /// A Provider write may move the default, so it checks this before recording
 /// anything, exactly as an Admin's `model default` does.
 fn check_default_model(model: &ModelView) -> Result<(), ApiError> {
+    if model
+        .overrides
+        .as_ref()
+        .and_then(|overrides| overrides.enabled)
+        == Some(false)
+    {
+        return Err(ApiError::invalid_argument(
+            "a paused Model cannot be the Space's default Model",
+        ));
+    }
     if !model.tools {
         return Err(ApiError::invalid_argument(
             "the Model cannot call tools, so a Bot cannot use it",

@@ -227,6 +227,7 @@ impl EventKind {
             | Self::SpaceUpdated
             | Self::SpaceQuotasUpdated
             | Self::ProviderAdded
+            | Self::ProviderUpdated
             | Self::ProviderModelsUpdated
             | Self::ProviderKeyReplaced
             | Self::ProviderRemoved
@@ -365,6 +366,8 @@ pub enum EventData {
     SpaceQuotasUpdated(SpaceQuotasUpdated),
     /// A Provider was connected.
     ProviderAdded(ProviderAdded),
+    /// A Provider's own fields changed.
+    ProviderUpdated(ProviderUpdated),
     /// A Provider's Models were refreshed.
     ProviderModelsUpdated(ProviderModelsUpdated),
     /// A Provider's API key was replaced.
@@ -656,6 +659,7 @@ impl EventKind {
             Self::SpaceQuotasUpdated => EventData::SpaceQuotasUpdated(decode(data)?),
             Self::ProviderAdded => EventData::ProviderAdded(decode(data)?),
             Self::ProviderModelsUpdated => EventData::ProviderModelsUpdated(decode(data)?),
+            Self::ProviderUpdated => EventData::ProviderUpdated(decode(data)?),
             Self::ProviderKeyReplaced => EventData::ProviderKeyReplaced(decode(data)?),
             Self::ProviderRemoved => EventData::ProviderRemoved(decode(data)?),
             Self::BotCreated => {
@@ -943,6 +947,7 @@ impl EventKind {
             | Self::SpaceUpdated
             | Self::SpaceQuotasUpdated
             | Self::ProviderAdded
+            | Self::ProviderUpdated
             | Self::ProviderModelsUpdated
             | Self::ProviderKeyReplaced
             | Self::ProviderRemoved
@@ -1500,6 +1505,36 @@ pub struct ProviderModelsUpdated {
     /// The Model the Space uses by default now.
     #[serde(default)]
     pub default_model: Option<Id>,
+}
+
+/// The data of `neha.provider.updated`.
+///
+/// Each absent field stays as it was. An empty name or metadata vendor clears
+/// it; `none` is not a state a Provider's own fields can hold.
+#[derive(Clone, Debug, PartialEq, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct ProviderUpdated {
+    /// The Provider that changed.
+    pub provider: Id,
+    /// The User who owns this Provider when it is a Personal Provider.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<Id>,
+    /// The friendly name; an empty string clears it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Whether the Provider is enabled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    /// The base address.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_url: Option<String>,
+    /// The protocol it speaks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protocol: Option<String>,
+    /// A catalog vendor whose metadata its Models inherit; empty clears it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata_vendor: Option<String>,
 }
 
 /// The data of `neha.provider.key_replaced`.

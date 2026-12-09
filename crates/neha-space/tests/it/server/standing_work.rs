@@ -1006,6 +1006,16 @@ async fn an_interrupted_quiet_check_recovers_without_a_message() {
                 .is_some_and(|run| run.status == RunStatus::Cancelled)
         })
         .await;
+    // The Run's cancellation and its recorded history are written by the
+    // recovery path in order; wait for the history too before reading it.
+    fixture
+        .wait_for_full("the interrupted check to record its history", |state| {
+            state
+                .standing_firings
+                .get(&work)
+                .is_some_and(|history| history.len() == 1)
+        })
+        .await;
     let history = fixture.full_state().await.standing_history(work, 20);
     assert_eq!(history.len(), 1);
     assert!(matches!(

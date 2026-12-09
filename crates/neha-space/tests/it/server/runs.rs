@@ -1854,7 +1854,14 @@ async fn a_queued_run_uses_the_default_it_sees_at_start() {
     )
     .await;
     reached.notified().await;
-    command(&mut socket, Id::new(), provider_add(base)).await;
+    let beta = command(&mut socket, Id::new(), provider_add(base)).await;
+    let beta_model: Id = serde_json::from_value(beta["models"][0]["id"].clone()).unwrap();
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ModelDefault { model: beta_model },
+    )
+    .await;
     command(
         &mut socket,
         Id::new(),

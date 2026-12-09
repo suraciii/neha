@@ -1389,7 +1389,16 @@ async fn a_refused_script_call_survives_a_restart() {
     let second = crate::start(test_home(&root), 0).await.unwrap();
     let token = sign_in(&second, "Ada").await;
     let mut socket = open_socket(&second, &token).await;
-    command(&mut socket, Id::new(), provider_add(second_base)).await;
+    let added = command(&mut socket, Id::new(), provider_add(second_base)).await;
+    let second_model: Id = serde_json::from_value(added["models"][0]["id"].clone()).unwrap();
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ModelDefault {
+            model: second_model,
+        },
+    )
+    .await;
     let _ = directory;
     let skills = command(&mut socket, Id::new(), CommandCall::SkillList { bot: None }).await;
     assert_eq!(skills.as_array().map(Vec::len), Some(1), "{skills}");
@@ -1508,7 +1517,16 @@ async fn an_instructions_only_space_offers_no_scripts() {
     let second = crate::start(test_home(&root), 0).await.unwrap();
     let token = sign_in(&second, "Ada").await;
     let mut second_socket = open_socket(&second, &token).await;
-    command(&mut second_socket, Id::new(), provider_add(second_base)).await;
+    let added = command(&mut second_socket, Id::new(), provider_add(second_base)).await;
+    let second_model: Id = serde_json::from_value(added["models"][0]["id"].clone()).unwrap();
+    command(
+        &mut second_socket,
+        Id::new(),
+        CommandCall::ModelDefault {
+            model: second_model,
+        },
+    )
+    .await;
     let queued = submit(&mut second_socket, chat, "run it for real", None).await;
     let run = run_of(&queued);
     assert_eq!(

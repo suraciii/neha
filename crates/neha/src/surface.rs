@@ -62,6 +62,14 @@ pub const MODEL_METADATA_FIELDS_CAPABILITY: &str = "model_metadata_fields";
 /// ownership fields in Provider event payloads.
 pub const MODEL_PRICING_CAPABILITY: &str = "model_pricing";
 
+/// The capability a caller names to read a Provider's name and enabled state,
+/// and a Model's enabled override.
+///
+/// A caller that does not name it receives the Provider event shape written
+/// before those fields existed: `neha.provider.updated` is not delivered and
+/// the `enabled` key is removed from Model overrides for that reader alone.
+pub const PROVIDER_MANAGEMENT_CAPABILITY: &str = "provider_management";
+
 /// The capability a caller names to read the picture a Bot was created with.
 ///
 /// A caller that does not name it receives the create shape written before the
@@ -178,6 +186,7 @@ pub const fn event_capability(kind: crate::record::EventKind) -> Option<&'static
         crate::record::EventKind::UserInFlightMode => Some(IN_FLIGHT_MODE_CAPABILITY),
         crate::record::EventKind::UserApprovalMode => Some(APPROVAL_MODE_CAPABILITY),
         crate::record::EventKind::UserPrimaryBotSet => Some(PRIMARY_BOT_CAPABILITY),
+        crate::record::EventKind::ProviderUpdated => Some(PROVIDER_MANAGEMENT_CAPABILITY),
         crate::record::EventKind::ApprovalExpired | crate::record::EventKind::CredentialExpired => {
             Some(EXPIRY_CAPABILITY)
         }
@@ -307,6 +316,8 @@ pub enum CommandCall {
     },
     /// Replaces a Provider's API key.
     ProviderUpdate(ProviderUpdate),
+    /// Changes a Provider's own fields.
+    ProviderEdit(ProviderEdit),
     /// Removes a Provider and the Models it offers.
     ProviderRemove {
         /// The Provider to remove.
@@ -1406,6 +1417,32 @@ pub struct ProviderUpdate {
     pub api_key: String,
 }
 
+/// The parameters of `provider_edit`.
+///
+/// Every absent field stays as it was. An empty name or metadata vendor
+/// clears it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+pub struct ProviderEdit {
+    /// The Provider to change.
+    pub provider: Id,
+    /// A friendly name; empty clears it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Whether the Provider is enabled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    /// The base address.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_url: Option<String>,
+    /// The protocol it speaks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protocol: Option<ProviderProtocol>,
+    /// A catalog vendor whose metadata its Models inherit; empty clears it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata_vendor: Option<String>,
+}
+
 /// The parameters of `provider_preview`.
 ///
 /// The command resolves what a connection would write and stores nothing, not
@@ -1705,9 +1742,24 @@ pub struct ModelOverrides {
     /// The Model's per-million-token pricing override in micro-USD.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pricing: Option<crate::usage::ModelPricing>,
+    /// Whether the Model is offered to readers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
 }
 
 impl ModelOverrides {
+    /// Returns whether the Admin stated no resolved field, ignoring the pause
+    /// switch the row owns.
+    #[must_use]
+    pub fn is_empty_except_enabled(&self) -> bool {
+        self.context_limit.is_none()
+            && self.max_output.is_none()
+            && self.reads_images.is_none()
+            && self.tools.is_none()
+            && self.thinking.is_none()
+            && self.pricing.is_none()
+    }
+
     /// Returns whether the Admin stated no field.
     #[must_use]
     pub fn is_empty(&self) -> bool {
@@ -1717,6 +1769,7 @@ impl ModelOverrides {
             && self.tools.is_none()
             && self.thinking.is_none()
             && self.pricing.is_none()
+            && self.enabled.is_none()
     }
 }
 
@@ -1768,6 +1821,8 @@ pub enum ModelOverrideField {
     Thinking,
     /// The per-million-token pricing.
     Pricing,
+    /// Whether the Model is offered to readers.
+    Enabled,
 }
 
 /// Where the values of one Model came from.

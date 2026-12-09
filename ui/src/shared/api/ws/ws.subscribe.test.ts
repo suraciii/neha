@@ -175,6 +175,7 @@ describe("record subscription", () => {
         "model_metadata",
         "model_metadata_fields",
         "model_pricing",
+        "provider_management",
         "cursor_expiry",
       ],
     });
@@ -331,6 +332,7 @@ describe("record subscription", () => {
         "model_metadata",
         "model_metadata_fields",
         "model_pricing",
+        "provider_management",
         "cursor_expiry",
       ],
     });

@@ -2063,7 +2063,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       return;
     }
     if (standingWork.applyEvent(event)) return;
-    if (event.kind === "neha.provider.models_updated") {
+    if (event.kind === "neha.provider.models_updated" || event.kind === "neha.provider.updated") {
       setProviderEvents((count) => count + 1);
       return;
     }

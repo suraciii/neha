@@ -1090,6 +1090,14 @@ vendor: string | null,
  */
 metadata_vendor?: string | null, 
 /**
+ * The friendly name an Admin gave it, when one is set.
+ */
+name?: string | null, 
+/**
+ * Whether the Provider is paused. Absent means enabled.
+ */
+enabled?: boolean | null, 
+/**
  * How it learned its Models.
  */
 discovery_mode?: ProviderDiscoveryMode | null, 

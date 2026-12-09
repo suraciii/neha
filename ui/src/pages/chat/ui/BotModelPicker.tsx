@@ -7,7 +7,12 @@ import { createMemo, createSignal, For, Show } from "solid-js";
 import type { CatalogVendor, Model, Provider, ProviderScope, ThinkingLevel } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { deprecated, metadataUnavailable } from "@/shared/lib/domain";
-import { modelThinks, providerDisplayName } from "@/shared/lib/modelPresentation";
+import {
+  modelEnabled,
+  modelThinks,
+  providerDisplayName,
+  providerEnabled,
+} from "@/shared/lib/modelPresentation";
 import Icon from "@/shared/ui/Icon";
 import ModelCaps from "@/shared/ui/ModelCaps";
 import Popover from "@/shared/ui/Popover";
@@ -105,6 +110,9 @@ export default function BotModelPicker(props: BotModelPickerProps) {
     const needle = query().trim().toLowerCase();
     const grouped: { provider: string; scope: ProviderScope; models: Model[] }[] = [];
     for (const model of props.models) {
+      if (!modelEnabled(model)) continue;
+      const provider = props.providers.find((known) => known.id === model.provider);
+      if (provider !== undefined && !providerEnabled(provider)) continue;
       if (
         needle !== "" &&
         !model.name.toLowerCase().includes(needle) &&
@@ -136,7 +144,8 @@ export default function BotModelPicker(props: BotModelPickerProps) {
   // A Model that cannot call tools, or a Personal Model this Bot may not use,
   // stays in the list but cannot be chosen. Every path that picks a Model asks
   // this one question, including Enter on the search field.
-  const selectable = (model: Model) => model.tools && !personalBlocked(model);
+  const selectable = (model: Model) =>
+    model.tools && modelEnabled(model) && !personalBlocked(model);
 
   const noMatch = () => query().trim() !== "" && groups().length === 0;
 

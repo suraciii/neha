@@ -26,12 +26,14 @@ use crate::state::{ModelView, ProviderView, legacy_thinking_levels};
 use crate::store::{AppendRequest, QuotaPolicyWrite};
 
 use super::providers::{
-    catalog_error, check_provider_replay_access, checked_thinking, require_provider_write_access,
+    catalog_error, check_provider_replay_access, checked_thinking,
+    effective_space_default_model_id, require_provider_write_access, try_load_deployment_catalog,
     with_primary_bot_offer,
 };
 use super::{
     CommandContext, Outcome, alternate_provider_add_fingerprint, append, append_request, existing,
     existing_compatible, existing_outcome, json_error, provider_protocol, recorded_outcome,
+    store_error,
 };
 
 /// The context window a Model gets when no source names one.
@@ -672,6 +674,11 @@ async fn custom_plan(
     let default_model = match input.default_model {
         Some(name) => {
             if let Some(model) = models.iter().find(|model| model.name == name) {
+                if model.overrides.enabled == Some(false) {
+                    return Err(ApiError::invalid_argument(
+                        "the default Model cannot be paused",
+                    ));
+                }
                 if !model.tools {
                     return Err(ApiError::invalid_argument(
                         "the default Model cannot call tools, so a Bot cannot use it",
@@ -725,11 +732,15 @@ fn legacy_overrides(model: &ModelSpec, protocol: ProviderProtocol) -> ModelOverr
         tools: Some(model.tools),
         thinking,
         pricing: None,
+        enabled: None,
     }
 }
 
 fn choose_default(models: &[ResolvedModel]) -> Result<String, ApiError> {
-    let usable: Vec<&ResolvedModel> = models.iter().filter(|model| model.tools).collect();
+    let usable: Vec<&ResolvedModel> = models
+        .iter()
+        .filter(|model| model.tools && model.overrides.enabled != Some(false))
+        .collect();
     if usable.is_empty() {
         return Err(ApiError::invalid_argument(
             "the Provider names no Model that can call tools",
@@ -786,6 +797,18 @@ async fn record_provider(
     } else {
         ProviderScope::Space
     };
+    // Connecting a Provider never replaces a Space default that already
+    // exists: the Admin chooses a new default from the Model list instead.
+    // A Deployment default counts even before the first Space Provider.
+    let policy = context.store.quota_policy().await.map_err(store_error)?;
+    let deployment = try_load_deployment_catalog(context.delegated_models()).await?;
+    let has_default = context
+        .state
+        .read()
+        .map(|state| {
+            effective_space_default_model_id(&state, &policy, deployment.as_ref()).is_some()
+        })
+        .unwrap_or(false);
     let entries: Vec<(ModelView, Value)> = plan
         .models
         .iter()
@@ -794,7 +817,7 @@ async fn record_provider(
             (view.clone(), recorded_model_view(&view))
         })
         .collect();
-    let (default_model, default_model_name, thinking) = if owner.is_some() {
+    let (default_model, default_model_name, thinking) = if owner.is_some() || has_default {
         (Value::Null, None, None)
     } else {
         let default_index = plan
@@ -806,6 +829,16 @@ async fn record_provider(
             .get(default_index)
             .map(|(view, _)| view.clone())
             .ok_or_else(|| ApiError::invalid_argument("the default Model is not declared"))?;
+        if default_view
+            .overrides
+            .as_ref()
+            .and_then(|overrides| overrides.enabled)
+            == Some(false)
+        {
+            return Err(ApiError::invalid_argument(
+                "the default Model cannot be paused",
+            ));
+        }
         if !default_view.tools {
             return Err(ApiError::invalid_argument(
                 "the Model cannot call tools, so a Bot cannot use it",
@@ -1097,7 +1130,11 @@ pub(super) async fn provider_refresh(
     let default_name = if view.owner.is_none() && default_before.is_some() {
         Some(
             default_before
-                .filter(|name| models.iter().any(|model| &model.name == name))
+                .filter(|name| {
+                    models
+                        .iter()
+                        .any(|model| &model.name == name && model.overrides.enabled != Some(false))
+                })
                 .or_else(|| choose_default(&models).ok())
                 .ok_or_else(|| {
                     ApiError::invalid_argument("the Provider names no Model that can call tools")
@@ -1166,14 +1203,12 @@ fn refresh_named(
     if matches!(old.source, Some(ModelSource::Legacy)) {
         return Ok(resolved_from_view(old));
     }
-    let vendor = old
-        .source
-        .as_ref()
-        .and_then(|source| match source {
-            ModelSource::Catalog { vendor, .. } => Some(vendor.clone()),
-            _ => None,
-        })
-        .or_else(|| provider.metadata_vendor.clone())
+    // The Provider states which metadata its Models inherit. An old Model's
+    // source records where its values came from, not which vendor the Admin
+    // chose now, so editing the metadata vendor takes effect on refresh.
+    let vendor = provider
+        .metadata_vendor
+        .clone()
         .or_else(|| provider.vendor.clone());
     let catalog_model = vendor.as_deref().and_then(|vendor| {
         catalog
@@ -1319,13 +1354,19 @@ fn merge_overrides(base: &ModelOverrides, patch: &ModelOverrides) -> ModelOverri
         tools: patch.tools.or(base.tools),
         thinking: patch.thinking.clone().or_else(|| base.thinking.clone()),
         pricing: patch.pricing.clone().or_else(|| base.pricing.clone()),
+        enabled: patch.enabled.or(base.enabled),
     }
 }
 
 fn clear_overrides(base: &ModelOverrides, fields: &[ModelOverrideField]) -> ModelOverrides {
     let mut next = base.clone();
     if fields.is_empty() {
-        return ModelOverrides::default();
+        // Restoring a Model's inherited fields does not undo a pause: the row
+        // switch owns that state, and the reset names only resolved fields.
+        return ModelOverrides {
+            enabled: base.enabled,
+            ..ModelOverrides::default()
+        };
     }
     for field in fields {
         match field {
@@ -1335,6 +1376,7 @@ fn clear_overrides(base: &ModelOverrides, fields: &[ModelOverrideField]) -> Mode
             ModelOverrideField::Tools => next.tools = None,
             ModelOverrideField::Thinking => next.thinking = None,
             ModelOverrideField::Pricing => next.pricing = None,
+            ModelOverrideField::Enabled => next.enabled = None,
         }
     }
     next
@@ -1411,6 +1453,7 @@ fn reset_legacy_fields(
                     .to_owned(),
                 );
             }
+            ModelOverrideField::Enabled => {}
         }
     }
 }
@@ -1475,7 +1518,9 @@ async fn edit_model(
         check_provider_replay_access(&record, account)?;
         return existing_outcome(context.store, command_id, record).await;
     }
-    let (selected, provider_view) = {
+    let policy = context.store.quota_policy().await.map_err(store_error)?;
+    let deployment = try_load_deployment_catalog(context.delegated_models()).await?;
+    let (selected, provider_view, effective_default) = {
         let state = context
             .state
             .read()
@@ -1499,9 +1544,82 @@ async fn edit_model(
             return Err(ApiError::not_found("no such Model"));
         }
         require_provider_write_access(&state, &provider_view, account, action, false)?;
-        (selected, provider_view)
+        let effective_default =
+            effective_space_default_model_id(&state, &policy, deployment.as_ref());
+        (selected, provider_view, effective_default)
     };
     let provider_id = selected.provider;
+    // Pausing or resuming a Model changes no resolved field. It must not ask
+    // the endpoint to list the Model again: a discovery Provider can be
+    // offline or have dropped the Model, and the recorded row is enough.
+    let availability_only = matches!(&edit, Edit::Set(patch)
+        if patch.enabled.is_some()
+            && patch.context_limit.is_none()
+            && patch.max_output.is_none()
+            && patch.reads_images.is_none()
+            && patch.tools.is_none()
+            && patch.thinking.is_none()
+            && patch.pricing.is_none());
+    if availability_only {
+        let Edit::Set(patch) = &edit else {
+            unreachable!("availability-only edits are Sets");
+        };
+        let (models, default_model) = {
+            let state = context
+                .state
+                .read()
+                .map_err(|_| ApiError::internal("state lock"))?;
+            let base = selected.overrides.clone().unwrap_or_default();
+            let overrides = merge_overrides(&base, patch);
+            if overrides.enabled == Some(false) && effective_default == Some(selected.id) {
+                return Err(ApiError::invalid_argument(
+                    "the Space's default Model cannot be disabled; choose another default first",
+                ));
+            }
+            let mut edited = selected.clone();
+            edited.overrides = (!overrides.is_empty()).then_some(overrides);
+            let mut provider_models: Vec<&ModelView> = state
+                .models
+                .values()
+                .filter(|view| view.provider == provider_id)
+                .collect();
+            provider_models.sort_by_key(|view| view.id);
+            let models = provider_models
+                .iter()
+                .map(|view| {
+                    if view.id == model {
+                        recorded_model_view(&edited)
+                    } else {
+                        recorded_model_view(view)
+                    }
+                })
+                .collect();
+            let default_id = if provider_view.owner.is_some() {
+                None
+            } else {
+                state
+                    .models
+                    .values()
+                    .find(|view| view.is_default)
+                    .map(|view| view.id)
+            };
+            let default_model =
+                default_id.filter(|default| provider_models.iter().any(|view| view.id == *default));
+            (models, default_model)
+        };
+        return append_models_updated(
+            context,
+            account,
+            command_id,
+            fingerprint,
+            provider_id,
+            provider_view.owner,
+            models,
+            default_model.map(|id| json!(id)),
+        )
+        .await;
+    }
+
     let protocol = provider_protocol(&provider_view)?;
     let catalog = catalog_for(context, &provider_view).await?;
     let catalog_entry = catalog_model(&selected, &provider_view, catalog.as_deref());
@@ -1541,6 +1659,11 @@ async fn edit_model(
             Edit::Set(patch) => merge_overrides(&base, patch),
             Edit::Reset(fields) => clear_overrides(&base, fields),
         };
+        if overrides.enabled == Some(false) && effective_default == Some(selected.id) {
+            return Err(ApiError::invalid_argument(
+                "the Space's default Model cannot be disabled; choose another default first",
+            ));
+        }
         let mut resolved = resolve_edit(
             &selected,
             &provider_view,
@@ -1550,7 +1673,10 @@ async fn edit_model(
             protocol,
         )?;
         let reset_all = matches!(&edit, Edit::Reset(fields) if fields.is_empty());
-        if resolved.source == ModelSource::Legacy && overrides.is_empty() && reset_all {
+        if resolved.source == ModelSource::Legacy
+            && overrides.is_empty_except_enabled()
+            && reset_all
+        {
             resolved = match catalog_model(&selected, &provider_view, catalog.as_deref()) {
                 Some((vendor, entry)) => resolve_model(
                     &selected.name,

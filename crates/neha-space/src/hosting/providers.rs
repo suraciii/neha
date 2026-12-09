@@ -156,6 +156,8 @@ fn host_provider_to_view(provider: &HostProviderRecord) -> ProviderView {
         discovery_mode: Some(ProviderDiscoveryMode::Named),
         owner: None,
         scope: ProviderScope::Deployment,
+        name: Some(provider.name.clone()),
+        enabled: (!provider.enabled).then_some(false),
     }
 }
 
