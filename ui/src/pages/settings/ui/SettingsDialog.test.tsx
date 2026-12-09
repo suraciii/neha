@@ -923,17 +923,18 @@ describe("SettingsDialog section boundaries", () => {
     expect(field(view.container, "new_password_again").value).toBe("next");
   });
 
-  it("hides Personal Models and Usage & Limits in a single-Member Space unless the user owns one", () => {
+  it("unifies Space and Personal Models under one Models entry", () => {
     const soloUser = users.slice(0, 1);
     const solo = renderDialog("preferences", {
       state: { users: soloUser },
     });
     expect(solo.container.querySelector('[data-section="usage"]')).toBeTruthy();
+    expect(solo.container.querySelector('[data-section="models"]')).toBeTruthy();
     expect(solo.container.querySelector('[data-section="personal-models"]')).toBeNull();
     expect(solo.container.querySelector('[data-section="space-usage"]')).toBeNull();
 
     cleanup();
-    const withPersonal = renderDialog("preferences", {
+    const withPersonal = renderDialog("models", {
       state: {
         users: soloUser,
         allowPersonalProviders: false,
@@ -949,7 +950,24 @@ describe("SettingsDialog section boundaries", () => {
         ],
       },
     });
-    expect(withPersonal.container.querySelector('[data-section="personal-models"]')).toBeTruthy();
+    // A Space that already holds a Personal Provider can still manage it;
+    // the old separate navigation entry is gone.
+    expect(withPersonal.container.querySelector('[data-section="personal-models"]')).toBeNull();
+    expect(withPersonal.getByRole("button", { name: "My models" })).toBeTruthy();
+  });
+
+  it("switches between Space and Personal Models in one workbench", async () => {
+    const view = renderDialog("models", {
+      state: { users, allowPersonalProviders: true },
+    });
+    const space = view.getByRole("button", { name: "Space" });
+    const personal = view.getByRole("button", { name: "My models" });
+    expect(space.getAttribute("aria-pressed")).toBe("true");
+    flush(() => fireEvent.click(personal));
+    expect(personal.getAttribute("aria-pressed")).toBe("true");
+    expect(view.container.textContent).toContain(
+      "Personal Providers are visible only to you, work only on your private Bots",
+    );
   });
 
   it("enforces Owner vs Admin quota editing boundaries in Space Usage & Limits", async () => {

@@ -954,19 +954,18 @@ The dialog groups its sections under Personal and Space. Personal appears first.
 | --- | --- | --- | --- |
 | Personal | [Preferences](#preferences) | Language, Appearance, Sending, Approvals, and Run details | The signed-in User |
 | Personal | [Usage](#personal-usage) | Personal spend, cache savings, tokens, Runs, and Space monthly quota status | The signed-in User (read-only) |
-| Personal | [Personal Models](#personal-models) | The signed-in User's Personal Providers and pricing overrides | The signed-in User |
 | Personal | [Notifications](#notifications) | The whole-Space mute and this device's push setting | The signed-in User |
 | Personal | [Vault](#vault) | The signed-in User's Vault entries | The entry's owner |
 | Personal | [Personal Computers](#personal-computers) | The Computers the User added or created | Each Computer's owner |
 | Personal | [Account](#account) | Identity and Account security, inline in SingleOrigin and linked to the root Account view in Subdomain | The signed-in User |
 | Space | [General](#general) | First Bot, Automation pause, and Personal Providers policy | The Space Owner or an Admin |
-| Space | [Models](#models) | Deployment hosted Models, Space Providers, pricing overrides, default Model, and Catalog | An Admin |
+| Space | [Models](#models) | Deployment hosted Models, Space Providers, the signed-in User's Personal Providers, pricing overrides, default Model, and Catalog | An Admin; a User changes their own Personal Providers |
 | Space | [Usage & Limits](#space-usage-and-limits) | Space spend, Deployment credit balance, and monthly Member quotas | Space Owner (all); Admin (Members) |
 | Space | [Space Computers](#space-computers) | Hosted Computer quotas and Space Hosted Computers | The Space Owner or an Admin |
 | Space | [Members](#members) | Users, roles, removal, and Operator Authenticator reset | The Space Owner; an Admin removes only a Member |
 | Space | [Invitations](#invitations) | Pending Space invitations in every Space | The Space Owner or an Admin |
 
-Every User reads Preferences, Usage, Personal Models (when enabled in multi-Member Spaces), Notifications, Vault, Account, General, Models, and Members. Only the Space Owner and Admins read Usage & Limits, Space Computers, and Invitations. Single-Member Spaces hide multi-Member quota controls and Personal Models separation.
+Every User reads Preferences, Usage, Notifications, Vault, Account, General, Models, and Members. Only the Space Owner and Admins read Usage & Limits, Space Computers, and Invitations. Single-Member Spaces hide multi-Member quota controls and the Models scope switch.
 
 On a wide viewport the list marks the selected section and shows that section on the right. It shows the section the User chose last while the page lives, and Personal → Preferences when the page has none. The narrow sheet opens on its list.
 
@@ -1150,10 +1149,6 @@ It shows daily spend trends and breakdowns by Model, Bot, and call kind, separat
 
 When a User's remaining monthly quota or the Space's remaining Deployment credit falls below 20 percent, the Chat header area displays one dismissible quiet banner.
 
-### Personal Models
-
-When Personal Providers are enabled in a multi-Member Space, Personal Models lets the signed-in User connect, refresh, price, and remove their own Personal Providers. Personal Models are visible only to their owner and available only on private Bots.
-
 ### General
 
 The General section holds Space-wide policies and emergency controls. Every User reads it; only the Space Owner or an Admin changes it.
@@ -1167,6 +1162,10 @@ Only the Space Owner and Admins read Space Usage and Limits. It shows Space-prov
 The Space Owner sets the default monthly Member limit and overrides any User. An Admin overrides Members only. No Personal Provider usage or spend ever appears here.
 
 ### Models
+
+Models is one workbench for Space and Personal Providers. When the Space has more than one Member and Personal Providers are enabled, or when this User already holds a Personal Provider, a Space / My models switch separates the two lists. Without that switch the workbench shows the Space list alone.
+
+A User's Personal Providers appear under My models, where the User connects, refreshes, prices, and removes them. A Personal Provider is visible only to its owner and works only on their private Bots. An Admin reads it as part of the same section but never changes another User's Personal Provider.
 
 The Models section opens with one **Space default Model** card: the value, its abilities, and the thinking level the Space runs at, with the hosted credit when a Deployment funds the Space. The value is a real trigger that opens the Default Model picker.
 

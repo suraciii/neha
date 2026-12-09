@@ -28,8 +28,8 @@ import ProviderConnectForm, { type CustomProviderInput } from "@/shared/ui/Provi
 import ProviderMark from "@/shared/ui/ProviderMark";
 import type { SettingsReadStatus } from "../model/store";
 import CatalogSection from "./settings/CatalogSection";
+import ConnectedProviderCards from "./settings/ConnectedProviderCards";
 import ModelRow from "./settings/ModelRow";
-import ProviderCard from "./settings/ProviderCard";
 import type { createModelSectionState } from "./settings/sectionState";
 
 const USAGE_GUIDE =
@@ -62,6 +62,8 @@ export interface ModelSectionProps {
   defaultThinking?: ThinkingLevel | null;
   admin: boolean;
   busy: boolean;
+  // The unified Models workbench owns the section heading and scope switch.
+  embedded?: boolean;
   onCatalog: () => Promise<boolean>;
   onRefreshCatalog: () => Promise<void>;
   onRefreshProviders: () => Promise<void>;
@@ -72,6 +74,7 @@ export interface ModelSectionProps {
     baseUrl: string | null;
     protocol: ProviderProtocol | null;
     thinking: ThinkingLevel | null;
+    personal?: boolean;
   }) => Promise<boolean>;
   onProvider: (input: CustomProviderInput) => Promise<boolean>;
   onRefresh: (provider: string) => Promise<boolean>;
@@ -305,7 +308,9 @@ export default function ModelSection(props: ModelSectionProps) {
   return (
     <section class="settings-section settings-models" aria-label={t("settings.section.models")}>
       <div class="model-head">
-        <h2 class="settings-section__title">{t("settings.section.models")}</h2>
+        <Show when={!props.embedded}>
+          <h2 class="settings-section__title">{t("settings.section.models")}</h2>
+        </Show>
         <Show when={props.admin}>
           <Button
             variant="quiet"
@@ -553,36 +558,28 @@ export default function ModelSection(props: ModelSectionProps) {
             {t("settings.models.filter.enabled")}
           </FilterChip>
         </fieldset>
-        <div class="provider-cards">
-          <For each={spaceProviders()}>
-            {(provider) => (
-              <ProviderCard
-                provider={provider}
-                models={
-                  onlyEnabled()
-                    ? modelsOf(provider.id).filter((model) => modelEnabled(model))
-                    : modelsOf(provider.id)
-                }
-                total={modelsOf(provider.id).length}
-                vendors={props.vendors}
-                admin={props.admin}
-                busy={props.busy}
-                open={openProvider() === provider.id}
-                onToggle={(open) => setOpenProvider(open ? provider.id : null)}
-                armedRemove={armedRemove()}
-                onArmRemove={(id) => setArmedRemove(id)}
-                onCancelRemove={() => setArmedRemove(null)}
-                onRemove={remove}
-                onRefresh={refresh}
-                onReplaceKey={props.onReplaceKey}
-                onEdit={editProvider}
-                onSet={props.onSet}
-                onReset={props.onReset}
-                onDefault={props.onDefault}
-              />
-            )}
-          </For>
-        </div>
+        <ConnectedProviderCards
+          providers={spaceProviders()}
+          vendors={props.vendors}
+          admin={props.admin}
+          busy={props.busy}
+          openProvider={openProvider()}
+          onToggleProvider={setOpenProvider}
+          armedRemove={armedRemove()}
+          onArmRemove={setArmedRemove}
+          onCancelRemove={() => setArmedRemove(null)}
+          onRemove={remove}
+          onRefresh={refresh}
+          onReplaceKey={props.onReplaceKey}
+          onEdit={editProvider}
+          onSet={props.onSet}
+          onReset={props.onReset}
+          onDefault={props.onDefault}
+          modelsFor={(id) =>
+            onlyEnabled() ? modelsOf(id).filter((model) => modelEnabled(model)) : modelsOf(id)
+          }
+          totalFor={(id) => modelsOf(id).length}
+        />
       </Show>
 
       <Show

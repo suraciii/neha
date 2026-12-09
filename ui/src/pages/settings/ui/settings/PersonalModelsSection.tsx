@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, Show } from "solid-js";
+import { createMemo, createSignal, Show } from "solid-js";
 import type {
   CatalogPreview,
   CatalogVendor,
@@ -14,13 +14,15 @@ import { t } from "@/shared/i18n";
 import Icon from "@/shared/ui/Icon";
 import ProviderConnectForm, { type CustomProviderInput } from "@/shared/ui/ProviderConnectForm";
 import type { SettingsReadStatus } from "../../model/store";
-import ProviderCard from "./ProviderCard";
+import ConnectedProviderCards from "./ConnectedProviderCards";
 
 // The Personal Models section: the Providers this User connected for their own
 // private Bots. It uses the same Provider card as the Space list, so a reader
 // learns one layout; a Personal Model has no Space default action.
 export default function PersonalModelsSection(props: {
   shown: boolean;
+  // The unified Models workbench owns the section heading.
+  embedded?: boolean;
   providers: Provider[];
   models: Model[];
   vendors: CatalogVendor[];
@@ -89,9 +91,11 @@ export default function PersonalModelsSection(props: {
         class="settings-section settings-models"
         aria-label={t("settings.section.personal-models")}
       >
-        <div class="model-head">
-          <h2 class="settings-section__title">{t("settings.section.personal-models")}</h2>
-        </div>
+        <Show when={!props.embedded}>
+          <div class="model-head">
+            <h2 class="settings-section__title">{t("settings.section.personal-models")}</h2>
+          </div>
+        </Show>
         <p class="settings-section__meta">{t("settings.personalModels.hint")}</p>
 
         <Show when={!props.allowPersonalProviders}>
@@ -126,31 +130,25 @@ export default function PersonalModelsSection(props: {
             </Show>
           }
         >
-          <div class="provider-cards">
-            <For each={personalProviders()}>
-              {(provider) => (
-                <ProviderCard
-                  provider={provider}
-                  models={modelsOf(provider.id)}
-                  vendors={props.vendors}
-                  admin
-                  busy={props.busy}
-                  open={openProvider() === provider.id}
-                  onToggle={(open) => setOpenProvider(open ? provider.id : null)}
-                  maintain={props.allowPersonalProviders}
-                  armedRemove={armedRemove()}
-                  onArmRemove={(id: string) => setArmedRemove(id)}
-                  onCancelRemove={() => setArmedRemove(null)}
-                  onRemove={remove}
-                  onRefresh={refresh}
-                  onReplaceKey={props.onReplaceKey}
-                  onEdit={props.onEdit}
-                  onSet={props.onSet}
-                  onReset={props.onReset}
-                />
-              )}
-            </For>
-          </div>
+          <ConnectedProviderCards
+            providers={personalProviders()}
+            vendors={props.vendors}
+            admin
+            busy={props.busy}
+            maintain={props.allowPersonalProviders}
+            openProvider={openProvider()}
+            onToggleProvider={setOpenProvider}
+            armedRemove={armedRemove()}
+            onArmRemove={setArmedRemove}
+            onCancelRemove={() => setArmedRemove(null)}
+            onRemove={remove}
+            onRefresh={refresh}
+            onReplaceKey={props.onReplaceKey}
+            onEdit={props.onEdit}
+            onSet={props.onSet}
+            onReset={props.onReset}
+            modelsFor={(id) => modelsOf(id)}
+          />
         </Show>
 
         <Show when={props.allowPersonalProviders}>
