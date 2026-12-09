@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, waitFor, within } from "@solidjs/testing-library";
 import { createSignal, flush, onCleanup } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { CatalogVendor, Model, Provider } from "@/shared/api";
+import type { CatalogVendor, Model, ModelOverrides, Provider } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import { closeShortcutLayer, forgetShortcutLayers, shortcutFor } from "@/shared/lib/shortcuts";
 import ModelSection, { type ModelSectionProps } from "./ModelSection";
@@ -19,6 +19,17 @@ const vendors: CatalogVendor[] = [
     doc: null,
     model_count: 2,
   },
+  {
+    id: "anthropic",
+    name: "Anthropic",
+    npm: "@ai-sdk/anthropic",
+    protocol: "anthropic_messages",
+    selectable: true,
+    api: "https://api.anthropic.com",
+    env: [],
+    doc: null,
+    model_count: 1,
+  },
 ];
 
 const providers: Provider[] = [
@@ -32,7 +43,7 @@ const providers: Provider[] = [
     id: "p2",
     protocol: "anthropic_messages",
     base_url: "https://api.anthropic.com",
-    vendor: null,
+    vendor: "anthropic",
   },
 ];
 
@@ -40,7 +51,7 @@ function model(
   id: string,
   name: string,
   provider: string,
-  options: { tools?: boolean; isDefault?: boolean } = {},
+  options: { tools?: boolean; isDefault?: boolean; overrides?: ModelOverrides } = {},
 ): Model {
   return {
     id,
@@ -54,6 +65,7 @@ function model(
     thinking: null,
     thinking_levels: [],
     is_default: options.isDefault ?? false,
+    overrides: options.overrides,
   };
 }
 
@@ -143,16 +155,20 @@ function pickerOf(): HTMLElement {
   return picker;
 }
 
+function pickerSearch(): HTMLInputElement {
+  const input = pickerOf().querySelector<HTMLInputElement>('input[type="search"]');
+  if (!input) throw new Error("no picker search");
+  return input;
+}
+
 function radio(value: string): HTMLInputElement {
-  const input = document.querySelector<HTMLInputElement>(
-    `.model-picker input[type="radio"][value="${value}"]`,
-  );
+  const input = pickerOf().querySelector<HTMLInputElement>(`input[type="radio"][value="${value}"]`);
   if (!input) throw new Error(`no Model radio ${value}`);
   return input;
 }
 
-function typeSearch(view: View, value: string) {
-  fireEvent.input(within(document.body).getByRole("searchbox"), { target: { value } });
+function typeSearch(value: string) {
+  fireEvent.input(pickerSearch(), { target: { value } });
   flush();
 }
 
@@ -163,14 +179,24 @@ afterEach(() => {
   forgetShortcutLayers();
 });
 
-describe("the default Model picker", () => {
+describe("the default Model card", () => {
+  it("states the Space default and opens its chooser", async () => {
+    const view = renderSection();
+    const card = view.container.querySelector(".model-default-card");
+    expect(card?.textContent).toContain("Space default");
+    expect(card?.textContent).toContain("GPT-4o");
+    const trigger = openPicker(view);
+    await waitFor(() => expect(document.activeElement).toBe(pickerSearch()));
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+  });
+
   it("opens on search and filters Model and Provider names without case or outer space", async () => {
     const view = renderSection();
     openPicker(view);
-    const searchBox = within(document.body).getByRole("searchbox");
+    const searchBox = pickerSearch();
     await waitFor(() => expect(document.activeElement).toBe(searchBox));
 
-    typeSearch(view, "  gPt-4  ");
+    typeSearch("  gPt-4  ");
     let picker = within(pickerOf());
     expect(picker.getByText("GPT-4o")).toBeTruthy();
     expect(picker.getByText("OpenAI")).toBeTruthy();
@@ -178,13 +204,13 @@ describe("the default Model picker", () => {
     expect(picker.queryByText("Claude Sonnet")).toBeNull();
     expect(picker.queryByText("api.anthropic.com")).toBeNull();
 
-    typeSearch(view, "  cLaUdE ");
+    typeSearch("  cLaUdE ");
     picker = within(pickerOf());
     expect(picker.getByText("Claude Sonnet")).toBeTruthy();
-    expect(picker.getByText("api.anthropic.com")).toBeTruthy();
+    expect(picker.getByText("Anthropic")).toBeTruthy();
     expect(picker.queryByText("GPT-4o")).toBeNull();
 
-    typeSearch(view, "  oPeNaI ");
+    typeSearch("  oPeNaI ");
     picker = within(pickerOf());
     expect(picker.getAllByRole("radio")).toHaveLength(3);
     expect(picker.queryByText("Claude Sonnet")).toBeNull();
@@ -194,7 +220,7 @@ describe("the default Model picker", () => {
     const onDefault = vi.fn(async () => true);
     const view = renderSection({ onDefault });
     openPicker(view);
-    typeSearch(view, "  missing  ");
+    typeSearch("  missing  ");
 
     const picker = pickerOf();
     expect(picker.querySelector('[role="radiogroup"]')).toBeNull();
@@ -207,19 +233,16 @@ describe("the default Model picker", () => {
     const onDefault = vi.fn(async () => true);
     const view = renderSection({ onDefault });
     const trigger = openPicker(view);
-    await waitFor(() =>
-      expect(document.activeElement).toBe(within(document.body).getByRole("searchbox")),
-    );
+    await waitFor(() => expect(document.activeElement).toBe(pickerSearch()));
 
-    fireEvent.keyDown(within(document.body).getByRole("searchbox"), { key: "Enter" });
+    fireEvent.keyDown(pickerSearch(), { key: "Enter" });
     expect(onDefault).not.toHaveBeenCalled();
 
-    fireEvent.keyDown(within(document.body).getByRole("searchbox"), { key: "ArrowDown" });
+    fireEvent.keyDown(pickerSearch(), { key: "ArrowDown" });
     expect(document.activeElement).toBe(radio("m1"));
     expect(onDefault).not.toHaveBeenCalled();
 
-    const first = radio("m1");
-    fireEvent.keyDown(first, { key: "ArrowDown" });
+    fireEvent.keyDown(radio("m1"), { key: "ArrowDown" });
     expect(document.activeElement).toBe(radio("m3"));
     expect(onDefault).not.toHaveBeenCalled();
 
@@ -234,10 +257,8 @@ describe("the default Model picker", () => {
     await waitFor(() => expect(document.activeElement).toBe(trigger));
 
     openPicker(view);
-    await waitFor(() =>
-      expect(document.activeElement).toBe(within(document.body).getByRole("searchbox")),
-    );
-    fireEvent.keyDown(within(document.body).getByRole("searchbox"), { key: "ArrowUp" });
+    await waitFor(() => expect(document.activeElement).toBe(pickerSearch()));
+    fireEvent.keyDown(pickerSearch(), { key: "ArrowUp" });
     expect(document.activeElement).toBe(radio("m4"));
     expect(onDefault).toHaveBeenCalledTimes(1);
     fireEvent.keyDown(radio("m4"), { key: "Enter" });
@@ -249,12 +270,10 @@ describe("the default Model picker", () => {
     const onDefault = vi.fn(async () => true);
     const view = renderSection({ onDefault });
     openPicker(view);
-    await waitFor(() =>
-      expect(document.activeElement).toBe(within(document.body).getByRole("searchbox")),
-    );
-    typeSearch(view, "  o3  ");
+    await waitFor(() => expect(document.activeElement).toBe(pickerSearch()));
+    typeSearch("  o3  ");
 
-    fireEvent.keyDown(within(document.body).getByRole("searchbox"), { key: "Enter" });
+    fireEvent.keyDown(pickerSearch(), { key: "Enter" });
     await waitFor(() => expect(onDefault).toHaveBeenCalledWith("m3"));
     expect(document.querySelector(".model-picker")).toBeNull();
   });
@@ -262,9 +281,7 @@ describe("the default Model picker", () => {
   it("closes on the first Escape, returns focus, and leaves the next Escape to Settings", async () => {
     const view = renderSection();
     const trigger = openPicker(view);
-    await waitFor(() =>
-      expect(document.activeElement).toBe(within(document.body).getByRole("searchbox")),
-    );
+    await waitFor(() => expect(document.activeElement).toBe(pickerSearch()));
 
     view.escape();
     await waitFor(() => expect(document.querySelector(".model-picker")).toBeNull());
@@ -278,13 +295,9 @@ describe("the default Model picker", () => {
   it("dismisses on an outside press and gives the keyboard back to the trigger", async () => {
     const view = renderSection();
     const trigger = openPicker(view);
-    await waitFor(() =>
-      expect(document.activeElement).toBe(within(document.body).getByRole("searchbox")),
-    );
+    await waitFor(() => expect(document.activeElement).toBe(pickerSearch()));
     const outside = view.getByRole("button", { name: "Outside" });
 
-    // The popover owns the outside press now: it closes and returns the
-    // keyboard to the value that opened it.
     fireEvent.pointerDown(outside);
     await waitFor(() => expect(document.querySelector(".model-picker")).toBeNull());
     await waitFor(() => expect(document.activeElement).toBe(trigger));
@@ -305,23 +318,135 @@ describe("the default Model picker", () => {
   });
 });
 
+describe("connected Providers", () => {
+  it("lists a Provider compactly and expands to its Models", () => {
+    const view = renderSection();
+    const card = view.container.querySelector<HTMLElement>(".provider-card");
+    if (!card) throw new Error("no Provider card");
+    expect(card.textContent).toContain("OpenAI");
+    expect(card.textContent).toContain("3 Models");
+    expect(card.textContent).toContain("Configured");
+    expect(card.querySelector(".model-row__name")).toBeNull();
+
+    fireEvent.click(within(card).getByRole("button", { name: /Models/ }));
+    flush();
+    expect(within(card).getByText("GPT-4o")).toBeTruthy();
+    expect(within(card).getByText("o3")).toBeTruthy();
+  });
+
+  it("keeps the Provider open when a write replaces its record", () => {
+    // A Provider write acknowledges by reading the list again, so the store
+    // hands back fresh objects; the open card must not collapse under the
+    // reader between the write and its answer.
+    const [entries, setEntries] = createSignal(models);
+    const props = defaults();
+    const view = render(() => <ModelSection {...props} models={entries()} />);
+    const card = () => {
+      const found = view.container.querySelector<HTMLElement>(".provider-card");
+      if (!found) throw new Error("no Provider card");
+      return found;
+    };
+    fireEvent.click(within(card()).getByRole("button", { name: /Models/ }));
+    flush();
+    expect(card().querySelector(".model-row")).not.toBeNull();
+
+    setEntries(models.map((entry) => ({ ...entry })));
+    flush();
+    expect(card().querySelector(".model-row")).not.toBeNull();
+  });
+
+  it("sets a Model as the Space default from its row", async () => {
+    const onDefault = vi.fn(async () => true);
+    const view = renderSection({ onDefault });
+    const card = view.container.querySelector<HTMLElement>(".provider-card");
+    if (!card) throw new Error("no Provider card");
+    fireEvent.click(within(card).getByRole("button", { name: /Models/ }));
+    flush();
+    fireEvent.click(within(card).getByRole("button", { name: "Set as default" }));
+    await waitFor(() => expect(onDefault).toHaveBeenCalledWith("m3"));
+  });
+
+  it("opens the one-screen configuration dialog and saves a sparse diff", async () => {
+    const onSet = vi.fn(async () => true);
+    const onReset = vi.fn(async () => true);
+    const view = renderSection({ onSet, onReset });
+    const card = view.container.querySelector<HTMLElement>(".provider-card");
+    if (!card) throw new Error("no Provider card");
+    fireEvent.click(within(card).getByRole("button", { name: /Models/ }));
+    flush();
+    fireEvent.click(within(card).getByRole("button", { name: "Configure GPT-4o" }));
+    flush();
+
+    const dialog = document.querySelector<HTMLElement>(".model-config");
+    if (!dialog) throw new Error("no configuration dialog");
+    expect(dialog.textContent).toContain("Specs");
+    expect(dialog.textContent).toContain("Reasoning");
+    // A value the Admin did not touch keeps inheriting.
+    const context = dialog.querySelector<HTMLInputElement>('input[name="model_context_limit"]');
+    if (!context) throw new Error("no context input");
+    flush(() => fireEvent.input(context, { target: { value: "200000" } }));
+    const save = within(dialog).getByRole("button", { name: "Save changes" }) as HTMLButtonElement;
+    expect(save.disabled).toBe(false);
+    flush(() => fireEvent.click(save));
+    await waitFor(() => expect(onSet).toHaveBeenCalledWith("m1", { context_limit: 200_000 }));
+    expect(onReset).not.toHaveBeenCalled();
+  });
+
+  it("resets an overridden field through the dialog", async () => {
+    const onSet = vi.fn(async () => true);
+    const onReset = vi.fn(async () => true);
+    const customised = models.map((entry) =>
+      entry.id === "m3" ? model("m3", "o3", "p1", { overrides: { context_limit: 64_000 } }) : entry,
+    );
+    const view = renderSection({ models: customised, onSet, onReset });
+    const card = view.container.querySelector<HTMLElement>(".provider-card");
+    if (!card) throw new Error("no Provider card");
+    fireEvent.click(within(card).getByRole("button", { name: /Models/ }));
+    flush();
+    fireEvent.click(within(card).getByRole("button", { name: "Configure o3" }));
+    flush();
+    const dialog = document.querySelector<HTMLElement>(".model-config");
+    if (!dialog) throw new Error("no configuration dialog");
+    expect(within(dialog).getByText("Customized")).toBeTruthy();
+    flush(() =>
+      fireEvent.click(
+        within(dialog).getAllByRole("button", { name: "Reset" })[0] as HTMLButtonElement,
+      ),
+    );
+    flush(() => fireEvent.click(within(dialog).getByRole("button", { name: "Save changes" })));
+    await waitFor(() => expect(onReset).toHaveBeenCalledWith("m3", ["context_limit"]));
+    expect(onSet).not.toHaveBeenCalled();
+  });
+});
+
+describe("quick add", () => {
+  it("offers the catalog's Providers as cards and a custom endpoint", () => {
+    const view = renderSection();
+    const grid = view.container.querySelector<HTMLElement>(".model-quick");
+    if (!grid) throw new Error("no quick add grid");
+    expect(within(grid).getByText("OpenAI")).toBeTruthy();
+    expect(within(grid).getByText("Anthropic")).toBeTruthy();
+    expect(within(grid).getByText("Custom endpoint")).toBeTruthy();
+  });
+});
+
 describe("ModelSection read states", () => {
   it("does not present an unread Provider list as ready-empty", () => {
     const loading = renderSection({ providers: [], providersStatus: "loading" });
-    expect(loading.getByText("Loading…")).toBeTruthy();
+    expect(loading.container.querySelector(".rows__empty")?.textContent).toContain("Loading");
     expect(loading.queryByText("No Provider yet")).toBeNull();
     cleanup();
 
     const ready = renderSection({ providers: [], providersStatus: "ready" });
     expect(ready.getByText("No Provider yet")).toBeTruthy();
-    expect(ready.queryByText("Loading…")).toBeNull();
   });
 
   it("keeps known Providers on a failed read and retries that read", async () => {
     const onRefreshProviders = vi.fn(async () => {});
     const view = renderSection({ providersStatus: "error", onRefreshProviders });
 
-    expect(view.getByText("OpenAI")).toBeTruthy();
+    const cards = view.container.querySelector(".provider-cards");
+    expect(cards?.textContent).toContain("OpenAI");
     expect(view.getByText("This could not be read.")).toBeTruthy();
     fireEvent.click(view.getByRole("button", { name: "Try again" }));
     await waitFor(() => expect(onRefreshProviders).toHaveBeenCalledOnce());
@@ -336,21 +461,11 @@ describe("ModelSection read states", () => {
       onRefreshCatalog,
       onCatalog,
     });
-    fireEvent.click(view.getByRole("button", { name: "Model catalog" }));
+    fireEvent.click(view.getByRole("button", { name: /Model catalog/ }));
     flush();
 
-    expect(view.queryByText("Loading…")).toBeNull();
     fireEvent.click(view.getByRole("button", { name: "Try again" }));
     await waitFor(() => expect(onRefreshCatalog).toHaveBeenCalledOnce());
     expect(onCatalog).not.toHaveBeenCalled();
-  });
-
-  it("uses the neutral working label for a Provider refresh", () => {
-    const view = renderSection({ busy: true });
-    fireEvent.click(view.getAllByRole("button", { name: "Edit" })[0] as HTMLButtonElement);
-    flush();
-
-    expect(view.getByRole("button", { name: "Working…" })).toBeTruthy();
-    expect(view.queryByRole("button", { name: "Refreshing…" })).toBeNull();
   });
 });

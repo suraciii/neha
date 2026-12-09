@@ -172,9 +172,14 @@ First-run Provider setup remains inside the signed-in shell's 720px reading colu
 | --- | --- | --- | --- |
 | Auth card | Standalone single-line bar with Brand and language switch; centered card (440px max), fields, error | Join, sign in, working, error | [AuthShell.tsx](../../ui/src/shared/authentication/AuthShell.tsx) |
 | Setup | In-shell Provider step (720px reading column) with a top-row language switch and portaled help control; no Brand mark, Bot panel, or progress | Working, error, Member read-only | [SetupPage.tsx](../../ui/src/pages/setup/ui/SetupPage.tsx), [HelpPopover.tsx](../../ui/src/shared/ui/HelpPopover/HelpPopover.tsx) |
-| Provider connection | One card with Built-in catalog and Custom endpoint choices; vendor and key, or address, protocol, key, and Model; quiet Advanced and one Connect action; setup keeps its field help in the Setup help control | Chosen way, working, error | [ProviderConnectForm.tsx](../../ui/src/shared/ui/ProviderConnectForm/ProviderConnectForm.tsx), [SetupPage.tsx](../../ui/src/pages/setup/ui/SetupPage.tsx) |
-| Default Model picker | Default Model trigger, portaled popover with search field, Provider groups, and Model rows with the current choice marked | Closed, filtering, empty, selected, unavailable | [ModelSection.tsx](../../ui/src/pages/settings/ui/ModelSection.tsx) |
-| Bot Model picker | Bot Model trigger, portaled popover with search field, Model rows, and inline Thinking selector; choosing a Model keeps the popover open so Thinking can change in the same step | Closed, filtering, empty, selected | [BotModelPicker.tsx](../../ui/src/pages/chat/ui/BotModelPicker.tsx) |
+| Provider connection | One card with Built-in catalog and Custom endpoint choices; catalog mode leads with a searchable grid of vendor cards and a compact chosen-vendor line, then the key and a folded Model summary; custom mode takes address, protocol, key, discovery selection with Select all and Clear, and a manual Model entry; quiet Advanced and one Connect action; setup keeps its field help in the Setup help control | Chosen way, vendor chosen, fetching, discovered, working, error | [ProviderConnectForm.tsx](../../ui/src/shared/ui/ProviderConnectForm/ProviderConnectForm.tsx), [SetupPage.tsx](../../ui/src/pages/setup/ui/SetupPage.tsx) |
+| Space default Model | One summary card: a label, a bordered trigger naming the Model with its compact abilities, a sentence that says who uses it, and the hosted credit bar when a Deployment funds the Space | No default, default chosen, credit low, paused, suspended | [ModelSection.tsx](../../ui/src/pages/settings/ui/ModelSection.tsx) |
+| Default Model picker | A portaled popover from the Space default trigger: search field, Provider groups, and Model rows with the current choice marked | Closed, filtering, empty, selected, unavailable | [ModelSection.tsx](../../ui/src/pages/settings/ui/ModelSection.tsx) |
+| Provider card | A raised hairline card: a 32px monogram, the Provider's name, a success-dot state and Model count, one expand action, and one quiet menu for refresh, key replacement, and removal; the body holds a Model search field and its Model rows | Closed, open, filtering, empty, removing, replacing, working | [ProviderCard.tsx](../../ui/src/pages/settings/ui/settings/ProviderCard.tsx) |
+| Model row | Two lines: display name with default and deprecated badges, then the identifier and one compact capability line (context, image, tools, thinking, rate); a Set as default text action and one gear at the end | Default, deprecated, settable, busy | [ModelRow.tsx](../../ui/src/pages/settings/ui/settings/ModelRow.tsx), [ModelCaps.tsx](../../ui/src/shared/ui/ModelCaps/ModelCaps.tsx) |
+| Model configuration dialog | Medium 520px dialog: identifier and one sentence, then Specs (context and output with presets), Capabilities (image and tool switches), Reasoning (Inherit, Off, Custom levels), and Pricing (free, input, output, cache); Cancel and Save changes, with Restore defaults when an override exists | Ready, customized, reset pending, invalid, working | [ModelConfigDialog.tsx](../../ui/src/pages/settings/ui/ModelConfigDialog.tsx) |
+| Chat Model value | A 28px quiet capsule under the composer naming the Model and thinking level; the owner opens the Model chooser in place, another reader sees the value without a control | Owner, shared read-only, unavailable, refused | [ChatModelValue.tsx](../../ui/src/pages/chat/ui/ChatModelValue.tsx) |
+| Bot Model picker | A 420px single-column portaled popover: search field, the Space default row, Provider groups, and Model rows with two-line name and capability line; the chosen Model's thinking levels sit at the foot as one segmented row; choosing a Model keeps the popover open so a level can change in the same step | Closed, filtering, empty, selected, no levels | [BotModelPicker.tsx](../../ui/src/pages/chat/ui/BotModelPicker.tsx) |
 | Roster | The Space chip (the desktop app's picker trigger, or the Hosted Space's quiet menu), the New menu behind the plus, Search entry, Chat rows followed by a quiet Groups heading and Group rows, Boards and All Tasks entries, Plugins row, account menu | Empty, selected, waiting, working, unread; Hosted menu closed, open, joining | [Roster.tsx](../../ui/src/app/shell/Roster.tsx), [HostedSpaceChip.tsx](../../ui/src/app/shell/HostedSpaceChip.tsx) |
 | Roster row | Bot picture, name, time, and the quiet **…** control (revealed on hover or keyboard focus in place of the time on desktop, kept visible on a phone), plus one line for Chat state or latest Message preview; long press opens the row's menu; an unavailable row offers neither **…** nor a menu | Idle, selected, waiting, working, unread, no longer available | [Roster.tsx](../../ui/src/app/shell/Roster.tsx) |
 | Bot row menu | Details, Mute or Unmute, Set as Primary Bot, a hairline, then Delete in the danger ink | Closed, open | [Roster.tsx](../../ui/src/app/shell/Roster.tsx) |
@@ -277,6 +282,24 @@ The picker opens above the Models section while the Settings dialog stays behind
 - Opening moves focus to search. Escape or choosing a Model closes the picker and returns focus to the Default Model control.
 - Escape closes only the picker first; the next Escape closes the Settings dialog.
 - Each Model row has a 40px minimum touch target.
+
+#### Provider cards, Model rows, and the Model configuration dialog
+
+The Models section is a workbench of cards, not a form. A Provider card uses a 32px `--sunken` monogram at `--r-sm`, a 14px medium name, a 13px `--ink-4` state line, one expand action, and one quiet menu.
+
+The body keeps one search field with its mark at the start and one row per Model.
+
+A Model row carries two lines: a 14px medium display name with the standard Badge for default and deprecated, then the identifier in `--font-mono` at 13px beside one `ModelCaps` line.
+
+The capability line uses the same marks everywhere: the short context (`200K`, `1M`), a 14px icon for image reading, a 14px wrench for tool calling, a 14px sparkle for thinking, and the rate from the same formatter. A capability the Model lacks is left out rather than crossed out.
+
+The gear opens the Model configuration dialog, which uses the medium 520px dialog and the standard foot. Its sections are hairline-separated, its headings are 13px semibold `--ink-3`, and the two-column field grid collapses to one column at 560px. The dialog is the only surface that edits a Model's resolved fields.
+
+#### Adding a Provider
+
+The Models section and first run both open the shared connection card. Before a vendor is chosen, catalog mode shows one search field over a grid of `vendor-card`s: the popular directory first, and the rest once a search names them.
+
+Each card is a raised hairline surface with a 32px monogram, the vendor's name, and its Model count; the custom endpoint is the last card with a plus mark. A chosen vendor collapses to one summary line with **Change Provider**, so the key is never asked for twice on one screen.
 
 #### Account section
 

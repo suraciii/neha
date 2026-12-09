@@ -7,6 +7,15 @@
 const FOCUSABLE =
   'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])';
 
+// A modal may open another modal above itself, such as Settings opening one
+// Model's configuration. The nested dialog holds its own keyboard, so the
+// surface underneath must not pull the focus back into itself.
+function inNestedDialog(node: Node | null, panel: HTMLElement | undefined): boolean {
+  const element = node instanceof Element ? node : (node?.parentElement ?? null);
+  const dialog = element?.closest<HTMLElement>(".dialog");
+  return dialog !== null && dialog !== undefined && dialog.isConnected && dialog !== panel;
+}
+
 // An open portaled popover renders above the modal that opened it, so its
 // controls are part of that surface's keyboard, not a stray focus outside it.
 function inOwnedPopover(node: Node | null, panel: HTMLElement | undefined): boolean {
@@ -54,6 +63,7 @@ export function holdFocusIn(trap: FocusTrap): () => void {
     }
     const panel = trap.panel();
     const active = document.activeElement;
+    if (inNestedDialog(active, panel)) return;
     if (inOwnedPopover(active, trap.panel())) return;
     const inside = panel !== undefined && active instanceof Node && panel.contains(active);
     if (!inside) {
@@ -73,6 +83,7 @@ export function holdFocusIn(trap: FocusTrap): () => void {
     const panel = trap.panel();
     const target = event.target;
     if (!panel?.isConnected || !(target instanceof Node) || panel.contains(target)) return;
+    if (inNestedDialog(target, panel)) return;
     if (inOwnedPopover(target, panel)) return;
     (trap.fallback() ?? focusable()[0])?.focus();
   }

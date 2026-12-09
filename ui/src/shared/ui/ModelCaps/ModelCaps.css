@@ -1,0 +1,39 @@
+@layer primitives {
+  /* The compact capability line under a Model's name: one 13px row of context,
+     capability marks, and the rate. It never wraps; a narrow surface clips it
+     rather than growing a second line of noise. */
+  .model-caps {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    overflow: hidden;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    font-weight: 400;
+    white-space: nowrap;
+  }
+
+  .model-caps__text {
+    flex: none;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .model-caps__rate {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .model-caps__mark {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    color: var(--ink-4);
+  }
+
+  .model-caps__mark .icon {
+    width: 14px;
+    height: 14px;
+  }
+}

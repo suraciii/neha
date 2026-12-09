@@ -285,6 +285,10 @@ describe("App startup", () => {
     const view = renderApp();
 
     await waitFor(() => expect(element(view, 'input[name="base_url"]')).toBeTruthy());
+    // A custom endpoint asks for its Model explicitly; the manual entry is a
+    // disclosure, so the first run opens it before naming the Model.
+    flush(() => fireEvent.click(button(view, "Enter Model IDs manually")));
+    await waitFor(() => expect(element(view, 'input[name="model"]')).toBeTruthy());
     flush(() => {
       fireEvent.input(element(view, 'input[name="base_url"]'), {
         target: { value: "http://127.0.0.1:8000/v1" },

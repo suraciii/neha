@@ -88,6 +88,123 @@
     gap: var(--sp-3);
   }
 
+  /* The catalog's vendor chooser: a search over a grid of real controls, then
+     one compact line once a vendor is chosen. */
+
+  .provider-catalog {
+    display: grid;
+    gap: var(--sp-2);
+  }
+
+  .provider-catalog__label {
+    margin: var(--sp-1) 0 0;
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    font-weight: 500;
+  }
+
+  .provider-catalog__grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+    gap: var(--sp-2);
+  }
+
+  .provider-catalog__card {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: center;
+    gap: 2px var(--sp-2);
+    min-width: 0;
+    min-height: var(--h-ctl-md);
+    padding: var(--sp-2) var(--sp-3);
+    border: 1px solid var(--line);
+    border-radius: var(--r-md);
+    background: var(--raised);
+    color: var(--ink);
+    font: inherit;
+    text-align: start;
+    cursor: pointer;
+  }
+
+  .provider-catalog__card:hover {
+    border-color: var(--line-strong);
+  }
+
+  .provider-catalog__card[aria-pressed="true"] {
+    border-color: var(--line-strong);
+    background: var(--accent-soft);
+  }
+
+  .provider-catalog__card .provider-mark {
+    grid-row: span 2;
+  }
+
+  .provider-catalog__card-name {
+    min-width: 0;
+    font-size: var(--text-md);
+    font-weight: 500;
+    overflow-wrap: anywhere;
+  }
+
+  .provider-catalog__card-meta {
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+  }
+
+  .provider-catalog__picked {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-2);
+  }
+
+  .provider-catalog__picked-name {
+    min-width: 0;
+    font-size: var(--text-md);
+    font-weight: 500;
+    overflow-wrap: anywhere;
+  }
+
+  .provider-catalog__picked-meta {
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+  }
+
+  .provider-catalog__picked .link-btn {
+    margin-inline-start: auto;
+  }
+
+  /* The preview starts as one summary line; its Model list is a disclosure. */
+
+  .provider-preview__summary {
+    margin: 0;
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    line-height: 1.5;
+  }
+
+  .provider-preview__tools {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-3);
+  }
+
+  .provider-preview__tools .link-btn:disabled {
+    color: var(--ink-4);
+    cursor: default;
+  }
+
+  .provider-manual {
+    display: grid;
+    gap: var(--sp-2);
+  }
+
+  .provider-connect__error {
+    display: grid;
+    gap: 2px;
+  }
+
   /* The catalog connection fields, shared by Settings and first run. */
 
   .provider-connect {

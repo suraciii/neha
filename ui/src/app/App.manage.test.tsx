@@ -13,11 +13,13 @@ import {
   choose,
   drain,
   element,
+  ensureModelPicker,
   field,
   maybeButton,
   memoryOf,
   memoryPanel,
   memoryRow,
+  modelPicker,
   modelTrigger,
   occurrences,
   openaiPreview,
@@ -27,11 +29,17 @@ import {
   openBots,
   openBotTab,
   openChat,
+  openModelPicker,
   openOtherBot,
   openProvider,
   openSettings,
   openSettingsSection,
   openSettingsSurface,
+  pickerRadio,
+  pickerRow,
+  pickerRows,
+  pickModel,
+  pickThinking,
   plain,
   press,
   quiet,
@@ -41,6 +49,8 @@ import {
   sends,
   settingsSection,
   thinker,
+  thinkingItem,
+  thinkingItems,
   type,
   useView,
   type View,
@@ -51,76 +61,72 @@ vi.mock("@/shared/api", async (importOriginal) => ({
   Commands: (await import("@/test/fakeSpace")).FakeCommands,
 }));
 
-// A Model metadata row's Override and Reset controls sit beside the field they
-// act on, so their visible words carry the action alone. Their accessible name
-// still says which field they act on, and this finds that one control.
-function fieldButton(view: View, action: "Override" | "Reset", field: string): HTMLButtonElement {
-  const found = [...view.container.querySelectorAll<HTMLButtonElement>("button")].find((known) =>
-    (known.getAttribute("aria-label") ?? "").startsWith(`${action} ${field} for `),
+// One Model's configuration is a portaled dialog: its fields live beside the
+// rendered view. These open it from the row's own gear and read or write it.
+function configDialog(): HTMLElement {
+  const dialog = document.querySelector<HTMLElement>(".dialog.model-config");
+  if (!dialog) throw new Error("no Model configuration dialog");
+  return dialog;
+}
+
+function openModelConfig(view: View, name: string) {
+  const row = Array.from(view.container.querySelectorAll<HTMLElement>(".model-row")).find(
+    (known) => known.querySelector(".model-row__name")?.textContent === name,
   );
-  if (!found) throw new Error(`no ${action} ${field} button in the view`);
+  if (!row) throw new Error(`no ${name} Model row in the view`);
+  const open = row.querySelector<HTMLButtonElement>('[aria-label^="Configure "]');
+  if (!open) throw new Error(`no Configure control on the ${name} Model row`);
+  flush(() => fireEvent.click(open));
+}
+
+function configField<T extends HTMLElement>(name: string): T {
+  const found = configDialog().querySelector<T>(`[name="${name}"]`);
+  if (!found) throw new Error(`no [name="${name}"] in the Model configuration dialog`);
   return found;
 }
 
-function maybeFieldButton(
-  view: View,
-  action: "Override" | "Reset",
-  field: string,
-): HTMLButtonElement | undefined {
-  return [...view.container.querySelectorAll<HTMLButtonElement>("button")].find((known) =>
-    (known.getAttribute("aria-label") ?? "").startsWith(`${action} ${field} for `),
+function configType(name: string, value: string) {
+  flush();
+  fireEvent.input(configField<HTMLInputElement>(name), { target: { value } });
+  flush();
+}
+
+function configButton(label: string): HTMLButtonElement {
+  const found = Array.from(configDialog().querySelectorAll<HTMLButtonElement>("button")).find(
+    (known) => known.textContent?.trim() === label,
   );
+  if (!found) throw new Error(`no ${label} button in the Model configuration dialog`);
+  return found;
 }
 
-// The Model chooser is a portaled popover: its rows live beside the rendered
-// view, in the document, not inside the view's container. These helpers read
-// that surface and keep it open so a Model and a thinking level can be chosen
-// in the same step.
-function modelPicker(): HTMLElement | null {
-  return document.querySelector<HTMLElement>(".bot-model__picker");
+function configSave() {
+  flush(() => fireEvent.click(configButton("Save changes")));
 }
 
-function openModelPicker(view: View): HTMLElement {
-  flush(() => fireEvent.click(modelTrigger(view)));
-  const picker = modelPicker();
-  if (!picker) throw new Error("the Model chooser did not open");
-  return picker;
-}
-
-function ensureModelPicker(view: View): HTMLElement {
-  return modelPicker() ?? openModelPicker(view);
-}
-
-function pickerRows(picker: HTMLElement, side: "models" | "thinking"): HTMLLabelElement[] {
-  return Array.from(
-    picker.querySelectorAll<HTMLLabelElement>(`.bot-model__list--${side} .bot-model__row`),
+// A Provider's maintenance actions live in its card's menu. The menu is a
+// portaled popover, so its items live beside the rendered view.
+function providerAction(view: View, name: string, label: string) {
+  const card = Array.from(view.container.querySelectorAll<HTMLElement>(".provider-card")).find(
+    (known) => known.querySelector(".provider-card__name")?.textContent === name,
   );
+  if (!card) throw new Error(`no ${name} Provider card in the view`);
+  const trigger = card.querySelector<HTMLButtonElement>('[aria-label="Provider actions"]');
+  if (!trigger) throw new Error(`no Provider actions menu on the ${name} card`);
+  flush(() => fireEvent.click(trigger));
+  const item = Array.from(document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')).find(
+    (known) => known.textContent?.trim() === label,
+  );
+  if (!item) throw new Error(`no ${label} item in the Provider menu`);
+  flush(() => fireEvent.click(item));
 }
 
-function pickerRow(picker: HTMLElement, name: string): HTMLLabelElement {
-  const row = pickerRows(picker, "models")
-    .concat(pickerRows(picker, "thinking"))
-    .find((known) => known.querySelector(".bot-model__name")?.textContent?.trim() === name);
-  if (!row) throw new Error(`no ${name} row in the Model chooser`);
-  return row;
-}
-
-// The native radio the row's label wraps: a press on it is what chooses the
-// row, and its checked state is what the chooser shows.
-function pickerRadio(row: HTMLElement): HTMLInputElement {
-  const radio = row.querySelector<HTMLInputElement>('input[type="radio"]');
-  if (!radio) throw new Error("the Model chooser row holds no radio");
-  return radio;
-}
-
-// Opens the chooser when it is closed and picks a Model or a thinking level by
-// its visible name; a choice keeps the chooser open for the next one.
-function pickModel(view: View, name: string) {
-  flush(() => fireEvent.click(pickerRadio(pickerRow(ensureModelPicker(view), name))));
-}
-
-function pickThinking(view: View, name: string) {
-  flush(() => fireEvent.click(pickerRadio(pickerRow(ensureModelPicker(view), name))));
+// One catalog vendor card in the Add Provider form.
+function vendorCard(view: View, name: string): HTMLButtonElement {
+  const card = Array.from(
+    view.container.querySelectorAll<HTMLButtonElement>(".provider-catalog__card"),
+  ).find((known) => known.querySelector(".provider-catalog__card-name")?.textContent === name);
+  if (!card) throw new Error(`no ${name} vendor card in the view`);
+  return card;
 }
 
 // The default Model's chooser is a portaled popover too.
@@ -252,13 +258,13 @@ describe("App management", () => {
     // that cannot call tools cannot be chosen.
     const picker = openModelPicker(view);
     expect(picker.querySelector(".bot-model__group")?.textContent).toBe("manual");
-    const models = pickerRows(picker, "models");
+    const models = pickerRows(picker);
     expect(models).toHaveLength(3);
     expect(models[0]?.textContent).toContain("Follow Space default");
     expect(models[1]?.textContent).toContain("Atlas");
-    expect(models[1]?.textContent).toContain("Context 400K");
-    expect(models[1]?.textContent).toContain("images");
-    expect(models[1]?.textContent).toContain("tools");
+    expect(models[1]?.querySelector(".model-caps")?.textContent).toContain("400K");
+    expect(models[1]?.querySelector('[aria-label="Reads images"]')).toBeTruthy();
+    expect(models[1]?.querySelector('[aria-label="Calls tools"]')).toBeTruthy();
     expect(pickerRadio(models[2]!).disabled).toBe(true);
     expect(models[2]?.getAttribute("title")).toBe("Cannot call tools");
 
@@ -274,10 +280,10 @@ describe("App management", () => {
     await waitFor(() => expect(modelTrigger(view).disabled).toBe(false));
 
     const thinking = ensureModelPicker(view);
-    const levels = pickerRows(thinking, "thinking");
+    const levels = thinkingItems(thinking);
     expect(levels).toHaveLength(4);
     expect(levels[0]?.textContent).toContain("Follow default");
-    flush(() => fireEvent.click(pickerRadio(pickerRow(thinking, "Medium"))));
+    flush(() => fireEvent.click(thinkingItem(thinking, "Medium")));
     await waitFor(() => expect(space.updates).toHaveLength(2));
     expect(space.updates[1]).toMatchObject({ bot: "b1", thinking: "medium" });
     await waitFor(() => expect(modelTrigger(view).textContent).toContain("Atlas · Medium"));
@@ -304,13 +310,13 @@ describe("App management", () => {
 
     await waitFor(() => expect(modelTrigger(view).textContent).toBe("Space default · runs at Low"));
     const picker = openModelPicker(view);
-    const rows = pickerRows(picker, "models");
+    const rows = pickerRows(picker);
     expect(rows).toHaveLength(3);
     expect(rows[1]?.textContent).toContain("Atlas");
-    expect(rows[2]?.textContent).toContain("no images");
+    expect(rows[2]?.querySelector('[aria-label="Reads images"]')).toBeNull();
     expect(rows[2]?.textContent).toContain("deprecated");
-    expect(rows[2]?.textContent).toContain("metadata unavailable");
-    expect(pickerRows(picker, "thinking")[0]?.textContent).toContain("runs at Low");
+    expect(thinkingItem(picker, "Follow default").getAttribute("aria-pressed")).toBe("true");
+    expect(picker.querySelector(".bot-model__effort-note")?.textContent).toContain("runs at Low");
     expect(space.updates).toEqual([]);
   });
 
@@ -348,7 +354,7 @@ describe("App management", () => {
     const search = picker.querySelector<HTMLInputElement>(".bot-model__search");
     if (!search) throw new Error("no Model search field");
     const modelNames = () =>
-      pickerRows(picker, "models")
+      pickerRows(picker)
         .slice(1)
         .map((row) => row.querySelector(".bot-model__name")?.textContent ?? "");
 
@@ -367,7 +373,7 @@ describe("App management", () => {
     expect(picker.querySelector('[role="status"]')?.textContent).toBe("No matches for “missing”.");
   });
 
-  it("closes the Model chooser on an outside press or Done", async () => {
+  it("closes the Model chooser on an outside press", async () => {
     space.models = [thinker];
     const view = await openBots();
     await openBotTab(view, "info");
@@ -376,14 +382,6 @@ describe("App management", () => {
     flush(() => fireEvent.pointerDown(document.body));
     await waitFor(() => expect(modelPicker()).toBeNull());
     await waitFor(() => expect(document.activeElement).toBe(modelTrigger(view)));
-
-    const picker = openModelPicker(view);
-    const done = Array.from(picker.querySelectorAll<HTMLButtonElement>("button")).find(
-      (known) => known.textContent === "Done",
-    );
-    if (!done) throw new Error("no Done control in the Model chooser");
-    flush(() => fireEvent.click(done));
-    await waitFor(() => expect(modelPicker()).toBeNull());
   });
 
   it("keeps only a level the newly chosen Model accepts", async () => {
@@ -1154,12 +1152,13 @@ describe("App management", () => {
 
     expect(element(view, ".side-empty__title").textContent).toBe("No Provider yet");
     // The form is one action under the list, never a form that sits open.
-    expect(view.container.querySelector('[name="vendor"]')).toBeNull();
+    expect(view.container.querySelector(".provider-connect")).toBeNull();
     press(view, "Add Provider");
-    await waitFor(() => expect(field<HTMLSelectElement>(view, "vendor")).toBeTruthy());
-    const vendors = field<HTMLSelectElement>(view, "vendor");
-    expect(vendors.options).toHaveLength(2);
-    expect(vendors.options[1]?.textContent).toBe("OpenAI");
+    // Choosing a Provider is a card, never a protocol question asked first.
+    await waitFor(() =>
+      expect(view.container.querySelector(".provider-catalog__card")).toBeTruthy(),
+    );
+    expect(vendorCard(view, "OpenAI").textContent).toContain("12 Models");
 
     // The primary never reads as broken: pressing it empty says what it needs.
     press(view, "Connect Provider");
@@ -1167,7 +1166,7 @@ describe("App management", () => {
       expect(element(view, ".field__error").textContent).toContain("Choose a Provider"),
     );
     expect(space.connects).toHaveLength(0);
-    choose(view, "vendor", "openai");
+    flush(() => fireEvent.click(vendorCard(view, "OpenAI")));
     type(view, "api_key", "sk-test");
     expect(button(view, "Connect Provider").disabled).toBe(false);
 
@@ -1182,7 +1181,7 @@ describe("App management", () => {
     // The new Provider is listed under the name a reader knows, and the key is
     // never shown again: the form it was typed into is gone.
     await waitFor(() =>
-      expect(element(view, ".provider-line__name").textContent).toContain("OpenAI"),
+      expect(element(view, ".provider-card__name").textContent).toContain("OpenAI"),
     );
     await waitFor(() => expect(view.container.querySelector('[name="api_key"]')).toBeNull());
     await waitFor(() =>
@@ -1197,8 +1196,10 @@ describe("App management", () => {
     const view = await openSettings();
 
     press(view, "Add Provider");
-    await waitFor(() => expect(field<HTMLSelectElement>(view, "vendor")).toBeTruthy());
-    choose(view, "vendor", "openai");
+    await waitFor(() =>
+      expect(view.container.querySelector(".provider-catalog__card")).toBeTruthy(),
+    );
+    flush(() => fireEvent.click(vendorCard(view, "OpenAI")));
     type(view, "api_key", "sk-bad");
     press(view, "Connect Provider");
 
@@ -1218,11 +1219,20 @@ describe("App management", () => {
     const view = await openSettings();
 
     press(view, "Add Provider");
-    choose(view, "vendor", "openai");
-    await waitFor(() => expect(element(view, ".provider-preview")).toBeTruthy());
+    await waitFor(() =>
+      expect(view.container.querySelector(".provider-catalog__card")).toBeTruthy(),
+    );
+    flush(() => fireEvent.click(vendorCard(view, "OpenAI")));
+    await waitFor(() =>
+      expect(element(view, ".provider-preview__summary").textContent).toContain(
+        "Will connect 2 Models · Default: Atlas",
+      ),
+    );
     const preview = element(view, ".provider-preview");
-    expect(preview.textContent).toContain("Inherited from the catalog");
-    expect(preview.textContent).toContain("OpenAI · 2 Models · Default: Atlas");
+    // The Models stay a disclosure, not the default reading.
+    expect(preview.querySelector(".provider-preview__list")).toBeNull();
+    flush(() => fireEvent.click(button(view, "View Models")));
+    await waitFor(() => expect(preview.querySelector(".provider-preview__list")).not.toBeNull());
     expect(preview.textContent).toContain("Atlas Pro");
     expect(preview.textContent).toContain("Context 400,000 · Max output 128,000");
     expect(preview.textContent).toContain("images · tools · Thinking Low · High");
@@ -1269,6 +1279,7 @@ describe("App management", () => {
     press(view, "Custom endpoint");
     type(view, "base_url", "https://proxy.example/v1");
     type(view, "api_key", "sk-preview");
+    press(view, "Advanced");
     choose(view, "metadata_vendor", "openai");
     expect(view.container.textContent).toContain(
       "Only this field inherits catalog metadata. The client never sniffs the URL.",
@@ -1290,11 +1301,8 @@ describe("App management", () => {
     expect(space.providerAdds).toEqual([]);
 
     flush(() => fireEvent.click(field<HTMLInputElement>(view, "discover_endpoint-atlas")));
-    press(view, "Use selected Models");
-    await waitFor(() =>
-      expect(element(view, ".provider-preview").textContent).toContain("Selected Models"),
-    );
-    press(view, "Connect Provider");
+    expect(button(view, "Connect the 1 selected Models")).toBeTruthy();
+    press(view, "Connect the 1 selected Models");
     await waitFor(() => expect(space.providerAdds).toHaveLength(1));
     expect(space.providerAdds[0]).toEqual({
       protocol: "chat_completions",
@@ -1338,29 +1346,42 @@ describe("App management", () => {
     const view = await openSettings();
     openProvider(view, "OpenAI");
 
-    const marks = () => element(view, ".model-line__text .model-marks").textContent;
-    expect(marks()).toContain("catalog");
-    expect(marks()).toContain("default");
-    flush(() => fireEvent.click(button(view, "Model metadata")));
-    expect(view.container.querySelector('[name="override_context_limit"]')).toBeNull();
-    flush(() => fireEvent.click(fieldButton(view, "Override", "Context limit")));
-    type(view, "override_context_limit", "256000");
-    press(view, "Save");
+    // The row is one line: the Model's name, what it can do, and the controls
+    // that open its configuration.
+    const row = () =>
+      Array.from(view.container.querySelectorAll<HTMLElement>(".model-row")).find(
+        (known) => known.querySelector(".model-row__name")?.textContent === "Atlas Pro",
+      );
+    expect(row()?.querySelector(".model-caps")?.textContent).toContain("400K");
+    expect(row()?.querySelector(".badge--default")?.textContent).toBe("default");
+
+    openModelConfig(view, "Atlas Pro");
+    expect(configField<HTMLInputElement>("model_context_limit").value).toBe("400000");
+    expect(configDialog().querySelector(".model-config__reset")).toBeNull();
+    configType("model_context_limit", "256000");
+    configSave();
     await waitFor(() => expect(space.modelSets).toHaveLength(1));
     expect(space.modelSets[0]).toEqual({
       model: "m1",
       overrides: { context_limit: 256_000 },
     });
-    await waitFor(() => expect(marks()).toContain("custom"));
     expect(space.models[0]?.max_output).toBe(128_000);
 
-    flush(() => fireEvent.click(button(view, "Model metadata")));
-    flush(() => fireEvent.click(fieldButton(view, "Reset", "Context limit")));
+    // One field's Reset marks it for clearing; Save sends the reset alone.
+    await waitFor(() => expect(document.querySelector(".model-config")).toBeNull());
+    await waitFor(() => expect(element(view, ".settings").getAttribute("aria-busy")).toBe("false"));
+    // Choosing a Model re-reads the Provider list, so the card that held the
+    // row opens again before the next edit.
+    openProvider(view, "OpenAI");
+    await waitFor(() => expect(row()?.querySelector(".model-caps")?.textContent).toContain("256K"));
+    openModelConfig(view, "Atlas Pro");
+    flush(() => fireEvent.click(configButton("Reset")));
+    expect(configButton("Reset").getAttribute("aria-pressed")).toBe("true");
+    expect(configField<HTMLInputElement>("model_context_limit").disabled).toBe(true);
+    configSave();
     await waitFor(() => expect(space.modelResets).toHaveLength(1));
     expect(space.modelResets[0]).toEqual({ model: "m1", fields: ["context_limit"] });
-    await waitFor(() => expect(marks()).toContain("catalog"));
-    expect(marks()).not.toContain("custom");
-    expect(space.models[0]?.context_limit).toBe(400_000);
+    await waitFor(() => expect(space.models[0]?.context_limit).toBe(400_000));
   });
 
   it("keeps the default Model's tools switch on", async () => {
@@ -1370,15 +1391,20 @@ describe("App management", () => {
     space.models = [thinker];
     const view = await openSettings();
     openProvider(view, "manual");
-    flush(() => fireEvent.click(button(view, "Model metadata")));
-    flush(() => fireEvent.click(fieldButton(view, "Override", "Tools")));
+    openModelConfig(view, "Atlas");
 
-    expect(field<HTMLInputElement>(view, "override_tools").disabled).toBe(true);
-    expect(button(view, "Save").disabled).toBe(true);
-    expect(view.container.textContent).toContain(
+    const tools = configField<HTMLInputElement>("model_tools");
+    expect(tools.disabled).toBe(true);
+    expect(tools.checked).toBe(true);
+    expect(configDialog().textContent).toContain(
       "The default Model must call tools, so this switch stays on.",
     );
+    // With nothing changed there is nothing to send: the switch it shows is
+    // the Space's own value, not an override the Admin stated.
+    configSave();
+    await drain();
     expect(space.modelSets).toEqual([]);
+    expect(space.modelResets).toEqual([]);
   });
 
   it("sends a disabled thinking override and resets it to inheritance", async () => {
@@ -1388,10 +1414,9 @@ describe("App management", () => {
     space.models = [thinker];
     const view = await openSettings();
     openProvider(view, "manual");
-    flush(() => fireEvent.click(button(view, "Model metadata")));
-    flush(() => fireEvent.click(fieldButton(view, "Override", "Thinking")));
-    choose(view, "override_thinking", "disabled");
-    press(view, "Save");
+    openModelConfig(view, "Atlas");
+    flush(() => fireEvent.click(configButton("Off")));
+    configSave();
 
     await waitFor(() => expect(space.modelSets).toHaveLength(1));
     expect(space.modelSets[0]).toEqual({
@@ -1399,14 +1424,16 @@ describe("App management", () => {
       overrides: { thinking: { mode: "disabled" } },
     });
     await waitFor(() => expect(space.models[0]?.thinking).toBeNull());
-    await waitFor(() => {
-      if (!maybeFieldButton(view, "Reset", "Thinking")) {
-        const metadata = maybeButton(view, "Model metadata");
-        if (metadata?.getAttribute("aria-expanded") === "false") fireEvent.click(metadata);
-      }
-      expect(maybeFieldButton(view, "Reset", "Thinking")).toBeTruthy();
-    });
-    flush(() => fireEvent.click(fieldButton(view, "Reset", "Thinking")));
+    // The save closes the dialog; the next edit waits for the section to take
+    // the answer so its row is a control again.
+    await waitFor(() => expect(document.querySelector(".model-config")).toBeNull());
+    await waitFor(() => expect(element(view, ".settings").getAttribute("aria-busy")).toBe("false"));
+    openProvider(view, "manual");
+    await waitFor(() => expect(element(view, ".model-row__name").textContent).toBe("Atlas"));
+    openModelConfig(view, "Atlas");
+    await waitFor(() => expect(configDialog().querySelector(".model-config__reset")).toBeTruthy());
+    flush(() => fireEvent.click(configButton("Reset")));
+    configSave();
     await waitFor(() => expect(space.modelResets).toEqual([{ model: "m1", fields: ["thinking"] }]));
   });
 
@@ -1415,7 +1442,7 @@ describe("App management", () => {
     const view = await openSettings();
 
     press(view, "Add Provider");
-    await waitFor(() => expect(field<HTMLSelectElement>(view, "vendor")).toBeTruthy());
+    await waitFor(() => expect(button(view, "Custom endpoint")).toBeTruthy());
     expect(button(view, "Built-in catalog").getAttribute("aria-pressed")).toBe("true");
     press(view, "Custom endpoint");
     await waitFor(() => expect(field<HTMLInputElement>(view, "base_url")).toBeTruthy());
@@ -1423,6 +1450,8 @@ describe("App management", () => {
     type(view, "base_url", "https://models.example/v1");
     choose(view, "protocol", "openai_responses");
     type(view, "api_key", "sk-settings");
+    press(view, "Enter Model IDs manually");
+    await waitFor(() => expect(field<HTMLInputElement>(view, "model")).toBeTruthy());
     type(view, "model", "manual-model");
     press(view, "Advanced");
     type(view, "context_limit", "200000");
@@ -1452,7 +1481,7 @@ describe("App management", () => {
     // the one default instead of leaving the previous default in place.
     await waitFor(() =>
       expect(
-        Array.from(view.container.querySelectorAll(".provider-line__name")).some((known) =>
+        Array.from(view.container.querySelectorAll(".provider-card__name")).some((known) =>
           known.textContent?.includes("models.example"),
         ),
       ).toBe(true),
@@ -1466,14 +1495,12 @@ describe("App management", () => {
       expect(element(view, ".settings-models__note").textContent).toBe("Provider added."),
     );
     openProvider(view, "models.example");
-    await waitFor(() =>
-      expect(element(view, ".model-line__name").textContent).toBe("manual-model"),
-    );
+    await waitFor(() => expect(element(view, ".model-row__name").textContent).toBe("manual-model"));
 
     // The form that held the key is gone, and the key is not part of the row.
     await waitFor(() => expect(view.container.querySelector(".provider-connect")).toBeNull());
     expect(view.container.querySelector('[name="api_key"]')).toBeNull();
-    expect(element(view, ".provider-open").textContent).not.toContain("sk-settings");
+    expect(element(view, ".provider-card").textContent).not.toContain("sk-settings");
   });
 
   it("closes the custom Provider form on Cancel in Settings", async () => {
@@ -1481,7 +1508,7 @@ describe("App management", () => {
     const view = await openSettings();
 
     press(view, "Add Provider");
-    await waitFor(() => expect(field<HTMLSelectElement>(view, "vendor")).toBeTruthy());
+    await waitFor(() => expect(button(view, "Custom endpoint")).toBeTruthy());
     press(view, "Custom endpoint");
     await waitFor(() => expect(field<HTMLInputElement>(view, "base_url")).toBeTruthy());
     type(view, "base_url", "https://cancelled.example/v1");
@@ -1495,8 +1522,10 @@ describe("App management", () => {
     expect(view.container.textContent).not.toContain("sk-cancelled");
 
     press(view, "Add Provider");
-    await waitFor(() => expect(field<HTMLSelectElement>(view, "vendor")).toBeTruthy());
-    expect(field<HTMLSelectElement>(view, "vendor").value).toBe("");
+    await waitFor(() => expect(button(view, "Custom endpoint")).toBeTruthy());
+    expect(button(view, "Built-in catalog").getAttribute("aria-pressed")).toBe("true");
+    press(view, "Custom endpoint");
+    await waitFor(() => expect(field<HTMLInputElement>(view, "base_url")).toBeTruthy());
     expect(field<HTMLInputElement>(view, "api_key").value).toBe("");
   });
 
@@ -1505,20 +1534,19 @@ describe("App management", () => {
     const view = await openSettings();
     await waitFor(() => expect(space.asked).toContain("catalog_list"));
     press(view, "Add Provider");
-    await waitFor(() => expect(field<HTMLSelectElement>(view, "vendor")).toBeTruthy());
-    expect(field<HTMLSelectElement>(view, "vendor").options).toHaveLength(2);
-    expect(field<HTMLSelectElement>(view, "vendor").options[1]?.textContent).toBe("Old Vendor");
+    await waitFor(() => expect(vendorCard(view, "Old Vendor")).toBeTruthy());
 
     // The refresh answers with a new directory. The form already on screen
     // must read that directory rather than keeping the old one it opened on.
     space.vendors = [openaiVendor];
-    press(view, "Model catalog");
-    flush();
     press(view, "Refresh catalog");
     await waitFor(() => expect(space.catalogRefreshes).toBe(1));
-    await waitFor(() =>
-      expect(field<HTMLSelectElement>(view, "vendor").options[1]?.textContent).toBe("OpenAI"),
-    );
+    await waitFor(() => expect(vendorCard(view, "OpenAI")).toBeTruthy());
+    expect(
+      Array.from(view.container.querySelectorAll(".provider-catalog__card-name")).some(
+        (known) => known.textContent === "Old Vendor",
+      ),
+    ).toBe(false);
     const refreshedAt = space.asked.indexOf("catalog_refresh");
     expect(space.asked.slice(refreshedAt + 1)).toContain("catalog_list");
     await waitFor(() => expect(element(view, ".dialog__note").textContent).toBe("Catalog updated"));
@@ -1529,18 +1557,17 @@ describe("App management", () => {
     const view = await openSettings();
     await waitFor(() => expect(space.asked).toContain("catalog_list"));
     press(view, "Add Provider");
-    await waitFor(() => expect(field<HTMLSelectElement>(view, "vendor")).toBeTruthy());
-    expect(field<HTMLSelectElement>(view, "vendor").options[1]?.textContent).toBe("Old Vendor");
+    await waitFor(() => expect(vendorCard(view, "Old Vendor")).toBeTruthy());
 
-    press(view, "Model catalog");
-    flush();
+    flush(() => fireEvent.click(element(view, ".model-catalog__toggle")));
+    await waitFor(() => expect(element(view, "#model-catalog")).toBeTruthy());
     space.refuse.catalog_list = new TypeError("The catalog list is unavailable.");
     press(view, "Refresh catalog");
     await waitFor(() => expect(space.catalogRefreshes).toBe(1));
     await waitFor(() =>
       expect(element(view, "#model-catalog").textContent).toContain(t("settings.read.error")),
     );
-    expect(field<HTMLSelectElement>(view, "vendor").options[1]?.textContent).toBe("Old Vendor");
+    expect(vendorCard(view, "Old Vendor")).toBeTruthy();
     const failedRefreshAt = space.asked.indexOf("catalog_refresh");
     expect(space.asked.slice(failedRefreshAt + 1)).toContain("catalog_list");
 
@@ -1551,9 +1578,7 @@ describe("App management", () => {
     space.vendors = [openaiVendor];
     press(view, "Refresh catalog");
     await waitFor(() => expect(space.catalogRefreshes).toBe(2));
-    await waitFor(() =>
-      expect(field<HTMLSelectElement>(view, "vendor").options[1]?.textContent).toBe("OpenAI"),
-    );
+    await waitFor(() => expect(vendorCard(view, "OpenAI")).toBeTruthy());
     const unchangedRefreshAt = space.asked.lastIndexOf("catalog_refresh");
     expect(space.asked.slice(unchangedRefreshAt + 1)).toContain("catalog_list");
     await waitFor(() =>
@@ -1568,8 +1593,8 @@ describe("App management", () => {
     const view = await openSettings();
 
     press(view, "Add Provider");
-    await waitFor(() => expect(field<HTMLSelectElement>(view, "vendor")).toBeTruthy());
-    choose(view, "vendor", "openai");
+    await waitFor(() => expect(vendorCard(view, "OpenAI")).toBeTruthy());
+    flush(() => fireEvent.click(vendorCard(view, "OpenAI")));
     press(view, "Connect Provider");
     await waitFor(() => expect(element(view, ".field__error")).toBeTruthy());
     type(view, "api_key", "sk-openai");
@@ -1577,28 +1602,25 @@ describe("App management", () => {
     // Another vendor remains, so the mode stays catalog. The removed vendor's
     // key and selection must not survive the refreshed directory.
     space.vendors = [anthropic];
-    press(view, "Model catalog");
-    flush();
     press(view, "Refresh catalog");
     await waitFor(() => expect(space.catalogRefreshes).toBe(1));
-    await waitFor(() =>
-      expect(field<HTMLSelectElement>(view, "vendor").options[1]?.textContent).toBe("Anthropic"),
-    );
-    expect(field<HTMLInputElement>(view, "api_key").value).toBe("");
+    await waitFor(() => expect(vendorCard(view, "Anthropic")).toBeTruthy());
+    // The removed vendor's selection is gone, so the form is back at the grid
+    // and the key it held is not on screen at all.
+    expect(view.container.querySelector(".provider-catalog__picked")).toBeNull();
+    expect(view.container.querySelector('[name="api_key"]')).toBeNull();
     expect(view.container.querySelector(".field__error")).toBeNull();
 
     // Restoring the old vendor must not resurrect its forgotten selection.
     space.vendors = [openaiVendor, anthropic];
     press(view, "Refresh catalog");
     await waitFor(() => expect(space.catalogRefreshes).toBe(2));
-    await waitFor(() =>
-      expect(field<HTMLSelectElement>(view, "vendor").options[1]?.textContent).toBe("OpenAI"),
-    );
-    expect(field<HTMLSelectElement>(view, "vendor").value).toBe("");
+    await waitFor(() => expect(vendorCard(view, "OpenAI")).toBeTruthy());
+    expect(view.container.querySelector(".provider-catalog__picked")).toBeNull();
 
     // With no connectable vendor left, the effective mode becomes custom. The
     // catalog key cannot cross that boundary into the custom endpoint.
-    choose(view, "vendor", "openai");
+    flush(() => fireEvent.click(vendorCard(view, "OpenAI")));
     type(view, "api_key", "sk-openai-again");
     space.vendors = [];
     press(view, "Refresh catalog");
@@ -1614,18 +1636,16 @@ describe("App management", () => {
     const view = await openSettings();
 
     press(view, "Add Provider");
-    await waitFor(() => expect(field<HTMLSelectElement>(view, "vendor")).toBeTruthy());
+    await waitFor(() => expect(vendorCard(view, "OpenAI")).toBeTruthy());
     press(view, "Custom endpoint");
     await waitFor(() => expect(field<HTMLInputElement>(view, "base_url")).toBeTruthy());
     press(view, "Built-in catalog");
-    await waitFor(() => expect(field<HTMLSelectElement>(view, "vendor")).toBeTruthy());
+    await waitFor(() => expect(vendorCard(view, "OpenAI")).toBeTruthy());
     expect(button(view, "Built-in catalog").getAttribute("aria-pressed")).toBe("true");
-    choose(view, "vendor", "openai");
+    flush(() => fireEvent.click(vendorCard(view, "OpenAI")));
     type(view, "api_key", "sk-old-catalog");
 
     space.vendors = [];
-    press(view, "Model catalog");
-    flush();
     press(view, "Refresh catalog");
     await waitFor(() => expect(space.catalogRefreshes).toBe(1));
     await waitFor(() => expect(field<HTMLInputElement>(view, "base_url")).toBeTruthy());
@@ -1634,6 +1654,8 @@ describe("App management", () => {
 
     type(view, "base_url", "https://fallback.example/v1");
     type(view, "api_key", "sk-custom-fallback");
+    press(view, "Enter Model IDs manually");
+    await waitFor(() => expect(field<HTMLInputElement>(view, "model")).toBeTruthy());
     type(view, "model", "fallback-model");
 
     // The custom draft is now an explicit choice. A later catalog answer must
@@ -1663,8 +1685,7 @@ describe("App management", () => {
     space.vendors = [];
     space.refuse.catalog_list = new TypeError("The catalog is unavailable.");
     const view = await openSettings();
-    press(view, "Model catalog");
-    flush();
+    flush(() => fireEvent.click(element(view, ".model-catalog__toggle")));
     await waitFor(() =>
       expect(element(view, "#model-catalog").textContent).toContain(t("settings.read.error")),
     );
@@ -1675,6 +1696,8 @@ describe("App management", () => {
     type(view, "base_url", "http://127.0.0.1:8000/v1");
     choose(view, "protocol", "anthropic_messages");
     type(view, "api_key", "sk-offline");
+    press(view, "Enter Model IDs manually");
+    await waitFor(() => expect(field<HTMLInputElement>(view, "model")).toBeTruthy());
     type(view, "model", "offline-model");
     press(view, "Connect Provider");
 
@@ -1692,7 +1715,7 @@ describe("App management", () => {
     );
     await waitFor(() =>
       expect(
-        Array.from(view.container.querySelectorAll(".provider-line__name")).some((known) =>
+        Array.from(view.container.querySelectorAll(".provider-card__name")).some((known) =>
           known.textContent?.includes("127.0.0.1"),
         ),
       ).toBe(true),
@@ -1700,7 +1723,7 @@ describe("App management", () => {
     await waitFor(() => expect(view.container.querySelector(".provider-connect")).toBeNull());
     openProvider(view, "127.0.0.1");
     await waitFor(() =>
-      expect(element(view, ".model-line__name").textContent).toBe("offline-model"),
+      expect(element(view, ".model-row__name").textContent).toBe("offline-model"),
     );
     expect(view.container.querySelector(".provider-connect")).toBeNull();
     await waitFor(() => expect(view.container.querySelector(".dialog__error")).toBeNull());
@@ -1720,7 +1743,7 @@ describe("App management", () => {
     const view = await openSettings();
 
     // The section states the default Model, and the chooser offers the change.
-    expect(element(view, ".model-default").textContent).toContain("Space default");
+    expect(element(view, ".model-default-card").textContent).toContain("Space default");
     expect(element(view, ".model-default").textContent).toContain("Atlas");
     flush(() => fireEvent.click(element(view, ".model-default")));
     await waitFor(() => expect(defaultPicker()).toBeTruthy());
@@ -1763,10 +1786,13 @@ describe("App management", () => {
     };
     const view = await openSettings();
     expect(view.container.querySelector('.settings__item[data-section="catalog"]')).toBeNull();
-    expect(button(view, "Model catalog").getAttribute("aria-expanded")).toBe("false");
-    press(view, "Model catalog");
-    flush();
-    expect(button(view, "Model catalog").getAttribute("aria-expanded")).toBe("true");
+    // The catalog is one folded line; its details are not in the dialog until
+    // the line is opened.
+    expect(element(view, ".model-catalog__toggle").getAttribute("aria-expanded")).toBe("false");
+    expect(view.container.querySelector("#model-catalog")).toBeNull();
+    flush(() => fireEvent.click(element(view, ".model-catalog__toggle")));
+    await waitFor(() => expect(element(view, "#model-catalog")).toBeTruthy());
+    expect(element(view, ".model-catalog__toggle").getAttribute("aria-expanded")).toBe("true");
 
     expect(rowValue(view, "Models", "Source")).toContain("https://models.dev/api.json");
     expect(rowValue(view, "Models", "Fetched")).toContain("Nov");
@@ -1784,12 +1810,10 @@ describe("App management", () => {
   it("refreshes the Models a Provider offers", async () => {
     space.models = [thinker];
     const view = await openSettings();
-    expect(element(view, ".provider-line__name").textContent).toContain("provider");
+    expect(element(view, ".provider-card__name").textContent).toContain("provider");
 
-    // Refreshing is the Provider's own action, so its row opens first.
-    openProvider(view, "provider");
-    await waitFor(() => expect(button(view, "Refresh Models")).toBeTruthy());
-    press(view, "Refresh Models");
+    // Refreshing is the Provider's own action in its menu.
+    providerAction(view, "provider", "Refresh Models");
     await waitFor(() => expect(space.refreshes).toEqual(["v1"]));
     await waitFor(() =>
       expect(element(view, ".settings-models__note").textContent).toBe("Models refreshed"),
@@ -1799,8 +1823,7 @@ describe("App management", () => {
   it("replaces a Provider's key and never shows it again", async () => {
     space.models = [thinker];
     const view = await openSettings();
-    openProvider(view, "provider");
-    press(view, "Replace");
+    providerAction(view, "provider", "Replace");
     await waitFor(() => expect(field<HTMLInputElement>(view, "replace_api_key")).toBeTruthy());
     // The primary says what it still needs instead of reading as broken.
     expect(button(view, "Save").disabled).toBe(true);
@@ -1808,29 +1831,27 @@ describe("App management", () => {
     type(view, "replace_api_key", "sk-new");
     press(view, "Save");
     await waitFor(() => expect(space.replaces).toEqual([{ provider: "v1", api_key: "sk-new" }]));
-    // The field that held the key closes, and the section says what happened.
+    // The field that held the key closes, and the secret is not part of the
+    // page it came from.
     await waitFor(() =>
       expect(view.container.querySelector('[name="replace_api_key"]')).toBeNull(),
     );
-    await waitFor(() =>
-      expect(element(view, ".settings-models__note").textContent).toBe("Key replaced."),
-    );
+    expect(element(view, ".provider-card").textContent).not.toContain("sk-new");
   });
 
   it("removes a Provider after a second press", async () => {
     space.models = [{ ...thinker, is_default: false }];
     const view = await openSettings();
-    expect(element(view, ".provider-line__name").textContent).toBe("provider");
-    const row = element(view, ".rows .row");
-    expect(
-      Array.from(row.querySelectorAll(".row-action")).map((action) => action.textContent),
-    ).toEqual(["Edit", "Remove"]);
-    expect(row.querySelector(".row-action--danger")?.textContent).toBe("Remove");
-    expect(row.querySelector(".btn--quiet")).toBeNull();
+    const card = element(view, ".provider-card");
+    expect(card.querySelector(".provider-card__name")?.textContent).toBe("provider");
+    expect(card.textContent).toContain("Configured");
+    expect(card.textContent).toContain("1 Models");
+    // The card shows its two frequent controls; maintenance waits in its menu.
+    expect(card.querySelector('[aria-label="Provider actions"]')).toBeTruthy();
 
     // Removing drops every Model the Provider offers, so the first press only
     // arms it.
-    press(view, "Remove");
+    providerAction(view, "provider", "Remove");
     await waitFor(() => expect(button(view, "Remove Provider")).toBeTruthy());
     expect(space.removals).toEqual([]);
     press(view, "Remove Provider");
@@ -1843,9 +1864,7 @@ describe("App management", () => {
   it("removes the Provider that holds the Space's default", async () => {
     space.models = [thinker];
     const view = await openSettings();
-    const remove = button(view, "Remove");
-    expect(remove.disabled).toBe(false);
-    press(view, "Remove");
+    providerAction(view, "provider", "Remove");
     await waitFor(() => expect(button(view, "Remove Provider")).toBeTruthy());
     expect(element(view, ".inline-confirm__hint").textContent).toBe(
       "This removes its Models and saved API key. Bots using it fail on their next request.",
@@ -1872,8 +1891,8 @@ describe("App management", () => {
       model_count: 40,
     };
     const view = await openSettings();
-    press(view, "Model catalog");
-    flush();
+    flush(() => fireEvent.click(element(view, ".model-catalog__toggle")));
+    await waitFor(() => expect(element(view, "#model-catalog")).toBeTruthy());
 
     expect(rowValue(view, "Models", "Source")).toContain("Built-in snapshot");
     // A cache the Space never wrote names no day.
@@ -1994,12 +2013,12 @@ describe("App management", () => {
     // The page shows the level the Bot names, not the Space's default.
     expect(modelTrigger(view).textContent).toContain("Atlas · High");
     const picker = openModelPicker(view);
-    expect(pickerRadio(pickerRow(picker, "High")).checked).toBe(true);
-    expect(pickerRadio(pickerRow(picker, "Follow default")).checked).toBe(false);
+    expect(thinkingItem(picker, "High").getAttribute("aria-pressed")).toBe("true");
+    expect(thinkingItem(picker, "Follow default").getAttribute("aria-pressed")).toBe("false");
 
     // Clearing only the level is a field of its own, and it leaves the Model
     // the Bot chose alone.
-    flush(() => fireEvent.click(pickerRadio(pickerRow(picker, "Follow default"))));
+    flush(() => fireEvent.click(thinkingItem(picker, "Follow default")));
     await waitFor(() => expect(space.updates).toHaveLength(1));
     expect(space.updates[0]).toMatchObject({ bot: "b1", reset_thinking: true });
     expect(space.updates[0]).not.toHaveProperty("thinking");
@@ -2011,7 +2030,7 @@ describe("App management", () => {
     expect(modelTrigger(view).textContent).not.toContain("High");
     await waitFor(() => expect(modelTrigger(view).disabled).toBe(false));
     const reopened = ensureModelPicker(view);
-    expect(pickerRadio(pickerRow(reopened, "Follow default")).checked).toBe(true);
+    expect(thinkingItem(reopened, "Follow default").getAttribute("aria-pressed")).toBe("true");
     await drain();
   });
 
@@ -2027,7 +2046,7 @@ describe("App management", () => {
     expect(modelTrigger(view).textContent).toContain("Atlas");
     const picker = openModelPicker(view);
     expect(pickerRadio(pickerRow(picker, "Follow Space default")).checked).toBe(false);
-    expect(pickerRadio(pickerRow(picker, "Follow default")).checked).toBe(true);
+    expect(thinkingItem(picker, "Follow default").getAttribute("aria-pressed")).toBe("true");
 
     // Going back to the default Model names no level: the Bot keeps following
     // the Space's, which is what it was doing before it named a Model.
@@ -2150,14 +2169,20 @@ describe("App management", () => {
     space.models = [thinker];
     const view = await openSettings();
 
-    const rows = view.container.querySelectorAll(".rows .row");
-    // The row names the Provider, and the one without Models says so in place.
-    expect(rows).toHaveLength(2);
-    expect(rows[0]?.querySelector(".provider-line__name")?.textContent).toContain("one");
-    expect(rows[1]?.textContent).toContain("This Provider offers no Models yet.");
-    // The Provider that has Models lists them when its row is opened.
+    const cards = view.container.querySelectorAll(".provider-card");
+    // Each card names its Provider, and the one without Models says so once it
+    // opens.
+    expect(cards).toHaveLength(2);
+    expect(cards[0]?.querySelector(".provider-card__name")?.textContent).toContain("one");
+    openProvider(view, "two");
+    await waitFor(() =>
+      expect(element(view, ".provider-card.is-open").textContent).toContain(
+        "This Provider offers no Models yet.",
+      ),
+    );
+    // The Provider that has Models lists them when its card is opened.
     openProvider(view, "one");
-    await waitFor(() => expect(element(view, ".model-line__name").textContent).toBe("Atlas"));
+    await waitFor(() => expect(element(view, ".model-row__name").textContent).toBe("Atlas"));
     // A Space with no Provider at all keeps its own empty state, which the
     // "says when nothing is connected yet" test reads.
   });
@@ -2166,7 +2191,7 @@ describe("App management", () => {
     space.models = [thinker, quiet];
     const view = await openSettings();
 
-    expect(element(view, ".model-default").textContent).toContain("Space default");
+    expect(element(view, ".model-default-card").textContent).toContain("Space default");
     flush(() => fireEvent.click(element(view, ".model-default")));
     await waitFor(() => expect(defaultPicker()).toBeTruthy());
     const radios = document.querySelectorAll<HTMLInputElement>('input[name="default_model"]');
@@ -2224,24 +2249,33 @@ describe("App management", () => {
     // Catalog Models expose the same resolved metadata and sparse editor as
     // manual Models.
     openProvider(view, "api.openai.com");
-    await waitFor(() => expect(element(view, ".model-line__name").textContent).toBe("Atlas plain"));
-    flush(() => fireEvent.click(button(view, "Model metadata")));
-    await waitFor(() => expect(fieldButton(view, "Override", "Thinking")).toBeTruthy());
+    await waitFor(() => expect(element(view, ".model-row__name").textContent).toBe("Atlas plain"));
+    openModelConfig(view, "Atlas plain");
+    // A Model that states no mapping still offers the one editor.
+    expect(configDialog().querySelector(".model-config__mode")).toBeTruthy();
+    flush(() => fireEvent.click(configButton("Cancel")));
+    await waitFor(() => expect(document.querySelector(".model-config")).toBeNull());
 
     openProvider(view, "manual");
-    await waitFor(() => expect(button(view, "Model metadata")).toBeTruthy());
-    flush(() => fireEvent.click(button(view, "Model metadata")));
-    flush(() => fireEvent.click(fieldButton(view, "Override", "Thinking")));
-    await waitFor(() => expect(field<HTMLInputElement>(view, "thinking_api_high")).toBeTruthy());
-    expect(field<HTMLInputElement>(view, "thinking_api_high").value).toBe("high");
+    await waitFor(() =>
+      expect(
+        Array.from(view.container.querySelectorAll(".model-row__name")).some(
+          (known) => known.textContent === "Atlas",
+        ),
+      ).toBe(true),
+    );
+    openModelConfig(view, "Atlas");
+    flush(() => fireEvent.click(configButton("Custom levels")));
+    await waitFor(() => expect(configField<HTMLInputElement>("thinking_api_high")).toBeTruthy());
+    expect(configField<HTMLInputElement>("thinking_api_high").value).toBe("high");
     // A row is offered only when the Model's mapping names it, so Off stays
     // absent here even though the protocol has a value for it.
-    expect(field<HTMLInputElement>(view, "thinking_offered_high").checked).toBe(true);
-    expect(field<HTMLInputElement>(view, "thinking_offered_off").checked).toBe(false);
+    expect(configField<HTMLInputElement>("thinking_offered_high").checked).toBe(true);
+    expect(configField<HTMLInputElement>("thinking_offered_off").checked).toBe(false);
     // Off sends no reasoning control, so its value is not editable.
-    expect(field<HTMLInputElement>(view, "thinking_api_off").disabled).toBe(true);
-    type(view, "thinking_api_high", "xhigh");
-    press(view, "Save");
+    expect(configField<HTMLInputElement>("thinking_api_off").disabled).toBe(true);
+    configType("thinking_api_high", "xhigh");
+    configSave();
 
     await waitFor(() =>
       expect(space.frames.some((frame) => frame.name === "model_set")).toBe(true),
@@ -2276,9 +2310,9 @@ describe("App management", () => {
     await waitFor(() => expect(modelTrigger(bots).disabled).toBe(false));
     const picker = ensureModelPicker(bots);
     await waitFor(() =>
-      expect(pickerRows(picker, "thinking").map((row) => row.textContent)).toContain("High"),
+      expect(thinkingItems(picker).map((item) => item.textContent)).toContain("High"),
     );
-    flush(() => fireEvent.click(pickerRadio(pickerRow(picker, "High"))));
+    flush(() => fireEvent.click(thinkingItem(picker, "High")));
     await waitFor(() =>
       expect(space.updates).toContainEqual(
         expect.objectContaining({ bot: "b1", thinking: "high" }),
@@ -2299,19 +2333,19 @@ describe("App management", () => {
     ];
     const view = await openSettings();
     openProvider(view, "manual");
-    await waitFor(() => expect(button(view, "Model metadata")).toBeTruthy());
-    flush(() => fireEvent.click(button(view, "Model metadata")));
-    flush(() => fireEvent.click(fieldButton(view, "Override", "Thinking")));
+    await waitFor(() => expect(element(view, ".model-row__name")).toBeTruthy());
+    openModelConfig(view, "Atlas");
+    flush(() => fireEvent.click(configButton("Custom levels")));
     await waitFor(() =>
-      expect(field<HTMLInputElement>(view, "thinking_offered_low").checked).toBe(true),
+      expect(configField<HTMLInputElement>("thinking_offered_low").checked).toBe(true),
     );
-    expect(field<HTMLInputElement>(view, "thinking_offered_high").checked).toBe(true);
+    expect(configField<HTMLInputElement>("thinking_offered_high").checked).toBe(true);
     for (const level of ["off", "minimal", "medium", "max"]) {
-      expect(field<HTMLInputElement>(view, `thinking_offered_${level}`).checked).toBe(false);
+      expect(configField<HTMLInputElement>(`thinking_offered_${level}`).checked).toBe(false);
     }
 
-    type(view, "thinking_api_high", "xhigh");
-    press(view, "Save");
+    configType("thinking_api_high", "xhigh");
+    configSave();
     await waitFor(() =>
       expect(space.frames.some((frame) => frame.name === "model_set")).toBe(true),
     );
@@ -2352,15 +2386,15 @@ describe("App management", () => {
     ];
     const view = await openSettings();
     openProvider(view, "manual");
-    await waitFor(() => expect(button(view, "Model metadata")).toBeTruthy());
-    flush(() => fireEvent.click(button(view, "Model metadata")));
-    flush(() => fireEvent.click(fieldButton(view, "Override", "Thinking")));
+    await waitFor(() => expect(element(view, ".model-row__name")).toBeTruthy());
+    openModelConfig(view, "Atlas");
+    flush(() => fireEvent.click(configButton("Custom levels")));
     await waitFor(() =>
-      expect(field<HTMLInputElement>(view, "thinking_offered_low").checked).toBe(true),
+      expect(configField<HTMLInputElement>("thinking_offered_low").checked).toBe(true),
     );
 
-    type(view, "thinking_api_low", "");
-    press(view, "Save");
+    configType("thinking_api_low", "");
+    configSave();
     await waitFor(() =>
       expect(space.frames.some((frame) => frame.name === "model_set")).toBe(true),
     );
@@ -2396,10 +2430,10 @@ describe("App management", () => {
 
     // The catalog is the default, and the Admin can choose the manual endpoint
     // from the same card.
-    await waitFor(() => expect(field<HTMLSelectElement>(view, "vendor")).toBeTruthy());
+    await waitFor(() => expect(button(view, "Custom endpoint")).toBeTruthy());
     expect(button(view, "Built-in catalog").getAttribute("aria-pressed")).toBe("true");
     press(view, "Custom endpoint");
-    await waitFor(() => expect(view.container.querySelector('[name="vendor"]')).toBeNull());
+    await waitFor(() => expect(view.container.querySelector(".provider-catalog")).toBeNull());
     expect(maybeButton(view, "Cancel")).toBeNull();
 
     // The custom form says what it needs before it sends a Provider.
@@ -2413,7 +2447,7 @@ describe("App management", () => {
     );
     expect(space.frames.some((frame) => frame.name === "provider_add")).toBe(false);
     press(view, "Built-in catalog");
-    await waitFor(() => expect(field<HTMLSelectElement>(view, "vendor")).toBeTruthy());
+    await waitFor(() => expect(vendorCard(view, "OpenAI")).toBeTruthy());
     expect(view.container.querySelector('[role="alert"]')).toBeNull();
     press(view, "Custom endpoint");
     await waitFor(() => expect(field<HTMLInputElement>(view, "base_url")).toBeTruthy());
@@ -2424,6 +2458,8 @@ describe("App management", () => {
     type(view, "base_url", "http://127.0.0.1:8000/v1");
     type(view, "api_key", "sk-test");
     choose(view, "protocol", "openai_responses");
+    press(view, "Enter Model IDs manually");
+    await waitFor(() => expect(field<HTMLInputElement>(view, "model")).toBeTruthy());
     type(view, "model", "manual-model");
 
     // Advanced starts with the same limits the custom form has always sent.
@@ -2449,20 +2485,20 @@ describe("App management", () => {
     await openSettingsSection(view, "Models");
     await waitFor(() => expect(element(view, ".settings").getAttribute("aria-busy")).toBe("false"));
     openProvider(view, "127.0.0.1");
-    await waitFor(() => expect(button(view, "Model metadata")).toBeTruthy());
-    flush(() => fireEvent.click(button(view, "Model metadata")));
-    flush(() => fireEvent.click(fieldButton(view, "Override", "Thinking")));
+    await waitFor(() => expect(element(view, ".model-row__name")).toBeTruthy());
+    openModelConfig(view, "manual-model");
+    flush(() => fireEvent.click(configButton("Custom levels")));
     await waitFor(() =>
-      expect(field<HTMLInputElement>(view, "thinking_offered_high")).toBeTruthy(),
+      expect(configField<HTMLInputElement>("thinking_offered_high")).toBeTruthy(),
     );
 
     // The empty draft offers nothing, and Save waits for a level that thinks.
-    expect(field<HTMLInputElement>(view, "thinking_offered_high").checked).toBe(false);
-    expect(button(view, "Save").disabled).toBe(true);
-    flush(() => fireEvent.click(field<HTMLInputElement>(view, "thinking_offered_high")));
-    type(view, "thinking_api_high", "xhigh");
-    await waitFor(() => expect(button(view, "Save").disabled).toBe(false));
-    press(view, "Save");
+    expect(configField<HTMLInputElement>("thinking_offered_high").checked).toBe(false);
+    expect(configButton("Save changes").disabled).toBe(true);
+    flush(() => fireEvent.click(configField<HTMLInputElement>("thinking_offered_high")));
+    configType("thinking_api_high", "xhigh");
+    await waitFor(() => expect(configButton("Save changes").disabled).toBe(false));
+    configSave();
 
     await waitFor(() =>
       expect(space.frames.some((frame) => frame.name === "model_set")).toBe(true),
@@ -2512,8 +2548,8 @@ describe("App management", () => {
     space.refuse.provider_connect = new ProtocolError("invalid_argument", "invalid");
     const view = renderApp();
 
-    await waitFor(() => expect(field<HTMLSelectElement>(view, "vendor")).toBeTruthy());
-    choose(view, "vendor", "openai");
+    await waitFor(() => expect(vendorCard(view, "OpenAI")).toBeTruthy());
+    flush(() => fireEvent.click(vendorCard(view, "OpenAI")));
     type(view, "api_key", "sk-bad");
     press(view, "Connect Provider");
 
@@ -2535,23 +2571,24 @@ describe("App management", () => {
 
     // A connectable catalog wins by default, so no endpoint fields compete
     // with the vendor chooser.
-    await waitFor(() => expect(field<HTMLSelectElement>(view, "vendor")).toBeTruthy());
+    await waitFor(() => expect(vendorCard(view, "OpenAI")).toBeTruthy());
     expect(button(view, "Built-in catalog").getAttribute("aria-pressed")).toBe("true");
     expect(view.container.querySelector('[name="base_url"]')).toBeNull();
 
     // A key typed for the catalog never crosses to the other way of connecting.
-    choose(view, "vendor", "openai");
+    flush(() => fireEvent.click(vendorCard(view, "OpenAI")));
     type(view, "api_key", "sk-catalog");
     press(view, "Custom endpoint");
     await waitFor(() => expect(field<HTMLInputElement>(view, "base_url")).toBeTruthy());
     expect(button(view, "Custom endpoint").getAttribute("aria-pressed")).toBe("true");
     expect(field<HTMLInputElement>(view, "api_key").value).toBe("");
     press(view, "Built-in catalog");
-    await waitFor(() => expect(field<HTMLSelectElement>(view, "vendor")).toBeTruthy());
-    expect(field<HTMLSelectElement>(view, "vendor").value).toBe("");
-    expect(field<HTMLInputElement>(view, "api_key").value).toBe("");
+    await waitFor(() => expect(vendorCard(view, "OpenAI")).toBeTruthy());
+    expect(view.container.querySelector(".provider-catalog__picked")).toBeNull();
+    expect(view.container.querySelector('[name="api_key"]')).toBeNull();
 
-    choose(view, "vendor", "openai");
+    flush(() => fireEvent.click(vendorCard(view, "OpenAI")));
+    expect(field<HTMLInputElement>(view, "api_key").value).toBe("");
     type(view, "api_key", "sk-catalog");
     press(view, "Connect Provider");
     await waitFor(() => expect(space.connects).toHaveLength(1));
@@ -2577,7 +2614,7 @@ describe("App management", () => {
     space.vendors = [openaiVendor];
     const view = renderApp();
 
-    await waitFor(() => expect(field<HTMLSelectElement>(view, "vendor")).toBeTruthy());
+    await waitFor(() => expect(vendorCard(view, "OpenAI")).toBeTruthy());
     expect(button(view, "Built-in catalog").getAttribute("aria-pressed")).toBe("true");
     expect(view.container.querySelector(".setup")).toBeTruthy();
   });
@@ -2590,8 +2627,8 @@ describe("App management", () => {
     space.vendors = [openaiVendor];
     const view = renderApp();
 
-    await waitFor(() => expect(field<HTMLSelectElement>(view, "vendor")).toBeTruthy());
-    choose(view, "vendor", "openai");
+    await waitFor(() => expect(vendorCard(view, "OpenAI")).toBeTruthy());
+    flush(() => fireEvent.click(vendorCard(view, "OpenAI")));
     type(view, "api_key", "sk-test");
 
     const release = space.holdCommand("provider_list");
@@ -2615,8 +2652,8 @@ describe("App management", () => {
     space.vendors = [openaiVendor];
     const view = renderApp();
 
-    await waitFor(() => expect(field<HTMLSelectElement>(view, "vendor")).toBeTruthy());
-    choose(view, "vendor", "openai");
+    await waitFor(() => expect(vendorCard(view, "OpenAI")).toBeTruthy());
+    flush(() => fireEvent.click(vendorCard(view, "OpenAI")));
     type(view, "api_key", "sk-test");
     space.refuse.provider_list = new ProtocolError("internal", "unavailable");
 
@@ -2646,6 +2683,8 @@ describe("App management", () => {
     await waitFor(() => expect(field<HTMLInputElement>(view, "base_url")).toBeTruthy());
     type(view, "base_url", "http://127.0.0.1:8000/v1");
     type(view, "api_key", "sk-draft");
+    press(view, "Enter Model IDs manually");
+    await waitFor(() => expect(field<HTMLInputElement>(view, "model")).toBeTruthy());
     type(view, "model", "draft-model");
     space.refuse.provider_list = new ProtocolError("internal", "unavailable");
     record("neha.computer.created", {
@@ -2694,26 +2733,26 @@ describe("App management", () => {
     space.models = [{ ...plain, id: "m1", provider: "v1", thinking: null }];
     const view = await openSettings();
     openProvider(view, "manual");
-    await waitFor(() => expect(element(view, ".model-line__name").textContent).toBe("Atlas plain"));
-    flush(() => fireEvent.click(button(view, "Model metadata")));
-    flush(() => fireEvent.click(fieldButton(view, "Override", "Thinking")));
+    await waitFor(() => expect(element(view, ".model-row__name").textContent).toBe("Atlas plain"));
+    openModelConfig(view, "Atlas plain");
+    flush(() => fireEvent.click(configButton("Custom levels")));
     await waitFor(() =>
-      expect(field<HTMLInputElement>(view, "thinking_offered_high")).toBeTruthy(),
+      expect(configField<HTMLInputElement>("thinking_offered_high")).toBeTruthy(),
     );
     for (const level of ["off", "minimal", "low", "medium", "high", "max"]) {
-      expect(field<HTMLInputElement>(view, `thinking_offered_${level}`).checked).toBe(false);
+      expect(configField<HTMLInputElement>(`thinking_offered_${level}`).checked).toBe(false);
     }
     // A Model with no mapping has nothing to reset, and only a non-Off level
     // enables Save.
-    expect(view.container.textContent).not.toContain("Reset levels");
-    expect(button(view, "Save").disabled).toBe(true);
-    flush(() => fireEvent.click(field<HTMLInputElement>(view, "thinking_offered_off")));
-    expect(button(view, "Save").disabled).toBe(true);
-    flush(() => fireEvent.click(field<HTMLInputElement>(view, "thinking_offered_high")));
+    expect(configDialog().querySelector(".model-config__reset")).toBeNull();
+    expect(configButton("Save changes").disabled).toBe(true);
+    flush(() => fireEvent.click(configField<HTMLInputElement>("thinking_offered_off")));
+    expect(configButton("Save changes").disabled).toBe(true);
+    flush(() => fireEvent.click(configField<HTMLInputElement>("thinking_offered_high")));
 
-    type(view, "thinking_api_high", "xhigh");
-    await waitFor(() => expect(button(view, "Save").disabled).toBe(false));
-    press(view, "Save");
+    configType("thinking_api_high", "xhigh");
+    await waitFor(() => expect(configButton("Save changes").disabled).toBe(false));
+    configSave();
     await waitFor(() =>
       expect(space.frames.some((frame) => frame.name === "model_set")).toBe(true),
     );
@@ -2753,14 +2792,13 @@ describe("App management", () => {
     space.models = [legacy as unknown as Model];
     const view = await openSettings();
     openProvider(view, "manual");
-    await waitFor(() => expect(element(view, ".model-line__name").textContent).toBe("Atlas"));
-    flush(() => fireEvent.click(button(view, "Model metadata")));
-    expect(
-      Array.from(view.container.querySelectorAll("button")).some((known) =>
-        (known.getAttribute("aria-label") ?? "").startsWith("Override Thinking for "),
-      ),
-    ).toBe(false);
-    expect(view.container.querySelector(".model-thinking")).toBeNull();
+    await waitFor(() => expect(element(view, ".model-row__name").textContent).toBe("Atlas"));
+    openModelConfig(view, "Atlas");
+    // Without the field there is no Reasoning section to edit.
+    expect(configDialog().textContent).not.toContain("Reasoning");
+    expect(configDialog().querySelector(".model-config__mode")).toBeNull();
+    expect(configDialog().querySelector('[name^="thinking_"]')).toBeNull();
+    flush(() => fireEvent.click(configButton("Cancel")));
     expect(space.frames.some((frame) => frame.name === "model_set")).toBe(false);
   });
 
@@ -2781,8 +2819,8 @@ describe("App management", () => {
     ];
     const view = await openSettings();
     press(view, "Add Provider");
-    await waitFor(() => expect(field<HTMLSelectElement>(view, "vendor")).toBeTruthy());
-    choose(view, "vendor", "openai");
+    await waitFor(() => expect(vendorCard(view, "OpenAI")).toBeTruthy());
+    flush(() => fireEvent.click(vendorCard(view, "OpenAI")));
     type(view, "api_key", "sk-test");
 
     // The catalog's own protocol and base URL stand, so nothing is overridden.
@@ -2794,19 +2832,19 @@ describe("App management", () => {
     expect(space.connects[0]).not.toHaveProperty("thinking");
     // The new Provider carries the catalog's preset, not one the page made up.
     await waitFor(() =>
-      expect(element(view, ".provider-line__name").textContent).toContain("OpenAI"),
+      expect(element(view, ".provider-card__name").textContent).toContain("OpenAI"),
     );
   });
 
-  it("clears a spent catalog base URL when the connection is refused", async () => {
+  it("keeps catalog overrides after a refused connection so the retry can use them", async () => {
     space.providers = [];
     space.vendors = [openaiVendor];
     space.refuse.provider_connect = new Error("connection refused");
     const view = await openSettings();
 
     press(view, "Add Provider");
-    await waitFor(() => expect(field<HTMLSelectElement>(view, "vendor")).toBeTruthy());
-    choose(view, "vendor", "openai");
+    await waitFor(() => expect(vendorCard(view, "OpenAI")).toBeTruthy());
+    flush(() => fireEvent.click(vendorCard(view, "OpenAI")));
     type(view, "api_key", "sk-test");
     press(view, "Advanced");
     type(view, "connect_base_url", "https://proxy.example/v1");
@@ -2816,8 +2854,12 @@ describe("App management", () => {
 
     await waitFor(() => expect(space.asked).toContain("provider_connect"));
     await waitFor(() => expect(element(view, ".dialog__error")).toBeTruthy());
-    await waitFor(() => expect(field<HTMLInputElement>(view, "api_key").value).toBe(""));
-    await waitFor(() => expect(field<HTMLInputElement>(view, "connect_base_url").value).toBe(""));
+    // A refused attempt keeps every field, the key included, so the next
+    // attempt can correct what was wrong instead of retyping it.
+    await waitFor(() => expect(field<HTMLInputElement>(view, "api_key").value).toBe("sk-test"));
+    expect(field<HTMLInputElement>(view, "connect_base_url").value).toBe(
+      "https://proxy.example/v1",
+    );
     expect(field<HTMLSelectElement>(view, "connect_protocol").value).toBe("anthropic_messages");
     expect(field<HTMLSelectElement>(view, "connect_thinking").value).toBe("high");
   });
@@ -2852,8 +2894,8 @@ describe("App management", () => {
 
     // The Admin connected one vendor through an override they filled in.
     press(view, "Add Provider");
-    await waitFor(() => expect(field<HTMLSelectElement>(view, "vendor")).toBeTruthy());
-    choose(view, "vendor", "openai");
+    await waitFor(() => expect(vendorCard(view, "OpenAI")).toBeTruthy());
+    flush(() => fireEvent.click(vendorCard(view, "OpenAI")));
     type(view, "api_key", "sk-openai");
     press(view, "Advanced");
     type(view, "connect_base_url", "https://proxy.example/v1");
@@ -2870,15 +2912,18 @@ describe("App management", () => {
     // The next vendor starts from an empty form, so the first vendor's key and
     // override cannot travel with it.
     press(view, "Add Provider");
-    await waitFor(() => expect(field<HTMLSelectElement>(view, "vendor")).toBeTruthy());
+    await waitFor(() => expect(vendorCard(view, "OpenAI")).toBeTruthy());
+    flush(() => fireEvent.click(vendorCard(view, "OpenAI")));
     expect(field<HTMLInputElement>(view, "api_key").value).toBe("");
-    // An override belongs to the vendor it was typed for: switching vendors
+    // An override belongs to the vendor it was typed for: changing vendors
     // drops it, the same way it drops the key.
     press(view, "Advanced");
     type(view, "connect_base_url", "https://proxy.example/v1");
-    choose(view, "vendor", "openai");
+    press(view, "Change Provider");
+    await waitFor(() => expect(vendorCard(view, "Anthropic")).toBeTruthy());
+    flush(() => fireEvent.click(vendorCard(view, "Anthropic")));
+    press(view, "Advanced");
     expect(field<HTMLInputElement>(view, "connect_base_url").value).toBe("");
-    choose(view, "vendor", "anthropic");
     expect(field<HTMLInputElement>(view, "api_key").value).toBe("");
     type(view, "api_key", "sk-anthropic");
     press(view, "Connect Provider");
@@ -2975,7 +3020,7 @@ describe("App management", () => {
     ];
     const view = await openSettings();
 
-    expect(element(view, ".model-default").textContent).toContain("Space default");
+    expect(element(view, ".model-default-card").textContent).toContain("Space default");
     expect(element(view, ".model-default").textContent).toContain("Atlas");
     expect(element(view, ".model-default").textContent).not.toContain("mini");
 

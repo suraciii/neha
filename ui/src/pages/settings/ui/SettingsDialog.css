@@ -182,33 +182,111 @@
     gap: var(--sp-4);
   }
 
+  /* The Space's default Model is one summary card: the value is a real
+     trigger with a border of its own, never a line of text that happens to
+     answer a press. */
+
+  .model-default-card {
+    display: block;
+    padding: var(--sp-4);
+    border: 1px solid var(--line);
+    border-radius: var(--r-lg);
+    background: var(--raised);
+  }
+
+  .model-default-card__text {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 0;
+  }
+
+  .model-default-card__label {
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    font-weight: 500;
+  }
+
   .model-default {
-    display: inline-flex;
+    display: flex;
     align-items: center;
-    gap: 4px;
-    min-height: 32px;
-    padding: 2px 0;
-    border-radius: var(--r-sm);
-    color: var(--ink-2);
+    justify-content: space-between;
+    gap: var(--sp-3);
+    width: 100%;
+    min-height: 44px;
+    padding: 8px 12px;
+    border: 1px solid var(--control-line);
+    border-radius: var(--r-md);
+    background: var(--bg);
+    color: var(--ink);
     font-size: var(--text-md);
-    transition: color 140ms var(--ease-soft);
+    text-align: start;
+    transition: border-color 140ms var(--ease-soft);
   }
 
   .model-default:hover:not(:disabled) {
-    color: var(--ink);
+    border-color: var(--ink);
   }
 
   .model-default:disabled {
+    border-color: var(--line);
     color: var(--ink-3);
   }
 
-  .model-default__label {
+  .model-default__value {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    overflow: hidden;
+  }
+
+  .model-default__name {
+    min-width: 0;
+    overflow: hidden;
+    font-weight: 500;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .model-default .icon {
+    flex: none;
+    color: var(--ink-4);
+  }
+
+  .model-default-card__hint {
+    margin: 0;
     color: var(--ink-4);
     font-size: var(--text-sm);
   }
 
-  .model-default .icon {
-    color: var(--ink-4);
+  .model-credit {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    margin-top: 2px;
+  }
+
+  .model-credit__line {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+  }
+
+  .model-credit__track {
+    height: 4px;
+    overflow: hidden;
+    border-radius: var(--r-pill);
+    background: var(--sunken);
+  }
+
+  .model-credit__fill {
+    display: block;
+    height: 100%;
+    border-radius: inherit;
+    background: var(--ink-2);
   }
 
   /* The default Model's chooser: one portaled popover under the value that
@@ -325,6 +403,329 @@
     display: inline-flex;
     flex-wrap: wrap;
     gap: 4px;
+  }
+
+  /* The connected Providers, as cards: a monogram, the name Readers know, the
+     status and size, and one quiet menu for maintenance. The body carries the
+     Models the Provider offers, each a line with its abilities and its own
+     configuration dialog. */
+
+  .model-list-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-3);
+    margin-top: var(--sp-5);
+  }
+
+  .model-list-head__title {
+    margin: 0;
+    color: var(--ink-2);
+    font-size: var(--text-md);
+    font-weight: 600;
+  }
+
+  .provider-cards {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-3);
+  }
+
+  .provider-card {
+    border: 1px solid var(--line);
+    border-radius: var(--r-lg);
+    background: var(--raised);
+  }
+
+  .provider-card__head {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-3);
+    padding: var(--sp-3) var(--sp-4);
+  }
+
+  .provider-card__identity {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .provider-card__name {
+    margin: 0;
+    overflow: hidden;
+    font-size: var(--text-md);
+    font-weight: 600;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .provider-card__meta {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin: 2px 0 0;
+    overflow: hidden;
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    white-space: nowrap;
+  }
+
+  .provider-card__state {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .provider-card__state .dot {
+    background: var(--success);
+  }
+
+  .provider-card__actions {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .provider-card__body {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-3);
+    padding: var(--sp-3) var(--sp-4) var(--sp-4);
+    border-top: 1px solid var(--line);
+  }
+
+  .provider-card__tools {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+  }
+
+  /* A search field inside a card, with its mark at the start. */
+
+  .model-row__search {
+    display: flex;
+    flex: 1;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    padding: 0 10px;
+    border: 1px solid var(--line);
+    border-radius: var(--r-md);
+    background: var(--bg);
+  }
+
+  .model-row__search .icon {
+    flex: none;
+    color: var(--ink-4);
+  }
+
+  .model-row__search .input {
+    flex: 1;
+    min-width: 0;
+    height: 38px;
+    padding: 0;
+    border: 0;
+    background: transparent;
+  }
+
+  .model-row__search:focus-within {
+    border-color: var(--ink);
+  }
+
+  .model-row__search .input:focus-visible {
+    outline: none;
+  }
+
+  .model-list {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .model-row {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-3);
+    padding: 8px 6px;
+    border-radius: var(--r-sm);
+  }
+
+  .model-row:hover {
+    background: var(--ink-hover-soft);
+  }
+
+  .model-row__text {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: 3px;
+    min-width: 0;
+  }
+
+  .model-row__title {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+
+  .model-row__name {
+    min-width: 0;
+    overflow: hidden;
+    color: var(--ink);
+    font-size: var(--text-md);
+    font-weight: 500;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .model-row__meta {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .model-row__id {
+    flex: none;
+    max-width: 46%;
+    overflow: hidden;
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .model-row__actions {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 2px;
+  }
+
+  /* Adding a Provider starts from a grid of names, not a select of ids. */
+
+  .model-quick {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-2);
+    margin-top: var(--sp-5);
+  }
+
+  .model-quick__label {
+    margin: 4px 0 0;
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    font-weight: 500;
+  }
+
+  .model-quick__grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+    gap: var(--sp-2);
+  }
+
+  .vendor-card {
+    display: grid;
+    grid-template-columns: 32px minmax(0, 1fr);
+    grid-template-rows: auto auto;
+    column-gap: 10px;
+    row-gap: 1px;
+    align-items: center;
+    min-height: 64px;
+    padding: 10px 12px;
+    border: 1px solid var(--line);
+    border-radius: var(--r-md);
+    background: var(--raised);
+    text-align: start;
+    transition:
+      border-color 140ms var(--ease-soft),
+      background-color 140ms var(--ease-soft);
+  }
+
+  .vendor-card:hover {
+    border-color: var(--control-line);
+    background: var(--ink-hover-soft);
+  }
+
+  .vendor-card .provider-mark,
+  .vendor-card__mark {
+    grid-row: 1 / span 2;
+  }
+
+  .vendor-card__mark {
+    display: grid;
+    place-items: center;
+    width: 32px;
+    height: 32px;
+    border-radius: var(--r-sm);
+    background: var(--sunken);
+    color: var(--ink-3);
+  }
+
+  .vendor-card__name {
+    overflow: hidden;
+    color: var(--ink);
+    font-size: var(--text-md);
+    font-weight: 500;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .vendor-card__meta {
+    overflow: hidden;
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  /* The catalog is one quiet line at the foot of the section; its details open
+     on request. */
+
+  .model-catalog {
+    margin-top: var(--sp-5);
+    padding-top: var(--sp-3);
+    border-top: 1px solid var(--line);
+  }
+
+  .model-catalog__line {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-3);
+  }
+
+  .model-catalog__toggle {
+    display: flex;
+    flex: 1;
+    align-items: center;
+    gap: 8px;
+    min-height: 32px;
+    min-width: 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    text-align: start;
+  }
+
+  .model-catalog__toggle:hover {
+    color: var(--ink);
+  }
+
+  .model-catalog__title {
+    flex: none;
+    font-weight: 500;
+  }
+
+  .model-catalog__summary {
+    min-width: 0;
+    overflow: hidden;
+    color: var(--ink-4);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .model-catalog .detail-list {
+    padding: var(--sp-2) 0 var(--sp-3);
   }
 
   /* A provider row, closed and open, keeps one line for its name and actions. */
@@ -994,6 +1395,20 @@
   }
 
   @media (max-width: 560px) {
+    /* A Provider card on a phone keeps its name on one line and lets the
+       actions take the room they need, rather than wrapping the address. */
+    .provider-card__head {
+      align-items: flex-start;
+      gap: 10px;
+      padding: 10px 12px;
+    }
+    .provider-card__actions {
+      gap: 2px;
+    }
+    .provider-card__actions .row-action {
+      padding: 0 4px;
+    }
+
     .model-thinking__row {
       grid-template-columns: minmax(0, 1fr);
       gap: 6px;

@@ -7,6 +7,7 @@ import Icon from "@/shared/ui/Icon";
 import LocaleSwitch from "@/shared/ui/LocaleSwitch";
 import ProviderConnectForm, {
   type CustomProviderInput,
+  type ProviderConnectFormProps,
   type ProviderConnectInput,
 } from "@/shared/ui/ProviderConnectForm";
 import "./SetupPage.css";
@@ -21,6 +22,9 @@ export interface SetupPageProps {
   onRetryWorkspace: () => void;
   onConnectVendor: (input: ProviderConnectInput) => Promise<boolean>;
   onProvider: (input: CustomProviderInput) => Promise<boolean>;
+  /** First run may preview a catalog vendor and an endpoint before writing. */
+  onPreviewCatalog?: ProviderConnectFormProps["onPreviewCatalog"];
+  onPreviewProvider?: ProviderConnectFormProps["onPreviewProvider"];
 }
 
 // First run asks for the one thing the Space cannot supply itself: a Provider.
@@ -129,6 +133,8 @@ export default function SetupPage(props: SetupPageProps) {
               busy={props.busy || props.readFailed}
               onConnect={props.onConnectVendor}
               onProvider={props.onProvider}
+              onPreviewCatalog={props.onPreviewCatalog}
+              onPreviewProvider={props.onPreviewProvider}
               onCancel={() => {}}
               cancelInCustom={false}
               submitLabel={t("setup.connect")}

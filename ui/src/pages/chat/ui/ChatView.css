@@ -1690,6 +1690,49 @@
       box-shadow 140ms var(--ease-soft);
   }
 
+  /* The Chat's Model value sits under the field it affects: a quiet capsule
+     that names the Model and the thinking level the next Message runs at. */
+
+  .composer__meta {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 28px;
+    padding: 4px 8px 0;
+  }
+
+  .chat-model {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .chat-model__value {
+    display: inline-flex;
+    align-items: center;
+    height: 28px;
+    max-width: 240px;
+    padding: 0 10px;
+    overflow: hidden;
+    border: 1px solid var(--line);
+    border-radius: var(--r-pill);
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .chat-model__value--readonly {
+    border-color: transparent;
+    background: var(--sunken);
+  }
+
+  .chat-model__error {
+    color: var(--danger);
+    font-size: var(--text-sm);
+  }
+
   /* The pill's border and ring carry the field's focus indicator without
    drawing a second rectangle inside the rounded capsule. */
 

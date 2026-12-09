@@ -24,6 +24,7 @@ import {
   writeGroupView,
 } from "../model/groupView";
 import { createNotificationMuteToggle } from "../model/notifications";
+import ChatModelValue from "./ChatModelValue";
 import { COMPUTER_PANEL_MEDIA } from "./ComputerPanel";
 import ChatHeader from "./chat/ChatHeader";
 import ChatOverlays from "./chat/ChatOverlays";
@@ -902,7 +903,29 @@ export default function ChatView(props: ChatViewProps) {
           <Show
             when={unavailable()}
             fallback={
-              <Composer {...props} identity={identity} status={status} composer={composer} />
+              <Composer
+                {...props}
+                identity={identity}
+                status={status}
+                composer={composer}
+                modelControl={
+                  !props.group &&
+                  props.bot &&
+                  props.models &&
+                  props.models.length > 0 &&
+                  props.onBotModel ? (
+                    <ChatModelValue
+                      account={props.account}
+                      bot={props.bot}
+                      models={props.models}
+                      providers={props.providers ?? []}
+                      vendors={props.vendors ?? []}
+                      busy={props.submitting}
+                      onModel={props.onBotModel}
+                    />
+                  ) : undefined
+                }
+              />
             }
           >
             <p class="chat__unavailable" role="status">

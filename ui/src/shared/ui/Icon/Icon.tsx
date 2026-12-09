@@ -69,7 +69,10 @@ export type IconName =
   | "quote"
   | "share"
   | "cloud"
-  | "dot";
+  | "dot"
+  | "wrench"
+  | "sparkles"
+  | "gear";
 
 interface IconProps {
   name: IconName;

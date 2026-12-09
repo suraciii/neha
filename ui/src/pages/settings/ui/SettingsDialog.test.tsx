@@ -682,18 +682,25 @@ describe("SettingsDialog section boundaries", () => {
     expect(link?.textContent).toBe("用量、价格与限额");
   });
 
-  it("removes folded catalog controls from the dialog's focus order", () => {
+  it("folds catalog details out of the dialog's focus order", () => {
     const view = renderDialog("models");
-    expect(() => button(view.container, "Refresh catalog")).toThrow();
+    const toggle = () => view.container.querySelector<HTMLButtonElement>(".model-catalog__toggle");
+    // Freshness and size stay on the line; the details behind them do not.
+    expect(view.container.querySelector("#model-catalog")).toBeNull();
+    expect(view.container.querySelector(".detail-row")).toBeNull();
 
-    fireEvent.click(button(view.container, "Model catalog"));
+    const folded = toggle();
+    if (!folded) throw new Error("no Model catalog toggle");
+    fireEvent.click(folded);
     flush();
-    expect(button(view.container, "Model catalog").getAttribute("aria-expanded")).toBe("true");
+    expect(toggle()?.getAttribute("aria-expanded")).toBe("true");
+    expect(view.container.querySelector("#model-catalog")).toBeTruthy();
+    // Refreshing stays the line's own action; the details are what fold.
     expect(button(view.container, "Refresh catalog")).toBeTruthy();
 
-    fireEvent.click(button(view.container, "Model catalog"));
+    fireEvent.click(toggle() as HTMLButtonElement);
     flush();
-    expect(() => button(view.container, "Refresh catalog")).toThrow();
+    expect(view.container.querySelector("#model-catalog")).toBeNull();
   });
 
   it("disarms destructive actions when the section changes", () => {
@@ -823,7 +830,9 @@ describe("SettingsDialog section boundaries", () => {
       actions: { onCatalog: async () => true, onChangePassword },
     });
 
-    fireEvent.click(button(view.container, "Model catalog"));
+    const catalog = view.container.querySelector<HTMLButtonElement>(".model-catalog__toggle");
+    if (!catalog) throw new Error("no Model catalog toggle");
+    fireEvent.click(catalog);
     flush();
     fireEvent.click(button(view.container, "Refresh catalog"));
     await waitFor(() =>

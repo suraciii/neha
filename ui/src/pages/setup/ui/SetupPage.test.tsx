@@ -2,23 +2,104 @@ import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it } from "vitest";
 
-import type { Account, CatalogVendor } from "@/shared/api";
+import type { Account, CatalogPreview, CatalogVendor, ProviderPreviewResult } from "@/shared/api";
+import type { CustomProviderInput } from "@/shared/ui/ProviderConnectForm";
 import { declValue, findDeclarations, findRules } from "@/test/cssAudit";
-import SetupPage from "./SetupPage";
+import SetupPage, { type SetupPageProps } from "./SetupPage";
 
 afterEach(cleanup);
 
-function page(options: { admin?: boolean } = {}) {
+function click(element: Element): void {
+  flush(() => {
+    fireEvent.click(element);
+  });
+}
+
+function input(element: Element, value: string): void {
+  flush(() => {
+    fireEvent.input(element, { target: { value } });
+  });
+}
+
+function vendor(): CatalogVendor {
+  return {
+    id: "acme",
+    name: "Acme",
+    npm: "@acme/ai",
+    protocol: "chat_completions",
+    selectable: true,
+    api: "https://api.acme.test/v1",
+    env: ["ACME_API_KEY"],
+    doc: null,
+    model_count: 2,
+  };
+}
+
+const PREVIEW_MODELS = [
+  {
+    name: "acme-chat",
+    display_name: "Acme Chat",
+    context_limit: 128_000,
+    max_output: 8_192,
+    reads_images: false,
+    tools: true,
+    thinking: null,
+    source: { kind: "catalog", vendor: "acme", model: "acme-chat" },
+  },
+  {
+    name: "acme-fast",
+    context_limit: 32_000,
+    max_output: 4_096,
+    reads_images: false,
+    tools: true,
+    thinking: null,
+    source: { kind: "catalog", vendor: "acme", model: "acme-fast" },
+  },
+];
+
+function catalogPreview(): CatalogPreview {
+  return {
+    vendor: "acme",
+    protocol: "chat_completions",
+    base_url: "https://api.acme.test/v1",
+    default_model: "acme-chat",
+    models: PREVIEW_MODELS,
+  } as unknown as CatalogPreview;
+}
+
+function endpointPreview(): ProviderPreviewResult {
+  return {
+    protocol: "chat_completions",
+    base_url: "https://api.acme.test/v1",
+    metadata_vendor: null,
+    discovery_mode: "discover",
+    default_model: "acme-chat",
+    models: PREVIEW_MODELS,
+  } as unknown as ProviderPreviewResult;
+}
+
+function page(
+  options: {
+    admin?: boolean;
+    vendors?: CatalogVendor[];
+    onPreviewCatalog?: SetupPageProps["onPreviewCatalog"];
+    onPreviewProvider?: SetupPageProps["onPreviewProvider"];
+    onConnectVendor?: SetupPageProps["onConnectVendor"];
+    onProvider?: SetupPageProps["onProvider"];
+  } = {},
+) {
   return render(() => (
     <SetupPage
       account={{ id: "u1", name: "Ada", is_admin: options.admin ?? true } as unknown as Account}
-      vendors={[] as CatalogVendor[]}
+      vendors={options.vendors ?? []}
       busy={false}
       error={null}
       readFailed={false}
       onRetryWorkspace={() => {}}
-      onConnectVendor={async () => true}
-      onProvider={async () => true}
+      onConnectVendor={options.onConnectVendor ?? (async () => true)}
+      onProvider={options.onProvider ?? (async () => true)}
+      onPreviewCatalog={options.onPreviewCatalog}
+      onPreviewProvider={options.onPreviewProvider}
     />
   ));
 }
@@ -117,5 +198,78 @@ describe("first run", () => {
     const setup = findRules(".setup", { path: "pages/setup/ui/SetupPage.css" })[0];
     if (!setup) throw new Error("no .setup rule");
     expect(declValue(setup, "padding")).toContain("6px");
+  });
+
+  it("picks a catalog vendor from its cards and previews one summary line", async () => {
+    const view = page({
+      vendors: [vendor()],
+      onPreviewCatalog: async () => catalogPreview(),
+    });
+
+    click(view.getByRole("button", { name: /Acme/ }));
+    expect(view.getByRole("button", { name: "Change Provider" })).toBeTruthy();
+    await waitFor(() =>
+      expect(view.container.textContent).toContain("Will connect 2 Models · Default: acme-chat"),
+    );
+    // The read-only list stays a disclosure, not the default reading.
+    expect(view.container.querySelector(".provider-preview__list")).toBeNull();
+    click(view.getByRole("button", { name: "View Models" }));
+    await waitFor(() =>
+      expect(view.container.querySelector(".provider-preview__list")).not.toBeNull(),
+    );
+    expect(view.container.textContent).toContain("Acme Chat");
+  });
+
+  it("carries a failed connection's key into the retry", async () => {
+    let attempts = 0;
+    const view = page({
+      vendors: [vendor()],
+      onConnectVendor: async () => {
+        attempts += 1;
+        return false;
+      },
+    });
+
+    click(view.getByRole("button", { name: /Acme/ }));
+    const key = view.container.querySelector<HTMLInputElement>('[name="api_key"]');
+    if (!key) throw new Error("no API key field");
+    input(key, "sk-test");
+    click(view.getByRole("button", { name: "Connect Provider" }));
+
+    await waitFor(() => expect(attempts).toBe(1));
+    await waitFor(() => expect(key.value).toBe("sk-test"));
+    expect(view.container.textContent).toContain(
+      "Check the address, protocol, and API key and try again.",
+    );
+  });
+
+  it("connects the Models picked from a custom endpoint's discovery list", async () => {
+    let submitted: CustomProviderInput | null = null;
+    const view = page({
+      vendors: [vendor()],
+      onPreviewProvider: async () => endpointPreview(),
+      onProvider: async (input) => {
+        submitted = input;
+        return true;
+      },
+    });
+
+    click(view.getByRole("button", { name: "Custom endpoint" }));
+    input(
+      view.container.querySelector('[name="base_url"]') as HTMLInputElement,
+      "https://api.acme.test/v1",
+    );
+    input(view.container.querySelector('[name="api_key"]') as HTMLInputElement, "sk-test");
+    click(view.getByRole("button", { name: "Fetch available models" }));
+
+    await waitFor(() =>
+      expect(view.container.querySelector('[name="discover_acme-chat"]')).toBeTruthy(),
+    );
+    click(view.getByRole("button", { name: "Select all" }));
+    const submit = await waitFor(() =>
+      view.getByRole("button", { name: "Connect the 2 selected Models" }),
+    );
+    click(submit);
+    await waitFor(() => expect(submitted?.selectedModels).toEqual(["acme-chat", "acme-fast"]));
   });
 });

@@ -187,32 +187,43 @@ export function press(view: View, text: string) {
   fireEvent.click(found);
 }
 
-// The Bot page's one Model value and the chooser under it: the Model and its
-// thinking level are one choice, so the chooser holds both panes. These open
-// it and pick the row the test names.
+// The Bot page's one Model value and the chooser under it: a model radio list
+// grouped by Provider with the thinking levels as one segmented row below. A
+// choice saves at once and the chooser stays open, so these open it and pick
+// the control the test names.
 export function modelTrigger(view: View): HTMLButtonElement {
   const trigger = view.container.querySelector<HTMLButtonElement>(".bot-model__trigger");
   if (!trigger) throw new Error("no Model value in the Bot page");
   return trigger;
 }
 
+// The chooser is a portaled popover, so it lives beside the rendered view.
+export function modelPicker(): HTMLElement | null {
+  return document.querySelector<HTMLElement>(".bot-model__picker");
+}
+
 export function openModelPicker(view: View): HTMLElement {
   flush(() => fireEvent.click(modelTrigger(view)));
-  const picker = view.container.querySelector<HTMLElement>(".bot-model__picker");
+  const picker = modelPicker();
   if (!picker) throw new Error("the Model chooser did not open");
   return picker;
 }
 
-export function pickerRows(picker: HTMLElement, side: "models" | "thinking"): HTMLLabelElement[] {
+export function ensureModelPicker(view: View): HTMLElement {
+  return modelPicker() ?? openModelPicker(view);
+}
+
+// The Model rows, including the follow-default row that comes first.
+export function pickerRows(picker: HTMLElement): HTMLLabelElement[] {
   return Array.from(
-    picker.querySelectorAll<HTMLLabelElement>(`.bot-model__list--${side} .bot-model__row`),
+    picker.querySelectorAll<HTMLLabelElement>(".bot-model__list--models .bot-model__row"),
   );
 }
 
 export function pickerRow(picker: HTMLElement, name: string): HTMLLabelElement {
-  const row = pickerRows(picker, "models")
-    .concat(pickerRows(picker, "thinking"))
-    .find((known) => known.querySelector(".bot-model__name")?.textContent?.trim() === name);
+  const row = pickerRows(picker).find(
+    (known) => known.querySelector(".bot-model__name")?.textContent?.trim() === name,
+  );
   if (!row) throw new Error(`no ${name} row in the Model chooser`);
   return row;
 }
@@ -225,13 +236,26 @@ export function pickerRadio(row: HTMLElement): HTMLInputElement {
   return radio;
 }
 
+// The thinking levels are one segmented row of buttons at the chooser's foot.
+export function thinkingItems(picker: HTMLElement): HTMLButtonElement[] {
+  return Array.from(
+    picker.querySelectorAll<HTMLButtonElement>(".bot-model__segmented .segmented__item"),
+  );
+}
+
+export function thinkingItem(picker: HTMLElement, name: string): HTMLButtonElement {
+  const item = thinkingItems(picker).find((known) => known.textContent?.trim() === name);
+  if (!item) throw new Error(`no ${name} level in the Model chooser`);
+  return item;
+}
+
 // Opens the chooser and picks a Model or a thinking level by its visible name.
 export function pickModel(view: View, name: string) {
-  flush(() => fireEvent.click(pickerRadio(pickerRow(openModelPicker(view), name))));
+  flush(() => fireEvent.click(pickerRadio(pickerRow(ensureModelPicker(view), name))));
 }
 
 export function pickThinking(view: View, name: string) {
-  flush(() => fireEvent.click(pickerRadio(pickerRow(openModelPicker(view), name))));
+  flush(() => fireEvent.click(thinkingItem(ensureModelPicker(view), name)));
 }
 
 // How many times one phrase appears in a text, so a test can see that a note
@@ -284,16 +308,18 @@ export async function openSettings(section = "Models", id?: string): Promise<Vie
   return view;
 }
 
-// Opens one Provider's row in the Model section: the row's own action opens it
-// in place, and the row is found by the name the section gives it.
+// Opens one Provider's card in the Model section: the card opens in place, and
+// the card is found by the name the section gives it.
 export function openProvider(view: View, name: string) {
-  const row = Array.from(view.container.querySelectorAll<HTMLElement>(".rows .row")).find((known) =>
-    known.querySelector(".provider-line__name")?.textContent?.startsWith(name),
+  const card = Array.from(view.container.querySelectorAll<HTMLElement>(".provider-card")).find(
+    (known) => known.querySelector(".provider-card__name")?.textContent?.startsWith(name),
   );
-  const action = Array.from(row?.querySelectorAll<HTMLButtonElement>(".row-action") ?? []).find(
-    (known) => known.textContent === "Edit" || known.textContent === "View",
+  if (!card) throw new Error(`no ${name} Provider card in the view`);
+  if (card.classList.contains("is-open")) return;
+  const action = Array.from(card.querySelectorAll<HTMLButtonElement>("button")).find((known) =>
+    known.textContent?.trim().startsWith("Models"),
   );
-  if (!action) throw new Error(`no ${name} Provider row in the view`);
+  if (!action) throw new Error(`no Models control on the ${name} Provider card`);
   flush(() => fireEvent.click(action));
 }
 

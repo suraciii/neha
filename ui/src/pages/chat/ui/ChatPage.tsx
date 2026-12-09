@@ -10,6 +10,7 @@ import type {
   Approval,
   ApprovalAudienceView,
   Bot,
+  CatalogVendor,
   ChatStatus,
   Commands,
   Group,
@@ -20,12 +21,14 @@ import type {
   MessageRoute,
   Model,
   NotificationScope,
+  Provider,
   QuestionDecision,
   QuestionView,
   RunActivity,
   RunWait,
   SendOutcome,
   TaskView,
+  ThinkingLevel,
   User,
   VaultRequest,
 } from "@/shared/api";
@@ -49,6 +52,8 @@ export interface ChatPageProps {
   // Cards read through.
   users: User[];
   models?: Model[];
+  providers?: Provider[];
+  vendors?: CatalogVendor[];
   commands: Commands;
   // Moves when the record reports a Page change, so Page Cards and an open
   // Page viewer read their Page again.
@@ -111,6 +116,12 @@ export interface ChatPageProps {
     inFlightMode?: InFlightMode,
     onSent?: (message: string) => void,
   ) => Promise<SendOutcome>;
+  // Saves the Model and thinking level of the Chat's Bot in place.
+  onBotModel: (
+    bot: string,
+    model: string | null,
+    thinking: ThinkingLevel | null,
+  ) => Promise<boolean>;
   changeGroupMember: (
     group: Group,
     member: Group["members"][number]["member"],
@@ -465,6 +476,8 @@ export default function ChatPage(props: ChatPageProps) {
                 account={account()}
                 users={props.users}
                 models={props.models}
+                providers={props.providers}
+                vendors={props.vendors}
                 commands={commands}
                 pageEvents={props.pageEvents}
                 taskEvents={props.taskEvents}
@@ -496,6 +509,11 @@ export default function ChatPage(props: ChatPageProps) {
                 canStop={stoppable()}
                 onStop={() => {
                   if (!retiring()) void stopRun();
+                }}
+                onBotModel={(model, thinking) => {
+                  const known = bot();
+                  if (known === null) return Promise.resolve(false);
+                  return props.onBotModel(known.id, model, thinking);
                 }}
                 activity={activity()}
                 stopped={stopped()}

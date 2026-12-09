@@ -1,0 +1,279 @@
+import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
+import { createSignal, flush } from "solid-js";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { CatalogVendor, Model, Provider, ThinkingLevel } from "@/shared/api";
+import { setLocale } from "@/shared/i18n";
+import { closeShortcutLayer, forgetShortcutLayers } from "@/shared/lib/shortcuts";
+import BotModelPicker from "./BotModelPicker";
+
+const vendors: CatalogVendor[] = [
+  {
+    id: "anthropic",
+    name: "Anthropic",
+    npm: "@ai-sdk/anthropic",
+    protocol: "anthropic_messages",
+    selectable: true,
+    api: "https://api.anthropic.com",
+    env: [],
+    doc: null,
+    model_count: 2,
+  },
+];
+
+const providers: Provider[] = [
+  {
+    id: "p1",
+    protocol: "anthropic_messages",
+    base_url: "https://api.anthropic.com",
+    vendor: "anthropic",
+  },
+  {
+    id: "p2",
+    protocol: "chat_completions",
+    base_url: "https://gateway.internal.example/v1",
+    vendor: null,
+  },
+];
+
+function model(
+  id: string,
+  name: string,
+  provider: string,
+  options: {
+    display?: string;
+    tools?: boolean;
+    isDefault?: boolean;
+    levels?: ThinkingLevel[];
+    images?: boolean;
+    pricing?: Model["pricing"];
+    scope?: Model["scope"];
+  } = {},
+): Model {
+  return {
+    id,
+    name,
+    display_name: options.display,
+    provider,
+    scope: options.scope,
+    context_limit: 200_000,
+    max_output: 8_192,
+    reads_images: options.images ?? false,
+    thinks: (options.levels?.length ?? 0) > 0,
+    tools: options.tools ?? true,
+    thinking: options.levels
+      ? { levels: options.levels.map((level) => ({ level, api: level === "off" ? null : level })) }
+      : null,
+    thinking_levels: [],
+    is_default: options.isDefault ?? false,
+    pricing: options.pricing,
+  };
+}
+
+const models: Model[] = [
+  model("claude", "claude-sonnet-4", "p1", {
+    display: "Claude Sonnet 4",
+    isDefault: true,
+    levels: ["off", "low", "medium", "high"],
+    images: true,
+    pricing: { input: 3_000_000, output: 15_000_000 },
+  }),
+  model("local", "local-model", "p2", { display: "Local Model", tools: false }),
+];
+
+function picker(): HTMLElement | null {
+  return document.querySelector<HTMLElement>(".bot-model__picker");
+}
+
+function trigger(): HTMLButtonElement {
+  const found = document.querySelector<HTMLButtonElement>(".bot-model__trigger");
+  if (!found) throw new Error("no Model trigger");
+  return found;
+}
+
+function renderPicker(
+  options: {
+    model?: string;
+    thinking?: string;
+    levels?: ThinkingLevel[];
+    privateBot?: boolean;
+    variant?: "row" | "pill";
+    onModel?: (model: string) => void;
+    onThinking?: (thinking: string) => void;
+  } = {},
+) {
+  const [modelId, setModelId] = createSignal(options.model ?? "");
+  const [thinking, setThinking] = createSignal(options.thinking ?? "");
+  const onModel = options.onModel ?? ((next: string) => setModelId(next));
+  const onThinking =
+    options.onThinking ??
+    ((next: string) => {
+      setThinking(next);
+    });
+  const view = render(() => (
+    <BotModelPicker
+      models={models}
+      providers={providers}
+      vendors={vendors}
+      privateBot={options.privateBot}
+      model={modelId()}
+      thinking={thinking()}
+      levels={options.levels ?? (["off", "low", "medium", "high"] as ThinkingLevel[])}
+      busy={false}
+      variant={options.variant}
+      onModel={onModel}
+      onThinking={onThinking}
+    />
+  ));
+  return { ...view, setModelId, setThinking, onModel, onThinking };
+}
+
+function open(): HTMLElement {
+  flush(() => fireEvent.click(trigger()));
+  const surface = picker();
+  if (!surface) throw new Error("the Model chooser did not open");
+  return surface;
+}
+
+beforeEach(() => setLocale("en-US"));
+afterEach(() => {
+  cleanup();
+  forgetShortcutLayers();
+});
+
+describe("BotModelPicker", () => {
+  it("opens on search and groups Models under the Provider Readers know", async () => {
+    renderPicker();
+    const surface = open();
+    const search = surface.querySelector<HTMLInputElement>('input[type="search"]');
+    if (!search) throw new Error("no search field");
+    await waitFor(() => expect(document.activeElement).toBe(search));
+    expect(surface.textContent).toContain("Anthropic");
+    expect(surface.textContent).toContain("gateway.internal.example");
+    expect(surface.textContent).toContain("Claude Sonnet 4");
+    // The compact capability line replaces the old long sentence.
+    expect(surface.textContent).toContain("200K");
+    expect(surface.textContent).toContain("$3.00 / $15.00");
+  });
+
+  it("narrows the list by Model name, identifier, or Provider name", () => {
+    renderPicker();
+    const surface = open();
+    const search = surface.querySelector<HTMLInputElement>('input[type="search"]');
+    if (!search) throw new Error("no search field");
+
+    const names = () =>
+      [...surface.querySelectorAll(".bot-model__name")].map((entry) => entry.textContent);
+
+    fireEvent.input(search, { target: { value: "local-model" } });
+    flush();
+    expect(names()).toContain("Local Model");
+    expect(names()).not.toContain("Claude Sonnet 4");
+
+    fireEvent.input(search, { target: { value: "anthropic" } });
+    flush();
+    expect(names()).toContain("Claude Sonnet 4");
+    expect(names()).not.toContain("Local Model");
+  });
+
+  it("saves a Model at once and keeps the chooser open for its level", () => {
+    const onModel = vi.fn();
+    const onThinking = vi.fn();
+    renderPicker({ model: "claude", onModel, onThinking });
+    const surface = open();
+
+    const local = [...surface.querySelectorAll<HTMLLabelElement>(".bot-model__row")].find((row) =>
+      row.textContent?.includes("Local Model"),
+    );
+    if (!local) throw new Error("no Local Model row");
+    flush(() => fireEvent.click(local.querySelector('input[type="radio"]') as HTMLInputElement));
+    expect(onModel).toHaveBeenCalledWith("local");
+    expect(picker()).not.toBeNull();
+    // A Model that cannot call tools cannot be chosen.
+    expect(local.querySelector("input")?.disabled).toBe(true);
+  });
+
+  it("offers the levels the chosen Model accepts as one segmented row", () => {
+    const onThinking = vi.fn();
+    renderPicker({ model: "claude", onThinking });
+    const surface = open();
+    const follow = [...surface.querySelectorAll<HTMLButtonElement>(".segmented__item")];
+    expect(follow.map((item) => item.textContent)).toEqual([
+      "Follow default",
+      "Off",
+      "Low",
+      "Medium",
+      "High",
+    ]);
+    flush(() => fireEvent.click(follow[2] as HTMLButtonElement));
+    expect(onThinking).toHaveBeenCalledWith("low");
+  });
+
+  it("says a Model does not think rather than showing an empty level row", () => {
+    renderPicker({ model: "local", levels: [] });
+    const surface = open();
+    expect(surface.textContent).toContain("This Model does not think.");
+    expect(surface.querySelector(".bot-model__segmented")).toBeNull();
+    // The old Done footer is gone: a choice saves itself.
+    expect(surface.querySelector(".bot-model__foot")).toBeNull();
+  });
+
+  it("returns focus to the value on Escape", async () => {
+    // The client installs one shortcut listener; this harness keeps the same
+    // dispatch path the popover's layer is closed through.
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      if (closeShortcutLayer()) event.preventDefault();
+    };
+    document.addEventListener("keydown", onKeyDown);
+    try {
+      renderPicker();
+      const surface = open();
+      const search = surface.querySelector<HTMLInputElement>('input[type="search"]');
+      if (!search) throw new Error("no search field");
+      await waitFor(() => expect(document.activeElement).toBe(search));
+      fireEvent.keyDown(document, { key: "Escape" });
+      await waitFor(() => expect(picker()).toBeNull());
+      await waitFor(() => expect(document.activeElement).toBe(trigger()));
+    } finally {
+      document.removeEventListener("keydown", onKeyDown);
+    }
+  });
+
+  it("wears a quiet capsule by default when it sits beside the composer", () => {
+    renderPicker({ variant: "pill", model: "claude", thinking: "medium" });
+    expect(trigger().classList.contains("bot-model__trigger--capsule")).toBe(true);
+    expect(trigger().textContent).toContain("Claude Sonnet 4 · Medium");
+    expect(trigger().getAttribute("aria-label")).toBe(
+      "Model Claude Sonnet 4 · Medium. Change the Model",
+    );
+  });
+
+  it("blocks a Personal Model for a Bot that is not private", () => {
+    const personal = model("personal", "personal-model", "p1", {
+      display: "Personal Model",
+      scope: "personal",
+    });
+    const [modelId] = createSignal("");
+    render(() => (
+      <BotModelPicker
+        models={[...models, personal]}
+        providers={providers}
+        vendors={vendors}
+        privateBot={false}
+        model={modelId()}
+        thinking=""
+        levels={[]}
+        busy={false}
+        onModel={() => {}}
+        onThinking={() => {}}
+      />
+    ));
+    const surface = open();
+    const row = [...surface.querySelectorAll<HTMLLabelElement>(".bot-model__row")].find((entry) =>
+      entry.textContent?.includes("Personal Model"),
+    );
+    if (!row) throw new Error("no Personal Model row");
+    expect(row.querySelector("input")?.disabled).toBe(true);
+    expect(row.textContent).toContain("Private Bots only");
+  });
+});

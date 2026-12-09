@@ -3,6 +3,7 @@ import type {
   Approval,
   ApprovalAudienceView,
   Bot,
+  CatalogVendor,
   Chat,
   ChatStatus,
   Commands,
@@ -17,6 +18,7 @@ import type {
   MessageRoute,
   Model,
   NotificationScope,
+  Provider,
   QuestionDecision,
   QuestionView,
   RunActivity,
@@ -24,6 +26,7 @@ import type {
   RunWait,
   SendOutcome,
   TaskView,
+  ThinkingLevel,
   User,
   VaultRequest,
 } from "@/shared/api";
@@ -42,6 +45,11 @@ export interface ChatViewProps {
   // Page can be shared with.
   users: User[];
   models?: Model[];
+  // The Providers those Models belong to, so the composer's Model value can
+  // group them and name each group the way Settings does.
+  providers?: Provider[];
+  // The catalog vendors, so a Provider groups under the name Readers know.
+  vendors?: CatalogVendor[];
   // The command transport the Chat's Page Cards and Page viewer read through.
   commands: Commands;
   // Moves when the record reports a Page change. Every Page Card, and the Page
@@ -95,6 +103,9 @@ export interface ChatViewProps {
   stopping: boolean;
   // Stops the working target. It answers no approval and sends no Message.
   onStop: () => void;
+  // Saves the Model and thinking level of this Chat's Bot in place, from the
+  // composer's value. Only the Bot's owner writes it.
+  onBotModel?: (model: string | null, thinking: ThinkingLevel | null) => Promise<boolean>;
   // The followed Run's tool activity, while it has any.
   activity: RunActivity | null;
   // The last Run this Chat stopped, if any: one quiet row that shows the end.

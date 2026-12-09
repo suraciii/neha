@@ -388,8 +388,8 @@
   }
 
   /* The Bot page's Model value: one line that opens the chooser under it. The
-   chooser is a raised popover, not a card in the row: the Model list and the
-   levels the Model accepts sit side by side, separated by one hairline. */
+     chooser is one 420px column: search, the Space default, the Models grouped
+     by Provider, and the thinking levels as one segmented row at the foot. */
 
   .bot-model {
     display: block;
@@ -407,7 +407,9 @@
     color: var(--ink-2);
     font-size: var(--text-md);
     text-align: start;
-    transition: color 140ms var(--ease-soft);
+    transition:
+      color 140ms var(--ease-soft),
+      background-color 140ms var(--ease-soft);
   }
 
   .bot-model__trigger > span {
@@ -430,61 +432,64 @@
     color: var(--ink-4);
   }
 
+  /* The composer's capsule is a quiet ghost control, not a second field: it
+     keeps the input's focus ring and carries only the Model and its level. */
+
+  .bot-model__trigger--capsule {
+    gap: 3px;
+    min-height: 28px;
+    height: 28px;
+    max-width: 260px;
+    padding: 0 8px;
+    border: 1px solid var(--line);
+    border-radius: var(--r-pill);
+    background: transparent;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+  }
+
+  .bot-model__trigger--capsule:hover:not(:disabled) {
+    border-color: var(--line-strong);
+    background: var(--ink-hover-soft);
+    color: var(--ink);
+  }
+
+  .bot-model__trigger--capsule .icon {
+    width: 12px;
+    height: 12px;
+  }
+
   /* The chooser is one portaled popover under the value that opened it: the
      Bot page's own overflow never clips it, and the viewport clamps it. */
 
   .bot-model__picker {
-    width: min(470px, calc(100vw - 24px));
+    width: min(420px, calc(100vw - 24px));
     overflow: hidden;
   }
 
   .bot-model__body {
     display: flex;
     flex-direction: column;
-    max-height: min(360px, calc(100vh - 48px));
+    max-height: min(460px, calc(100vh - 48px));
   }
 
-  .bot-model__panes {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) 158px;
-    grid-template-rows: minmax(0, 1fr);
-    flex: 1 1 auto;
-    min-height: 0;
-  }
-
-  .bot-model__foot {
+  .bot-model__search-row {
     display: flex;
     flex: none;
-    justify-content: flex-end;
-    padding: 6px 8px;
-    border-top: 1px solid var(--line);
+    align-items: center;
+    gap: 8px;
+    padding: 10px 12px 6px;
   }
 
-  .bot-model__pane {
-    display: flex;
-    flex-direction: column;
-    min-width: 0;
-    min-height: 0;
-  }
-
-  .bot-model__pane + .bot-model__pane {
-    border-left: 1px solid var(--line);
-  }
-
-  .bot-model__head {
-    padding: 10px 12px 4px;
+  .bot-model__search-row .icon {
+    flex: none;
     color: var(--ink-4);
-    font-size: var(--text-sm);
-    font-weight: 500;
   }
-
-  /* A short field under the pane's heading narrows the Model list before the
-     reader steps into it. */
 
   .bot-model__search {
-    flex: none;
-    height: 32px;
-    margin: 0 10px 4px;
+    flex: 1;
+    min-width: 0;
+    height: 36px;
   }
 
   .bot-model__list {
@@ -502,13 +507,8 @@
     font-weight: 600;
   }
 
-  .bot-model__separator + .bot-model__scope {
-    margin-top: 0;
-    border-top: 0;
-  }
-
   .bot-model__group {
-    padding: 8px 8px 2px;
+    padding: 10px 8px 2px;
     color: var(--ink-4);
     font-size: var(--text-sm);
     font-weight: 500;
@@ -520,8 +520,8 @@
     align-items: center;
     gap: 10px;
     width: 100%;
-    min-height: 34px;
-    padding: 6px 8px;
+    min-height: 44px;
+    padding: 7px 8px;
     border-radius: var(--r-sm);
     color: var(--ink);
     font-size: var(--text-md);
@@ -564,50 +564,36 @@
     color: var(--ink-2);
   }
 
+  .bot-model__text {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: 1px;
+    min-width: 0;
+  }
+
   .bot-model__name {
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+    font-weight: 500;
   }
 
-  .bot-model__id {
-    display: block;
-    color: var(--ink-4);
-    font-size: var(--text-sm);
-    overflow: hidden;
-    text-overflow: ellipsis;
+  .bot-model__meta {
+    max-width: none;
+    margin: 0;
+    text-align: start;
   }
 
   .bot-model__marks {
     display: flex;
     flex-wrap: wrap;
     gap: 4px;
-    margin-left: auto;
   }
 
   .bot-model__marks:empty {
     display: none;
-  }
-
-  .bot-model__meta {
-    max-width: 66%;
-    margin-left: auto;
-    color: var(--ink-4);
-    font-size: var(--text-sm);
-    line-height: 1.35;
-    overflow-wrap: anywhere;
-    text-align: end;
-  }
-
-  .bot-model__meta + .icon {
-    margin-left: 4px;
-  }
-
-  .bot-model__separator {
-    height: 1px;
-    margin: 4px 8px;
-    background: var(--line);
   }
 
   .bot-model__note {
@@ -615,6 +601,46 @@
     color: var(--ink-4);
     font-size: var(--text-sm);
     line-height: 1.45;
+  }
+
+  /* The levels of the chosen Model: one row of capsules under the list, so a
+     level is one press away rather than a second pane. */
+
+  .bot-model__effort {
+    display: flex;
+    flex: none;
+    flex-direction: column;
+    gap: 6px;
+    padding: 8px 12px 12px;
+    border-top: 1px solid var(--line);
+  }
+
+  .bot-model__effort-label {
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    font-weight: 500;
+  }
+
+  .bot-model__segmented {
+    display: flex;
+    width: 100%;
+  }
+
+  .bot-model__segmented .segmented__item {
+    flex: 1;
+    min-width: 0;
+    padding: 0 6px;
+    font-size: var(--text-sm);
+    white-space: nowrap;
+  }
+
+  .bot-model__effort-note {
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+  }
+
+  .bot-model__effort-none {
+    padding: 8px 12px 12px;
   }
 
   /* What a Run is doing now, and why it stopped. */
@@ -795,37 +821,11 @@
   }
 
   @media (max-width: 560px) {
-    /* The chooser keeps both choices side by side on a phone; the levels take
-     less of the width so the Model names and their abilities still read. */
-    .bot-model__panes {
-      grid-template-columns: minmax(0, 1fr) 128px;
+    .bot-model__picker {
+      width: calc(100vw - 24px);
     }
-    /* A row puts its abilities under the Model's name rather than squeezing the
-     name out of the narrow pane. */
-    .bot-model__row {
-      display: grid;
-      grid-template-columns: minmax(0, 1fr) auto;
-      column-gap: 10px;
-      row-gap: 2px;
-    }
-    .bot-model__name {
-      grid-column: 1;
-    }
-    .bot-model__meta {
-      grid-row: 2;
-      grid-column: 1 / -1;
-      max-width: none;
-      margin-left: 0;
-      text-align: start;
-    }
-    .bot-model__row .icon {
-      grid-row: 1;
-      grid-column: 2;
-      margin-left: 0;
-    }
-    .bot-model__marks {
-      flex-basis: 100%;
-      margin-left: 0;
+    .bot-model__trigger--capsule {
+      max-width: 46vw;
     }
   }
 

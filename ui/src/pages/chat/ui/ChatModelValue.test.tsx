@@ -1,0 +1,130 @@
+import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
+import { flush } from "solid-js";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Account, Bot, CatalogVendor, Model, Provider } from "@/shared/api";
+import { setLocale } from "@/shared/i18n";
+import { forgetShortcutLayers } from "@/shared/lib/shortcuts";
+import ChatModelValue from "./ChatModelValue";
+
+const vendors: CatalogVendor[] = [];
+const providers: Provider[] = [
+  {
+    id: "p1",
+    protocol: "openai_responses",
+    base_url: "https://api.openai.com/v1",
+    vendor: "openai",
+  },
+];
+
+function model(id: string, name: string, options: { isDefault?: boolean } = {}): Model {
+  return {
+    id,
+    name,
+    provider: "p1",
+    context_limit: 128_000,
+    max_output: 8_192,
+    reads_images: false,
+    thinks: false,
+    tools: true,
+    thinking: null,
+    thinking_levels: [],
+    is_default: options.isDefault ?? false,
+  };
+}
+
+const models = [model("m1", "GPT-5"), model("m2", "GPT-4o", { isDefault: true })];
+
+function bot(owner: string): Bot {
+  return {
+    id: "b1",
+    owner,
+    name: "Scout",
+    access: { kind: "owner_only" },
+    model: "m1",
+    thinking: "medium",
+  } as unknown as Bot;
+}
+
+function account(id: string): Account {
+  return { id, display_name: "Ada", is_admin: true, role: "owner" };
+}
+
+beforeEach(() => setLocale("en-US"));
+afterEach(() => {
+  cleanup();
+  forgetShortcutLayers();
+});
+
+describe("the Chat's Model value", () => {
+  it("shows the Model and level and saves a choice in place", async () => {
+    const onModel = vi.fn(async () => true);
+    const view = render(() => (
+      <ChatModelValue
+        account={account("u1")}
+        bot={bot("u1")}
+        models={models}
+        providers={providers}
+        vendors={vendors}
+        busy={false}
+        onModel={onModel}
+      />
+    ));
+    await waitFor(() => expect(view.container.textContent).toContain("GPT-5 · Medium"));
+
+    flush(() => fireEvent.click(view.getByRole("button", { name: /Model GPT-5/ })));
+    const picker = document.querySelector<HTMLElement>(".bot-model__picker");
+    if (!picker) throw new Error("picker did not open");
+    const row = [...picker.querySelectorAll<HTMLLabelElement>(".bot-model__row")].find(
+      (entry) => entry.querySelector(".bot-model__name")?.textContent === "GPT-4o",
+    );
+    if (!row) throw new Error("no GPT-4o row");
+    flush(() => fireEvent.click(row.querySelector('input[type="radio"]') as HTMLInputElement));
+    await waitFor(() => expect(onModel).toHaveBeenCalledWith("m2", null));
+    // The value answers before the record's event lands.
+    await waitFor(() => expect(view.container.textContent).toContain("GPT-4o"));
+  });
+
+  it("puts the Bot's value back when the Space refuses the choice", async () => {
+    const onModel = vi.fn(async () => false);
+    const view = render(() => (
+      <ChatModelValue
+        account={account("u1")}
+        bot={bot("u1")}
+        models={models}
+        providers={providers}
+        vendors={vendors}
+        busy={false}
+        onModel={onModel}
+      />
+    ));
+    flush(() => fireEvent.click(view.getByRole("button", { name: /Model GPT-5/ })));
+    const picker = document.querySelector<HTMLElement>(".bot-model__picker");
+    if (!picker) throw new Error("picker did not open");
+    const row = [...picker.querySelectorAll<HTMLLabelElement>(".bot-model__row")].find(
+      (entry) => entry.querySelector(".bot-model__name")?.textContent === "GPT-4o",
+    );
+    if (!row) throw new Error("no GPT-4o row");
+    flush(() => fireEvent.click(row.querySelector('input[type="radio"]') as HTMLInputElement));
+    await waitFor(() => expect(view.getByRole("alert").textContent).toContain("did not save"));
+    expect(view.container.textContent).toContain("GPT-5 · Medium");
+  });
+
+  it("shows a shared Bot's value without a control that would refuse the write", () => {
+    const view = render(() => (
+      <ChatModelValue
+        account={account("u2")}
+        bot={bot("u1")}
+        models={models}
+        providers={providers}
+        vendors={vendors}
+        busy={false}
+        onModel={async () => false}
+      />
+    ));
+    const value = view.container.querySelector(".chat-model__value--readonly");
+    if (!value) throw new Error("no read-only value");
+    expect(value.textContent).toContain("GPT-5 · Medium");
+    expect(value.getAttribute("title")).toBe("Only the Bot owner can change its Model.");
+    expect(view.queryByRole("button")).toBeNull();
+  });
+});

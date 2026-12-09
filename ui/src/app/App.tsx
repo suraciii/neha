@@ -47,14 +47,18 @@ import {
   type ApprovalMode,
   api,
   type Bot,
+  type CatalogPreview,
   Commands,
   type Computer,
   computerOffersScreen,
   type DeploymentConfig,
   deploymentFromSpaceSettings,
   type InFlightMode,
+  type ProviderPreviewResult,
+  type ProviderProtocol,
   type SpaceSettings,
   type TaskView,
+  type ThinkingLevel,
 } from "@/shared/api";
 import {
   fragmentToken,
@@ -818,6 +822,73 @@ export default function App() {
     void enterWorkspace();
   }
 
+  // A Chat's composer changes its Bot's Model in place. The record's event
+  // replaces the page's Bot, so the write names only what changed; an absent
+  // Model or level stays untouched and an explicit reset is a field of its own.
+  async function saveChatBotModel(
+    bot: string,
+    model: string | null,
+    thinking: ThinkingLevel | null,
+  ): Promise<boolean> {
+    const known =
+      chatState.bots.find((entry) => entry.id === bot) ??
+      (chatState.activeBot?.id === bot ? chatState.activeBot : undefined);
+    const patch: Record<string, unknown> = {};
+    if (model !== (known?.model ?? null)) {
+      if (model === null) patch.reset_model = true;
+      else patch.model = model;
+    }
+    if (thinking !== (known?.thinking ?? null)) {
+      if (thinking === null) patch.reset_thinking = true;
+      else patch.thinking = thinking;
+    }
+    if (Object.keys(patch).length === 0) return true;
+    updateSettings({ managing: true, manageError: null });
+    try {
+      await commands.command("bot_update", { bot, ...patch });
+      updateSettings({ managing: false });
+      return true;
+    } catch (reason) {
+      updateSettings({ managing: false, manageError: reason });
+      return false;
+    }
+  }
+
+  // First run previews inherit the same read-only answers Settings uses: a
+  // catalog vendor's Models and an endpoint's discovery. Neither writes.
+  async function previewCatalog(
+    vendor: string,
+    protocol: ProviderProtocol | null,
+  ): Promise<CatalogPreview | null> {
+    try {
+      return await commands.command<CatalogPreview>("catalog_show", {
+        vendor,
+        ...(protocol === null ? {} : { protocol }),
+      });
+    } catch {
+      return null;
+    }
+  }
+
+  async function previewProvider(input: {
+    baseUrl: string;
+    apiKey: string;
+    protocol: ProviderProtocol;
+    metadataVendor: string | null;
+  }): Promise<ProviderPreviewResult | null> {
+    try {
+      return await commands.command<ProviderPreviewResult>("provider_preview", {
+        base_url: input.baseUrl,
+        api_key: input.apiKey,
+        protocol: input.protocol,
+        discover: true,
+        ...(input.metadataVendor === null ? {} : { metadata_vendor: input.metadataVendor }),
+      });
+    } catch {
+      return null;
+    }
+  }
+
   async function openDeviceSessions(): Promise<void> {
     history.pushState({}, "", "/");
     setPendingDeviceCode(undefined);
@@ -1191,6 +1262,7 @@ export default function App() {
                                 computers={chatState.computers}
                                 models={shellState.models}
                                 providers={shellState.providers}
+                                vendors={vendors()}
                                 rules={chatState.rules}
                                 memories={chatState.memories}
                                 users={chatState.pageUsers}
@@ -1269,6 +1341,8 @@ export default function App() {
                               inFlightMode={settingsState.inFlightMode}
                               users={chatState.users}
                               models={shellState.models}
+                              providers={shellState.providers}
+                              vendors={vendors()}
                               commands={commands}
                               pageEvents={pageEvents()}
                               taskEvents={taskEvents()}
@@ -1333,9 +1407,12 @@ export default function App() {
                                   onRetryWorkspace={() => void retryWorkspace()}
                                   onConnectVendor={(input) => connectVendor(input)}
                                   onProvider={(input) => connectProvider(input)}
+                                  onPreviewCatalog={previewCatalog}
+                                  onPreviewProvider={previewProvider}
                                 />
                               }
                               sendMessage={sendMessage}
+                              onBotModel={saveChatBotModel}
                               changeGroupMember={changeGroupMember}
                               changeGroupGrant={changeGroupGrant}
                               changeGroupSubscription={changeGroupSubscription}
