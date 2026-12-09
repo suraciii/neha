@@ -22,4 +22,7 @@ pub mod time;
 pub mod usage;
 pub mod vault;
 
+#[cfg(feature = "cluster")]
+pub mod cluster;
+
 mod ts;

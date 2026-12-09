@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::http::StatusCode;
+use neha::cluster::{CLUSTER_LEASE_TTL_SECS, GATEWAY_SIGNATURE_HEADER};
 use neha::id::Id;
 use neha::time::Timestamp;
 
@@ -805,11 +806,11 @@ impl Hosting {
                 "the Cluster has no Space membership".to_owned(),
             ));
         };
-        let address: Option<String> = sqlx::query_scalar(
+        let address: Option<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "SELECT pod_addr FROM cluster_nodes \
-             WHERE pod_addr <> '' AND last_heartbeat >= now() - interval '15 seconds' \
+             WHERE pod_addr <> '' AND last_heartbeat >= now() - interval '{CLUSTER_LEASE_TTL_SECS} seconds' \
              ORDER BY draining ASC, pod_addr ASC LIMIT 1",
-        )
+        )))
         .fetch_optional(pool)
         .await
         .map_err(|error| {
@@ -858,7 +859,7 @@ impl Hosting {
             .mail_http
             .post(url)
             .header("host", host)
-            .header("x-neha-gateway-signature", signature)
+            .header(GATEWAY_SIGNATURE_HEADER, signature)
             .json(&json!({"epoch": epoch, "keep_data": keep_data}))
             .timeout(Duration::from_secs(2))
             .send()
@@ -1563,7 +1564,7 @@ impl Hosting {
             .mail_http
             .post(url)
             .header("host", host)
-            .header("x-neha-gateway-signature", signature)
+            .header(GATEWAY_SIGNATURE_HEADER, signature)
             .timeout(Duration::from_secs(2))
             .send()
             .await
@@ -1614,7 +1615,7 @@ impl Hosting {
             .mail_http
             .post(url)
             .header("host", host)
-            .header("x-neha-gateway-signature", signature)
+            .header(GATEWAY_SIGNATURE_HEADER, signature)
             .timeout(self.unfreeze_timeout)
             .send()
             .await

@@ -13,30 +13,27 @@ test-support = []
 postgres = ["dep:sqlx"]
 
 [dependencies]
-axum = { version = "0.8", features = ["http1", "tokio", "ws"] }
-bytes = "1"
+axum = { workspace = true, features = ["http1", "tokio", "ws"] }
+bytes.workspace = true
 futures-util.workspace = true
-hmac = "0.13"
 http-body = "1"
-http-body-util = "0.1"
+http-body-util.workspace = true
 hyper = { version = "1", default-features = false, features = ["client", "http1"] }
 hyper-util = { version = "0.1", default-features = false, features = ["client-legacy", "tokio"] }
 ipnet = "2"
-neha = { path = "../neha" }
-sha1 = "0.11"
-sha2 = "0.11"
-subtle = "2"
-sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "postgres", "uuid"], optional = true }
+neha = { path = "../neha", features = ["cluster"] }
+sha1.workspace = true
+sqlx = { workspace = true, features = ["runtime-tokio", "postgres", "uuid"], optional = true }
 thiserror.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
 tracing.workspace = true
-uuid = { version = "1", features = ["v4"] }
+uuid = { workspace = true, features = ["v4"] }
 
 [dev-dependencies]
 reqwest = { workspace = true, features = ["rustls", "stream"] }
-tempfile = "3"
+tempfile.workspace = true
 tokio = { workspace = true, features = ["process"] }
-tokio-tungstenite = "0.30"
+tokio-tungstenite.workspace = true
 
 [[test]]
 name = "it"

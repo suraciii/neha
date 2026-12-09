@@ -21,15 +21,16 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router, extract::Path};
 use futures_util::FutureExt as _;
+use neha::cluster::{
+    CreateWorkerRequest, PublicHostError, ResetAcceptedResponse, SpaceWorkersQuery, WorkerQuery,
+};
 use serde::de::DeserializeOwned;
 use serde_json::json;
 use subtle::ConstantTimeEq;
 use tokio::sync::{Notify, Semaphore};
 use tokio::task::JoinHandle;
-use uuid::Uuid;
 
 use crate::error::Error;
-use crate::protocol::{CreateWorkerRequest, SpaceWorkersQuery, WorkerQuery};
 use crate::supervisor::{REQUEST_BUDGET, Supervisor};
 
 /// Tracks detached operations so shutdown can drain them.
@@ -245,56 +246,59 @@ async fn create_worker(
 ) -> Result<Response, Error> {
     let epoch = request_epoch(&headers)?;
     let request: CreateWorkerRequest = request_body(&body)?;
-    let computer = identifier(&request.computer, "computer")?;
-    let space_id = request
-        .space_id
-        .as_deref()
-        .map(|value| identifier(value, "space_id"))
-        .transpose()?;
-    let expected_workspace = match &space_id {
-        Some(space_id) => format!("spaces/{space_id}/workspaces/{computer}"),
-        None => format!("workspaces/{computer}"),
-    };
-    if request.workspace != expected_workspace {
-        return Err(Error::BadRequest(
-            "workspace does not match the Computer".to_owned(),
-        ));
-    }
-    if let Some(public_host) = &request.public_host {
-        validate_public_host(
-            public_host,
-            space_id.as_deref(),
-            state.supervisor.public_base(),
-        )?;
-    }
-    if request.token.is_empty() {
-        return Err(Error::BadRequest("token is required".to_owned()));
-    }
-    if request
-        .image
-        .as_deref()
-        .is_some_and(|image| image.trim().is_empty())
-    {
-        return Err(Error::BadRequest("image must not be empty".to_owned()));
-    }
+    let request = validated_worker(request, state.supervisor.public_base())?;
     let location = format!(
-        "computer={computer} space={}",
-        space_id.as_deref().unwrap_or("-")
+        "computer={} space={}",
+        request.computer,
+        request.space_id.as_deref().unwrap_or("-")
     );
-    let request = CreateWorkerRequest {
-        computer,
-        workspace: request.workspace,
-        space_id,
-        public_host: request.public_host,
-        token: request.token,
-        image: request.image,
-    };
     let supervisor = Arc::clone(&state.supervisor);
     spawn_operation(&state, "create", location, async move {
         let response = supervisor.create_worker(request, epoch).await?;
         Ok((StatusCode::CREATED, Json(response)).into_response())
     })
     .await
+}
+
+/// Canonicalizes one create request with the shared Cluster contract.
+fn validated_worker(
+    request: CreateWorkerRequest,
+    public_base: Option<&str>,
+) -> Result<CreateWorkerRequest, Error> {
+    let computer = identifier(&request.computer, "computer")?;
+    let space_id = request
+        .space_id
+        .as_deref()
+        .map(|value| identifier(value, "space_id"))
+        .transpose()?;
+    let expected_workspace = neha::cluster::expected_workspace(&computer, space_id.as_deref());
+    if request.workspace != expected_workspace {
+        return Err(Error::BadRequest(
+            "workspace does not match the Computer".to_owned(),
+        ));
+    }
+    if let Some(public_host) = &request.public_host {
+        validate_public_host(public_host, space_id.as_deref(), public_base)?;
+    }
+    if request.token.is_empty() {
+        return Err(Error::BadRequest("token is required".to_owned()));
+    }
+    if let Err(error) = neha::cluster::validate_worker_image(request.image.as_deref()) {
+        return Err(Error::BadRequest(match error {
+            neha::cluster::WorkerImageError::Empty => "image must not be empty".to_owned(),
+            neha::cluster::WorkerImageError::NotAReference => {
+                "image is not an image reference".to_owned()
+            }
+        }));
+    }
+    Ok(CreateWorkerRequest {
+        computer,
+        workspace: request.workspace,
+        space_id,
+        public_host: request.public_host,
+        token: request.token,
+        image: request.image.map(|image| image.trim().to_owned()),
+    })
 }
 
 async fn start_worker(
@@ -389,7 +393,7 @@ async fn reset_worker(
                 .await?;
             Ok((
                 StatusCode::ACCEPTED,
-                Json(json!({ "generation": generation })),
+                Json(ResetAcceptedResponse { generation }),
             )
                 .into_response())
         },
@@ -553,7 +557,7 @@ where
 
 fn request_epoch(headers: &HeaderMap) -> Result<u64, Error> {
     let value = headers
-        .get("x-neha-epoch")
+        .get(neha::cluster::EPOCH_HEADER)
         .ok_or_else(|| Error::BadRequest("X-Neha-Epoch is required".to_owned()))?;
     let value = value
         .to_str()
@@ -564,19 +568,25 @@ fn request_epoch(headers: &HeaderMap) -> Result<u64, Error> {
 }
 
 fn request_body<T: DeserializeOwned>(body: &[u8]) -> Result<T, Error> {
-    serde_json::from_slice(body)
+    // The protocol body is an object. Serde would also accept a positional
+    // array for a derived struct, so refuse anything else explicitly.
+    let value: serde_json::Value = serde_json::from_slice(body)
+        .map_err(|_| Error::BadRequest("the request body is not a valid JSON object".to_owned()))?;
+    if !value.is_object() {
+        return Err(Error::BadRequest(
+            "the request body is not a valid JSON object".to_owned(),
+        ));
+    }
+    serde_json::from_value(value)
         .map_err(|_| Error::BadRequest("the request body is not a valid JSON object".to_owned()))
 }
 
 fn identifier(value: &str, field: &str) -> Result<String, Error> {
-    let parsed = Uuid::parse_str(value)
-        .map_err(|_| Error::BadRequest(format!("{field} is not an identifier")))?;
-    if parsed.to_string() != value {
-        return Err(Error::BadRequest(format!(
-            "{field} is not a canonical identifier"
-        )));
+    if neha::cluster::valid_identifier(value) {
+        Ok(value.to_owned())
+    } else {
+        Err(Error::BadRequest(format!("{field} is not an identifier")))
     }
-    Ok(parsed.to_string())
 }
 
 fn validate_public_host(
@@ -584,75 +594,21 @@ fn validate_public_host(
     space_id: Option<&str>,
     public_base: Option<&str>,
 ) -> Result<(), Error> {
-    if value.is_empty() || value.contains('/') || value.contains(' ') {
-        return Err(Error::BadRequest("public_host is not a host".to_owned()));
-    }
-    let (hostname, port) = match value.split_once(':') {
-        Some((hostname, port)) => (hostname, Some(port)),
-        None => (value, None),
-    };
-    let hostname = hostname.to_ascii_lowercase();
-    if hostname.is_empty()
-        || port.is_some_and(|port| {
-            port.is_empty()
-                || !port.bytes().all(|byte| byte.is_ascii_digit())
-                || !port
-                    .parse::<u64>()
-                    .is_ok_and(|port| (1..65_536).contains(&port))
-        })
-    {
-        return Err(Error::BadRequest("public_host is not a host".to_owned()));
-    }
-    if space_id.is_some() {
-        let public_base = public_base
-            .map(|domain| domain.split_once(':').map_or(domain, |(host, _)| host))
-            .map(str::to_ascii_lowercase)
-            .filter(|domain| !domain.is_empty());
-        let address = match public_base {
-            // A SingleOrigin deployment serves the Space on the bare public
-            // base, which a single-label Space address cannot spell.
-            Some(domain) if hostname == domain => None,
-            Some(domain) => {
-                let suffix = format!(".{domain}");
-                if !hostname.ends_with(&suffix) {
-                    return Err(Error::BadRequest(
-                        "public_host leaves the deployment domain".to_owned(),
-                    ));
-                }
-                Some(
-                    hostname
-                        .strip_suffix(&suffix)
-                        .expect("the suffix was checked"),
-                )
-            }
-            None => Some(hostname.as_str()),
-        };
-        // The bare public base is not a Space address; every other hosted
-        // Host must name its Space in a single label.
-        if let Some(address) = address
-            && !valid_space_address(address)
-        {
-            return Err(Error::BadRequest(
-                "public_host is not a Space address".to_owned(),
-            ));
+    match neha::cluster::validate_public_host(value, space_id, public_base) {
+        Ok(()) => Ok(()),
+        Err(PublicHostError::Required | PublicHostError::NotAHost) => {
+            Err(Error::BadRequest("public_host is not a host".to_owned()))
         }
+        Err(PublicHostError::InvalidPort) => Err(Error::BadRequest(
+            "public_host port is not valid".to_owned(),
+        )),
+        Err(PublicHostError::LeavesDomain) => Err(Error::BadRequest(
+            "public_host leaves the deployment domain".to_owned(),
+        )),
+        Err(PublicHostError::NotASpaceAddress) => Err(Error::BadRequest(
+            "public_host is not a Space address".to_owned(),
+        )),
     }
-    Ok(())
-}
-
-fn valid_space_address(value: &str) -> bool {
-    let bytes = value.as_bytes();
-    if bytes.is_empty()
-        || bytes.len() > 48
-        || !bytes[0].is_ascii_alphanumeric()
-        || !bytes[bytes.len() - 1].is_ascii_alphanumeric()
-        || !bytes
-            .iter()
-            .all(|byte| byte.is_ascii_alphanumeric() || *byte == b'-')
-    {
-        return false;
-    }
-    bytes.len() == 1 || bytes.len() >= 3
 }
 
 fn query_error(error: axum::extract::rejection::QueryRejection) -> Error {
@@ -725,6 +681,22 @@ mod tests {
     }
 
     #[test]
+    fn the_create_body_must_be_a_json_object() {
+        // Serde would accept a positional array for the derived request; the
+        // Docker Supervisor refuses it, so this boundary must too.
+        for body in [
+            br#"[]"#.as_slice(),
+            br#"["01a22339-d491-72c4-96c4-aa076e308e2e"]"#.as_slice(),
+        ] {
+            assert!(
+                request_body::<CreateWorkerRequest>(body).is_err(),
+                "{}",
+                String::from_utf8_lossy(body)
+            );
+        }
+    }
+
+    #[test]
     fn a_single_origin_public_host_skips_the_space_address_rule() {
         // The bare deployment domain serves the Space in a SingleOrigin
         // deployment; it has no Space label and no port of its own.
@@ -742,5 +714,44 @@ mod tests {
         assert!(validate_public_host("evil.example", Some("space"), Some("neha.test")).is_err());
         // A Host without a Space keeps the Docker host rules.
         assert!(validate_public_host("odd_host", None, Some("neha.test")).is_ok());
+    }
+
+    fn fixture() -> serde_json::Value {
+        serde_json::from_str(neha::cluster::SUPERVISOR_CONTRACT_FIXTURE)
+            .expect("the Supervisor contract fixture is JSON")
+    }
+
+    #[test]
+    fn the_shared_fixture_states_the_public_host_contract() {
+        for case in fixture()["public_host"]
+            .as_array()
+            .expect("public_host cases")
+        {
+            let value = case["value"].as_str().expect("a case value");
+            let space_id = case["space_id"].as_str();
+            let public_base = case["public_base"].as_str();
+            assert_eq!(
+                validate_public_host(value, space_id, public_base).is_ok(),
+                case.get("error").is_none(),
+                "{case}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_shared_fixture_states_the_create_worker_contract() {
+        for case in fixture()["create_worker"]
+            .as_array()
+            .expect("create_worker cases")
+        {
+            let request: CreateWorkerRequest = serde_json::from_value(case["request"].clone())
+                .expect("a fixture request deserializes");
+            assert_eq!(
+                validated_worker(request, Some("neha.test")).is_ok(),
+                case["valid"].as_bool().expect("a valid flag"),
+                "{}",
+                case["name"]
+            );
+        }
     }
 }

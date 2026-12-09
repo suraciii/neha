@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use futures_util::future::BoxFuture;
+use neha::cluster::CLUSTER_LEASE_TTL_SECS;
 use neha::id::Id;
 use neha::record::{Author, PageAccess};
 use neha::role::Role;
@@ -626,11 +627,13 @@ impl SpaceBackend for PgSpaceBackend {
             let mut transaction = pool.begin().await?;
             let lease = space_query(
                 space_id,
-                "SELECT fencing_token, owner_pod_id, \
-                 EXISTS(SELECT 1 FROM cluster_nodes owner \
-                       WHERE owner.pod_id = space_leases.owner_pod_id \
-                         AND owner.last_heartbeat >= now() - interval '15 seconds') AS live \
-                 FROM space_leases FOR UPDATE OF space_leases",
+                &format!(
+                    "SELECT fencing_token, owner_pod_id, \
+                     EXISTS(SELECT 1 FROM cluster_nodes owner \
+                           WHERE owner.pod_id = space_leases.owner_pod_id \
+                             AND owner.last_heartbeat >= now() - interval '{CLUSTER_LEASE_TTL_SECS} seconds') AS live \
+                     FROM space_leases FOR UPDATE OF space_leases",
+                ),
             )
             .fetch_optional(&mut *transaction)
             .await?;

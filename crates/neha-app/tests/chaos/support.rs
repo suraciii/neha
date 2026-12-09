@@ -8,13 +8,13 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, bail};
 use futures_util::{SinkExt as _, StreamExt as _};
+use neha::cluster::GatewaySignature;
 use neha::id::Id;
 use neha::record::Event;
 use neha::seq::Seq;
 use neha::surface::{
     ClientFrame, CommandCall, PROTOCOL_VERSION, STANDING_WORK_CAPABILITY, ServerFrame,
 };
-use neha_gateway::GatewaySignature;
 use serde_json::Value;
 use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
@@ -398,9 +398,7 @@ impl CommandClient {
             let host = self.direct_host.as_deref().context("direct Host")?;
             request.headers_mut().insert(
                 "x-neha-gateway-signature",
-                signature
-                    .sign(&axum::http::Method::GET, "/api/socket", host)
-                    .parse()?,
+                signature.sign("GET", "/api/socket", host).parse()?,
             );
         }
         let (mut socket, _) = tokio::time::timeout(

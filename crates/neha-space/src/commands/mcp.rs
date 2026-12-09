@@ -136,7 +136,7 @@ async fn installed_stdio_package(
     server: &McpServerView,
 ) -> Result<(StdioLocations, PathBuf, Arc<PackageExtraction>), String> {
     if !allow_stdio {
-        return Err(crate::hosting::STDIO_REFUSAL.to_owned());
+        return Err(crate::mcp::STDIO_REFUSAL.to_owned());
     }
     let locations = stdio_locations(state, server)?;
     let files = super::plugins::read_installed_archive(blobs, &locations.digest)
@@ -262,7 +262,7 @@ pub(super) async fn stdio_spec_with_credential(
     credential: Option<String>,
     server: &McpServerView,
 ) -> Result<crate::stdio::StdioSpec, String> {
-    let local_plugins = local_plugins.ok_or_else(|| crate::hosting::STDIO_REFUSAL.to_owned())?;
+    let local_plugins = local_plugins.ok_or_else(|| crate::mcp::STDIO_REFUSAL.to_owned())?;
     let (locations, plugin_root, guard) =
         installed_stdio_package(state, blobs, allow_stdio, server).await?;
     let plugin_data = local_plugins.plugin_data_dir(&locations.name);
@@ -327,7 +327,7 @@ async fn stdio_launchable(
 ) -> Result<(), String> {
     let local_plugins = context
         .local_plugins
-        .ok_or_else(|| crate::hosting::STDIO_REFUSAL.to_owned())?;
+        .ok_or_else(|| crate::mcp::STDIO_REFUSAL.to_owned())?;
     let (locations, plugin_root, guard) = installed_stdio_package(
         context.state,
         context.blobs,

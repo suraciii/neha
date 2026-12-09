@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, bail};
+use neha::cluster::CLUSTER_LEASE_TTL_SECS;
 use neha::id::Id;
 use neha::record::{
     Author, ComputerSharing, EventDraft, EventKind, InFlightMode, RunFinished, StandingSchedule,
@@ -207,14 +208,15 @@ impl TakeoverTiming {
     }
 
     async fn capture_lease(&mut self, cluster: &Cluster) -> Result<()> {
-        let row: Option<(Option<i64>, Option<i64>, Option<i64>)> = sqlx::query_as(
+        let row: Option<(Option<i64>, Option<i64>, Option<i64>)> =
+            sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "SELECT (EXTRACT(EPOCH FROM n.last_heartbeat) * 1000000)::BIGINT, \
-             (EXTRACT(EPOCH FROM n.last_heartbeat + interval '15 seconds') * 1000000)::BIGINT, \
+             (EXTRACT(EPOCH FROM n.last_heartbeat + interval '{CLUSTER_LEASE_TTL_SECS} seconds') * 1000000)::BIGINT, \
              w.next_due_at \
              FROM space_leases l JOIN cluster_nodes n ON n.pod_id = l.owner_pod_id \
              LEFT JOIN space_next_wakeups w ON w.space_id = l.space_id \
              WHERE l.space_id = $1",
-        )
+            )))
         .bind(cluster.space_id.as_uuid())
         .fetch_optional(&cluster.admin)
         .await?;

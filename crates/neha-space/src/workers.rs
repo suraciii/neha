@@ -14,8 +14,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use neha::cluster::{CreateWorkerRequest, ResetAcceptedResponse, ResetState, ResetStatusResponse};
 use neha::id::Id;
-use serde_json::json;
 
 use crate::diagnostics::scrub_error;
 use crate::server::SpaceServer;
@@ -221,14 +221,6 @@ pub enum ResetError {
     Unknown(String),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ResetState {
-    None,
-    Running,
-    Complete,
-    Failed,
-}
-
 #[derive(Clone, Copy, Debug)]
 struct ResetStatus {
     state: ResetState,
@@ -326,21 +318,19 @@ impl SupervisorClient {
         token: &str,
         epoch: u64,
     ) -> Result<(), String> {
-        let mut body = json!({
-            "computer": computer,
-            "workspace": workspace,
-            "space_id": self.space_id,
-            "public_host": self.public_host,
-            "token": token,
-        });
-        if let Some(image) = &self.image {
-            body["image"] = json!(image);
-        }
+        let body = CreateWorkerRequest {
+            computer: computer.to_string(),
+            workspace: workspace.to_owned(),
+            space_id: self.space_id.clone(),
+            public_host: self.public_host.clone(),
+            token: token.to_owned(),
+            image: self.image.clone(),
+        };
         let request = self
             .client
             .post(format!("{}/v1/workers", self.base))
             .bearer_auth(&self.token)
-            .header("X-Neha-Epoch", epoch.to_string())
+            .header(neha::cluster::EPOCH_HEADER, epoch.to_string())
             .json(&body);
         let response = self.send("create", request).await?;
         if response.status().is_success() {
@@ -363,7 +353,7 @@ impl SupervisorClient {
             .client
             .delete(format!("{}/v1/workers/{computer}", self.base))
             .bearer_auth(&self.token)
-            .header("X-Neha-Epoch", epoch.to_string());
+            .header(neha::cluster::EPOCH_HEADER, epoch.to_string());
         if let Some(space_id) = &self.space_id {
             request = request.query(&[("space_id", space_id)]);
         }
@@ -395,24 +385,23 @@ impl SupervisorClient {
         if !response.status().is_success() {
             return Err(ResetStatusError::Unavailable);
         }
+        // The Supervisor protocol answers an object. Serde would also accept a
+        // positional array for a derived struct, which the previous explicit
+        // field reads refused; keep that refusal so a malformed reply cannot
+        // settle a reset.
         let value: serde_json::Value = response
             .json()
             .await
             .map_err(|_| ResetStatusError::Invalid)?;
-        let state = match value.get("state").and_then(serde_json::Value::as_str) {
-            Some("none") => ResetState::None,
-            Some("running") => ResetState::Running,
-            Some("complete") => ResetState::Complete,
-            Some("failed") => ResetState::Failed,
-            _ => {
-                return Err(ResetStatusError::Invalid);
-            }
-        };
-        let generation = value
-            .get("generation")
-            .and_then(serde_json::Value::as_u64)
-            .ok_or(ResetStatusError::Invalid)?;
-        Ok(ResetStatus { state, generation })
+        if !value.is_object() || !value.get("state").is_some_and(serde_json::Value::is_string) {
+            return Err(ResetStatusError::Invalid);
+        }
+        let status: ResetStatusResponse =
+            serde_json::from_value(value).map_err(|_| ResetStatusError::Invalid)?;
+        Ok(ResetStatus {
+            state: status.state,
+            generation: status.generation,
+        })
     }
 
     async fn poll_reset(&self, computer: Id, tracking: &mut ResetTracking) -> ResetPoll {
@@ -517,7 +506,7 @@ impl SupervisorClient {
             .client
             .post(format!("{}/v1/workers/{computer}/reset", self.base))
             .bearer_auth(&self.token)
-            .header("X-Neha-Epoch", epoch.to_string());
+            .header(neha::cluster::EPOCH_HEADER, epoch.to_string());
         if let Some(space_id) = &self.space_id {
             request = request.query(&[("space_id", space_id)]);
         }
@@ -569,15 +558,20 @@ impl SupervisorClient {
                     supervisor_response_failure("reset", response).await,
                 ));
             }
-            let body: serde_json::Value = match response.json().await {
-                Ok(body) => body,
+            // An accepted reset is an object; a positional array is malformed,
+            // and the outcome must stay unknown exactly as before.
+            let value: serde_json::Value = match response.json().await {
+                Ok(value) => value,
                 Err(_) => return ResetPostOutcome::Unknown,
             };
-            let Some(generation) = body.get("generation").and_then(serde_json::Value::as_u64)
-            else {
+            if !value.is_object() {
                 return ResetPostOutcome::Unknown;
+            }
+            let accepted: ResetAcceptedResponse = match serde_json::from_value(value) {
+                Ok(accepted) => accepted,
+                Err(_) => return ResetPostOutcome::Unknown,
             };
-            return ResetPostOutcome::Accepted(generation);
+            return ResetPostOutcome::Accepted(accepted.generation);
         }
         ResetPostOutcome::Unknown
     }
@@ -649,7 +643,7 @@ impl SupervisorClient {
             .client
             .post(format!("{}/v1/workers/{computer}/{action}", self.base))
             .bearer_auth(&self.token)
-            .header("X-Neha-Epoch", epoch.to_string());
+            .header(neha::cluster::EPOCH_HEADER, epoch.to_string());
         if let Some(space_id) = &self.space_id {
             request = request.query(&[("space_id", space_id)]);
         }
@@ -716,7 +710,7 @@ pub(crate) async fn stop_space_workers(
         .client
         .delete(format!("{}/v1/spaces/{space_id}/workers", client.base))
         .bearer_auth(&client.token)
-        .header("X-Neha-Epoch", epoch.to_string())
+        .header(neha::cluster::EPOCH_HEADER, epoch.to_string())
         .query(&[("keep_data", if keep_data { "true" } else { "false" })]);
     let response = client.send("delete Space workers", response).await?;
     if response.status() != reqwest::StatusCode::NO_CONTENT {
@@ -1452,9 +1446,9 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::{
-        ResetError, ResetPoll, ResetTracking, SupervisorClient, WorkerConfig, WorkerPhase,
-        WorkerRuntime, active_computers, build_http_client, snapshot, stop_space_workers,
-        workspace_path,
+        ResetError, ResetPoll, ResetPostOutcome, ResetStatusError, ResetTracking, SupervisorClient,
+        WorkerConfig, WorkerPhase, WorkerRuntime, active_computers, build_http_client, snapshot,
+        stop_space_workers, workspace_path,
     };
     use crate::screens::Screens;
     use crate::state::SharedRuntime;
@@ -1900,6 +1894,68 @@ mod tests {
             client.reset(computer, 0).await.unwrap_err(),
             ResetError::Definitive("the reset failed; reset again".to_owned())
         );
+    }
+
+    #[tokio::test]
+    async fn a_malformed_reset_reply_stays_unreadable() {
+        let computer = Id::new();
+        let body = Arc::new(std::sync::Mutex::new(serde_json::Value::Null));
+        let status_body = Arc::clone(&body);
+        let accepted_body = Arc::clone(&body);
+        let app = Router::new().route(
+            "/v1/workers/{computer}/reset",
+            post(move || {
+                let accepted_body = Arc::clone(&accepted_body);
+                async move {
+                    (
+                        axum::http::StatusCode::ACCEPTED,
+                        Json(accepted_body.lock().unwrap().clone()),
+                    )
+                }
+            })
+            .get(move || {
+                let status_body = Arc::clone(&status_body);
+                async move { Json(status_body.lock().unwrap().clone()) }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(axum::serve(listener, app).into_future());
+        let config = WorkerConfig::for_test(
+            format!("http://{address}"),
+            "secret",
+            false,
+            Duration::from_secs(1),
+        );
+        let client = SupervisorClient::new(&config).unwrap();
+
+        // Derived structs also accept a positional array, and the state enum
+        // also accepts an object spelling. The Supervisor writes an object with
+        // a string state; anything else must stay unreadable, as before.
+        for malformed in [
+            json!(["complete", 4]),
+            json!({"state": {"complete": null}, "generation": 4}),
+            json!({"state": "complete"}),
+        ] {
+            *body.lock().unwrap() = malformed.clone();
+            assert!(
+                matches!(
+                    client.reset_status(computer).await,
+                    Err(ResetStatusError::Invalid)
+                ),
+                "{malformed}"
+            );
+        }
+        for malformed in [json!([4]), json!({"state": "complete"})] {
+            *body.lock().unwrap() = malformed.clone();
+            assert!(
+                matches!(
+                    client.post_reset(computer, 1).await,
+                    ResetPostOutcome::Unknown
+                ),
+                "{malformed}"
+            );
+        }
     }
 
     #[tokio::test]

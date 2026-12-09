@@ -13,34 +13,21 @@
 //! path-based, so a privileged local process that concurrently replaces a
 //! directory is outside this command's trust model.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions, Permissions};
 use std::io::{Read as _, Write as _};
 use std::path::{Component, Path, PathBuf};
-use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail, ensure};
 use clap::Subcommand;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use sqlx::sqlite::SqliteConnectOptions;
-use sqlx::{Connection, Row, SqliteConnection};
 
 use super::escape_text;
 
 const MANIFEST: &str = "MANIFEST.json";
 const FORMAT: &str = "neha-deployment-backup/1";
-const HOST_CREDENTIAL_TABLES: [&str; 7] = [
-    "sessions",
-    "space_sessions",
-    "handoffs",
-    "operator_tokens",
-    "email_codes",
-    "account_invitations",
-    "space_invitations",
-];
-
 #[derive(Subcommand)]
 pub(super) enum DeploymentCommand {
     /// Copy a stopped deployment into a verified snapshot.
@@ -713,33 +700,10 @@ fn extract_snapshot(
     Ok(file_permissions)
 }
 
-async fn reject_newer_host_schema(root: &Path) -> Result<()> {
-    use sqlx::ConnectOptions as _;
-    let options = sqlx::sqlite::SqliteConnectOptions::new()
-        .filename(host_database_path(root))
-        .read_only(true);
-    let mut connection = options
-        .connect()
-        .await
-        .context("cannot open the restored Host database")?;
-    let version: i64 = sqlx::query_scalar("PRAGMA user_version")
-        .fetch_one(&mut connection)
-        .await
-        .context("cannot read the restored Host schema version")?;
-    ensure!(
-        version <= neha_space::hosting::HOST_SCHEMA_VERSION,
-        "the restored Host database is newer than this build"
-    );
-    connection
-        .close()
-        .await
-        .context("cannot close the restored Host database")?;
-    Ok(())
-}
-
 async fn invalidate_restored_credentials(root: &Path) -> Result<()> {
-    reject_newer_host_schema(root).await?;
-    invalidate_database(&host_database_path(root), &HOST_CREDENTIAL_TABLES).await?;
+    neha_space::hosting::invalidate_restored_host_credentials(root)
+        .await
+        .context("cannot clear the restored Host credentials")?;
     let spaces = root.join("spaces");
     let spaces_metadata = match fs::symlink_metadata(&spaces) {
         Ok(metadata) => metadata,
@@ -772,48 +736,6 @@ async fn invalidate_restored_credentials(root: &Path) -> Result<()> {
         remove_worker_tokens(&space.join("state").join("workers"))?;
     }
     Ok(())
-}
-
-async fn invalidate_database(path: &Path, tables: &[&str]) -> Result<()> {
-    let options = SqliteConnectOptions::new()
-        .filename(path)
-        .create_if_missing(false)
-        .busy_timeout(Duration::from_secs(5));
-    let mut connection = SqliteConnection::connect_with(&options)
-        .await
-        .with_context(|| format!("cannot open restored database {}", shown(path)))?;
-    let rows = sqlx::query("SELECT name FROM sqlite_master WHERE type = 'table'")
-        .fetch_all(&mut connection)
-        .await
-        .context("cannot list restored database tables")?;
-    let existing: BTreeSet<String> = rows
-        .into_iter()
-        .map(|row| row.get::<String, _>("name"))
-        .collect();
-    let mut transaction = connection
-        .begin()
-        .await
-        .context("cannot begin restored credential invalidation")?;
-    for table in tables {
-        if existing.contains(*table) {
-            sqlx::query(sqlx::AssertSqlSafe(format!("DELETE FROM {table}")))
-                .execute(&mut *transaction)
-                .await
-                .with_context(|| format!("cannot clear restored {table} credentials"))?;
-        }
-    }
-    transaction
-        .commit()
-        .await
-        .context("cannot commit restored credential invalidation")?;
-    sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
-        .execute(&mut connection)
-        .await
-        .context("cannot checkpoint the restored database")?;
-    connection
-        .close()
-        .await
-        .context("cannot close a restored database")
 }
 
 fn remove_worker_tokens(directory: &Path) -> Result<()> {

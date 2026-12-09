@@ -14,46 +14,46 @@ test-support = []
 postgres = ["sqlx/postgres", "sqlx/uuid", "dep:uuid"]
 
 [dependencies]
-aho-corasick.workspace = true
+aho-corasick = "1"
 ts-rs.workspace = true
 aes-gcm = "0.11"
 argon2 = "0.6"
-axum = { version = "0.8", features = ["http1", "json", "tokio", "ws"] }
-base64 = "0.23"
-bytes = "1"
-data-encoding = "2"
-hmac = "0.13"
+axum = { workspace = true, features = ["http1", "json", "tokio", "ws"] }
+base64.workspace = true
+bytes.workspace = true
+data-encoding.workspace = true
+hmac.workspace = true
 eventsource-stream = "0.2"
 flate2 = "1"
 tar = "0.4"
-tempfile = "3"
+tempfile.workspace = true
 futures-util.workspace = true
-libc = "0.2"
-neha = { path = "../neha" }
+libc.workspace = true
+neha = { path = "../neha", features = ["cluster"] }
 neha-computer = { path = "../neha-computer" }
 neha-loop = { path = "../neha-loop" }
-opendal.workspace = true
-rand = "0.10"
+opendal = { version = "0.59", default-features = false, features = ["services-fs", "services-s3", "executors-tokio", "http-transport-reqwest"] }
+rand.workspace = true
 reqwest = { workspace = true, features = ["form", "json", "query", "rustls", "stream"] }
-rustls = { version = "0.23", default-features = false }
+rustls.workspace = true
 serde = { workspace = true, features = ["derive"] }
 semver = "1"
-sha2 = "0.11"
+sha2.workspace = true
 serde_json.workspace = true
 serde_norway = "0.9.42"
-sha1 = "0.11"
-sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite"] }
-uuid = { version = "1", optional = true, features = ["v7"] }
-subtle = "2"
+sha1.workspace = true
+sqlx = { workspace = true, features = ["runtime-tokio", "sqlite"] }
+uuid = { workspace = true, optional = true, features = ["v7"] }
+subtle.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util", "net", "process", "rt", "sync", "time"] }
-tower = { version = "0.5", features = ["util"] }
-toml.workspace = true
+tower = { workspace = true, features = ["util"] }
+toml = "1.2"
 tracing.workspace = true
 opentelemetry.workspace = true
 opentelemetry_sdk.workspace = true
-opentelemetry-prometheus.workspace = true
-prometheus.workspace = true
+opentelemetry-prometheus = "0.33"
+prometheus = "0.14"
 tracing-opentelemetry.workspace = true
 sad-web-push = { version = "0.12", default-features = false }
 p256 = { version = "0.14", features = ["ecdh", "ecdsa"] }
@@ -65,15 +65,15 @@ webauthn-rs = { version = "0.6.2", default-features = false, features = ["danger
 rustix.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_IO"] }
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_IO"] }
 
 [dev-dependencies]
 hkdf = "0.13"
 neha-gateway = { path = "../neha-gateway", features = ["postgres", "test-support"] }
-tower = { version = "0.5", features = ["util"] }
+tower = { workspace = true, features = ["util"] }
 tracing-subscriber.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
-tokio-tungstenite = "0.30"
+tokio-tungstenite.workspace = true
 webauthn-authenticator-rs = { version = "0.6.2", default-features = false, features = ["softpasskey"] }
 
 # The Space's integration tests, one binary.

@@ -21,7 +21,7 @@ const BIN: &str = env!("CARGO_BIN_EXE_neha");
 const SPACE_ID: &str = "11111111-1111-4111-8111-111111111111";
 const CONFIG_SECRET: &str = "config-secret-that-must-not-be-printed";
 const WORKER_SECRET: &str = "worker-secret-that-must-not-be-printed";
-const HOST_TABLES: [&str; 7] = [
+const HOST_TABLES: [&str; 8] = [
     "sessions",
     "space_sessions",
     "handoffs",
@@ -29,6 +29,7 @@ const HOST_TABLES: [&str; 7] = [
     "email_codes",
     "account_invitations",
     "space_invitations",
+    "device_logins",
 ];
 const SPACE_TABLES: [&str; 3] = ["computer_tokens", "computer_codes", "computer_tickets"];
 

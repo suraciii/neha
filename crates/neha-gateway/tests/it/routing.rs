@@ -10,8 +10,9 @@ use axum::body::Body;
 use axum::http::{HeaderMap, Request, StatusCode};
 use axum::response::IntoResponse;
 use axum::response::Response;
+use neha::cluster::GatewaySignature;
 use neha::id::Id;
-use neha_gateway::{ClusterSnapshot, GatewaySignature, SpacePlacement};
+use neha_gateway::{ClusterSnapshot, SpacePlacement};
 
 use crate::support::*;
 
@@ -112,8 +113,8 @@ async fn a_bodyless_421_validates_the_owner_and_retries_once() {
     assert!(forwarded.headers.get(OWNER_HEADER).is_none());
     let signature = GatewaySignature::new(SECRET);
     assert!(
-        signature.verifies(
-            &axum::http::Method::GET,
+        signature.verify(
+            "GET",
             "/api/socket?x=1&x=2",
             "Space.Neha.Example:7337",
             forwarded
@@ -581,11 +582,7 @@ async fn a_cold_space_wakes_the_hrw_node_and_cold_control_does_not_activate_it()
     );
 
     let target = format!("/internal/spaces/{SPACE}/freeze");
-    let signature = GatewaySignature::new(SECRET).sign(
-        &axum::http::Method::POST,
-        &target,
-        "gateway.internal:7337",
-    );
+    let signature = GatewaySignature::new(SECRET).sign("POST", &target, "gateway.internal:7337");
     let status = reqwest::Client::new()
         .post(format!("http://{}{target}", gateway.addr))
         .header("host", "gateway.internal:7337")
@@ -1060,7 +1057,7 @@ async fn inactive_spaces_allow_internal_control_without_public_routing() {
     let signature = GatewaySignature::new(SECRET);
     for id in [disabled, deleted] {
         let target = format!("/internal/spaces/{id}/freeze");
-        let signed = signature.sign(&axum::http::Method::POST, &target, "gateway.internal:7337");
+        let signed = signature.sign("POST", &target, "gateway.internal:7337");
         let status = client
             .post(format!("http://{}{target}", gateway.addr))
             .header("host", "gateway.internal:7337")
@@ -1109,7 +1106,7 @@ async fn inactive_spaces_allow_internal_control_without_public_routing() {
     gateway.refresh().await.unwrap();
     for id in [disabled, deleted] {
         let target = format!("/internal/spaces/{id}/freeze");
-        let signed = signature.sign(&axum::http::Method::POST, &target, "gateway.internal:7337");
+        let signed = signature.sign("POST", &target, "gateway.internal:7337");
         let status = client
             .post(format!("http://{}{target}", gateway.addr))
             .header("host", "gateway.internal:7337")
@@ -1165,7 +1162,7 @@ async fn cold_internal_activation_forwards_the_original_request_once() {
     let signature = GatewaySignature::new(SECRET);
     for action in ["wake", "unfreeze"] {
         let target = format!("/internal/spaces/{id}/{action}");
-        let signed = signature.sign(&axum::http::Method::POST, &target, "gateway.internal:7337");
+        let signed = signature.sign("POST", &target, "gateway.internal:7337");
         let status = client
             .post(format!("http://{}{target}", gateway.addr))
             .header("host", "gateway.internal:7337")

@@ -2,6 +2,7 @@
 
 use std::net::SocketAddr;
 
+use neha::cluster::CLUSTER_LEASE_TTL_SECS;
 use neha::id::Id;
 use sqlx::Row;
 use sqlx::postgres::{PgConnectOptions, PgPool, PgPoolOptions};
@@ -139,10 +140,10 @@ impl PostgresDirectory {
             .execute(&mut *transaction)
             .await
             .map_err(|error| DirectoryError(format!("Gateway routing snapshot: {error}")))?;
-        let node_rows = sqlx::query(
+        let node_rows = sqlx::query(sqlx::AssertSqlSafe(format!(
             "SELECT pod_id, pod_addr, draining FROM cluster_nodes \
-             WHERE last_heartbeat >= now() - interval '15 seconds'",
-        )
+             WHERE last_heartbeat >= now() - interval '{CLUSTER_LEASE_TTL_SECS} seconds'",
+        )))
         .fetch_all(&mut *transaction)
         .await
         .map_err(|error| DirectoryError(format!("Gateway cluster_nodes: {error}")))?;

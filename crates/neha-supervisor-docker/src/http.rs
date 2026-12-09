@@ -15,13 +15,14 @@ use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
+use neha::cluster::valid_identifier;
 use serde_json::{Value, json};
 use subtle::ConstantTimeEq as _;
 
 use crate::config::RuntimeMode;
 use crate::error::Error;
 use crate::supervisor::Supervisor;
-use crate::worker::{CreateWorker, identifier};
+use crate::worker::CreateWorker;
 
 /// State shared by the Supervisor's handlers.
 pub struct AppState {
@@ -105,60 +106,17 @@ async fn create_worker(
 ) -> Result<Response, Error> {
     record_epoch(&state, &headers);
     let value = json_object(&body)?;
-    let computer = value
-        .get("computer")
-        .and_then(Value::as_str)
-        .ok_or_else(|| Error::BadRequest("computer is not an identifier".to_owned()))?;
-    let workspace = value
-        .get("workspace")
-        .and_then(Value::as_str)
-        .ok_or_else(|| Error::BadRequest("workspace is required".to_owned()))?;
-    let space_id = value
-        .get("space_id")
-        .filter(|value| !value.is_null())
-        .map(|value| {
-            value
-                .as_str()
-                .ok_or_else(|| Error::BadRequest("space is not an identifier".to_owned()))
-        })
-        .transpose()?;
-    let public_host = value
-        .get("public_host")
-        .filter(|value| !value.is_null())
-        .map(|value| {
-            value
-                .as_str()
-                .ok_or_else(|| Error::BadRequest("public host is not a host".to_owned()))
-        })
-        .transpose()?;
-    let image = value
-        .get("image")
-        .filter(|value| !value.is_null())
-        .map(|value| {
-            value.as_str().ok_or_else(|| {
-                Error::BadRequest("worker image is required when provided".to_owned())
-            })
-        })
-        .transpose()?;
-    let token = value
-        .get("token")
-        .and_then(Value::as_str)
-        .filter(|token| !token.is_empty())
-        .ok_or_else(|| Error::BadRequest("token is required".to_owned()))?;
-    if let Some(space_id) = space_id
-        && !identifier(space_id)
-    {
-        return Err(Error::BadRequest("space is not an identifier".to_owned()));
-    }
+    let request: neha::cluster::CreateWorkerRequest = serde_json::from_value(value)
+        .map_err(|_| Error::BadRequest("the request body is not a valid JSON object".to_owned()))?;
     let container = state
         .supervisor
         .ensure_worker(CreateWorker {
-            computer,
-            workspace,
-            space_id,
-            public_host,
-            token,
-            image,
+            computer: &request.computer,
+            workspace: &request.workspace,
+            space_id: request.space_id.as_deref(),
+            public_host: request.public_host.as_deref(),
+            token: &request.token,
+            image: request.image.as_deref(),
         })
         .await?;
     Ok((StatusCode::CREATED, Json(json!({"container": container}))).into_response())
@@ -259,7 +217,7 @@ async fn delete_space_workers(
     request: Request,
 ) -> Result<StatusCode, Error> {
     record_epoch(&state, &headers);
-    if !identifier(&space_id) {
+    if !valid_identifier(&space_id) {
         return Err(Error::BadRequest("space is not an identifier".to_owned()));
     }
     let keep_data = keep_data_query(request.uri().query())?;
@@ -301,7 +259,7 @@ fn json_object(body: &Bytes) -> Result<Value, Error> {
 }
 
 fn computer_id(value: &str) -> Result<String, Error> {
-    if identifier(value) {
+    if valid_identifier(value) {
         Ok(value.to_owned())
     } else {
         Err(Error::BadRequest(
@@ -312,7 +270,7 @@ fn computer_id(value: &str) -> Result<String, Error> {
 
 fn record_epoch(state: &AppState, headers: &HeaderMap) {
     let value = headers
-        .get("x-neha-epoch")
+        .get(neha::cluster::EPOCH_HEADER)
         .and_then(|value| value.to_str().ok());
     state.supervisor.record_epoch(value);
 }
@@ -327,7 +285,7 @@ fn space_id_query(query: Option<&str>) -> Result<Option<String>, Error> {
     if value.is_empty() {
         return Ok(None);
     }
-    if !identifier(&value) {
+    if !valid_identifier(&value) {
         return Err(Error::BadRequest("space is not an identifier".to_owned()));
     }
     Ok(Some(value))
@@ -734,6 +692,46 @@ mod tests {
             assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{body}");
             assert!(body_text(response).await.contains(message), "{body}");
         }
+
+        // Every create_worker case the shared fixture marks invalid is a 400.
+        let fixture: Value = serde_json::from_str(neha::cluster::SUPERVISOR_CONTRACT_FIXTURE)
+            .expect("the Supervisor contract fixture is JSON");
+        let cases = fixture["create_worker"]
+            .as_array()
+            .expect("create_worker cases");
+        for case in cases
+            .iter()
+            .filter(|case| !case["valid"].as_bool().unwrap())
+        {
+            let body = case["request"].to_string();
+            let request = HttpRequest::builder()
+                .method(Method::POST)
+                .uri("/v1/workers")
+                .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+                .body(Body::from(body.clone()))
+                .unwrap();
+            let response = app.clone().oneshot(request).await.unwrap();
+            assert_eq!(
+                response.status(),
+                StatusCode::BAD_REQUEST,
+                "{}: {body}",
+                case["name"]
+            );
+        }
+
+        // A shared valid case creates a Worker through the same request path.
+        let valid = cases
+            .iter()
+            .find(|case| case["valid"].as_bool().unwrap())
+            .expect("a valid create_worker case");
+        let request = HttpRequest::builder()
+            .method(Method::POST)
+            .uri("/v1/workers")
+            .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+            .body(Body::from(valid["request"].to_string()))
+            .unwrap();
+        let response = app.oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::CREATED, "{}", valid["name"]);
     }
 
     #[tokio::test]

@@ -228,7 +228,7 @@ fn require_supported_stdio(package: &Package, allow_stdio: bool) -> Result<(), A
             .iter()
             .any(|server| matches!(server.transport, crate::plugins::PackageTransport::Stdio(_)))
     {
-        return Err(ApiError::invalid_argument(crate::hosting::STDIO_REFUSAL));
+        return Err(ApiError::invalid_argument(crate::mcp::STDIO_REFUSAL));
     }
 
     Ok(())
@@ -1674,7 +1674,7 @@ async fn publish_package(
     }) {
         let local = context
             .local_plugins
-            .ok_or_else(|| ApiError::invalid_argument(crate::hosting::STDIO_REFUSAL))?;
+            .ok_or_else(|| ApiError::invalid_argument(crate::mcp::STDIO_REFUSAL))?;
         std::fs::create_dir_all(local.plugin_data_dir(&prepared.name))
             .map_err(|_| ApiError::internal("cannot create the package's data directory"))?;
     }

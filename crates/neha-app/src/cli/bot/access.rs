@@ -40,24 +40,14 @@ fn checked_grant_spelling_with_style(
     } else {
         spelled.as_ref()
     };
-    let refusal = |message: &str| anyhow!("{message}: {trimmed}");
-    let normalized =
-        neha::folder::normalize_folder_for(trimmed, style).map_err(|error| match error {
-            neha::folder::FolderError::Empty => anyhow!("a grant cannot be empty"),
-            neha::folder::FolderError::Relative => refusal("a grant must be an absolute path"),
-            neha::folder::FolderError::ParentDir => refusal("a grant must not use `..`"),
-            neha::folder::FolderError::Nul => refusal("a grant must not contain a NUL"),
-            neha::folder::FolderError::Unsupported => {
-                refusal("a grant must use a drive-letter absolute path, not a UNC or device path")
-            }
-            neha::folder::FolderError::InvalidComponent => {
-                refusal("a grant component must not end in a space or dot")
-            }
-            neha::folder::FolderError::DriveRoot => refusal("a grant cannot be a drive root"),
-        })?;
-    if style.is_drive_root(&normalized) {
-        return Err(refusal("a grant cannot be a drive root"));
-    }
+    let refusal = |message: String| anyhow!("{message}: {trimmed}");
+    neha::folder::normalize_folder_for(trimmed, style).map_err(|error| {
+        if error == neha::folder::FolderError::Empty {
+            anyhow!("a grant {}", error.reason())
+        } else {
+            refusal(format!("a grant {}", error.reason()))
+        }
+    })?;
     Ok(trimmed.to_owned())
 }
 

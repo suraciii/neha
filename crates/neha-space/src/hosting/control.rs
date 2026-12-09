@@ -10,6 +10,7 @@ use axum::body::{Body, to_bytes};
 use axum::http::HeaderValue;
 use axum::http::{Request, StatusCode};
 use axum::response::{IntoResponse, Response};
+use neha::cluster::{CLUSTER_LEASE_TTL_SECS, GATEWAY_SIGNATURE_HEADER};
 use neha::id::Id;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -407,7 +408,7 @@ impl Hosting {
             .mail_http
             .post(url)
             .header("host", host)
-            .header("x-neha-gateway-signature", signature)
+            .header(GATEWAY_SIGNATURE_HEADER, signature)
             .json(&request.body())
             .timeout(Duration::from_secs(2))
             .send()
@@ -444,9 +445,11 @@ impl Hosting {
         };
         let row = crate::postgres::space_query(
             space_id,
-            "SELECT sl.owner_pod_id, sl.fencing_token, cn.pod_addr, \
-             (cn.last_heartbeat >= now() - interval '15 seconds') AS live \
-             FROM space_leases sl LEFT JOIN cluster_nodes cn ON cn.pod_id = sl.owner_pod_id",
+            &format!(
+                "SELECT sl.owner_pod_id, sl.fencing_token, cn.pod_addr, \
+                 (cn.last_heartbeat >= now() - interval '{CLUSTER_LEASE_TTL_SECS} seconds') AS live \
+                 FROM space_leases sl LEFT JOIN cluster_nodes cn ON cn.pod_id = sl.owner_pod_id",
+            ),
         )
         .fetch_optional(pool)
         .await

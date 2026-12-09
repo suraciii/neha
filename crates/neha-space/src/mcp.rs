@@ -25,6 +25,13 @@ pub use http::McpClient;
 /// The MCP protocol revision this client speaks.
 pub const PROTOCOL_VERSION: &str = "2025-06-18";
 
+/// The fixed refusal a deployment that cannot host local processes gives.
+///
+/// A stdio MCP server is a process on the Space's machine; a Hosted deployment
+/// has none. The text stays stable because a client shows it.
+pub const STDIO_REFUSAL: &str = "this deployment allows only remote HTTP MCP servers; stdio MCP servers require a Local or \
+     non-containerized Standalone Space";
+
 /// The MCP extension that lets a tool answer with an interactive Card.
 pub const UI_EXTENSION: &str = "io.modelcontextprotocol/ui";
 

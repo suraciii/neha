@@ -26,9 +26,6 @@ pub const HEARTBEAT: Duration = Duration::from_secs(3);
 pub const WATCHDOG: Duration = Duration::from_secs(8);
 /// How often the independent monotonic deadline task checks for self-fencing.
 const WATCHDOG_TICK: Duration = Duration::from_millis(250);
-/// How long another Pod waits before it may take an expired owner's Spaces.
-#[allow(dead_code)]
-pub const LEASE_EXPIRY: Duration = Duration::from_secs(15);
 /// The transaction-scoped advisory lock that elects one wakeup scanner.
 pub const WAKE_SCANNER_LOCK: i32 = 734_220_004;
 

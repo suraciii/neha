@@ -69,6 +69,7 @@ pub use store::{
     HostSpaceCreditGrant, HostSpaceCreditRecord, HostSpaceInvitation, HostSpaceInvitationSummary,
     HostSpaceMember, HostStore, MAX_SPACE_INVITATION_MAX_USES,
     SCHEMA_VERSION as HOST_SCHEMA_VERSION, SessionRevocation, SpaceInvitationStatus, SpaceLeave,
+    invalidate_restored_host_credentials,
 };
 
 use address::validate;
@@ -208,10 +209,6 @@ fn validate_cluster_single_origin_origin(
     }
     Ok(())
 }
-
-/// The fixed refusal a deployment that cannot host local processes gives.
-pub const STDIO_REFUSAL: &str = "this deployment allows only remote HTTP MCP servers; stdio MCP servers require a Local or \
-     non-containerized Standalone Space";
 
 /// How long one handoff code lives.
 const HANDOFF_TTL: Duration = Duration::from_secs(120);

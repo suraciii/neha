@@ -15,19 +15,19 @@ test-support = []
 neha = { path = "../neha" }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
-sha2 = "0.11"
+sha2.workspace = true
 sysinfo = { version = "0.38.4", default-features = false, features = ["system"] }
-tempfile = "3"
+tempfile.workspace = true
 thiserror.workspace = true
 ts-rs.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "process", "rt", "sync", "time"] }
 
 # The screen: pixels and JPEG on every machine the desktop runs on, input only
 # on a machine with an X server to inject into.
-image.workspace = true
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
 
 [target.'cfg(unix)'.dependencies]
-libc = "0.2"
+libc.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 x11rb.workspace = true
@@ -38,13 +38,13 @@ core-graphics = { version = "0.24", features = ["elcapitan", "highsierra"] }
 screencapturekit = { version = "12.0.1", features = ["macos_14_0"] }
 
 [target.'cfg(windows)'.dependencies]
-base64 = "0.23"
+base64.workspace = true
 scopeguard = "1"
 tracing.workspace = true
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Diagnostics_ToolHelp", "Win32_System_JobObjects", "Win32_System_Pipes", "Win32_System_RemoteDesktop", "Win32_System_StationsAndDesktops", "Win32_System_SystemServices", "Win32_System_Threading", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Diagnostics_ToolHelp", "Win32_System_JobObjects", "Win32_System_Pipes", "Win32_System_RemoteDesktop", "Win32_System_StationsAndDesktops", "Win32_System_SystemServices", "Win32_System_Threading", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
 
 [dev-dependencies]
-base64 = "0.23"
+base64.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
 
 # The integration tests live in one binary and need the `test-support` feature.

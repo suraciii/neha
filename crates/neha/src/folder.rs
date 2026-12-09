@@ -102,9 +102,29 @@ pub enum FolderError {
     /// A component ends in a space or dot.
     #[error("a folder path component cannot end in a space or dot")]
     InvalidComponent,
-    /// A grant names a whole drive instead of a folder below it.
+    /// The path is a whole drive instead of a folder below it.
     #[error("a grant cannot be a drive root")]
     DriveRoot,
+}
+
+impl FolderError {
+    /// The refusal this error states, without the subject a caller names.
+    ///
+    /// The Space and the CLI name the same rule with different subjects ("a
+    /// grant", "a working directory"); the reason itself lives here so the
+    /// two surfaces cannot drift.
+    #[must_use]
+    pub const fn reason(self) -> &'static str {
+        match self {
+            Self::Empty => "cannot be empty",
+            Self::Relative => "must be an absolute path",
+            Self::ParentDir => "cannot contain `..`",
+            Self::Nul => "cannot contain NUL",
+            Self::Unsupported => "must use a drive-letter absolute path, not a UNC or device path",
+            Self::InvalidComponent => "must not have a component ending in a space or dot",
+            Self::DriveRoot => "cannot be a drive root",
+        }
+    }
 }
 
 /// Returns whether components avoid climbs, NUL, and Windows trailing dots
@@ -361,8 +381,12 @@ fn normalize(path: &str, style: PathStyle, trim: bool) -> Result<String, FolderE
     if !has_safe_components(path, style) {
         return Err(FolderError::InvalidComponent);
     }
+    let normalized = lexical_for(path, style);
+    if style.is_drive_root(&normalized) {
+        return Err(FolderError::DriveRoot);
+    }
 
-    Ok(lexical_for(path, style))
+    Ok(normalized)
 }
 
 #[cfg(test)]
@@ -445,13 +469,14 @@ mod tests {
     #[test]
     fn windows_folders_are_drive_absolute_and_canonical() {
         for (path, expected) in [
-            (r"C:\", Ok(r"C:\".to_owned())),
+            (r"C:\", Err(FolderError::DriveRoot)),
             (r"c:\foo\bar", Ok(r"C:\foo\bar".to_owned())),
             ("c:/foo//bar/./", Ok(r"C:\foo\bar".to_owned())),
             (r"C:\foo\.\bar", Ok(r"C:\foo\bar".to_owned())),
             ("C:/foo/../bar", Err(FolderError::ParentDir)),
             ("C:/foo /bar", Err(FolderError::InvalidComponent)),
-            ("C:/", Ok(r"C:\".to_owned())),
+            ("C:/", Err(FolderError::DriveRoot)),
+            (r"C:\\", Err(FolderError::DriveRoot)),
             (r"C:\foo\logs.", Err(FolderError::InvalidComponent)),
             (r"C:\foo ", Err(FolderError::InvalidComponent)),
             (r"C:\foo\..\bar", Err(FolderError::ParentDir)),
@@ -473,6 +498,11 @@ mod tests {
         assert_eq!(
             normalize_folder_for("  C:\\foo  ", PathStyle::Windows),
             Err(FolderError::Relative)
+        );
+        assert_eq!(
+            normalize_folder_for(r" C:\ ", PathStyle::Windows),
+            Err(FolderError::Relative),
+            "a Windows path is never trimmed into a different folder"
         );
         assert_eq!(
             lexical_for(r"c:/foo/../bar", PathStyle::Windows),

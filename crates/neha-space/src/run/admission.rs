@@ -80,28 +80,8 @@ pub(crate) fn working_directory(
     cwd: &str,
     style: neha::folder::PathStyle,
 ) -> Result<String, ApiError> {
-    neha::folder::normalize_folder_for(cwd, style).map_err(|error| match error {
-        neha::folder::FolderError::Empty => {
-            ApiError::invalid_argument("a working directory cannot be empty")
-        }
-        neha::folder::FolderError::Relative => {
-            ApiError::invalid_argument("a working directory must be an absolute path")
-        }
-        neha::folder::FolderError::ParentDir => {
-            ApiError::invalid_argument("a working directory cannot contain `..`")
-        }
-        neha::folder::FolderError::Nul => {
-            ApiError::invalid_argument("a working directory cannot contain NUL")
-        }
-        neha::folder::FolderError::Unsupported => ApiError::invalid_argument(
-            "a working directory must use a drive-letter absolute path, not a UNC or device path",
-        ),
-        neha::folder::FolderError::InvalidComponent => {
-            ApiError::invalid_argument("a working directory component cannot end in a space or dot")
-        }
-        neha::folder::FolderError::DriveRoot => {
-            ApiError::invalid_argument("a working directory cannot be a drive root")
-        }
+    neha::folder::normalize_folder_for(cwd, style).map_err(|error| {
+        ApiError::invalid_argument(format!("a working directory {}", error.reason()))
     })
 }
 
@@ -123,5 +103,12 @@ mod tests {
             r"C:\work\repo"
         );
         assert!(working_directory(r"\\server\share", neha::folder::PathStyle::Windows).is_err());
+        assert_eq!(
+            working_directory("C:/", neha::folder::PathStyle::Windows)
+                .unwrap_err()
+                .message(),
+            "a working directory cannot be a drive root",
+            "a whole drive is not a working directory a Computer can fence"
+        );
     }
 }

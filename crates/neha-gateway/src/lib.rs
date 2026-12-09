@@ -9,7 +9,6 @@ mod config;
 mod directory;
 mod proxy;
 pub mod rendezvous;
-mod signature;
 
 #[cfg(feature = "postgres")]
 mod postgres;
@@ -24,7 +23,6 @@ pub use directory::{
 pub use proxy::{RunningGateway, serve};
 #[cfg(feature = "test-support")]
 pub use proxy::{RunningGateway, serve, serve_with_directory};
-pub use signature::GatewaySignature;
 
 #[cfg(feature = "postgres")]
 pub use postgres::PostgresDirectory;

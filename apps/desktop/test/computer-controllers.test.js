@@ -525,6 +525,39 @@ test("a pairing for another Space is not treated as this Local Space's", async (
   );
 });
 
+test("the pairing ticket file holds the issued ticket and the Space origin", async (t) => {
+  const spawned = fakeSpawn();
+  closeAll(t, spawned);
+  const main = loadControllerMain(t, { childProcess: { spawn: spawned.spawn } });
+  const origin = "http://neha-0123456789abcdef.localhost:7444";
+  const config = path.join(main.home, "config");
+  vm.runInContext(
+    `
+      process.env.XDG_CONFIG_HOME = ${JSON.stringify(config)};
+      process.env.LOCALAPPDATA = ${JSON.stringify(config)};
+      process.env.APPDATA = ${JSON.stringify(config)};
+      localOrigin = ${JSON.stringify(origin)};
+      localListening = null;
+      model.local = { localComputer: true };
+      requestTicket = async () => "issued-ticket";
+      runPairing = async () => true;
+    `,
+    main.context,
+  );
+  main.context.__signal = new AbortController().signal;
+  await vm.runInContext(
+    `startLocalComputer(computerController("local"), ${JSON.stringify(origin)}, { value: "cookie" }, __signal)`,
+    main.context,
+  );
+  const file = vm.runInContext("ticketFileFor(localOrigin)", main.context);
+  assert.ok(file, "the canonical Local Space address names a ticket file");
+  assert.deepEqual(
+    JSON.parse(fs.readFileSync(file, "utf8")),
+    { ticket: "issued-ticket", url: origin },
+    "the CLI reads the ticket from the file, so the origin must not replace it",
+  );
+});
+
 test("the native menu sends its one-use code to the active Space page", async (t) => {
   const spawned = fakeSpawn();
   closeAll(t, spawned);

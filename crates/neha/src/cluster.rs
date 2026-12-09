@@ -1,0 +1,552 @@
+//! Cross-process contracts for a Cluster deployment.
+//!
+//! The Gateway signs one internal request the same way every Space verifies it,
+//! each lease predicate measures the same TTL, and both Supervisors accept the
+//! same `/v1/workers` JSON. Keeping those bytes, values, and rules in the
+//! zero-I/O kernel crate makes them one source instead of one copy per process.
+//!
+//! A signature is `t=<unix seconds>,v=<lowercase hex HMAC-SHA256>` over
+//! `"<method> <target>\n<timestamp>\n<host>"`. Verification refuses a value
+//! outside the clock window and compares in constant time.
+
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use hmac::{Hmac, KeyInit as _, Mac as _};
+use serde::{Deserialize, Serialize};
+use sha2::Sha256;
+use subtle::ConstantTimeEq as _;
+use uuid::Uuid;
+
+/// The HTTP header that carries one Gateway signature.
+pub const GATEWAY_SIGNATURE_HEADER: &str = "x-neha-gateway-signature";
+
+/// The accepted Gateway clock window in seconds.
+pub const GATEWAY_SIGNATURE_WINDOW_SECONDS: i64 = 30;
+
+/// How long a Cluster Space lease or node heartbeat stays live.
+///
+/// Every SQL predicate that decides liveness measures this one duration, so a
+/// change cannot make the Gateway route to an owner a Space considers dead.
+pub const CLUSTER_LEASE_TTL_SECS: i64 = 15;
+
+/// The HTTP header that carries a Supervisor's monotonic epoch.
+pub const EPOCH_HEADER: &str = "x-neha-epoch";
+
+/// One deployment's Gateway HMAC credential.
+pub struct GatewaySignature {
+    secret: Vec<u8>,
+    now: Arc<dyn Fn() -> i64 + Send + Sync>,
+}
+
+impl std::fmt::Debug for GatewaySignature {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("GatewaySignature")
+            .field("configured", &true)
+            .finish_non_exhaustive()
+    }
+}
+
+impl GatewaySignature {
+    /// Builds a signer from the deployment's secret bytes.
+    #[must_use]
+    pub fn new(secret: impl Into<Vec<u8>>) -> Self {
+        Self {
+            secret: secret.into(),
+            now: Arc::new(unix_now),
+        }
+    }
+
+    /// Builds a signer whose clock a test can pin.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_clock(secret: impl Into<Vec<u8>>, now: i64) -> Self {
+        Self {
+            secret: secret.into(),
+            now: Arc::new(move || now),
+        }
+    }
+
+    /// Signs the method, raw path and query, Host, and current Unix timestamp.
+    #[must_use]
+    pub fn sign(&self, method: &str, target: &str, host: &str) -> String {
+        let timestamp = (self.now)();
+        let signature = self.mac(method, target, host, timestamp);
+        format!("t={timestamp},v={}", hex(&signature))
+    }
+
+    /// Verifies one header value with the same byte format as the signer.
+    #[must_use]
+    pub fn verify(&self, method: &str, target: &str, host: &str, value: &str) -> bool {
+        let Some((timestamp, signature)) = value.split_once(',') else {
+            return false;
+        };
+        let Some(timestamp) = timestamp.strip_prefix("t=") else {
+            return false;
+        };
+        let Some(signature) = signature.strip_prefix("v=") else {
+            return false;
+        };
+        if signature.len() != 64 || !signature.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return false;
+        }
+        let Ok(timestamp) = timestamp.parse::<i64>() else {
+            return false;
+        };
+        let now = (self.now)();
+        if timestamp < now.saturating_sub(GATEWAY_SIGNATURE_WINDOW_SECONDS)
+            || timestamp > now.saturating_add(GATEWAY_SIGNATURE_WINDOW_SECONDS)
+        {
+            return false;
+        }
+        let supplied = decode_hex(signature);
+        let expected = self.mac(method, target, host, timestamp);
+        bool::from(expected.as_slice().ct_eq(&supplied))
+    }
+
+    fn mac(&self, method: &str, target: &str, host: &str, timestamp: i64) -> [u8; 32] {
+        let mut mac =
+            Hmac::<Sha256>::new_from_slice(&self.secret).expect("HMAC accepts any key size");
+        mac.update(format!("{method} {target}\n{timestamp}\n{host}").as_bytes());
+        mac.finalize().into_bytes().into()
+    }
+}
+
+fn unix_now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs() as i64)
+        .unwrap_or_default()
+}
+
+fn decode_hex(value: &str) -> [u8; 32] {
+    let mut output = [0_u8; 32];
+    let (pairs, remainder) = value.as_bytes().as_chunks::<2>();
+    debug_assert!(remainder.is_empty());
+    for (byte, pair) in output.iter_mut().zip(pairs) {
+        *byte = (hex_digit(pair[0]) << 4) | hex_digit(pair[1]);
+    }
+    output
+}
+
+fn hex_digit(byte: u8) -> u8 {
+    match byte {
+        b'0'..=b'9' => byte - b'0',
+        b'a'..=b'f' => byte - b'a' + 10,
+        b'A'..=b'F' => byte - b'A' + 10,
+        _ => unreachable!("the caller validated hexadecimal input"),
+    }
+}
+
+fn hex(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut output = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        output.push(DIGITS[(byte >> 4) as usize] as char);
+        output.push(DIGITS[(byte & 0x0f) as usize] as char);
+    }
+    output
+}
+
+/// Why a Supervisor refused a `public_host` value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum PublicHostError {
+    /// No Host was named at all.
+    #[error("public host is required")]
+    Required,
+    /// The value is not an ASCII `host[:port]`.
+    #[error("public host is not a host")]
+    NotAHost,
+    /// The port is empty, not ASCII digits, or outside `1..=65535`.
+    #[error("public host port is not valid")]
+    InvalidPort,
+    /// A hosted Host must stay under the deployment's public base.
+    #[error("public host leaves the deployment domain")]
+    LeavesDomain,
+    /// The Space label does not satisfy the address rule.
+    #[error("public host is not a Space address")]
+    NotASpaceAddress,
+}
+
+/// Validates a `public_host` value according to `specs/computer/design.md`.
+///
+/// Rejects empty hosts, ASCII control or whitespace characters (including CRLF
+/// and trailing newlines), non-ASCII characters (including Unicode digits such
+/// as `"٣"`), path and authority punctuation, invalid or out-of-range ports
+/// (`1..=65535`), and — when `space_id` is present — enforces SingleOrigin
+/// bare-domain match or `<space-address>.<public-base>` confinement with ASCII
+/// `[a-z0-9-]` labels.
+pub fn validate_public_host(
+    value: &str,
+    space_id: Option<&str>,
+    public_base: Option<&str>,
+) -> Result<(), PublicHostError> {
+    if value.is_empty() {
+        return Err(PublicHostError::Required);
+    }
+    if !value.is_ascii()
+        || value
+            .bytes()
+            .any(|byte| byte.is_ascii_control() || byte.is_ascii_whitespace())
+        || value.contains('/')
+        || value.contains('\\')
+        || value.contains('?')
+        || value.contains('#')
+        || value.contains('@')
+    {
+        return Err(PublicHostError::NotAHost);
+    }
+    let (hostname, port) = match value.split_once(':') {
+        Some((hostname, port)) => (hostname, Some(port)),
+        None => (value, None),
+    };
+    if let Some(port) = port
+        && (port.is_empty()
+            || !port.bytes().all(|byte| byte.is_ascii_digit())
+            || port.parse::<u16>().map_or(true, |number| number == 0))
+    {
+        return Err(PublicHostError::InvalidPort);
+    }
+    let hostname = hostname.to_ascii_lowercase();
+    if hostname.is_empty() {
+        return Err(PublicHostError::Required);
+    }
+    if space_id.is_some() {
+        let base = public_base
+            .map(|domain| {
+                domain
+                    .split_once(':')
+                    .map_or(domain, |(host, _)| host)
+                    .to_ascii_lowercase()
+            })
+            .filter(|domain| !domain.is_empty());
+        // A SingleOrigin deployment serves the Space on the bare public base,
+        // which no single-label Space address rule can accept. A Subdomain
+        // deployment serves `<address>.<public_base>`.
+        let address = match base {
+            Some(domain) if hostname == domain => None,
+            Some(domain) => {
+                let suffix = format!(".{domain}");
+                let Some(address) = hostname.strip_suffix(&suffix) else {
+                    return Err(PublicHostError::LeavesDomain);
+                };
+                Some(address)
+            }
+            None => Some(hostname.as_str()),
+        };
+        if let Some(address) = address
+            && !valid_space_address(address)
+        {
+            return Err(PublicHostError::NotASpaceAddress);
+        }
+    }
+    Ok(())
+}
+
+/// Returns whether a value is a single-label Space address.
+///
+/// One character or at least three, ASCII lowercase letters, digits, and
+/// interior `-` only, at most 48 bytes.
+#[must_use]
+pub fn valid_space_address(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    if bytes.is_empty() || bytes.len() > 48 || bytes.len() == 2 {
+        return false;
+    }
+    let is_edge = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit();
+    is_edge(bytes[0])
+        && is_edge(bytes[bytes.len() - 1])
+        && bytes.iter().all(|&byte| is_edge(byte) || byte == b'-')
+}
+
+/// Returns whether a value is a canonical lowercase UUID the Supervisors accept.
+#[must_use]
+pub fn valid_identifier(value: &str) -> bool {
+    Uuid::parse_str(value).is_ok_and(|parsed| parsed.to_string() == value)
+}
+
+/// Returns the deployment-relative Workspace name one Computer uses.
+#[must_use]
+pub fn expected_workspace(computer: &str, space_id: Option<&str>) -> String {
+    match space_id {
+        Some(space_id) => format!("spaces/{space_id}/workspaces/{computer}"),
+        None => format!("workspaces/{computer}"),
+    }
+}
+
+/// Why a Supervisor refused a requested Worker image.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum WorkerImageError {
+    /// An image was named but is blank.
+    #[error("worker image is required when provided")]
+    Empty,
+    /// The image contains whitespace or a control character.
+    #[error("worker image is not an image reference")]
+    NotAReference,
+}
+
+/// Validates the optional Worker image override both Supervisors accept.
+///
+/// `None` means the Supervisor's configured default. A value must not be blank
+/// and must not contain whitespace or control characters, which no Docker image
+/// reference can.
+pub fn validate_worker_image(image: Option<&str>) -> Result<(), WorkerImageError> {
+    let Some(image) = image else {
+        return Ok(());
+    };
+    let image = image.trim();
+    if image.is_empty() {
+        return Err(WorkerImageError::Empty);
+    }
+    if image
+        .chars()
+        .any(|character| character.is_whitespace() || character.is_control())
+    {
+        return Err(WorkerImageError::NotAReference);
+    }
+    Ok(())
+}
+
+/// The body of `POST /v1/workers`.
+///
+/// Unknown fields remain accepted so a newer Space can add optional fields
+/// without breaking an older Supervisor. Missing fields default to empty and
+/// are refused by the Supervisor's own validation, which names the field.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+pub struct CreateWorkerRequest {
+    /// The Computer identifier.
+    #[serde(default)]
+    pub computer: String,
+    /// The Computer's Workspace path in the Space's data model.
+    #[serde(default)]
+    pub workspace: String,
+    /// The hosted Space identifier, when this Worker belongs to one.
+    #[serde(default)]
+    pub space_id: Option<String>,
+    /// The public Host the Worker reports to the Space.
+    #[serde(default)]
+    pub public_host: Option<String>,
+    /// The Computer token the Worker uses to connect out.
+    #[serde(default)]
+    pub token: String,
+    /// The target Worker image tag.
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
+}
+
+/// The body returned by `POST /v1/workers`.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct CreateWorkerResponse {
+    /// The Worker resource name.
+    pub container: String,
+}
+
+/// The observed state of a Computer's reset Job.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResetState {
+    /// No reset Job has mounted the Workspace.
+    None,
+    /// A reset Job is active or pending.
+    Running,
+    /// The latest reset Job completed successfully.
+    Complete,
+    /// The latest reset Job failed.
+    Failed,
+}
+
+impl ResetState {
+    /// Returns the stable spelling this state carries on the wire.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Running => "running",
+            Self::Complete => "complete",
+            Self::Failed => "failed",
+        }
+    }
+}
+
+/// The body returned by `GET /v1/workers/{computer}/reset`.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct ResetStatusResponse {
+    /// The reset state.
+    pub state: ResetState,
+    /// The PVC reset generation; zero means no reset has been recorded.
+    pub generation: u64,
+}
+
+/// The body returned by an accepted `POST /v1/workers/{computer}/reset`.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct ResetAcceptedResponse {
+    /// The generation this reset runs in.
+    pub generation: u64,
+}
+
+/// The ownership query accepted by single-Worker operations.
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct WorkerQuery {
+    /// The Space that must own the Worker.
+    pub space_id: Option<String>,
+}
+
+/// The retention choice accepted by Space-wide deletion.
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct SpaceWorkersQuery {
+    /// Whether Workspace data survives the deletion; omitted means `true`.
+    pub keep_data: Option<bool>,
+}
+
+/// One JSON contract fixture both Supervisors and the Cluster verify.
+///
+/// `create_worker` cases name a request body and whether the shared contract
+/// accepts it. `public_host` cases name a value, the Space and public base it
+/// is validated against, and whether it is accepted.
+pub const SUPERVISOR_CONTRACT_FIXTURE: &str = include_str!("cluster/supervisor_contract.json");
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        GATEWAY_SIGNATURE_WINDOW_SECONDS, GatewaySignature, PublicHostError,
+        SUPERVISOR_CONTRACT_FIXTURE, valid_identifier, valid_space_address, validate_public_host,
+    };
+
+    const COMPUTER: &str = "01a22339-d491-72c4-96c4-aa076e308e2e";
+
+    #[test]
+    fn signatures_match_the_documented_byte_format() {
+        let signer = GatewaySignature::with_clock(b"gateway secret".to_vec(), 1_000);
+        let target = "/internal/spaces/01890a5d-ac96-774b-bcce-b302099a8057/wake?x=1";
+        let host = "neha-gateway.neha-system.svc.cluster.local:7337";
+        let signed = signer.sign("POST", target, host);
+        let (timestamp, signature) = signed.split_once(',').unwrap();
+        assert_eq!(timestamp, "t=1000");
+        let signature = signature.strip_prefix("v=").unwrap();
+        assert_eq!(signature.len(), 64);
+
+        let mut mac = hmac::Hmac::<sha2::Sha256>::new_from_slice(b"gateway secret").unwrap();
+        use hmac::{KeyInit as _, Mac as _};
+        mac.update(format!("POST {target}\n1000\n{host}").as_bytes());
+        assert_eq!(signature, hex(&mac.finalize().into_bytes()));
+        assert!(signer.verify("POST", target, host, &signed));
+        assert!(!signer.verify("GET", target, host, &signed));
+    }
+
+    #[test]
+    fn stale_and_malformed_signatures_are_refused() {
+        let signer = GatewaySignature::with_clock(b"secret".to_vec(), 1_000);
+        for timestamp in [
+            1_000 - GATEWAY_SIGNATURE_WINDOW_SECONDS - 1,
+            1_000 + GATEWAY_SIGNATURE_WINDOW_SECONDS + 1,
+        ] {
+            let mut mac = hmac::Hmac::<sha2::Sha256>::new_from_slice(b"secret").unwrap();
+            use hmac::{KeyInit as _, Mac as _};
+            mac.update(format!("GET /\n{timestamp}\nneha.example").as_bytes());
+            let value = format!("t={timestamp},v={}", hex(&mac.finalize().into_bytes()));
+            assert!(!signer.verify("GET", "/", "neha.example", &value));
+        }
+        for value in ["", "t=1", "x=1,v=00", "t=1,v=xyz", "1000,v=00"] {
+            assert!(
+                !signer.verify("GET", "/", "neha.example", value),
+                "{value:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn public_hosts_follow_the_shared_contract() {
+        // The JSON fixture is the single table both Supervisors' tests read;
+        // this test proves the validator agrees with every case it states.
+        for (value, space, base, expected) in fixture_public_host_cases() {
+            assert_eq!(
+                validate_public_host(&value, space.as_deref(), base.as_deref()),
+                expected,
+                "{value:?} space={space:?} base={base:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn create_worker_fixture_states_the_shared_acceptance() {
+        let fixture: serde_json::Value = serde_json::from_str(SUPERVISOR_CONTRACT_FIXTURE).unwrap();
+        for case in fixture["create_worker"].as_array().unwrap() {
+            let request: super::CreateWorkerRequest =
+                serde_json::from_value(case["request"].clone()).unwrap();
+            assert!(!case["name"].as_str().unwrap().is_empty());
+            let accepted = valid_identifier(&request.computer)
+                && request.space_id.as_deref().is_none_or(valid_identifier)
+                && request.workspace
+                    == super::expected_workspace(&request.computer, request.space_id.as_deref())
+                && !request.token.is_empty()
+                && super::validate_worker_image(request.image.as_deref()).is_ok()
+                && request.public_host.as_deref().is_none_or(|host| {
+                    super::validate_public_host(
+                        host,
+                        request.space_id.as_deref(),
+                        case["public_base"].as_str(),
+                    )
+                    .is_ok()
+                });
+            assert_eq!(
+                accepted,
+                case["valid"].as_bool().unwrap(),
+                "{}",
+                case["name"]
+            );
+        }
+    }
+
+    #[test]
+    fn identifiers_and_space_addresses_match_the_supervisor_contract() {
+        assert!(valid_identifier(COMPUTER));
+        assert!(!valid_identifier("nope"));
+        assert!(!valid_identifier(&COMPUTER.to_ascii_uppercase()));
+        assert!(valid_space_address("a"));
+        assert!(valid_space_address("abc"));
+        assert!(!valid_space_address("ab"));
+        assert!(valid_space_address("a-b"));
+        assert!(!valid_space_address("-ab"));
+        assert!(!valid_space_address("ABC"));
+    }
+
+    type PublicHostCase = (
+        String,
+        Option<String>,
+        Option<String>,
+        Result<(), PublicHostError>,
+    );
+
+    fn fixture_public_host_cases() -> Vec<PublicHostCase> {
+        let fixture: serde_json::Value = serde_json::from_str(SUPERVISOR_CONTRACT_FIXTURE).unwrap();
+        fixture["public_host"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|case| {
+                let expected = case["error"].as_str().map_or(Ok(()), |error| {
+                    Err(match error {
+                        "required" => PublicHostError::Required,
+                        "not_a_host" => PublicHostError::NotAHost,
+                        "invalid_port" => PublicHostError::InvalidPort,
+                        "leaves_domain" => PublicHostError::LeavesDomain,
+                        "not_a_space_address" => PublicHostError::NotASpaceAddress,
+                        other => panic!("unknown fixture error {other}"),
+                    })
+                });
+                (
+                    case["value"].as_str().unwrap().to_owned(),
+                    case["space_id"].as_str().map(str::to_owned),
+                    case["public_base"].as_str().map(str::to_owned),
+                    expected,
+                )
+            })
+            .collect()
+    }
+
+    fn hex(bytes: &[u8]) -> String {
+        bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+}

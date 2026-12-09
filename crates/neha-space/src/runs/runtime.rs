@@ -1336,8 +1336,8 @@ pub(crate) async fn discover_server_tools(
                     .stdio_spec(state, local_plugins, secrets, bot, acting, server)
                     .await
                     .map_err(|reason| {
-                        if reason == crate::hosting::STDIO_REFUSAL {
-                            McpDiscoveryFailure::Refused(crate::hosting::STDIO_REFUSAL)
+                        if reason == crate::mcp::STDIO_REFUSAL {
+                            McpDiscoveryFailure::Refused(crate::mcp::STDIO_REFUSAL)
                         } else {
                             McpDiscoveryFailure::Failed
                         }

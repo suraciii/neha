@@ -15,23 +15,14 @@
 use std::io;
 use std::net::{IpAddr, ToSocketAddrs};
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::http::{HeaderMap, Method, Uri};
-use hmac::{Hmac, KeyInit as _, Mac as _};
-use sha2::Sha256;
-use subtle::ConstantTimeEq;
+use neha::cluster::{GATEWAY_SIGNATURE_HEADER, GatewaySignature};
 
 use crate::config::DeploymentMode;
 
 /// The most proxies one Space may name.
 const MAX_PROXIES: usize = 64;
-
-/// The internal Gateway signature header.
-const GATEWAY_SIGNATURE_HEADER: &str = "x-neha-gateway-signature";
-
-/// The accepted Gateway clock window in seconds.
-const GATEWAY_WINDOW_SECONDS: i64 = 30;
 
 /// One address range a Space believes as a proxy.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -51,8 +42,7 @@ pub(crate) struct TrustedProxies {
 /// The optional HMAC credential that authenticates Gateway traffic.
 #[derive(Clone)]
 pub(crate) struct GatewayAuth {
-    secret: Vec<u8>,
-    now: Arc<dyn Fn() -> i64 + Send + Sync>,
+    signature: Arc<GatewaySignature>,
 }
 
 impl std::fmt::Debug for GatewayAuth {
@@ -67,17 +57,10 @@ impl std::fmt::Debug for GatewayAuth {
 impl GatewayAuth {
     /// Produces the internal request signature used by the Host wake scanner.
     pub(crate) fn sign(&self, method: &Method, uri: &Uri, host: &str) -> Option<String> {
-        let timestamp = (self.now)();
         let target = uri
             .path_and_query()
             .map_or_else(|| uri.path().to_owned(), |value| value.as_str().to_owned());
-        let mut mac =
-            Hmac::<Sha256>::new_from_slice(&self.secret).expect("HMAC accepts any key size");
-        mac.update(format!("{} {}\n{}\n{}", method.as_str(), target, timestamp, host).as_bytes());
-        Some(format!(
-            "t={timestamp},v={}",
-            hex(&mac.finalize().into_bytes())
-        ))
+        Some(self.signature.sign(method.as_str(), &target, host))
     }
 
     /// Reads `NEHA_GATEWAY_SECRET`; absent keeps the existing proxy behavior.
@@ -92,8 +75,7 @@ impl GatewayAuth {
             return Err("NEHA_GATEWAY_SECRET must not be empty".to_owned());
         }
         Ok(Some(Self {
-            secret: value.as_bytes().to_vec(),
-            now: Arc::new(unix_now),
+            signature: Arc::new(GatewaySignature::new(value.as_bytes().to_vec())),
         }))
     }
 
@@ -101,8 +83,7 @@ impl GatewayAuth {
     #[cfg(test)]
     fn with_clock(secret: &[u8], now: i64) -> Self {
         Self {
-            secret: secret.to_vec(),
-            now: Arc::new(move || now),
+            signature: Arc::new(GatewaySignature::with_clock(secret, now)),
         }
     }
 
@@ -120,59 +101,11 @@ impl GatewayAuth {
         else {
             return false;
         };
-        let Some((timestamp, signature)) = value.split_once(',') else {
-            return false;
-        };
-        let Some(timestamp) = timestamp.strip_prefix("t=") else {
-            return false;
-        };
-        let Some(signature) = signature.strip_prefix("v=") else {
-            return false;
-        };
-        if signature.len() != 64 || !signature.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-            return false;
-        }
-        let Ok(timestamp) = timestamp.parse::<i64>() else {
-            return false;
-        };
-        let now = (self.now)();
-        if timestamp < now.saturating_sub(GATEWAY_WINDOW_SECONDS)
-            || timestamp > now.saturating_add(GATEWAY_WINDOW_SECONDS)
-        {
-            return false;
-        }
-        let mut supplied = [0_u8; 32];
-        let (pairs, remainder) = signature.as_bytes().as_chunks::<2>();
-        debug_assert!(remainder.is_empty());
-        for (byte, pair) in supplied.iter_mut().zip(pairs) {
-            let Ok(high) = u8::from_str_radix(std::str::from_utf8(&pair[..1]).unwrap(), 16) else {
-                return false;
-            };
-            let Ok(low) = u8::from_str_radix(std::str::from_utf8(&pair[1..]).unwrap(), 16) else {
-                return false;
-            };
-            *byte = (high << 4) | low;
-        }
         let target = uri
             .path_and_query()
             .map_or_else(|| uri.path().to_owned(), |value| value.as_str().to_owned());
-        let mut mac =
-            Hmac::<Sha256>::new_from_slice(&self.secret).expect("HMAC accepts any key size");
-        mac.update(format!("{} {}\n{}\n{}", method.as_str(), target, timestamp, host).as_bytes());
-        let expected = mac.finalize().into_bytes();
-        bool::from(expected.as_slice().ct_eq(&supplied))
+        self.signature.verify(method.as_str(), &target, host, value)
     }
-}
-
-/// Lowercase hexadecimal without another encoding dependency.
-fn hex(bytes: &[u8]) -> String {
-    const DIGITS: &[u8; 16] = b"0123456789abcdef";
-    let mut output = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        output.push(DIGITS[(byte >> 4) as usize] as char);
-        output.push(DIGITS[(byte & 0x0f) as usize] as char);
-    }
-    output
 }
 
 /// The proxy trust configuration of one listener.
@@ -211,8 +144,7 @@ impl ProxyConfig {
             deployment: DeploymentMode::Cluster,
             trusted: Some(trusted),
             gateway: Some(GatewayAuth {
-                secret: secret.as_bytes().to_vec(),
-                now: Arc::new(unix_now),
+                signature: Arc::new(GatewaySignature::new(secret.as_bytes().to_vec())),
             }),
         })
     }
@@ -337,13 +269,6 @@ impl ProxyConfig {
 /// Returns whether a path is a Worker's outbound Computer channel.
 fn is_worker_path(path: &str) -> bool {
     matches!(path, "/api/computer/socket" | "/api/computer/screen")
-}
-
-fn unix_now() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_secs() as i64)
-        .unwrap_or_default()
 }
 
 impl TrustedProxies {
@@ -656,13 +581,8 @@ mod tests {
         target: &str,
         host: &str,
     ) -> HeaderMap {
-        use data_encoding::HEXLOWER_PERMISSIVE;
-        use hmac::{Hmac, KeyInit as _, Mac as _};
-        use sha2::Sha256;
-
-        let mut mac = Hmac::<Sha256>::new_from_slice(secret).unwrap();
-        mac.update(format!("{method} {target}\n{timestamp}\n{host}").as_bytes());
-        let signature = HEXLOWER_PERMISSIVE.encode(&mac.finalize().into_bytes());
+        let signature = neha::cluster::GatewaySignature::with_clock(secret, timestamp)
+            .sign(method, target, host);
         let mut headers = HeaderMap::new();
         headers.insert(
             axum::http::header::HOST,
@@ -670,7 +590,7 @@ mod tests {
         );
         headers.insert(
             super::GATEWAY_SIGNATURE_HEADER,
-            HeaderValue::from_str(&format!("t={timestamp},v={signature}")).unwrap(),
+            HeaderValue::from_str(&signature).unwrap(),
         );
         headers.insert("x-forwarded-for", HeaderValue::from_static("203.0.113.7"));
         headers
@@ -901,14 +821,18 @@ mod tests {
     }
 
     #[test]
-    fn the_gateway_crate_signs_requests_the_space_accepts() {
+    fn a_signature_from_the_shared_signer_passes_the_space_verifier() {
         let secret = b"gateway secret";
-        let signer = neha_gateway::GatewaySignature::new(secret);
+        let signer = neha::cluster::GatewaySignature::new(secret);
         let method = Method::POST;
         let uri =
             Uri::from_static("/internal/spaces/01890a5d-ac96-774b-bcce-b302099a8057/wake?x=1");
         let host = "gateway.internal:7337";
-        let signed = signer.sign(&method, uri.path_and_query().unwrap().as_str(), host);
+        let signed = signer.sign(
+            method.as_str(),
+            uri.path_and_query().unwrap().as_str(),
+            host,
+        );
         let timestamp = signed
             .split_once(',')
             .and_then(|(timestamp, _)| timestamp.strip_prefix("t="))
