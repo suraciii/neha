@@ -43,14 +43,13 @@ import type {
   SessionsStatus,
   SettingsReadStatus,
 } from "../model/store";
-import ModelSection from "./ModelSection";
+import ModelWorkbench from "./ModelWorkbench";
 import ComputersSection from "./settings/ComputersSection";
 import type { DevicePushSettingController } from "./settings/DevicePushSetting";
 import GeneralSection from "./settings/GeneralSection";
 import InvitationsSection from "./settings/InvitationsSection";
 import MembersSection from "./settings/MembersSection";
 import NotificationsSection from "./settings/NotificationsSection";
-import PersonalModelsSection from "./settings/PersonalModelsSection";
 import PreferencesSection from "./settings/PreferencesSection";
 import SpaceComputersSection from "./settings/SpaceComputersSection";
 import SpaceUsageSection from "./settings/SpaceUsageSection";
@@ -63,7 +62,6 @@ import "./SettingsDialog.css";
 const SECTION_ICON: Record<SettingsSection, IconName> = {
   preferences: "contrast",
   usage: "chart",
-  "personal-models": "key",
   models: "cpu",
   "space-usage": "chart",
   computers: "monitor",
@@ -83,15 +81,7 @@ type SettingsGroup = "personal" | "space";
 const SETTINGS_GROUPS: { group: SettingsGroup; sections: SettingsSection[] }[] = [
   {
     group: "personal",
-    sections: [
-      "preferences",
-      "usage",
-      "personal-models",
-      "notifications",
-      "vault",
-      "computers",
-      "account",
-    ],
+    sections: ["preferences", "usage", "notifications", "vault", "computers", "account"],
   },
   {
     group: "space",
@@ -402,8 +392,6 @@ export default function SettingsDialog(props: SettingsDialogProps) {
       ? props.state.users.length
       : Math.max(props.state.users.length, props.state.knownMemberCount ?? 0);
   const multiMember = () => memberCount() > 1;
-  const hasPersonalProvider = () =>
-    props.state.providers.some((provider) => provider.scope === "personal");
   const allowPersonal = () => props.state.allowPersonalProviders ?? true;
 
   const reads = (section: SettingsSection) => {
@@ -412,9 +400,6 @@ export default function SettingsDialog(props: SettingsDialogProps) {
       return false;
     }
     if (section === "space-usage") return administers() && multiMember();
-    if (section === "personal-models") {
-      return (allowPersonal() && multiMember()) || hasPersonalProvider();
-    }
     return true;
   };
 
@@ -619,55 +604,38 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                   }}
                 />
 
-                <PersonalModelsSection
-                  shown={shown() === "personal-models"}
-                  providers={props.state.providers}
-                  models={props.state.models}
-                  vendors={props.state.vendors}
-                  providersStatus={props.state.providersStatus}
-                  allowPersonalProviders={allowPersonal()}
-                  busy={props.state.busy}
-                  onRefreshProviders={props.actions.onRefreshProviders}
-                  onConnect={props.actions.onConnect}
-                  onProvider={props.actions.onProvider}
-                  onRefresh={props.actions.onRefresh}
-                  onReplaceKey={props.actions.onReplaceKey}
-                  onEdit={props.actions.onProviderEdit ?? (async () => false)}
-                  onRemove={props.actions.onRemove}
-                  onSet={props.actions.onSet}
-                  onReset={props.actions.onResetModel}
-                  onPreviewCatalog={props.actions.onPreviewCatalog}
-                  onPreviewProvider={props.actions.onPreviewProvider}
-                />
-
                 <Show when={shown() === "models"}>
-                  <ModelSection
-                    state={sections.models}
-                    providers={props.state.providers}
-                    models={props.state.models}
-                    catalogLoadStatus={props.state.catalogLoadStatus}
-                    providersStatus={props.state.providersStatus}
-                    deploymentCredit={props.state.quotaStatus?.deployment_credit ?? null}
-                    defaultThinking={props.state.defaultThinking}
-                    vendors={props.state.vendors}
-                    catalog={props.state.catalog}
-                    admin={props.state.account.is_admin}
-                    busy={props.state.busy}
-                    onConnect={props.actions.onConnect}
-                    onProvider={props.actions.onProvider}
-                    onProviderEdit={props.actions.onProviderEdit}
-                    onRefresh={props.actions.onRefresh}
-                    onRefreshCatalog={props.actions.onRefreshCatalog}
-                    onRefreshProviders={props.actions.onRefreshProviders}
-                    onReplaceKey={props.actions.onReplaceKey}
-                    onRemove={props.actions.onRemove}
-                    onDefault={props.actions.onDefault}
-                    onSet={props.actions.onSet}
-                    onReset={props.actions.onResetModel}
-                    onPreviewCatalog={props.actions.onPreviewCatalog}
-                    onPreviewProvider={props.actions.onPreviewProvider}
-                    onCatalog={props.actions.onCatalog}
-                    onNote={showNote}
+                  <ModelWorkbench
+                    allowPersonalProviders={allowPersonal()}
+                    memberCount={memberCount()}
+                    model={{
+                      state: sections.models,
+                      providers: props.state.providers,
+                      models: props.state.models,
+                      catalogLoadStatus: props.state.catalogLoadStatus,
+                      providersStatus: props.state.providersStatus,
+                      deploymentCredit: props.state.quotaStatus?.deployment_credit ?? null,
+                      defaultThinking: props.state.defaultThinking,
+                      vendors: props.state.vendors,
+                      catalog: props.state.catalog,
+                      admin: props.state.account.is_admin,
+                      busy: props.state.busy,
+                      onConnect: props.actions.onConnect,
+                      onProvider: props.actions.onProvider,
+                      onProviderEdit: props.actions.onProviderEdit,
+                      onRefresh: props.actions.onRefresh,
+                      onRefreshCatalog: props.actions.onRefreshCatalog,
+                      onRefreshProviders: props.actions.onRefreshProviders,
+                      onReplaceKey: props.actions.onReplaceKey,
+                      onRemove: props.actions.onRemove,
+                      onDefault: props.actions.onDefault,
+                      onSet: props.actions.onSet,
+                      onReset: props.actions.onResetModel,
+                      onPreviewCatalog: props.actions.onPreviewCatalog,
+                      onPreviewProvider: props.actions.onPreviewProvider,
+                      onCatalog: props.actions.onCatalog,
+                      onNote: showNote,
+                    }}
                   />
                 </Show>
 

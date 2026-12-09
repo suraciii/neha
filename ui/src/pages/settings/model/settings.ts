@@ -54,7 +54,6 @@ import type { AdminComputer, DesktopCapability, SettingsState } from "./store";
 export type SettingsSection =
   | "preferences"
   | "usage"
-  | "personal-models"
   | "models"
   | "space-usage"
   | "computers"
@@ -70,11 +69,10 @@ export type SettingsSection =
 // means now rather than leaving the pane on a section this build removed.
 export function normalizeSettingsSection(value: unknown): SettingsSection | null {
   if (value === "appearance" || value === "sending") return "preferences";
-  if (value === "catalog") return "models";
+  if (value === "catalog" || value === "personal-models") return "models";
   if (value === "devices") return "account";
   return value === "preferences" ||
     value === "usage" ||
-    value === "personal-models" ||
     value === "models" ||
     value === "space-usage" ||
     value === "computers" ||
