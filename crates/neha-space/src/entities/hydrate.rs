@@ -32,6 +32,7 @@ pub(crate) fn hydrate_hot_state(rows: &[StoredEntityRow]) -> Result<State, Strin
 
     let mut state = State::default();
     let mut settings_count = 0usize;
+    let mut roster_watermark: Option<neha::seq::Seq> = None;
     let mut active_runs = BTreeSet::new();
 
     // Vec-backed collections with explicit ordinals.
@@ -76,6 +77,11 @@ pub(crate) fn hydrate_hot_state(rows: &[StoredEntityRow]) -> Result<State, Strin
         match payload {
             EntityPayload::SpaceSettings(dto) => {
                 settings_count += 1;
+                if let Some(seq) = neha::seq::Seq::from_i64(row.updated_seq)
+                    && seq > neha::seq::Seq::ZERO
+                {
+                    roster_watermark = Some(roster_watermark.map_or(seq, |cur| cur.max(seq)));
+                }
                 state.default_thinking = dto.default_thinking;
                 state.welcome_bot_setting = dto.welcome_bot_setting;
                 state.standing_work_paused = dto.standing_work_paused;
@@ -86,6 +92,11 @@ pub(crate) fn hydrate_hot_state(rows: &[StoredEntityRow]) -> Result<State, Strin
                 state.group_order = dto.group_order;
             }
             EntityPayload::User(dto) => {
+                if let Some(seq) = neha::seq::Seq::from_i64(row.updated_seq)
+                    && seq > neha::seq::Seq::ZERO
+                {
+                    roster_watermark = Some(roster_watermark.map_or(seq, |cur| cur.max(seq)));
+                }
                 let view = UserView::from(dto);
                 state.users.insert(view.id, view);
             }
@@ -547,6 +558,7 @@ pub(crate) fn hydrate_hot_state(rows: &[StoredEntityRow]) -> Result<State, Strin
             .insert(run_id, skips.into_iter().map(|(_, s)| s).collect());
     }
 
+    state.roster_seq = roster_watermark;
     Ok(state)
 }
 
@@ -567,6 +579,12 @@ pub(crate) fn verify_hot_state_parity(hydrated: &State, replayed: &State) -> Res
 
     check_eq!("users", hydrated.users, replayed.users);
     check_eq!("user_order", hydrated.user_order, replayed.user_order);
+    if hydrated.roster_seq < replayed.roster_seq {
+        return Err(format!(
+            "entities-hydrated Hot State disagrees with replayed State on roster_seq: {:?} < {:?}",
+            hydrated.roster_seq, replayed.roster_seq
+        ));
+    }
     check_eq!("providers", hydrated.providers, replayed.providers);
     check_eq!("models", hydrated.models, replayed.models);
     check_eq!(

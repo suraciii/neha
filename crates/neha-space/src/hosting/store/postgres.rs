@@ -731,6 +731,19 @@ impl PostgresHostStore {
             .map_err(Into::into)
     }
 
+    /// Returns the first Operator Account, oldest first.
+    pub async fn operator_account(&self) -> Result<Option<HostAccount>, HostError> {
+        let row = pg_query(&accounts_query(
+            "WHERE is_operator = 1 ORDER BY created_at, id LIMIT 1",
+        ))
+        .fetch_optional(&self.pool)
+        .await?;
+        row.as_ref()
+            .map(HostAccount::from_pg_row)
+            .transpose()
+            .map_err(Into::into)
+    }
+
     /// Returns every Account, oldest first.
     pub async fn all_accounts(&self) -> Result<Vec<HostAccount>, HostError> {
         let rows = pg_query(&accounts_query("ORDER BY created_at, id"))
@@ -740,6 +753,53 @@ impl PostgresHostStore {
             .map(HostAccount::from_pg_row)
             .collect::<Result<_, _>>()
             .map_err(Into::into)
+    }
+
+    /// Returns every Account identifier without deserializing credential rows.
+    pub async fn all_account_ids(&self) -> Result<Vec<Id>, HostError> {
+        let rows = pg_query_scalar::<String>("SELECT id FROM host_accounts")
+            .fetch_all(&self.pool)
+            .await?;
+        rows.into_iter()
+            .map(|id| {
+                id.parse()
+                    .map_err(|_| HostError::Invalid("bad account id".to_owned()))
+            })
+            .collect()
+    }
+
+    /// Returns display labels (`email`, else `username`, else `display_name`)
+    /// for the requested Account identifiers only.
+    pub async fn account_labels_by_ids(
+        &self,
+        ids: &[Id],
+    ) -> Result<std::collections::HashMap<Id, String>, HostError> {
+        if ids.is_empty() {
+            return Ok(std::collections::HashMap::new());
+        }
+        let mut unique: Vec<Id> = ids.to_vec();
+        unique.sort_unstable();
+        unique.dedup();
+        let id_strings: Vec<String> = unique.into_iter().map(|id| id.to_string()).collect();
+        let rows = pg_query(
+            "SELECT id, email, username, display_name FROM host_accounts WHERE id = ANY(?)",
+        )
+        .bind(id_strings)
+        .fetch_all(&self.pool)
+        .await?;
+        let mut labels = std::collections::HashMap::with_capacity(rows.len());
+        for row in rows {
+            let id_str: String = row.try_get("id")?;
+            let id: Id = id_str
+                .parse()
+                .map_err(|_| HostError::Invalid("bad account id".to_owned()))?;
+            let email: Option<String> = row.try_get("email")?;
+            let username: Option<String> = row.try_get("username")?;
+            let display_name: String = row.try_get("display_name")?;
+            let label = email.or(username).unwrap_or(display_name);
+            labels.insert(id, label);
+        }
+        Ok(labels)
     }
 
     /// Sets one Account's status, returning whether the Account exists.
@@ -1767,88 +1827,8 @@ impl PostgresHostStore {
         self_leave: bool,
     ) -> Result<SpaceLeave, HostError> {
         let mut transaction = self.pool.begin().await?;
-        let connection = &mut *transaction;
-        let result = async {
-            let row = pg_query(&spaces_query("WHERE id = ?"))
-                .bind(space_id.to_string())
-                .fetch_optional(&mut *connection)
-                .await?
-                .ok_or(HostError::SpaceNotFound)?;
-            let space = HostSpace::from_pg_row(&row)?;
-            if space.deleted_at.is_some() || !matches!(space.status.as_str(), "active" | "disabled")
-            {
-                return Err(HostError::SpaceNotFound);
-            }
-            if space.owner_account_id == account_id {
-                return Err(HostError::SpaceOwnerCannotLeave);
-            }
-            let membership: Option<(Option<i64>, Option<i64>)> = pg_query_as(
-                "SELECT left_at, cleanup_completed_at FROM space_members \
-                 WHERE space_id = ? AND account_id = ?",
-            )
-            .bind(space_id.to_string())
-            .bind(account_id.to_string())
-            .fetch_optional(&mut *connection)
-            .await?;
-            let Some((left_at, cleanup_completed_at)) = membership else {
-                return Err(HostError::SpaceNotFound);
-            };
-            if let Some(generation) = left_at {
-                if !self_leave {
-                    return Err(HostError::SpaceNotFound);
-                }
-                return Ok(SpaceLeave {
-                    space,
-                    host_sessions: Vec::new(),
-                    generation,
-                    cleaned: cleanup_completed_at.is_some(),
-                });
-            }
-
-            let now = Timestamp::now().as_microseconds();
-            let rows = pg_query_scalar::<String>(
-                "SELECT host_session_id FROM space_sessions WHERE space_id = ? AND account_id = ?",
-            )
-            .bind(space_id.to_string())
-            .bind(account_id.to_string())
-            .fetch_all(&mut *connection)
-            .await?;
-            let mut host_sessions = Vec::with_capacity(rows.len());
-            for id in rows {
-                host_sessions.push(
-                    id.parse()
-                        .map_err(|_| HostError::Invalid("bad session id".to_owned()))?,
-                );
-            }
-            pg_query(
-                "UPDATE space_members SET left_at = ? \
-                 WHERE space_id = ? AND account_id = ? AND left_at IS NULL",
-            )
-            .bind(now)
-            .bind(space_id.to_string())
-            .bind(account_id.to_string())
-            .execute(&mut *connection)
-            .await?;
-            pg_query("DELETE FROM space_sessions WHERE space_id = ? AND account_id = ?")
-                .bind(space_id.to_string())
-                .bind(account_id.to_string())
-                .execute(&mut *connection)
-                .await?;
-            // A handoff made before the leave must not become usable again if
-            // the Account is invited back later.
-            pg_query("DELETE FROM handoffs WHERE space_id = ? AND account_id = ?")
-                .bind(space_id.to_string())
-                .bind(account_id.to_string())
-                .execute(&mut *connection)
-                .await?;
-            Ok(SpaceLeave {
-                space,
-                host_sessions,
-                generation: now,
-                cleaned: false,
-            })
-        }
-        .await;
+        let result =
+            Self::depart_space_member_in(&mut transaction, space_id, account_id, self_leave).await;
         match result {
             Ok(leave) => {
                 transaction.commit().await?;
@@ -1859,6 +1839,91 @@ impl PostgresHostStore {
                 Err(error)
             }
         }
+    }
+
+    async fn depart_space_member_in(
+        connection: &mut sqlx::PgConnection,
+        space_id: Id,
+        account_id: Id,
+        self_leave: bool,
+    ) -> Result<SpaceLeave, HostError> {
+        let row = pg_query(&spaces_query("WHERE id = ?"))
+            .bind(space_id.to_string())
+            .fetch_optional(&mut *connection)
+            .await?
+            .ok_or(HostError::SpaceNotFound)?;
+        let space = HostSpace::from_pg_row(&row)?;
+        if space.deleted_at.is_some() || !matches!(space.status.as_str(), "active" | "disabled") {
+            return Err(HostError::SpaceNotFound);
+        }
+        if space.owner_account_id == account_id {
+            return Err(HostError::SpaceOwnerCannotLeave);
+        }
+        let membership: Option<(Option<i64>, Option<i64>)> = pg_query_as(
+            "SELECT left_at, cleanup_completed_at FROM space_members \
+             WHERE space_id = ? AND account_id = ?",
+        )
+        .bind(space_id.to_string())
+        .bind(account_id.to_string())
+        .fetch_optional(&mut *connection)
+        .await?;
+        let Some((left_at, cleanup_completed_at)) = membership else {
+            return Err(HostError::SpaceNotFound);
+        };
+        if let Some(generation) = left_at {
+            if !self_leave {
+                return Err(HostError::SpaceNotFound);
+            }
+            return Ok(SpaceLeave {
+                space,
+                host_sessions: Vec::new(),
+                generation,
+                cleaned: cleanup_completed_at.is_some(),
+            });
+        }
+
+        let now = Timestamp::now().as_microseconds();
+        let rows = pg_query_scalar::<String>(
+            "SELECT host_session_id FROM space_sessions WHERE space_id = ? AND account_id = ?",
+        )
+        .bind(space_id.to_string())
+        .bind(account_id.to_string())
+        .fetch_all(&mut *connection)
+        .await?;
+        let mut host_sessions = Vec::with_capacity(rows.len());
+        for id in rows {
+            host_sessions.push(
+                id.parse()
+                    .map_err(|_| HostError::Invalid("bad session id".to_owned()))?,
+            );
+        }
+        pg_query(
+            "UPDATE space_members SET left_at = ? \
+             WHERE space_id = ? AND account_id = ? AND left_at IS NULL",
+        )
+        .bind(now)
+        .bind(space_id.to_string())
+        .bind(account_id.to_string())
+        .execute(&mut *connection)
+        .await?;
+        pg_query("DELETE FROM space_sessions WHERE space_id = ? AND account_id = ?")
+            .bind(space_id.to_string())
+            .bind(account_id.to_string())
+            .execute(&mut *connection)
+            .await?;
+        // A handoff made before the leave must not become usable again if
+        // the Account is invited back later.
+        pg_query("DELETE FROM handoffs WHERE space_id = ? AND account_id = ?")
+            .bind(space_id.to_string())
+            .bind(account_id.to_string())
+            .execute(&mut *connection)
+            .await?;
+        Ok(SpaceLeave {
+            space,
+            host_sessions,
+            generation: now,
+            cleaned: false,
+        })
     }
 
     /// Marks the Space-side disposal for one left Membership complete.
@@ -1986,6 +2051,32 @@ impl PostgresHostStore {
         Ok(())
     }
 
+    /// Takes the per-Space transfer/departure serialization lock.
+    pub(super) async fn lock_space_transfer(
+        &self,
+        space_id: Id,
+    ) -> Result<super::HostSpaceTransferLock, HostError> {
+        let mut transaction = self.directory_lock_pool.begin().await?;
+        lock_space_transfer_in(&mut transaction, space_id).await?;
+        Ok(super::HostSpaceTransferLock::Postgres { transaction })
+    }
+
+    /// Upgrades a held transfer lock into a directory lock on the same
+    /// transaction, keeping one connection total.
+    pub(super) async fn upgrade_transfer_to_directory_lock(
+        &self,
+        lock: super::HostSpaceTransferLock,
+        space_id: Id,
+    ) -> Result<HostSpaceDirectoryLock, HostError> {
+        let super::HostSpaceTransferLock::Postgres { mut transaction } = lock else {
+            return Err(HostError::Invalid(
+                "the PostgreSQL transfer lock is unavailable".to_owned(),
+            ));
+        };
+        lock_space_directory_in(&mut transaction, space_id).await?;
+        Ok(HostSpaceDirectoryLock::Postgres { transaction })
+    }
+
     /// Takes the per-Space advisory lock before the caller reads the Record.
     pub(super) async fn lock_space_directory(
         &self,
@@ -2007,37 +2098,165 @@ impl PostgresHostStore {
         roles: &[(Id, &str)],
         operator_owner: Option<Id>,
     ) -> Result<(), HostError> {
+        for (_, role) in roles {
+            if !matches!(*role, "owner" | "admin" | "member") {
+                return Err(HostError::Invalid("unknown Space role".to_owned()));
+            }
+        }
         if let Some(operator_owner) = operator_owner {
-            pg_query("UPDATE host_accounts SET is_operator = 0")
-                .execute(&mut **transaction)
+            let operator_str = operator_owner.to_string();
+            let current_operators: Vec<String> =
+                pg_query_scalar("SELECT id FROM host_accounts WHERE is_operator = 1")
+                    .fetch_all(&mut **transaction)
+                    .await?;
+            let already_exact =
+                current_operators.len() == 1 && current_operators[0] == operator_str;
+            if !already_exact {
+                if current_operators.iter().any(|id| id != &operator_str) {
+                    pg_query(
+                        "UPDATE host_accounts SET is_operator = 0 \
+                         WHERE is_operator = 1 AND id <> ?",
+                    )
+                    .bind(&operator_str)
+                    .execute(&mut **transaction)
+                    .await?;
+                }
+                if !current_operators.iter().any(|id| id == &operator_str) {
+                    pg_query("UPDATE host_accounts SET is_operator = 1 WHERE id = ?")
+                        .bind(&operator_str)
+                        .execute(&mut **transaction)
+                        .await?;
+                }
+            }
+        }
+        let space_str = space_id.to_string();
+        let owner_str = owner.to_string();
+        let current_owner: Option<String> =
+            pg_query_scalar("SELECT owner_account_id FROM host_spaces WHERE id = ?")
+                .bind(&space_str)
+                .fetch_optional(&mut **transaction)
                 .await?;
-            pg_query("UPDATE host_accounts SET is_operator = 1 WHERE id = ?")
-                .bind(operator_owner.to_string())
+        if let Some(existing_owner) = current_owner.as_deref()
+            && existing_owner != owner_str
+        {
+            pg_query("UPDATE host_spaces SET owner_account_id = ? WHERE id = ?")
+                .bind(&owner_str)
+                .bind(&space_str)
                 .execute(&mut **transaction)
                 .await?;
         }
-        pg_query("UPDATE host_spaces SET owner_account_id = ? WHERE id = ?")
-            .bind(owner.to_string())
-            .bind(space_id.to_string())
-            .execute(&mut **transaction)
-            .await?;
+        let rows: Vec<(String, String)> =
+            pg_query_as("SELECT account_id, role FROM space_members WHERE space_id = ?")
+                .bind(&space_str)
+                .fetch_all(&mut **transaction)
+                .await?;
+        let current_members: std::collections::HashMap<String, String> = rows.into_iter().collect();
+        let now = Timestamp::now().as_microseconds();
         for (account, role) in roles {
-            if !matches!(*role, "owner" | "admin" | "member") {
-                return Err(HostError::Invalid("unknown Space role".to_owned()));
+            let account_str = account.to_string();
+            if current_members.get(&account_str).map(String::as_str) == Some(*role) {
+                continue;
             }
             pg_query(
                 "INSERT INTO space_members (space_id, account_id, role, created_at) \
                  VALUES (?, ?, ?, ?) ON CONFLICT(space_id, account_id) \
                  DO UPDATE SET role = excluded.role",
             )
-            .bind(space_id.to_string())
-            .bind(account.to_string())
+            .bind(&space_str)
+            .bind(&account_str)
             .bind(*role)
-            .bind(Timestamp::now().as_microseconds())
+            .bind(now)
             .execute(&mut **transaction)
             .await?;
         }
         Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn sync_and_depart_space_member_locked(
+        &self,
+        lock: HostSpaceDirectoryLock,
+        space_id: Id,
+        owner: Id,
+        roles: &[(Id, &str)],
+        operator_owner: Option<Id>,
+        caller_id: Option<Id>,
+        target_id: Id,
+        self_leave: bool,
+    ) -> Result<super::DepartLockedOutcome, HostError> {
+        let HostSpaceDirectoryLock::Postgres { mut transaction } = lock else {
+            return Err(HostError::Invalid(
+                "the PostgreSQL directory lock is unavailable".to_owned(),
+            ));
+        };
+        let result = async {
+            self.apply_space_directory_in(&mut transaction, space_id, owner, roles, operator_owner)
+                .await?;
+            let row = pg_query(&spaces_query("WHERE id = ?"))
+                .bind(space_id.to_string())
+                .fetch_optional(&mut *transaction)
+                .await?
+                .ok_or(HostError::SpaceNotFound)?;
+            let space = HostSpace::from_pg_row(&row)?;
+            if space.deleted_at.is_some() || !matches!(space.status.as_str(), "active" | "disabled")
+            {
+                return Err(HostError::SpaceNotFound);
+            }
+            if space.owner_account_id == target_id {
+                return Ok(super::DepartLockedOutcome::TargetIsOwner);
+            }
+            if !self_leave {
+                let caller_role = match caller_id {
+                    Some(caller) => Self::space_role_in(&mut transaction, space_id, caller).await?,
+                    None => None,
+                };
+                match caller_role.as_deref() {
+                    Some("owner") => {}
+                    Some("admin") => {
+                        let target_role =
+                            Self::space_role_in(&mut transaction, space_id, target_id).await?;
+                        if target_role.as_deref().is_some_and(|role| role != "member") {
+                            return Ok(super::DepartLockedOutcome::AdminCannotRemoveRole);
+                        }
+                    }
+                    _ => return Ok(super::DepartLockedOutcome::CallerNotAuthorized),
+                }
+            }
+            let leave =
+                Self::depart_space_member_in(&mut transaction, space_id, target_id, self_leave)
+                    .await?;
+            Ok(super::DepartLockedOutcome::Departed(leave))
+        }
+        .await;
+        match result {
+            Ok(outcome) => {
+                transaction.commit().await?;
+                Ok(outcome)
+            }
+            Err(error) => {
+                let _ = transaction.rollback().await;
+                Err(error)
+            }
+        }
+    }
+
+    async fn space_role_in(
+        connection: &mut sqlx::PgConnection,
+        space_id: Id,
+        account_id: Id,
+    ) -> Result<Option<String>, HostError> {
+        let role: Option<Option<String>> = pg_query_scalar(
+            "SELECT CASE WHEN s.owner_account_id = ? THEN 'owner' ELSE m.role END \
+             FROM host_spaces s LEFT JOIN space_members m \
+               ON m.space_id = s.id AND m.account_id = ? AND m.left_at IS NULL \
+             WHERE s.id = ?",
+        )
+        .bind(account_id.to_string())
+        .bind(account_id.to_string())
+        .bind(space_id.to_string())
+        .fetch_optional(&mut *connection)
+        .await?;
+        Ok(role.flatten())
     }
 
     /// Returns the cached role of one Account in one Space. The Owner row is
@@ -2047,18 +2266,8 @@ impl PostgresHostStore {
         space_id: Id,
         account_id: Id,
     ) -> Result<Option<String>, HostError> {
-        let role: Option<String> = pg_query_scalar(
-            "SELECT CASE WHEN s.owner_account_id = ? THEN 'owner' ELSE m.role END \
-             FROM host_spaces s LEFT JOIN space_members m \
-               ON m.space_id = s.id AND m.account_id = ? AND m.left_at IS NULL \
-             WHERE s.id = ?",
-        )
-        .bind(account_id.to_string())
-        .bind(account_id.to_string())
-        .bind(space_id.to_string())
-        .fetch_optional(&self.pool)
-        .await?;
-        Ok(role)
+        let mut connection = self.pool.acquire().await?;
+        Self::space_role_in(&mut connection, space_id, account_id).await
     }
 
     /// Returns the active Members of one Space, Owner first. The Owner fallback
@@ -3859,6 +4068,17 @@ impl PostgresHostStore {
     }
 }
 
+async fn lock_space_transfer_in(
+    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    space_id: Id,
+) -> Result<(), HostError> {
+    pg_query("SELECT pg_advisory_xact_lock(734_220_104, hashtext(?))")
+        .bind(space_id.to_string())
+        .execute(&mut **transaction)
+        .await?;
+    Ok(())
+}
+
 async fn lock_space_directory_in(
     transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     space_id: Id,
@@ -4177,8 +4397,20 @@ impl HostBackend for PostgresHostStore {
     fn account(&self, account: Id) -> BoxFuture<'_, Result<Option<HostAccount>, HostError>> {
         Box::pin(self.account(account))
     }
+    fn operator_account(&self) -> BoxFuture<'_, Result<Option<HostAccount>, HostError>> {
+        Box::pin(self.operator_account())
+    }
     fn all_accounts(&self) -> BoxFuture<'_, Result<Vec<HostAccount>, HostError>> {
         Box::pin(self.all_accounts())
+    }
+    fn all_account_ids(&self) -> BoxFuture<'_, Result<Vec<Id>, HostError>> {
+        Box::pin(self.all_account_ids())
+    }
+    fn account_labels_by_ids<'a>(
+        &'a self,
+        ids: &'a [Id],
+    ) -> BoxFuture<'a, Result<std::collections::HashMap<Id, String>, HostError>> {
+        Box::pin(self.account_labels_by_ids(ids))
     }
     fn set_account_status<'a>(
         &'a self,
@@ -5072,6 +5304,21 @@ impl HostBackendInternal for PostgresHostStore {
         })
     }
 
+    fn lock_space_transfer(
+        &self,
+        space_id: Id,
+    ) -> BoxFuture<'_, Result<super::HostSpaceTransferLock, HostError>> {
+        Box::pin(self.lock_space_transfer(space_id))
+    }
+
+    fn upgrade_transfer_to_directory_lock(
+        &self,
+        lock: super::HostSpaceTransferLock,
+        space_id: Id,
+    ) -> BoxFuture<'_, Result<HostSpaceDirectoryLock, HostError>> {
+        Box::pin(self.upgrade_transfer_to_directory_lock(lock, space_id))
+    }
+
     fn lock_space_directory(
         &self,
         space_id: Id,
@@ -5088,6 +5335,29 @@ impl HostBackendInternal for PostgresHostStore {
         operator_owner: Option<Id>,
     ) -> BoxFuture<'a, Result<(), HostError>> {
         Box::pin(self.apply_space_directory_locked(lock, space_id, owner, roles, operator_owner))
+    }
+
+    fn sync_and_depart_space_member_locked<'a>(
+        &'a self,
+        lock: HostSpaceDirectoryLock,
+        space_id: Id,
+        owner: Id,
+        roles: &'a [(Id, &'a str)],
+        operator_owner: Option<Id>,
+        caller_id: Option<Id>,
+        target_id: Id,
+        self_leave: bool,
+    ) -> BoxFuture<'a, Result<super::DepartLockedOutcome, HostError>> {
+        Box::pin(self.sync_and_depart_space_member_locked(
+            lock,
+            space_id,
+            owner,
+            roles,
+            operator_owner,
+            caller_id,
+            target_id,
+            self_leave,
+        ))
     }
 
     fn reset_password<'a>(

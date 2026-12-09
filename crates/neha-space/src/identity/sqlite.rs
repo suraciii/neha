@@ -427,6 +427,10 @@ impl IdentityBackend for SqliteIdentity {
         Box::pin(self.account_ids())
     }
 
+    fn account_roles(&self) -> BoxFuture<'_, Result<HashMap<Id, Role>, IdentityError>> {
+        Box::pin(self.account_roles())
+    }
+
     fn forget_delegated_account(&self, account: Id) -> BoxFuture<'_, Result<(), IdentityError>> {
         Box::pin(self.forget_delegated_account(account))
     }

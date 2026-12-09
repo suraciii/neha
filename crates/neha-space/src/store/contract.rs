@@ -1915,6 +1915,104 @@ async fn hosting_enforces_accounts_memberships_quota_and_retention<F: ContractFi
             .unwrap()
             .is_operator
     );
+    assert_eq!(
+        fixture
+            .host
+            .operator_account()
+            .await
+            .unwrap()
+            .map(|account| account.id),
+        Some(member.id)
+    );
+    let mut all_ids = fixture.host.all_account_ids().await.unwrap();
+    all_ids.sort_unstable();
+    let mut expected_ids: Vec<Id> = fixture
+        .host
+        .all_accounts()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|account| account.id)
+        .collect();
+    expected_ids.sort_unstable();
+    assert_eq!(all_ids, expected_ids);
+    assert!(all_ids.contains(&owner.id));
+    assert!(all_ids.contains(&member.id));
+    assert!(
+        fixture
+            .host
+            .account_labels_by_ids(&[])
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let labels = fixture
+        .host
+        .account_labels_by_ids(&[owner.id, member.id, owner.id])
+        .await
+        .unwrap();
+    assert_eq!(labels.len(), 2);
+    assert_eq!(
+        labels.get(&owner.id).map(String::as_str),
+        owner.email.as_deref()
+    );
+    assert_eq!(
+        labels.get(&member.id).map(String::as_str),
+        member.email.as_deref()
+    );
+    // Steady-state diff-sync with identical directory is a safe no-op.
+    fixture
+        .host
+        .apply_space_directory(
+            transfer.id,
+            member.id,
+            &[(owner.id, "admin"), (member.id, "owner")],
+            Some(member.id),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        fixture
+            .host
+            .space(transfer.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .owner_account_id,
+        member.id
+    );
+    // Locked sync-and-depart rejects removing the newly-synced Owner atomically.
+    let transfer_lock = fixture.host.lock_space_transfer(transfer.id).await.unwrap();
+    let dir_lock = fixture
+        .host
+        .upgrade_transfer_to_directory_lock(transfer_lock, transfer.id)
+        .await
+        .unwrap();
+    let outcome = fixture
+        .host
+        .sync_and_depart_space_member_locked(
+            dir_lock,
+            transfer.id,
+            member.id,
+            &[(owner.id, "admin"), (member.id, "owner")],
+            Some(member.id),
+            Some(owner.id),
+            member.id,
+            false,
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        outcome,
+        crate::hosting::store::DepartLockedOutcome::TargetIsOwner
+    ));
+    assert!(
+        fixture
+            .host
+            .space_member_active(transfer.id, member.id)
+            .await
+            .unwrap()
+    );
     let requested = Id::from_deterministic(0, &[b"contract-request".as_slice()]);
     let (first_token, first) = fixture
         .host

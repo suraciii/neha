@@ -1241,31 +1241,12 @@ async fn reset_authenticator(
     AxumPath(id): AxumPath<String>,
 ) -> Result<StatusCode, HostApiError> {
     require_admin_origin(&headers, &hosting)?;
-    if hosting.single_origin() {
-        let space_id = hosting
-            .default_space_id()
-            .await?
-            .ok_or(HostApiError::not_found("no such Space"))?;
-        // The Record owns the single-Space Owner. Never authorize a reset
-        // from a cached Operator grant that a failed transfer left behind.
-        hosting.sync_space_id(space_id).await.map_err(|error| {
-            tracing::warn!(
-                target: "neha::hosting",
-                event = "hosting.reset_authenticator.sync_failed",
-                error = %error,
-                "an Authenticator reset was refused before directory authorization"
-            );
-            HostApiError::service_unavailable("the Space directory is unavailable; try again")
-        })?;
-    }
     let account = hosting
-        .store()
-        .account(authed.account.id)
-        .await?
-        .filter(|account| account.status == "active")
-        .ok_or(HostApiError::unauthorized(
-            "sign in to the deployment first",
-        ))?;
+        .require_fresh_operator(
+            &authed.account,
+            "only an Operator can reset an Authenticator",
+        )
+        .await?;
     let id: Id = id
         .parse()
         .map_err(|_| HostApiError::not_found("no such Account"))?;
@@ -1672,11 +1653,12 @@ async fn admin_get_admission(
     State(hosting): State<Arc<Hosting>>,
     authed: HostAuthed,
 ) -> Result<Json<Value>, HostApiError> {
-    if !authed.account.is_operator {
-        return Err(HostApiError::forbidden(
+    hosting
+        .require_fresh_operator(
+            &authed.account,
             "only an Operator can view admission settings",
-        ));
-    }
+        )
+        .await?;
     let settings = hosting.admission_settings().await?;
     Ok(Json(json!(settings)))
 }
@@ -1744,7 +1726,6 @@ async fn admin_spaces(
     State(hosting): State<Arc<Hosting>>,
     authed: HostAuthed,
 ) -> Result<Json<Value>, HostApiError> {
-    hosting.sync_open_directories().await?;
     let spaces = hosting.admin_spaces(&authed.account).await?;
     let spaces: Vec<Value> = spaces
         .iter()
@@ -2070,7 +2051,6 @@ async fn revoke_invitation(
     authed: HostAuthed,
     AxumPath(id): AxumPath<String>,
 ) -> Result<Response, HostApiError> {
-    hosting.sync_open_directories().await?;
     require_origin(&headers, &hosting)?;
     let id: Id = id
         .parse()
@@ -2121,14 +2101,18 @@ async fn spaces(
     State(hosting): State<Arc<Hosting>>,
     authed: HostAuthed,
 ) -> Result<Json<Value>, HostApiError> {
-    hosting.sync_open_directories().await?;
     let spaces = hosting
         .store()
         .spaces_for_account(authed.account.id)
         .await?;
     let mut views = Vec::with_capacity(spaces.len());
     for space in spaces {
-        hosting.sync_space(&space).await?;
+        let synced = hosting.sync_space_checked(&space).await?;
+        let space = if synced {
+            hosting.store().space(space.id).await?.unwrap_or(space)
+        } else {
+            space
+        };
         let role = hosting
             .store()
             .space_role(space.id, authed.account.id)
@@ -2166,7 +2150,6 @@ async fn rename_space(
     AxumPath(id): AxumPath<String>,
     Json(request): Json<RenameSpaceRequest>,
 ) -> Result<Json<Value>, HostApiError> {
-    hosting.sync_open_directories().await?;
     require_origin(&headers, &hosting)?;
     let id: Id = id
         .parse()
@@ -2183,7 +2166,6 @@ async fn enter(
     authed: HostAuthed,
     AxumPath(id): AxumPath<String>,
 ) -> Result<Json<Value>, HostApiError> {
-    hosting.sync_open_directories().await?;
     require_origin(&headers, &hosting)?;
     let id: Id = id
         .parse()
@@ -2200,12 +2182,10 @@ async fn leave_impact(
     authed: HostAuthed,
     AxumPath(id): AxumPath<String>,
 ) -> Result<Json<Value>, HostApiError> {
-    hosting.sync_open_directories().await?;
     require_origin(&headers, &hosting)?;
     let id: Id = id
         .parse()
         .map_err(|_| HostApiError::not_found("no such Space"))?;
-    hosting.sync_space_id(id).await?;
     let impact = hosting.leave_impact(&authed.account, id).await?;
     Ok(Json(json!(impact)))
 }
@@ -2216,7 +2196,6 @@ async fn remove_impact(
     authed: HostAuthed,
     AxumPath((id, account_id)): AxumPath<(String, String)>,
 ) -> Result<Json<Value>, HostApiError> {
-    hosting.sync_open_directories().await?;
     require_origin(&headers, &hosting)?;
     let id: Id = id
         .parse()
@@ -2234,7 +2213,6 @@ async fn leave(
     authed: HostAuthed,
     AxumPath(id): AxumPath<String>,
 ) -> Result<Response, HostApiError> {
-    hosting.sync_open_directories().await?;
     require_origin(&headers, &hosting)?;
     let id: Id = id
         .parse()
@@ -2248,11 +2226,9 @@ async fn list_space_members(
     authed: HostAuthed,
     AxumPath(id): AxumPath<String>,
 ) -> Result<Json<Value>, HostApiError> {
-    hosting.sync_open_directories().await?;
     let id: Id = id
         .parse()
         .map_err(|_| HostApiError::not_found("no such Space"))?;
-    hosting.sync_space_id(id).await?;
     let members = hosting.space_members(&authed.account, id).await?;
     let members: Vec<Value> = members
         .into_iter()
@@ -2277,7 +2253,6 @@ async fn remove_space_member(
     authed: HostAuthed,
     AxumPath((id, account_id)): AxumPath<(String, String)>,
 ) -> Result<Response, HostApiError> {
-    hosting.sync_open_directories().await?;
     require_origin(&headers, &hosting)?;
     let id: Id = id
         .parse()
@@ -2285,7 +2260,6 @@ async fn remove_space_member(
     let account_id: Id = account_id
         .parse()
         .map_err(|_| HostApiError::not_found("no such Member"))?;
-    hosting.sync_space_id(id).await?;
     hosting
         .remove_space_member(&authed.account, id, account_id)
         .await?;
@@ -2299,7 +2273,6 @@ async fn delete_space(
     AxumPath(id): AxumPath<String>,
     Json(request): Json<DeleteSpaceRequest>,
 ) -> Result<Response, HostApiError> {
-    hosting.sync_open_directories().await?;
     require_origin(&headers, &hosting)?;
     let id: Id = id
         .parse()
@@ -2317,7 +2290,6 @@ async fn create_space_invitation(
     AxumPath(id): AxumPath<String>,
     body: axum::body::Bytes,
 ) -> Result<Json<Value>, HostApiError> {
-    hosting.sync_open_directories().await?;
     require_origin(&headers, &hosting)?;
     let id: Id = id
         .parse()
@@ -2345,7 +2317,6 @@ async fn list_space_invitations(
     authed: HostAuthed,
     AxumPath(id): AxumPath<String>,
 ) -> Result<Json<Value>, HostApiError> {
-    hosting.sync_open_directories().await?;
     require_origin(&headers, &hosting)?;
     let id: Id = id
         .parse()
@@ -2361,7 +2332,6 @@ async fn revoke_space_invitation(
     authed: HostAuthed,
     AxumPath((id, invitation_id)): AxumPath<(String, String)>,
 ) -> Result<Response, HostApiError> {
-    hosting.sync_open_directories().await?;
     require_origin(&headers, &hosting)?;
     let id: Id = id
         .parse()

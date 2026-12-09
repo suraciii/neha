@@ -65,7 +65,7 @@ pub(crate) use computer_socket::{
 };
 pub(crate) use directory::{
     SpaceDirectory, SpaceDirectoryError, SpaceDirectoryInvitation, SpaceDirectoryInvitationCreated,
-    SpaceDirectoryMember,
+    SpaceDirectoryMember, SpaceTransferLock,
 };
 pub(crate) use fanout::FanoutRouter;
 use files::{
@@ -316,6 +316,17 @@ impl SpaceServer {
     /// The authority one command reads and writes through.
     pub(crate) fn command_context(&self) -> crate::commands::CommandContext<'_> {
         self.command_context_for_connection(Id::new())
+    }
+
+    /// Returns the highest record sequence that changed this Space's User
+    /// roster, or [`neha::seq::Seq::ZERO`] when none has been observed yet.
+    #[must_use]
+    pub(crate) fn roster_seq(&self) -> neha::seq::Seq {
+        self.state
+            .read()
+            .ok()
+            .and_then(|state| state.roster_seq)
+            .unwrap_or(neha::seq::Seq::ZERO)
     }
 
     /// The authority one command reads and writes through for one connection.

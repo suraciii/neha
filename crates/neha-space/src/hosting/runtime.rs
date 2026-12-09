@@ -55,6 +55,10 @@ impl Hosting {
     /// Runs one cross-process singleton maintenance round and reports whether
     /// this Pod acquired the maintenance lock and ran it.
     pub(super) async fn maintenance_round(self: &Arc<Self>) -> Result<bool, HostingError> {
+        // Drain this process's failed post-Record directory syncs first so
+        // every Pod self-heals its own failed role/transfer syncs even when
+        // another Pod holds the cross-process maintenance lease.
+        self.retry_pending_directory_syncs().await;
         if self.role == Role::Host {
             return Ok(false);
         }
@@ -89,9 +93,17 @@ impl Hosting {
         address: Option<&str>,
         single_default: bool,
     ) -> Result<HostSpace, HostingError> {
-        // The Record may have transferred this Space before the host cache
-        // heard about it. Refresh the Owner before authorizing the change.
-        self.sync_open_directories().await?;
+        // On multi-Space deployments, reconcile only active Spaces this
+        // Account currently owns so an ex-Owner who transferred away a Space
+        // (even on a stateless Host Pod) gets accurate Space quota without
+        // touching other tenants.
+        if !single_default && !self.single_origin() {
+            for owned in self.store.spaces_for_owner(owner.id).await? {
+                if owned.status == "active" {
+                    self.sync_space(&owned).await?;
+                }
+            }
+        }
         let name = name.trim();
         if name.is_empty() || name.chars().count() > 64 {
             return Err(HostingError::Message(
@@ -225,14 +237,14 @@ impl Hosting {
         Ok(())
     }
 
-    /// Makes the host directory current for one management action from the
-    /// durable Record. It never waits for a Space runtime or its opening
-    /// entry, so an Owner cannot use the open window to act on a stale row.
+    /// Makes the host directory current for one management action, using an
+    /// already-open local runtime when present and falling back to the offline
+    /// Space backend otherwise.
     pub(super) async fn refresh_directory_for(
         &self,
         space: &HostSpace,
     ) -> Result<(), HostingError> {
-        self.sync_directory_offline(space).await
+        self.sync_space(space).await
     }
 
     /// Renames one Space the account owns.
@@ -308,6 +320,7 @@ impl Hosting {
                 Timestamp::now().as_microseconds(),
             )
             .await?;
+        self.invalidate_synced_roster(id);
         #[cfg(not(feature = "postgres"))]
         let target = control::Owner::Local { epoch: 0 };
         #[cfg(feature = "postgres")]
@@ -378,8 +391,10 @@ impl Hosting {
         operator: &HostAccount,
         id: Id,
     ) -> Result<HostSpace, HostingError> {
-        Self::require_operator(operator, "only an Operator can restore Spaces")?;
+        self.require_fresh_operator(operator, "only an Operator can restore Spaces")
+            .await?;
         self.reject_single_origin_mutation()?;
+        self.invalidate_synced_roster(id);
         let restoring = self.restore_lifecycle_lock(id).await;
         let _restoring = restoring.lock().await;
         let _space = self.space_change_lock(id).await?;
@@ -451,7 +466,8 @@ impl Hosting {
         operator: &HostAccount,
         address: &str,
     ) -> Result<(), HostingError> {
-        Self::require_operator(operator, "only an Operator can release Space addresses")?;
+        self.require_fresh_operator(operator, "only an Operator can release Space addresses")
+            .await?;
         self.reject_single_origin_mutation()?;
         let address = validate(address).map_err(HostingError::Message)?;
         if self.store.release_sealed_address(&address).await? {
@@ -638,6 +654,7 @@ impl Hosting {
             let _ = runtime.server.store.checkpoint().await;
         }
         let runtime = self.spaces.lock().await.remove(&id);
+        self.invalidate_synced_roster(id);
         if let Some(runtime) = runtime {
             runtime.server.close();
             runtime.server.runs.shutdown().await;
@@ -1246,6 +1263,7 @@ impl Hosting {
         }
         self.retry_control_round().await?;
         if scan_wakeups {
+            self.retry_pending_directory_syncs().await;
             self.auth_state
                 .sweep()
                 .await
@@ -1336,8 +1354,10 @@ impl Hosting {
             (None, None) => None,
         };
         let Some(runtime) = runtime else {
+            self.invalidate_synced_roster(id);
             return Ok(());
         };
+        self.invalidate_synced_roster(id);
         runtime.server.close();
         runtime.server.runs.shutdown().await;
         for task in &runtime.tasks {
@@ -1649,7 +1669,8 @@ impl Hosting {
         id: Id,
         disabled: bool,
     ) -> Result<HostSpace, HostingError> {
-        Self::require_operator(operator, "only an Operator can administer Spaces")?;
+        self.require_fresh_operator(operator, "only an Operator can administer Spaces")
+            .await?;
         let lifecycle = self.restore_lifecycle_lock(id).await;
         let _lifecycle = lifecycle.lock().await;
         let _space = self.space_change_lock(id).await?;

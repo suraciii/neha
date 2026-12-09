@@ -1530,6 +1530,7 @@ define_state_access! {
     scalar standing_work_paused : bool { set set_standing_work_paused; };
     scalar allow_personal_providers_setting : Option<bool> { set set_allow_personal_providers_setting; };
     scalar desktop_quotas : Option<(u32, u32)> { set set_desktop_quotas; };
+    scalar roster_seq : Option<Seq> { set set_roster_seq; };
 
 }
 
