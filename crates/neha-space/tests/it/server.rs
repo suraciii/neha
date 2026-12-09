@@ -3843,6 +3843,136 @@ async fn worker_supervisor() -> (String, WorkerTokens, tokio::task::JoinHandle<(
     (format!("http://{addr}"), tokens, task)
 }
 
+/// A fake Supervisor whose Worker image pull the test scripts.
+///
+/// Mode `0` answers the Local Supervisor's `503 image_pulling` wait, mode `1`
+/// answers the failed pull's coded `502`, mode `2` accepts the create, and
+/// mode `3` answers an ordinary create failure with no image code. Mode `4`
+/// holds the create until the test releases it, then accepts it; mode `5`
+/// answers the coded failure once and then holds the next create the same way.
+/// Every create records its Worker token, so the test can connect the worker's
+/// own channel and answer a screen action without a container.
+struct PullingSupervisor {
+    url: String,
+    tokens: WorkerTokens,
+    mode: std::sync::Arc<std::sync::atomic::AtomicU16>,
+    create_held: std::sync::Arc<tokio::sync::Notify>,
+    release_create: std::sync::Arc<tokio::sync::Notify>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+async fn pulling_worker_supervisor() -> PullingSupervisor {
+    use std::sync::atomic::{AtomicU16, Ordering};
+
+    use axum::Json;
+    use axum::Router;
+    use axum::response::IntoResponse as _;
+    use axum::routing::post;
+
+    let tokens: WorkerTokens = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let recorded = std::sync::Arc::clone(&tokens);
+    let mode = std::sync::Arc::new(AtomicU16::new(0));
+    let served = std::sync::Arc::clone(&mode);
+    let create_held = std::sync::Arc::new(tokio::sync::Notify::new());
+    let held = std::sync::Arc::clone(&create_held);
+    let release_create = std::sync::Arc::new(tokio::sync::Notify::new());
+    let release = std::sync::Arc::clone(&release_create);
+    let failed_once = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let failed_once_for_create = std::sync::Arc::clone(&failed_once);
+    let app = Router::new()
+        .route(
+            "/v1/workers",
+            post(move |Json(body): Json<Value>| {
+                let recorded = std::sync::Arc::clone(&recorded);
+                let served = std::sync::Arc::clone(&served);
+                let held = std::sync::Arc::clone(&held);
+                let release = std::sync::Arc::clone(&release);
+                let failed_once = std::sync::Arc::clone(&failed_once_for_create);
+                async move {
+                    let computer: Id = serde_json::from_value(body["computer"].clone()).unwrap();
+                    let token = body["token"].as_str().unwrap().to_owned();
+                    recorded.lock().unwrap().push((computer, token));
+                    match served.load(Ordering::SeqCst) {
+                        0 => (
+                            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                            [(axum::http::header::RETRY_AFTER, "2")],
+                            Json(json!({
+                                "error": "the Worker image is being pulled; retry in a moment",
+                                "code": "image_pulling",
+                            })),
+                        )
+                            .into_response(),
+                        1 => (
+                            axum::http::StatusCode::BAD_GATEWAY,
+                            Json(json!({
+                                "error": "the registry refused the image",
+                                "code": "image_pull_failed",
+                            })),
+                        )
+                            .into_response(),
+                        2 => (
+                            axum::http::StatusCode::CREATED,
+                            Json(json!({"container": "fake-worker"})),
+                        )
+                            .into_response(),
+                        4 => {
+                            held.notify_one();
+                            release.notified().await;
+                            (
+                                axum::http::StatusCode::CREATED,
+                                Json(json!({"container": "fake-worker"})),
+                            )
+                                .into_response()
+                        }
+                        5 => {
+                            if !failed_once.swap(true, Ordering::SeqCst) {
+                                (
+                                    axum::http::StatusCode::BAD_GATEWAY,
+                                    Json(json!({
+                                        "error": "the registry refused the image",
+                                        "code": "image_pull_failed",
+                                    })),
+                                )
+                                    .into_response()
+                            } else {
+                                held.notify_one();
+                                release.notified().await;
+                                (
+                                    axum::http::StatusCode::CREATED,
+                                    Json(json!({"container": "fake-worker"})),
+                                )
+                                    .into_response()
+                            }
+                        }
+                        _ => (
+                            axum::http::StatusCode::BAD_GATEWAY,
+                            Json(json!({"error": "the Supervisor is not ready"})),
+                        )
+                            .into_response(),
+                    }
+                }
+            }),
+        )
+        .route(
+            "/v1/workers/{computer}/{action}",
+            post(|| async { axum::http::StatusCode::NO_CONTENT }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    PullingSupervisor {
+        url: format!("http://{addr}"),
+        tokens,
+        mode,
+        create_held,
+        release_create,
+        task,
+    }
+}
+
 /// Starts a Space whose Hosted Computers run in workers.
 async fn worker_running() -> (
     tempfile::TempDir,
@@ -3853,6 +3983,34 @@ async fn worker_running() -> (
 ) {
     let directory = tempfile::tempdir().unwrap();
     let (supervisor, tokens, task) = worker_supervisor().await;
+    let running = start_with_worker_config(
+        test_home(directory.path()),
+        0,
+        Some(neha_space::workers::WorkerConfig::for_test(
+            supervisor,
+            "supervisor-secret",
+            false,
+            std::time::Duration::from_secs(3600),
+        )),
+    )
+    .await
+    .unwrap();
+    (directory, running, String::new(), tokens, task)
+}
+
+/// Starts a worker-backed Space around an already running fake Supervisor.
+async fn worker_running_with_supervisor(
+    supervisor: String,
+    tokens: WorkerTokens,
+    task: tokio::task::JoinHandle<()>,
+) -> (
+    tempfile::TempDir,
+    Running,
+    String,
+    WorkerTokens,
+    tokio::task::JoinHandle<()>,
+) {
+    let directory = tempfile::tempdir().unwrap();
     let running = start_with_worker_config(
         test_home(directory.path()),
         0,

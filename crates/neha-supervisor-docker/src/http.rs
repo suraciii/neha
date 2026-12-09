@@ -501,6 +501,135 @@ mod tests {
         (router, supervisor, docker)
     }
 
+    #[tokio::test]
+    async fn a_create_whose_image_is_being_pulled_answers_503_with_the_pull_code() {
+        // The image inspect says absent and the fake pull completes instantly;
+        // the create still answers the wait because the pull is detached from
+        // the request.
+        let missing_image = |request: &DockerRequest| {
+            if request.path.starts_with("/containers/") && request.path.ends_with("/json") {
+                return Err(DockerError::http(request, 404, "no such container"));
+            }
+            if request.path.starts_with("/images/") {
+                Err(DockerError::http(request, 404, "no such image"))
+            } else {
+                Ok(json!({}))
+            }
+        };
+        let (supervisor, docker, _) =
+            supervisor_with_stream(Box::new(missing_image), Some(Box::new(|_| Ok(Value::Null))));
+        supervisor
+            .register_space("http://host.docker.internal:8790", "localhost:7337")
+            .unwrap();
+        let app = router(Arc::new(AppState::new(Arc::clone(&supervisor), TOKEN)));
+
+        let create = HttpRequest::builder()
+            .method(Method::POST)
+            .uri("/v1/workers")
+            .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+            .body(create_body())
+            .unwrap();
+        let response = app.oneshot(create).await.unwrap();
+
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            response
+                .headers()
+                .get(header::RETRY_AFTER)
+                .and_then(|value| value.to_str().ok()),
+            Some("2")
+        );
+        assert_eq!(
+            serde_json::from_str::<Value>(&body_text(response).await).unwrap(),
+            json!({
+                "error": "the Worker image is being pulled; retry in a moment",
+                "code": "image_pulling",
+            })
+        );
+        assert!(
+            docker
+                .calls
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|call| !call.path.starts_with("/containers/create")),
+            "a pulling image creates no container"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_create_after_the_background_pull_answers_201() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        // The image appears only after the fake pull stream ran, like a real
+        // registry completing a download.
+        let pulled = Arc::new(AtomicBool::new(false));
+        let inspected = Arc::clone(&pulled);
+        let completed = Arc::clone(&pulled);
+        let handler = move |request: &DockerRequest| {
+            if request.path.starts_with("/images/") && request.path.ends_with("/json") {
+                return if inspected.load(Ordering::SeqCst) {
+                    Ok(json!({"Id": "image-id"}))
+                } else {
+                    Err(DockerError::http(request, 404, "no such image"))
+                };
+            }
+            created_handler(request)
+        };
+        let (supervisor, docker, _) = supervisor_with_stream(
+            Box::new(handler),
+            Some(Box::new(move |_: &DockerRequest| {
+                completed.store(true, Ordering::SeqCst);
+                Ok(Value::Null)
+            })),
+        );
+        supervisor
+            .register_space("http://host.docker.internal:8790", "localhost:7337")
+            .unwrap();
+        let app = router(Arc::new(AppState::new(supervisor, TOKEN)));
+
+        let create = || {
+            HttpRequest::builder()
+                .method(Method::POST)
+                .uri("/v1/workers")
+                .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+                .body(create_body())
+                .unwrap()
+        };
+        let first = app.clone().oneshot(create()).await.unwrap();
+        assert_eq!(first.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert!(body_text(first).await.contains("image_pulling"));
+
+        // The next request after the pull completes creates the container.
+        let mut container = None;
+        for _ in 0..100 {
+            let response = app.clone().oneshot(create()).await.unwrap();
+            let status = response.status();
+            if status == StatusCode::CREATED {
+                container = Some(body_text(response).await);
+                break;
+            }
+            assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+            tokio::task::yield_now().await;
+        }
+        let container = container.expect("the create after the pull must answer 201");
+        assert_eq!(
+            serde_json::from_str::<Value>(&container).unwrap(),
+            json!({"container": "container-id"})
+        );
+        assert_eq!(
+            docker
+                .calls
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|call| call.path.starts_with("/images/create"))
+                .count(),
+            1,
+            "one background pull serves every create"
+        );
+    }
+
     async fn body_text(response: Response) -> String {
         let bytes = response.into_body().collect().await.unwrap().to_bytes();
         String::from_utf8(bytes.to_vec()).unwrap()
@@ -755,7 +884,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_failed_image_pull_answers_five_hundred_and_two_and_creates_nothing() {
+    async fn a_failed_image_pull_answers_a_readable_failure_and_creates_nothing() {
         fn missing_image(request: &DockerRequest) -> Result<Value, DockerError> {
             if request.path.starts_with("/containers/") && request.path.ends_with("/json") {
                 return Err(DockerError::http(request, 404, "no such container"));
@@ -775,16 +904,38 @@ mod tests {
             .register_space("http://host.docker.internal:8790", "localhost:7337")
             .unwrap();
         let app = router(Arc::new(AppState::new(supervisor, TOKEN)));
-        let request = HttpRequest::builder()
-            .method(Method::POST)
-            .uri("/v1/workers")
-            .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
-            .body(create_body())
-            .unwrap();
-        let response = app.oneshot(request).await.unwrap();
-        assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
-        let body = body_text(response).await;
-        assert!(body.contains("manifest unknown"), "{body}");
+        // The first request starts the background pull and answers the wait;
+        // once the fake stream reports its failure, the next answer is the
+        // readable 502 the Space reports.
+        let mut body = String::new();
+        let mut failed = false;
+        for _ in 0..100 {
+            let request = HttpRequest::builder()
+                .method(Method::POST)
+                .uri("/v1/workers")
+                .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+                .body(create_body())
+                .unwrap();
+            let response = app.clone().oneshot(request).await.unwrap();
+            let status = response.status();
+            body = body_text(response).await;
+            if status == StatusCode::BAD_GATEWAY {
+                failed = true;
+                break;
+            }
+            assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+            assert!(body.contains("image_pulling"), "{body}");
+            tokio::task::yield_now().await;
+        }
+        assert!(failed, "the failed pull never answered 502: {body}");
+        let failure: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(failure["code"], "image_pull_failed", "{failure}");
+        assert!(
+            failure["error"]
+                .as_str()
+                .is_some_and(|message| message.contains("manifest unknown")),
+            "{failure}"
+        );
         let calls = docker.calls.lock().unwrap();
         assert!(
             calls

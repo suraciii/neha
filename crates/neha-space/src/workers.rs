@@ -67,6 +67,9 @@ const WAKE_HOLD: Duration = Duration::from_secs(10 * 60);
 const SUPERVISOR_ATTEMPTS: usize = 4;
 const SUPERVISOR_RETRY_BASE: Duration = Duration::from_millis(25);
 const SUPERVISOR_RETRY_MAX: Duration = Duration::from_millis(250);
+/// The wait the Local Supervisor's pull contract defaults to when its
+/// `Retry-After` header is unusable.
+const DEFAULT_IMAGE_PULL_RETRY: Duration = Duration::from_secs(2);
 #[cfg(not(test))]
 const RESET_TIMEOUT: Duration = Duration::from_secs(60);
 #[cfg(test)]
@@ -226,6 +229,49 @@ struct SupervisorClient {
     reset_lost_window: Duration,
 }
 
+/// What one Worker create did with the image.
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum CreateOutcome {
+    /// The Supervisor created or reused the Worker's container.
+    Created,
+    /// The Supervisor is still pulling the Worker image in the background.
+    ImagePulling {
+        /// How long the Supervisor asked the Space to wait before asking
+        /// again.
+        retry_after: Duration,
+    },
+    /// The Supervisor recorded an image pull failure and reported it.
+    PullFailed(String),
+}
+
+/// One Supervisor answer, classified before the Space retries anything.
+enum SupervisorReply {
+    /// The ordinary answer; the caller reads its status and body.
+    Response(reqwest::Response),
+    /// The Worker image is still downloading. Retrying inside this request
+    /// only repeats the wait, so the Space treats it as progress.
+    ImagePulling {
+        /// The `Retry-After` the Supervisor published, when it did.
+        retry_after: Duration,
+    },
+}
+
+impl SupervisorReply {
+    /// Returns the response, or the failure a non-create caller reports.
+    ///
+    /// Only a create can normally observe `image_pulling`; a start, stop,
+    /// delete, or status read that sees it is a Supervisor failure like any
+    /// other transient status.
+    fn response(self, operation: &str) -> Result<reqwest::Response, String> {
+        match self {
+            Self::Response(response) => Ok(response),
+            Self::ImagePulling { .. } => Err(format!(
+                "the Supervisor {operation} request answered 503: the Worker image is being pulled"
+            )),
+        }
+    }
+}
+
 /// A reset outcome the Space can classify as safe or still unknown.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ResetError {
@@ -331,7 +377,7 @@ impl SupervisorClient {
         workspace: &str,
         token: &str,
         epoch: u64,
-    ) -> Result<(), String> {
+    ) -> Result<CreateOutcome, String> {
         let body = CreateWorkerRequest {
             computer: computer.to_string(),
             workspace: workspace.to_owned(),
@@ -347,10 +393,28 @@ impl SupervisorClient {
             .header(neha::cluster::EPOCH_HEADER, epoch.to_string())
             .json(&body);
         let response = self.send("create", request).await?;
-        if response.status().is_success() {
-            Ok(())
-        } else {
-            Err(supervisor_response_failure("create", response).await)
+        match response {
+            SupervisorReply::ImagePulling { retry_after } => {
+                Ok(CreateOutcome::ImagePulling { retry_after })
+            }
+            SupervisorReply::Response(response) => {
+                if response.status().is_success() {
+                    Ok(CreateOutcome::Created)
+                } else {
+                    let status = response.status();
+                    let body = response.text().await.unwrap_or_default();
+                    // A Local Supervisor turns its recorded pull failure into
+                    // a coded 502; every other non-success create stays an
+                    // ordinary error the manager only warns about.
+                    if supervisor_body_code(&body).as_deref() == Some("image_pull_failed") {
+                        let detail = supervisor_body_error(&body).unwrap_or_else(|| {
+                            format!("the Supervisor create request answered {status}")
+                        });
+                        return Ok(CreateOutcome::PullFailed(scrub_error(&detail)));
+                    }
+                    Err(supervisor_status_failure("create", status, &body))
+                }
+            }
         }
     }
 
@@ -371,7 +435,7 @@ impl SupervisorClient {
         if let Some(space_id) = &self.space_id {
             request = request.query(&[("space_id", space_id)]);
         }
-        let response = self.send("delete", request).await?;
+        let response = self.send("delete", request).await?.response("delete")?;
         // The Supervisor answers 404 when the worker is already gone, which is
         // the state the caller asked for.
         if response.status() == reqwest::StatusCode::NOT_FOUND {
@@ -392,10 +456,12 @@ impl SupervisorClient {
         if let Some(space_id) = &self.space_id {
             request = request.query(&[("space_id", space_id)]);
         }
-        let response = self
-            .send("read reset", request)
-            .await
-            .map_err(|_| ResetStatusError::Unavailable)?;
+        let response = match self.send("read reset", request).await {
+            Ok(SupervisorReply::Response(response)) => response,
+            Ok(SupervisorReply::ImagePulling { .. }) | Err(_) => {
+                return Err(ResetStatusError::Unavailable);
+            }
+        };
         if !response.status().is_success() {
             return Err(ResetStatusError::Unavailable);
         }
@@ -661,7 +727,7 @@ impl SupervisorClient {
         if let Some(space_id) = &self.space_id {
             request = request.query(&[("space_id", space_id)]);
         }
-        let response = self.send(action, request).await?;
+        let response = self.send(action, request).await?.response(action)?;
         if response.status().is_success() {
             Ok(())
         } else {
@@ -669,13 +735,19 @@ impl SupervisorClient {
         }
     }
 
-    /// Retries only the Supervisor's bounded transient failures. A 409 or 400
-    /// is final; the caller needs its status and body to act on it.
+    /// Sends one request, retrying only the Supervisor's bounded transient
+    /// failures. A 409 or 400 is final; the caller needs its status and body
+    /// to act on it.
+    ///
+    /// A `503` whose body names `image_pulling` is a wait, not a failure: the
+    /// pull of the 1.83 GB Worker image takes minutes, so retrying four times
+    /// inside one request only burns the caller's pass. It returns after the
+    /// first attempt and the manager asks again on its next interval.
     async fn send(
         &self,
         operation: &str,
         request: reqwest::RequestBuilder,
-    ) -> Result<reqwest::Response, String> {
+    ) -> Result<SupervisorReply, String> {
         let mut delay = SUPERVISOR_RETRY_BASE;
         for attempt in 1..=SUPERVISOR_ATTEMPTS {
             let request = request
@@ -685,21 +757,37 @@ impl SupervisorClient {
                 .send()
                 .await
                 .map_err(|error| supervisor_failure(operation, &error))?;
-            let retryable = matches!(
-                response.status(),
+            let status = response.status();
+            if !matches!(
+                status,
                 reqwest::StatusCode::SERVICE_UNAVAILABLE | reqwest::StatusCode::TOO_MANY_REQUESTS
-            );
-            if !retryable || attempt == SUPERVISOR_ATTEMPTS {
-                return Ok(response);
+            ) {
+                return Ok(SupervisorReply::Response(response));
             }
-            let mut wait = delay;
-            if let Some(retry_after) = response
+            // Both transient statuses carry a bounded, small body. Reading it
+            // is what lets a 503 tell the image pull apart from a request
+            // budget timeout, and the final attempt already needs the text for
+            // its error.
+            let retry_after = response
                 .headers()
                 .get(reqwest::header::RETRY_AFTER)
                 .and_then(|value| value.to_str().ok())
                 .and_then(|value| value.parse::<u64>().ok())
+                .map(Duration::from_secs);
+            let body = response.text().await.unwrap_or_default();
+            if status == reqwest::StatusCode::SERVICE_UNAVAILABLE
+                && supervisor_body_code(&body).as_deref() == Some("image_pulling")
             {
-                wait = wait.max(Duration::from_secs(retry_after).min(Duration::from_secs(5)));
+                return Ok(SupervisorReply::ImagePulling {
+                    retry_after: retry_after.unwrap_or(DEFAULT_IMAGE_PULL_RETRY),
+                });
+            }
+            if attempt == SUPERVISOR_ATTEMPTS {
+                return Err(supervisor_status_failure(operation, status, &body));
+            }
+            let mut wait = delay;
+            if let Some(retry_after) = retry_after {
+                wait = wait.max(retry_after.min(Duration::from_secs(5)));
             }
             tokio::time::sleep(wait).await;
             delay = (delay * 2).min(SUPERVISOR_RETRY_MAX);
@@ -726,7 +814,10 @@ pub(crate) async fn stop_space_workers(
         .bearer_auth(&client.token)
         .header(neha::cluster::EPOCH_HEADER, epoch.to_string())
         .query(&[("keep_data", if keep_data { "true" } else { "false" })]);
-    let response = client.send("delete Space workers", response).await?;
+    let response = client
+        .send("delete Space workers", response)
+        .await?
+        .response("delete Space workers")?;
     if response.status() != reqwest::StatusCode::NO_CONTENT {
         return Err(supervisor_response_failure("delete Space workers", response).await);
     }
@@ -753,6 +844,17 @@ pub struct WorkerRuntime {
     resets: Mutex<HashMap<Id, ResetTracking>>,
     phases: Mutex<HashMap<Id, WorkerPhase>>,
     held_until: Mutex<HashMap<Id, Instant>>,
+    /// Computers whose Worker image the Supervisor is pulling.
+    pulling: Mutex<HashSet<Id>>,
+    /// The create failure that ended each Computer's image pull, so a waiting
+    /// viewer can fail fast instead of waiting out the long pull budget. The
+    /// observation time scopes the failure to the watch that saw it.
+    pull_failure: Mutex<HashMap<Id, PullFailure>>,
+    /// When the Supervisor asked this Computer's next create to wait until.
+    create_after: Mutex<HashMap<Id, Instant>>,
+    /// Bumped on every image-pull state transition, so waiting viewers wake
+    /// instead of polling the state.
+    pull_changes: tokio::sync::watch::Sender<u64>,
     /// Computers whose Worker stopped and must be compared with the current
     /// image and resources before it starts again.
     reconcile: Mutex<HashSet<Id>>,
@@ -763,6 +865,12 @@ pub struct WorkerRuntime {
     /// lifecycle operation the manager or a command drives, so the two never
     /// interleave create, start, stop, delete, or reset for one Computer.
     lifecycle: Mutex<HashMap<Id, Arc<tokio::sync::Mutex<()>>>>,
+}
+
+/// One recorded pull failure and when this Space observed it.
+struct PullFailure {
+    message: String,
+    at: Instant,
 }
 
 impl WorkerRuntime {
@@ -784,6 +892,10 @@ impl WorkerRuntime {
             resets: Mutex::new(HashMap::new()),
             phases: Mutex::new(HashMap::new()),
             held_until: Mutex::new(HashMap::new()),
+            pulling: Mutex::new(HashSet::new()),
+            pull_failure: Mutex::new(HashMap::new()),
+            create_after: Mutex::new(HashMap::new()),
+            pull_changes: tokio::sync::watch::channel(0).0,
             reconcile: Mutex::new(HashSet::new()),
             demand: tokio::sync::Notify::new(),
             lifecycle: Mutex::new(HashMap::new()),
@@ -874,6 +986,132 @@ impl WorkerRuntime {
         }
     }
 
+    /// Whether the Supervisor is pulling this Computer's Worker image.
+    #[must_use]
+    pub(crate) fn pulling(&self, computer: Id) -> bool {
+        self.pulling
+            .lock()
+            .map(|pulling| pulling.contains(&computer))
+            .unwrap_or(false)
+    }
+
+    /// The create failure that ended this Computer's image pull, if one did.
+    ///
+    /// A waiting viewer ends its watch with this message instead of waiting
+    /// out the pull budget: the image will not appear on its own. The returned
+    /// time says when the failure was observed, so a watch can tell a fresh
+    /// answer from a failure that predates it.
+    #[must_use]
+    pub(crate) fn pull_failure(&self, computer: Id) -> Option<(String, Instant)> {
+        self.pull_failure.lock().ok().and_then(|failures| {
+            failures
+                .get(&computer)
+                .map(|failure| (failure.message.clone(), failure.at))
+        })
+    }
+
+    /// When the Supervisor asked this Computer's next create to wait until.
+    pub(crate) fn create_after(&self, computer: Id) -> Option<Instant> {
+        self.create_after
+            .lock()
+            .ok()
+            .and_then(|deadlines| deadlines.get(&computer).copied())
+    }
+
+    /// Returns a receiver that ticks on every pull-state transition.
+    pub(crate) fn pull_changes(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.pull_changes.subscribe()
+    }
+
+    /// Wakes every viewer waiting on a pull-state transition.
+    fn notify_pull_change(&self) {
+        self.pull_changes
+            .send_modify(|version| *version = version.wrapping_add(1));
+    }
+
+    /// Records that the Supervisor is pulling the Worker image.
+    fn image_pulling(&self, computer: Id, retry_after: Duration) {
+        if let Ok(mut pulling) = self.pulling.lock() {
+            pulling.insert(computer);
+        }
+        // A new pull answer from the Supervisor means any earlier failure was
+        // superseded: the retry after the pull cooldown starts a new attempt.
+        if let Ok(mut failures) = self.pull_failure.lock() {
+            failures.remove(&computer);
+        }
+        if let Ok(mut deadlines) = self.create_after.lock() {
+            deadlines.insert(computer, Instant::now() + retry_after);
+        }
+        self.set_phase(computer, WorkerPhase::Starting);
+        self.notify_pull_change();
+    }
+
+    /// Records that the Worker image is present and its create succeeded.
+    fn image_pulled(&self, computer: Id) {
+        if let Ok(mut pulling) = self.pulling.lock() {
+            pulling.remove(&computer);
+        }
+        if let Ok(mut failures) = self.pull_failure.lock() {
+            failures.remove(&computer);
+        }
+        if let Ok(mut deadlines) = self.create_after.lock() {
+            deadlines.remove(&computer);
+        }
+        self.notify_pull_change();
+    }
+
+    /// Records the Local Supervisor's pull failure and ends the wait.
+    fn image_pull_failed(&self, computer: Id, failure: &str) {
+        if let Ok(mut pulling) = self.pulling.lock() {
+            pulling.remove(&computer);
+        }
+        if let Ok(mut failures) = self.pull_failure.lock() {
+            failures.insert(
+                computer,
+                PullFailure {
+                    message: failure.to_owned(),
+                    at: Instant::now(),
+                },
+            );
+        }
+        if let Ok(mut deadlines) = self.create_after.lock() {
+            deadlines.remove(&computer);
+        }
+        self.notify_pull_change();
+    }
+
+    /// Clears a pull wait after any ordinary create failure.
+    ///
+    /// An ordinary error (a Cluster conflict, capacity, a timeout) says
+    /// nothing about the image, so it must never make a waiting viewer report
+    /// an image-pull failure.
+    fn image_create_failed(&self, computer: Id) {
+        if let Ok(mut pulling) = self.pulling.lock() {
+            pulling.remove(&computer);
+        }
+        if let Ok(mut failures) = self.pull_failure.lock() {
+            failures.remove(&computer);
+        }
+        if let Ok(mut deadlines) = self.create_after.lock() {
+            deadlines.remove(&computer);
+        }
+        self.notify_pull_change();
+    }
+
+    /// Forgets everything this Space knows about a Computer's image pull.
+    fn forget_image_pull(&self, computer: Id) {
+        if let Ok(mut pulling) = self.pulling.lock() {
+            pulling.remove(&computer);
+        }
+        if let Ok(mut failures) = self.pull_failure.lock() {
+            failures.remove(&computer);
+        }
+        if let Ok(mut deadlines) = self.create_after.lock() {
+            deadlines.remove(&computer);
+        }
+        self.notify_pull_change();
+    }
+
     /// Whether a manual Wake still holds this Desktop awake.
     #[must_use]
     pub fn held(&self, computer: Id) -> bool {
@@ -900,10 +1138,42 @@ impl WorkerRuntime {
 
     /// Creates a worker container. The manager owns creation; a User's Wake
     /// only starts an existing worker.
-    async fn create(&self, computer: Id, workspace: &str, token: &str) -> Result<(), String> {
-        self.client
+    async fn create(
+        &self,
+        computer: Id,
+        workspace: &str,
+        token: &str,
+    ) -> Result<CreateOutcome, String> {
+        match self
+            .client
             .create(computer, workspace, token, self.epoch())
             .await
+        {
+            Ok(CreateOutcome::Created) => {
+                self.image_pulled(computer);
+                Ok(CreateOutcome::Created)
+            }
+            Ok(CreateOutcome::ImagePulling { retry_after }) => {
+                // The image download is progress, not a failure: keep the
+                // Computer Starting and do not ask again before the
+                // Supervisor's own retry deadline.
+                self.image_pulling(computer, retry_after);
+                Ok(CreateOutcome::ImagePulling { retry_after })
+            }
+            Ok(CreateOutcome::PullFailed(failure)) => {
+                // Only the Local Supervisor's coded pull failure reaches a
+                // waiting viewer as an image problem; an ordinary create
+                // error stays an ordinary offline outcome.
+                self.image_pull_failed(computer, &failure);
+                Ok(CreateOutcome::PullFailed(failure))
+            }
+            Err(failure) => {
+                // Never attribute an ordinary create error to the image: a
+                // Cluster conflict or a timeout is not a failed download.
+                self.image_create_failed(computer);
+                Err(failure)
+            }
+        }
     }
 
     /// Starts a worker without a manual hold; the manager's tick uses it.
@@ -974,6 +1244,7 @@ impl WorkerRuntime {
         let result = self.client.delete(computer, self.epoch()).await;
         if result.is_ok() {
             self.forget_resets(computer);
+            self.forget_image_pull(computer);
             self.reconciled(computer);
             if let Ok(mut runtime) = runtime.lock() {
                 runtime.end_reset(computer);
@@ -1189,11 +1460,12 @@ fn supervisor_failure(operation: &str, error: &reqwest::Error) -> String {
 async fn supervisor_response_failure(operation: &str, response: reqwest::Response) -> String {
     let status = response.status();
     let body = response.text().await.unwrap_or_default();
-    let detail = serde_json::from_str::<serde_json::Value>(&body)
-        .ok()
-        .and_then(|value| value.get("error").cloned())
-        .and_then(|value| value.as_str().map(str::to_owned))
-        .unwrap_or(body);
+    supervisor_status_failure(operation, status, &body)
+}
+
+/// Formats a non-success status and its already-read body.
+fn supervisor_status_failure(operation: &str, status: reqwest::StatusCode, body: &str) -> String {
+    let detail = supervisor_body_error(body).unwrap_or_else(|| body.to_owned());
     let summary = scrub_error(&detail);
     if summary.trim().is_empty() {
         format!("the Supervisor {operation} request answered {status}")
@@ -1203,6 +1475,34 @@ async fn supervisor_response_failure(operation: &str, response: reqwest::Respons
             summary.trim()
         )
     }
+}
+
+/// The readable `error` a Supervisor body carries, when it carries one.
+fn supervisor_body_error(body: &str) -> Option<String> {
+    serde_json::from_str::<serde_json::Value>(body)
+        .ok()
+        .and_then(|value| {
+            value
+                .get("error")
+                .and_then(|error| error.as_str())
+                .map(str::to_owned)
+        })
+}
+
+/// The stable `code` a Supervisor body carries, when it carries one.
+///
+/// The code is the only part of a `503` that tells the Local image wait apart
+/// from a request-budget timeout, and it is what distinguishes a recorded pull
+/// failure from every other `502`.
+fn supervisor_body_code(body: &str) -> Option<String> {
+    serde_json::from_str::<serde_json::Value>(body)
+        .ok()
+        .and_then(|value| {
+            value
+                .get("code")
+                .and_then(|code| code.as_str())
+                .map(str::to_owned)
+        })
 }
 
 /// Starts the background lifecycle manager for one worker-backed Space.
@@ -1674,8 +1974,33 @@ async fn run_computer_tick(
     let mut phase = None;
     let mut start_attempted = None;
     let mut error = None;
+    let mut waiting_pull = false;
+    let demand = always_on || active || held;
+    let create_held = runtime
+        .create_after(computer)
+        .is_some_and(|after| now < after);
 
     if !provisioned {
+        if create_held {
+            // The Supervisor asked for a wait before its next create. A
+            // demand or link event inside that window must not drive another
+            // request, so the tick answers from the pull state alone.
+            return ComputerTickOutcome {
+                computer,
+                provisioned,
+                running,
+                stopped,
+                last_active,
+                phase: Some(if demand {
+                    WorkerPhase::Starting
+                } else {
+                    WorkerPhase::Asleep
+                }),
+                start_attempted,
+                error,
+                gone: false,
+            };
+        }
         match token_for(&server, computer).await {
             Ok(token) => {
                 match supervised(
@@ -1685,14 +2010,34 @@ async fn run_computer_tick(
                 )
                 .await
                 {
-                    Ok(()) => {
+                    Ok(CreateOutcome::Created) => {
                         provisioned = true;
                         created_now = true;
                     }
-                    Err(failure) => error = Some(failure),
+                    Ok(CreateOutcome::ImagePulling { .. }) => {
+                        // The Worker image is downloading. Reporting no error
+                        // keeps the wait quiet until the pull ends, and the
+                        // runtime's retry deadline holds off the next create.
+                        phase = Some(if demand {
+                            WorkerPhase::Starting
+                        } else {
+                            WorkerPhase::Asleep
+                        });
+                    }
+                    Ok(CreateOutcome::PullFailed(failure)) => {
+                        error = Some(failure);
+                        phase = Some(WorkerPhase::Asleep);
+                    }
+                    Err(failure) => {
+                        error = Some(failure);
+                        phase = Some(WorkerPhase::Asleep);
+                    }
                 }
             }
-            Err(failure) => error = Some(failure),
+            Err(failure) => {
+                error = Some(failure);
+                phase = Some(WorkerPhase::Asleep);
+            }
         }
         if !provisioned {
             return ComputerTickOutcome {
@@ -1721,8 +2066,15 @@ async fn run_computer_tick(
         // the Computer either way. The mark survives a Wake that sets the
         // phase to starting, so the next start always compares the container
         // with the current image and resources.
+        let ensure_needed = !created_now && (reconcile_pending || !running);
         let mut ensured = true;
-        if !created_now && (reconcile_pending || !running) {
+        if ensure_needed && create_held {
+            // The image pull this ensure is waiting on is still running. The
+            // container may be replaced when it lands, so starting the old one
+            // now would put the wrong image back in service.
+            waiting_pull = true;
+            ensured = false;
+        } else if ensure_needed {
             match token_for(&server, computer).await {
                 Ok(token) => {
                     match supervised(
@@ -1732,7 +2084,17 @@ async fn run_computer_tick(
                     )
                     .await
                     {
-                        Ok(()) => runtime.reconciled(computer),
+                        Ok(CreateOutcome::Created) => runtime.reconciled(computer),
+                        Ok(CreateOutcome::ImagePulling { .. }) => {
+                            // The image is downloading again; the next pass
+                            // creates or checks the container when it lands.
+                            waiting_pull = true;
+                            ensured = false;
+                        }
+                        Ok(CreateOutcome::PullFailed(failure)) => {
+                            error = Some(failure);
+                            ensured = false;
+                        }
                         Err(failure) => {
                             error = Some(failure);
                             ensured = false;
@@ -1746,7 +2108,11 @@ async fn run_computer_tick(
             }
         }
         if !ensured {
-            phase = Some(WorkerPhase::Asleep);
+            phase = Some(if waiting_pull && demand {
+                WorkerPhase::Starting
+            } else {
+                WorkerPhase::Asleep
+            });
         } else {
             let online = server.links.online(computer);
             if running && online {
@@ -1811,6 +2177,17 @@ async fn run_computer_tick(
                 }
             }
         }
+    }
+
+    // A created Worker with no demand is not a starting Desktop, and a failed
+    // first create is not one either: settle the phase instead of leaving the
+    // Starting mark a pull made earlier.
+    if !running {
+        phase = Some(if waiting_pull && demand {
+            WorkerPhase::Starting
+        } else {
+            WorkerPhase::Asleep
+        });
     }
 
     ComputerTickOutcome {
@@ -1955,9 +2332,9 @@ async fn token_for(server: &SpaceServer, computer: Id) -> Result<String, String>
 }
 
 /// Runs one Supervisor request inside a span and records its outcome.
-async fn supervised<F>(computer: Id, operation: &'static str, future: F) -> Result<(), String>
+async fn supervised<F, T>(computer: Id, operation: &'static str, future: F) -> Result<T, String>
 where
-    F: std::future::Future<Output = Result<(), String>>,
+    F: std::future::Future<Output = Result<T, String>>,
 {
     use tracing::Instrument as _;
 
@@ -1972,7 +2349,7 @@ where
     crate::metrics::install()
         .worker_operation(operation, if result.is_ok() { "ok" } else { "failed" });
     span.in_scope(|| match &result {
-        Ok(()) => tracing::debug!(
+        Ok(_) => tracing::debug!(
             target: "neha::worker",
             event = "worker.operation",
             computer_id = %computer,
@@ -2009,7 +2386,7 @@ fn warn_once(warned: &mut HashSet<Id>, computer: Id, error: &str) {
 mod tests {
     use std::sync::atomic::{AtomicU16, AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use axum::Json;
     use axum::Router;
@@ -2020,9 +2397,9 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::{
-        ManagerState, ResetError, ResetPoll, ResetPostOutcome, ResetStatusError, ResetTracking,
-        SupervisorClient, WorkerConfig, WorkerPhase, WorkerRuntime, active_computers,
-        build_http_client, snapshot, stop_space_workers, workspace_path,
+        CreateOutcome, ManagerState, ResetError, ResetPoll, ResetPostOutcome, ResetStatusError,
+        ResetTracking, SupervisorClient, WorkerConfig, WorkerPhase, WorkerRuntime,
+        active_computers, build_http_client, snapshot, stop_space_workers, workspace_path,
     };
     use crate::screens::Screens;
     use crate::state::SharedRuntime;
@@ -2125,6 +2502,238 @@ mod tests {
         runtime.stop(Id::new()).await.unwrap();
 
         assert_eq!(epochs.lock().unwrap()[0], "42");
+    }
+
+    #[tokio::test]
+    async fn an_image_pull_answer_is_one_request_and_starts_the_wait() {
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&attempts);
+        let app = Router::new().route(
+            "/v1/workers",
+            post(move || {
+                let counted = Arc::clone(&counted);
+                async move {
+                    counted.fetch_add(1, Ordering::SeqCst);
+                    (
+                        axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                        [(axum::http::header::RETRY_AFTER, "2")],
+                        Json(json!({
+                            "error": "the Worker image is being pulled; retry in a moment",
+                            "code": "image_pulling",
+                        })),
+                    )
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(axum::serve(listener, app).into_future());
+        let config = WorkerConfig::for_test(
+            format!("http://{address}"),
+            "secret",
+            false,
+            Duration::from_secs(1),
+        );
+        let runtime = WorkerRuntime::new(config).unwrap();
+        let computer = Id::new();
+
+        let outcome = runtime
+            .create(computer, "workspaces/test", "worker-token")
+            .await
+            .unwrap();
+
+        assert_eq!(
+            outcome,
+            CreateOutcome::ImagePulling {
+                retry_after: Duration::from_secs(2)
+            }
+        );
+        assert_eq!(
+            attempts.load(Ordering::SeqCst),
+            1,
+            "an image pull is one HTTP attempt, not the 25 ms retry loop"
+        );
+        assert!(runtime.pulling(computer));
+        assert_eq!(runtime.phase(computer), WorkerPhase::Starting);
+        assert!(
+            runtime
+                .create_after(computer)
+                .is_some_and(|after| after > Instant::now()),
+            "the Supervisor's Retry-After must hold off the next create"
+        );
+        assert_eq!(
+            runtime.pull_failure(computer),
+            None,
+            "a pull in progress is not a failure"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_coded_pull_failure_ends_the_wait_for_a_viewer() {
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&attempts);
+        let app = Router::new().route(
+            "/v1/workers",
+            post(move || {
+                let counted = Arc::clone(&counted);
+                async move {
+                    if counted.fetch_add(1, Ordering::SeqCst) == 0 {
+                        (
+                            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                            [(axum::http::header::RETRY_AFTER, "2")],
+                            Json(json!({
+                                "error": "the Worker image is being pulled",
+                                "code": "image_pulling",
+                            })),
+                        )
+                            .into_response()
+                    } else {
+                        (
+                            axum::http::StatusCode::BAD_GATEWAY,
+                            Json(json!({
+                                "error": "registry unreachable",
+                                "code": "image_pull_failed",
+                            })),
+                        )
+                            .into_response()
+                    }
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(axum::serve(listener, app).into_future());
+        let config = WorkerConfig::for_test(
+            format!("http://{address}"),
+            "secret",
+            false,
+            Duration::from_secs(1),
+        );
+        let runtime = WorkerRuntime::new(config).unwrap();
+        let computer = Id::new();
+
+        assert!(matches!(
+            runtime
+                .create(computer, "workspaces/test", "worker-token")
+                .await
+                .unwrap(),
+            CreateOutcome::ImagePulling { .. }
+        ));
+        let outcome = runtime
+            .create(computer, "workspaces/test", "worker-token")
+            .await
+            .unwrap();
+
+        let CreateOutcome::PullFailed(failure) = outcome else {
+            panic!("expected a pull failure, got {outcome:?}");
+        };
+        assert!(failure.contains("registry unreachable"), "{failure}");
+        assert!(!runtime.pulling(computer), "the pull wait has ended");
+        assert_eq!(
+            runtime
+                .pull_failure(computer)
+                .map(|(message, _)| message)
+                .as_deref(),
+            Some(failure.as_str()),
+            "a waiting viewer reads this failure"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_ordinary_create_failure_never_becomes_an_image_pull_failure() {
+        // A Cluster conflict is not a failed download: a waiting viewer must
+        // see the ordinary offline outcome, not `image_pull_failed`.
+        let app = Router::new().route(
+            "/v1/workers",
+            post(|| async {
+                (
+                    axum::http::StatusCode::CONFLICT,
+                    Json(json!({"error": "epoch is stale"})),
+                )
+                    .into_response()
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(axum::serve(listener, app).into_future());
+        let config = WorkerConfig::for_test(
+            format!("http://{address}"),
+            "secret",
+            false,
+            Duration::from_secs(1),
+        );
+        let runtime = WorkerRuntime::new(config).unwrap();
+        let computer = Id::new();
+
+        let failure = runtime
+            .create(computer, "workspaces/test", "worker-token")
+            .await
+            .unwrap_err();
+
+        assert!(failure.contains("409"), "{failure}");
+        assert_eq!(runtime.pull_failure(computer), None);
+        assert!(!runtime.pulling(computer));
+        assert_eq!(runtime.create_after(computer), None);
+    }
+
+    #[tokio::test]
+    async fn a_created_worker_clears_the_pull_state() {
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&attempts);
+        let app = Router::new().route(
+            "/v1/workers",
+            post(move || {
+                let counted = Arc::clone(&counted);
+                async move {
+                    if counted.fetch_add(1, Ordering::SeqCst) == 0 {
+                        (
+                            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                            Json(json!({
+                                "error": "the Worker image is being pulled",
+                                "code": "image_pulling",
+                            })),
+                        )
+                            .into_response()
+                    } else {
+                        (
+                            axum::http::StatusCode::CREATED,
+                            Json(json!({"container": "fake-worker"})),
+                        )
+                            .into_response()
+                    }
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(axum::serve(listener, app).into_future());
+        let config = WorkerConfig::for_test(
+            format!("http://{address}"),
+            "secret",
+            false,
+            Duration::from_secs(1),
+        );
+        let runtime = WorkerRuntime::new(config).unwrap();
+        let computer = Id::new();
+
+        assert!(matches!(
+            runtime
+                .create(computer, "workspaces/test", "worker-token")
+                .await
+                .unwrap(),
+            CreateOutcome::ImagePulling { .. }
+        ));
+        assert_eq!(
+            runtime
+                .create(computer, "workspaces/test", "worker-token")
+                .await
+                .unwrap(),
+            CreateOutcome::Created
+        );
+
+        assert!(!runtime.pulling(computer));
+        assert_eq!(runtime.pull_failure(computer), None);
+        assert_eq!(runtime.create_after(computer), None);
     }
 
     #[tokio::test]

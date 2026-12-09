@@ -3,7 +3,10 @@
 //! Status codes and bodies mirror the container Supervisor: a missing token is
 //! a bare `401`, an unknown route or Worker is a bare `404`, and every other
 //! failure is `{"error": ...}`. The one addition is `503` before the local
-//! Space registers its origin; the Space already retries that status.
+//! Space registers its origin; the Space already retries that status. A Local
+//! Worker image that is still being pulled is also a `503`, but it carries a
+//! body code so the Space waits for the pull instead of retrying inside one
+//! request.
 
 use axum::http::{HeaderValue, StatusCode, header::RETRY_AFTER};
 use axum::response::{IntoResponse, Response};
@@ -32,6 +35,12 @@ pub enum Error {
         "the Space has not registered a reachable origin; retry once the Local Space is listening"
     )]
     Unregistered,
+    /// The Worker image is being pulled in the background.
+    #[error("the Worker image is being pulled; retry in a moment")]
+    ImagePulling,
+    /// The Worker image pull failed; the create reports its recorded failure.
+    #[error("{0}")]
+    ImagePullFailed(String),
     /// Docker rejected an operation.
     #[error("{0}")]
     Docker(String),
@@ -50,6 +59,8 @@ impl Error {
             Self::NotFound => StatusCode::NOT_FOUND,
             Self::Conflict(_) => StatusCode::CONFLICT,
             Self::Unregistered => StatusCode::SERVICE_UNAVAILABLE,
+            Self::ImagePulling => StatusCode::SERVICE_UNAVAILABLE,
+            Self::ImagePullFailed(_) => StatusCode::BAD_GATEWAY,
             Self::Docker(_) => StatusCode::BAD_GATEWAY,
             Self::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
         }
@@ -73,6 +84,28 @@ impl IntoResponse for Error {
         let status = self.status();
         match self {
             Self::Unauthorized | Self::NotFound => status.into_response(),
+            error @ Self::ImagePulling => {
+                let mut response = (
+                    status,
+                    axum::Json(json!({
+                        "error": error.to_string(),
+                        "code": "image_pulling",
+                    })),
+                )
+                    .into_response();
+                response
+                    .headers_mut()
+                    .insert(RETRY_AFTER, HeaderValue::from_static("2"));
+                response
+            }
+            error @ Self::ImagePullFailed(_) => (
+                status,
+                axum::Json(json!({
+                    "error": error.to_string(),
+                    "code": "image_pull_failed",
+                })),
+            )
+                .into_response(),
             Self::Internal(detail) => {
                 tracing::error!(
                     target: "neha::supervisor",
@@ -121,6 +154,14 @@ mod tests {
             StatusCode::SERVICE_UNAVAILABLE
         );
         assert_eq!(
+            Error::ImagePulling.status(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        assert_eq!(
+            Error::ImagePullFailed("x".to_owned()).status(),
+            StatusCode::BAD_GATEWAY
+        );
+        assert_eq!(
             Error::Docker("x".to_owned()).status(),
             StatusCode::BAD_GATEWAY
         );
@@ -137,6 +178,44 @@ mod tests {
         assert_eq!(
             response.headers().get(RETRY_AFTER),
             Some(&HeaderValue::from_static("1"))
+        );
+    }
+
+    #[tokio::test]
+    async fn an_image_pull_is_retryable_and_the_space_can_tell_it_apart() {
+        let response = Error::ImagePulling.into_response();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            response.headers().get(RETRY_AFTER),
+            Some(&HeaderValue::from_static("2"))
+        );
+        let bytes = axum::body::to_bytes(response.into_body(), 1024)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(
+            body,
+            serde_json::json!({
+                "error": "the Worker image is being pulled; retry in a moment",
+                "code": "image_pulling",
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn an_image_pull_failure_names_its_code_and_keeps_the_readable_error() {
+        let response = Error::ImagePullFailed("registry unreachable".to_owned()).into_response();
+        assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+        let bytes = axum::body::to_bytes(response.into_body(), 1024)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(
+            body,
+            serde_json::json!({
+                "error": "registry unreachable",
+                "code": "image_pull_failed",
+            })
         );
     }
 

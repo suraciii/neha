@@ -210,6 +210,10 @@ A process-local Hosted Computer is online while the Space process runs. A worker
 
 A worker-backed Hosted Computer is created without consuming compute. Its deployment starts it when the Computer has queued, running, or waiting work, or when its Operator configured it always on. It stops after an idle period with no such work.
 
+A Docker Supervisor in Local mode with `NEHA_WORKER_PULL_MISSING` enabled (the default; it can be disabled) MUST pull a missing Worker image in the background when a create needs it. An already-running Worker is answered without resolving the image. While the image is being pulled, `POST /v1/workers` MUST answer `503` with `Retry-After: 2` and `code: image_pulling`.
+
+The Space treats `image_pulling` as a wait and shows the download as a screen phase. A pull that fails MUST answer `502` with `code: image_pull_failed` and its failure.
+
 In a Cluster deployment, Kubernetes has no stopped Pod state, so the Kubernetes Supervisor maps the Supervisor HTTP contract onto PVCs, Pods, Secrets, and Jobs:
 
 | Supervisor operation | Kubernetes action | Durability and fencing |

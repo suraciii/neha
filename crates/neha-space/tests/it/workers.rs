@@ -153,6 +153,11 @@ struct StartGates {
     /// Computers whose create is refused, so a pass always retries it and the
     /// test can see that a reconcile pass ran.
     creates_failing: Arc<Mutex<std::collections::HashSet<String>>>,
+    /// Scripted create answers per Computer: `1` answers the Local image-pull
+    /// wait, `2` answers the coded pull failure, and anything else accepts.
+    create_modes: Arc<Mutex<std::collections::HashMap<String, u8>>>,
+    /// The Retry-After the pull-wait answer carries.
+    create_retry_after: Arc<std::sync::atomic::AtomicU64>,
     /// A delete waits here before answering, keeping one Supervisor call in
     /// flight while a manager pass queues behind the lifecycle lock.
     release_delete: Arc<tokio::sync::Notify>,
@@ -227,6 +232,8 @@ async fn fake_supervisor_with_reset(
         stop_fails: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         stops_answered: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         creates_failing: Arc::new(Mutex::new(std::collections::HashSet::new())),
+        create_modes: Arc::new(Mutex::new(std::collections::HashMap::new())),
+        create_retry_after: Arc::new(std::sync::atomic::AtomicU64::new(2)),
         release_delete: Arc::new(tokio::sync::Notify::new()),
         delete_blocks: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         start_fails: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -275,6 +282,34 @@ async fn fake_supervisor_with_reset(
                                 Json(json!({"error": "create refused"})),
                             )
                                 .into_response();
+                        }
+                        match gates.create_modes.lock().unwrap().get(&computer).copied() {
+                            Some(1) => {
+                                let retry_after = gates
+                                    .create_retry_after
+                                    .load(std::sync::atomic::Ordering::SeqCst)
+                                    .to_string();
+                                return (
+                                    axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                                    [(axum::http::header::RETRY_AFTER, retry_after)],
+                                    Json(json!({
+                                        "error": "the Worker image is being pulled",
+                                        "code": "image_pulling",
+                                    })),
+                                )
+                                    .into_response();
+                            }
+                            Some(2) => {
+                                return (
+                                    axum::http::StatusCode::BAD_GATEWAY,
+                                    Json(json!({
+                                        "error": "the registry refused the image",
+                                        "code": "image_pull_failed",
+                                    })),
+                                )
+                                    .into_response();
+                            }
+                            _ => {}
                         }
                         Json(json!({"container": "fake-worker"})).into_response()
                     }
@@ -2672,6 +2707,267 @@ async fn a_slow_request_does_not_delay_a_later_wake() {
     );
 
     release_gated_calls(&gates);
+    running.shutdown().await;
+}
+
+// A pull answer's Retry-After is honored: acknowledged manager passes for
+// unrelated Computers must not ask the Supervisor for another create inside
+// that window.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_demand_burst_during_an_image_pull_waits_for_retry_after() {
+    let dir = tempfile::tempdir().unwrap();
+    let (supervisor, calls, _supervisor_task, gates) = fake_supervisor_with(false).await;
+    let running = start_with_worker_config(
+        worker_home(&dir),
+        0,
+        Some(WorkerConfig::for_test(
+            supervisor,
+            "supervisor-secret",
+            false,
+            Duration::from_secs(3600),
+        )),
+    )
+    .await
+    .unwrap();
+    let owner = owner_account(&running).await;
+    let worker = worker_manager(&running);
+    let computer = Id::new();
+    gates
+        .create_retry_after
+        .store(60, std::sync::atomic::Ordering::SeqCst);
+    gates
+        .create_modes
+        .lock()
+        .unwrap()
+        .insert(computer.to_string(), 1);
+    insert_hosted_computer(&running, hosted_view(computer, owner, "Pulled"));
+    worker.notify_demand();
+    wait_for_create(&calls, computer).await;
+
+    // The tick that answered the pull wait records the deadline before it
+    // releases the Computer; acquiring the lock acknowledges that pass.
+    drop(worker.lock_lifecycle_for_test(computer).await);
+    assert_eq!(creates_for(&calls, computer), 1);
+
+    // Two acknowledged passes for unrelated Computers also evaluate this
+    // Computer. Inside the one-minute retry deadline neither may create it
+    // again.
+    for _ in 0..2 {
+        let other = Id::new();
+        insert_hosted_computer(&running, hosted_view(other, owner, "Other"));
+        worker.notify_demand();
+        wait_for_create(&calls, other).await;
+        drop(worker.lock_lifecycle_for_test(other).await);
+    }
+    // A pass may have spawned a deferred tick for the pulled Computer; wait
+    // for it to finish before counting.
+    drop(worker.lock_lifecycle_for_test(computer).await);
+    assert_eq!(
+        creates_for(&calls, computer),
+        1,
+        "a demand pass inside the retry window started another create"
+    );
+    assert_eq!(
+        actions_for(&calls, computer, "start"),
+        0,
+        "a pull wait started the Desktop"
+    );
+    running.shutdown().await;
+}
+
+// A pull that completes with no demand settles the Computer Asleep instead of
+// leaving the Starting mark the pull set.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unwatched_computer_settles_asleep_after_its_image_pull_completes() {
+    let dir = tempfile::tempdir().unwrap();
+    let (supervisor, calls, _supervisor_task, gates) = fake_supervisor_with(false).await;
+    let running = start_with_worker_config(
+        worker_home(&dir),
+        0,
+        Some(WorkerConfig::for_test(
+            supervisor,
+            "supervisor-secret",
+            false,
+            Duration::from_secs(3600),
+        )),
+    )
+    .await
+    .unwrap();
+    let owner = owner_account(&running).await;
+    let worker = worker_manager(&running);
+    let computer = Id::new();
+    gates
+        .create_modes
+        .lock()
+        .unwrap()
+        .insert(computer.to_string(), 1);
+    insert_hosted_computer(&running, hosted_view(computer, owner, "Pulled"));
+    worker.notify_demand();
+    wait_for_create(&calls, computer).await;
+    wait_for_phase(&worker, computer, neha_space::workers::WorkerPhase::Asleep).await;
+
+    // The pull lands; the next create succeeds, and the Desktop stays asleep
+    // because no User, Run, or viewer wants it.
+    gates
+        .create_modes
+        .lock()
+        .unwrap()
+        .remove(&computer.to_string());
+    wait_for_creates(&calls, computer, 2).await;
+    wait_for_phase(&worker, computer, neha_space::workers::WorkerPhase::Asleep).await;
+    assert_eq!(
+        actions_for(&calls, computer, "start"),
+        0,
+        "an unwatched Computer must not start a desktop"
+    );
+    running.shutdown().await;
+}
+
+// A pull that defers a stopped Worker's ensure must not start that Worker: it
+// would come back with the image the ensure is replacing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deferred_ensure_does_not_start_the_old_worker() {
+    let dir = tempfile::tempdir().unwrap();
+    let (supervisor, calls, _supervisor_task, gates) = fake_supervisor_with(false).await;
+    let running = start_with_worker_config(
+        worker_home(&dir),
+        0,
+        Some(WorkerConfig::for_test(
+            supervisor,
+            "supervisor-secret",
+            false,
+            Duration::ZERO,
+        )),
+    )
+    .await
+    .unwrap();
+    let owner = owner_account(&running).await;
+    let worker = worker_manager(&running);
+    let computer = Id::new();
+    insert_hosted_computer(&running, hosted_view(computer, owner, "Replace"));
+    worker.wake(computer).await.unwrap();
+    wait_for_create(&calls, computer).await;
+    wait_for_actions(&calls, computer, "start", 1).await;
+
+    // Stop it so the next wake has to reconcile a stopped Worker.
+    worker.stop(computer).await.unwrap();
+    worker.notify_demand();
+    wait_for_actions(&calls, computer, "stop", 2).await;
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while running.workers_running() != 0 {
+        assert!(
+            Instant::now() < deadline,
+            "the manager never applied the stop"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    // The replacement image is still downloading: the ensure is deferred.
+    gates
+        .create_modes
+        .lock()
+        .unwrap()
+        .insert(computer.to_string(), 1);
+    worker.wake(computer).await.unwrap();
+    wait_for_creates(&calls, computer, 2).await;
+    drop(worker.lock_lifecycle_for_test(computer).await);
+    assert_eq!(
+        actions_for(&calls, computer, "start"),
+        1,
+        "a deferred ensure started the old Worker"
+    );
+
+    // The retry deadline passes and the Supervisor answers the pull wait
+    // again. The deferred passes in between must still not have started it.
+    wait_for_creates(&calls, computer, 3).await;
+    assert_eq!(
+        actions_for(&calls, computer, "start"),
+        1,
+        "the old Worker was started while its replacement image downloaded"
+    );
+
+    // The image lands: the ensure succeeds, and only then does the Desktop
+    // start again.
+    gates
+        .create_modes
+        .lock()
+        .unwrap()
+        .remove(&computer.to_string());
+    wait_for_creates(&calls, computer, 4).await;
+    wait_for_actions(&calls, computer, "start", 2).await;
+    {
+        let calls = calls.lock().unwrap();
+        let last_create = calls
+            .iter()
+            .rposition(|call| {
+                call.path == "/v1/workers"
+                    && call
+                        .body
+                        .as_ref()
+                        .is_some_and(|body| body["computer"] == json!(computer))
+            })
+            .unwrap();
+        let last_start = calls
+            .iter()
+            .rposition(|call| call.path == format!("/v1/workers/{computer}/start"))
+            .unwrap();
+        assert!(
+            last_create < last_start,
+            "the Desktop started before the new image"
+        );
+    }
+    running.shutdown().await;
+}
+
+// A first pull that fails settles the demanded Computer Asleep after it went
+// through the pull wait's Starting phase.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_demanded_computer_settles_asleep_after_an_image_pull_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    let (supervisor, calls, _supervisor_task, gates) = fake_supervisor_with(false).await;
+    let running = start_with_worker_config(
+        worker_home(&dir),
+        0,
+        Some(WorkerConfig::for_test(
+            supervisor,
+            "supervisor-secret",
+            false,
+            Duration::from_secs(3600),
+        )),
+    )
+    .await
+    .unwrap();
+    let owner = owner_account(&running).await;
+    let worker = worker_manager(&running);
+    let computer = Id::new();
+    gates
+        .create_modes
+        .lock()
+        .unwrap()
+        .insert(computer.to_string(), 1);
+    insert_hosted_computer(&running, hosted_view(computer, owner, "Broken"));
+    worker.wake(computer).await.unwrap();
+    wait_for_create(&calls, computer).await;
+    // Acknowledge the pull wait: the Computer is demand-held and Starting.
+    drop(worker.lock_lifecycle_for_test(computer).await);
+    assert_eq!(
+        worker.phase(computer),
+        neha_space::workers::WorkerPhase::Starting
+    );
+
+    // Now release the failure; the next create inside the retry window
+    // answers the coded 502 and the Computer settles Asleep.
+    gates
+        .create_modes
+        .lock()
+        .unwrap()
+        .insert(computer.to_string(), 2);
+    wait_for_phase(&worker, computer, neha_space::workers::WorkerPhase::Asleep).await;
+    assert_eq!(
+        actions_for(&calls, computer, "start"),
+        0,
+        "a failed first pull must not start a desktop"
+    );
     running.shutdown().await;
 }
 
