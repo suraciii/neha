@@ -12,7 +12,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::config::{Resources, RuntimeMode, StorageBackend, is_docker_name};
-use crate::workspace::{host_bind_path, volume_subpath_for};
+use crate::workspace::{host_bind_path, volume_subpath_for, workspace_for};
 
 /// The positive marker every Local-mode container and volume carries.
 ///
@@ -180,10 +180,7 @@ pub fn plan_worker(
     if request.workspace.is_empty() {
         return Err(WorkerError::bad("workspace is required"));
     }
-    let expected = match request.space_id {
-        Some(space_id) => format!("spaces/{space_id}/workspaces/{}", request.computer),
-        None => format!("workspaces/{}", request.computer),
-    };
+    let expected = workspace_for(request.computer, request.space_id);
     if request.workspace != expected {
         return Err(WorkerError::bad(match request.space_id {
             Some(_) => "workspace does not belong to the Space",

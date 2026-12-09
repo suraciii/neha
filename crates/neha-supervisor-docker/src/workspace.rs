@@ -348,6 +348,9 @@ mod unix {
     }
 
     fn open_directory_at(parent: BorrowedFd<'_>, name: &str) -> Result<OwnedFd, OpenAtError> {
+        if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\0']) {
+            return Err(OpenAtError::NotDirectory);
+        }
         openat(parent, name, DIRECTORY_FLAGS, Mode::empty()).map_err(|error| match error {
             Errno::NOENT => OpenAtError::NotFound,
             Errno::LOOP | Errno::NOTDIR => OpenAtError::NotDirectory,

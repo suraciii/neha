@@ -423,8 +423,12 @@ mod tests {
         let docker_addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
 
-        let host_data = tempfile::TempDir::new().unwrap();
-        let missing_host_data = host_data.path().join("does-not-exist-on-supervisor");
+        #[cfg(unix)]
+        let _host_data = tempfile::TempDir::new().unwrap();
+        #[cfg(unix)]
+        let missing_host_data = _host_data.path().join("does-not-exist-on-supervisor");
+        #[cfg(not(unix))]
+        let missing_host_data = PathBuf::from("/nonexistent/does-not-exist-on-supervisor");
         let workspaces = tempfile::TempDir::new().unwrap();
         let spaces = tempfile::TempDir::new().unwrap();
 
@@ -445,6 +449,7 @@ mod tests {
 
         let running = start(config).await.unwrap();
         assert!(running.bridge_addr.is_none());
+        #[cfg(unix)]
         assert!(
             !missing_host_data.exists(),
             "startup must never create NEHA_HOST_DATA_DIR"

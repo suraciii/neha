@@ -186,11 +186,11 @@ pub struct Supervisor {
     resets: Mutex<HashMap<ComputerKey, ResetEntry>>,
     registration: Arc<RwLock<Option<LocalSpace>>>,
     last_epoch: AtomicU64,
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     reset_gate: Mutex<Option<Arc<TestResetGate>>>,
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) struct TestResetGate {
     pub(crate) reached: tokio::sync::Notify,
     pub(crate) release: tokio::sync::Notify,
@@ -215,12 +215,12 @@ impl Supervisor {
             resets: Mutex::new(HashMap::new()),
             registration,
             last_epoch: AtomicU64::new(0),
-            #[cfg(test)]
+            #[cfg(all(test, unix))]
             reset_gate: Mutex::new(None),
         }
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn arm_reset_gate(&self) -> Arc<TestResetGate> {
         let gate = Arc::new(TestResetGate {
             reached: tokio::sync::Notify::new(),
@@ -419,7 +419,7 @@ impl Supervisor {
             return Err(Error::Conflict("stop the Worker before reset".to_owned()));
         }
         let generation = self.begin_reset(computer, space_id)?;
-        #[cfg(test)]
+        #[cfg(all(test, unix))]
         {
             let gate = self.reset_gate.lock().unwrap().take();
             if let Some(gate) = gate {
@@ -1273,6 +1273,16 @@ impl Supervisor {
         {
             return true;
         }
+        if host
+            .and_then(|host| host.get("Privileged"))
+            .and_then(Value::as_bool)
+            == Some(true)
+        {
+            return true;
+        }
+        if !same_string_set(host.and_then(|host| host.get("CapAdd")), &[]) {
+            return true;
+        }
         if !same_string_set(
             host.and_then(|host| host.get("CapDrop")),
             &wanted.host_config.cap_drop,
@@ -1285,7 +1295,7 @@ impl Supervisor {
         ) {
             return true;
         }
-        if !same_string_map(
+        if !same_tmpfs_map(
             host.and_then(|host| host.get("Tmpfs")),
             &wanted.host_config.tmpfs,
         ) {
@@ -1447,7 +1457,10 @@ fn empty_mount_list(observed: Option<&Value>) -> bool {
     }
 }
 
-fn same_string_map(observed: Option<&Value>, wanted: &BTreeMap<String, String>) -> bool {
+/// Compares tmpfs mount maps treating each mount's comma-separated options as
+/// an unordered set so Docker and Podman option reordering does not cause
+/// false drift.
+fn same_tmpfs_map(observed: Option<&Value>, wanted: &BTreeMap<String, String>) -> bool {
     if wanted.is_empty() {
         return match observed {
             None | Some(Value::Null) => true,
@@ -1459,9 +1472,28 @@ fn same_string_map(observed: Option<&Value>, wanted: &BTreeMap<String, String>) 
         return false;
     };
     observed.len() == wanted.len()
-        && wanted
-            .iter()
-            .all(|(key, value)| observed.get(key).and_then(Value::as_str) == Some(value.as_str()))
+        && wanted.iter().all(|(key, value)| {
+            observed
+                .get(key)
+                .and_then(Value::as_str)
+                .is_some_and(|actual| same_csv_options(actual, value))
+        })
+}
+
+fn same_csv_options(actual: &str, wanted: &str) -> bool {
+    let mut actual_opts: Vec<&str> = actual
+        .split(',')
+        .map(str::trim)
+        .filter(|option| !option.is_empty())
+        .collect();
+    let mut wanted_opts: Vec<&str> = wanted
+        .split(',')
+        .map(str::trim)
+        .filter(|option| !option.is_empty())
+        .collect();
+    actual_opts.sort_unstable();
+    wanted_opts.sort_unstable();
+    actual_opts == wanted_opts
 }
 
 /// Whether the Worker's own environment matches the plan.
@@ -1521,10 +1553,21 @@ fn same_mounts(info: &Value, wanted: &[crate::worker::Mount]) -> bool {
                     mounts
                         .iter()
                         .map(|mount| {
-                            let source = mount
-                                .get("Source")
-                                .or_else(|| mount.get("Name"))?
-                                .as_str()?;
+                            let kind = mount.get("Type")?.as_str()?;
+                            // Top-level Docker `Mounts` sets `Source` to the
+                            // host `_data` path on named volumes and puts the
+                            // volume name in `Name`; prefer `Name` for volumes.
+                            let source = if kind == "volume" {
+                                mount
+                                    .get("Name")
+                                    .or_else(|| mount.get("Source"))?
+                                    .as_str()?
+                            } else {
+                                mount
+                                    .get("Source")
+                                    .or_else(|| mount.get("Name"))?
+                                    .as_str()?
+                            };
                             let subpath = mount
                                 .pointer("/VolumeOptions/Subpath")
                                 .or_else(|| mount.get("Subpath"))
@@ -1532,7 +1575,7 @@ fn same_mounts(info: &Value, wanted: &[crate::worker::Mount]) -> bool {
                                 .filter(|value| !value.is_empty())
                                 .map(str::to_owned);
                             Some((
-                                mount.get("Type")?.as_str()?.to_owned(),
+                                kind.to_owned(),
                                 source.to_owned(),
                                 mount.get("Destination")?.as_str()?.to_owned(),
                                 subpath,
@@ -2942,6 +2985,38 @@ mod tests {
         assert!(supervisor.registration().read().unwrap().is_some());
     }
 
+    #[test]
+    fn top_level_volume_mount_prefers_name_over_host_source_and_tmpfs_is_order_independent() {
+        let wanted = vec![crate::worker::Mount {
+            kind: "volume".to_owned(),
+            source: format!("neha-local-ws-{COMPUTER}"),
+            target: "/workspace".to_owned(),
+            volume_options: None,
+        }];
+        let inspect = json!({
+            "Mounts": [{
+                "Type": "volume",
+                "Name": format!("neha-local-ws-{COMPUTER}"),
+                "Source": format!("/var/lib/docker/volumes/neha-local-ws-{COMPUTER}/_data"),
+                "Destination": "/workspace",
+            }],
+        });
+        assert!(same_mounts(&inspect, &wanted));
+
+        let wanted_tmpfs = BTreeMap::from([(
+            "/tmp".to_owned(),
+            crate::worker::WORKER_TMPFS_OPTIONS.to_owned(),
+        )]);
+        assert!(same_tmpfs_map(
+            Some(&json!({"/tmp": "size=256m,nodev,nosuid,noexec,rw"})),
+            &wanted_tmpfs,
+        ));
+        assert!(!same_tmpfs_map(
+            Some(&json!({"/tmp": "rw,noexec,nosuid,size=256m"})),
+            &wanted_tmpfs,
+        ));
+    }
+
     #[cfg(unix)]
     mod standalone_tests {
         use std::os::unix::fs::symlink;
@@ -3171,10 +3246,28 @@ mod tests {
             assert_eq!(id, format!("seeded-{}", container_name(COMPUTER)));
             assert!(fx.fake.calls_matching("/containers/create").is_empty());
 
+            // Reordered `/tmp` tmpfs options do not trigger false drift.
+            let mut reordered = fx.bind_worker_info(COMPUTER, None, false, "sha256:current");
+            reordered["HostConfig"]["Tmpfs"] = json!({"/tmp": "size=256m,nodev,nosuid,noexec,rw"});
+            fx.fake.state.lock().unwrap().containers = vec![reordered];
+            let id = sup
+                .ensure_worker(CreateWorker {
+                    computer: COMPUTER,
+                    workspace: &ws,
+                    space_id: None,
+                    public_host: None,
+                    token: TOKEN,
+                    image: None,
+                })
+                .await
+                .unwrap();
+            assert_eq!(id, format!("seeded-{}", container_name(COMPUTER)));
+            assert!(fx.fake.calls_matching("/containers/create").is_empty());
+
             // Verify every single drift axis triggers replacement of a stopped
             // container while keeping Workspace files intact.
             type DriftMutation = (&'static str, fn(&mut Value));
-            let mutations: [DriftMutation; 12] = [
+            let mutations: [DriftMutation; 14] = [
                 ("image", |info| info["Image"] = json!("sha256:old")),
                 ("token", |info| {
                     info["Config"]["Env"][3] = json!("NEHA_WORKER_TOKEN=old-token");
@@ -3193,6 +3286,12 @@ mod tests {
                 }),
                 ("readonly_rootfs", |info| {
                     info["HostConfig"]["ReadonlyRootfs"] = json!(false);
+                }),
+                ("privileged", |info| {
+                    info["HostConfig"]["Privileged"] = json!(true);
+                }),
+                ("cap_add", |info| {
+                    info["HostConfig"]["CapAdd"] = json!(["NET_ADMIN"]);
                 }),
                 ("cap_drop", |info| {
                     info["HostConfig"]["CapDrop"] = json!([]);

@@ -82,6 +82,9 @@ async fn authorize(State(state): State<Arc<AppState>>, request: Request, next: N
     if request.method() == Method::GET && request.uri().path() == "/healthz" {
         return next.run(request).await;
     }
+    if state.token.is_empty() {
+        return Error::Unauthorized.into_response();
+    }
     let provided = request
         .headers()
         .get(header::AUTHORIZATION)
@@ -605,6 +608,26 @@ mod tests {
                 HttpRequest::builder()
                     .method(Method::POST)
                     .uri("/v1/workers")
+                    .body(create_body())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            response.status(),
+            StatusCode::UNAUTHORIZED,
+            "missing token header must be refused"
+        );
+
+        // Even if AppState is constructed with an empty token, `"Bearer "` is refused.
+        let (sup, _, _) = supervisor(Box::new(created_handler));
+        let empty_token_app = router(Arc::new(AppState::new(sup, "")));
+        let response = empty_token_app
+            .oneshot(
+                HttpRequest::builder()
+                    .method(Method::POST)
+                    .uri("/v1/workers")
+                    .header(header::AUTHORIZATION, "Bearer ")
                     .body(create_body())
                     .unwrap(),
             )
