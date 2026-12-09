@@ -73,6 +73,8 @@ For a process-local Hosted Computer, the Workspace root derives from the Space h
 
 In worker-backed deployments, the Space MUST NOT directly touch Worker disks to create, reset, or delete a Workspace. Those operations MUST flow through the Supervisor protocol so Space Pods never mount Worker storage.
 
+A shared Hosted Computer holds one `shared/` directory at its Workspace root. The Space creates it for a process-local Hosted Computer, and a worker-backed one creates it inside the mounted Workspace. A Bot's own directory sits beside it, so `../shared/` names the Workspace root's folder.
+
 A worker-backed Hosted Computer's recorded Workspace identifier is deployment-relative and contains no Space home path.
 
 ## Moving a Bot

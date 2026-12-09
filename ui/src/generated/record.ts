@@ -1176,10 +1176,10 @@ replaces: Array<string>, };
 /**
  * The data of `neha.memory.answered`.
  *
- * The exact answer one memory tool call gave its Bot: its run, step, and
- * call, and the text the Model read. The answer covers a no-op, a refusal,
- * and an error alike, so a replay returns it instead of running the call
- * again.
+ * The exact answer one Record tool call gave its Bot: its run, step, and
+ * call, and the text the Model read. A Record call is a memory tool or a
+ * read-only history or Group tool; the answer covers a no-op, a refusal, and
+ * an error alike, so a replay returns it instead of running the call again.
  */
 export type MemoryAnswered = { 
 /**

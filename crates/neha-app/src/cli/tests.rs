@@ -20,7 +20,8 @@ use super::{
 
 use super::board::{BoardCommand, TaskCommand};
 use super::chats::{
-    ChatCommand, GroupCommand, GroupGrantCommand, chat_list_row, chat_read_rows, space_file_name,
+    ChatCommand, GroupCommand, GroupGrantCommand, chat_list_row, chat_read_rows, group_read_rows,
+    group_thread_row, space_file_name,
 };
 
 use super::approvals::{
@@ -1515,6 +1516,109 @@ fn group_commands_and_a_group_send_parse() {
     assert!(all_bots);
     assert_eq!(shown_reply, Some(reply));
     assert_eq!(text.as_deref(), Some("hello"));
+}
+
+#[test]
+fn a_group_read_parses_its_thread_and_limit() {
+    let group = Id::new();
+    let thread = Id::new();
+    let command = parse(&[
+        "group",
+        "read",
+        &group.to_string(),
+        "--thread",
+        &thread.to_string(),
+        "--limit",
+        "5",
+    ]);
+    let Top::Group {
+        command:
+            GroupCommand::Read {
+                group: shown,
+                thread: shown_thread,
+                limit,
+            },
+    } = command
+    else {
+        panic!("expected group read");
+    };
+    assert_eq!(shown, group);
+    assert_eq!(shown_thread, Some(thread));
+    assert_eq!(limit, Some(5));
+
+    let command = parse(&["group", "read", &group.to_string()]);
+    let Top::Group {
+        command:
+            GroupCommand::Read {
+                group: shown,
+                thread,
+                limit,
+            },
+    } = command
+    else {
+        panic!("expected group read");
+    };
+    assert_eq!(shown, group);
+    assert_eq!(thread, None);
+    assert_eq!(limit, None);
+}
+
+#[test]
+fn group_read_rows_escape_control_characters() {
+    let author = Id::new();
+    let entry = json!({
+        "thread": {
+            "id": Id::new(),
+            "created": "2026-12-09T00:00:00Z",
+            "preview": "deploy\u{7}now",
+            "reply_count": 2,
+            "author": {"kind": "user", "id": author},
+        }
+    });
+    let row = group_thread_row(&entry);
+    assert!(
+        !row.contains('\u{7}'),
+        "the terminal never sees a raw control byte"
+    );
+    assert!(row.contains("\\u{0007}"), "{row}");
+
+    let answer = json!([
+        {"seq": "1", "author": {"kind": "user"}, "text": "a\u{7}b"},
+        {"seq": "2", "author": {"kind": "bot"}, "text": "ok", "file": "f\u{7}"},
+    ]);
+    let rows = group_read_rows(&answer).unwrap();
+    assert!(
+        rows.iter().all(|row| !row.contains('\u{7}')),
+        "every Message row is escaped: {rows:?}"
+    );
+    assert!(rows[0].contains("\\u{0007}"), "{:?}", rows[0]);
+    assert!(rows[2].contains("\\u{0007}"), "{:?}", rows[2]);
+}
+
+#[test]
+fn group_read_rows_name_a_page_deliverable() {
+    let page = Id::new();
+    let answer = json!([
+        {
+            "seq": "1",
+            "author": {"kind": "bot"},
+            "text": "",
+            "card": {"kind": "page", "input": {"page": page, "version": 3}},
+        },
+        {
+            "seq": "2",
+            "author": {"kind": "user"},
+            "text": "",
+        },
+    ]);
+    let rows = group_read_rows(&answer).unwrap();
+    assert_eq!(rows[0], "[1] Bot:");
+    assert_eq!(
+        rows[1],
+        format!("  [Page id={page} version=3]"),
+        "a Page-only reply names its deliverable"
+    );
+    assert_eq!(rows[2], "[2] User:");
 }
 
 #[test]

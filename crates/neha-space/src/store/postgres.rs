@@ -7479,7 +7479,22 @@ mod tests {
         let first = host.try_maintenance_lock().await.unwrap().unwrap();
         assert!(host.try_maintenance_lock().await.unwrap().is_none());
         drop(first);
-        assert!(host.try_maintenance_lock().await.unwrap().is_some());
+        // Dropping the lease rolls its transaction back on the connection
+        // that held it. Another pooled connection can reach Postgres before
+        // that rollback lands, so the lock may still be visible for a
+        // moment: reacquiring eventually proves the lease ended.
+        let mut reacquired = None;
+        for _ in 0..200 {
+            if let Some(lock) = host.try_maintenance_lock().await.unwrap() {
+                reacquired = Some(lock);
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(
+            reacquired.is_some(),
+            "the maintenance lease is reacquirable after its owner ends"
+        );
     }
 
     #[tokio::test]

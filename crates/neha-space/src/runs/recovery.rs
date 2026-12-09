@@ -42,12 +42,12 @@ pub(crate) struct RecoveryInput<'a> {
     pub(crate) mcp: &'a dyn RecordedToolNames,
 }
 
-/// Returns whether a recorded call runs a memory tool.
+/// Returns whether a recorded call runs a Record tool.
 ///
-/// A memory call is a record operation, not an action: the record keeps the
-/// entry it wrote and none of the started or finished action events. A
-/// server's tool may share a built-in name, and the record keeps its server,
-/// so only a call with no server is the loop's own.
+/// A Record call is a record operation, not an action: the record keeps the
+/// entry it wrote or the answer it read and none of the started or finished
+/// action events. A server's tool may share a built-in name, and the record
+/// keeps its server, so only a call with no server is the loop's own.
 pub(crate) fn is_memory_call(call: &neha::record::RecordedCall) -> bool {
     call.server.is_none() && neha_loop::tools::is_memory(&call.tool)
 }
@@ -242,15 +242,15 @@ fn replayed_plan_answer(
         .ok_or_else(|| format!("step {step} lost the plan of a call"))
 }
 
-/// The text the Model reads for a memory call whose answer a record written
+/// The text the Model reads for a Record call whose answer a record written
 /// before `neha.memory.answered` does not keep.
 ///
-/// The record now keeps every memory tool answer; this stand-in only covers an
-/// old record, so a replay stays possible without inventing a result.
+/// The record now keeps every Record tool answer; this stand-in only covers
+/// an old record, so a replay stays possible without inventing a result.
 pub(crate) const REPLAYED_MEMORY_RESULT: &str =
     "the memory tool ran; its result is not kept in the record";
 
-/// Returns the answer the Model reads for one replayed memory call.
+/// Returns the answer the Model reads for one replayed Record call.
 ///
 /// The record keeps the exact answer; a record written before the answer event
 /// existed falls back to the refusal it kept in the reply, and only then to

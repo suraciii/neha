@@ -1451,11 +1451,15 @@ impl Recorder for RunRecorder<'_> {
         call: &LoopCall,
         request: &MemoryCall,
     ) -> Result<ToolOutput, LoopError> {
-        // The history tools read the record instead of writing memory, and
-        // their answer needs the record reader, not the write lock.
+        // The history and Group tools read the record instead of writing
+        // memory, and their answer needs the record reader, not the write
+        // lock.
         if matches!(
             request,
-            MemoryCall::SearchHistory(_) | MemoryCall::ReadHistory(_)
+            MemoryCall::SearchHistory(_)
+                | MemoryCall::ReadHistory(_)
+                | MemoryCall::GroupRead(_)
+                | MemoryCall::GroupSearch(_)
         ) {
             return self.history(step, call, request).await;
         }
@@ -1887,11 +1891,12 @@ pub(crate) fn deliveries_in_thread(
 }
 
 impl RunRecorder<'_> {
-    /// Answers one read-only history call from the record.
+    /// Answers one read-only history or Group call from the record.
     ///
     /// The query runs no lock and no write: it reads the Run's Conversation
-    /// at or before the Run's start cursor, and the answer is then recorded
-    /// like any other memory answer so a replay reads the same text.
+    /// through the history reader, and the answer is then recorded like any
+    /// other memory answer so a replay reads the same text. The history tools
+    /// read at the Run's start cursor and the Group tools at the latest one.
     async fn history(
         &mut self,
         step: u32,

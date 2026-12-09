@@ -130,6 +130,10 @@ A Group request injects the Bot's instructions, Group memory, skills, and File a
 
 A Group Run replays only the Messages in its Thread. A compaction with a `thread` replaces that Thread's span, and boundaries are independent for each `(Thread, Bot)` pair.
 
+A Run's snapshot tools read the Group at its start cursor. `group_read` and `group_search` read the same Group at the live cursor and MAY name any Thread the Run could see; each answer is recorded like a Record tool answer and rechecks the Group Grants.
+
+Neither tool adds an Event kind, table, or Command. A Chat Run is offered neither.
+
 ## Versions
 
 Group Grant and subscription changes authority, so these Events are Authority Events. The record schema and command protocol advance together; an older client is refused at the handshake rather than shown a partial Group.

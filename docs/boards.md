@@ -49,6 +49,8 @@ The Group Board view also offers **New Task** for a new Root.
 
 The form accepts an optional assignee Bot member with `Post`, comma-separated tags, and dependency Tasks. Editing an assigned Task offers **Unassigned** to clear the assignee. A Task with an incomplete need is `Waiting`; when every need is complete, it becomes `Ready`.
 
+When a Task's needs have completed, its Bot receives each prerequisite's Task and Thread id with the Thread title. It reads the prerequisite's replies with the Group read tool when it needs them.
+
 ## Work on a Task
 
 The Task Card shows the state, owner, assignee, tags, needs, and bound Run. Open the Card's Thread to read the work log or reply.

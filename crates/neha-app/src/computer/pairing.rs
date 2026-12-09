@@ -108,6 +108,12 @@ impl Config {
             .context("NEHA_WORKER_COMPUTER is not an identifier")?;
         std::fs::create_dir_all(&workspace)
             .with_context(|| format!("cannot create {}", workspace.display()))?;
+        // A Hosted Computer keeps one directory beside every Bot's own for
+        // files more than one Bot uses. The worker cannot see the Computer's
+        // sharing, so it prepares the directory for every Hosted volume as a
+        // harmless default; a stray file with the name must not stop the
+        // daemon from starting.
+        let _ = std::fs::create_dir_all(workspace.join("shared"));
         let workspace = std::fs::canonicalize(&workspace)
             .with_context(|| format!("cannot resolve {}", workspace.display()))?;
         // A worker may reach its Space over a private deployment address, so

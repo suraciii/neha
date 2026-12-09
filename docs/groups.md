@@ -55,11 +55,20 @@ A removed member loses access to the record at once. Adding that member again re
 
 The Group header switches between **Stream**, **Threads**, and **Board**. The browser remembers the choice for each Group. **Board** shows the attached Board's Tasks; [Boards and Tasks](boards.md) covers creating, attaching, filtering, and working on them.
 
+A Bot in the Group works in one Thread by default. It can look up the Group's other Threads and search the Group's history on its own, so ask it to check a related Thread and it fetches that Thread itself.
+
 ## Files and search
 
 The Group composer accepts a File. Every current member can download it, `neha chat files --group "$GROUP_ID"` lists the Group's Files, and Search finds them by name. A File from another Chat or Group cannot be sent into the Group.
 
 Search also matches Group names. Open the Group from a result to read the complete stream.
+
+`neha group read` prints the Group's Threads from the CLI, and `--thread` prints one Thread's Messages:
+
+```bash
+target/debug/neha group read "$GROUP_ID"
+target/debug/neha group read "$GROUP_ID" --thread "$THREAD_ID" --limit 20
+```
 
 The Group header shows the same state marks as a Chat. Waiting takes precedence over Working, Working over Unread, and Unread over idle. **Waiting for you** appears only for the User whose request waits; other members see whom the Group waits for.
 

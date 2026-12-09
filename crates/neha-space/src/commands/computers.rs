@@ -281,6 +281,13 @@ fn new_hosted(
             "cannot create the Computer workspace: {error}"
         )));
     }
+    // A Shared Hosted Computer reserves one directory beside the Bot ones for
+    // files more than one Bot uses. A worker grows its own volume instead. A
+    // stray file with the name must not stop the Computer from starting: the
+    // run start retries the directory anyway.
+    if !worker_backed && sharing == ComputerSharing::Shared {
+        let _ = std::fs::create_dir_all(workspace.join("shared"));
+    }
     // A containerized Space uses a worker container as the isolation
     // boundary; it must not need bubblewrap in the Space image. The manager
     // creates the worker after the record commits, and that successful create
@@ -818,7 +825,7 @@ pub(super) async fn computer_reset(
     if let Some(record) = existing(context.store, command_id, &fingerprint).await? {
         return reset_replayed(record, account, computer);
     }
-    let (workspace, bots) = {
+    let (workspace, bots, shared) = {
         let state = context
             .state
             .read()
@@ -867,6 +874,7 @@ pub(super) async fn computer_reset(
             .filter(|bot| bot.computer == computer)
             .map(|bot| bot.id)
             .collect();
+        let shared = view.sharing == ComputerSharing::Shared;
         // From here the pump must not start a run on this Computer: the clear
         // would race the run's first write. The mark is dropped before return.
         // The runtime and the reset both derive the folder from the Computer,
@@ -878,7 +886,7 @@ pub(super) async fn computer_reset(
             derived_hosted_workspace(context, computer)?
         };
         runtime.begin_reset(computer);
-        (workspace, bots)
+        (workspace, bots, shared)
     };
     let claimed = context.store.claim_command(command_id, &fingerprint).await;
     let claimed = match claimed {
@@ -924,6 +932,11 @@ pub(super) async fn computer_reset(
                 ));
             }
             clear_workspace(&workspace)?;
+            // A reset clears every entry, so the one directory a Shared Hosted
+            // Computer promises is recreated empty before any run lands here.
+            if shared {
+                std::fs::create_dir_all(workspace.join("shared"))?;
+            }
             Ok::<_, std::io::Error>(workspace)
         })
         .await;
