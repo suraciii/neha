@@ -139,6 +139,18 @@
     color: var(--ink);
   }
 
+  /* A Canvas with something written in it marks its tab with one quiet dot.
+     The mark is decoration: the tab's own name still says what it opens. */
+  .chat__group-view-dot {
+    display: inline-block;
+    width: 5px;
+    height: 5px;
+    margin-inline-start: 5px;
+    border-radius: 50%;
+    background: var(--ink-time);
+    vertical-align: middle;
+  }
+
   /* A Thread takes 440px of the main area. When that leaves the Group header
    less room, let its controls wrap instead of overflowing under the Thread:
    an idle header still fits one line, and a waiting or working pill takes a
@@ -320,6 +332,40 @@
     min-height: 0;
     border-left: 1px solid var(--line);
     background: var(--bg);
+  }
+
+  /* The Canvas joins the Thread panel's place: on a wide viewport it sits to
+   the right of the selected Group view; below the panel's breakpoint it is the
+   one surface, so the conversation and its composer give it the whole area. */
+
+  .chat__canvas-panel {
+    display: flex;
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    flex-direction: column;
+    background: var(--bg);
+  }
+
+  .chat--canvas .chat__conversation {
+    display: none;
+  }
+
+  @media (min-width: 1280px) {
+    .chat--canvas {
+      flex-direction: row;
+    }
+
+    .chat--canvas .chat__conversation {
+      display: flex;
+    }
+
+    .chat--canvas .chat__canvas-panel {
+      flex: none;
+      width: min(440px, 46vw);
+      min-width: 320px;
+      border-left: 1px solid var(--line);
+    }
   }
 
   .thread-view__head {

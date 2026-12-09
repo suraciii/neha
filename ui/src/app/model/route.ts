@@ -8,7 +8,7 @@ import type { Accessor } from "solid-js";
 import { createEffect, createSignal, createTrackedEffect, onCleanup, onSettled } from "solid-js";
 import type { ShellView } from "@/app/shell/Roster";
 import type { ChatState } from "@/pages/chat";
-import { COMPUTER_PANEL_MEDIA } from "@/pages/chat";
+import { COMPUTER_PANEL_MEDIA, requestGroupView } from "@/pages/chat";
 import type { PluginsTab } from "@/pages/library";
 import { normalizeSettingsSection, type SettingsSection } from "@/pages/settings";
 import type { Bot, Chat, Group, SearchKind, SearchResult } from "@/shared/api";
@@ -453,7 +453,10 @@ export function createRoute(deps: RouteDeps) {
     }
     const found = chatState.chats.find((known) => known.id === result.place);
     const group = chatState.groups.find((known) => known.id === result.place);
-    if (group && (kind === "group" || kind === "message" || kind === "file")) {
+    if (group && (kind === "group" || kind === "message" || kind === "file" || kind === "canvas")) {
+      // The Canvas is the Group's fourth view rather than a Message or Thread
+      // to focus, so the stored view is what opens it when the Chat mounts.
+      if (kind === "canvas") requestGroupView(group.id, "canvas");
       if (isMobile()) {
         history.replaceState(
           {

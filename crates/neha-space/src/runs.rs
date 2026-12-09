@@ -26,6 +26,7 @@ use tokio::sync::{Notify, broadcast, watch};
 use tokio::task::JoinHandle;
 use tracing::Instrument as _;
 
+pub(crate) mod canvas;
 mod history;
 mod lifecycle;
 mod prompt;

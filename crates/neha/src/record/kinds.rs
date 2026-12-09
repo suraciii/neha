@@ -124,6 +124,8 @@ event_kinds! {
         GroupStateChanged => "neha.group.state_changed",
         /// A Group chose the Board its Tasks use.
         GroupBoardSet => "neha.group.board_set",
+        /// A Group saved its shared Markdown Canvas.
+        GroupCanvasSaved => "neha.group.canvas_saved",
         /// A Task was created.
         TaskCreated => "neha.task.created",
         /// A Task's labels, assignee, or dependencies changed.

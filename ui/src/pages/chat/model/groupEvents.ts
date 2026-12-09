@@ -18,6 +18,7 @@ function isGroupFoldEvent(kind: string): boolean {
     kind === "neha.group.grant_set" ||
     kind === "neha.group.grant_revoked" ||
     kind === "neha.group.bot_subscription_set" ||
+    kind === "neha.group.canvas_saved" ||
     kind === "neha.group.deleted"
   );
 }
@@ -68,6 +69,32 @@ function applyGroupEvent(host: GroupEventHost, event: RecordEvent): boolean {
     const group = { ...current };
     if (typeof data.board === "string") group.board_id = data.board;
     else delete group.board_id;
+    host.write(
+      host.read().groups.map((known) => (known.id === id ? group : known)),
+      host.read().activeGroup?.id === id ? group : undefined,
+    );
+    return true;
+  }
+  if (event.kind === "neha.group.canvas_saved") {
+    // The event carries the whole Canvas: an open Canvas and the header's
+    // dot follow the save without another read.
+    const current = host.read().groups.find((group) => group.id === id);
+    if (!current || typeof data.revision !== "number" || typeof data.content !== "string") {
+      host.refreshGroups();
+      return true;
+    }
+    const group = {
+      ...current,
+      canvas: {
+        revision: data.revision,
+        content: data.content,
+        updated_at: event.at,
+        updated_by: event.author,
+      },
+      // A list carries presence instead of the body, so a clear has to remove
+      // that mark here as soon as the event lands.
+      canvas_present: data.content.trim() !== "",
+    };
     host.write(
       host.read().groups.map((known) => (known.id === id ? group : known)),
       host.read().activeGroup?.id === id ? group : undefined,

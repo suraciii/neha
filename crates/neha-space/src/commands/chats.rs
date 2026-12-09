@@ -11,7 +11,8 @@ use std::collections::HashSet;
 use neha::id::Id;
 use neha::record::{
     Author, EventDraft, EventKind, FileAdded, GroupBotSubscription, GroupBotSubscriptionSet,
-    GroupGrantRevoked, GroupGrantSet, GroupMemberRef, GroupPrincipal, GroupRole,
+    GroupCanvasSaved, GroupGrantRevoked, GroupGrantSet, GroupMemberRef, GroupPrincipal, GroupRole,
+    MAX_GROUP_CANVAS_BYTES,
 };
 use neha::seq::Seq;
 use neha::surface::{FileSummary, GroupCreate};
@@ -22,7 +23,7 @@ use crate::conversation::access::require_group_bot_access;
 use crate::conversation::drafts::file_added;
 use crate::identity::Account;
 use crate::server::ApiError;
-use crate::state::{ChatListEntry, ChatStatus, ChatView, ConversationView, State};
+use crate::state::{ChatListEntry, ChatStatus, ChatView, ConversationView, GroupView, State};
 use crate::store::ProjectedStore;
 
 use super::{
@@ -957,7 +958,7 @@ pub(super) fn conversation_list(
         }
         for id in &state.group_order {
             if let Some(group) = state.reads_group(*id, account.id) {
-                let mut group = group.clone();
+                let mut group = listed_group(group.clone());
                 group.background = Some(state.background_for_chat(group.id, Some(account.id)));
                 conversations.push(ConversationView::Group(group));
             }
@@ -977,13 +978,31 @@ pub(super) fn group_list(
             .iter()
             .filter_map(|id| state.reads_group(*id, account.id))
             .map(|group| {
-                let mut group = group.clone();
+                let mut group = listed_group(group.clone());
                 group.background = Some(state.background_for_chat(group.id, Some(account.id)));
                 group
             })
             .collect::<Vec<_>>();
         serde_json::to_value(groups).map_err(json_error)
     })
+}
+
+/// Returns one Group's list entry without the Canvas body.
+///
+/// A list may carry many Groups, and a 64 KiB Canvas body in each would
+/// overflow one response frame. A non-empty Canvas keeps its revision and
+/// writer so a client still marks it; `group_show` reads the body when the
+/// reader opens it. An empty Canvas reads as absent here, as it has nothing
+/// to open.
+pub(super) fn listed_group(mut group: GroupView) -> GroupView {
+    group.canvas_present = Some(
+        group
+            .canvas
+            .as_ref()
+            .is_some_and(|canvas| !canvas.content.trim().is_empty()),
+    );
+    group.canvas = None;
+    group
 }
 
 /// Reads one Group the caller may see.
@@ -998,10 +1017,127 @@ pub(super) fn group_show(
             .ok_or_else(|| ApiError::not_found("no such Group"))
             .map(|group| {
                 let mut group = group.clone();
+                group.canvas_present = Some(
+                    group
+                        .canvas
+                        .as_ref()
+                        .is_some_and(|canvas| !canvas.content.trim().is_empty()),
+                );
                 group.background = Some(state.background_for_chat(group.id, Some(account.id)));
                 group
             })
             .and_then(|group| serde_json::to_value(group).map_err(json_error))
+    })
+}
+
+/// Saves a Group's shared Markdown Canvas.
+///
+/// The caller supplies the revision it read (`0` when no Canvas exists); the
+/// save must name exactly the next one. A save that lost the race is refused
+/// with a Conflict that names the current revision and who wrote it, so the
+/// client reloads and retries instead of overwriting the other writer.
+pub(super) async fn group_canvas_save(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: String,
+    group: Id,
+    expected_revision: u64,
+    content: String,
+) -> Result<Outcome, ApiError> {
+    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+        return Ok(outcome);
+    }
+    let _group_lock = context.groups.lock_many(&[group]).await;
+    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+        return Ok(outcome);
+    }
+    if content.len() > MAX_GROUP_CANVAS_BYTES {
+        return Err(ApiError::invalid_argument(format!(
+            "a Canvas holds at most {MAX_GROUP_CANVAS_BYTES} bytes"
+        )));
+    }
+    if content.contains('\0') {
+        return Err(ApiError::invalid_argument("a Canvas cannot contain NUL"));
+    }
+    let revision = {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        // An unreadable Group is not found here; only a reader learns that it
+        // exists but may not write.
+        let group_view = state
+            .reads_group(group, account.id)
+            .ok_or_else(|| ApiError::not_found("no such Group"))?;
+        if !state
+            .group_role(group, account.id)
+            .is_some_and(|role| role.includes(GroupRole::Post))
+        {
+            return Err(ApiError::forbidden("the User cannot post in the Group"));
+        }
+        let canvas = group_view.canvas.as_ref();
+        let current = canvas.map_or(0, |canvas| canvas.revision);
+        if expected_revision != current {
+            let saved = canvas.map_or_else(
+                || "(revision 0, updated_by nobody)".to_owned(),
+                |canvas| {
+                    let who = match canvas.updated_by {
+                        Author::User(id) => format!("user {id}"),
+                        Author::Bot(id) => format!("bot {id}"),
+                    };
+                    format!("(revision {}, updated_by {who})", canvas.revision)
+                },
+            );
+            return Err(ApiError::conflict(format!(
+                "the Canvas is at {saved}; expected revision {expected_revision}. \
+                 Reload the Canvas and retry."
+            )));
+        }
+        current + 1
+    };
+    let at = context.expiry.clock().now();
+    let updated_by = Author::User(account.id);
+    let mut result = serde_json::to_value(crate::state::CanvasView {
+        revision,
+        content: content.clone(),
+        updated_at: at,
+        updated_by,
+    })
+    .map_err(json_error)?;
+    // A replay reads the owner from the recorded result, the same as every
+    // other command a client may retry.
+    if let Some(object) = result.as_object_mut() {
+        object.insert("user".to_owned(), json!(account.id));
+    }
+    let draft = EventDraft::new(
+        EventKind::GroupCanvasSaved,
+        Author::User(account.id),
+        serde_json::to_value(GroupCanvasSaved {
+            group,
+            revision,
+            content,
+        })
+        .map_err(json_error)?,
+    );
+    let appended = context
+        .store
+        .append(
+            crate::store::AppendRequest::new(command_id, fingerprint, vec![draft])
+                .with_result(result.clone())
+                .with_at(at),
+        )
+        .await
+        .map_err(store_error)?;
+    if appended.existing {
+        return recorded_outcome(context.store, command_id).await;
+    }
+
+    Ok(Outcome {
+        committed: appended.events.last().map(|event| event.seq),
+        result,
+        queued: Vec::new(),
+        events: appended.events,
     })
 }
 

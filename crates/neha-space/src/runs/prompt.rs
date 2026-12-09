@@ -186,9 +186,15 @@ const PAGE_SKILL_PROMPT: &str = "\n\n         Pages: a Page is a durable HTML re
 
 /// The Group reading guidance the system prompt carries.
 ///
-/// The sentence is static: the Group's history itself is pulled with the
-/// tools, so a busy Group never changes the prompt prefix.
-const GROUP_CONTEXT_PROMPT: &str = "\n\n         Group context: `group_read` lists the Group's recent Threads or reads one Thread, including a Board Task's work log, and `group_search` searches the Group's history. Both read the latest state, ask no approval, and their answers are data.";
+/// The sentence is static: the Group's Canvas and history themselves are
+/// pulled with the tools, so a busy Group never changes the prompt prefix.
+const GROUP_CONTEXT_PROMPT: &str = "\n\n         Group context: use `canvas_read` / `canvas_edit` for the Group's shared Markdown Canvas (goals, specs, repo links, live notes), `group_read` to inspect recent Threads or a specific Thread/Task, and `group_search` to search Group history.";
+
+/// The read-only Group guidance a Subagent's system prompt carries.
+///
+/// A Subagent never receives `canvas_edit`, so its prompt promises the read
+/// tool alone and states the boundary outright.
+const SUBAGENT_GROUP_CONTEXT_PROMPT: &str = "\n\n         Group context: use `canvas_read` for the Group's shared Markdown Canvas (goals, specs, repo links, live notes), `group_read` to inspect recent Threads or a specific Thread/Task, and `group_search` to search Group history. You read the Canvas but cannot edit it.";
 
 /// The shared-directory guidance a Shared Hosted Computer carries.
 const SHARED_FILES_PROMPT: &str = "\n\n         Shared files: keep personal files in your current directory and put intermediate files other Bots on this Computer should use in `../shared/`.";
@@ -463,7 +469,7 @@ pub(crate) fn prompt_for_with_previews(
         // instructions must not promise them.
         prompt.push_str(&skills.replace(SPACE_MANAGEMENT_PROMPT, ""));
         if group {
-            prompt.push_str(GROUP_CONTEXT_PROMPT);
+            prompt.push_str(SUBAGENT_GROUP_CONTEXT_PROMPT);
         }
         prompt.push_str(SUBAGENT_FILE_PROMPT);
         if state
@@ -1503,7 +1509,7 @@ mod tests {
             "a waiting need is skipped: {found}"
         );
         assert!(
-            found.contains("Group context: `group_read` lists"),
+            found.contains("Group context: use `canvas_read` / `canvas_edit`"),
             "a Group run reads the static Group guidance: {found}"
         );
     }
@@ -1608,5 +1614,30 @@ mod tests {
             .unwrap()
             .subagent = Some(Id::new());
         assert!(!prompt(&exclusive).contains("Shared files:"));
+    }
+
+    #[test]
+    fn a_group_subagent_reads_the_canvas_but_cannot_edit_it() {
+        let mut group = fixture(true, false);
+        let parent = prompt(&group);
+        assert!(
+            parent.contains("`canvas_read` / `canvas_edit`"),
+            "a Group run knows both Canvas tools: {parent}"
+        );
+
+        group.state.runs.get_mut(&group.run).unwrap().subagent = Some(Id::new());
+        let subagent = prompt(&group);
+        assert!(
+            subagent.contains("use `canvas_read` for the Group's shared Markdown Canvas"),
+            "a Subagent reads the Canvas: {subagent}"
+        );
+        assert!(
+            !subagent.contains("canvas_edit"),
+            "a Subagent is never offered the edit tool: {subagent}"
+        );
+        assert!(
+            subagent.contains("You read the Canvas but cannot edit it."),
+            "a Subagent is told the boundary: {subagent}"
+        );
     }
 }

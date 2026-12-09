@@ -586,6 +586,27 @@ export default function ChatHeader(props: ChatHeaderProps) {
           >
             {t("group.view.board")}
           </button>
+          <button
+            id="group-view-canvas"
+            class="chat__group-view-button"
+            type="button"
+            role="tab"
+            aria-selected={props.groupView === "canvas" ? "true" : "false"}
+            aria-controls="group-canvas-panel"
+            onClick={() => props.onGroupView("canvas")}
+          >
+            {t("group.view.canvas")}
+            {/* A list names presence, not the body; a live group may hold the
+                body itself before its list entry catches up. */}
+            <Show
+              when={
+                props.group?.canvas_present === true ||
+                (props.group?.canvas?.content.trim() ?? "") !== ""
+              }
+            >
+              <span class="chat__group-view-dot" aria-hidden="true" />
+            </Show>
+          </button>
         </div>
       </Show>
       <Show when={props.group}>

@@ -14,7 +14,7 @@
 
 use neha::id::Id;
 use neha::memory::{MemoryKind, MemoryScope};
-use neha::record::{MAX_PLAN_ENTRIES, PlanEntry, PlanState, QuestionInput};
+use neha::record::{MAX_GROUP_CANVAS_BYTES, MAX_PLAN_ENTRIES, PlanEntry, PlanState, QuestionInput};
 use neha::seq::Seq;
 use neha::time::Timestamp;
 use neha::vault::VaultKind;
@@ -104,6 +104,12 @@ pub const GROUP_READ: &str = "group_read";
 pub const GROUP_SEARCH: &str = "group_search";
 /// Both Group Record tools, in the order they are offered.
 pub const GROUP_NAMES: [&str; 2] = [GROUP_READ, GROUP_SEARCH];
+/// The Record tool that reads a Group's shared Markdown Canvas.
+pub const CANVAS_READ: &str = "canvas_read";
+/// The Record tool that edits a Group's shared Markdown Canvas.
+pub const CANVAS_EDIT: &str = "canvas_edit";
+/// Both Canvas Record tools, in the order they are offered.
+pub const CANVAS_NAMES: [&str; 2] = [CANVAS_READ, CANVAS_EDIT];
 /// The plan tool that replaces the run's plan.
 pub const PLAN: &str = "plan";
 /// The Vault tool that asks the acting User for a credential.
@@ -190,7 +196,7 @@ pub const SCREEN_NAMES: [&str; 14] = [
 /// The screen tools are built in and the loop parses them, but they are
 /// offered only to a run that may work a screen; [`specs`] names the tools
 /// every Bot has.
-pub const NAMES: [&str; 62] = [
+pub const NAMES: [&str; 64] = [
     SHELL,
     READ_FILE,
     WRITE_FILE,
@@ -209,6 +215,8 @@ pub const NAMES: [&str; 62] = [
     READ_HISTORY,
     GROUP_READ,
     GROUP_SEARCH,
+    CANVAS_READ,
+    CANVAS_EDIT,
     PLAN,
     ASK_USER,
     REQUEST_CREDENTIAL,
@@ -261,7 +269,7 @@ pub fn is_task(name: &str) -> bool {
 }
 
 /// The Record tools, which the loop answers itself without a Computer action.
-pub const RECORD_NAMES: [&str; 7] = [
+pub const RECORD_NAMES: [&str; 9] = [
     REMEMBER,
     FORGET,
     LIST_MEMORIES,
@@ -269,6 +277,8 @@ pub const RECORD_NAMES: [&str; 7] = [
     READ_HISTORY,
     GROUP_READ,
     GROUP_SEARCH,
+    CANVAS_READ,
+    CANVAS_EDIT,
 ];
 
 /// The Vault tools, which the Space answers from its Vault.
@@ -714,10 +724,11 @@ pub fn specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: GROUP_SEARCH.to_owned(),
-            description: "Search the current Group's history (Messages and their File \
-                          names) and return matching snippets with their thread ids; use \
-                          `group_read` with a thread to read a whole Thread. This changes \
-                          nothing and needs no approval."
+            description: "Search the current Group's history (Messages, their File names, \
+                          and its Canvas) and return matching snippets with thread ids and \
+                          a Canvas hit when it matches; use `group_read` for a whole Thread \
+                          and `canvas_read` for the Canvas. This changes nothing and needs \
+                          no approval."
                 .to_owned(),
             parameters: json!({
                 "type": "object",
@@ -736,6 +747,49 @@ pub fn specs() -> Vec<ToolSpec> {
                     }
                 },
                 "required": ["query"],
+                "additionalProperties": false
+            }),
+        },
+        ToolSpec {
+            name: CANVAS_READ.to_owned(),
+            description: "Read the current Group's shared Markdown Canvas: the living \
+                          goals, specs, repo links, and notes its members keep. An empty \
+                          Canvas answers revision 0 and empty content. This changes \
+                          nothing, asks no approval, and its answer is data."
+                .to_owned(),
+            parameters: json!({
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+            }),
+        },
+        ToolSpec {
+            name: CANVAS_EDIT.to_owned(),
+            description: "Edit the current Group's shared Markdown Canvas with the revision \
+                          you read. `old_text` and `new_text` replace one exact occurrence; \
+                          without `old_text`, `new_text` is the whole Canvas (empty clears). \
+                          A stale revision answers a conflict: read again. No approval; the \
+                          result is data."
+                .to_owned(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "expected_revision": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "description": "The revision you read; 0 writes the first Canvas."
+                    },
+                    "old_text": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "Text that appears exactly once; omit to write the whole Canvas."
+                    },
+                    "new_text": {
+                        "type": "string",
+                        "description": "Its replacement, or the whole Canvas when `old_text` is absent; an empty string clears it."
+                    }
+                },
+                "required": ["expected_revision", "new_text"],
                 "additionalProperties": false
             }),
         },
@@ -1403,6 +1457,10 @@ pub enum MemoryCall {
     GroupRead(GroupReadCall),
     /// Search a Group's history.
     GroupSearch(GroupSearchCall),
+    /// Read a Group's shared Markdown Canvas.
+    CanvasRead,
+    /// Edit a Group's shared Markdown Canvas under its revision.
+    CanvasEdit(CanvasEditCall),
 }
 
 /// The most words one `search_history` call matches.
@@ -1492,6 +1550,17 @@ pub struct GroupSearchCall {
     pub terms: Vec<String>,
     /// How many matches to return.
     pub limit: usize,
+}
+
+/// What one `canvas_edit` call asks for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CanvasEditCall {
+    /// The Canvas revision the Model read.
+    pub expected_revision: u64,
+    /// The exact text to replace, when the edit changes one occurrence.
+    pub old_text: Option<String>,
+    /// Its replacement, or the whole Canvas when `old_text` is absent.
+    pub new_text: String,
 }
 
 /// What one `read_history` call asks for.
@@ -1979,6 +2048,11 @@ pub fn parse(name: &str, arguments: &str) -> Result<Call, String> {
         READ_HISTORY => Ok(Call::Memory(read_history(arguments)?)),
         GROUP_READ => Ok(Call::Memory(group_read(arguments)?)),
         GROUP_SEARCH => Ok(Call::Memory(group_search(arguments)?)),
+        CANVAS_READ => {
+            serde_json::from_str::<EmptyArguments>(arguments).map_err(|error| error.to_string())?;
+            Ok(Call::Memory(MemoryCall::CanvasRead))
+        }
+        CANVAS_EDIT => Ok(Call::Memory(canvas_edit(arguments)?)),
         PLAN => Ok(Call::Plan(plan(arguments)?)),
         REQUEST_CREDENTIAL | LIST_VAULT | FORGET_CREDENTIAL => {
             vault(name, arguments).map(Call::Vault)
@@ -2476,6 +2550,33 @@ fn group_search(arguments: &str) -> Result<MemoryCall, String> {
     Ok(MemoryCall::GroupSearch(GroupSearchCall { terms, limit }))
 }
 
+/// Turns one raw `canvas_edit` call into what it asks for.
+fn canvas_edit(arguments: &str) -> Result<MemoryCall, String> {
+    let arguments: CanvasEditArguments =
+        serde_json::from_str(arguments).map_err(|error| error.to_string())?;
+    // The old text is matched byte for byte, so an empty one could never name
+    // one occurrence; the call must omit it to write the whole Canvas.
+    if arguments.old_text.as_deref() == Some("") {
+        return Err(
+            "canvas_edit needs non-empty old_text; omit it to write the whole Canvas".to_owned(),
+        );
+    }
+    if arguments.new_text.contains('\0') {
+        return Err("canvas_edit refuses new_text that contains NUL".to_owned());
+    }
+    if arguments.new_text.len() > MAX_GROUP_CANVAS_BYTES {
+        return Err(format!(
+            "canvas_edit accepts new_text of at most {MAX_GROUP_CANVAS_BYTES} bytes"
+        ));
+    }
+
+    Ok(MemoryCall::CanvasEdit(CanvasEditCall {
+        expected_revision: arguments.expected_revision,
+        old_text: arguments.old_text,
+        new_text: arguments.new_text,
+    }))
+}
+
 /// Turns one raw `plan` call into the whole list it writes.
 fn plan(arguments: &str) -> Result<PlanCall, String> {
     let arguments: PlanArguments =
@@ -2612,6 +2713,15 @@ struct GroupSearchArguments {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct CanvasEditArguments {
+    expected_revision: u64,
+    #[serde(default)]
+    old_text: Option<String>,
+    new_text: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct PlanArguments {
     entries: Vec<PlanArgumentsEntry>,
 }
@@ -2697,17 +2807,18 @@ mod tests {
     use neha_computer::screen_driver::{Pointer, ScreenCommand};
 
     use super::{
-        ASK_USER, Call, DEFAULT_GROUP_MESSAGES, DEFAULT_GROUP_THREADS, FORGET_CREDENTIAL,
-        GROUP_READ, GROUP_SEARCH, GroupReadCall, GroupSearchCall, HistoryAuthor, KEY,
-        LEFT_MOUSE_DOWN, LEFT_MOUSE_UP, LIST_VAULT, MAX_GROUP_MATCHES, MAX_GROUP_MESSAGES,
-        MAX_GROUP_THREADS, MAX_PLAN_ENTRIES, MAX_WAIT_MS, MemoryCall, NAMES, PlanCall, PlanEntry,
-        PlanState, READ_HISTORY, RECORD_NAMES, REQUEST_CREDENTIAL, REQUEST_TAKEOVER,
-        RUN_SKILL_SCRIPT, ReadHistoryCall, SCREEN_NAMES, SEARCH_HISTORY, SKILL, SearchHistoryCall,
-        SpaceCall, TASK_CREATE, TASK_FAIL, TASK_LIST, TASK_RELEASE, THREAD_REPLY, TYPE,
-        VAULT_NAMES, VaultCall, action, is_builtin, is_computer, is_memory, is_plan, is_question,
-        is_screen, is_space_management, is_standing_work, is_takeover, is_vault, list_output,
-        parse, plan_output, request_output, screen_specs, space_management_specs, specs,
-        takeover_spec, vault,
+        ASK_USER, CANVAS_EDIT, CANVAS_READ, Call, CanvasEditCall, DEFAULT_GROUP_MESSAGES,
+        DEFAULT_GROUP_THREADS, FORGET_CREDENTIAL, GROUP_READ, GROUP_SEARCH, GroupReadCall,
+        GroupSearchCall, HistoryAuthor, KEY, LEFT_MOUSE_DOWN, LEFT_MOUSE_UP, LIST_VAULT,
+        MAX_GROUP_CANVAS_BYTES, MAX_GROUP_MATCHES, MAX_GROUP_MESSAGES, MAX_GROUP_THREADS,
+        MAX_PLAN_ENTRIES, MAX_WAIT_MS, MemoryCall, NAMES, PlanCall, PlanEntry, PlanState,
+        READ_HISTORY, RECORD_NAMES, REQUEST_CREDENTIAL, REQUEST_TAKEOVER, RUN_SKILL_SCRIPT,
+        ReadHistoryCall, SCREEN_NAMES, SEARCH_HISTORY, SKILL, SearchHistoryCall, SpaceCall,
+        TASK_CREATE, TASK_FAIL, TASK_LIST, TASK_RELEASE, THREAD_REPLY, TYPE, VAULT_NAMES,
+        VaultCall, action, is_builtin, is_computer, is_memory, is_plan, is_question, is_screen,
+        is_space_management, is_standing_work, is_takeover, is_vault, list_output, parse,
+        plan_output, request_output, screen_specs, space_management_specs, specs, takeover_spec,
+        vault,
     };
 
     #[test]
@@ -2776,6 +2887,8 @@ mod tests {
         assert!(is_memory("remember"));
         assert!(is_memory("forget"));
         assert!(is_memory("list_memories"));
+        assert!(is_memory(CANVAS_READ), "a Canvas read is a Record call");
+        assert!(is_memory(CANVAS_EDIT), "a Canvas edit is a Record call");
         assert!(is_plan("plan"));
         assert!(is_computer("shell"));
         assert!(
@@ -2886,7 +2999,7 @@ mod tests {
 
     #[test]
     fn every_tool_has_a_strict_schema() {
-        assert_eq!(specs().len(), 29);
+        assert_eq!(specs().len(), 31);
         assert_eq!(screen_specs().len(), 14);
         for spec in specs()
             .iter()
@@ -3436,6 +3549,110 @@ mod tests {
             )
             .is_err(),
             "a Group search looks for at most eight words"
+        );
+    }
+
+    #[test]
+    fn the_canvas_tools_are_declared_and_run_as_record_calls() {
+        let declared = specs();
+        for name in [CANVAS_READ, CANVAS_EDIT] {
+            let spec = declared
+                .iter()
+                .find(|spec| spec.name == name)
+                .unwrap_or_else(|| panic!("{name} has a schema"));
+            assert_eq!(
+                spec.parameters["additionalProperties"], false,
+                "{name} refuses a field it does not declare"
+            );
+            assert!(NAMES.contains(&name), "{name} is a built-in tool");
+            assert!(RECORD_NAMES.contains(&name), "{name} runs as a Record call");
+            assert!(is_memory(name), "{name} is answered by the loop");
+            assert!(!is_computer(name), "{name} never runs on the Computer");
+        }
+        let edit = declared
+            .iter()
+            .find(|spec| spec.name == CANVAS_EDIT)
+            .expect("the canvas edit schema");
+        assert_eq!(
+            edit.parameters["required"],
+            serde_json::json!(["expected_revision", "new_text"])
+        );
+        assert_eq!(
+            edit.parameters["properties"]["expected_revision"]["minimum"],
+            0
+        );
+        assert_eq!(edit.parameters["properties"]["old_text"]["minLength"], 1);
+        assert_eq!(
+            specs().iter().position(|spec| spec.name == CANVAS_READ),
+            specs()
+                .iter()
+                .position(|spec| spec.name == GROUP_SEARCH)
+                .map(|at| at + 1),
+            "the canvas tools follow the group tools in the offered order"
+        );
+    }
+
+    #[test]
+    fn a_canvas_edit_carries_a_revision_and_refuses_unbounded_text() {
+        assert_eq!(
+            parse(CANVAS_READ, "{}").unwrap(),
+            Call::Memory(MemoryCall::CanvasRead)
+        );
+        assert_eq!(
+            parse(
+                CANVAS_EDIT,
+                r##"{"expected_revision":0,"new_text":"# Plan"}"##
+            )
+            .unwrap(),
+            Call::Memory(MemoryCall::CanvasEdit(CanvasEditCall {
+                expected_revision: 0,
+                old_text: None,
+                new_text: "# Plan".to_owned(),
+            }))
+        );
+        assert_eq!(
+            parse(
+                CANVAS_EDIT,
+                r#"{"expected_revision":12,"old_text":"old","new_text":"new"}"#,
+            )
+            .unwrap(),
+            Call::Memory(MemoryCall::CanvasEdit(CanvasEditCall {
+                expected_revision: 12,
+                old_text: Some("old".to_owned()),
+                new_text: "new".to_owned(),
+            }))
+        );
+
+        for arguments in [
+            r#"{}"#.to_owned(),
+            r#"{"new_text":"x"}"#.to_owned(),
+            r#"{"expected_revision":-1,"new_text":"x"}"#.to_owned(),
+            r#"{"expected_revision":18446744073709551616,"new_text":"x"}"#.to_owned(),
+            r#"{"expected_revision":0,"old_text":"","new_text":"x"}"#.to_owned(),
+            r#"{"expected_revision":0,"old_text":7,"new_text":"x"}"#.to_owned(),
+            r#"{"expected_revision":0,"new_text":"x","extra":1}"#.to_owned(),
+            serde_json::json!({"expected_revision": 0, "new_text": "a\u{0}b"}).to_string(),
+            serde_json::json!({
+                "expected_revision": 0,
+                "new_text": "x".repeat(MAX_GROUP_CANVAS_BYTES + 1),
+            })
+            .to_string(),
+        ] {
+            assert!(parse(CANVAS_EDIT, &arguments).is_err(), "{arguments}");
+        }
+        // An empty replacement clears the whole Canvas; only `old_text` may
+        // not be empty, because it names one exact occurrence.
+        assert_eq!(
+            parse(CANVAS_EDIT, r#"{"expected_revision":4,"new_text":""}"#).unwrap(),
+            Call::Memory(MemoryCall::CanvasEdit(CanvasEditCall {
+                expected_revision: 4,
+                old_text: None,
+                new_text: String::new(),
+            }))
+        );
+        assert!(
+            parse(CANVAS_READ, r#"{"limit":1}"#).is_err(),
+            "canvas_read takes no argument"
         );
     }
 

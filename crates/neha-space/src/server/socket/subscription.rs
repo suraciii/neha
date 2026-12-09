@@ -1880,7 +1880,7 @@ const RULES: &[Rule] = &[
     never_run_access,
     every_bot_deletion,
     task_in_a_readable_group,
-    board_attached_to_a_readable_group,
+    group_change_for_readers,
     board_in_its_audience,
     revoked_bot_restriction,
     group_deletion_audience,
@@ -1949,12 +1949,17 @@ fn task_in_a_readable_group(
     )
 }
 
-fn board_attached_to_a_readable_group(
+/// A Group's Board choice and Canvas belong to the Group's record: every
+/// reader of the Group receives it, and no one else does.
+fn group_change_for_readers(
     _account: Id,
     event: &neha::record::Event,
     view: &Visibility,
 ) -> Option<bool> {
-    if event.kind != EventKind::GroupBoardSet {
+    if !matches!(
+        event.kind,
+        EventKind::GroupBoardSet | EventKind::GroupCanvasSaved
+    ) {
         return None;
     }
     let group = event
@@ -3232,6 +3237,7 @@ mod tests {
             EventKind::GroupBotSubscriptionSet,
             EventKind::GroupStateChanged,
             EventKind::GroupBoardSet,
+            EventKind::GroupCanvasSaved,
             EventKind::TaskCreated,
             EventKind::TaskUpdated,
             EventKind::TaskStateChanged,
@@ -4153,6 +4159,7 @@ mod tests {
             EventKind::GroupGrantRevoked,
             EventKind::GroupStateChanged,
             EventKind::GroupBoardSet,
+            EventKind::GroupCanvasSaved,
         ] {
             let event = event(
                 kind,

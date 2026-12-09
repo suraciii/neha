@@ -4733,6 +4733,7 @@ export class FakeCommands {
         // it or names it explicitly here.
         type UnsupportedCommandName =
           | "group_threads_list"
+          | "group_canvas_save"
           | "computer_add"
           | "conversation_list"
           | "mcp_sign_in_finish"

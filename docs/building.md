@@ -1,6 +1,6 @@
 # Building and verification
 
-The Command surface protocol is version 25. `just wire-types` regenerates the browser's wire types from Rust and fails if the committed TypeScript drifts.
+The Command surface protocol is version 26. `just wire-types` regenerates the browser's wire types from Rust and fails if the committed TypeScript drifts.
 
 ## Requirements
 

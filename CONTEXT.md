@@ -319,6 +319,10 @@ _Avoid_: channel member, participant
 A lasting Group authority for one User, one Bot, or Everyone. Group Grants are the Group's only permission authority.
 _Avoid_: membership (as authority), Group access
 
+**Canvas**:
+The one Markdown document a Group keeps for shared goals, specifications, links, and live notes. Users with `Post` or `Manage` and the Group's Bots edit it, every Group reader reads it, and a revision guard stops a stale edit from overwriting a newer one.
+_Avoid_: Group Page, shared document, wiki
+
 **Group Role**:
 One of Read, Post, or Manage. Manage includes Post, and Post includes Read.
 _Avoid_: bitmask, permission level

@@ -1132,6 +1132,11 @@ fn remaining_event_kinds_have_representative_successful_delta_paths() {
         serde_json::json!({"group": group, "board": board}),
     );
     push(
+        EventKind::GroupCanvasSaved,
+        Author::User(owner),
+        serde_json::json!({"group": group, "revision": 1, "content": "notes"}),
+    );
+    push(
         EventKind::TaskStateChanged,
         Author::User(owner),
         serde_json::json!({

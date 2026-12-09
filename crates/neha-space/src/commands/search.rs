@@ -262,6 +262,64 @@ pub(super) async fn search(
         }
     }
 
+    // A Group's Canvas is part of its record: a reader finds the words in the
+    // live document too. A File narrowing names Messages and Files alone, and
+    // a Bot narrowing names that Bot, so neither reads a Canvas.
+    if !arguments.file && scoped_bot.is_none() {
+        let mut matched = state
+            .groups
+            .values()
+            .filter(|group| state.reads_group(group.id, viewer).is_some())
+            .filter(|group| arguments.chat.is_none_or(|named| named == group.id))
+            .filter(|group| {
+                group.canvas.as_ref().is_some_and(|canvas| {
+                    in_range(canvas.updated_at)
+                        && crate::search::fold_search_text(&canvas.content).contains(&needle)
+                })
+            })
+            .collect::<Vec<_>>();
+        matched.sort_by(|left, right| {
+            let left_canvas = left
+                .canvas
+                .as_ref()
+                .expect("a matched Group holds a Canvas");
+            let right_canvas = right
+                .canvas
+                .as_ref()
+                .expect("a matched Group holds a Canvas");
+            right_canvas
+                .updated_at
+                .cmp(&left_canvas.updated_at)
+                .then_with(|| left.id.cmp(&right.id))
+        });
+        let more = matched.len() > limit;
+        matched.truncate(limit);
+        let results = matched
+            .into_iter()
+            .filter_map(|group| {
+                let canvas = group.canvas.as_ref()?;
+                let snippet = search_snippet(&canvas.content, &needle)?;
+                Some(SearchResult {
+                    id: group.id,
+                    place: Some(group.id),
+                    message: None,
+                    title: Some(group.name.clone()),
+                    snippet: Some(snippet),
+                    author: Some(canvas.updated_by),
+                    acting: None,
+                    at: Some(canvas.updated_at),
+                })
+            })
+            .collect::<Vec<_>>();
+        if !results.is_empty() {
+            groups.push(SearchGroup {
+                kind: SearchKind::Canvas,
+                results,
+                more,
+            });
+        }
+    }
+
     Ok(SearchResults { groups })
 }
 

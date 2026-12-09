@@ -1,0 +1,105 @@
+import { describe, expect, it, vi } from "vitest";
+import type { Group, RecordEvent } from "@/shared/api";
+import { applyGroupBoardEvent, type GroupEventHost } from "./groupEvents";
+
+function group(): Group {
+  return {
+    id: "g1",
+    owner: "u1",
+    name: "Launch",
+    created: "2026-01-01T00:00:00.000Z",
+    members: [{ member: { kind: "user", id: "u1" } }],
+    status: "idle",
+    active_runs: [],
+  };
+}
+
+function host(initial: Group[], active = initial[0] ?? null) {
+  let groups = initial;
+  let activeGroup = active;
+  const write = vi.fn((next: Group[], nextActive?: Group) => {
+    groups = next;
+    if (nextActive !== undefined) activeGroup = nextActive;
+  });
+  const refreshGroups = vi.fn();
+  const stub: GroupEventHost = {
+    read: () => ({ groups, activeGroup }),
+    write,
+    refreshGroups,
+    forgetGroup: vi.fn(),
+    backToList: vi.fn(),
+    accountId: () => "u1",
+    taskChanged: vi.fn(),
+  };
+  return { host: stub, write, refreshGroups, active: () => activeGroup };
+}
+
+function canvasEvent(data: Record<string, unknown>): RecordEvent {
+  return {
+    seq: "7",
+    kind: "neha.group.canvas_saved",
+    version: 1,
+    at: "2026-01-02T09:00:00.000Z",
+    author: { kind: "user", id: "u2" },
+    data,
+  };
+}
+
+describe("Group Canvas events", () => {
+  it("updates the matching Group and the active Group from a save", () => {
+    const initial = group();
+    const world = host([initial]);
+    const taken = applyGroupBoardEvent(
+      world.host,
+      canvasEvent({ group: "g1", revision: 3, content: "# Plan" }),
+    );
+    expect(taken).toBe(true);
+    expect(world.write).toHaveBeenCalledTimes(1);
+    const [groups, active] = world.write.mock.calls[0]!;
+    expect(groups[0]?.canvas).toEqual({
+      revision: 3,
+      content: "# Plan",
+      updated_at: "2026-01-02T09:00:00.000Z",
+      updated_by: { kind: "user", id: "u2" },
+    });
+    expect(active?.canvas?.revision).toBe(3);
+    expect(active?.canvas_present).toBe(true);
+    expect(world.refreshGroups).not.toHaveBeenCalled();
+  });
+
+  it("marks a cleared Canvas absent while keeping its revision", () => {
+    const world = host([
+      {
+        ...group(),
+        canvas: {
+          revision: 2,
+          content: "# Old",
+          updated_at: "2026-01-02T08:00:00.000Z",
+          updated_by: { kind: "user", id: "u1" },
+        },
+        canvas_present: true,
+      },
+    ]);
+    const taken = applyGroupBoardEvent(
+      world.host,
+      canvasEvent({ group: "g1", revision: 3, content: "" }),
+    );
+    expect(taken).toBe(true);
+    const [groups, active] = world.write.mock.calls[0]!;
+    expect(groups[0]?.canvas?.revision).toBe(3);
+    expect(groups[0]?.canvas?.content).toBe("");
+    expect(groups[0]?.canvas_present).toBe(false);
+    expect(active?.canvas_present).toBe(false);
+  });
+
+  it("re-reads the roster when the saved Group is unknown", () => {
+    const world = host([group()]);
+    const taken = applyGroupBoardEvent(
+      world.host,
+      canvasEvent({ group: "g2", revision: 1, content: "hello" }),
+    );
+    expect(taken).toBe(true);
+    expect(world.refreshGroups).toHaveBeenCalled();
+    expect(world.write).not.toHaveBeenCalled();
+  });
+});

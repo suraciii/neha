@@ -587,7 +587,19 @@ group: string,
 /**
  * The Board, or none.
  */
-board?: string | null, } } | { "name": "chat_open", "args": { 
+board?: string | null, } } | { "name": "group_canvas_save", "args": { 
+/**
+ * The Group.
+ */
+group: string, 
+/**
+ * The revision the caller read; `0` writes the first Canvas.
+ */
+expected_revision: number, 
+/**
+ * The whole Canvas, as Markdown; an empty string clears it.
+ */
+content: string, } } | { "name": "chat_open", "args": { 
 /**
  * The Bot.
  */
@@ -2236,7 +2248,8 @@ export type Search = {
  */
 query: string, 
 /**
- * Only this Chat's or Group's Messages and Files, when named.
+ * Only this Chat's or Group's Messages and Files, or this Group's Canvas,
+ * when named.
  */
 chat?: string | null, 
 /**
@@ -2280,7 +2293,7 @@ more: boolean, };
 /**
  * The kind of thing a search matched.
  */
-export type SearchKind = "message" | "file" | "bot" | "group";
+export type SearchKind = "message" | "file" | "bot" | "group" | "canvas";
 
 /**
  * One match, and the place to open it.
@@ -2742,4 +2755,4 @@ hint?: string | null,
 bots?: VaultBots | null, };
 
 /** The protocol version this client states in its hello frame. */
-export const PROTOCOL_VERSION = 25;
+export const PROTOCOL_VERSION = 26;

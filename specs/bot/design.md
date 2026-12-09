@@ -402,7 +402,9 @@ A Subagent reads the parent's Chat or Group under the same boundary and is offer
 | --- | --- | --- |
 | `group_read` | `limit`, `before` | The Group's Threads, newest activity first, with author, time, preview, reply count, and Task when one exists |
 | `group_read` | `thread`, `limit`, `before` | One Thread's Messages oldest first, a Board Task's work log included |
-| `group_search` | `query`, `limit` | Messages of the Run's Group that hold every query word, or a File name |
+| `group_search` | `query`, `limit` | Message text, a File name, or the Canvas text of the Run's Group that holds every query word |
+| `canvas_read` | — | The Group's Canvas revision, last writer, time, and Markdown |
+| `canvas_edit` | `expected_revision`, `old_text`, `new_text` | The Canvas, with one exact unique occurrence replaced or the whole text written |
 
 A Group context tool reads the live cursor: a Message recorded while the Run works is readable. The call rechecks `reads_group` for the Acting User and the Bot's Group role, so a removed member reads nothing.
 
@@ -410,7 +412,11 @@ A call's answer is one `neha.memory.answered` Event that changes no Memory entry
 
 A Chat Run is offered neither tool. A Subagent reads the parent's Group under the same boundary and is offered both tools.
 
-The static Group guidance names both tools and carries no Group text. A Group change therefore leaves the prompt prefix stable.
+`group_search` reports a Canvas hit beside its Message matches when every query word appears there. The hit names the Canvas revision and a snippet; the Bot reads or edits it with the Canvas tools.
+
+`canvas_read` and `canvas_edit` follow the same boundary. An edit MUST name `expected_revision`; a stale revision, an `old_text` that does not appear exactly once, or content over 64 KiB is a tool result and changes nothing. A Subagent is offered `canvas_read` only.
+
+The static Group guidance names the Group context and Canvas tools and carries no Group text or revision. A Group change therefore leaves the prompt prefix stable.
 
 ### Pruning and compaction
 

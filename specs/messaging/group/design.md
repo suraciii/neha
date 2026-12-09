@@ -50,9 +50,26 @@ A replayed Bot member starts with the `mentions` Group subscription; the legacy 
 | `neha.group.member_added` | Authority | Group, User or Bot member, adder |
 | `neha.group.member_removed` | Authority | Group, User or Bot member, remover |
 | `neha.group.deleted` | Authority | Group, deleting owner, former member ids, `was_public` |
+| `neha.group.canvas_saved` | Authority | Group, revision, Markdown content |
 | `neha.bot.deleted` | Authority | Bot, deleting owner, affected Group ids |
 
 `neha.message.added` keeps its legacy `run` field for old records and adds `runs`, `mentions`, `all_bots`, and `reply_to` for new records. `neha.run.queued` adds `settles_command`, which defaults true for old records; new Chat sends write false and settle at the Message's append.
+
+## Canvas
+
+The Canvas is one value in the Group projection: revision, Markdown content, the time, and the last writer. The content is inline in the Event and at most 64 KiB; no Blob, table, or HTTP route holds it.
+
+A Group list carries `canvas_present` and no body, so many Groups fit one response; `group_show` reads the body when a reader opens the Canvas.
+
+A save Event carries revision N when the projection holds N - 1, and the first save is 1. The command and the Bot tool take the Group lock, compare `expected_revision` with the projected revision, and append only when they match; the apply refuses any other revision.
+
+A User save is authored by the User; a Bot save is authored by the Bot with the Acting User. Both are Authority Events.
+
+A stale expected revision is a Conflict that names the current revision and last writer. A Bot tool returns that as its result, and the client reloads instead of overwriting.
+
+The Event reaches every Group reader. Search matches the Canvas text under the same `reads_group` rule, so a reader who loses `Read` loses the Canvas with the rest of the Group content.
+
+`group_search` returns a Canvas hit beside its Message matches when every query word appears in it. The hit names the revision, the last writer, and a snippet.
 
 ## Address and route
 
@@ -132,7 +149,11 @@ A Group Run replays only the Messages in its Thread. A compaction with a `thread
 
 A Run's snapshot tools read the Group at its start cursor. `group_read` and `group_search` read the same Group at the live cursor and MAY name any Thread the Run could see; each answer is recorded like a Record tool answer and rechecks the Group Grants.
 
-Neither tool adds an Event kind, table, or Command. A Chat Run is offered neither.
+`group_read` and `group_search` add no Event kind, table, or Command. A Chat Run is offered neither.
+
+`canvas_read` and `canvas_edit` are Record operations bound to the Run's Group. The edit takes the Group lock, compares `expected_revision`, and appends `neha.group.canvas_saved` with its answer; a stale revision writes nothing. A Subagent is offered the read only.
+
+The static Group guidance names the Canvas tools and carries no Canvas text or revision, so an edit never changes the prompt prefix.
 
 ## Versions
 

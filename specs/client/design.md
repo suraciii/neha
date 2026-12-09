@@ -362,7 +362,7 @@ The Library holds no new record. Its pins are a client preference keyed by accou
 
 ## Group view preference
 
-The client stores each Group's selected `Stream`, `Threads`, or `Board` view in localStorage, keyed by Space and Group. The default is `Stream`. The preference sends no command and creates no Record.
+The client stores each Group's selected `Stream`, `Threads`, `Board`, or `Canvas` view in localStorage, keyed by Space and Group. The default is `Stream`. The preference sends no command and creates no Record.
 
 ## Stylesheets and icon assets
 

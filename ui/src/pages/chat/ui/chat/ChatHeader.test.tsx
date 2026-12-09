@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { Account, Approval, Bot, Chat, ChatStatus, Commands } from "@/shared/api";
+import type { Account, Approval, Bot, Chat, ChatStatus, Commands, Group } from "@/shared/api";
 import { setLocale, t } from "@/shared/i18n";
 import { closeShortcutLayer, shortcutLayerCount } from "@/shared/lib/shortcuts";
 import ChatHeader from "./ChatHeader";
@@ -77,6 +77,9 @@ function header(
     busy?: boolean;
     canStop?: boolean;
     canJump?: boolean;
+    group?: Group;
+    groupView?: HeaderProps["groupView"];
+    onGroupView?: HeaderProps["onGroupView"];
   } = {},
 ) {
   const command = vi.fn(async (name: string, args?: { subagent?: string }) => {
@@ -105,13 +108,14 @@ function header(
   const [conversationId, setConversationId] = createSignal("h1");
   const viewer = options.account ?? account;
   const shownChat = { ...chat, background: options.background ?? chat.background };
+  const onGroupView = options.onGroupView ?? vi.fn();
   const base = {
     account: viewer,
     users: [],
     bots: [bot],
     bot,
     chat: shownChat,
-    group: null,
+    group: options.group ?? null,
     computer: null,
     localComputerId: null,
     busy: options.busy ?? false,
@@ -126,8 +130,8 @@ function header(
     canJumpToWait: () => options.canJump ?? true,
     onOpenMembers: vi.fn(),
     onGroupAction: vi.fn(),
-    groupView: "stream" as const,
-    onGroupView: vi.fn(),
+    groupView: options.groupView ?? ("stream" as const),
+    onGroupView,
     messages: [],
     commands,
     threadRequest: null,
@@ -166,7 +170,7 @@ function header(
       />
     );
   };
-  return { ...render(Harness), command, setConversationId };
+  return { ...render(Harness), command, setConversationId, onGroupView };
 }
 
 afterEach(() => {
@@ -356,5 +360,69 @@ describe("ChatHeader state precedence", () => {
     expect(failed.textContent).toContain("Failed");
     expect(view.container.querySelector(".chat__attention")).toBeNull();
     expect(view.container.querySelector(".chat__state:not(.chat__state--failed)")).toBeNull();
+  });
+});
+
+describe("ChatHeader Group Canvas tab", () => {
+  const group = (content?: string, present?: boolean): Group => ({
+    id: "g1",
+    owner: "u1",
+    name: "Launch",
+    created: "2026-01-01T00:00:00.000Z",
+    members: [{ member: { kind: "user", id: "u1" } }],
+    status: "idle",
+    active_runs: [],
+    ...(content === undefined
+      ? {}
+      : {
+          canvas: {
+            revision: 2,
+            content,
+            updated_at: "2026-01-02T09:00:00.000Z",
+            updated_by: { kind: "user" as const, id: "u1" },
+          },
+        }),
+    ...(present === undefined ? {} : { canvas_present: present }),
+  });
+
+  it("adds the fourth tab with its panel, selection, and a dot only for a present Canvas", () => {
+    const plain = header({ group: group() });
+    const tab = element<HTMLButtonElement>(plain.container, "#group-view-canvas");
+    expect(tab.getAttribute("role")).toBe("tab");
+    expect(tab.getAttribute("aria-controls")).toBe("group-canvas-panel");
+    expect(tab.getAttribute("aria-selected")).toBe("false");
+    expect(tab.textContent).toBe("Canvas");
+    expect(tab.querySelector(".chat__group-view-dot")).toBeNull();
+
+    // A list names presence instead of carrying the body; a live Group may
+    // still hold the body before its list entry catches up.
+    expect(
+      header({ group: group(undefined, true) }).container.querySelector(
+        "#group-view-canvas .chat__group-view-dot",
+      ),
+    ).toBeTruthy();
+    expect(
+      header({ group: group("# Notes", true) }).container.querySelector(
+        "#group-view-canvas .chat__group-view-dot",
+      ),
+    ).toBeTruthy();
+    // A cleared Canvas is a real revision, but it has nothing to mark.
+    const cleared = header({ group: group("", false) });
+    expect(cleared.container.querySelector("#group-view-canvas .chat__group-view-dot")).toBeNull();
+    expect(
+      header({ group: group(undefined, false) }).container.querySelector(
+        "#group-view-canvas .chat__group-view-dot",
+      ),
+    ).toBeNull();
+
+    const selected = header({
+      group: group("# Notes", true),
+      groupView: "canvas",
+      onGroupView: vi.fn(),
+    });
+    const chosen = element<HTMLButtonElement>(selected.container, "#group-view-canvas");
+    expect(chosen.getAttribute("aria-selected")).toBe("true");
+    flush(() => fireEvent.click(chosen));
+    expect(selected.onGroupView).toHaveBeenCalledWith("canvas");
   });
 });

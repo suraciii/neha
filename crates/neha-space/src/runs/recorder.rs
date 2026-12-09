@@ -294,6 +294,22 @@ impl RunLog<'_> {
         self.record_with_vault(drafts, Vec::new()).await
     }
 
+    /// Appends events at one explicit time.
+    ///
+    /// A Canvas edit states the time its answer names, so the recorded save
+    /// and the answer the Model read carry the same instant.
+    pub(crate) async fn append_at(
+        &self,
+        drafts: Vec<EventDraft>,
+        at: neha::time::Timestamp,
+    ) -> Result<(), LoopError> {
+        let command = Id::new();
+        self.record(
+            AppendRequest::new(command, format!("run.record:{command}"), drafts).with_at(at),
+        )
+        .await
+    }
+
     /// Records a Handoff from this Run to another Bot in the same Thread.
     pub(crate) async fn thread_reply(
         &self,
@@ -1492,6 +1508,11 @@ impl Recorder for RunRecorder<'_> {
         call: &LoopCall,
         request: &MemoryCall,
     ) -> Result<ToolOutput, LoopError> {
+        // A Canvas call reads or writes the Group's shared document, which the
+        // record already holds; it never plans a memory write.
+        if matches!(request, MemoryCall::CanvasRead | MemoryCall::CanvasEdit(_)) {
+            return crate::runs::canvas::answer(&self.log, step, call, request).await;
+        }
         // The history and Group tools read the record instead of writing
         // memory, and their answer needs the record reader, not the write
         // lock.

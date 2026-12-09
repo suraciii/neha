@@ -34,9 +34,10 @@ mod data {
         TaskUpdated,
     };
     pub use group::{
-        GroupBoardSet, GroupBotSubscription, GroupBotSubscriptionSet, GroupCreated, GroupDeleted,
-        GroupGrantRevoked, GroupGrantSet, GroupMemberAdded, GroupMemberRef, GroupMemberRemoved,
-        GroupPrincipal, GroupRole, GroupStateChanged,
+        GroupBoardSet, GroupBotSubscription, GroupBotSubscriptionSet, GroupCanvasSaved,
+        GroupCreated, GroupDeleted, GroupGrantRevoked, GroupGrantSet, GroupMemberAdded,
+        GroupMemberRef, GroupMemberRemoved, GroupPrincipal, GroupRole, GroupStateChanged,
+        MAX_GROUP_CANVAS_BYTES,
     };
     pub use question::{
         QuestionDecided, QuestionDecision, QuestionExpired, QuestionInput, QuestionRequested,
@@ -66,21 +67,22 @@ use data::decode_approval_requested;
 pub use data::{
     ActionFinished, ActionStarted, ActionStatus, ApprovalDecided, ApprovalExpired, ApprovalReason,
     ApprovalRequested, ApprovalScope, BoardCreated, BoardDeleted, BoardUpdated, Caution,
-    CredentialExpired, GroupBoardSet, GroupBotSubscription, GroupBotSubscriptionSet, GroupCreated,
-    GroupDeleted, GroupGrantRevoked, GroupGrantSet, GroupMemberAdded, GroupMemberRef,
-    GroupMemberRemoved, GroupPrincipal, GroupRole, GroupStateChanged, MAX_PLAN_ENTRIES,
-    MAX_PLAN_TITLE_BYTES, MAX_RESUME_INSTRUCTION_BYTES, MAX_STANDING_NAME_BYTES,
-    MAX_STANDING_PROMPT_BYTES, MAX_TAKEOVER_TEXT_BYTES, MIN_STANDING_INTERVAL_SECONDS, PlanEntry,
-    PlanState, QuestionDecided, QuestionDecision, QuestionExpired, QuestionInput,
-    QuestionRequested, RecordedCall, RunAccess, RunContext, RunFinished, RunOrigin, RunPlanned,
-    RunQueued, RunReply, RunResumeReason, RunResumed, RunStarted, RunStatus, RunSteered, RunStep,
-    RunWaitReason, RunWaiting, ScreenControl, ScreenControlAction, ShellOutput, SkippedCall,
-    StandingDaily, StandingMonthly, StandingOutcome, StandingSchedule, StandingSkipReason,
-    StandingTrigger, StandingWatch, StandingWeekday, StandingWeekly, StandingWorkAdded,
-    StandingWorkAutoPaused, StandingWorkFingerprint, StandingWorkFired, StandingWorkRemoved,
-    StandingWorkStopped, StandingWorkUpdate, SubagentAnswered, TakeoverAnswer, TaskCreated,
-    TaskState, TaskStateChanged, TaskUpdated, VaultAnswered, VaultDeclined, VaultRemoved,
-    VaultRequested, VaultSaved, VaultUpdated, VaultUsed, parse_standing_time,
+    CredentialExpired, GroupBoardSet, GroupBotSubscription, GroupBotSubscriptionSet,
+    GroupCanvasSaved, GroupCreated, GroupDeleted, GroupGrantRevoked, GroupGrantSet,
+    GroupMemberAdded, GroupMemberRef, GroupMemberRemoved, GroupPrincipal, GroupRole,
+    GroupStateChanged, MAX_GROUP_CANVAS_BYTES, MAX_PLAN_ENTRIES, MAX_PLAN_TITLE_BYTES,
+    MAX_RESUME_INSTRUCTION_BYTES, MAX_STANDING_NAME_BYTES, MAX_STANDING_PROMPT_BYTES,
+    MAX_TAKEOVER_TEXT_BYTES, MIN_STANDING_INTERVAL_SECONDS, PlanEntry, PlanState, QuestionDecided,
+    QuestionDecision, QuestionExpired, QuestionInput, QuestionRequested, RecordedCall, RunAccess,
+    RunContext, RunFinished, RunOrigin, RunPlanned, RunQueued, RunReply, RunResumeReason,
+    RunResumed, RunStarted, RunStatus, RunSteered, RunStep, RunWaitReason, RunWaiting,
+    ScreenControl, ScreenControlAction, ShellOutput, SkippedCall, StandingDaily, StandingMonthly,
+    StandingOutcome, StandingSchedule, StandingSkipReason, StandingTrigger, StandingWatch,
+    StandingWeekday, StandingWeekly, StandingWorkAdded, StandingWorkAutoPaused,
+    StandingWorkFingerprint, StandingWorkFired, StandingWorkRemoved, StandingWorkStopped,
+    StandingWorkUpdate, SubagentAnswered, TakeoverAnswer, TaskCreated, TaskState, TaskStateChanged,
+    TaskUpdated, VaultAnswered, VaultDeclined, VaultRemoved, VaultRequested, VaultSaved,
+    VaultUpdated, VaultUsed, parse_standing_time,
 };
 
 #[path = "record/data/mcp.rs"]
@@ -244,6 +246,7 @@ impl EventKind {
             | Self::GroupGrantRevoked
             | Self::GroupBotSubscriptionSet
             | Self::GroupBoardSet
+            | Self::GroupCanvasSaved
             | Self::BoardCreated
             | Self::BoardUpdated
             | Self::BoardDeleted
@@ -404,6 +407,8 @@ pub enum EventData {
     GroupStateChanged(GroupStateChanged),
     /// A Group chose its Board.
     GroupBoardSet(GroupBoardSet),
+    /// A Group saved its shared Canvas.
+    GroupCanvasSaved(GroupCanvasSaved),
     /// A Task was created.
     TaskCreated(TaskCreated),
     /// A Task's attributes changed.
@@ -687,6 +692,11 @@ impl EventKind {
             Self::GroupBotSubscriptionSet => EventData::GroupBotSubscriptionSet(decode(data)?),
             Self::GroupStateChanged => EventData::GroupStateChanged(decode(data)?),
             Self::GroupBoardSet => EventData::GroupBoardSet(decode(data)?),
+            Self::GroupCanvasSaved => {
+                let data: GroupCanvasSaved = decode(data)?;
+                data.validate()?;
+                EventData::GroupCanvasSaved(data)
+            }
             Self::TaskCreated => EventData::TaskCreated(decode(data)?),
             Self::TaskUpdated => EventData::TaskUpdated(decode(data)?),
             Self::TaskStateChanged => EventData::TaskStateChanged(decode(data)?),
@@ -973,6 +983,16 @@ impl EventKind {
                 }
             }
             Self::GroupStateChanged => {}
+            // A Canvas save is written by a person's command as the User, or
+            // by a Group Bot's tool as the Bot on the acting User's behalf.
+            Self::GroupCanvasSaved => {
+                if !matches!(
+                    (author, acting),
+                    (Author::User(_), None) | (Author::Bot(_), Some(_))
+                ) {
+                    return Err(EventDataError::Author);
+                }
+            }
             Self::TaskCreated | Self::TaskUpdated | Self::TaskStateChanged => {
                 if !matches!(
                     (author, acting),

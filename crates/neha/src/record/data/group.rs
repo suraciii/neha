@@ -7,6 +7,9 @@ use serde::{Deserialize, Serialize};
 use crate::id::Id;
 use crate::record::EventDataError;
 
+/// The largest Group Canvas this version accepts, in UTF-8 bytes.
+pub const MAX_GROUP_CANVAS_BYTES: usize = 64 * 1024;
+
 /// A User or Bot member of a Group.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
@@ -222,6 +225,45 @@ pub struct GroupBoardSet {
     pub board: Option<Id>,
 }
 
+/// The data of `neha.group.canvas_saved`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct GroupCanvasSaved {
+    /// The Group.
+    pub group: Id,
+    /// The revision this save writes; it starts at 1 and only grows.
+    pub revision: u64,
+    /// The whole Canvas, as Markdown; an empty string clears it.
+    pub content: String,
+}
+
+impl GroupCanvasSaved {
+    /// Checks the revision and the content bound.
+    ///
+    /// The projection still refuses a revision that is not the next one; this
+    /// only keeps a save the record could never accept out of the record.
+    pub fn validate(&self) -> Result<(), EventDataError> {
+        if self.revision == 0 {
+            return Err(EventDataError::Data(
+                "a Canvas revision starts at 1".to_owned(),
+            ));
+        }
+        if self.content.len() > MAX_GROUP_CANVAS_BYTES {
+            return Err(EventDataError::Data(format!(
+                "a Canvas holds at most {MAX_GROUP_CANVAS_BYTES} bytes"
+            )));
+        }
+        if self.content.contains('\0') {
+            return Err(EventDataError::Data(
+                "a Canvas cannot contain NUL".to_owned(),
+            ));
+        }
+
+        Ok(())
+    }
+}
+
 /// The data of the wire-only `neha.group.state_changed` projection.
 #[derive(Clone, Debug, PartialEq, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
@@ -260,5 +302,39 @@ mod tests {
         ] {
             assert_eq!(kind.class(), EventClass::Authority);
         }
+    }
+
+    #[test]
+    fn a_canvas_save_is_bounded_and_round_trips() {
+        let group = Id::new();
+        let saved = GroupCanvasSaved {
+            group,
+            revision: 1,
+            content: "## Goals\n\n- ship it".to_owned(),
+        };
+        assert!(saved.validate().is_ok());
+        let value = serde_json::to_value(&saved).unwrap();
+        assert_eq!(
+            value,
+            serde_json::json!({
+                "group": group,
+                "revision": 1,
+                "content": "## Goals\n\n- ship it",
+            })
+        );
+        assert_eq!(
+            serde_json::from_value::<GroupCanvasSaved>(value).unwrap(),
+            saved
+        );
+
+        let mut invalid = saved.clone();
+        invalid.revision = 0;
+        assert!(invalid.validate().is_err(), "a revision starts at 1");
+        let mut invalid = saved.clone();
+        invalid.content = "x".repeat(MAX_GROUP_CANVAS_BYTES + 1);
+        assert!(invalid.validate().is_err(), "the Canvas is bounded");
+        let mut invalid = saved;
+        invalid.content = "the plan\0hidden".to_owned();
+        assert!(invalid.validate().is_err(), "the Canvas holds no NUL");
     }
 }

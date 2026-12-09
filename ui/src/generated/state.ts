@@ -447,6 +447,27 @@ response_mode: BotResponseMode,
 usage: BotUsage, };
 
 /**
+ * A Group's shared Markdown Canvas.
+ */
+export type CanvasView = { 
+/**
+ * The revision the Canvas was saved as; it starts at 1.
+ */
+revision: number, 
+/**
+ * The Markdown content; an empty string is a cleared Canvas.
+ */
+content: string, 
+/**
+ * When the save was recorded.
+ */
+updated_at: string, 
+/**
+ * Who saved it.
+ */
+updated_by: Author, };
+
+/**
  * A Chat in the caller's roster, with the Bot identity needed to read it.
  */
 export type ChatListEntry = { 
@@ -745,7 +766,15 @@ board_id?: string,
 /**
  * Subagents working in any Thread of this Group.
  */
-background?: Array<SubagentView>, };
+background?: Array<SubagentView>, 
+/**
+ * The Group's shared Markdown Canvas, once one was saved.
+ */
+canvas?: CanvasView, 
+/**
+ * Whether a non-empty Canvas exists, for a list that carries no body.
+ */
+canvas_present?: boolean, };
 
 /**
  * One entry of a Bot's memory.

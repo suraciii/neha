@@ -4,7 +4,10 @@ use std::sync::Arc;
 
 use neha::error::ErrorCode;
 use neha::id::Id;
-use neha::record::{Author, Event, EventDraft, EventKind, PageAccess};
+use neha::record::{
+    Author, Event, EventDraft, EventKind, GroupPrincipal, GroupRole, MAX_GROUP_CANVAS_BYTES,
+    PageAccess,
+};
 use neha::seq::Seq;
 use neha::surface::{
     CommandCall, GroupCreate, RunItemDetail, RunItemTarget, RunList, RunTrace, Search,
@@ -121,11 +124,20 @@ impl Fixture {
     }
 
     async fn command(&self, user: &User, command: CommandCall) -> Result<Outcome, ApiError> {
+        self.command_with_id(user, Id::new(), command).await
+    }
+
+    async fn command_with_id(
+        &self,
+        user: &User,
+        command_id: Id,
+        command: CommandCall,
+    ) -> Result<Outcome, ApiError> {
         crate::commands::execute(
             &self.running().command_context(),
             &user.account,
             &user.session,
-            Id::new(),
+            command_id,
             command,
         )
         .await
@@ -4097,5 +4109,242 @@ async fn postgres_standing_history_command_contract() {
         return;
     };
     standing_history_command_contract(&fixture).await;
+    fixture.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_group_canvas_saves_under_its_revision_and_reads_through_group_show() {
+    let fixture = Fixture::sqlite().await;
+    let base = base(&fixture).await;
+
+    // A Post member writes the first Canvas without being the owner.
+    let saved = fixture
+        .command_ok(
+            &base.member,
+            CommandCall::GroupCanvasSave {
+                group: base.group,
+                expected_revision: 0,
+                content: "# Plan\n\n- ship".to_owned(),
+            },
+        )
+        .await;
+    assert_eq!(saved["revision"], 1);
+    assert_eq!(saved["content"], "# Plan\n\n- ship");
+    assert_eq!(saved["updated_by"]["kind"], "user");
+    assert_eq!(saved["updated_by"]["id"], json!(base.member.account.id));
+    assert!(saved["updated_at"].is_string(), "the save states its time");
+
+    let shown = fixture
+        .command_ok(&base.owner, CommandCall::GroupShow { group: base.group })
+        .await;
+    assert_eq!(shown["canvas"]["revision"], 1);
+    assert_eq!(shown["canvas"]["content"], "# Plan\n\n- ship");
+
+    let next = fixture
+        .command_ok(
+            &base.member,
+            CommandCall::GroupCanvasSave {
+                group: base.group,
+                expected_revision: 1,
+                content: "# Plan\n\n- ship it".to_owned(),
+            },
+        )
+        .await;
+    assert_eq!(next["revision"], 2);
+
+    // Clearing is a save like any other: the empty Canvas keeps a revision.
+    let cleared = fixture
+        .command_ok(
+            &base.member,
+            CommandCall::GroupCanvasSave {
+                group: base.group,
+                expected_revision: 2,
+                content: String::new(),
+            },
+        )
+        .await;
+    assert_eq!(cleared["revision"], 3);
+    assert_eq!(cleared["content"], "");
+    let shown = fixture
+        .command_ok(&base.owner, CommandCall::GroupShow { group: base.group })
+        .await;
+    assert_eq!(shown["canvas"]["revision"], 3);
+    assert_eq!(shown["canvas"]["content"], "");
+
+    fixture.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_group_canvas_write_requires_post_and_a_current_revision() {
+    let fixture = Fixture::sqlite().await;
+    let base = base(&fixture).await;
+    fixture
+        .command_ok(
+            &base.owner,
+            CommandCall::GroupGrantSet {
+                group: base.group,
+                principal: GroupPrincipal::User {
+                    id: base.member.account.id,
+                },
+                role: GroupRole::Read,
+            },
+        )
+        .await;
+
+    // Read is not Post: a read-only member cannot save.
+    let refused = fixture
+        .command(
+            &base.member,
+            CommandCall::GroupCanvasSave {
+                group: base.group,
+                expected_revision: 0,
+                content: "read-only".to_owned(),
+            },
+        )
+        .await
+        .err()
+        .expect("a read-only member cannot save the Canvas");
+    assert_eq!(refused.code(), ErrorCode::Forbidden, "{refused:?}");
+
+    // An outsider learns nothing about a private Group: both the existing
+    // Group and an unknown one answer NotFound.
+    let outsider = join(&fixture, "Eve").await;
+    for group in [base.group, Id::new()] {
+        let refused = fixture
+            .command(
+                &outsider,
+                CommandCall::GroupCanvasSave {
+                    group,
+                    expected_revision: 0,
+                    content: "outside".to_owned(),
+                },
+            )
+            .await
+            .err()
+            .expect("an outsider cannot save the Canvas");
+        assert_eq!(refused.code(), ErrorCode::NotFound, "{refused:?}");
+    }
+
+    fixture
+        .command_ok(
+            &base.owner,
+            CommandCall::GroupCanvasSave {
+                group: base.group,
+                expected_revision: 0,
+                content: "one".to_owned(),
+            },
+        )
+        .await;
+    let before_conflict = fixture
+        .running()
+        .test_fields()
+        .store
+        .last_seq()
+        .await
+        .unwrap();
+    let conflict = fixture
+        .command(
+            &base.owner,
+            CommandCall::GroupCanvasSave {
+                group: base.group,
+                expected_revision: 0,
+                content: "two".to_owned(),
+            },
+        )
+        .await
+        .err()
+        .expect("a stale revision is refused");
+    assert_eq!(conflict.code(), ErrorCode::Conflict, "{conflict:?}");
+    let message = conflict.to_string();
+    assert!(message.contains("revision 1"), "{message}");
+    assert!(message.contains("updated_by user"), "{message}");
+    assert_eq!(
+        fixture
+            .running()
+            .test_fields()
+            .store
+            .last_seq()
+            .await
+            .unwrap(),
+        before_conflict,
+        "a refused save records no event"
+    );
+
+    let large = "x".repeat(MAX_GROUP_CANVAS_BYTES + 1);
+    for content in [large, "a\0b".to_owned()] {
+        let refused = fixture
+            .command(
+                &base.owner,
+                CommandCall::GroupCanvasSave {
+                    group: base.group,
+                    expected_revision: 1,
+                    content,
+                },
+            )
+            .await
+            .err()
+            .expect("an invalid Canvas is refused");
+        assert_eq!(refused.code(), ErrorCode::InvalidArgument, "{refused:?}");
+    }
+
+    // Everything refused above changed nothing.
+    let shown = fixture
+        .command_ok(&base.owner, CommandCall::GroupShow { group: base.group })
+        .await;
+    assert_eq!(shown["canvas"]["revision"], 1);
+    assert_eq!(shown["canvas"]["content"], "one");
+
+    fixture.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_group_canvas_save_replays_without_a_second_event() {
+    let fixture = Fixture::sqlite().await;
+    let base = base(&fixture).await;
+    let command_id = Id::new();
+    let call = || CommandCall::GroupCanvasSave {
+        group: base.group,
+        expected_revision: 0,
+        content: "once".to_owned(),
+    };
+
+    let first = fixture
+        .command_with_id(&base.member, command_id, call())
+        .await
+        .expect("the first save commits");
+    assert_eq!(first.result["revision"], 1);
+    let replayed = fixture
+        .command_with_id(&base.member, command_id, call())
+        .await
+        .expect("the same command id replays");
+    assert_eq!(replayed.result, first.result);
+    assert!(
+        replayed.events.is_empty(),
+        "a replay writes no event of its own"
+    );
+    let shown = fixture
+        .command_ok(&base.owner, CommandCall::GroupShow { group: base.group })
+        .await;
+    assert_eq!(
+        shown["canvas"]["revision"], 1,
+        "the replay did not save a second revision"
+    );
+
+    // The same command id with another payload is not a replay.
+    let reused = fixture
+        .command_with_id(
+            &base.member,
+            command_id,
+            CommandCall::GroupCanvasSave {
+                group: base.group,
+                expected_revision: 1,
+                content: "other".to_owned(),
+            },
+        )
+        .await
+        .err()
+        .expect("a reused command id is refused");
+    assert_eq!(reused.code(), ErrorCode::IdempotencyConflict, "{reused:?}");
+
     fixture.shutdown().await;
 }

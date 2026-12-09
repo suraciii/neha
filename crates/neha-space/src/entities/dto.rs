@@ -310,7 +310,8 @@ copy_dto!(GroupDto, GroupView {
     active_runs: Vec<crate::state::GroupRunSummary> = "Default::default",
     deleted_bots: Vec<crate::state::BotTombstone> = "Default::default",
     board_id: Option<Id> = "Default::default",
-} + failed: bool ; background);
+    canvas: Option<crate::state::CanvasView> = "Default::default",
+} + failed: bool ; background, canvas_present);
 
 copy_dto!(ProviderDto, ProviderView {
     id: Id = "Default::default",

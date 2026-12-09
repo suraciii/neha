@@ -873,6 +873,22 @@ pub async fn execute(
         CommandCall::GroupBoardSet { group, board } => {
             board::group_board_set(context, account, command_id, fingerprint, group, board).await
         }
+        CommandCall::GroupCanvasSave {
+            group,
+            expected_revision,
+            content,
+        } => {
+            chats::group_canvas_save(
+                context,
+                account,
+                command_id,
+                fingerprint,
+                group,
+                expected_revision,
+                content,
+            )
+            .await
+        }
         CommandCall::ChatOpen { bot } => {
             chat_open(context, account, command_id, fingerprint, bot).await
         }
@@ -2384,6 +2400,8 @@ mod prompt_tests {
                 deleted_bots: Vec::new(),
                 board_id: None,
                 background: None,
+                canvas: None,
+                canvas_present: None,
             },
         );
         let acting = message(
@@ -2480,6 +2498,8 @@ mod prompt_tests {
                 deleted_bots: Vec::new(),
                 board_id: None,
                 background: None,
+                canvas: None,
+                canvas_present: None,
             },
         );
         let mut handoff = message(
@@ -2564,6 +2584,8 @@ mod prompt_tests {
                 deleted_bots: Vec::new(),
                 board_id: None,
                 background: None,
+                canvas: None,
+                canvas_present: None,
             },
         );
         let reply_id = reply.id;
@@ -2681,6 +2703,8 @@ mod prompt_tests {
                 deleted_bots: Vec::new(),
                 board_id: None,
                 background: None,
+                canvas: None,
+                canvas_present: None,
             },
         );
         let memory = |id: Id,

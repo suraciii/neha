@@ -2630,8 +2630,16 @@ fn a_servers_tool_is_never_a_record_operation() {
     // server's tool that shares its name is still an action.
     assert!(super::super::is_memory_call(&call("group_read", None)));
     assert!(super::super::is_memory_call(&call("group_search", None)));
+    // A Canvas read and edit are Record operations too: their answers replay
+    // from the record and no action is recorded for them.
+    assert!(super::super::is_memory_call(&call("canvas_read", None)));
+    assert!(super::super::is_memory_call(&call("canvas_edit", None)));
     assert!(!super::super::is_memory_call(&call(
         "group_read",
+        Some(Id::new())
+    )));
+    assert!(!super::super::is_memory_call(&call(
+        "canvas_edit",
         Some(Id::new())
     )));
     assert!(!super::super::is_plan_call(&call("shell", None)));
@@ -6006,6 +6014,8 @@ mod read_details {
                 deleted_bots: Vec::new(),
                 board_id: None,
                 background: None,
+                canvas: None,
+                canvas_present: None,
             },
         );
         let mut group_run = details.run.clone();
@@ -6627,6 +6637,8 @@ mod read_details {
                     deleted_bots: Vec::new(),
                     board_id: None,
                     background: None,
+                    canvas: None,
+                    canvas_present: None,
                 },
             );
         }
