@@ -394,8 +394,7 @@ impl State {
                 thread: self
                     .runs
                     .get(&view.run)
-                    .and_then(|run| self.message(run.message, run.chat))
-                    .map(|message| message.thread_id.unwrap_or(message.id)),
+                    .map(|run| self.run_thread_id(run).unwrap_or(run.message)),
                 bot: view.bot,
                 computer: view.computer,
                 subagent_title: view.subagent_title.clone(),

@@ -859,12 +859,14 @@ async fn a_bot_run_token_only_reaches_its_own_chat() {
         .unwrap();
     let message: Id = serde_json::from_value(posted["message"].clone()).unwrap();
     {
-        let state = running.test_fields().state.read().unwrap();
-        let message = state
-            .messages
-            .iter()
-            .find(|view| view.id == message)
+        let messages = running
+            .test_fields()
+            .store
+            .reader()
+            .messages_after(chat, None, neha::seq::Seq::ZERO, None)
+            .await
             .unwrap();
+        let message = messages.iter().find(|view| view.id == message).unwrap();
         assert_eq!(message.author, Author::Bot(bot));
     }
     let forbidden = client
@@ -877,10 +879,14 @@ async fn a_bot_run_token_only_reaches_its_own_chat() {
     assert_eq!(forbidden.status(), reqwest::StatusCode::FORBIDDEN);
     // The token sends File Messages only; a text-only Message is refused
     // and records nothing.
-    let before = {
-        let state = running.test_fields().state.read().unwrap();
-        state.messages.len()
-    };
+    let before = running
+        .test_fields()
+        .store
+        .reader()
+        .messages_after(chat, None, neha::seq::Seq::ZERO, None)
+        .await
+        .unwrap()
+        .len();
     let text_only = client
         .post(format!("{}/api/bot/messages", running.url()))
         .bearer_auth(&bot_token)
@@ -890,7 +896,14 @@ async fn a_bot_run_token_only_reaches_its_own_chat() {
         .unwrap();
     assert_eq!(text_only.status(), reqwest::StatusCode::BAD_REQUEST);
     assert_eq!(
-        running.test_fields().state.read().unwrap().messages.len(),
+        running
+            .test_fields()
+            .store
+            .reader()
+            .messages_after(chat, None, neha::seq::Seq::ZERO, None)
+            .await
+            .unwrap()
+            .len(),
         before,
         "a refused Bot Message records nothing"
     );
@@ -1151,9 +1164,14 @@ async fn a_bot_file_message_names_the_run_that_sent_it() {
         .unwrap();
     let message: Id = serde_json::from_value(posted["message"].clone()).unwrap();
     {
-        let state = running.test_fields().state.read().unwrap();
-        let view = state
-            .messages
+        let messages = running
+            .test_fields()
+            .store
+            .reader()
+            .messages_after(chat, None, neha::seq::Seq::ZERO, None)
+            .await
+            .unwrap();
+        let view = messages
             .iter()
             .find(|view| view.id == message)
             .expect("the File Message is recorded");

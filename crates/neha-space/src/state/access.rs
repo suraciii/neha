@@ -109,10 +109,108 @@ impl ReadSet {
         self.entities.insert(ReadEntity::File((file, chat)));
     }
 
+    /// Allows one Message point read without replacing the set.
+    pub(crate) fn insert_message(&mut self, message: Id, chat: Id) {
+        self.entities.insert(ReadEntity::Message((message, chat)));
+    }
+
+    /// Allows one Page point read without replacing the set.
+    pub(crate) fn insert_page(&mut self, page: Id) {
+        self.entities.insert(ReadEntity::Page(page));
+    }
+
+    /// Allows one Run point read without replacing the set.
+    pub(crate) fn insert_run(&mut self, run: Id) {
+        self.entities.insert(ReadEntity::Run(run));
+    }
+
+    /// Allows one Question point read without replacing the set.
+    pub(crate) fn insert_question(&mut self, question: Id) {
+        self.entities.insert(ReadEntity::Question(question));
+    }
+
+    /// Allows one Vault request point read without replacing the set.
+    pub(crate) fn insert_vault_request(&mut self, request: Id) {
+        self.entities.insert(ReadEntity::VaultRequest(request));
+    }
+
+    /// Allows one Standing Work firing-history point read without replacing the set.
+    pub(crate) fn insert_standing_firings(&mut self, work: Id) {
+        self.entities.insert(ReadEntity::StandingFirings(work));
+    }
+
+    /// Allows one Compaction point read without replacing the set.
+    pub(crate) fn insert_compaction(&mut self, chat: Id, thread: Option<Id>, bot: Id) {
+        self.entities
+            .insert(ReadEntity::Compaction((chat, thread, bot)));
+    }
+
+    /// Allows one Group Thread point read without replacing the set.
+    pub(crate) fn insert_group_thread(&mut self, group: Id, thread: Id) {
+        self.entities
+            .insert(ReadEntity::GroupThread { group, thread });
+    }
+
     /// Iterates the File point reads the set allows.
     pub(crate) fn files(&self) -> impl Iterator<Item = (Id, Id)> + '_ {
         self.entities.iter().filter_map(|entity| match entity {
             ReadEntity::File((file, chat)) => Some((*file, *chat)),
+            _ => None,
+        })
+    }
+
+    /// Iterates the Message point reads the set allows.
+    pub(crate) fn messages(&self) -> impl Iterator<Item = (Id, Id)> + '_ {
+        self.entities.iter().filter_map(|entity| match entity {
+            ReadEntity::Message((message, chat)) => Some((*message, *chat)),
+            _ => None,
+        })
+    }
+
+    /// Iterates the Page point reads the set allows.
+    pub(crate) fn pages(&self) -> impl Iterator<Item = Id> + '_ {
+        self.entities.iter().filter_map(|entity| match entity {
+            ReadEntity::Page(page) => Some(*page),
+            _ => None,
+        })
+    }
+
+    /// Iterates the Run point reads the set allows.
+    pub(crate) fn runs(&self) -> impl Iterator<Item = Id> + '_ {
+        self.entities.iter().filter_map(|entity| match entity {
+            ReadEntity::Run(run) => Some(*run),
+            _ => None,
+        })
+    }
+
+    /// Iterates the Question point reads the set allows.
+    pub(crate) fn questions(&self) -> impl Iterator<Item = Id> + '_ {
+        self.entities.iter().filter_map(|entity| match entity {
+            ReadEntity::Question(question) => Some(*question),
+            _ => None,
+        })
+    }
+
+    /// Iterates the Standing Work firing-history point reads the set allows.
+    pub(crate) fn standing_firings(&self) -> impl Iterator<Item = Id> + '_ {
+        self.entities.iter().filter_map(|entity| match entity {
+            ReadEntity::StandingFirings(work) => Some(*work),
+            _ => None,
+        })
+    }
+
+    /// Iterates the Compaction point reads the set allows.
+    pub(crate) fn compactions(&self) -> impl Iterator<Item = (Id, Option<Id>, Id)> + '_ {
+        self.entities.iter().filter_map(|entity| match entity {
+            ReadEntity::Compaction(key) => Some(*key),
+            _ => None,
+        })
+    }
+
+    /// Iterates the Group Thread point reads the set allows.
+    pub(crate) fn group_threads(&self) -> impl Iterator<Item = (Id, Id)> + '_ {
+        self.entities.iter().filter_map(|entity| match entity {
+            ReadEntity::GroupThread { group, thread } => Some((*group, *thread)),
             _ => None,
         })
     }
@@ -557,6 +655,17 @@ pub(crate) trait StateAccess: StateCollections {
     /// with the Chat, as it always has.
     fn preloaded_active_run_ids(&self) -> Option<&BTreeMap<RunScope, BTreeSet<Id>>> {
         None
+    }
+
+    /// Returns whether a quiet Standing Work check Run already exists for
+    /// `(work, scheduled_at)` in resident Hot Runs, same-batch changes, or the
+    /// SQL preload snapshot.
+    fn has_quiet_standing_check(&self, work: Id, scheduled_at: Option<Timestamp>) -> bool {
+        self.runs().any(|run| {
+            run.quiet
+                && run.standing_work == Some(work)
+                && run.standing_scheduled_at == scheduled_at
+        })
     }
 
     /// Removes the Runs a preload snapshot typed for one cascade scope.
@@ -1013,6 +1122,8 @@ macro_rules! define_state_access {
             preloaded_run_ids: Option<&'a BTreeMap<RunScope, BTreeSet<Id>>>,
             /// The still-active Runs of each preloaded cascade scope.
             preloaded_active_run_ids: Option<&'a BTreeMap<RunScope, BTreeSet<Id>>>,
+            /// Evicted quiet Standing Work check occurrences found in SQL.
+            preloaded_standing_quiet_checks: Option<&'a BTreeSet<(Id, Timestamp)>>,
             current_seq: Seq,
             checkpoint: Option<Box<OverlayState<'a>>>,
             $($field: super::overlay::OverlayMap<'a, $key, $value, $kind>,)*
@@ -1045,6 +1156,7 @@ macro_rules! define_state_access {
                     read_set,
                     preloaded_run_ids: None,
                     preloaded_active_run_ids: None,
+                    preloaded_standing_quiet_checks: None,
                     current_seq: Seq::ZERO,
                     checkpoint: None,
                 }
@@ -1436,6 +1548,20 @@ impl StateAccess for OverlayState<'_> {
         self.preloaded_active_run_ids
     }
 
+    fn has_quiet_standing_check(&self, work: Id, scheduled_at: Option<Timestamp>) -> bool {
+        if self.runs().any(|run| {
+            run.quiet
+                && run.standing_work == Some(work)
+                && run.standing_scheduled_at == scheduled_at
+        }) {
+            return true;
+        }
+        scheduled_at.is_some_and(|at| {
+            self.preloaded_standing_quiet_checks
+                .is_some_and(|checks| checks.contains(&(work, at)))
+        })
+    }
+
     fn begin_event(&mut self, seq: Seq) {
         self.checkpoint = Some(Box::new(self.clone()));
         self.current_seq = seq;
@@ -1460,6 +1586,57 @@ impl<'a> OverlayState<'a> {
         self.files = super::history::HistoryOverlay::new(files);
     }
 
+    /// Reads Message history from a preloaded partial collection instead of the
+    /// base State.
+    pub(crate) fn use_preloaded_messages(
+        &mut self,
+        messages: &'a super::HistoryCollection<MessageView>,
+    ) {
+        self.messages = super::history::HistoryOverlay::new(messages);
+    }
+
+    /// Makes preloaded Pages readable alongside Hot base state.
+    pub(crate) fn use_preloaded_pages(&mut self, pages: &'a HashMap<Id, PageRecord>) {
+        self.pages.use_preloaded(pages);
+    }
+
+    /// Makes preloaded terminal Runs readable alongside Hot active Runs.
+    pub(crate) fn use_preloaded_runs(&mut self, runs: &'a HashMap<Id, RunView>) {
+        self.runs.use_preloaded(runs);
+    }
+
+    /// Makes preloaded historical Questions readable alongside Hot Questions.
+    pub(crate) fn use_preloaded_questions(
+        &mut self,
+        questions: &'a HashMap<Id, super::QuestionView>,
+    ) {
+        self.questions.use_preloaded(questions);
+    }
+
+    /// Makes preloaded Standing Work firing histories readable.
+    pub(crate) fn use_preloaded_standing_firings(
+        &mut self,
+        standing_firings: &'a HashMap<Id, Vec<StandingWorkFireView>>,
+    ) {
+        self.standing_firings.use_preloaded(standing_firings);
+    }
+
+    /// Makes preloaded Compaction boundaries readable.
+    pub(crate) fn use_preloaded_compactions(
+        &mut self,
+        compactions: &'a HashMap<(Id, Option<Id>, Id), CompactionView>,
+    ) {
+        self.compactions.use_preloaded(compactions);
+    }
+
+    /// Makes preloaded Group Threads readable.
+    pub(crate) fn use_preloaded_group_threads(
+        &mut self,
+        group_threads: &'a HashMap<(Id, Id), ThreadView>,
+    ) {
+        self.group_threads.use_preloaded(group_threads);
+    }
+
     /// Restricts a batch's cascade reads to the Runs one projection snapshot
     /// typed for its events, so the reducer never scans the Run history.
     pub(crate) fn use_preloaded_run_ids(&mut self, run_ids: &'a BTreeMap<RunScope, BTreeSet<Id>>) {
@@ -1473,5 +1650,14 @@ impl<'a> OverlayState<'a> {
         active_run_ids: &'a BTreeMap<RunScope, BTreeSet<Id>>,
     ) {
         self.preloaded_active_run_ids = Some(active_run_ids);
+    }
+
+    /// Makes evicted quiet Standing Work check occurrences visible to
+    /// `RunQueued` so Watcher escalations transfer their admission slot.
+    pub(crate) fn use_preloaded_standing_quiet_checks(
+        &mut self,
+        standing_quiet_checks: &'a BTreeSet<(Id, Timestamp)>,
+    ) {
+        self.preloaded_standing_quiet_checks = Some(standing_quiet_checks);
     }
 }

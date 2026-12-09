@@ -976,19 +976,35 @@ pub async fn execute(
             )
             .await
         }
-        CommandCall::QuestionList { conversation } => read(context.state, |state| {
-            if state.owned_chat(conversation, account.id).is_none()
-                && state.reads_group(conversation, account.id).is_none()
+        CommandCall::QuestionList { conversation } => {
             {
-                return Err(ApiError::not_found("no such Conversation"));
+                let state = context
+                    .state
+                    .read()
+                    .map_err(|_| ApiError::internal("state lock"))?;
+                if state.owned_chat(conversation, account.id).is_none()
+                    && state.reads_group(conversation, account.id).is_none()
+                {
+                    return Err(ApiError::not_found("no such Conversation"));
+                }
             }
-            let views = state
+            let views = context
+                .store
+                .reader()
                 .questions_in(conversation)
+                .await
+                .map_err(store_error)?
                 .into_iter()
                 .map(|view| serde_json::to_value(view).map_err(json_error))
                 .collect::<Result<Vec<_>, _>>()?;
-            serde_json::to_value(views).map_err(json_error)
-        }),
+            let result = serde_json::to_value(views).map_err(json_error)?;
+            Ok(Outcome {
+                committed: None,
+                result,
+                queued: Vec::new(),
+                events: Vec::new(),
+            })
+        }
         CommandCall::TakeoverDecide {
             run,
             request,
@@ -1624,6 +1640,10 @@ pub(crate) async fn bot_page_save(
         check_page_replay(&outcome.result, token)?;
         return Ok(outcome);
     }
+    let projected_page = match save.page {
+        Some(page) => store.reader().page_by_id(page).await.map_err(store_error)?,
+        None => None,
+    };
     let (page, version, title, message) = {
         let current = state.read().map_err(|_| ApiError::internal("state lock"))?;
         if current.groups.contains_key(&token.chat) {
@@ -1639,18 +1659,17 @@ pub(crate) async fn bot_page_save(
         }
         match save.page {
             Some(page) => {
-                let view = current
-                    .page(page)
+                let view = projected_page
+                    .as_ref()
+                    .or_else(|| current.pages.get(&page).map(|record| &record.view))
                     .filter(|view| view.bot == token.bot)
                     .filter(|view| view.chat == token.chat)
                     .ok_or_else(|| ApiError::not_found("no such Page"))?;
-                if current
+                let acl = current
                     .page_acl(page)
-                    .is_none_or(|acl| acl.owner != token.acting)
-                {
-                    return Err(ApiError::not_found("no such Page"));
-                }
-                if view.read_only {
+                    .filter(|acl| acl.owner == token.acting)
+                    .ok_or_else(|| ApiError::not_found("no such Page"))?;
+                if acl.read_only || view.read_only {
                     return Err(ApiError::forbidden("this Page is read-only"));
                 }
                 let version = view
@@ -1810,11 +1829,14 @@ pub(crate) async fn bot_message(
             "a Bot's run token may send only a File Message",
         ));
     };
+    if !store
+        .reader()
+        .files_in_scope(chat, vec![file])
+        .await
+        .map_err(store_error)?
+        .contains_key(&file)
     {
-        let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
-        state
-            .file_of(chat, file)
-            .ok_or_else(|| ApiError::not_found("no such File"))?;
+        return Err(ApiError::not_found("no such File"));
     }
     let message = Id::new();
     let appended = append(
@@ -1932,16 +1954,15 @@ pub(crate) fn message_bot(
     state: crate::state::StateRef<'_>,
     chat: Id,
     owner: Id,
-    file: Option<Id>,
+    has_file: bool,
+    file_in_scope: bool,
 ) -> Result<BotView, ApiError> {
     let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
     state
         .reads_chat(chat, owner)
         .ok_or_else(|| ApiError::not_found("no such Chat"))?;
     let chat_view = state.chats.get(&chat).expect("checked above");
-    if let Some(file) = file
-        && state.file_of(chat, file).is_none()
-    {
+    if has_file && !file_in_scope {
         return Err(ApiError::invalid_argument(
             "the Message's File must belong to the Chat",
         ));

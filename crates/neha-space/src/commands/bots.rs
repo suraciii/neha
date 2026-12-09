@@ -969,6 +969,12 @@ pub(super) async fn bot_delete_inner(
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
+    let history_groups = context
+        .store
+        .reader()
+        .bot_affected_groups(bot)
+        .await
+        .map_err(store_error)?;
     let (member_groups, tombstone_groups, archived_pages) = {
         let state = context
             .state
@@ -989,29 +995,14 @@ pub(super) async fn bot_delete_inner(
             .map(|(group, _)| *group)
             .collect::<Vec<_>>();
         let member_groups = affected.clone();
-        affected.extend(state.messages.iter().filter_map(|message| {
-            let authored = message.author == Author::Bot(bot);
-            let on_path = message
-                .handoff
-                .as_ref()
-                .is_some_and(|handoff| handoff.path.contains(&bot));
-            (authored || on_path).then_some(message.chat)
-        }));
-        affected.extend(
-            state
-                .files
-                .iter()
-                .filter_map(|file| (file.author == Author::Bot(bot)).then_some(file.chat)),
-        );
+        affected.extend(history_groups);
         affected.sort_unstable();
         affected.dedup();
         affected.retain(|group| state.groups.contains_key(group));
         let archived_pages = state
-            .pages
+            .page_acls
             .iter()
-            .filter_map(|(id, page)| {
-                (page.view.bot == bot && page.view.owner != account.id).then_some(*id)
-            })
+            .filter_map(|(id, acl)| (acl.bot == bot && acl.owner != account.id).then_some(*id))
             .collect::<Vec<_>>();
         (member_groups, affected, archived_pages)
     };

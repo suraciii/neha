@@ -3642,6 +3642,7 @@ async fn a_finished_actions_picture_is_stored_and_named_by_its_digest() {
             run,
             acting: owner,
             skills: String::new(),
+            prerequisite_previews: HashMap::new(),
             runtime: space.runtime.clone(),
         },
         history_cursors: Vec::new(),
@@ -3908,12 +3909,11 @@ async fn prompt_and_recovery_read_the_same_history_snapshot() {
         )
         .await;
     let parent_message_seq = space
-        .state
-        .read()
+        .store
+        .reader()
+        .message_by_id(parent_message)
+        .await
         .unwrap()
-        .messages
-        .iter()
-        .find(|message| message.id == parent_message)
         .unwrap()
         .seq;
 
@@ -4164,11 +4164,22 @@ async fn a_failed_subagent_does_not_write_to_the_chat() {
     .await
     .unwrap();
 
-    let state = space.state.read().unwrap();
-    assert_eq!(state.runs[&child].status, RunStatus::Failed);
+    let child_run = space
+        .store
+        .reader()
+        .run_by_id(child)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(child_run.status, RunStatus::Failed);
+    let chat_messages = space
+        .store
+        .reader()
+        .messages_after(chat, None, neha::seq::Seq::ZERO, None)
+        .await
+        .unwrap();
     assert!(
-        state
-            .messages
+        chat_messages
             .iter()
             .all(|message| message.run != Some(child)),
         "a failed Subagent's reason is data for the parent, not a Chat Message"
@@ -4908,10 +4919,17 @@ async fn recorder_deliveries_match_the_hot_pending_subagents() {
     let model = crate::model::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap();
     let mut recorder = vault_recorder(&space, &model, (owner, bot, chat, parent), Vec::new());
     let read = recorder.deliveries().await.unwrap();
-    let hot = space
-        .state
-        .read()
+    let mut replayed = State::default();
+    for event in space
+        .store
+        .events_from(neha::seq::Seq::ZERO, 1000)
+        .await
         .unwrap()
+        .events
+    {
+        replayed.apply(&event).unwrap();
+    }
+    let hot = replayed
         .unconsumed_deliveries(parent)
         .iter()
         .map(|run| run.id)
@@ -5026,7 +5044,14 @@ async fn a_delivery_follows_the_anchor_message_thread_recorded_after_its_run() {
         )
         .await;
     assert_eq!(
-        space.state.read().unwrap().runs[&child].thread_id,
+        space
+            .store
+            .reader()
+            .run_by_id(child)
+            .await
+            .unwrap()
+            .unwrap()
+            .thread_id,
         None,
         "the Run was queued before its anchor Message existed"
     );
@@ -5065,12 +5090,19 @@ async fn a_delivery_follows_the_anchor_message_thread_recorded_after_its_run() {
         [child],
         "the projection does not filter the delivery by the captured Thread"
     );
-    let state = space.state.read().unwrap();
     assert_eq!(
-        state.message(anchor, group).unwrap().thread_id,
+        space
+            .store
+            .reader()
+            .message_by_id(anchor)
+            .await
+            .unwrap()
+            .unwrap()
+            .thread_id,
         Some(root),
         "the anchor Message joined its Thread after the Run was queued"
     );
+    let state = space.state.read().unwrap();
     let deliveries = crate::runs::deliveries_in_thread(&state, parent, candidates);
     assert_eq!(
         deliveries.iter().map(|run| run.id).collect::<Vec<_>>(),
@@ -5396,56 +5428,74 @@ async fn queue_budget_and_task_reads_match_hot_state_parity() {
     .unwrap();
 
     // Verify exact parity against Hot State scans.
-    let state = space.state.read().unwrap();
-    let hot_main_queued = state
-        .runs
-        .values()
-        .filter(|run| {
-            run.bot == bot
-                && run.subagent.is_none()
-                && run.status == neha::record::RunStatus::Queued
-        })
-        .min_by_key(|run| run.seq)
-        .map(|run| run.id);
-    assert_eq!(main_lane.queued, hot_main_queued);
-    assert_eq!(sub_a_lane.queued, Some(sub_a_queued));
-    assert_eq!(sub_a_lane.active_run, Some(sub_a_running));
+    let hot_task = {
+        let state = space.state.read().unwrap();
+        let hot_main_queued = state
+            .runs
+            .values()
+            .filter(|run| {
+                run.bot == bot
+                    && run.subagent.is_none()
+                    && run.status == neha::record::RunStatus::Queued
+            })
+            .min_by_key(|run| run.seq)
+            .map(|run| run.id);
+        assert_eq!(main_lane.queued, hot_main_queued);
+        assert_eq!(sub_a_lane.queued, Some(sub_a_queued));
+        assert_eq!(sub_a_lane.active_run, Some(sub_a_running));
 
-    let mut hot_active_subs: Vec<(Id, Id)> = state
-        .runs
-        .values()
-        .filter(|run| {
-            run.bot == bot
-                && run.subagent.is_some()
-                && matches!(
-                    run.status,
-                    neha::record::RunStatus::Queued
-                        | neha::record::RunStatus::Running
-                        | neha::record::RunStatus::Waiting
-                )
-        })
-        .map(|run| (run.id, run.subagent.unwrap()))
-        .collect();
-    hot_active_subs.sort_unstable();
-    let mut sql_active_subs: Vec<(Id, Id)> = active_subs
-        .into_iter()
-        .map(|entry| (entry.run, entry.subagent))
-        .collect();
-    sql_active_subs.sort_unstable();
-    assert_eq!(sql_active_subs, hot_active_subs);
-
-    let hot_place = u32::try_from(
-        state
-            .active_runs(bot)
+        let mut hot_active_subs: Vec<(Id, Id)> = state
+            .runs
+            .values()
+            .filter(|run| {
+                run.bot == bot
+                    && run.subagent.is_some()
+                    && matches!(
+                        run.status,
+                        neha::record::RunStatus::Queued
+                            | neha::record::RunStatus::Running
+                            | neha::record::RunStatus::Waiting
+                    )
+            })
+            .map(|run| (run.id, run.subagent.unwrap()))
+            .collect();
+        hot_active_subs.sort_unstable();
+        let mut sql_active_subs: Vec<(Id, Id)> = active_subs
             .into_iter()
-            .filter(|run| run.seq < queued_2_seq)
-            .count()
-            + 1,
-    )
-    .unwrap();
-    assert_eq!(sql_place, hot_place);
+            .map(|entry| (entry.run, entry.subagent))
+            .collect();
+        sql_active_subs.sort_unstable();
+        assert_eq!(sql_active_subs, hot_active_subs);
 
-    let hot_last_user = state
+        let hot_place = u32::try_from(
+            state
+                .active_runs(bot)
+                .into_iter()
+                .filter(|run| run.seq < queued_2_seq)
+                .count()
+                + 1,
+        )
+        .unwrap();
+        assert_eq!(sql_place, hot_place);
+
+        state
+            .tasks
+            .values()
+            .find(|task| task.active_run == Some(parent))
+            .map(|task| task.task)
+    };
+
+    let mut replayed = State::default();
+    for event in space
+        .store
+        .events_from(neha::seq::Seq::ZERO, 1000)
+        .await
+        .unwrap()
+        .events
+    {
+        replayed.apply(&event).unwrap();
+    }
+    let hot_last_user = replayed
         .messages
         .iter()
         .filter(|msg| {
@@ -5456,7 +5506,7 @@ async fn queue_budget_and_task_reads_match_hot_state_parity() {
         .map(|msg| msg.seq)
         .max()
         .unwrap_or(neha::seq::Seq::ZERO);
-    let hot_deliveries = state
+    let hot_deliveries = replayed
         .runs
         .values()
         .filter(|run| {
@@ -5465,7 +5515,7 @@ async fn queue_budget_and_task_reads_match_hot_state_parity() {
                 && run.chat == group
                 && run.acting == owner
                 && run.seq > hot_last_user
-                && state
+                && replayed
                     .message(run.message, run.chat)
                     .and_then(|msg| msg.thread_id)
                     == Some(root)
@@ -5475,11 +5525,6 @@ async fn queue_budget_and_task_reads_match_hot_state_parity() {
     assert_eq!(sql_delivery.deliveries_since_user, 1);
     assert!(sql_delivery.active_runs.contains(&delivery_2));
 
-    let hot_task = state
-        .tasks
-        .values()
-        .find(|task| task.active_run == Some(parent))
-        .map(|task| task.task);
     assert_eq!(hot_task, Some(task_id));
     assert_eq!(
         sql_transition.unwrap().data["task"],
@@ -5549,13 +5594,12 @@ async fn recorder_steers_point_reads_projected_message_and_file_after_hot_evicti
     assert!(live[0].text.contains("focus on the log"));
     assert!(live[0].text.contains("name=\"notes.md\""));
 
-    // Evict the steer Message and File from Hot State; point-read projection
-    // must still produce the identical Steer.
+    // Hot Messages and Files are already evicted on commit; verify they are
+    // absent from Hot and point-read projection still produces the identical Steer.
     {
-        let mut state = space.state.write().unwrap();
-        let seq = state.message(steer_msg, chat).unwrap().seq;
-        state.messages.remove(&(steer_msg, seq));
-        state.files.remove(&(file_id, chat));
+        let state = space.state.read().unwrap();
+        assert!(state.messages.is_empty());
+        assert!(state.files.is_empty());
     }
     let after_evict = recorder.steers().await.unwrap();
     assert_eq!(after_evict.len(), 1);

@@ -4,6 +4,7 @@
 //! and the skills and built-in tools a Run offers. The execution loop keeps the
 //! request lifecycle and calls these builders without depending on commands.
 
+use std::collections::HashMap;
 use std::sync::RwLockReadGuard;
 
 use neha::id::Id;
@@ -261,7 +262,50 @@ pub(crate) fn plan_prompt(state: crate::state::StateRef<'_>, run: Id) -> Option<
 /// pulls them with `group_read` when it needs them, so the prompt never
 /// carries a long answer another Task already wrote. The title is escaped
 /// before it is cut, so its rendered line never passes the byte bound.
-fn needs_prompt(state: &State, run: Id) -> Option<String> {
+/// Preloads the thread preview text of every completed prerequisite Board Task
+/// for `run` from `proj_threads`, because `State::group_threads` is evicted from
+/// Hot memory.
+pub(crate) async fn load_prerequisite_previews(
+    store: &crate::store::Store,
+    state: crate::state::StateRef<'_>,
+    run: Id,
+) -> HashMap<Id, String> {
+    let threads: Vec<(Id, Id)> = state
+        .read()
+        .ok()
+        .and_then(|state| {
+            let task = state
+                .tasks
+                .values()
+                .find(|task| task.active_run == Some(run))?;
+            Some(
+                task.needs
+                    .iter()
+                    .filter_map(|need| state.tasks.get(need))
+                    .filter(|completed| completed.state == TaskState::Completed)
+                    .map(|completed| (task.group, completed.thread))
+                    .collect(),
+            )
+        })
+        .unwrap_or_default();
+    if threads.is_empty() {
+        return HashMap::new();
+    }
+    let reader = store.reader();
+    let mut previews = HashMap::with_capacity(threads.len());
+    for (group, thread) in threads {
+        if let Ok(Some(view)) = reader.thread(Some(group), thread).await {
+            previews.insert(thread, view.preview);
+        }
+    }
+    previews
+}
+
+fn needs_prompt(
+    state: &State,
+    run: Id,
+    prerequisite_previews: &HashMap<Id, String>,
+) -> Option<String> {
     let task = state
         .tasks
         .values()
@@ -280,9 +324,15 @@ fn needs_prompt(state: &State, run: Id) -> Option<String> {
             continue;
         }
         // A Thread identifier is its Root Message identifier.
-        let title = state
-            .thread(task.group, completed.thread)
-            .map_or("", |thread| thread.preview.as_str());
+        let title = prerequisite_previews
+            .get(&completed.thread)
+            .map(String::as_str)
+            .or_else(|| {
+                state
+                    .thread(task.group, completed.thread)
+                    .map(|thread| thread.preview.as_str())
+            })
+            .unwrap_or("");
         section.push_str(&format!(
             "\n- Task {} (thread {}): {}",
             completed.task,
@@ -325,6 +375,7 @@ fn shares_hosted_computer(state: &State, run: Id) -> bool {
 /// tool guidance, the tool instructions that keep the run token secret, the
 /// memory entries that change when the Bot writes one, and last the current
 /// plan that changes from step to step.
+#[cfg(test)]
 pub(crate) fn system_prompt_with_skills(
     state: crate::state::StateRef<'_>,
     pending: &PendingRun,
@@ -346,6 +397,7 @@ pub(crate) fn system_prompt_with_skills(
 ///
 /// A mid-run compaction rebuilds the prompt this way: the silent turn may
 /// have written notes the next request must read.
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn prompt_for(
     state: crate::state::StateRef<'_>,
@@ -355,6 +407,29 @@ pub(crate) fn prompt_for(
     run: Id,
     acting: Id,
     skills: &str,
+) -> String {
+    prompt_for_with_previews(
+        state,
+        bot_name,
+        bot,
+        chat,
+        run,
+        acting,
+        skills,
+        &HashMap::new(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn prompt_for_with_previews(
+    state: crate::state::StateRef<'_>,
+    bot_name: &str,
+    bot: Id,
+    chat: Id,
+    run: Id,
+    acting: Id,
+    skills: &str,
+    prerequisite_previews: &HashMap<Id, String>,
 ) -> String {
     let (group, owner, instructions, subagent) = state
         .read()
@@ -458,7 +533,7 @@ pub(crate) fn prompt_for(
     if let Some(needs) = state
         .read()
         .ok()
-        .and_then(|state| needs_prompt(&state, run))
+        .and_then(|state| needs_prompt(&state, run, prerequisite_previews))
     {
         prompt.push_str("\n\n");
         prompt.push_str(&needs);
@@ -484,7 +559,7 @@ pub(crate) fn system_prompt(state: crate::state::StateRef<'_>, pending: &Pending
 impl PromptPartsSystem for PromptParts {
     /// Rebuilds the prompt from the record as it stands now.
     fn system(&self, state: crate::state::StateRef<'_>) -> String {
-        let mut prompt = prompt_for(
+        let mut prompt = prompt_for_with_previews(
             state,
             &self.bot_name,
             self.bot,
@@ -492,6 +567,7 @@ impl PromptPartsSystem for PromptParts {
             self.run,
             self.acting,
             &self.skills,
+            &self.prerequisite_previews,
         );
         // The resume sentence goes last, where the per-request section lives,
         // and only the first request after the resume reads it. A run that

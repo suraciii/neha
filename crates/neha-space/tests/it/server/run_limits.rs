@@ -1089,10 +1089,11 @@ async fn bot_usage_keeps_billed_replies_of_a_cancelled_waiting_run_and_replays()
     }
     let live_usage = running
         .test_fields()
-        .state
-        .read()
-        .unwrap()
-        .bot_usage(local.bot, clock.now());
+        .store
+        .reader()
+        .bot_usage(local.bot, clock.now())
+        .await
+        .unwrap();
     let replayed_usage = replayed.bot_usage(local.bot, clock.now());
     assert_eq!(live_usage, replayed_usage);
     assert_eq!(

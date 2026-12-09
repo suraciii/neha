@@ -52,13 +52,9 @@ where
         return Err("a run is queued once".to_owned());
     }
     if data.origin == neha::record::RunOrigin::StandingWork {
-        let transfers_check_slot = data.standing_work.is_some_and(|work| {
-            state.runs().any(|run| {
-                run.quiet
-                    && run.standing_work == Some(work)
-                    && run.standing_scheduled_at == data.standing_scheduled_at
-            })
-        });
+        let transfers_check_slot = data
+            .standing_work
+            .is_some_and(|work| state.has_quiet_standing_check(work, data.standing_scheduled_at));
         if !transfers_check_slot {
             state.push_standing_admission((data.run, event.at));
         }

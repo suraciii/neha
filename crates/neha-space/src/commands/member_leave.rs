@@ -525,14 +525,10 @@ fn personal_providers(context: &CommandContext<'_>, account: Id) -> Vec<Id> {
 fn private_pages(context: &CommandContext<'_>, account: Id) -> Vec<Id> {
     let state = context.state.read().expect("leave state lock");
     state
-        .pages
-        .keys()
-        .filter_map(|id| {
-            state
-                .page_acls
-                .get(id)
-                .is_some_and(|acl| acl.owner == account && acl.access == PageAccess::OwnerOnly)
-                .then_some(*id)
+        .page_acls
+        .iter()
+        .filter_map(|(id, acl)| {
+            (acl.owner == account && acl.access == PageAccess::OwnerOnly).then_some(*id)
         })
         .collect()
 }
@@ -540,17 +536,10 @@ fn private_pages(context: &CommandContext<'_>, account: Id) -> Vec<Id> {
 fn shared_pages(context: &CommandContext<'_>, account: Id) -> Vec<Id> {
     let state = context.state.read().expect("leave state lock");
     state
-        .pages
+        .page_acls
         .iter()
-        .filter_map(|(id, page)| {
-            state
-                .page_acls
-                .get(id)
-                .is_some_and(|acl| {
-                    acl.owner == account
-                        && acl.access != PageAccess::OwnerOnly
-                        && !page.view.read_only
-                })
+        .filter_map(|(id, acl)| {
+            (acl.owner == account && acl.access != PageAccess::OwnerOnly && !acl.read_only)
                 .then_some(*id)
         })
         .collect()

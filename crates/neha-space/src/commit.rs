@@ -16,7 +16,7 @@ use crate::store::{
 
 mod plan;
 #[allow(unused_imports)]
-pub(crate) use plan::{CommitPlan, CommitPlanError};
+pub(crate) use plan::{CommitPlan, CommitPlanError, CommitRoutingMeta};
 
 pub(crate) async fn append(
     store: &ProjectedStore,

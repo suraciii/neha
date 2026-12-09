@@ -633,6 +633,7 @@ impl GroupThreadsDelta {
 #[derive(Clone)]
 pub(crate) struct OverlayMap<'a, K, V, H: EntityKind> {
     base: &'a HashMap<K, V>,
+    preloaded: Option<&'a HashMap<K, V>>,
     changes: HashMap<K, Change<V>>,
     kind: std::marker::PhantomData<H>,
 }
@@ -645,9 +646,24 @@ where
     pub(crate) fn new(base: &'a HashMap<K, V>) -> Self {
         Self {
             base,
+            preloaded: None,
             changes: HashMap::new(),
             kind: std::marker::PhantomData,
         }
+    }
+
+    pub(crate) fn use_preloaded(&mut self, preloaded: &'a HashMap<K, V>) {
+        self.preloaded = Some(preloaded);
+    }
+
+    fn source_get(&self, key: &K) -> Option<&'a V> {
+        self.base
+            .get(key)
+            .or_else(|| self.preloaded.and_then(|map| map.get(key)))
+    }
+
+    fn source_contains(&self, key: &K) -> bool {
+        self.base.contains_key(key) || self.preloaded.is_some_and(|map| map.contains_key(key))
     }
 
     pub(crate) fn get(&self, key: &K, read_set: &ReadSet) -> Lookup<&V, H> {
@@ -660,7 +676,7 @@ where
         if !read_set.contains::<H>(key) {
             return Lookup::NotLoaded(super::access::EntityKey { key: key.clone() });
         }
-        self.base.get(key).map_or(Lookup::Absent, Lookup::Loaded)
+        self.source_get(key).map_or(Lookup::Absent, Lookup::Loaded)
     }
 
     pub(crate) fn get_mut(&mut self, key: &K, read_set: &ReadSet, seq: Seq) -> Lookup<&mut V, H> {
@@ -668,7 +684,7 @@ where
             if !read_set.contains::<H>(key) {
                 return Lookup::NotLoaded(super::access::EntityKey { key: key.clone() });
             }
-            if let Some(value) = self.base.get(key) {
+            if let Some(value) = self.source_get(key) {
                 self.changes
                     .insert(key.clone(), Change::upsert(value.clone(), seq));
             }
@@ -707,7 +723,7 @@ where
         let previous = match self.changes.get(&key) {
             Some(Change::Upsert(touch)) => Some(touch.value.clone()),
             Some(Change::Delete { .. }) => None,
-            None => self.base.get(&key).cloned(),
+            None => self.source_get(&key).cloned(),
         };
         self.changes.insert(key, Change::upsert(value, seq));
         previous
@@ -717,9 +733,9 @@ where
         let previous = match self.changes.get(key) {
             Some(Change::Upsert(touch)) => Some(touch.value.clone()),
             Some(Change::Delete { .. }) => None,
-            None => self.base.get(key).cloned(),
+            None => self.source_get(key).cloned(),
         };
-        if self.base.contains_key(key) {
+        if self.source_contains(key) {
             self.changes.insert(key.clone(), Change::delete(seq));
         } else {
             self.changes.remove(key);
@@ -778,7 +794,7 @@ where
             if !read_set.contains::<H>(&key) {
                 return Lookup::NotLoaded(super::access::EntityKey { key });
             }
-            let value = self.base.get(&key).cloned().unwrap_or_default();
+            let value = self.source_get(&key).cloned().unwrap_or_default();
             self.changes.insert(key.clone(), Change::upsert(value, seq));
         } else if let Some(Change::Upsert(touch)) = self.changes.get_mut(&key) {
             touch.seq = seq;
@@ -1549,6 +1565,7 @@ enum GroupDelta<V> {
 #[derive(Clone)]
 pub(crate) struct OverlayNestedMap<'a, V, H: EntityKind> {
     base: &'a HashMap<Id, HashMap<Id, V>>,
+    preloaded: Option<&'a HashMap<(Id, Id), V>>,
     changes: HashMap<(Id, Id), Change<V>>,
     groups: HashMap<Id, GroupDelta<V>>,
     kind: std::marker::PhantomData<H>,
@@ -1561,10 +1578,22 @@ where
     pub(crate) fn new(base: &'a HashMap<Id, HashMap<Id, V>>) -> Self {
         Self {
             base,
+            preloaded: None,
             changes: HashMap::new(),
             groups: HashMap::new(),
             kind: std::marker::PhantomData,
         }
+    }
+
+    pub(crate) fn use_preloaded(&mut self, preloaded: &'a HashMap<(Id, Id), V>) {
+        self.preloaded = Some(preloaded);
+    }
+
+    fn source_get(&self, key: &(Id, Id)) -> Option<&'a V> {
+        self.base
+            .get(&key.0)
+            .and_then(|threads| threads.get(&key.1))
+            .or_else(|| self.preloaded.and_then(|map| map.get(key)))
     }
 
     pub(crate) fn get(&self, key: &(Id, Id), read_set: &ReadSet) -> Lookup<&V, H> {
@@ -1583,10 +1612,7 @@ where
         if !read_set.contains::<H>(key) {
             return Lookup::NotLoaded(super::access::EntityKey { key: *key });
         }
-        self.base
-            .get(&key.0)
-            .and_then(|threads| threads.get(&key.1))
-            .map_or(Lookup::Absent, Lookup::Loaded)
+        self.source_get(key).map_or(Lookup::Absent, Lookup::Loaded)
     }
 
     pub(crate) fn get_mut(
@@ -1595,30 +1621,26 @@ where
         read_set: &ReadSet,
         seq: Seq,
     ) -> Lookup<&mut V, H> {
-        match self.groups.get_mut(&key.0) {
-            Some(GroupDelta::Delete { .. }) => return Lookup::Absent,
-            Some(GroupDelta::Replace {
-                threads, touched, ..
-            }) => {
-                return match threads.get_mut(&key.1) {
+        if self.groups.contains_key(&key.0) {
+            return match self.groups.get_mut(&key.0) {
+                Some(GroupDelta::Delete { .. }) => Lookup::Absent,
+                Some(GroupDelta::Replace {
+                    threads, touched, ..
+                }) => match threads.get_mut(&key.1) {
                     Some(value) => {
                         touched.insert(key.1, seq);
                         Lookup::Loaded(value)
                     }
                     None => Lookup::Absent,
-                };
-            }
-            None => {}
+                },
+                None => unreachable!(),
+            };
         }
         if !self.changes.contains_key(key) {
             if !read_set.contains::<H>(key) {
                 return Lookup::NotLoaded(super::access::EntityKey { key: *key });
             }
-            if let Some(value) = self
-                .base
-                .get(&key.0)
-                .and_then(|threads| threads.get(&key.1))
-            {
+            if let Some(value) = self.source_get(key) {
                 self.changes
                     .insert(*key, Change::upsert(value.clone(), seq));
             }
@@ -1677,6 +1699,11 @@ where
             }
         };
         if !existed {
+            if self.preloaded.is_some()
+                && !matches!(self.groups.get(&group), Some(GroupDelta::Delete { .. }))
+            {
+                self.groups.insert(group, GroupDelta::Delete { seq });
+            }
             return None;
         }
         let mut threads = self.base.get(&group).cloned().unwrap_or_default();
@@ -1748,6 +1775,7 @@ impl OverlayNestedMap<'_, ThreadView, GroupThreads> {
     pub(crate) fn into_delta(self) -> GroupThreadsDelta {
         let Self {
             base,
+            preloaded,
             changes,
             mut groups,
             ..
@@ -1760,7 +1788,7 @@ impl OverlayNestedMap<'_, ThreadView, GroupThreads> {
             match groups.remove(&group).expect("a listed group exists") {
                 GroupDelta::Delete { seq } => {
                     thread_changes.retain(|(known, _)| known.0 != group);
-                    if base.contains_key(&group) {
+                    if base.contains_key(&group) || preloaded.is_some() {
                         group_changes.push((group, GroupChange::Delete { seq }));
                     }
                 }

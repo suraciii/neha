@@ -239,6 +239,12 @@ where
                 }
             }
             blocked
+                || state.runs().any(|run| {
+                    matches!(
+                        run.status,
+                        RunStatus::Queued | RunStatus::Running | RunStatus::Waiting
+                    ) && run.bot == data.bot
+                })
         }
         None => state.runs().any(|run| {
             matches!(
@@ -285,8 +291,16 @@ where
     super::pages::sync_bot_deleted_page_acls(state, data.bot);
     if typed_runs {
         // The projection named every Run this deletion removes; the Base State
-        // may not carry those views, so each key is tombstoned by id.
-        state.discard_runs(&removed_runs);
+        // may not carry those views, so each key is tombstoned by id. Also
+        // include any Run inserted earlier in this same batch.
+        let mut all_removed = removed_runs;
+        let same_batch = state
+            .runs_entries()
+            .filter(|(_, run)| run.bot == data.bot || chats.contains(&run.chat))
+            .map(|(run, _)| *run)
+            .collect::<Vec<_>>();
+        all_removed.extend(same_batch);
+        state.discard_runs(&all_removed);
     } else {
         // A complete State still finds the Runs by walking its Run history.
         state.retain_runs(|_, run| run.bot != data.bot && !chats.contains(&run.chat));

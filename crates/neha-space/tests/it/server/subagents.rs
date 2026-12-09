@@ -15,6 +15,20 @@ async fn wait_for_child(running: &Running, chat: Id) -> Id {
                 return run.id;
             }
         }
+        let mut replayed = neha_space::State::default();
+        running
+            .test_fields()
+            .store
+            .replay(&mut replayed)
+            .await
+            .unwrap();
+        if let Some(run) = replayed
+            .runs
+            .values()
+            .find(|run| run.chat == chat && run.subagent.is_some())
+        {
+            return run.id;
+        }
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
     panic!("no Subagent Run appeared");
@@ -61,9 +75,14 @@ async fn a_subagent_runs_beside_the_chat_and_never_writes_to_it() {
     assert!(delivered, "the parent was woken with the child's result");
 
     {
-        let state = running.test_fields().state.read().unwrap();
-        let from_child: Vec<_> = state
-            .messages
+        let messages = running
+            .test_fields()
+            .store
+            .reader()
+            .messages_after(chat, None, Seq::ZERO, None)
+            .await
+            .unwrap();
+        let from_child: Vec<_> = messages
             .iter()
             .filter(|message| message.chat == chat && message.run == Some(child))
             .collect();
@@ -71,21 +90,33 @@ async fn a_subagent_runs_beside_the_chat_and_never_writes_to_it() {
             from_child.is_empty(),
             "a Subagent's answer is delivered to its parent, never posted to the Chat"
         );
+        let child_run = running
+            .test_fields()
+            .store
+            .reader()
+            .run_by_id(child)
+            .await
+            .unwrap();
         assert_eq!(
-            state.runs.get(&child).map(|run| run.reply),
+            child_run.as_ref().map(|run| run.reply),
             Some(None),
             "a Subagent Run has no reply Message"
         );
         assert!(
-            state
-                .runs
-                .get(&child)
-                .and_then(|run| run.result.clone())
+            child_run
+                .and_then(|run| run.result)
                 .is_some_and(|result| !result.trim().is_empty()),
             "the Subagent's answer survives RunFinished"
         );
+        let parent_run = running
+            .test_fields()
+            .store
+            .reader()
+            .run_by_id(parent)
+            .await
+            .unwrap();
         assert_eq!(
-            state.runs.get(&parent).map(|run| run.status),
+            parent_run.map(|run| run.status),
             Some(neha::record::RunStatus::Succeeded)
         );
     }

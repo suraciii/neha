@@ -86,8 +86,23 @@ pub(in crate::commands) async fn run_list(
     arguments: RunList,
 ) -> Result<Outcome, ApiError> {
     let limit = page_limit(arguments.limit, MAX_LIST_PAGE)?;
+    let projected_thread = match arguments.thread {
+        Some(thread) => context
+            .store
+            .reader()
+            .thread(None, thread)
+            .await
+            .map_err(store_error)?,
+        None => None,
+    };
     let (query, active) = read_state(context.state, |state| {
-        list_plan(state, account.id, arguments, limit)
+        list_plan(
+            state,
+            account.id,
+            arguments,
+            limit,
+            projected_thread.as_ref(),
+        )
     })?;
     let batch = context.store.run_page(query).await.map_err(store_error)?;
     let mut resolved = read_state(context.state, |state| {
@@ -391,7 +406,14 @@ async fn resolve_run(
     account: &Account,
     run: Id,
 ) -> Result<ResolvedRun, ApiError> {
-    let snapshot = context.store.run_snapshot(run).await.map_err(store_error)?;
+    let mut snapshot = context.store.run_snapshot(run).await.map_err(store_error)?;
+    let reread = read_state(context.state, |state| {
+        Ok(!state.runs.contains_key(&run)
+            && snapshot.as_ref().is_some_and(|snap| active(&snap.run)))
+    })?;
+    if reread {
+        snapshot = context.store.run_snapshot(run).await.map_err(store_error)?;
+    }
     read_state(context.state, |state| {
         let hot = state.runs.get(&run);
         let selected = choose_run(snapshot.as_ref().map(|snapshot| &snapshot.run), hot)
@@ -450,6 +472,7 @@ fn list_plan(
     account: Id,
     arguments: RunList,
     limit: usize,
+    projected_thread: Option<&crate::state::ThreadView>,
 ) -> Result<(RunListQuery, Vec<RunView>), ApiError> {
     if [arguments.bot, arguments.chat, arguments.thread]
         .iter()
@@ -472,14 +495,9 @@ fn list_plan(
         return Err(ApiError::not_found("no such Bot"));
     }
     let thread_group = if let Some(thread) = arguments.thread {
-        let group = state
-            .groups
-            .keys()
-            .copied()
-            .find(|group| {
-                state.reads_group(*group, account).is_some()
-                    && state.thread(*group, thread).is_some()
-            })
+        let group = projected_thread
+            .map(|view| view.chat)
+            .filter(|group| state.reads_group(*group, account).is_some())
             .ok_or_else(|| ApiError::not_found("no such Thread"))?;
         Some((group, thread))
     } else {
@@ -508,10 +526,7 @@ fn list_plan(
                 && arguments.bot.is_none_or(|bot| run.bot == bot)
                 && arguments.chat.is_none_or(|chat| run.chat == chat)
                 && thread_group.is_none_or(|(group, thread)| {
-                    run.chat == group
-                        && state
-                            .message(run.message, run.chat)
-                            .is_some_and(|message| message.thread_id == Some(thread))
+                    run.chat == group && state.run_thread_id(run) == Some(thread)
                 })
         })
         .filter(|run| {

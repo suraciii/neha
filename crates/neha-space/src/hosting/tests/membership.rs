@@ -2141,18 +2141,23 @@ async fn departure_previews_count_the_members_resources_without_names() {
         let state = server.state.read().unwrap();
         assert!(!state.standing_work.contains_key(&work));
         assert!(!state.standing_work.contains_key(&chat_work));
-        let notice = state
-            .messages
-            .iter()
-            .find(|message| {
-                message.text.contains(
-                    "A Standing Work you created stopped because its Bot's owner left this Space.",
-                )
-            })
-            .expect("the affected creator is told");
-        assert!(notice.mentions.is_empty());
-        assert_eq!(notice.chat, group);
     }
+    let messages = server
+        .store
+        .reader()
+        .messages_after(group, None, neha::seq::Seq::ZERO, None)
+        .await
+        .expect("group messages");
+    let notice = messages
+        .iter()
+        .find(|message| {
+            message.text.contains(
+                "A Standing Work you created stopped because its Bot's owner left this Space.",
+            )
+        })
+        .expect("the affected creator is told");
+    assert!(notice.mentions.is_empty());
+    assert_eq!(notice.chat, group);
     let events = server
         .store
         .events_from(neha::seq::Seq::ZERO, 2000)
@@ -2504,11 +2509,11 @@ async fn a_queued_run_ends_instead_of_spinning_after_its_member_leaves() {
                 .cloned()
                 .expect("the open Space")
                 .server
-                .state
-                .read()
+                .store
+                .reader()
+                .run_by_id(run)
+                .await
                 .unwrap()
-                .runs
-                .get(&run)
                 .is_some_and(|run| {
                     matches!(
                         run.status,
@@ -2534,13 +2539,28 @@ async fn a_queued_run_ends_instead_of_spinning_after_its_member_leaves() {
         .get(&space_key)
         .cloned()
         .expect("the open Space");
+    let ended_run = runtime
+        .server
+        .store
+        .reader()
+        .run_by_id(run)
+        .await
+        .unwrap()
+        .expect("the ended Run is projected");
+    let chat_messages = runtime
+        .server
+        .store
+        .reader()
+        .messages_after(ended_run.chat, None, neha::seq::Seq::ZERO, None)
+        .await
+        .unwrap();
     let (status, started, kept_bot, messages) = {
         let state = runtime.server.state.read().unwrap();
         (
-            state.runs[&run].status,
-            state.runs[&run].started,
+            ended_run.status,
+            ended_run.started,
             state.bots.contains_key(&bot),
-            state.messages.len(),
+            chat_messages.len(),
         )
     };
     assert_eq!(status, crate::state::RunStatus::Failed);
@@ -2768,14 +2788,23 @@ async fn leaving_cancels_a_shared_bots_started_run_before_resource_cleanup() {
         assert!(
             matches!(refused, Err(ref error) if error.code() == neha::error::ErrorCode::Forbidden)
         );
+        let cancelled_run = runtime
+            .server
+            .store
+            .reader()
+            .run_by_id(run)
+            .await
+            .unwrap()
+            .expect("the cancelled Run is projected");
+        assert_eq!(cancelled_run.status, crate::state::RunStatus::Cancelled);
+        assert!(cancelled_run.actions.is_empty());
         {
             let state = runtime.server.state.read().unwrap();
-            assert_eq!(state.runs[&run].status, crate::state::RunStatus::Cancelled);
+            assert!(!state.runs.contains_key(&run));
             assert!(
                 state.bots.contains_key(&bot),
                 "resource cleanup has not started"
             );
-            assert!(state.runs[&run].actions.is_empty());
         }
         let events = runtime
             .server

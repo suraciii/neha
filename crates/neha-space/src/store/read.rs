@@ -137,10 +137,20 @@ impl HistoryRequest {
     /// Captures the read scope from the active Run and its recorded replies.
     pub(crate) fn for_run(run: &RunView, state: &State) -> Self {
         let group = state.groups.contains_key(&run.chat);
-        let thread = state
-            .message(run.message, run.chat)
-            .and_then(|message| message.thread_id);
+        let thread = state.run_thread_id(run);
         let replies = state.run_replies(run.id);
+        let mut message_ids: Vec<Id> = replies
+            .iter()
+            .flat_map(|reply| reply.consumed_steers.iter().copied())
+            .collect();
+        for question in state.questions.values() {
+            if question.run == run.id
+                && let Some(answer) = question.answer
+                && !message_ids.contains(&answer)
+            {
+                message_ids.push(answer);
+            }
+        }
         Self {
             run: run.id,
             chat: run.chat,
@@ -152,10 +162,7 @@ impl HistoryRequest {
             cutoff: run.started.unwrap_or(run.seq),
             run_seq: run.seq,
             subagent: run.subagent,
-            message_ids: replies
-                .iter()
-                .flat_map(|reply| reply.consumed_steers.iter().copied())
-                .collect(),
+            message_ids,
             run_ids: replies
                 .iter()
                 .flat_map(|reply| reply.consumed_deliveries.iter().copied())
@@ -282,10 +289,7 @@ impl HistorySnapshot {
                 && run.chat == request.chat
                 && run.bot == request.bot
                 && run.acting == request.acting
-                && state
-                    .message(run.message, run.chat)
-                    .and_then(|message| message.thread_id)
-                    == request.thread;
+                && state.run_thread_id(run) == request.thread;
             if prior || catalog {
                 runs.insert(run.id, run.clone());
             }
@@ -605,6 +609,88 @@ impl super::StoreReader {
             .projection_read(ReadRequest::WakeupHydration(request))
             .await?
             .wakeup_hydration()
+    }
+
+    /// Reads one Group Thread by identifier, optionally constrained to `group`.
+    pub(crate) async fn thread(
+        &self,
+        group: Option<Id>,
+        thread: Id,
+    ) -> Result<Option<ThreadView>, StoreError> {
+        self.backend
+            .projection_read(ReadRequest::Thread { group, thread })
+            .await?
+            .thread()
+    }
+
+    /// Point-reads File views belonging to `chat` from `proj_file_scopes`.
+    pub(crate) async fn files_in_scope(
+        &self,
+        chat: Id,
+        file_ids: Vec<Id>,
+    ) -> Result<HashMap<Id, FileView>, StoreError> {
+        if file_ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        self.backend
+            .projection_read(ReadRequest::FilesInScope { chat, file_ids })
+            .await?
+            .files_in_scope()
+    }
+
+    /// Reads the latest compaction boundary for `(chat, thread, bot)`.
+    pub(crate) async fn compaction(
+        &self,
+        chat: Id,
+        thread: Option<Id>,
+        bot: Id,
+    ) -> Result<Option<CompactionView>, StoreError> {
+        self.backend
+            .projection_read(ReadRequest::Compaction { chat, thread, bot })
+            .await?
+            .compaction()
+    }
+
+    /// Reads all Questions in a Conversation from `proj_questions`, oldest first.
+    pub(crate) async fn questions_in(
+        &self,
+        chat: Id,
+    ) -> Result<Vec<crate::state::QuestionView>, StoreError> {
+        self.backend
+            .projection_read(ReadRequest::Questions { chat })
+            .await?
+            .questions()
+    }
+
+    /// Reads one Question by identifier from `proj_questions`.
+    pub(crate) async fn question_by_id(
+        &self,
+        question: Id,
+    ) -> Result<Option<crate::state::QuestionView>, StoreError> {
+        self.backend
+            .projection_read(ReadRequest::Question { question })
+            .await?
+            .question()
+    }
+
+    /// Reads one Approval by identifier from `proj_approvals`.
+    pub(crate) async fn approval_by_id(
+        &self,
+        approval: Id,
+    ) -> Result<Option<crate::state::ApprovalView>, StoreError> {
+        self.backend
+            .projection_read(ReadRequest::Approval { approval })
+            .await?
+            .approval()
+    }
+
+    /// Reads the Conversations where `bot` authored a Message/File or appeared
+    /// on a handoff path, so Bot deletion tombstones do not scan Hot history.
+    pub(crate) async fn bot_affected_groups(&self, bot: Id) -> Result<Vec<Id>, StoreError> {
+        self.backend
+            .projection_read(ReadRequest::BotAffectedGroups { bot })
+            .await?
+            .bot_affected_groups()
     }
 
     /// Reads the Task identifiers a finishing Run owns and readies.
@@ -1069,6 +1155,31 @@ pub(crate) enum ReadRequest {
     },
     StandingUnfiredChecks,
     WakeupHydration(WakeupHydrationRequest),
+    Thread {
+        group: Option<Id>,
+        thread: Id,
+    },
+    FilesInScope {
+        chat: Id,
+        file_ids: Vec<Id>,
+    },
+    Compaction {
+        chat: Id,
+        thread: Option<Id>,
+        bot: Id,
+    },
+    Questions {
+        chat: Id,
+    },
+    Question {
+        question: Id,
+    },
+    Approval {
+        approval: Id,
+    },
+    BotAffectedGroups {
+        bot: Id,
+    },
     CompletionTasks {
         run: Id,
     },
@@ -1134,6 +1245,13 @@ pub(crate) enum ReadResponse {
     StandingHandledOccurrences(std::collections::BTreeSet<Timestamp>),
     StandingUnfiredChecks(Vec<Id>),
     WakeupHydration(Box<WakeupHydration>),
+    Thread(Box<Option<ThreadView>>),
+    FilesInScope(HashMap<Id, FileView>),
+    Compaction(Box<Option<CompactionView>>),
+    Questions(Vec<crate::state::QuestionView>),
+    Question(Box<Option<crate::state::QuestionView>>),
+    Approval(Box<Option<crate::state::ApprovalView>>),
+    BotAffectedGroups(Vec<Id>),
     CompletionTasks(CompletionTaskIds),
     PendingQuestionIds(Vec<Id>),
     ActiveRunCount(u64),
@@ -1411,6 +1529,55 @@ impl ReadResponse {
         }
     }
 
+    pub(crate) fn thread(self) -> Result<Option<ThreadView>, StoreError> {
+        match self {
+            Self::Thread(thread) => Ok(*thread),
+            _ => Err(Self::wrong_response("Thread")),
+        }
+    }
+
+    pub(crate) fn files_in_scope(self) -> Result<HashMap<Id, FileView>, StoreError> {
+        match self {
+            Self::FilesInScope(files) => Ok(files),
+            _ => Err(Self::wrong_response("Files in scope")),
+        }
+    }
+
+    pub(crate) fn compaction(self) -> Result<Option<CompactionView>, StoreError> {
+        match self {
+            Self::Compaction(compaction) => Ok(*compaction),
+            _ => Err(Self::wrong_response("Compaction")),
+        }
+    }
+
+    pub(crate) fn questions(self) -> Result<Vec<crate::state::QuestionView>, StoreError> {
+        match self {
+            Self::Questions(questions) => Ok(questions),
+            _ => Err(Self::wrong_response("Questions")),
+        }
+    }
+
+    pub(crate) fn question(self) -> Result<Option<crate::state::QuestionView>, StoreError> {
+        match self {
+            Self::Question(question) => Ok(*question),
+            _ => Err(Self::wrong_response("Question")),
+        }
+    }
+
+    pub(crate) fn approval(self) -> Result<Option<crate::state::ApprovalView>, StoreError> {
+        match self {
+            Self::Approval(approval) => Ok(*approval),
+            _ => Err(Self::wrong_response("Approval")),
+        }
+    }
+
+    pub(crate) fn bot_affected_groups(self) -> Result<Vec<Id>, StoreError> {
+        match self {
+            Self::BotAffectedGroups(groups) => Ok(groups),
+            _ => Err(Self::wrong_response("Bot affected Groups")),
+        }
+    }
+
     pub(crate) fn completion_tasks(self) -> Result<CompletionTaskIds, StoreError> {
         match self {
             Self::CompletionTasks(tasks) => Ok(tasks),
@@ -1455,6 +1622,9 @@ pub(crate) const TASK_COLUMNS: &str = "task_id, group_id, root_message_id, threa
 pub(crate) const RUN_COLUMNS: &str = "run_id, chat_id, thread_id, bot_id, acting_id, command_id, message_id, origin, quiet, standing_work_id, standing_scheduled_at, standing_command, standing_interval, standing_generation, standing_manual, status, started_at, started_seq, seq, usage_seq, reply_id, error, approval_id, vault_request_id, question_id, cwd, cwd_writable, computer_id, access_json, usage_uncached_input, usage_cache_read, usage_cache_write, usage_output, usage_reasoning, steps_json, actions_json, plan_json, waiting_json, subagent, subagent_title, subagent_parent, input, result, delivered";
 pub(crate) const ACTION_COLUMNS: &str = "action_id, run_id, step, seq, tool, arguments_json, server_id, skill_id, script, script_sha256, finished, status, output, shell_json, truncated, omitted_bytes, error, image_sha256";
 pub(crate) const PAGE_COLUMNS: &str = "page_id, chat_id, owner_id, bot_id, title, access, read_only, current_version, media_type, size, sha256, created, updated, seq";
+pub(crate) const PAGE_VERSION_COLUMNS: &str = "page_id, version, media_type, size, sha256, at, seq";
+pub(crate) const QUESTION_COLUMNS: &str = "question_id, message_id, run_id, chat_id, bot_id, acting_id, step, call, input_json, decision_json, answer_id, expired, closed, expires_at, seq";
+pub(crate) const MESSAGE_CURSOR_COLUMNS: &str = "chat_id, message_id, seq, at, thread_id, author, reply_to_id, handoff_json, text, file_id, card_json";
 
 // PostgreSQL stores the portable boolean/count columns as INTEGER. Decode them
 // through BIGINT so both backends can share the authoritative projection rows.
@@ -1468,6 +1638,11 @@ pub(crate) const PG_RUN_COLUMNS: &str = "run_id, chat_id, thread_id, bot_id, act
 pub(crate) const PG_ACTION_COLUMNS: &str = "action_id, run_id, step::BIGINT AS step, seq, tool, arguments_json, server_id, skill_id, script, script_sha256, finished::BIGINT AS finished, status, output, shell_json, truncated::BIGINT AS truncated, omitted_bytes, error, image_sha256";
 #[cfg(feature = "postgres")]
 pub(crate) const PG_PAGE_COLUMNS: &str = "page_id, chat_id, owner_id, bot_id, title, access, read_only::BIGINT AS read_only, current_version::BIGINT AS current_version, media_type, size, sha256, created, updated, seq";
+#[cfg(feature = "postgres")]
+pub(crate) const PG_PAGE_VERSION_COLUMNS: &str =
+    "page_id, version::BIGINT AS version, media_type, size, sha256, at, seq";
+#[cfg(feature = "postgres")]
+pub(crate) const PG_QUESTION_COLUMNS: &str = "question_id, message_id, run_id, chat_id, bot_id, acting_id, step::BIGINT AS step, call, input_json, decision_json, answer_id, expired::BIGINT AS expired, closed::BIGINT AS closed, expires_at, seq";
 
 pub(crate) fn read_limit(limit: Option<usize>) -> Result<Option<i64>, StoreError> {
     limit
@@ -2296,6 +2471,216 @@ impl_projection_row!(
     run_status,
     run_error
 );
+
+#[derive(Debug)]
+pub(crate) struct PageVersionReadRow {
+    pub(crate) page_id: String,
+    pub(crate) version: i64,
+    pub(crate) media_type: String,
+    pub(crate) size: i64,
+    pub(crate) sha256: String,
+    pub(crate) at: i64,
+    pub(crate) seq: i64,
+}
+
+impl_projection_row!(
+    PageVersionReadRow,
+    sqlx::sqlite::SqliteRow,
+    page_id,
+    version,
+    media_type,
+    size,
+    sha256,
+    at,
+    seq
+);
+#[cfg(feature = "postgres")]
+impl_projection_row!(
+    PageVersionReadRow,
+    sqlx::postgres::PgRow,
+    page_id,
+    version,
+    media_type,
+    size,
+    sha256,
+    at,
+    seq
+);
+
+impl PageVersionReadRow {
+    pub(crate) fn into_version(self) -> Result<(Id, crate::state::PageVersionView), StoreError> {
+        Ok((
+            id(self.page_id)?,
+            crate::state::PageVersionView {
+                version: count(self.version)?,
+                media_type: self.media_type,
+                size: u64::try_from(self.size)
+                    .map_err(|_| corrupt("page version size is negative"))?,
+                sha256: self.sha256,
+                at: timestamp(self.at)?,
+                seq: seq(self.seq)?,
+            },
+        ))
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct QuestionReadRow {
+    pub(crate) question_id: String,
+    pub(crate) message_id: Option<String>,
+    pub(crate) run_id: String,
+    pub(crate) chat_id: String,
+    pub(crate) bot_id: String,
+    pub(crate) acting_id: String,
+    pub(crate) step: i64,
+    pub(crate) call: String,
+    pub(crate) input_json: String,
+    pub(crate) decision_json: Option<String>,
+    pub(crate) answer_id: Option<String>,
+    pub(crate) expired: i64,
+    pub(crate) closed: i64,
+    pub(crate) expires_at: Option<i64>,
+    pub(crate) seq: i64,
+}
+
+impl_projection_row!(
+    QuestionReadRow,
+    sqlx::sqlite::SqliteRow,
+    question_id,
+    message_id,
+    run_id,
+    chat_id,
+    bot_id,
+    acting_id,
+    step,
+    call,
+    input_json,
+    decision_json,
+    answer_id,
+    expired,
+    closed,
+    expires_at,
+    seq
+);
+#[cfg(feature = "postgres")]
+impl_projection_row!(
+    QuestionReadRow,
+    sqlx::postgres::PgRow,
+    question_id,
+    message_id,
+    run_id,
+    chat_id,
+    bot_id,
+    acting_id,
+    step,
+    call,
+    input_json,
+    decision_json,
+    answer_id,
+    expired,
+    closed,
+    expires_at,
+    seq
+);
+
+impl QuestionReadRow {
+    pub(crate) fn into_view(self) -> Result<crate::state::QuestionView, StoreError> {
+        Ok(crate::state::QuestionView {
+            question: id(self.question_id)?,
+            message: id(self
+                .message_id
+                .ok_or_else(|| corrupt("question row is missing message_id"))?)?,
+            run: id(self.run_id)?,
+            chat: id(self.chat_id)?,
+            bot: id(self.bot_id)?,
+            acting: id(self.acting_id)?,
+            step: count(self.step)?,
+            index: 0,
+            call: self.call,
+            input: json(&self.input_json)?,
+            decision: optional_json(self.decision_json)?,
+            answer: optional_id(self.answer_id)?,
+            expired: boolean(self.expired)?,
+            closed: boolean(self.closed)?,
+            expires_at: self.expires_at.map(timestamp).transpose()?,
+            seq: seq(self.seq)?,
+        })
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct MessageCursorReadRow {
+    pub(crate) chat_id: String,
+    pub(crate) message_id: String,
+    pub(crate) seq: i64,
+    pub(crate) at: i64,
+    pub(crate) thread_id: Option<String>,
+    pub(crate) author: String,
+    pub(crate) reply_to_id: Option<String>,
+    pub(crate) handoff_json: Option<String>,
+    pub(crate) text: String,
+    pub(crate) file_id: Option<String>,
+    pub(crate) card_json: Option<String>,
+}
+
+impl_projection_row!(
+    MessageCursorReadRow,
+    sqlx::sqlite::SqliteRow,
+    chat_id,
+    message_id,
+    seq,
+    at,
+    thread_id,
+    author,
+    reply_to_id,
+    handoff_json,
+    text,
+    file_id,
+    card_json
+);
+#[cfg(feature = "postgres")]
+impl_projection_row!(
+    MessageCursorReadRow,
+    sqlx::postgres::PgRow,
+    chat_id,
+    message_id,
+    seq,
+    at,
+    thread_id,
+    author,
+    reply_to_id,
+    handoff_json,
+    text,
+    file_id,
+    card_json
+);
+
+impl MessageCursorReadRow {
+    pub(crate) fn into_view(self) -> Result<MessageView, StoreError> {
+        Ok(MessageView {
+            id: id(self.message_id)?,
+            chat: id(self.chat_id)?,
+            author: json(&self.author)?,
+            acting: None,
+            text: self.text,
+            file: optional_id(self.file_id)?,
+            card: optional_json(self.card_json)?,
+            app_context: Vec::new(),
+            at: timestamp(self.at)?,
+            seq: seq(self.seq)?,
+            run: None,
+            runs: Vec::new(),
+            mentions: Vec::new(),
+            all_bots: false,
+            thread_id: optional_id(self.thread_id)?,
+            reply_to: optional_id(self.reply_to_id)?,
+            handoff: optional_json(self.handoff_json)?,
+            compacted: Some(false),
+            compacted_summary: None,
+            run_summary: None,
+        })
+    }
+}
 
 fn corrupt(reason: impl Into<String>) -> StoreError {
     StoreError::Corrupt(reason.into())

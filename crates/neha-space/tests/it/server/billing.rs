@@ -855,14 +855,19 @@ async fn unpriced_space_model_blocked_under_finite_limit_and_board_task_does_not
     .await
     .expect("Board Task transitions to Failed");
     // Confirm the Board Task did not auto-retry (only 1 run created for it and 0 new provider hits).
-    let board_runs = running
+    let events = running
         .test_fields()
-        .state
-        .read()
+        .store
+        .events_from(neha::seq::Seq::ZERO, 10_000)
+        .await
         .unwrap()
-        .runs
-        .values()
-        .filter(|run| run.origin == neha::record::RunOrigin::BoardTask)
+        .events;
+    let board_runs = events
+        .iter()
+        .filter(|event| {
+            event.kind == neha::record::EventKind::RunQueued
+                && event.data["origin"] == json!("board_task")
+        })
         .count();
     assert_eq!(
         board_runs, 1,
@@ -1071,30 +1076,34 @@ async fn automation_quota_refusal_detail_and_quiet_watcher_exemption() {
     .await
     .expect("quiet check1 reaches computer");
     tokio::time::timeout(Duration::from_secs(15), async {
-        while !running
-            .test_fields()
-            .state
-            .read()
-            .unwrap()
-            .standing_firings
-            .get(&watch_work)
-            .is_some_and(|h| !h.is_empty())
-        {
-            tokio::time::sleep(Duration::from_millis(5)).await;
+        loop {
+            let history = command(
+                &mut standing_ws,
+                Id::new(),
+                CommandCall::StandingWorkHistory {
+                    work: watch_work,
+                    limit: Some(20),
+                },
+            )
+            .await;
+            if !history.as_array().unwrap().is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
     .await
     .expect("baseline firing recorded");
-    assert!(matches!(
-        running
-            .test_fields()
-            .state
-            .read()
-            .unwrap()
-            .standing_history(watch_work, 20)[0]
-            .outcome,
-        StandingOutcome::Checked { .. }
-    ));
+    let baseline_history = command(
+        &mut standing_ws,
+        Id::new(),
+        CommandCall::StandingWorkHistory {
+            work: watch_work,
+            limit: Some(20),
+        },
+    )
+    .await;
+    assert_eq!(baseline_history[0]["outcome"]["kind"], "checked");
 
     // 3. Quiet Watcher check #2 sees CHANGED output ("v2") -> NOW complete_check enforces
     //    quota before starting a Model Run and skips with QuotaExceeded + detail!
@@ -1145,28 +1154,34 @@ async fn automation_quota_refusal_detail_and_quiet_watcher_exemption() {
     .await
     .expect("quiet check2 reaches computer");
     tokio::time::timeout(Duration::from_secs(15), async {
-        while !running
-            .test_fields()
-            .state
-            .read()
-            .unwrap()
-            .standing_firings
-            .get(&watch_work)
-            .is_some_and(|h| h.len() == 2)
-        {
+        loop {
+            let mut replayed = neha_space::State::default();
+            running
+                .test_fields()
+                .store
+                .replay(&mut replayed)
+                .await
+                .unwrap();
+            if replayed
+                .standing_firings
+                .get(&watch_work)
+                .is_some_and(|h| h.len() == 2)
+            {
+                break;
+            }
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
     })
     .await
     .expect("changed firing recorded");
-    let latest = running
+    let mut replayed = neha_space::State::default();
+    running
         .test_fields()
-        .state
-        .read()
-        .unwrap()
-        .standing_history(watch_work, 20)[0]
-        .outcome
-        .clone();
+        .store
+        .replay(&mut replayed)
+        .await
+        .unwrap();
+    let latest = replayed.standing_history(watch_work, 20)[0].outcome.clone();
     match latest {
         StandingOutcome::Skipped {
             reason: StandingSkipReason::QuotaExceeded,

@@ -1799,7 +1799,7 @@ async fn member_departure_disposes_resources_and_replays_the_same_state(owner_re
                 .state
                 .read()
                 .unwrap()
-                .pages
+                .page_acls
                 .contains_key(&private_page)
         );
         assert!(
@@ -1807,7 +1807,7 @@ async fn member_departure_disposes_resources_and_replays_the_same_state(owner_re
                 .state
                 .read()
                 .unwrap()
-                .pages
+                .page_acls
                 .contains_key(&shared_page)
         );
         assert_eq!(
@@ -1976,6 +1976,44 @@ async fn member_departure_disposes_resources_and_replays_the_same_state(owner_re
             .expect("the departed Member's Bot token");
         assert_eq!(refused_bot.status(), StatusCode::UNAUTHORIZED);
 
+        assert!(
+            server
+                .store
+                .reader()
+                .page_by_id(private_page)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let page = server
+            .store
+            .reader()
+            .page_by_id(shared_page)
+            .await
+            .unwrap()
+            .expect("the transferred Page");
+        assert_eq!(page.owner, owner_local.id);
+        assert!(page.read_only);
+        assert_eq!(page.access, neha::record::PageAccess::Space);
+        let other_page = server
+            .store
+            .reader()
+            .page_by_id(shared_bot_page)
+            .await
+            .unwrap()
+            .expect("the other User's Page survives the Bot");
+        assert_eq!(other_page.owner, other_local.id);
+        assert!(other_page.read_only);
+        assert_eq!(other_page.access, neha::record::PageAccess::Space);
+        let other_private = server
+            .store
+            .reader()
+            .page_by_id(shared_bot_private_page)
+            .await
+            .unwrap()
+            .expect("the other User's private Page survives the Bot");
+        assert!(other_private.read_only);
+        assert_eq!(other_private.access, neha::record::PageAccess::OwnerOnly);
         {
             let state = server.state.read().unwrap();
             assert!(!state.users.contains_key(&member_local.id));
@@ -1984,24 +2022,15 @@ async fn member_departure_disposes_resources_and_replays_the_same_state(owner_re
             assert!(!state.computers.contains_key(&hosted_id));
             assert!(!state.computers.contains_key(&space_computer));
             assert!(!state.standing_work.contains_key(&standing.work));
-            assert!(!state.pages.contains_key(&private_page));
-            let page = state.pages.get(&shared_page).expect("the transferred Page");
-            assert_eq!(page.view.owner, owner_local.id);
-            assert!(page.view.read_only);
-            assert_eq!(page.view.access, neha::record::PageAccess::Space);
-            let other_page = state
-                .pages
-                .get(&shared_bot_page)
-                .expect("the other User's Page survives the Bot");
-            assert_eq!(other_page.view.owner, other_local.id);
-            assert!(other_page.view.read_only);
-            assert_eq!(other_page.view.access, neha::record::PageAccess::Space);
-            assert!(state.reads_page(shared_bot_page, other_local.id).is_some());
-            assert!(state.pages[&shared_bot_private_page].view.read_only);
-            assert_eq!(
-                state.pages[&shared_bot_private_page].view.access,
-                neha::record::PageAccess::OwnerOnly
-            );
+            assert!(!state.page_acls.contains_key(&private_page));
+            let shared_acl = state
+                .page_acls
+                .get(&shared_page)
+                .expect("the transferred Page ACL");
+            assert_eq!(shared_acl.owner, owner_local.id);
+            assert!(shared_acl.read_only);
+            assert_eq!(shared_acl.access, neha::record::PageAccess::Space);
+            assert!(state.page_readable(shared_bot_page, other_local.id));
             assert_eq!(
                 state
                     .groups
@@ -2028,7 +2057,6 @@ async fn member_departure_disposes_resources_and_replays_the_same_state(owner_re
                             id: member_local.id
                         }))
             );
-            assert!(state.messages.iter().any(|message| message.id == history));
             assert!(
                 state
                     .mcps
@@ -2042,6 +2070,15 @@ async fn member_departure_disposes_resources_and_replays_the_same_state(owner_re
                     .any(|server| server.server == space_mcp_id)
             );
         }
+        assert!(
+            server
+                .store
+                .reader()
+                .message_by_id(history)
+                .await
+                .unwrap()
+                .is_some()
+        );
 
         assert_eq!(
             server
@@ -2155,16 +2192,49 @@ async fn member_departure_disposes_resources_and_replays_the_same_state(owner_re
             .get(&space_key)
             .cloned()
             .expect("the replayed Space");
-        let state = runtime.server.state.read().unwrap();
-        assert!(state.pages.contains_key(&shared_page));
-        assert!(!state.pages.contains_key(&private_page));
-        assert!(!state.computers.contains_key(&space_computer));
-        assert!(state.pages[&shared_page].view.read_only);
-        assert!(state.pages[&shared_bot_page].view.read_only);
-        assert_eq!(
-            state.pages[&shared_bot_page].view.access,
-            neha::record::PageAccess::Space
+        let shared = runtime
+            .server
+            .store
+            .reader()
+            .page_by_id(shared_page)
+            .await
+            .unwrap()
+            .expect("the replayed transferred Page");
+        assert!(shared.read_only);
+        assert!(
+            runtime
+                .server
+                .store
+                .reader()
+                .page_by_id(private_page)
+                .await
+                .unwrap()
+                .is_none()
         );
+        let shared_bot = runtime
+            .server
+            .store
+            .reader()
+            .page_by_id(shared_bot_page)
+            .await
+            .unwrap()
+            .expect("the replayed shared Bot Page");
+        assert!(shared_bot.read_only);
+        assert_eq!(shared_bot.access, neha::record::PageAccess::Space);
+        assert!(
+            runtime
+                .server
+                .store
+                .reader()
+                .message_by_id(history)
+                .await
+                .unwrap()
+                .is_some()
+        );
+        let state = runtime.server.state.read().unwrap();
+        assert!(state.page_acls.contains_key(&shared_page));
+        assert!(!state.page_acls.contains_key(&private_page));
+        assert!(!state.computers.contains_key(&space_computer));
         assert_eq!(
             state.groups[&transferred_group].owner,
             state
@@ -2176,7 +2246,6 @@ async fn member_departure_disposes_resources_and_replays_the_same_state(owner_re
         );
         assert!(!state.groups.contains_key(&empty_group));
         assert!(state.groups.contains_key(&other_group));
-        assert!(state.messages.iter().any(|message| message.id == history));
     }
     let other_left = fixture
         .post(
@@ -2197,8 +2266,18 @@ async fn member_departure_disposes_resources_and_replays_the_same_state(owner_re
             .get(&space_key)
             .cloned()
             .expect("the Space after the second leave");
+        assert!(
+            runtime
+                .server
+                .store
+                .reader()
+                .page_by_id(shared_bot_private_page)
+                .await
+                .unwrap()
+                .is_none()
+        );
         let state = runtime.server.state.read().unwrap();
-        assert!(!state.pages.contains_key(&shared_bot_private_page));
+        assert!(!state.page_acls.contains_key(&shared_bot_private_page));
     }
     let reinvitation = fixture
         .create_space_invitation(&root_cookie, space_id)

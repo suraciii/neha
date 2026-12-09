@@ -1171,14 +1171,14 @@ async fn sqlite_manifest_two_rebuilds_both_file_projections() {
 
     let record = Arc::new(Store::open(&home).await.unwrap());
     let projected = ProjectedStore::open(Arc::clone(&record)).await.unwrap();
+    assert!(projected.shared_state().read().unwrap().files.is_empty());
     assert!(
         projected
-            .shared_state()
-            .read()
+            .reader()
+            .files_in_scope(chat, vec![file])
+            .await
             .unwrap()
-            .files
-            .get(chat, file)
-            .is_some()
+            .contains_key(&file)
     );
     let pool = sqlite_pool(&directory).await;
     assert_eq!(
@@ -1227,14 +1227,14 @@ async fn sqlite_missing_file_scope_table_rebuilds_both_file_projections() {
     // the projected open then rebuilds from seq0.
     let record = Arc::new(Store::open(&home).await.unwrap());
     let projected = ProjectedStore::open(Arc::clone(&record)).await.unwrap();
+    assert!(projected.shared_state().read().unwrap().files.is_empty());
     assert!(
         projected
-            .shared_state()
-            .read()
+            .reader()
+            .files_in_scope(chat, vec![file])
+            .await
             .unwrap()
-            .files
-            .get(chat, file)
-            .is_some()
+            .contains_key(&file)
     );
     let pool = sqlite_pool(&directory).await;
     assert_eq!(
@@ -1600,7 +1600,11 @@ async fn postgres_snapshot_tail_replay_matches_seq0_file_projections() {
     let computer = Id::new();
     let second_chat = Id::new();
     let snapshot_seq = record.last_seq().await.unwrap();
-    let snapshot_state = projected.shared_state().read().unwrap().clone();
+    let mut snapshot_state = crate::State::default();
+    assert_eq!(
+        record.replay(&mut snapshot_state).await.unwrap(),
+        snapshot_seq
+    );
     record
         .write_snapshot(&snapshot_state, snapshot_seq, None)
         .await
@@ -1653,7 +1657,7 @@ async fn postgres_snapshot_tail_replay_matches_seq0_file_projections() {
         .unwrap();
     assert_eq!(snapshot_seq, rebuilt_seq);
     assert_eq!(snapshot_state.files, rebuilt_state.files);
-    assert_eq!(snapshot_state.files, incremental_state.files);
+    assert!(incremental_state.files.is_empty());
     assert!(rebuilt_state.files.get_keyed(&(file, chat)).is_some());
     assert!(
         rebuilt_state
@@ -1816,14 +1820,14 @@ async fn postgres_manifest_two_rebuilds_both_file_projections() {
 
     let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
     let projected = ProjectedStore::open(Arc::clone(&record)).await.unwrap();
+    assert!(projected.shared_state().read().unwrap().files.is_empty());
     assert!(
         projected
-            .shared_state()
-            .read()
+            .reader()
+            .files_in_scope(chat, vec![file])
+            .await
             .unwrap()
-            .files
-            .get(chat, file)
-            .is_some()
+            .contains_key(&file)
     );
     let manifest: String = crate::postgres::space_raw_query_scalar(
         space,
@@ -2593,14 +2597,14 @@ async fn sqlite_interrupted_rebuild_retry_restores_file_scopes() {
         .unwrap();
     let record = Arc::new(Store::open(&home).await.unwrap());
     let projected = ProjectedStore::open(Arc::clone(&record)).await.unwrap();
+    assert!(projected.shared_state().read().unwrap().files.is_empty());
     assert!(
         projected
-            .shared_state()
-            .read()
+            .reader()
+            .files_in_scope(chat, vec![file])
+            .await
             .unwrap()
-            .files
-            .get(chat, file)
-            .is_some()
+            .contains_key(&file)
     );
     let scoped: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM proj_file_scopes WHERE chat_id = ? AND file_id = ?",

@@ -3916,15 +3916,19 @@ async fn sqlite_subagent_answer_and_finished_fields_survive_an_existing_v37_relo
                 .map(String::as_str),
             Some(answer.as_str())
         );
-        let child_run = state.runs.get(&child).unwrap();
-        assert_eq!(child_run.status, RunStatus::Succeeded);
-        assert_eq!(child_run.subagent, Some(subagent));
-        assert_eq!(child_run.subagent_title.as_deref(), Some("Research"));
-        assert_eq!(child_run.subagent_parent, Some(ids.run));
-        assert_eq!(child_run.input.as_deref(), Some("delegated input"));
-        assert_eq!(child_run.result.as_deref(), Some(answer.as_str()));
-        assert!(child_run.delivered);
+        assert!(
+            !state.runs.contains_key(&child),
+            "terminal child Runs stay evicted from Hot state on cold open"
+        );
     }
+    let child_run = reloaded.reader().run_by_id(child).await.unwrap().unwrap();
+    assert_eq!(child_run.status, RunStatus::Succeeded);
+    assert_eq!(child_run.subagent, Some(subagent));
+    assert_eq!(child_run.subagent_title.as_deref(), Some("Research"));
+    assert_eq!(child_run.subagent_parent, Some(ids.run));
+    assert_eq!(child_run.input.as_deref(), Some("delegated input"));
+    assert_eq!(child_run.result.as_deref(), Some(answer.as_str()));
+    assert!(child_run.delivered);
 
     let reloaded_pool = pool(&directory).await;
     let row: SubagentRunFields = sqlx::query_as(
@@ -4983,10 +4987,24 @@ async fn sqlite_file_projection_log_matches_batched_and_split_add_delete() {
         assert_eq!(scopes, vec![(chat_a.to_string(), file.to_string())]);
     }
     for projected in [&batch, &split] {
+        assert!(
+            projected
+                .reader()
+                .files_in_scope(chat_a, vec![file])
+                .await
+                .unwrap()
+                .contains_key(&file)
+        );
+        assert!(
+            !projected
+                .reader()
+                .files_in_scope(chat_b, vec![file])
+                .await
+                .unwrap()
+                .contains_key(&file)
+        );
         let shared = projected.shared_state();
-        let state = shared.read().unwrap();
-        assert!(state.files.get_keyed(&(file, chat_a)).is_some());
-        assert!(state.files.get_keyed(&(file, chat_b)).is_none());
+        assert!(shared.read().unwrap().files.is_empty());
     }
 }
 
@@ -5274,10 +5292,24 @@ async fn sqlite_repeated_scope_cleanup_does_not_erase_a_later_file_write() {
             .unwrap();
         assert_eq!(row.get::<String, _>("chat_id"), chat_b.to_string());
         assert_eq!(row.get::<String, _>("name"), "B.csv");
+        assert!(
+            !projected
+                .reader()
+                .files_in_scope(chat_a, vec![file])
+                .await
+                .unwrap()
+                .contains_key(&file)
+        );
+        assert!(
+            projected
+                .reader()
+                .files_in_scope(chat_b, vec![file])
+                .await
+                .unwrap()
+                .contains_key(&file)
+        );
         let shared = projected.shared_state();
-        let state = shared.read().unwrap();
-        assert!(state.files.get_keyed(&(file, chat_a)).is_none());
-        assert!(state.files.get_keyed(&(file, chat_b)).is_some());
+        assert!(shared.read().unwrap().files.is_empty());
     }
 }
 

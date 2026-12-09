@@ -86,6 +86,7 @@ struct SnapshotRun {
 }
 
 /// Encodes a complete projection snapshot.
+#[cfg(test)]
 pub fn encode(state: &State) -> Result<Vec<u8>, String> {
     let mut runtime = SnapshotRuntime::default();
     for run in state.runs.values() {

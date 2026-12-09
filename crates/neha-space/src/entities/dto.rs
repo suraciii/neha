@@ -620,6 +620,8 @@ pub(crate) struct ActiveRunDto {
     pub(crate) message_app_context_seq: Option<Seq>,
     #[serde(default)]
     pub(crate) message_app_context: Vec<neha::record::AppContextEntry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) last_activity: Option<Timestamp>,
 }
 
 impl From<&RunView> for ActiveRunDto {
@@ -683,6 +685,7 @@ impl From<&RunView> for ActiveRunDto {
             usage_steps: Vec::new(),
             message_app_context_seq: None,
             message_app_context: Vec::new(),
+            last_activity: None,
         }
     }
 }
@@ -850,7 +853,7 @@ copy_dto!(QuestionDto, QuestionView {
     closed: bool = "Default::default",
     expires_at: Option<Timestamp> = "Default::default",
     seq: Seq = "seq_zero",
-});
+} + answer_app_context_seq: Option<Seq>, answer_app_context: Vec<neha::record::AppContextEntry>);
 
 copy_dto!(VaultRequestDto, VaultRequestView {
     request: Id = "Default::default",

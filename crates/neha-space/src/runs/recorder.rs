@@ -44,7 +44,6 @@ use crate::memory::{MemoryWrite, plan_memory, plan_remember};
 use crate::runs::RunQueue;
 use crate::runs::history::{self, HistoryScope, answer as answer_history};
 use crate::runs::prompt::HistoryCursor;
-use crate::runs::prompt_for;
 use crate::state::SharedRuntime;
 use crate::state::{RuleView, RunStatus, RunView, State, VaultRequestView};
 use crate::store::read::{BotReplyQuery, HistorySnapshot, PendingDeliveryQuery};
@@ -76,6 +75,8 @@ pub(crate) struct PromptParts {
     pub(crate) run: Id,
     pub(crate) acting: Id,
     pub(crate) skills: String,
+    /// Preloaded thread preview texts for completed prerequisite Board Tasks.
+    pub(crate) prerequisite_previews: HashMap<Id, String>,
     /// Process-local prompt consumption and credential state.
     pub(crate) runtime: SharedRuntime,
 }
@@ -497,7 +498,7 @@ impl RunLog<'_> {
         {
             messages.insert(
                 0,
-                LoopMessage::system(prompt_for(
+                LoopMessage::system(super::prompt::prompt_for_with_previews(
                     self.state,
                     &self.parts.bot_name,
                     self.parts.bot,
@@ -505,6 +506,7 @@ impl RunLog<'_> {
                     self.parts.run,
                     self.parts.acting,
                     &self.parts.skills,
+                    &self.parts.prerequisite_previews,
                 )),
             );
         }
@@ -1698,13 +1700,34 @@ impl Recorder for RunRecorder<'_> {
         // orders that commit with an answer, a redirect answer, and expiry,
         // which take the same lock before the Bot gate.
         let _write = self.log.approvals.lock().await;
-        if self.question_at(step, call)?.is_some() {
-            let answer = self
+        if let Some(existing) = self.question_at(step, call)? {
+            let answer_message = match existing.answer {
+                Some(answer_id) => self
+                    .log
+                    .store
+                    .reader()
+                    .steer_messages(existing.chat, vec![answer_id])
+                    .await
+                    .map_err(|error| LoopError::Record(error.to_string()))?,
+                None => crate::store::read::SteerMessages::default(),
+            };
+            let state = self
                 .log
                 .state
                 .read()
-                .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?
-                .question_answer(self.log.run, step, &call.call);
+                .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
+            let answer =
+                state.question_answer_with(self.log.run, step, &call.call, |answer_id, chat| {
+                    answer_message
+                        .messages
+                        .get(&answer_id)
+                        .map(|message| answer_message.model_text(message))
+                        .or_else(|| {
+                            state
+                                .message(answer_id, chat)
+                                .map(|message| state.model_text(message))
+                        })
+                });
             return Ok(match answer {
                 Some(answer) => QuestionAnswer::Answered(answer),
                 None => QuestionAnswer::Wait,
@@ -1802,7 +1825,7 @@ impl Recorder for RunRecorder<'_> {
         if self.log.attempted.swap(true, Ordering::SeqCst) {
             return Ok(None);
         }
-        let (prior, thread, cutoff) = {
+        let (chat, bot, thread, cutoff, group) = {
             let state = self
                 .log
                 .state
@@ -1814,17 +1837,19 @@ impl Recorder for RunRecorder<'_> {
                 .ok_or_else(|| LoopError::Record("the run is gone".to_owned()))?;
             let cutoff = run.started.unwrap_or(run.seq);
             let group = state.groups.contains_key(&run.chat);
-            let thread = state
-                .message(run.message, run.chat)
-                .and_then(|message| message.thread_id);
-            let prior = (if group {
-                thread.and_then(|thread| state.thread_compaction(run.chat, thread, run.bot))
-            } else {
-                state.compaction(run.chat)
-            })
-            .filter(|view| view.bot == run.bot && view.up_to_seq < cutoff)
-            .cloned();
-            (prior, thread, cutoff)
+            let thread = state.run_thread_id(run);
+            (run.chat, run.bot, thread, cutoff, group)
+        };
+        let prior = if group && thread.is_none() {
+            None
+        } else {
+            self.log
+                .store
+                .reader()
+                .compaction(chat, if group { thread } else { None }, bot)
+                .await
+                .map_err(|error| LoopError::Record(error.to_string()))?
+                .filter(|view| view.bot == bot && view.up_to_seq < cutoff)
         };
         // The prompt's own Chat-history entries carry the cursor each Message
         // was read from, so a cut names the boundary it actually summarizes.
@@ -1906,28 +1931,38 @@ pub(crate) fn deliveries_in_thread(
     if parent.subagent.is_some() {
         return Vec::new();
     }
-    let thread = state
-        .message(parent.message, parent.chat)
-        .and_then(|message| message.thread_id);
+    let thread = state.run_thread_id(parent);
     let mut deliveries: Vec<RunView> = candidates
         .into_iter()
-        .filter_map(|candidate| state.runs.get(&candidate.id))
-        .filter(|child| {
-            child.bot == parent.bot
+        .filter_map(|candidate| {
+            // Prefer the Hot row if still resident; terminal Subagent Runs leave
+            // Hot on eviction and keep their projected row as long as their Bot
+            // and Conversation still exist.
+            let child = match state.runs.get(&candidate.id) {
+                Some(hot) => hot.clone(),
+                None => {
+                    if !state.bots.contains_key(&candidate.bot)
+                        || (!state.chats.contains_key(&candidate.chat)
+                            && !state.groups.contains_key(&candidate.chat))
+                    {
+                        return None;
+                    }
+                    candidate
+                }
+            };
+            let child_thread = state.run_thread_id(&child);
+            (child.bot == parent.bot
                 && child.chat == parent.chat
                 && child.acting == parent.acting
-                && state
-                    .message(child.message, child.chat)
-                    .and_then(|message| message.thread_id)
-                    == thread
+                && child_thread == thread
                 && child.subagent.is_some()
                 && matches!(
                     child.status,
                     RunStatus::Succeeded | RunStatus::Failed | RunStatus::Cancelled
                 )
-                && !child.delivered
+                && !child.delivered)
+                .then_some(child)
         })
-        .cloned()
         .collect();
     deliveries.sort_by_key(|child| child.seq);
     deliveries
@@ -2488,6 +2523,18 @@ impl RunRecorder<'_> {
                 run.session_time_zone.clone(),
             )
         };
+        if let Some(child) = self
+            .log
+            .store
+            .reader()
+            .run_by_id(child_run)
+            .await
+            .map_err(|error| LoopError::Record(error.to_string()))?
+        {
+            return Ok(ToolOutput::full(
+                json!({"subagent": child.subagent, "status": child.status}).to_string(),
+            ));
+        }
         let data = neha::record::RunQueued {
             run: child_run,
             chat,
@@ -2575,7 +2622,7 @@ impl RunRecorder<'_> {
     ) -> Result<ToolOutput, LoopError> {
         let parent = self.log.run;
         let child_run = subagent_run_id(parent, step, &call.call);
-        let (chat, bot, anchor, title, session_time_zone) = {
+        let (chat, bot, acting, thread, parent_time_zone) = {
             let state = self
                 .log
                 .state
@@ -2595,24 +2642,88 @@ impl RunRecorder<'_> {
                     json!({"subagent": subagent, "status": existing.status}).to_string(),
                 ));
             }
-            let Some(latest) =
-                subagent_latest_run(&state, run.bot, run.chat, run.acting, parent, subagent)
-            else {
-                return Ok(ToolOutput::full(
-                    "No such Subagent belongs to this Conversation.".to_owned(),
-                ));
-            };
             (
                 run.chat,
                 run.bot,
-                latest.message,
-                latest
-                    .subagent_title
-                    .clone()
-                    .unwrap_or_else(|| "Subagent".to_owned()),
-                latest.session_time_zone.clone(),
+                run.acting,
+                state.run_thread_id(run),
+                run.session_time_zone.clone(),
             )
         };
+        if let Some(existing) = self
+            .log
+            .store
+            .reader()
+            .run_by_id(child_run)
+            .await
+            .map_err(|error| LoopError::Record(error.to_string()))?
+        {
+            return Ok(ToolOutput::full(
+                json!({"subagent": subagent, "status": existing.status}).to_string(),
+            ));
+        }
+        let latest = {
+            let projected = self
+                .log
+                .store
+                .reader()
+                .subagent_runs(crate::store::read::SubagentQuery {
+                    chat: Some(chat),
+                    bot: Some(bot),
+                    acting: Some(acting),
+                    subagent: Some(subagent),
+                    thread: Some(thread),
+                    limit: Some(1),
+                    active_only: false,
+                })
+                .await
+                .map_err(|error| LoopError::Record(error.to_string()))?
+                .runs
+                .into_iter()
+                .max_by_key(|run| run.seq);
+            match projected {
+                Some(meta) => {
+                    let hot = self
+                        .log
+                        .state
+                        .read()
+                        .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?
+                        .runs
+                        .get(&meta.id)
+                        .cloned();
+                    match hot {
+                        Some(run) => Some(run),
+                        None => self
+                            .log
+                            .store
+                            .reader()
+                            .run_by_id(meta.id)
+                            .await
+                            .map_err(|error| LoopError::Record(error.to_string()))?,
+                    }
+                }
+                None => {
+                    let state =
+                        self.log.state.read().map_err(|_| {
+                            LoopError::Record("the Space state is locked".to_owned())
+                        })?;
+                    subagent_latest_run(&state, bot, chat, acting, parent, subagent)
+                }
+            }
+        };
+        let Some(latest) = latest else {
+            return Ok(ToolOutput::full(
+                "No such Subagent belongs to this Conversation.".to_owned(),
+            ));
+        };
+        let (anchor, title, session_time_zone) = (
+            latest.message,
+            latest
+                .subagent_title
+                .clone()
+                .unwrap_or_else(|| "Subagent".to_owned()),
+            latest.session_time_zone.clone().or(parent_time_zone),
+        );
         let data = neha::record::RunQueued {
             run: child_run,
             chat,
@@ -3218,11 +3329,21 @@ pub(crate) fn subagent_latest_run(
     parent_run: Id,
     subagent: Id,
 ) -> Option<crate::state::RunView> {
-    let thread = parent_thread(state, parent_run);
+    let thread = state
+        .runs
+        .get(&parent_run)
+        .and_then(|run| state.run_thread_id(run));
     subagent_latest_run_from(
         state.runs.values(),
         thread,
-        |message| message_thread(state, message, chat),
+        |message| {
+            state
+                .runs
+                .values()
+                .find(|run| run.message == message && run.chat == chat && run.thread_id.is_some())
+                .and_then(|run| run.thread_id)
+                .or_else(|| state.message(message, chat).and_then(|view| view.thread_id))
+        },
         bot,
         chat,
         acting,
@@ -3276,17 +3397,6 @@ fn subagent_latest_run_from<'a>(
     })
     .max_by_key(|run| run.seq)
     .cloned()
-}
-
-fn parent_thread(state: &crate::state::State, parent_run: Id) -> Option<Id> {
-    state
-        .runs
-        .get(&parent_run)
-        .and_then(|run| message_thread(state, run.message, run.chat))
-}
-
-fn message_thread(state: &crate::state::State, message: Id, chat: Id) -> Option<Id> {
-    state.message(message, chat).and_then(|view| view.thread_id)
 }
 
 #[cfg(test)]

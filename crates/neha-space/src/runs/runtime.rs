@@ -42,7 +42,7 @@ use super::RunQueue;
 use super::lifecycle::{ContinuePlan, PendingRun, RecoveryPlan, known_usage, run_is_active};
 use super::prompt::{
     compaction_span_from_snapshot, history_messages_from_snapshot, load_history_snapshot,
-    run_tools_and_skills, system_prompt_with_skills,
+    prompt_for_with_previews, run_tools_and_skills,
 };
 use super::recorder::{
     Compactor, ExposedMcpTool, McpCatalog, ReasoningRedactor, RunLog, RunRecorder,
@@ -180,7 +180,16 @@ pub(crate) async fn compact_history(
     else {
         return (history, history_cursors);
     };
-    let system = LoopMessage::system(system_prompt_with_skills(state, pending, &offered.skills));
+    let system = LoopMessage::system(prompt_for_with_previews(
+        state,
+        &pending.bot.name,
+        pending.bot.id,
+        pending.chat.id(),
+        pending.run,
+        pending.acting,
+        &offered.skills,
+        &log.parts.prerequisite_previews,
+    ));
     if neha_loop::estimate_tokens_with_system(Some(&system), &history, &offered.tools) < threshold {
         return (history, history_cursors);
     }
@@ -1891,7 +1900,16 @@ pub(crate) async fn execute_run<R: RunActionRuntime>(
         // The prompt is rebuilt for every request: the entries that apply now
         // are the ones this request reads.
         let mut request = RunRequest::new(
-            system_prompt_with_skills(state, &pending, &skills),
+            prompt_for_with_previews(
+                state,
+                &pending.bot.name,
+                pending.bot.id,
+                pending.chat.id(),
+                pending.run,
+                pending.acting,
+                &skills,
+                &recorder.log.parts.prerequisite_previews,
+            ),
             std::mem::take(&mut history),
             pending.model.max_output,
         )

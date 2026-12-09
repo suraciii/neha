@@ -11,19 +11,18 @@ use crate::schema;
 /// The entity/projection writer manifest. Bump this whenever the entity kind
 /// catalog, DTO layout, or fifteen-table writer contract changes.
 ///
-/// Version 7 removes `EntityKindName::RemovedMcp` (`removed_mcp`) from the
-/// entity kind catalog on top of version 6's Hot-hydration DTO layout, now
-/// that MCP credential deletion commits atomically with `McpServerRemoved`
-/// and `PluginRemoved` / `PluginUpdated`. Upgraded Spaces holding version 6
-/// or earlier rebuild projections once from seq0 so any historical
-/// `removed_mcp` entity rows are purged before serving.
+/// Version 8 adds `ActiveRunDto::last_activity` and
+/// `QuestionDto::answer_app_context*` to the `space_entities` DTO layout so
+/// entities-only cold open restores active Run staleness clocks and Question
+/// answer app contexts identically to full replay. Upgraded Spaces holding
+/// version 7 or earlier rebuild projections once from seq0 before serving.
 ///
 /// The manifest is a writer contract, not a rollout phase: a Space starts with
-/// version 7 as soon as its schema 38 expansion includes every additive
+/// version 8 as soon as its schema 38 expansion includes every additive
 /// projection table. The deferred v38 contract phase is separate and does not
-/// gate startup. An N-1 writer that meets version 7 refuses its own append and
+/// gate startup. An N-1 writer that meets version 8 refuses its own append and
 /// rebuilds from seq0, so a rolling restart after `--expand` is sufficient.
-pub(crate) const HOT_STATE_MANIFEST_VERSION: &str = "7";
+pub(crate) const HOT_STATE_MANIFEST_VERSION: &str = "8";
 
 /// The greatest authority schema version understood by the v37/1 writer.
 pub(crate) const MAX_AUTHORITY_KIND_VERSION: i64 = 36;

@@ -285,6 +285,16 @@ where
         state.insert_handed_off_run(run_id);
     }
     state.push_message(message.clone());
+    if let Some(tid) = message.thread_id {
+        for run_id in message.run.into_iter().chain(message.runs.iter().copied()) {
+            let needs_thread = optional(state.run(&run_id))?.is_some_and(|run| {
+                run.message == message.id && run.chat == message.chat && run.thread_id.is_none()
+            });
+            if needs_thread && let Some(run) = optional(state.run_mut(&run_id))? {
+                run.thread_id = Some(tid);
+            }
+        }
+    }
     apply_thread_message(state, &message)?;
     Ok(())
 }
@@ -604,17 +614,22 @@ impl State {
 
     /// Renders Message text and an optional File from the same Conversation.
     pub(crate) fn message_text(&self, chat: Id, text: &str, file_id: Option<Id>) -> String {
-        let Some(file) = file_id.and_then(|file| self.file_of(chat, file)) else {
-            return text.to_owned();
-        };
-        let line = format!(
-            "[File id={} name={:?} type={} size={}]",
-            file.id, file.name, file.media_type, file.size
-        );
-        if text.trim().is_empty() {
-            line
-        } else {
-            format!("{text}\n\n{line}")
-        }
+        format_message_text(text, file_id.and_then(|file| self.file_of(chat, file)))
+    }
+}
+
+/// Renders Message text and an optional File summary without requiring Hot `State::files`.
+pub(crate) fn format_message_text(text: &str, file: Option<&FileView>) -> String {
+    let Some(file) = file else {
+        return text.to_owned();
+    };
+    let line = format!(
+        "[File id={} name={:?} type={} size={}]",
+        file.id, file.name, file.media_type, file.size
+    );
+    if text.trim().is_empty() {
+        line
+    } else {
+        format!("{text}\n\n{line}")
     }
 }

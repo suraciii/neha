@@ -56,6 +56,8 @@ pub(crate) fn resolve_group_route(
     group: Id,
     account: Id,
     arguments: &MessageSend,
+    replied: Option<&crate::state::MessageView>,
+    replied_thread: Option<&crate::state::ThreadView>,
 ) -> Result<GroupRoute, Error> {
     let view = state
         .reads_group(group, account)
@@ -76,29 +78,20 @@ pub(crate) fn resolve_group_route(
     let explicit_bot = !bots.is_empty() || all_bots;
     if !explicit_bot
         && mentions.is_empty()
-        && let Some(reply) = arguments.reply_to
+        && arguments.reply_to.is_some()
+        && let Some(replied) = replied
+        && let Author::Bot(id) = replied.author
+        && view
+            .members
+            .iter()
+            .any(|member| matches!(member.member, GroupMemberRef::Bot { id: bot } if bot == id))
     {
-        let replied = state
-            .message(reply, group)
-            .expect("the Reply was checked before routing");
-        if let Author::Bot(id) = replied.author
-            && view
-                .members
-                .iter()
-                .any(|member| matches!(member.member, GroupMemberRef::Bot { id: bot } if bot == id))
-        {
-            mentions.push(id);
-            bots.push(id);
-        }
+        mentions.push(id);
+        bots.push(id);
     }
     if bots.is_empty() && !all_bots && mentions.is_empty() {
-        if let Some(reply) = arguments.reply_to {
-            let thread = state
-                .message(reply, group)
-                .and_then(|message| message.thread_id);
-            if let Some(thread) = thread
-                && let Some(view) = state.thread(group, thread)
-            {
+        if arguments.reply_to.is_some() {
+            if let Some(view) = replied_thread {
                 let mut participants = view
                     .participants
                     .iter()

@@ -326,11 +326,11 @@ async fn a_recovered_unknown_write_reloads_its_own_continuation() {
     for _ in 0..500 {
         let status = running
             .test_fields()
-            .state
-            .read()
+            .store
+            .reader()
+            .run_by_id(run)
+            .await
             .unwrap()
-            .runs
-            .get(&run)
             .map(|run| run.status);
         if matches!(
             status,
@@ -341,12 +341,19 @@ async fn a_recovered_unknown_write_reloads_its_own_continuation() {
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
     {
-        let state = running.test_fields().state.read().unwrap();
+        let finished = running
+            .test_fields()
+            .store
+            .reader()
+            .run_by_id(run)
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(
-            state.runs[&run].status,
+            finished.status,
             neha_space::state::RunStatus::Succeeded,
             "the verified write lets the run continue: {:?}",
-            state.runs[&run].error
+            finished.error
         );
     }
     {

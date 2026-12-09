@@ -434,11 +434,12 @@ async fn an_old_nul_message_survives_restart_and_rebuild() {
     let projected = ProjectedStore::open(record.clone()).await.unwrap();
     assert_eq!(
         projected
-            .shared_state()
-            .read()
+            .reader()
+            .messages_after(chat, None, neha::seq::Seq::ZERO, None)
+            .await
             .unwrap()
-            .messages
-            .get_first(message, chat)
+            .into_iter()
+            .find(|view| view.id == message)
             .unwrap()
             .text,
         "before\0after"
@@ -469,13 +470,15 @@ async fn an_old_nul_message_survives_restart_and_rebuild() {
 
     let record = Arc::new(Store::open(&home).await.unwrap());
     let rebuilt = ProjectedStore::open(record.clone()).await.unwrap();
+    let messages = rebuilt
+        .reader()
+        .messages_after(chat, None, neha::seq::Seq::ZERO, None)
+        .await
+        .unwrap();
     assert_eq!(
-        rebuilt
-            .shared_state()
-            .read()
-            .unwrap()
-            .messages
-            .get_first(message, chat)
+        messages
+            .iter()
+            .find(|view| view.id == message)
             .unwrap()
             .text,
         "before\0after"

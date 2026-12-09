@@ -1491,19 +1491,17 @@ async fn board_readers_contract(fixture: &Fixture) {
             None,
         )
         .await;
-    let old_reply_to = {
-        let mut state = fixture.running().test_fields().state.write().unwrap();
-        let mut message = state
+    assert!(
+        fixture
+            .running()
+            .test_fields()
+            .state
+            .read()
+            .unwrap()
             .messages
-            .iter()
-            .find(|message| message.id == root)
-            .cloned()
-            .unwrap();
-        let old = message.reply_to;
-        message.reply_to = Some(reply);
-        state.messages.push(message);
-        old
-    };
+            .is_empty(),
+        "Hot Messages are evicted after commit; TaskPromote reads SQL"
+    );
     let promoted: Id = serde_json::from_value(
         fixture
             .command_ok(
@@ -1519,17 +1517,6 @@ async fn board_readers_contract(fixture: &Fixture) {
             .clone(),
     )
     .unwrap();
-    {
-        let mut state = fixture.running().test_fields().state.write().unwrap();
-        let mut message = state
-            .messages
-            .iter()
-            .find(|message| message.id == root)
-            .cloned()
-            .unwrap();
-        message.reply_to = old_reply_to;
-        state.messages.push(message);
-    }
     assert!(
         fixture
             .command(
@@ -2060,6 +2047,7 @@ async fn content_contract(fixture: &Fixture) {
         let mut state = fixture.running().test_fields().state.write().unwrap();
         let run = state.runs.get_mut(&child).unwrap();
         run.message = root;
+        run.thread_id = Some(root);
         run.subagent_title = Some("Child".to_owned());
     }
     let threads = fixture
@@ -3479,13 +3467,17 @@ async fn run_contract(fixture: &Fixture) {
         Some(image.clone()),
     )
     .await;
-    {
-        let mut state = fixture.running().test_fields().state.write().unwrap();
-        let hot = state.runs.get_mut(&terminal).unwrap();
-        hot.error = Some("stale Hot error".to_owned());
-        hot.actions.clear();
-        hot.steps.clear();
-    }
+    assert!(
+        !fixture
+            .running()
+            .test_fields()
+            .state
+            .read()
+            .unwrap()
+            .runs
+            .contains_key(&terminal),
+        "terminal Runs are evicted from Hot; RunShow reads SQL"
+    );
     let projected = fixture.reader().run_by_id(terminal).await.unwrap().unwrap();
     serde_json::to_value(&projected).unwrap();
     fixture.reader().run_snapshot(terminal).await.unwrap();
@@ -3824,11 +3816,37 @@ async fn run_contract(fixture: &Fixture) {
     .await;
     assert_eq!(active.status(), StatusCode::OK);
     assert_eq!(active.bytes().await.unwrap(), b"active image".as_slice());
-    {
-        let mut state = fixture.running().test_fields().state.write().unwrap();
-        state.runs.remove(&first);
-        state.runs.remove(&second);
-    }
+    fixture
+        .append(
+            vec![
+                draft(
+                    EventKind::RunFinished,
+                    Author::Bot(base.bot),
+                    json!({
+                        "run": first,
+                        "status": "cancelled",
+                        "reply": null,
+                        "usage": null,
+                        "error": null,
+                    }),
+                )
+                .acting(base.owner.account.id),
+                draft(
+                    EventKind::RunFinished,
+                    Author::Bot(base.bot),
+                    json!({
+                        "run": second,
+                        "status": "cancelled",
+                        "reply": null,
+                        "usage": null,
+                        "error": null,
+                    }),
+                )
+                .acting(base.owner.account.id),
+            ],
+            None,
+        )
+        .await;
     group_image_contract(fixture, &base).await;
     subagent_contract(fixture, &base).await;
     assert_eq!(

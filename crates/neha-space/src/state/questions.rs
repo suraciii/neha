@@ -127,6 +127,7 @@ where
     {
         return Err("a Question's option answer names one of its options".to_owned());
     }
+    let mut answer_app_context = None;
     if let Some(answer_id) = data.message {
         let answer = required(
             state.message(answer_id, question.chat),
@@ -139,12 +140,18 @@ where
                 "a Question's answer Message belongs to its User and Conversation".to_owned(),
             );
         }
+        if !answer.app_context.is_empty() {
+            answer_app_context = Some((answer_id, answer.seq, answer.app_context.clone()));
+        }
     }
     let run = required(
         state.run_mut(&data.run),
         "a decided Question must belong to a run",
     )?;
     waits::transition(run, WaitTransition::DecideQuestion(data.question))?;
+    if let Some((answer_id, seq, context)) = answer_app_context {
+        state.insert_run_steer_context((data.run, answer_id), (seq, context));
+    }
     let question = required(
         state.question_mut(&data.question),
         "a decided Question must have been requested",
@@ -235,6 +242,22 @@ impl State {
     /// Returns the exact answer recorded for one Question call.
     #[must_use]
     pub fn question_answer(&self, run: Id, step: u32, call: &str) -> Option<String> {
+        self.question_answer_with(run, step, call, |answer, chat| {
+            self.message(answer, chat)
+                .map(|message| self.model_text(message))
+        })
+    }
+
+    /// Returns the exact answer recorded for one Question call, resolving an
+    /// attached answer Message through `lookup` when Hot Messages are evicted.
+    #[must_use]
+    pub(crate) fn question_answer_with(
+        &self,
+        run: Id,
+        step: u32,
+        call: &str,
+        lookup: impl FnOnce(Id, Id) -> Option<String>,
+    ) -> Option<String> {
         self.questions
             .values()
             .find(|question| question.run == run && question.step == step && question.call == call)
@@ -242,8 +265,7 @@ impl State {
                 Some(QuestionDecision::Answered { text, .. }) => Some(
                     question
                         .answer
-                        .and_then(|answer| self.message(answer, question.chat))
-                        .map(|message| self.model_text(message))
+                        .and_then(|answer| lookup(answer, question.chat))
                         .unwrap_or_else(|| text.clone()),
                 ),
                 Some(QuestionDecision::Skipped) => Some("skipped".to_owned()),

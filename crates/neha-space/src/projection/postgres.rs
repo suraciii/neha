@@ -244,6 +244,44 @@ async fn delete_one(
             .bind(chat_id.to_string())
             .execute(&mut *transaction)
             .await?;
+            space_raw_query(
+                space_id,
+                "DELETE FROM proj_messages WHERE space_id = $1 AND chat_id = $2",
+            )
+            .bind(*space_id.as_uuid())
+            .bind(chat_id.to_string())
+            .execute(&mut *transaction)
+            .await?;
+        }
+        ProjectionMutation::GroupThreadsDelete { group_id } => {
+            space_raw_query(
+                space_id,
+                "DELETE FROM proj_threads WHERE space_id = $1 AND group_id = $2",
+            )
+            .bind(*space_id.as_uuid())
+            .bind(group_id.to_string())
+            .execute(&mut *transaction)
+            .await?;
+        }
+        ProjectionMutation::ApprovalBotDelete { bot_id } => {
+            space_raw_query(
+                space_id,
+                "DELETE FROM proj_approvals WHERE space_id = $1 AND bot_id = $2",
+            )
+            .bind(*space_id.as_uuid())
+            .bind(bot_id.to_string())
+            .execute(&mut *transaction)
+            .await?;
+        }
+        ProjectionMutation::CompactionScopeDelete { chat_id } => {
+            space_raw_query(
+                space_id,
+                "DELETE FROM proj_compactions WHERE space_id = $1 AND chat_id = $2",
+            )
+            .bind(*space_id.as_uuid())
+            .bind(chat_id.to_string())
+            .execute(&mut *transaction)
+            .await?;
         }
         ProjectionMutation::PageDelete(page) => {
             space_raw_query(

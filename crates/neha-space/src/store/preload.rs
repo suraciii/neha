@@ -28,14 +28,21 @@
 
 #![allow(dead_code)]
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use neha::id::Id;
-use neha::record::{EventData, EventDraft, EventKind};
+use neha::record::{
+    EventData, EventDraft, EventKind, PAGE_CARD_KIND, PageAccess, PageCardReference, RunOrigin,
+    StandingOutcome,
+};
 use neha::seq::Seq;
+use neha::time::Timestamp;
 
 use crate::projection::{HOT_STATE_MANIFEST_VERSION, RunScope};
-use crate::state::{FileView, HistoryCollection, ReadSet, State};
+use crate::state::{
+    CompactionView, FileView, HistoryCollection, MessageView, PageRecord, QuestionView, ReadSet,
+    RunView, StandingWorkFireView, State, ThreadView,
+};
 
 use super::StoreError;
 
@@ -77,8 +84,8 @@ impl From<sqlx::Error> for PreloadError {
     }
 }
 
-/// The Files, cascade Runs, and watermark one commit batch needs from one
-/// projection snapshot.
+/// The historical entities, cascade scopes, and watermark one commit batch
+/// needs from one projection snapshot.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct PreloadRequest {
     /// The base State's last applied sequence.
@@ -91,6 +98,39 @@ pub(crate) struct PreloadRequest {
     pub(crate) file_ids: BTreeSet<Id>,
     /// The Conversations whose complete File scope the batch's cascades touch.
     pub(crate) file_scopes: BTreeSet<Id>,
+    /// The private Chats whose Messages a cascade removes in SQL without
+    /// loading their rows into RAM.
+    pub(crate) message_scopes: BTreeSet<Id>,
+    /// Specific `(chat, up_to_seq)` cursors checked by `ChatCompacted`.
+    pub(crate) message_cursors: BTreeSet<(Id, Seq)>,
+    /// `(message, chat)` point reads to fetch from SQL.
+    pub(crate) sql_messages: BTreeSet<(Id, Id)>,
+    /// Page IDs to fetch from `proj_pages` + `proj_page_versions`.
+    pub(crate) sql_pages: BTreeSet<Id>,
+    /// Run IDs not present in Hot `base.runs` to fetch from `proj_runs`.
+    pub(crate) sql_runs: BTreeSet<Id>,
+    /// Question IDs not present in Hot `base.questions` to fetch from `proj_questions`.
+    pub(crate) sql_questions: BTreeSet<Id>,
+    /// Standing Work IDs whose firing history to fetch from `proj_standing_firings`.
+    pub(crate) sql_standing_firings: BTreeSet<Id>,
+    /// Compaction keys `(chat, thread, bot)` to fetch from `proj_compactions`.
+    pub(crate) sql_compactions: BTreeSet<(Id, Option<Id>, Id)>,
+    /// Group Thread keys `(group, thread)` to fetch from `proj_threads`.
+    pub(crate) sql_group_threads: BTreeSet<(Id, Id)>,
+    /// Run IDs (not in Hot `base.runs`) whose anchor `run.message` (and Group
+    /// Thread, if any) must be chased inside the same repeatable-read snapshot.
+    pub(crate) chase_run_messages: BTreeSet<Id>,
+    /// Run IDs (not in Hot `base.runs`) whose `standing_work_id` firing history
+    /// must be chased on `RunFinished`.
+    pub(crate) chase_run_standing: BTreeSet<Id>,
+    /// `(run, message)` pairs for `RunSteered` whose Run was not in Hot `base.runs`.
+    pub(crate) chase_steer_messages: BTreeSet<(Id, Id)>,
+    /// `(group, message)` pairs for `MessageAdded` in a Group whose parent or
+    /// source Message's `thread_id` must be chased into `proj_threads`.
+    pub(crate) chase_group_thread_messages: BTreeSet<(Id, Id)>,
+    /// `(standing_work, scheduled_at)` pairs whose evicted quiet check Runs
+    /// must be checked so Watcher escalations transfer their quota slot.
+    pub(crate) standing_quiet_checks: BTreeSet<(Id, Timestamp)>,
     /// The historical point reads the batch's reducer may make.
     pub(crate) read_set: ReadSet,
     /// The Run-deletion scopes the batch's cascades remove.
@@ -101,38 +141,64 @@ pub(crate) struct PreloadRequest {
     pub(crate) run_scopes: Vec<RunScope>,
 }
 
+impl Default for PreloadRequest {
+    fn default() -> Self {
+        Self {
+            expected_seq: Seq::ZERO,
+            file_ids: BTreeSet::new(),
+            file_scopes: BTreeSet::new(),
+            message_scopes: BTreeSet::new(),
+            message_cursors: BTreeSet::new(),
+            sql_messages: BTreeSet::new(),
+            sql_pages: BTreeSet::new(),
+            sql_runs: BTreeSet::new(),
+            sql_questions: BTreeSet::new(),
+            sql_standing_firings: BTreeSet::new(),
+            sql_compactions: BTreeSet::new(),
+            sql_group_threads: BTreeSet::new(),
+            chase_run_messages: BTreeSet::new(),
+            chase_run_standing: BTreeSet::new(),
+            chase_steer_messages: BTreeSet::new(),
+            chase_group_thread_messages: BTreeSet::new(),
+            standing_quiet_checks: BTreeSet::new(),
+            read_set: ReadSet::default(),
+            run_scopes: Vec::new(),
+        }
+    }
+}
+
 impl PreloadRequest {
-    /// Derives the Files one batch may read from the base State and its drafts.
+    /// Returns whether this batch needs any SQL projection read before commit.
     ///
-    /// `FileAdded` and a `MessageAdded`'s File and Card File name rows by ID.
-    /// `UserRemoved` and `BotDeleted` cascade over the private Chats they own,
-    /// so those whole File scopes must be complete. `proj_file_scopes` can
-    /// serve a scope without enumerating it from the base, so a partially
-    /// loaded base File history does not weaken the request: the reader either
-    /// proves the whole scope or fails before the reducer runs.
-    ///
-    /// The same pass states the Run-deletion scope of each `UserRemoved` and
-    /// `BotDeleted` in event order: the private Chats that exist when the
-    /// removal applies, and for a Bot deletion the Bot itself. That is the
-    /// predicate `projection::run_scopes` (#657) and the SQL writers apply, so
-    /// the reader can name the Runs without a resident Run view.
-    ///
-    /// A draft that does not decode names nothing: the reducer rejects that
-    /// batch, so no preloaded row could make it commit. This build has no
-    /// File-deletion event kind: a File leaves the record only with the
-    /// Conversation cascades above.
+    /// Commits that only touch Hot control/active-run state (for example
+    /// `ActionStarted`, `ActionFinished`, `RunStep`, or `BotUpdated`) skip the
+    /// SQL round-trip completely and construct an empty batch at `expected_seq`.
+    pub(crate) fn needs_projection_read(&self) -> bool {
+        !self.file_ids.is_empty()
+            || !self.file_scopes.is_empty()
+            || !self.message_cursors.is_empty()
+            || !self.sql_messages.is_empty()
+            || !self.sql_pages.is_empty()
+            || !self.sql_runs.is_empty()
+            || !self.sql_questions.is_empty()
+            || !self.sql_standing_firings.is_empty()
+            || !self.sql_compactions.is_empty()
+            || !self.sql_group_threads.is_empty()
+            || !self.chase_run_messages.is_empty()
+            || !self.chase_run_standing.is_empty()
+            || !self.chase_steer_messages.is_empty()
+            || !self.chase_group_thread_messages.is_empty()
+            || !self.standing_quiet_checks.is_empty()
+            || !self.run_scopes.is_empty()
+    }
+
+    /// Derives every historical entity one batch may read from the base State
+    /// and its drafts.
     pub(crate) fn for_batch(base: &State, expected_seq: Seq, drafts: &[EventDraft]) -> Self {
         let mut request = Self {
             expected_seq,
-            file_ids: BTreeSet::new(),
-            file_scopes: BTreeSet::new(),
-            read_set: ReadSet::default(),
-            run_scopes: Vec::new(),
+            ..Self::default()
         };
-        // Both cascades apply to the Chats that exist when the removal event
-        // runs, so one event-ordered Chat map states the File scopes and the
-        // Run scopes together. This mirrors `projection::run_scopes` (#657).
-        // A batch with no cascade pays no Chat copy at all.
         let cascades = drafts
             .iter()
             .any(|draft| matches!(draft.kind, EventKind::BotDeleted | EventKind::UserRemoved));
@@ -145,37 +211,298 @@ impl PreloadRequest {
             BTreeMap::new()
         };
         let mut file_scopes = BTreeSet::new();
+        let mut batch_groups: HashSet<Id> = HashSet::new();
+        // Tracks Runs created earlier in the same batch: (chat, message, standing_work).
+        let mut batch_runs: HashMap<Id, (Id, Id, Option<Id>)> = HashMap::new();
+        // Tracks Messages created earlier in the same batch so later events in
+        // the same batch still add them to `read_set` without paying a SQL read.
+        let mut batch_messages: HashSet<(Id, Id)> = HashSet::new();
+        let mut batch_questions: HashMap<Id, Id> = HashMap::new();
+        let mut batch_vault_requests: HashMap<Id, Id> = HashMap::new();
+        let mut any_decoded = false;
+
         for draft in drafts {
             let Ok(data) = draft.kind.decode(&draft.data) else {
                 continue;
             };
+            any_decoded = true;
             match data {
                 EventData::FileAdded(added) => request.file(added.chat, added.file),
+                EventData::GroupCreated(created) => {
+                    batch_groups.insert(created.group);
+                }
                 EventData::MessageAdded(added) => {
+                    let is_group =
+                        base.groups.contains_key(&added.chat) || batch_groups.contains(&added.chat);
                     if let Some(file) = added.file {
                         request.file(added.chat, file);
                     }
-                    if let Some(file) = added.card.and_then(|card| card.file) {
+                    if let Some(file) = added.card.as_ref().and_then(|card| card.file) {
                         request.file(added.chat, file);
                     }
+                    if let Some(card) = &added.card
+                        && card.kind == PAGE_CARD_KIND
+                        && let Some(input) = &card.input
+                        && let Ok(reference) =
+                            serde_json::from_value::<PageCardReference>(input.clone())
+                    {
+                        request.page(reference.page, true);
+                    }
+                    if let Some(handoff) = &added.handoff {
+                        request.message(added.chat, handoff.root, &batch_messages);
+                    }
+                    if let Some(reply) = added.reply_to {
+                        request.message(added.chat, reply, &batch_messages);
+                        if is_group {
+                            request
+                                .chase_group_thread_messages
+                                .insert((added.chat, reply));
+                        }
+                    }
+                    if let Some(run_id) = added.run {
+                        request.run(base, &batch_runs, run_id);
+                        if let Some(run) = base.runs.get(&run_id) {
+                            request.message(added.chat, run.message, &batch_messages);
+                            if is_group {
+                                if let Some(thread) = run.thread_id {
+                                    request.group_thread(added.chat, thread);
+                                }
+                                request
+                                    .chase_group_thread_messages
+                                    .insert((added.chat, run.message));
+                            }
+                        } else if let Some((_, msg, _)) = batch_runs.get(&run_id) {
+                            request.message(added.chat, *msg, &batch_messages);
+                            if is_group {
+                                request
+                                    .chase_group_thread_messages
+                                    .insert((added.chat, *msg));
+                            }
+                        } else {
+                            request.chase_run_messages.insert(run_id);
+                        }
+                    }
+                    for run_id in &added.runs {
+                        request.run(base, &batch_runs, *run_id);
+                    }
+                    if is_group {
+                        request.group_thread(added.chat, added.message);
+                    }
+                    batch_messages.insert((added.message, added.chat));
+                }
+                EventData::ChatCompacted(compacted) => {
+                    request
+                        .message_cursors
+                        .insert((compacted.chat, compacted.up_to_seq));
+                    request.compaction(compacted.chat, compacted.thread, compacted.bot);
                 }
                 EventData::ChatCreated(added) if cascades => {
                     chats.insert(added.chat, (added.owner, added.bot));
                 }
+                EventData::TaskCreated(created) => {
+                    request.message(created.group, created.root_message, &batch_messages);
+                }
+                EventData::PageCreated(created) => {
+                    let exists = base.page_acls.contains_key(&created.page);
+                    request.page(created.page, exists);
+                }
+                EventData::PageSaved(saved) => request.page(saved.page, true),
+                EventData::PageRenamed(renamed) => request.page(renamed.page, true),
+                EventData::PageAccessChanged(changed) => request.page(changed.page, true),
+                EventData::PageDeleted(deleted) => request.page(deleted.page, true),
+                EventData::PageTransferred(transferred) => request.page(transferred.page, true),
+                EventData::PageArchived(archived) => request.page(archived.page, true),
+                EventData::RunQueued(queued) => {
+                    request.message(queued.chat, queued.message, &batch_messages);
+                    request.run(base, &batch_runs, queued.run);
+                    if let Some(parent) = queued.subagent_parent {
+                        request.run(base, &batch_runs, parent);
+                    }
+                    if queued.origin == RunOrigin::StandingWork
+                        && !queued.quiet
+                        && let (Some(work), Some(scheduled_at)) =
+                            (queued.standing_work, queued.standing_scheduled_at)
+                        && !base.runs.values().any(|run| {
+                            run.quiet
+                                && run.standing_work == Some(work)
+                                && run.standing_scheduled_at == Some(scheduled_at)
+                        })
+                    {
+                        request.standing_quiet_checks.insert((work, scheduled_at));
+                    }
+                    batch_runs.insert(
+                        queued.run,
+                        (queued.chat, queued.message, queued.standing_work),
+                    );
+                }
+                EventData::RunStarted(started) => {
+                    request.run(base, &batch_runs, started.run);
+                    request.message(started.chat, started.message, &batch_messages);
+                    batch_runs
+                        .entry(started.run)
+                        .or_insert((started.chat, started.message, None));
+                }
+                EventData::RunContext(data) => request.run(base, &batch_runs, data.run),
+                EventData::RunAccess(data) => request.run(base, &batch_runs, data.run),
+                EventData::RunFinished(finished) => {
+                    request.run(base, &batch_runs, finished.run);
+                    if let Some(work) = base
+                        .runs
+                        .get(&finished.run)
+                        .and_then(|run| run.standing_work)
+                        .or_else(|| batch_runs.get(&finished.run).and_then(|(_, _, work)| *work))
+                    {
+                        request.standing_firings(work);
+                    } else if !base.runs.contains_key(&finished.run)
+                        && !batch_runs.contains_key(&finished.run)
+                    {
+                        request.chase_run_standing.insert(finished.run);
+                    }
+                }
+                EventData::RunStep(data) => request.run(base, &batch_runs, data.run),
+                EventData::ActionStarted(data) => request.run(base, &batch_runs, data.run),
+                EventData::ActionFinished(data) => request.run(base, &batch_runs, data.run),
+                EventData::RunReply(reply) => {
+                    request.run(base, &batch_runs, reply.run);
+                    if let Some(run) = base.runs.get(&reply.run) {
+                        request.message(run.chat, run.message, &batch_messages);
+                    } else if let Some((chat, msg, _)) = batch_runs.get(&reply.run) {
+                        request.message(*chat, *msg, &batch_messages);
+                    } else {
+                        request.chase_run_messages.insert(reply.run);
+                    }
+                    for child in &reply.consumed_deliveries {
+                        request.run(base, &batch_runs, *child);
+                        if let Some(run) = base.runs.get(child) {
+                            request.message(run.chat, run.message, &batch_messages);
+                        } else if let Some((chat, msg, _)) = batch_runs.get(child) {
+                            request.message(*chat, *msg, &batch_messages);
+                        } else {
+                            request.chase_run_messages.insert(*child);
+                        }
+                    }
+                }
+                EventData::RunSteered(steered) => {
+                    request.run(base, &batch_runs, steered.run);
+                    if let Some(run) = base.runs.get(&steered.run) {
+                        request.message(run.chat, steered.message, &batch_messages);
+                    } else if let Some((chat, _, _)) = batch_runs.get(&steered.run) {
+                        request.message(*chat, steered.message, &batch_messages);
+                    } else {
+                        request
+                            .chase_steer_messages
+                            .insert((steered.run, steered.message));
+                    }
+                }
+                EventData::SubagentAnswered(data) => request.run(base, &batch_runs, data.run),
+                EventData::RunWaiting(data) => request.run(base, &batch_runs, data.run),
+                EventData::RunResumed(data) => request.run(base, &batch_runs, data.run),
+                EventData::RunPlanned(data) => request.run(base, &batch_runs, data.run),
+                EventData::MemoryAnswered(data) => request.run(base, &batch_runs, data.run),
+                EventData::ApprovalRequested(data) => request.run(base, &batch_runs, data.run),
+                EventData::ApprovalDecided(data) => request.run(base, &batch_runs, data.run),
+                EventData::ApprovalExpired(data) => request.run(base, &batch_runs, data.run),
+                EventData::QuestionRequested(data) => {
+                    request.run(base, &batch_runs, data.run);
+                    request.question(base, &batch_questions, data.question);
+                    request.message(data.chat, data.message, &batch_messages);
+                    batch_questions.insert(data.question, data.chat);
+                }
+                EventData::QuestionDecided(data) => {
+                    request.run(base, &batch_runs, data.run);
+                    request.question(base, &batch_questions, data.question);
+                    if let Some(message) = data.message {
+                        if let Some(chat) = base
+                            .questions
+                            .get(&data.question)
+                            .map(|question| question.chat)
+                            .or_else(|| batch_questions.get(&data.question).copied())
+                            .or_else(|| base.runs.get(&data.run).map(|run| run.chat))
+                            .or_else(|| batch_runs.get(&data.run).map(|(chat, _, _)| *chat))
+                        {
+                            request.message(chat, message, &batch_messages);
+                        } else {
+                            request.chase_steer_messages.insert((data.run, message));
+                        }
+                    }
+                }
+                EventData::QuestionExpired(data) => {
+                    request.run(base, &batch_runs, data.run);
+                    request.question(base, &batch_questions, data.question);
+                }
+                EventData::VaultRequested(data) => {
+                    request.run(base, &batch_runs, data.run);
+                    request.read_set.insert_vault_request(data.request);
+                    batch_vault_requests.insert(data.request, data.run);
+                }
+                EventData::VaultSaved(data) => {
+                    if let Some(req) = data.request {
+                        request.read_set.insert_vault_request(req);
+                        if let Some(run) = base
+                            .vault_requests
+                            .get(&req)
+                            .map(|view| view.run)
+                            .or_else(|| batch_vault_requests.get(&req).copied())
+                        {
+                            request.run(base, &batch_runs, run);
+                        }
+                    }
+                }
+                EventData::VaultAnswered(data) => {
+                    request.run(base, &batch_runs, data.run);
+                }
+                EventData::VaultDeclined(data) => {
+                    request.run(base, &batch_runs, data.run);
+                    request.read_set.insert_vault_request(data.request);
+                }
+                EventData::CredentialExpired(data) => {
+                    request.run(base, &batch_runs, data.run);
+                    request.read_set.insert_vault_request(data.request);
+                }
+                EventData::StandingWorkFired(fired) => {
+                    request.standing_firings(fired.work);
+                    match fired.outcome {
+                        StandingOutcome::Started { run, .. } | StandingOutcome::Checked { run } => {
+                            request.run(base, &batch_runs, run);
+                        }
+                        StandingOutcome::Skipped { .. } => {}
+                    }
+                }
                 EventData::UserRemoved(removed) => {
                     let chats = take_chats(&mut chats, |(owner, _)| *owner == removed.user);
                     file_scopes.extend(chats.iter().copied());
+                    request.message_scopes.extend(chats.iter().copied());
                     request.run_scopes.push(RunScope::Chats(chats));
+                    for (page, acl) in &base.page_acls {
+                        if acl.owner == removed.user && acl.access != PageAccess::OwnerOnly {
+                            request.page(*page, true);
+                        }
+                    }
                 }
                 EventData::BotDeleted(deleted) => {
                     let chats = take_chats(&mut chats, |(_, bot)| *bot == deleted.bot);
                     file_scopes.extend(chats.iter().copied());
+                    request.message_scopes.extend(chats.iter().copied());
                     request.run_scopes.push(RunScope::Bot {
                         bot: deleted.bot,
                         chats,
                     });
                 }
                 _ => {}
+            }
+        }
+        if any_decoded {
+            // Active Runs, retained Questions, and resident Vault requests are
+            // already Hot in `base`; exposing their keys in `read_set` costs no
+            // SQL while letting Conversation status projections read siblings.
+            for run in base.runs.keys() {
+                request.read_set.insert_run(*run);
+            }
+            for question in base.questions.keys() {
+                request.read_set.insert_question(*question);
+            }
+            for vault_request in base.vault_requests.keys() {
+                request.read_set.insert_vault_request(*vault_request);
             }
         }
         request.file_scopes = file_scopes;
@@ -185,6 +512,49 @@ impl PreloadRequest {
     fn file(&mut self, chat: Id, file: Id) {
         self.file_ids.insert(file);
         self.read_set.insert_file(file, chat);
+    }
+
+    fn message(&mut self, chat: Id, message: Id, batch_messages: &HashSet<(Id, Id)>) {
+        self.read_set.insert_message(message, chat);
+        if !batch_messages.contains(&(message, chat)) {
+            self.sql_messages.insert((message, chat));
+        }
+    }
+
+    fn page(&mut self, page: Id, fetch_sql: bool) {
+        self.read_set.insert_page(page);
+        if fetch_sql {
+            self.sql_pages.insert(page);
+        }
+    }
+
+    fn run(&mut self, base: &State, batch_runs: &HashMap<Id, (Id, Id, Option<Id>)>, run: Id) {
+        self.read_set.insert_run(run);
+        if !base.runs.contains_key(&run) && !batch_runs.contains_key(&run) {
+            self.sql_runs.insert(run);
+        }
+    }
+
+    fn question(&mut self, base: &State, batch_questions: &HashMap<Id, Id>, question: Id) {
+        self.read_set.insert_question(question);
+        if !base.questions.contains_key(&question) && !batch_questions.contains_key(&question) {
+            self.sql_questions.insert(question);
+        }
+    }
+
+    fn standing_firings(&mut self, work: Id) {
+        self.read_set.insert_standing_firings(work);
+        self.sql_standing_firings.insert(work);
+    }
+
+    fn compaction(&mut self, chat: Id, thread: Option<Id>, bot: Id) {
+        self.read_set.insert_compaction(chat, thread, bot);
+        self.sql_compactions.insert((chat, thread, bot));
+    }
+
+    fn group_thread(&mut self, group: Id, thread: Id) {
+        self.read_set.insert_group_thread(group, thread);
+        self.sql_group_threads.insert((group, thread));
     }
 }
 
@@ -210,44 +580,45 @@ pub(crate) fn requested_pairs(request: &PreloadRequest) -> Vec<(Id, Id)> {
     pairs
 }
 
-/// One projection snapshot's preloaded Files and cascade Runs, and the cursor
-/// they describe.
+/// One projection snapshot's preloaded historical rows, cascade Runs, and the
+/// cursor they describe.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct PreloadBatch {
     /// The projection cursor the rows were read at.
     pub(crate) watermark: Seq,
     /// Whether the reader observed a different cursor than the request named.
-    /// A stale batch carries no usable rows and every plan must reject it,
-    /// even when the requested sequence has since caught up to the observed
-    /// one: the snapshot describes a different record position.
     pub(crate) stale: bool,
     /// The projected Files, keyed by ID and Conversation.
     pub(crate) files: HistoryCollection<FileView>,
+    /// The projected Messages, when loaded for a partial-base commit.
+    pub(crate) messages: Option<HistoryCollection<MessageView>>,
+    /// The projected Pages and their immutable versions.
+    pub(crate) pages: HashMap<Id, PageRecord>,
+    /// The projected terminal Runs not resident in Hot `State::runs`.
+    pub(crate) runs: HashMap<Id, RunView>,
+    /// The projected historical Questions not resident in Hot `State::questions`.
+    pub(crate) questions: HashMap<Id, QuestionView>,
+    /// The projected Standing Work firing histories.
+    pub(crate) standing_firings: HashMap<Id, Vec<StandingWorkFireView>>,
+    /// The projected Compaction boundaries.
+    pub(crate) compactions: HashMap<(Id, Option<Id>, Id), CompactionView>,
+    /// The projected Group Threads.
+    pub(crate) group_threads: HashMap<(Id, Id), ThreadView>,
     /// The Conversations whose whole File scope is resident.
     pub(crate) complete_file_scopes: HashSet<Id>,
     /// The historical point reads the rows make available.
     pub(crate) read_set: ReadSet,
     /// The Runs each cascade scope removes, as the projection named them.
-    ///
-    /// Keyed by the event's scope because one batch may remove Runs for
-    /// several cascades and the reducer must delete only its own event's Runs.
     pub(crate) run_ids: BTreeMap<RunScope, BTreeSet<Id>>,
     /// The still-active Runs of each Bot scope's own Bot.
-    ///
-    /// A Bot deletion refuses a cascade that would remove a live Run without
-    /// reading a resident Run view. Only the Bot's own Runs may refuse it, so
-    /// the reader filters this subset by the scope's `bot_id`; a Chat scope
-    /// carries none.
     pub(crate) active_run_ids: BTreeMap<RunScope, BTreeSet<Id>>,
+    /// `(standing_work, scheduled_at)` pairs for which SQL holds a quiet check
+    /// Run, so Watcher escalation transfers its admission slot after eviction.
+    pub(crate) standing_quiet_checks: BTreeSet<(Id, Timestamp)>,
 }
 
 impl PreloadBatch {
-    /// Assembles a batch from an already validated row set.
-    ///
-    /// Rows are keyed by `(id, chat)`, so an ID read in another Conversation
-    /// does not satisfy this Conversation's point read. Every returned row is
-    /// added to the read set; `complete_file_scopes` names the scopes the
-    /// reader fetched in full, including scopes with no Files.
+    /// Assembles a batch from an already validated File row set.
     pub(crate) fn new(
         watermark: Seq,
         mut read_set: ReadSet,
@@ -266,10 +637,56 @@ impl PreloadBatch {
                 files.into_values(),
                 complete_file_scopes.iter().copied(),
             ),
+            messages: None,
+            pages: HashMap::new(),
+            runs: HashMap::new(),
+            questions: HashMap::new(),
+            standing_firings: HashMap::new(),
+            compactions: HashMap::new(),
+            group_threads: HashMap::new(),
             complete_file_scopes,
             read_set,
             run_ids: BTreeMap::new(),
             active_run_ids: BTreeMap::new(),
+            standing_quiet_checks: BTreeSet::new(),
+        }
+    }
+
+    /// Builds a zero-SQL batch for a request that needs no projection reads.
+    pub(crate) fn empty_for_request(watermark: Seq, request: PreloadRequest) -> Self {
+        let message_scopes = request.message_scopes;
+        let message_cursors = request.message_cursors;
+        let complete_file_scopes = request.file_scopes.into_iter().collect::<HashSet<_>>();
+        let mut run_ids = BTreeMap::new();
+        let mut active_run_ids = BTreeMap::new();
+        for scope in request.run_scopes {
+            if matches!(scope, RunScope::Bot { .. }) {
+                active_run_ids.entry(scope.clone()).or_default();
+            }
+            run_ids.entry(scope).or_default();
+        }
+        Self {
+            watermark,
+            stale: false,
+            files: HistoryCollection::preloaded(
+                std::iter::empty::<FileView>(),
+                complete_file_scopes.iter().copied(),
+            ),
+            messages: Some(
+                HistoryCollection::preloaded(std::iter::empty::<MessageView>(), message_scopes)
+                    .with_complete_cursors(message_cursors),
+            ),
+            pages: HashMap::new(),
+            runs: HashMap::new(),
+            questions: HashMap::new(),
+            standing_firings: HashMap::new(),
+            compactions: HashMap::new(),
+            group_threads: HashMap::new(),
+            complete_file_scopes,
+            read_set: request.read_set,
+            run_ids,
+            active_run_ids,
+            standing_quiet_checks: BTreeSet::new(),
         }
     }
 
@@ -297,14 +714,75 @@ impl PreloadBatch {
         self
     }
 
+    /// Attaches preloaded Messages, complete scopes, and complete cursors.
+    #[must_use]
+    pub(crate) fn with_messages(mut self, messages: HistoryCollection<MessageView>) -> Self {
+        self.messages = Some(messages);
+        self
+    }
+
+    /// Attaches preloaded Pages.
+    #[must_use]
+    pub(crate) fn with_pages(mut self, pages: HashMap<Id, PageRecord>) -> Self {
+        self.pages = pages;
+        self
+    }
+
+    /// Attaches preloaded terminal Runs.
+    #[must_use]
+    pub(crate) fn with_runs(mut self, runs: HashMap<Id, RunView>) -> Self {
+        self.runs = runs;
+        self
+    }
+
+    /// Attaches preloaded historical Questions.
+    #[must_use]
+    pub(crate) fn with_questions(mut self, questions: HashMap<Id, QuestionView>) -> Self {
+        self.questions = questions;
+        self
+    }
+
+    /// Attaches preloaded Standing Work firing histories.
+    #[must_use]
+    pub(crate) fn with_standing_firings(
+        mut self,
+        standing_firings: HashMap<Id, Vec<StandingWorkFireView>>,
+    ) -> Self {
+        self.standing_firings = standing_firings;
+        self
+    }
+
+    /// Attaches preloaded Compaction boundaries.
+    #[must_use]
+    pub(crate) fn with_compactions(
+        mut self,
+        compactions: HashMap<(Id, Option<Id>, Id), CompactionView>,
+    ) -> Self {
+        self.compactions = compactions;
+        self
+    }
+
+    /// Attaches preloaded Group Threads.
+    #[must_use]
+    pub(crate) fn with_group_threads(
+        mut self,
+        group_threads: HashMap<(Id, Id), ThreadView>,
+    ) -> Self {
+        self.group_threads = group_threads;
+        self
+    }
+
+    /// Attaches preloaded quiet Standing Work check occurrences.
+    #[must_use]
+    pub(crate) fn with_standing_quiet_checks(
+        mut self,
+        standing_quiet_checks: BTreeSet<(Id, Timestamp)>,
+    ) -> Self {
+        self.standing_quiet_checks = standing_quiet_checks;
+        self
+    }
+
     /// Assembles a batch from one projection snapshot's row set.
-    ///
-    /// The reader fetched each requested scope in full and every requested ID
-    /// by exact key, so a requested `(file, chat)` without a row is `Absent`
-    /// rather than unloaded, and a returned row always belongs to its own
-    /// Conversation. A whole scope is complete once its query succeeded. The
-    /// `run_ids` are the reader's `proj_runs` result for each cascade scope,
-    /// keyed by that scope; `active_run_ids` names the Bot's own live Runs there.
     pub(crate) fn from_projection(
         watermark: Seq,
         request: PreloadRequest,
@@ -328,10 +806,18 @@ impl PreloadBatch {
                 std::iter::empty::<FileView>(),
                 std::iter::empty::<Id>(),
             ),
+            messages: None,
+            pages: HashMap::new(),
+            runs: HashMap::new(),
+            questions: HashMap::new(),
+            standing_firings: HashMap::new(),
+            compactions: HashMap::new(),
+            group_threads: HashMap::new(),
             complete_file_scopes: HashSet::new(),
             read_set,
             run_ids: BTreeMap::new(),
             active_run_ids: BTreeMap::new(),
+            standing_quiet_checks: BTreeSet::new(),
         }
     }
 }
@@ -434,6 +920,7 @@ mod tests {
             file_scopes: scopes.into_iter().collect(),
             read_set,
             run_scopes: Vec::new(),
+            ..PreloadRequest::default()
         }
     }
 

@@ -1114,10 +1114,12 @@ async fn a_declined_request_fails_the_run_and_the_queue_continues() {
     {
         let state = space.state.read().unwrap();
         assert!(state.vault_requests[&request].declined);
-        assert_eq!(state.runs[&run].status, crate::state::RunStatus::Failed);
-        assert_eq!(state.runs[&run].vault_request, None);
+        assert!(!state.runs.contains_key(&run));
         assert!(state.vault.is_empty());
     }
+    let failed_run = space.store.reader().run_by_id(run).await.unwrap().unwrap();
+    assert_eq!(failed_run.status, crate::state::RunStatus::Failed);
+    assert_eq!(failed_run.vault_request, None);
     // The command the run started answers the failed end.
     let recorded = space.store.command(command).await.unwrap().unwrap();
     assert_eq!(recorded.result.unwrap()["status"], json!("failed"));

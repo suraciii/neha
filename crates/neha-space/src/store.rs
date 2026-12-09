@@ -808,12 +808,6 @@ pub(crate) trait RecordBackend: ReadBackend + Send + Sync {
         &'a self,
         projection: &'a mut dyn Projection,
     ) -> BoxFuture<'a, Result<Seq, StoreError>>;
-    /// Replays a leased record with the strict physical-continuity proof used
-    /// by startup. Cold readers use `replay` and its best-effort snapshot.
-    fn replay_trusted<'a>(
-        &'a self,
-        projection: &'a mut dyn Projection,
-    ) -> BoxFuture<'a, Result<Seq, StoreError>>;
     fn command(&self, command: Id) -> BoxFuture<'_, Result<Option<CommandRecord>, StoreError>>;
     fn vault_values_for<'a>(
         &'a self,
@@ -917,16 +911,16 @@ pub(crate) trait RecordBackend: ReadBackend + Send + Sync {
         Box::pin(async { Ok(None) })
     }
     fn close(&self) -> BoxFuture<'_, Result<(), StoreError>>;
-    /// Checkpoints a caller-owned projection and closes the backend.
+    /// Checkpoints the wakeup index for a caller-owned projection and closes the backend.
     fn close_projected<'a>(
         &'a self,
-        _state: &'a State,
         _seq: Seq,
         _next_wakeup_at: Option<neha::time::Timestamp>,
     ) -> BoxFuture<'a, Result<(), StoreError>> {
         Box::pin(self.close())
     }
-    /// Writes a periodic snapshot without holding the event transaction open.
+    /// Writes a legacy CBOR snapshot for read-fallback compatibility tests.
+    #[cfg(test)]
     fn write_snapshot<'a>(
         &'a self,
         _state: &'a State,
@@ -1512,14 +1506,6 @@ impl Store {
         self.backend.replay(projection).await
     }
 
-    /// Replays a leased record with startup's strict continuity checks.
-    pub(crate) async fn replay_trusted(
-        &self,
-        projection: &mut impl Projection,
-    ) -> Result<Seq, StoreError> {
-        self.backend.replay_trusted(projection).await
-    }
-
     /// Returns a recorded command, if the record holds it.
     pub async fn command(&self, command: Id) -> Result<Option<CommandRecord>, StoreError> {
         self.backend.command(command).await
@@ -1826,19 +1812,17 @@ impl Store {
         self.backend.close().await
     }
 
-    /// Writes a final snapshot for the caller-owned projection and closes.
+    /// Updates the wakeup index, verifies projection continuity, and closes.
     pub(crate) async fn close_projected(
         &self,
-        state: &State,
         seq: Seq,
         next_wakeup_at: Option<neha::time::Timestamp>,
     ) -> Result<(), StoreError> {
-        self.backend
-            .close_projected(state, seq, next_wakeup_at)
-            .await
+        self.backend.close_projected(seq, next_wakeup_at).await
     }
 
-    /// Writes a periodic snapshot and wakeup index in an independent transaction.
+    /// Writes a legacy CBOR snapshot for read-fallback compatibility tests.
+    #[cfg(test)]
     pub(crate) async fn write_snapshot(
         &self,
         state: &State,

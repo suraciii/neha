@@ -248,6 +248,9 @@ pub(crate) fn hydrate_hot_state(rows: &[StoredEntityRow]) -> Result<State, Strin
                         .run_app_contexts
                         .insert(run_id, (context_seq, dto.message_app_context));
                 }
+                if let Some(last_activity) = dto.last_activity {
+                    state.run_activity.insert(run_id, last_activity);
+                }
                 let view = RunView {
                     id: dto.id,
                     chat: dto.chat,
@@ -400,7 +403,17 @@ pub(crate) fn hydrate_hot_state(rows: &[StoredEntityRow]) -> Result<State, Strin
                 approvals.push((ordinal, ApprovalView::from(dto.card)));
             }
             EntityPayload::Question(dto) => {
+                let answer_context = dto
+                    .answer_app_context_seq
+                    .map(|seq| (seq, dto.answer_app_context.clone()));
                 let view = QuestionView::from(dto);
+                if let (Some(answer_id), Some((seq, entries))) = (view.answer, answer_context)
+                    && !entries.is_empty()
+                {
+                    state
+                        .run_steer_contexts
+                        .insert((view.run, answer_id), (seq, entries));
+                }
                 state.questions.insert(view.question, view);
             }
             EntityPayload::VaultRequest(dto) => {
@@ -539,6 +552,7 @@ pub(crate) fn hydrate_hot_state(rows: &[StoredEntityRow]) -> Result<State, Strin
 
 /// Fails closed unless entities-hydrated Hot control & active-run state matches
 /// the full event-replayed `State` on every Hot field.
+#[cfg(test)]
 pub(crate) fn verify_hot_state_parity(hydrated: &State, replayed: &State) -> Result<(), String> {
     macro_rules! check_eq {
         ($label:expr, $left:expr, $right:expr) => {
@@ -673,6 +687,16 @@ pub(crate) fn verify_hot_state_parity(hydrated: &State, replayed: &State) -> Res
         "run_app_contexts",
         hydrated.run_app_contexts,
         replayed.run_app_contexts
+    );
+    check_eq!(
+        "run_activity",
+        hydrated.run_activity,
+        replayed
+            .run_activity
+            .iter()
+            .filter(|(run, _)| active_runs.contains_key(run))
+            .map(|(k, v)| (*k, *v))
+            .collect::<HashMap<_, _>>()
     );
     check_eq!(
         "run_steer_contexts",

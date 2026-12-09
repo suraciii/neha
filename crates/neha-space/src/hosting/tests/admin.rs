@@ -397,18 +397,19 @@ async fn disabling_an_account_stops_its_queued_run_before_sessions_return() {
         .unwrap()
     );
     {
-        let state = server.state.read().unwrap();
+        let ended = server
+            .store
+            .reader()
+            .run_by_id(run)
+            .await
+            .unwrap()
+            .expect("the frozen Account's queued Run must be persisted");
         assert_eq!(
-            state.runs[&run].status,
+            ended.status,
             crate::state::RunStatus::Cancelled,
             "the frozen Account's queued Run must end"
         );
-        assert!(!matches!(
-            state.runs[&run].status,
-            crate::state::RunStatus::Queued
-                | crate::state::RunStatus::Running
-                | crate::state::RunStatus::Waiting
-        ));
+        assert!(!server.state.read().unwrap().runs.contains_key(&run));
     }
     let fired = server
         .standing_ops()

@@ -920,9 +920,10 @@ async fn reset_stale_manifest_markers(
         stale.push("'5'");
         stale.push("'6'");
         stale.push("'7'");
+        stale.push("'8'");
     }
     if !message_cursors_present {
-        for version in ["'4'", "'5'", "'6'", "'7'"] {
+        for version in ["'4'", "'5'", "'6'", "'7'", "'8'"] {
             if !stale.contains(&version) {
                 stale.push(version);
             }

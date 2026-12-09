@@ -867,11 +867,23 @@ mod tests {
         assert!(task_failed.seq < finished.seq);
         {
             let state = running.server.state.read().unwrap();
-            assert_eq!(state.runs[&run].status, RunStatus::Failed);
+            assert!(!state.runs.contains_key(&run));
             assert_eq!(state.tasks[&task].state, neha::record::TaskState::Failed);
             assert!(state.tasks[&task].active_run.is_none());
             assert_eq!(state.tasks[&task].changed_seq, task_failed.seq);
         }
+        assert_eq!(
+            running
+                .server
+                .store
+                .reader()
+                .run_by_id(run)
+                .await
+                .unwrap()
+                .unwrap()
+                .status,
+            RunStatus::Failed
+        );
         assert_eq!(
             running
                 .server

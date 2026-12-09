@@ -56,12 +56,8 @@ pub(crate) fn require_readable_conversation(
 }
 
 /// Checks that a File a Group Message carries belongs to the Group.
-pub(crate) fn require_group_file(state: &State, group: Id, file: Id) -> Result<(), Error> {
-    if state
-        .files
-        .get(group, file)
-        .is_some_and(|view| view.chat == group)
-    {
+pub(crate) fn require_group_file(file_in_scope: bool) -> Result<(), Error> {
+    if file_in_scope {
         return Ok(());
     }
 
@@ -71,8 +67,8 @@ pub(crate) fn require_group_file(state: &State, group: Id, file: Id) -> Result<(
 }
 
 /// Checks that a Reply names a Message in the same Conversation.
-pub(crate) fn require_reply(state: &State, conversation: Id, reply: Id) -> Result<(), Error> {
-    if state.message(reply, conversation).is_some() {
+pub(crate) fn require_reply(reply_exists: bool) -> Result<(), Error> {
+    if reply_exists {
         return Ok(());
     }
 

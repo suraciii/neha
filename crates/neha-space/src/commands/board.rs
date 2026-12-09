@@ -379,13 +379,20 @@ pub(super) async fn task_promote(
         .tasks_for_groups(&[group], false)
         .await
         .map_err(store_error)?;
+    let thread_exists = context
+        .store
+        .reader()
+        .thread(Some(group), message)
+        .await
+        .map_err(store_error)?
+        .is_some();
     let (task_id, state, data) = {
         let state = context
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         group_post(&state, group, account.id)?;
-        if state.thread(group, message).is_none() {
+        if !thread_exists {
             return Err(ApiError::not_found("no such Message"));
         }
         let projected_tasks = projected_tasks

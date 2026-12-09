@@ -45,14 +45,15 @@ use super::read::{
     ACTIVE_RUN_STATUSES, ActionImageRow, ActiveSubagentRun, BotReplyQuery, CompletionTaskIds,
     DeliveryContext, DeliveryContextQuery, FILE_COLUMNS, FileSearch, FileSearchMatch,
     HandoffBudgetRequest, HistoryRequest, HistorySearchRequest, HistorySnapshot,
-    HistoryWindowRequest, LaneRunQuery, LaneRuns, MessageSearch, NotificationRow,
-    PG_ACTION_COLUMNS, PG_MESSAGE_COLUMNS, PG_PAGE_COLUMNS, PG_RUN_COLUMNS, PG_THREAD_COLUMNS,
-    PendingDeliveryQuery, QueuePlaceQuery, ReadRequest, ReadResponse, RunActionTool,
-    RunIdentityRow, RunListQuery, RunReadRequest, RunReadRow, RunSnapshot, RunSnapshotBatch,
-    RunUsageRow, StandingBaselineCandidateRow, StandingBaselineRequest, StandingHistoryRow,
-    StandingOccurrence, SteerMessages, SubagentQuery, SubagentReadRow, TASK_COLUMNS,
-    TERMINAL_RUN_STATUSES, ThreadActivity, ThreadActivityRequest, bot_usages, optional_id,
-    ordered_events, read_limit, search_like_pattern, sorted_unique_ids,
+    HistoryWindowRequest, LaneRunQuery, LaneRuns, MESSAGE_CURSOR_COLUMNS, MessageCursorReadRow,
+    MessageSearch, NotificationRow, PG_ACTION_COLUMNS, PG_MESSAGE_COLUMNS, PG_PAGE_COLUMNS,
+    PG_PAGE_VERSION_COLUMNS, PG_QUESTION_COLUMNS, PG_RUN_COLUMNS, PG_THREAD_COLUMNS,
+    PageVersionReadRow, PendingDeliveryQuery, QuestionReadRow, QueuePlaceQuery, ReadRequest,
+    ReadResponse, RunActionTool, RunIdentityRow, RunListQuery, RunReadRequest, RunReadRow,
+    RunSnapshot, RunSnapshotBatch, RunUsageRow, StandingBaselineCandidateRow,
+    StandingBaselineRequest, StandingHistoryRow, StandingOccurrence, SteerMessages, SubagentQuery,
+    SubagentReadRow, TASK_COLUMNS, TERMINAL_RUN_STATUSES, ThreadActivity, ThreadActivityRequest,
+    bot_usages, optional_id, ordered_events, read_limit, search_like_pattern, sorted_unique_ids,
     standing_baseline_from_rows, total,
 };
 use super::{
@@ -1304,26 +1305,6 @@ impl PostgresStore {
         }
     }
 
-    /// Restores a leased snapshot and enforces startup's strict continuity
-    /// proof over the complete physical record.
-    pub async fn replay_trusted(&self, projection: &mut dyn Projection) -> Result<Seq, StoreError> {
-        let (state, seq) = load_projection(&self.pool, self.space_id).await?;
-        if projection.restore_snapshot(&state).is_ok() {
-            return Ok(seq);
-        }
-        let mut cursor = Seq::ZERO;
-        loop {
-            let page = self.events_from(cursor, PAGE_SIZE).await?;
-            for event in &page.events {
-                projection.apply(event).map_err(StoreError::Corrupt)?;
-            }
-            if page.next <= cursor {
-                return Ok(cursor);
-            }
-            cursor = page.next;
-        }
-    }
-
     /// Returns a recorded command.
     pub async fn command(&self, command: Id) -> Result<Option<CommandRecord>, StoreError> {
         let row = space_query(
@@ -1749,10 +1730,10 @@ impl PostgresStore {
         self.close_without_checkpoint_locked().await
     }
 
-    /// Writes the final snapshot and wakeup index for a caller-owned projection.
+    /// Verifies projection continuity and updates the wakeup index under the
+    /// writer lease in O(1), without serializing CBOR snapshots, then closes.
     pub(crate) async fn close_projected(
         &self,
-        state: &State,
         seq: Seq,
         next_wakeup_at: Option<Timestamp>,
     ) -> Result<(), StoreError> {
@@ -1765,13 +1746,36 @@ impl PostgresStore {
             return Ok(());
         }
         let (mut transaction, _) = self.begin_write().await?;
-        write_snapshot(&mut transaction, self.space_id, seq, state).await?;
+        let last_seq: i64 = space_query_scalar(self.space_id, "SELECT last_seq FROM space_cursors")
+            .fetch_optional(&mut *transaction)
+            .await?
+            .unwrap_or(0);
+        if seq > Seq::ZERO || last_seq > 0 {
+            if last_seq != seq.as_i64() {
+                return Err(StoreError::FatalProjection(format!(
+                    "passivation cursor {seq} does not match last_seq {last_seq}"
+                )));
+            }
+            let projection_seq: Option<i64> = space_query_scalar::<String>(
+                self.space_id,
+                "SELECT value FROM meta WHERE key = 'projection_seq'",
+            )
+            .fetch_optional(&mut *transaction)
+            .await?
+            .and_then(|value| value.parse::<i64>().ok());
+            if projection_seq != Some(last_seq) {
+                return Err(StoreError::FatalProjection(format!(
+                    "passivation projection_seq {projection_seq:?} does not match last_seq {last_seq}"
+                )));
+            }
+        }
         cluster::write_next_wakeup(&mut transaction, self.space_id, next_wakeup_at).await?;
         transaction.commit().await?;
         self.close_without_checkpoint_locked().await
     }
 
-    /// Writes a periodic snapshot and wakeup index in an independent transaction.
+    /// Writes a legacy CBOR snapshot for read-fallback compatibility tests.
+    #[cfg(test)]
     pub(crate) async fn write_snapshot(
         &self,
         state: &State,
@@ -1905,6 +1909,7 @@ fn restore_snapshot(row: Option<PgRow>) -> Result<(State, Seq), StoreError> {
 /// Loads a leased Space projection with startup's strict physical-continuity
 /// proof. Cold readers use `read_projection` and its single best-effort
 /// snapshot instead.
+#[cfg(test)]
 pub(crate) async fn load_projection(
     pool: &PgPool,
     space_id: Id,
@@ -2057,6 +2062,7 @@ fn purge_tables() -> impl Iterator<Item = &'static str> {
         .filter(|table| *table != "space_leases")
 }
 
+#[cfg(test)]
 async fn write_snapshot(
     transaction: &mut PgConnection,
     space_id: Id,
@@ -2898,7 +2904,7 @@ async fn read_postgres_subagents(
 async fn read_preload(
     pool: &PgPool,
     space_id: Id,
-    request: PreloadRequest,
+    mut request: PreloadRequest,
 ) -> Result<PreloadBatch, PreloadError> {
     let expected_seq = request.expected_seq;
     let _permit = space_semaphore(space_id)
@@ -3016,8 +3022,6 @@ async fn read_preload(
             }
             RunScope::Chats(chats) => chats,
         };
-        // A Chat scope only names Runs to remove. Only a Bot scope's own Runs
-        // may refuse the deletion, so only its `bot_id` query feeds the guard.
         for chunk in chats.chunks(PRELOAD_CHUNK) {
             let rows = space_raw_query(
                 space_id,
@@ -3039,6 +3043,352 @@ async fn read_preload(
                 .extend(active);
         }
     }
+
+    // Load requested terminal Runs + their Actions, then chase anchor Messages /
+    // Standing Work IDs / steer Messages in the same repeatable-read snapshot.
+    let mut all_sql_runs = request.sql_runs.clone();
+    all_sql_runs.extend(request.chase_run_messages.iter().copied());
+    all_sql_runs.extend(request.chase_run_standing.iter().copied());
+    all_sql_runs.extend(request.chase_steer_messages.iter().map(|(run, _)| *run));
+    let mut runs: HashMap<Id, crate::state::RunView> = HashMap::new();
+    let run_id_list: Vec<Id> = all_sql_runs.into_iter().collect();
+    for chunk in run_id_list.chunks(PRELOAD_CHUNK) {
+        let rows = space_raw_query_as::<RunRow>(
+            space_id,
+            &format!(
+                "SELECT {PG_RUN_COLUMNS} FROM proj_runs \
+                 WHERE space_id = $1 AND run_id = ANY($2)"
+            ),
+        )
+        .bind(*space_id.as_uuid())
+        .bind(chunk.iter().map(Id::to_string).collect::<Vec<_>>())
+        .fetch_all(&mut *transaction)
+        .await?;
+        for row in rows {
+            let view = row.into_view()?;
+            runs.insert(view.id, view);
+        }
+    }
+    if !runs.is_empty() {
+        let found_runs: Vec<Id> = runs.keys().copied().collect();
+        for chunk in found_runs.chunks(PRELOAD_CHUNK) {
+            let rows = space_raw_query_as::<crate::projection::ActionRow>(
+                space_id,
+                &format!(
+                    "SELECT {PG_ACTION_COLUMNS} FROM proj_run_actions \
+                     WHERE space_id = $1 AND run_id = ANY($2) ORDER BY seq ASC, action_id ASC"
+                ),
+            )
+            .bind(*space_id.as_uuid())
+            .bind(chunk.iter().map(Id::to_string).collect::<Vec<_>>())
+            .fetch_all(&mut *transaction)
+            .await?;
+            for row in rows {
+                let run_id = required_id(row.run_id.clone())?;
+                let action = row.into_view()?;
+                if let Some(run) = runs.get_mut(&run_id)
+                    && !run.actions.iter().any(|existing| existing.id == action.id)
+                {
+                    run.actions.push(action);
+                }
+            }
+        }
+    }
+
+    let mut message_pairs = request.sql_messages.clone();
+    let mut standing_works = request.sql_standing_firings.clone();
+    let mut group_threads_to_load = request.sql_group_threads.clone();
+    let mut chase_group_thread_messages = request.chase_group_thread_messages.clone();
+    for run_id in &request.chase_run_messages {
+        if let Some(run) = runs.get(run_id) {
+            message_pairs.insert((run.message, run.chat));
+            request.read_set.insert_message(run.message, run.chat);
+            if let Some(thread) = run.thread_id {
+                group_threads_to_load.insert((run.chat, thread));
+                request.read_set.insert_group_thread(run.chat, thread);
+            }
+            chase_group_thread_messages.insert((run.chat, run.message));
+        }
+    }
+    for run_id in &request.chase_run_standing {
+        if let Some(run) = runs.get(run_id)
+            && let Some(work) = run.standing_work
+        {
+            standing_works.insert(work);
+            request.read_set.insert_standing_firings(work);
+        }
+    }
+    for (run_id, msg_id) in &request.chase_steer_messages {
+        if let Some(run) = runs.get(run_id) {
+            message_pairs.insert((*msg_id, run.chat));
+            request.read_set.insert_message(*msg_id, run.chat);
+        }
+    }
+
+    // Load requested Messages by (chat, message_id) and (chat, up_to_seq).
+    let mut messages_by_key: HashMap<(Id, Seq), crate::state::MessageView> = HashMap::new();
+    let mut found_message_pairs: std::collections::HashSet<(Id, Id)> =
+        std::collections::HashSet::new();
+    let msg_pair_list: Vec<(Id, Id)> = message_pairs.iter().copied().collect();
+    for chunk in msg_pair_list.chunks(PRELOAD_PAIR_CHUNK) {
+        let values = chunk
+            .iter()
+            .enumerate()
+            .map(|(index, _)| format!("(${}, ${})", 2 + index * 2, 3 + index * 2))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let mut query = space_raw_query_as::<MessageRow>(
+            space_id,
+            &format!(
+                "SELECT {PG_MESSAGE_COLUMNS} FROM proj_messages \
+                 WHERE space_id = $1 AND (chat_id, message_id) IN ({values})"
+            ),
+        )
+        .bind(*space_id.as_uuid());
+        for (msg, chat) in chunk {
+            query = query.bind(chat.to_string()).bind(msg.to_string());
+        }
+        for row in query.fetch_all(&mut *transaction).await? {
+            let view = row.into_view()?;
+            found_message_pairs.insert((view.id, view.chat));
+            messages_by_key.insert((view.id, view.seq), view);
+        }
+    }
+    for (msg, chat) in &message_pairs {
+        if found_message_pairs.contains(&(*msg, *chat)) {
+            continue;
+        }
+        let row = space_raw_query_as::<MessageCursorReadRow>(
+            space_id,
+            &format!(
+                "SELECT {MESSAGE_CURSOR_COLUMNS} FROM proj_message_cursors \
+                 WHERE space_id = $1 AND chat_id = $2 AND message_id = $3 \
+                 ORDER BY seq ASC LIMIT 1"
+            ),
+        )
+        .bind(*space_id.as_uuid())
+        .bind(chat.to_string())
+        .bind(msg.to_string())
+        .fetch_optional(&mut *transaction)
+        .await?;
+        if let Some(row) = row {
+            let view = row.into_view()?;
+            messages_by_key.insert((view.id, view.seq), view);
+        }
+    }
+    let cursor_list: Vec<(Id, Seq)> = request.message_cursors.iter().copied().collect();
+    let mut found_cursors: std::collections::HashSet<(Id, Seq)> = std::collections::HashSet::new();
+    for chunk in cursor_list.chunks(PRELOAD_PAIR_CHUNK) {
+        let values = chunk
+            .iter()
+            .enumerate()
+            .map(|(index, _)| format!("(${}, ${})", 2 + index * 2, 3 + index * 2))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let mut query = space_raw_query_as::<MessageRow>(
+            space_id,
+            &format!(
+                "SELECT {PG_MESSAGE_COLUMNS} FROM proj_messages \
+                 WHERE space_id = $1 AND (chat_id, seq) IN ({values})"
+            ),
+        )
+        .bind(*space_id.as_uuid());
+        for (chat, seq) in chunk {
+            query = query.bind(chat.to_string()).bind(seq.as_i64());
+        }
+        for row in query.fetch_all(&mut *transaction).await? {
+            let view = row.into_view()?;
+            found_cursors.insert((view.chat, view.seq));
+            messages_by_key.insert((view.id, view.seq), view);
+        }
+    }
+    for (chat, seq) in &cursor_list {
+        if found_cursors.contains(&(*chat, *seq)) {
+            continue;
+        }
+        let row = space_raw_query_as::<MessageCursorReadRow>(
+            space_id,
+            &format!(
+                "SELECT {MESSAGE_CURSOR_COLUMNS} FROM proj_message_cursors \
+                 WHERE space_id = $1 AND chat_id = $2 AND seq = $3 LIMIT 1"
+            ),
+        )
+        .bind(*space_id.as_uuid())
+        .bind(chat.to_string())
+        .bind(seq.as_i64())
+        .fetch_optional(&mut *transaction)
+        .await?;
+        if let Some(row) = row {
+            let view = row.into_view()?;
+            messages_by_key.insert((view.id, view.seq), view);
+        }
+    }
+    for (group, msg_id) in &chase_group_thread_messages {
+        if let Some(thread_id) = messages_by_key
+            .values()
+            .filter(|message| message.id == *msg_id && message.chat == *group)
+            .min_by_key(|message| message.seq)
+            .map(|message| message.thread_id.unwrap_or(message.id))
+        {
+            group_threads_to_load.insert((*group, thread_id));
+            request.read_set.insert_group_thread(*group, thread_id);
+        }
+    }
+    let messages_collection = crate::state::HistoryCollection::preloaded(
+        messages_by_key.into_values(),
+        request.message_scopes.iter().copied(),
+    )
+    .with_complete_cursors(request.message_cursors.iter().copied());
+
+    // Load requested Pages + immutable versions.
+    let mut pages: HashMap<Id, crate::state::PageRecord> = HashMap::new();
+    let page_list: Vec<Id> = request.sql_pages.iter().copied().collect();
+    for chunk in page_list.chunks(PRELOAD_CHUNK) {
+        let rows = space_raw_query_as::<PageRow>(
+            space_id,
+            &format!(
+                "SELECT {PG_PAGE_COLUMNS} FROM proj_pages \
+                 WHERE space_id = $1 AND page_id = ANY($2)"
+            ),
+        )
+        .bind(*space_id.as_uuid())
+        .bind(chunk.iter().map(Id::to_string).collect::<Vec<_>>())
+        .fetch_all(&mut *transaction)
+        .await?;
+        for row in rows {
+            let view = row.into_view()?;
+            pages.insert(
+                view.id,
+                crate::state::PageRecord {
+                    view,
+                    versions: HashMap::new(),
+                },
+            );
+        }
+    }
+    if !pages.is_empty() {
+        let found_pages: Vec<Id> = pages.keys().copied().collect();
+        for chunk in found_pages.chunks(PRELOAD_CHUNK) {
+            let rows = space_raw_query_as::<PageVersionReadRow>(
+                space_id,
+                &format!(
+                    "SELECT {PG_PAGE_VERSION_COLUMNS} FROM proj_page_versions \
+                     WHERE space_id = $1 AND page_id = ANY($2)"
+                ),
+            )
+            .bind(*space_id.as_uuid())
+            .bind(chunk.iter().map(Id::to_string).collect::<Vec<_>>())
+            .fetch_all(&mut *transaction)
+            .await?;
+            for row in rows {
+                let (page_id, version) = row.into_version()?;
+                if let Some(record) = pages.get_mut(&page_id) {
+                    record.versions.insert(version.version, version);
+                }
+            }
+        }
+    }
+
+    // Load requested historical Questions.
+    let mut questions: HashMap<Id, crate::state::QuestionView> = HashMap::new();
+    let question_list: Vec<Id> = request.sql_questions.iter().copied().collect();
+    for chunk in question_list.chunks(PRELOAD_CHUNK) {
+        let rows = space_raw_query_as::<QuestionReadRow>(
+            space_id,
+            &format!(
+                "SELECT {PG_QUESTION_COLUMNS} FROM proj_questions \
+                 WHERE space_id = $1 AND question_id = ANY($2)"
+            ),
+        )
+        .bind(*space_id.as_uuid())
+        .bind(chunk.iter().map(Id::to_string).collect::<Vec<_>>())
+        .fetch_all(&mut *transaction)
+        .await?;
+        for row in rows {
+            let view = row.into_view()?;
+            questions.insert(view.question, view);
+        }
+    }
+
+    // Load requested Standing Work firing histories.
+    let mut standing_firings: HashMap<Id, Vec<crate::state::StandingWorkFireView>> = HashMap::new();
+    for work in standing_works {
+        let rows = space_raw_query_as::<StandingHistoryRow>(
+            space_id,
+            "SELECT scheduled_at, fired_at, outcome_json, run_status, run_error \
+             FROM proj_standing_firings WHERE space_id = $1 AND work_id = $2 \
+             ORDER BY COALESCE(seq, 0) ASC, fired_at ASC, scheduled_at ASC",
+        )
+        .bind(*space_id.as_uuid())
+        .bind(work.to_string())
+        .fetch_all(&mut *transaction)
+        .await?;
+        if !rows.is_empty() {
+            let history = rows
+                .into_iter()
+                .map(StandingHistoryRow::into_view)
+                .collect::<Result<Vec<_>, _>>()?;
+            standing_firings.insert(work, history);
+        }
+    }
+
+    // Load requested Compactions.
+    let mut compactions: HashMap<(Id, Option<Id>, Id), crate::state::CompactionView> =
+        HashMap::new();
+    for (chat, thread, bot) in &request.sql_compactions {
+        if let Some(view) =
+            read_compaction(space_id, &mut transaction, *chat, *thread, *bot).await?
+        {
+            compactions.insert((view.chat, view.thread, view.bot), view);
+        }
+    }
+
+    // Load requested Group Threads.
+    let mut group_threads: HashMap<(Id, Id), crate::state::ThreadView> = HashMap::new();
+    let thread_pairs: Vec<(Id, Id)> = group_threads_to_load.into_iter().collect();
+    for chunk in thread_pairs.chunks(PRELOAD_PAIR_CHUNK) {
+        let values = chunk
+            .iter()
+            .enumerate()
+            .map(|(index, _)| format!("(${}, ${})", 2 + index * 2, 3 + index * 2))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let mut query = space_raw_query_as::<ThreadRow>(
+            space_id,
+            &format!(
+                "SELECT {PG_THREAD_COLUMNS} FROM proj_threads \
+                 WHERE space_id = $1 AND (group_id, thread_id) IN ({values})"
+            ),
+        )
+        .bind(*space_id.as_uuid());
+        for (group, thread) in chunk {
+            query = query.bind(group.to_string()).bind(thread.to_string());
+        }
+        for row in query.fetch_all(&mut *transaction).await? {
+            let view = row.into_snapshot()?.thread;
+            group_threads.insert((view.chat, view.id), view);
+        }
+    }
+
+    let mut standing_quiet_checks = BTreeSet::new();
+    for (work, scheduled_at) in &request.standing_quiet_checks {
+        let exists: Option<i32> = space_raw_query_scalar(
+            space_id,
+            "SELECT 1 FROM proj_runs \
+             WHERE space_id = $1 AND quiet = 1 \
+               AND standing_work_id = $2 AND standing_scheduled_at = $3 \
+             LIMIT 1",
+        )
+        .bind(*space_id.as_uuid())
+        .bind(work.to_string())
+        .bind(scheduled_at.as_microseconds())
+        .fetch_optional(&mut *transaction)
+        .await?;
+        if exists.is_some() {
+            standing_quiet_checks.insert((*work, *scheduled_at));
+        }
+    }
+
     transaction.commit().await?;
     Ok(PreloadBatch::from_projection(
         watermark,
@@ -3046,7 +3396,15 @@ async fn read_preload(
         files.into_values(),
         run_ids,
         active_run_ids,
-    ))
+    )
+    .with_messages(messages_collection)
+    .with_pages(pages)
+    .with_runs(runs)
+    .with_questions(questions)
+    .with_standing_firings(standing_firings)
+    .with_compactions(compactions)
+    .with_group_threads(group_threads)
+    .with_standing_quiet_checks(standing_quiet_checks))
 }
 
 async fn read_projection_snapshot(
@@ -3507,14 +3865,32 @@ async fn read_projection_snapshot(
             if let Some(acting) = acting {
                 statement = statement.bind(acting.to_string());
             }
-            ReadResponse::PendingDeliveries(
-                statement
-                    .fetch_all(&mut *transaction)
-                    .await?
-                    .into_iter()
-                    .map(|row| row.into_view())
-                    .collect::<Result<Vec<_>, _>>()?,
-            )
+            let mut runs = statement
+                .fetch_all(&mut *transaction)
+                .await?
+                .into_iter()
+                .map(|row| row.into_view())
+                .collect::<Result<Vec<_>, _>>()?;
+            for run in &mut runs {
+                let anchor_thread: Option<Option<String>> = space_raw_query_scalar(
+                    space_id,
+                    "SELECT thread_id FROM proj_messages \
+                     WHERE space_id = $1 AND message_id = $2 AND chat_id = $3",
+                )
+                .bind(*space_id.as_uuid())
+                .bind(run.message.to_string())
+                .bind(run.chat.to_string())
+                .fetch_optional(&mut *transaction)
+                .await?;
+                if let Some(Some(thread_id)) = anchor_thread {
+                    run.thread_id = Some(
+                        thread_id
+                            .parse()
+                            .map_err(|_| corrupt("invalid anchor message thread id"))?,
+                    );
+                }
+            }
+            ReadResponse::PendingDeliveries(runs)
         }
         ReadRequest::LaneRuns(query) => {
             ReadResponse::LaneRuns(read_lane_runs(space_id, &mut transaction, query).await?)
@@ -3554,6 +3930,27 @@ async fn read_projection_snapshot(
         ReadRequest::WakeupHydration(request) => ReadResponse::WakeupHydration(Box::new(
             read_wakeup_hydration(space_id, &mut transaction, request).await?,
         )),
+        ReadRequest::Thread { group, thread } => ReadResponse::Thread(Box::new(
+            read_thread(space_id, &mut transaction, group, thread).await?,
+        )),
+        ReadRequest::FilesInScope { chat, file_ids } => ReadResponse::FilesInScope(
+            read_files_in_scope(space_id, &mut transaction, chat, file_ids).await?,
+        ),
+        ReadRequest::Compaction { chat, thread, bot } => ReadResponse::Compaction(Box::new(
+            read_compaction(space_id, &mut transaction, chat, thread, bot).await?,
+        )),
+        ReadRequest::Questions { chat } => {
+            ReadResponse::Questions(read_questions_in(space_id, &mut transaction, chat).await?)
+        }
+        ReadRequest::Question { question } => ReadResponse::Question(Box::new(
+            read_question(space_id, &mut transaction, question).await?,
+        )),
+        ReadRequest::Approval { approval } => ReadResponse::Approval(Box::new(
+            read_approval(space_id, &mut transaction, approval).await?,
+        )),
+        ReadRequest::BotAffectedGroups { bot } => ReadResponse::BotAffectedGroups(
+            read_bot_affected_groups(space_id, &mut transaction, bot).await?,
+        ),
         ReadRequest::CompletionTasks { run } => {
             let mut tasks = CompletionTaskIds::default();
             let active: Option<(String, String)> = space_raw_query_as(
@@ -4316,6 +4713,219 @@ async fn read_wakeup_hydration(
     Ok(hydration)
 }
 
+async fn read_thread(
+    space_id: Id,
+    connection: &mut PgConnection,
+    group: Option<Id>,
+    thread: Id,
+) -> Result<Option<crate::state::ThreadView>, StoreError> {
+    let row = match group {
+        Some(group) => {
+            space_raw_query_as::<ThreadRow>(
+                space_id,
+                &format!(
+                    "SELECT {PG_THREAD_COLUMNS} FROM proj_threads \
+                 WHERE space_id = $1 AND group_id = $2 AND thread_id = $3 LIMIT 1"
+                ),
+            )
+            .bind(*space_id.as_uuid())
+            .bind(group.to_string())
+            .bind(thread.to_string())
+            .fetch_optional(&mut *connection)
+            .await?
+        }
+        None => {
+            space_raw_query_as::<ThreadRow>(
+                space_id,
+                &format!(
+                    "SELECT {PG_THREAD_COLUMNS} FROM proj_threads \
+                 WHERE space_id = $1 AND thread_id = $2 LIMIT 1"
+                ),
+            )
+            .bind(*space_id.as_uuid())
+            .bind(thread.to_string())
+            .fetch_optional(&mut *connection)
+            .await?
+        }
+    };
+    row.map(|row| Ok(row.into_snapshot()?.thread)).transpose()
+}
+
+async fn read_files_in_scope(
+    space_id: Id,
+    connection: &mut PgConnection,
+    chat: Id,
+    file_ids: Vec<Id>,
+) -> Result<HashMap<Id, crate::state::FileView>, StoreError> {
+    let mut files = HashMap::new();
+    let ids = sorted_unique_ids(file_ids);
+    for chunk in ids.chunks(PG_SEARCH_CHAT_CHUNK) {
+        let id_strings: Vec<String> = chunk.iter().map(Id::to_string).collect();
+        let rows = space_raw_query_as::<FileRow>(
+            space_id,
+            &format!(
+                "SELECT {FILE_COLUMNS} FROM proj_file_scopes \
+                 WHERE space_id = $1 AND chat_id = $2 AND file_id = ANY($3)"
+            ),
+        )
+        .bind(*space_id.as_uuid())
+        .bind(chat.to_string())
+        .bind(id_strings)
+        .fetch_all(&mut *connection)
+        .await?;
+        for row in rows {
+            let view = row.into_view()?;
+            files.insert(view.id, view);
+        }
+    }
+    Ok(files)
+}
+
+async fn read_compaction(
+    space_id: Id,
+    connection: &mut PgConnection,
+    chat: Id,
+    thread: Option<Id>,
+    bot: Id,
+) -> Result<Option<crate::state::CompactionView>, StoreError> {
+    let thread_key = thread.map(|id| id.to_string()).unwrap_or_default();
+    let row = space_raw_query_as::<CompactionRow>(
+        space_id,
+        "SELECT chat_id, thread_id, thread_key, bot_id, up_to_seq, summary, seq \
+         FROM proj_compactions \
+         WHERE space_id = $1 AND chat_id = $2 AND thread_key = $3 AND bot_id = $4 LIMIT 1",
+    )
+    .bind(*space_id.as_uuid())
+    .bind(chat.to_string())
+    .bind(&thread_key)
+    .bind(bot.to_string())
+    .fetch_optional(&mut *connection)
+    .await?;
+    row.map(CompactionRow::into_view).transpose()
+}
+
+async fn read_questions_in(
+    space_id: Id,
+    connection: &mut PgConnection,
+    chat: Id,
+) -> Result<Vec<crate::state::QuestionView>, StoreError> {
+    let rows = space_raw_query_as::<QuestionReadRow>(
+        space_id,
+        &format!(
+            "SELECT {PG_QUESTION_COLUMNS} FROM proj_questions \
+             WHERE space_id = $1 AND chat_id = $2 ORDER BY seq ASC"
+        ),
+    )
+    .bind(*space_id.as_uuid())
+    .bind(chat.to_string())
+    .fetch_all(&mut *connection)
+    .await?;
+    rows.into_iter().map(QuestionReadRow::into_view).collect()
+}
+
+async fn read_question(
+    space_id: Id,
+    connection: &mut PgConnection,
+    question: Id,
+) -> Result<Option<crate::state::QuestionView>, StoreError> {
+    let row = space_raw_query_as::<QuestionReadRow>(
+        space_id,
+        &format!(
+            "SELECT {PG_QUESTION_COLUMNS} FROM proj_questions \
+             WHERE space_id = $1 AND question_id = $2 LIMIT 1"
+        ),
+    )
+    .bind(*space_id.as_uuid())
+    .bind(question.to_string())
+    .fetch_optional(&mut *connection)
+    .await?;
+    row.map(QuestionReadRow::into_view).transpose()
+}
+
+async fn read_approval(
+    space_id: Id,
+    connection: &mut PgConnection,
+    approval: Id,
+) -> Result<Option<crate::state::ApprovalView>, StoreError> {
+    let row: Option<String> = space_raw_query_scalar(
+        space_id,
+        "SELECT card_json FROM proj_approvals WHERE space_id = $1 AND approval_id = $2 LIMIT 1",
+    )
+    .bind(*space_id.as_uuid())
+    .bind(approval.to_string())
+    .fetch_optional(&mut *connection)
+    .await?;
+    row.map(|json| {
+        let dto: crate::entities::ApprovalCardDto = serde_json::from_str(&json)
+            .map_err(|error| corrupt(format!("invalid approval card json: {error}")))?;
+        Ok(crate::state::ApprovalView::from(dto))
+    })
+    .transpose()
+}
+
+async fn read_bot_affected_groups(
+    space_id: Id,
+    connection: &mut PgConnection,
+    bot: Id,
+) -> Result<Vec<Id>, StoreError> {
+    let bot_id = bot.to_string();
+    let author = serde_json::to_string(&Author::Bot(bot))
+        .map_err(|error| corrupt(format!("invalid bot author json: {error}")))?;
+    let mut groups = std::collections::BTreeSet::new();
+    let activity: Vec<String> = space_raw_query_scalar(
+        space_id,
+        "SELECT DISTINCT group_id FROM proj_group_bot_activity \
+         WHERE space_id = $1 AND bot_id = $2",
+    )
+    .bind(*space_id.as_uuid())
+    .bind(&bot_id)
+    .fetch_all(&mut *connection)
+    .await?;
+    for group in activity {
+        groups.insert(required_id(group)?);
+    }
+    let authored_messages: Vec<String> = space_raw_query_scalar(
+        space_id,
+        "SELECT DISTINCT chat_id FROM proj_messages WHERE space_id = $1 AND author = $2",
+    )
+    .bind(*space_id.as_uuid())
+    .bind(&author)
+    .fetch_all(&mut *connection)
+    .await?;
+    for chat in authored_messages {
+        groups.insert(required_id(chat)?);
+    }
+    let handoff_like = format!("%{bot_id}%");
+    let handoffs: Vec<(String, String)> = space_raw_query_as(
+        space_id,
+        "SELECT chat_id, handoff_json FROM proj_messages \
+         WHERE space_id = $1 AND handoff_json IS NOT NULL AND handoff_json LIKE $2",
+    )
+    .bind(*space_id.as_uuid())
+    .bind(&handoff_like)
+    .fetch_all(&mut *connection)
+    .await?;
+    for (chat, handoff_json) in handoffs {
+        let handoff: neha::record::Handoff = serde_json::from_str(&handoff_json)
+            .map_err(|error| corrupt(format!("invalid message handoff json: {error}")))?;
+        if handoff.path.contains(&bot) {
+            groups.insert(required_id(chat)?);
+        }
+    }
+    let authored_files: Vec<String> = space_raw_query_scalar(
+        space_id,
+        "SELECT DISTINCT chat_id FROM proj_file_scopes WHERE space_id = $1 AND author = $2",
+    )
+    .bind(*space_id.as_uuid())
+    .bind(&author)
+    .fetch_all(&mut *connection)
+    .await?;
+    for chat in authored_files {
+        groups.insert(required_id(chat)?);
+    }
+    Ok(groups.into_iter().collect())
+}
+
 async fn read_standing_history(
     connection: &mut PgConnection,
     space_id: Id,
@@ -4840,6 +5450,7 @@ async fn read_postgres_history_window(
         .collect::<Result<Vec<_>, StoreError>>()
 }
 
+#[cfg(test)]
 async fn read_raw_events(
     pool: &PgPool,
     space_id: Id,
@@ -5826,12 +6437,6 @@ impl RecordBackend for PostgresStore {
     ) -> BoxFuture<'a, Result<Seq, StoreError>> {
         Box::pin(self.replay(projection))
     }
-    fn replay_trusted<'a>(
-        &'a self,
-        projection: &'a mut dyn Projection,
-    ) -> BoxFuture<'a, Result<Seq, StoreError>> {
-        Box::pin(self.replay_trusted(projection))
-    }
 
     fn command(&self, command: Id) -> BoxFuture<'_, Result<Option<CommandRecord>, StoreError>> {
         Box::pin(self.command(command))
@@ -6020,13 +6625,13 @@ impl RecordBackend for PostgresStore {
 
     fn close_projected<'a>(
         &'a self,
-        state: &'a State,
         seq: Seq,
         next_wakeup_at: Option<Timestamp>,
     ) -> BoxFuture<'a, Result<(), StoreError>> {
-        Box::pin(self.close_projected(state, seq, next_wakeup_at))
+        Box::pin(self.close_projected(seq, next_wakeup_at))
     }
 
+    #[cfg(test)]
     fn write_snapshot<'a>(
         &'a self,
         state: &'a State,
@@ -6967,30 +7572,39 @@ mod tests {
         .unwrap();
 
         let space = Id::new();
-        let record = PostgresStore::open((*pool).clone(), space).await.unwrap();
-        append_events(&record, 1).await;
-        let mut state = State::default();
-        assert_eq!(
-            record.replay(&mut state).await.unwrap(),
-            Seq::from_i64(1).unwrap()
+        let record = Arc::new(
+            crate::store::Store::open_postgres((*pool).clone(), space)
+                .await
+                .unwrap(),
         );
-        let store = crate::store::ProjectedStore::from_state(
-            Arc::new(crate::store::Store::from_backend(Arc::new(record), None)),
-            state,
-            Seq::from_i64(1).unwrap(),
-        )
-        .unwrap();
+        let store = crate::store::ProjectedStore::open(Arc::clone(&record))
+            .await
+            .unwrap();
+        let user = Id::new();
+        store
+            .append(AppendRequest::new(
+                Id::new(),
+                "passivation:join".to_owned(),
+                vec![EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(user),
+                    serde_json::json!({ "display_name": "Ada", "is_admin": true }),
+                )],
+            ))
+            .await
+            .unwrap();
         store.prepare_passivation().await.unwrap();
 
-        let writes: i64 =
-            sqlx::query_scalar("SELECT writes FROM snapshot_write_count WHERE space_id = $1")
-                .bind(space.as_uuid())
-                .fetch_one(&admin)
-                .await
-                .unwrap();
+        let writes: i64 = sqlx::query_scalar(
+            "SELECT COALESCE(SUM(writes), 0)::BIGINT FROM snapshot_write_count WHERE space_id = $1",
+        )
+        .bind(space.as_uuid())
+        .fetch_one(&admin)
+        .await
+        .unwrap();
         assert_eq!(
-            writes, 1,
-            "passivation must not serialize a second snapshot"
+            writes, 0,
+            "O(1) passivation must not serialize any CBOR snapshot"
         );
         let lease = crate::postgres::cluster::lease_for_test(&pool, space)
             .await
@@ -8691,6 +9305,7 @@ mod preload_tests {
             file_scopes: scopes.into_iter().collect(),
             read_set,
             run_scopes: Vec::new(),
+            ..PreloadRequest::default()
         }
     }
 
@@ -8701,6 +9316,7 @@ mod preload_tests {
             file_scopes: BTreeSet::new(),
             read_set: ReadSet::default(),
             run_scopes: scopes,
+            ..PreloadRequest::default()
         }
     }
 

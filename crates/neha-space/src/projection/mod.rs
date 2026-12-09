@@ -22,7 +22,6 @@ pub(crate) use manifest::{
     HOT_STATE_MANIFEST_VERSION, MAX_AUTHORITY_KIND_VERSION, ProjectionMetadata, ProjectionTrust,
     StoredEntityRow,
 };
-#[cfg(test)]
 pub(crate) use mutate::ProjectionBase;
 pub(crate) use mutate::{ProjectionMaterializeError, ProjectionPlanner};
 #[cfg(feature = "postgres")]
@@ -1065,8 +1064,20 @@ pub(crate) enum ProjectionMutation {
         message_id: Id,
         seq: Seq,
     },
-    /// Removes every cursor row of a Conversation a cascade removed.
+    /// Removes every cursor and message row of a Conversation a cascade removed.
     MessageScopeDelete {
+        chat_id: Id,
+    },
+    /// Removes every Thread row of a Group a cascade removed.
+    GroupThreadsDelete {
+        group_id: Id,
+    },
+    /// Removes every Approval row of a deleted Bot.
+    ApprovalBotDelete {
+        bot_id: Id,
+    },
+    /// Removes every Compaction row of a Conversation a cascade removed.
+    CompactionScopeDelete {
         chat_id: Id,
     },
     /// A private-chat compaction marker update; text and FTS are unchanged.
@@ -1147,6 +1158,9 @@ impl ProjectionMutation {
             Self::MessageDelete(_)
                 | Self::MessageCursorDelete { .. }
                 | Self::MessageScopeDelete { .. }
+                | Self::GroupThreadsDelete { .. }
+                | Self::ApprovalBotDelete { .. }
+                | Self::CompactionScopeDelete { .. }
                 | Self::ThreadDelete(_)
                 | Self::FileDelete(_)
                 | Self::FileScopeDelete { .. }
@@ -1176,6 +1190,18 @@ impl ProjectionMutation {
             },
             Self::MessageScopeDelete { chat_id } => ProjectionRowKey {
                 table: ProjectionTable::MessageCursors,
+                parts: vec![ProjectionKey::Reconcile(format!("chat:{chat_id}"))],
+            },
+            Self::GroupThreadsDelete { group_id } => ProjectionRowKey {
+                table: ProjectionTable::Threads,
+                parts: vec![ProjectionKey::Reconcile(format!("group:{group_id}"))],
+            },
+            Self::ApprovalBotDelete { bot_id } => ProjectionRowKey {
+                table: ProjectionTable::Approvals,
+                parts: vec![ProjectionKey::Reconcile(format!("bot:{bot_id}"))],
+            },
+            Self::CompactionScopeDelete { chat_id } => ProjectionRowKey {
+                table: ProjectionTable::Compactions,
                 parts: vec![ProjectionKey::Reconcile(format!("chat:{chat_id}"))],
             },
             Self::MessageCompaction {

@@ -376,10 +376,14 @@ async fn a_bot_handoff_chain_replays_once_and_each_source_finishes_silently() {
         fixture
             .running
             .test_fields()
-            .state
-            .read()
+            .store
+            .reader()
+            .run_by_id(source_run)
+            .await
             .unwrap()
-            .run_may_finish_silently(source_run)
+            .expect("source run persisted")
+            .status
+            == neha::record::RunStatus::Succeeded
     );
     assert_eq!(
         group_run(&mut fixture.owner, target_run, "running").await["status"],

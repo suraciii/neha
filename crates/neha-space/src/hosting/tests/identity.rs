@@ -526,7 +526,14 @@ async fn password_reset_is_uniform_and_revokes_root_and_space_sessions() {
         .await;
     assert_eq!(reset.status(), StatusCode::NO_CONTENT);
     assert_eq!(
-        quiet_server.state.read().unwrap().runs[&quiet_run].status,
+        quiet_server
+            .store
+            .reader()
+            .run_by_id(quiet_run)
+            .await
+            .unwrap()
+            .expect("quiet run exists in projection")
+            .status,
         crate::state::RunStatus::Cancelled,
         "password reset stops work even without a derived Space credential"
     );

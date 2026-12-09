@@ -43,7 +43,7 @@ pub(crate) use lifecycle::{
 pub(crate) use lifecycle::{pinned_access, resumed_access};
 #[cfg(test)]
 pub(crate) use prompt::delivery_text;
-pub(crate) use prompt::prompt_for;
+pub(crate) use prompt::load_prerequisite_previews;
 pub(crate) use prompt::prompt_line;
 pub(crate) use prompt::snapshot_message_text;
 pub(crate) use prompt::{
@@ -53,7 +53,8 @@ pub(crate) use prompt::{
 #[cfg(test)]
 pub(crate) use prompt::{
     build_history, compaction_span, compaction_span_from_snapshot, history_messages,
-    history_messages_for_run, memory_prompt, memory_prompt_for, model_message, system_prompt,
+    history_messages_for_run, memory_prompt, memory_prompt_for, model_message, prompt_for,
+    system_prompt,
 };
 #[cfg(test)]
 pub(crate) use recorder::ExposedMcpTool;
@@ -2270,16 +2271,24 @@ async fn reconcile_deliveries(deps: &RunDeps, bot: Id) -> Result<(), ApiError> {
         .map_err(crate::commit::store_error)?;
     let mut candidates = Vec::new();
     for child in children {
-        // Hot stays the authority for a Run's end and delivery. The projection
-        // names the candidates, so a Run this pass cannot see yet is skipped
-        // and healed by the next wake instead of being enqueued twice.
+        // Prefer Hot if resident; terminal Subagent Runs leave Hot on eviction
+        // and keep their projected row while their Bot and Conversation exist.
         let (child, thread) = {
             let state = deps
                 .state
                 .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
-            let Some(child) = state.runs.get(&child.id) else {
-                continue;
+            let child = match state.runs.get(&child.id) {
+                Some(hot) => hot.clone(),
+                None => {
+                    if !state.bots.contains_key(&child.bot)
+                        || (!state.chats.contains_key(&child.chat)
+                            && !state.groups.contains_key(&child.chat))
+                    {
+                        continue;
+                    }
+                    child
+                }
             };
             if child.bot != bot
                 || child.subagent.is_none()
@@ -2288,8 +2297,7 @@ async fn reconcile_deliveries(deps: &RunDeps, bot: Id) -> Result<(), ApiError> {
             {
                 continue;
             }
-            let child = child.clone();
-            let thread = message_thread(&state, child.message, child.chat);
+            let thread = state.run_thread_id(&child);
             (child, thread)
         };
         candidates.push((child, thread));
@@ -2316,18 +2324,44 @@ fn waking_deliveries(children: impl IntoIterator<Item = (RunView, Option<Id>)>) 
         .collect()
 }
 
+async fn load_delivery_child(deps: &RunDeps, run_id: Id) -> Result<Option<RunView>, ApiError> {
+    if let Some(hot) = deps
+        .state
+        .read()
+        .map_err(|_| ApiError::internal("state lock"))?
+        .runs
+        .get(&run_id)
+        .cloned()
+    {
+        return Ok(Some(hot));
+    }
+    let Some(projected) = deps
+        .store
+        .reader()
+        .run_by_id(run_id)
+        .await
+        .map_err(crate::commit::store_error)?
+    else {
+        return Ok(None);
+    };
+    let state = deps
+        .state
+        .read()
+        .map_err(|_| ApiError::internal("state lock"))?;
+    if !state.bots.contains_key(&projected.bot)
+        || (!state.chats.contains_key(&projected.chat)
+            && !state.groups.contains_key(&projected.chat))
+    {
+        return Ok(None);
+    }
+    Ok(Some(projected))
+}
+
 async fn enqueue_delivery(deps: &RunDeps, bot: Id, child: &RunView) -> Result<(), ApiError> {
     // The pump selected this Run before it worked it, so its local view still
     // says what it said then. The record holds how it ended.
-    let child = {
-        let state = deps
-            .state
-            .read()
-            .map_err(|_| ApiError::internal("state lock"))?;
-        let Some(child) = state.runs.get(&child.id).cloned() else {
-            return Ok(());
-        };
-        child
+    let Some(child) = load_delivery_child(deps, child.id).await? else {
+        return Ok(());
     };
     let child = &child;
     if child.subagent.is_none()
@@ -2355,14 +2389,7 @@ async fn enqueue_delivery(deps: &RunDeps, bot: Id, child: &RunView) -> Result<()
     }
     let _admit = deps.runs.admit(bot).await;
     let _gate = deps.runs.gate(bot).await;
-    let current = {
-        let state = deps
-            .state
-            .read()
-            .map_err(|_| ApiError::internal("state lock"))?;
-        state.runs.get(&child.id).cloned()
-    };
-    let Some(current) = current else {
+    let Some(current) = load_delivery_child(deps, child.id).await? else {
         return Ok(());
     };
     let context = delivery_context(deps, bot, &current, true).await?;
@@ -2437,7 +2464,7 @@ async fn delivery_context(
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        message_thread(&state, child.message, child.chat)
+        state.run_thread_id(child)
     };
     deps.store
         .reader()
@@ -2470,7 +2497,7 @@ fn delivery_needed(
     if child.status == RunStatus::Cancelled {
         return false;
     }
-    let thread = message_thread(state, child.message, child.chat);
+    let thread = state.run_thread_id(child);
     let working = active_runs.iter().any(|id| {
         state.runs.get(id).is_some_and(|run| {
             run.bot == bot
@@ -2478,7 +2505,7 @@ fn delivery_needed(
                 && run.acting == child.acting
                 && run.subagent.is_none()
                 && run.status == RunStatus::Running
-                && message_thread(state, run.message, run.chat) == thread
+                && state.run_thread_id(run) == thread
         })
     });
     let queued = active_runs.iter().any(|id| {
@@ -2488,7 +2515,7 @@ fn delivery_needed(
                 && run.chat == child.chat
                 && run.acting == child.acting
                 && matches!(run.status, RunStatus::Queued | RunStatus::Running)
-                && message_thread(state, run.message, run.chat) == thread
+                && state.run_thread_id(run) == thread
         })
     });
     // A User Run already queued behind the parent reads the finished child
@@ -2500,15 +2527,10 @@ fn delivery_needed(
                 && run.chat == child.chat
                 && run.acting == child.acting
                 && run.status == RunStatus::Queued
-                && message_thread(state, run.message, run.chat) == thread
+                && state.run_thread_id(run) == thread
         })
     });
     !working && !queued && !user_queued
-}
-
-/// Returns the Group Thread a Run's anchor Message belongs to.
-fn message_thread(state: &crate::state::State, message: Id, chat: Id) -> Option<Id> {
-    state.message(message, chat).and_then(|view| view.thread_id)
 }
 
 /// Whether this Conversation has used its automatic wake-ups since the last
