@@ -61,6 +61,9 @@ pub(super) struct FrameContext<'a> {
     pub(super) controls: &'a Controls,
     /// When each Bot's desktop last worked, so an idle one stops.
     pub(super) activities: &'a Activities,
+    /// Serializes one channel's desktop capacity check with its desktop start,
+    /// so two simultaneous starts cannot both pass the bound.
+    pub(super) desktop_starts: &'a Arc<tokio::sync::Mutex<()>>,
     /// Tells a desktop's idle check to end with the channel.
     pub(super) stop: Option<&'a watch::Receiver<bool>>,
     /// The screen tasks the channel still has to join.
@@ -456,6 +459,10 @@ pub(super) async fn serve_channel(
     ));
     let draining: Draining = Arc::new(Mutex::new(Vec::new()));
     let activities: Activities = Arc::new(Mutex::new(HashMap::new()));
+    // One lock per channel: every viewer and screen action on this Computer
+    // starts its desktop through it, so the held-desktop bound cannot be
+    // exceeded by two starts that both saw room.
+    let desktop_starts: Arc<tokio::sync::Mutex<()>> = Arc::new(tokio::sync::Mutex::new(()));
     let (frames, mut incoming) = mpsc::channel::<(HostFrame, usize)>(CHANNEL_QUEUE);
     let inbound_bytes = Arc::new(AtomicUsize::new(0));
     // The runtime of the action the worker is running, so the worker can stop
@@ -478,6 +485,7 @@ pub(super) async fn serve_channel(
         let desktops = Arc::clone(&desktops);
         let local_apps = Arc::clone(&local_apps);
         let activities = Arc::clone(&activities);
+        let desktop_starts = Arc::clone(&desktop_starts);
         // The reader outlives the borrow of its caller, so it owns what a
         // screen start needs instead of borrowing it.
         let screen_config = config.clone();
@@ -552,6 +560,7 @@ pub(super) async fn serve_channel(
                                         screens: &screens,
                                         controls: &controls,
                                         activities: &activities,
+                                        desktop_starts: &desktop_starts,
                                         draining: &draining,
                                         stop: None,
                                         worker,
@@ -672,6 +681,7 @@ pub(super) async fn serve_channel(
         let desktops = Arc::clone(&desktops);
         let local_apps = Arc::clone(&local_apps);
         let activities = Arc::clone(&activities);
+        let desktop_starts = Arc::clone(&desktop_starts);
         let cancels = Arc::clone(&cancels);
         let stop = stop.clone();
         let mut stopped = stop.subscribe();
@@ -712,6 +722,7 @@ pub(super) async fn serve_channel(
                                     screens: &screens,
                                     controls: &controls,
                                     activities: &activities,
+                                    desktop_starts: &desktop_starts,
                                     draining: &draining,
                                     stop: Some(&stop_rx),
                                     worker,

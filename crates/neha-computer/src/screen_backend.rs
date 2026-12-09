@@ -47,7 +47,7 @@ pub trait ScreenBackend {
 }
 
 impl ScreenBackend for Desktops {
-    type Stream = tokio::net::TcpStream;
+    type Stream = crate::DesktopStream;
 
     fn supports_screen(&self) -> bool {
         true

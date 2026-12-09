@@ -60,7 +60,7 @@ pub use channel::{
 pub use local::{LocalRuntime, MachineAccess, RuntimeError};
 pub use output::{HEAD_BYTES, TAIL_BYTES, truncate};
 pub use picture::{MAX_EDGE, MAX_PICTURE_BYTES, Picture, PictureError, encode_picture, fit};
-pub use screen::{DesktopSettings, Desktops, ScreenAddress, ScreenError};
+pub use screen::{DesktopSettings, DesktopStream, Desktops, ScreenAddress, ScreenError};
 pub use screen_driver::{DriverError, HeldInput, Pointer, ScreenDriver};
 
 #[cfg(feature = "test-support")]
