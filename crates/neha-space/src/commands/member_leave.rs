@@ -10,7 +10,7 @@ use crate::server::{ApiError, SpaceServer, identity_error};
 use crate::state::RunStatus;
 
 use super::{
-    CommandContext, Outcome, append, append_confirming,
+    CommandContext, Outcome, append, append_confirming, append_with_secrets,
     bots::bot_delete_inner,
     computers::{computer_delete_for_member_leave, computer_revoke},
     mcp::mcp_remove,
@@ -324,16 +324,6 @@ pub(crate) async fn remove_account(
     }
 
     for server_id in personal_mcp_servers(&context, account.id) {
-        // Remove the secret before the record event. If the append then fails,
-        // the server remains listed without its credential and the retry can
-        // safely finish; a secret is never stranded behind a removed server.
-        context
-            .secrets
-            .discard_mcp_server(server_id)
-            .await
-            .map_err(|_| {
-                ApiError::internal("a personal MCP server's credentials could not be removed")
-            })?;
         let outcome = mcp_remove(
             &context,
             account,
@@ -342,38 +332,12 @@ pub(crate) async fn remove_account(
             server_id,
         )
         .await?;
-        context
-            .secrets
-            .discard_mcp_server(server_id)
-            .await
-            .map_err(|_| {
-                ApiError::internal("a personal MCP server's credentials could not be removed")
-            })?;
         broadcast(&context, &outcome);
     }
 
-    // A Space MCP server survives, but the departing Member's personal
-    // credential slot does not. Missing slots are already clean.
-    let servers = context
-        .state
-        .read()
-        .map_err(|_| ApiError::internal("state lock"))?
-        .mcps
-        .iter()
-        .map(|server| server.server)
-        .collect::<Vec<_>>();
-    for server_id in servers {
-        context
-            .secrets
-            .remove_mcp_credential(server_id, Some(account.id))
-            .await
-            .map_err(|_| ApiError::internal("an MCP credential slot could not be removed"))?;
-    }
-
-    // Personal Providers belong solely to the departing Member. Discard their
-    // API keys and remove the Provider definitions; historical usage_records stay.
+    // Personal Providers belong solely to the departing Member. Removing each
+    // Provider deletes its API key atomically; historical usage_records stay.
     for provider_id in personal_providers(&context, account.id) {
-        context.secrets.discard_provider_key(provider_id).await;
         let outcome = provider_remove(
             &context,
             account,
@@ -382,9 +346,28 @@ pub(crate) async fn remove_account(
             provider_id,
         )
         .await?;
-        context.secrets.discard_provider_key(provider_id).await;
         broadcast(&context, &outcome);
     }
+
+    // A Space MCP server survives, but the departing Member's personal
+    // credential slot leaves atomically with `UserRemoved`.
+    let servers = context
+        .state
+        .read()
+        .map_err(|_| ApiError::internal("state lock"))?
+        .mcps
+        .iter()
+        .map(|server| server.server)
+        .collect::<Vec<_>>();
+    let secret_writes = servers
+        .into_iter()
+        .map(|server_id| {
+            context
+                .secrets
+                .delete_mcp_credential_write(server_id, Some(account.id))
+                .map_err(|_| ApiError::internal("an MCP credential slot could not be removed"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
 
     let draft = EventDraft::new(
         EventKind::UserRemoved,
@@ -408,17 +391,21 @@ pub(crate) async fn remove_account(
         .copied()
         .collect::<Vec<_>>();
     let _groups = context.groups.lock_many(&groups).await;
-    let appended = append(
+    let had_secret_writes = !secret_writes.is_empty();
+    let appended = append_with_secrets(
         context.store,
         context.state,
         command("membership", account.id, account.id, generation),
         fingerprint("membership", account.id, account.id, generation),
         vec![draft],
         Some(json!({"user": account.id, "left": true})),
-        None,
+        secret_writes,
     )
     .await?;
     if !appended.existing {
+        if had_secret_writes {
+            context.mcp_tools.invalidate();
+        }
         broadcast(
             &context,
             &Outcome {

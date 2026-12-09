@@ -159,26 +159,6 @@ impl TestSpace {
         sqlx::SqlitePool::connect_with(options).await.unwrap()
     }
 
-    /// Makes auxiliary-secret reads and writes fail without losing their rows.
-    pub(super) async fn block_secrets(&self) {
-        let database = self.database().await;
-        sqlx::query("ALTER TABLE space_secrets RENAME TO space_secrets_blocked")
-            .execute(&database)
-            .await
-            .unwrap();
-        database.close().await;
-    }
-
-    /// Restores auxiliary-secret access after a test failure injection.
-    pub(super) async fn unblock_secrets(&self) {
-        let database = self.database().await;
-        sqlx::query("ALTER TABLE space_secrets_blocked RENAME TO space_secrets")
-            .execute(&database)
-            .await
-            .unwrap();
-        database.close().await;
-    }
-
     /// Replaces one stored ciphertext with bytes that cannot be opened.
     pub(super) async fn corrupt_secret(&self, name: &str) {
         let database = self.database().await;

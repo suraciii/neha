@@ -5173,8 +5173,9 @@ impl HostBackend for SqliteHostStore {
         &'a self,
         provider: &'a super::HostProviderRecord,
         models: &'a [super::HostModelRecord],
-    ) -> BoxFuture<'a, Result<(), HostError>> {
-        Box::pin(self.insert_host_provider_with_models(provider, models))
+        adopt_default_model: Option<Id>,
+    ) -> BoxFuture<'a, Result<Option<Id>, HostError>> {
+        Box::pin(self.insert_host_provider_with_models(provider, models, adopt_default_model))
     }
     fn delete_host_provider(&self, id: Id) -> BoxFuture<'_, Result<bool, HostError>> {
         Box::pin(self.delete_host_provider(id))
@@ -5194,8 +5195,9 @@ impl HostBackend for SqliteHostStore {
     fn update_host_model<'a>(
         &'a self,
         model: &'a super::HostModelRecord,
+        default_update: super::HostDefaultModelUpdate,
     ) -> BoxFuture<'a, Result<bool, HostError>> {
-        Box::pin(self.update_host_model(model))
+        Box::pin(self.update_host_model(model, default_update))
     }
     fn space_credit(
         &self,

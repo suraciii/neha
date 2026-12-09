@@ -399,22 +399,6 @@ impl McpServerView {
 /// The most MCP servers one Space connects.
 pub const MAX_MCP_SERVERS: usize = 64;
 
-/// What a removed MCP server was, for finishing its cleanup by server id.
-///
-/// The record keeps the event that removed the server, but a retry can name
-/// only the server: it carries a new command id, so it cannot replay the
-/// command that removed it. This is what the projection keeps about the server
-/// that left, so finishing its cleanup reads no page of the record.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct RemovedMcpView {
-    /// The name its removal answered with.
-    pub name: String,
-    /// The scope the server was connected under.
-    pub scope: McpScope,
-    /// The User the server belonged to, when it was one User's.
-    pub user: Option<Id>,
-}
-
 /// An installed package.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PluginView {
@@ -1967,10 +1951,6 @@ pub struct State {
     pub mcps: Vec<McpServerView>,
     /// The installed packages, in the order the record installed them.
     pub plugins: Vec<PluginView>,
-    /// What removed MCP servers were, by id, so finishing a cleanup that names
-    /// the server needs no scan of the record. Only a removal fills it, and a
-    /// server id is never reused, so a later add never clears an entry.
-    removed_mcps: HashMap<Id, RemovedMcpView>,
     /// The memory entries in the order the record added them; a removed entry
     /// is gone and a replaced one keeps its record but no longer applies.
     pub memories: Vec<MemoryView>,
@@ -2140,7 +2120,6 @@ impl State {
             .map(|(id, usage)| (*id, usage.clone()))
             .collect();
         check_eq!("run_usage", self.run_usage, active_run_usage);
-        check_eq!("removed_mcps", self.removed_mcps, replayed.removed_mcps);
         check_eq!("vault_uses", self.vault_uses, replayed.vault_uses);
         check_eq!(
             "vault_last_uses",

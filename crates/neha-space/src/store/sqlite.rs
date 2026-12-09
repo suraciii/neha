@@ -51,10 +51,11 @@ use super::read::{
 };
 use super::{
     AppendPlanner, AppendRequest, AppendResult, ApprovalRouting, CommandRecord, EventPage,
-    PageRouting, PlannedAppend, Projection, RawEvent, RawEventPage, ReadBackend, ReasoningRow,
-    ReasoningSummary, RecordBackend, Routing, RoutingIds, RunRouting, StoreError,
-    StoredPushSubscription, StoredReasoning, StoredRunMetadata, StoredSecret, StoredVaultValue,
-    TaskRouting, VaultValueWrite, thinking_level_from_text, thinking_level_to_text,
+    MemberQuotaWrite, PageRouting, PlannedAppend, Projection, QuotaPolicyWrite, RawEvent,
+    RawEventPage, ReadBackend, ReasoningRow, ReasoningSummary, RecordBackend, Routing, RoutingIds,
+    RunRouting, SecretWrite, StoreError, StoredPushSubscription, StoredReasoning,
+    StoredRunMetadata, StoredSecret, StoredVaultValue, TaskRouting, VaultValueWrite,
+    thinking_level_from_text, thinking_level_to_text,
 };
 
 const EVENTS: &str = "SELECT seq, kind, class, version, at, author, acting, command, data \
@@ -64,6 +65,7 @@ const PAGE_SIZE: usize = 256;
 const ROUTING_CHUNK: usize = 998;
 
 enum WriteRequest {
+    #[cfg(any(test, feature = "test-support"))]
     PutSecret {
         name: String,
         ciphertext: Vec<u8>,
@@ -79,10 +81,12 @@ enum WriteRequest {
         ciphertext: Vec<u8>,
         reply: oneshot::Sender<Result<Vec<u8>, StoreError>>,
     },
+    #[cfg(any(test, feature = "test-support"))]
     DeleteSecret {
         name: String,
         reply: oneshot::Sender<Result<(), StoreError>>,
     },
+    #[cfg(any(test, feature = "test-support"))]
     DeleteSecrets {
         prefix: String,
         reply: oneshot::Sender<Result<(), StoreError>>,
@@ -135,17 +139,36 @@ enum WriteRequest {
         row: Box<crate::billing::UsageRecordRow>,
         reply: oneshot::Sender<Result<(), StoreError>>,
     },
+    #[cfg(any(test, feature = "test-support"))]
     SetQuotaPolicy {
         policy: crate::billing::StoredQuotaPolicy,
         reply: oneshot::Sender<Result<(), StoreError>>,
     },
+    SetQuotaPolicyWithCommand {
+        write: QuotaPolicyWrite,
+        command: Id,
+        fingerprint: String,
+        result: serde_json::Value,
+        refuse_before_commit: bool,
+        reply: oneshot::Sender<Result<Option<CommandRecord>, StoreError>>,
+    },
+    #[cfg(any(test, feature = "test-support"))]
     SetMemberQuota {
         quota: crate::billing::StoredMemberQuota,
         reply: oneshot::Sender<Result<(), StoreError>>,
     },
+    #[cfg(any(test, feature = "test-support"))]
     DeleteMemberQuota {
         user: Id,
         reply: oneshot::Sender<Result<(), StoreError>>,
+    },
+    SetMemberQuotaWithCommand {
+        write: MemberQuotaWrite,
+        command: Id,
+        fingerprint: String,
+        result: serde_json::Value,
+        refuse_before_commit: bool,
+        reply: oneshot::Sender<Result<Option<CommandRecord>, StoreError>>,
     },
     MarkDeploymentUsageSynced {
         id: Id,
@@ -403,6 +426,7 @@ impl SqliteStore {
     }
 
     /// Stores one sealed auxiliary secret, replacing its previous value.
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) async fn put_secret(
         &self,
         name: String,
@@ -557,6 +581,7 @@ impl SqliteStore {
     }
 
     /// Removes one auxiliary secret. An absent row is already clean.
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) async fn delete_secret(&self, name: String) -> Result<(), StoreError> {
         let (reply, answer) = oneshot::channel();
         self.writer
@@ -567,6 +592,7 @@ impl SqliteStore {
     }
 
     /// Removes every auxiliary secret whose name starts with `prefix`.
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) async fn delete_secrets(&self, prefix: String) -> Result<(), StoreError> {
         let (reply, answer) = oneshot::channel();
         self.writer
@@ -1345,6 +1371,7 @@ async fn initialize_space_scope(
     Ok(scope)
 }
 
+#[cfg(any(test, feature = "test-support"))]
 async fn write_secret(
     connection: &mut SqliteConnection,
     name: String,
@@ -1420,6 +1447,7 @@ async fn get_or_create_master_key(
     Ok(stored)
 }
 
+#[cfg(any(test, feature = "test-support"))]
 async fn delete_secret(connection: &mut SqliteConnection, name: String) -> Result<(), StoreError> {
     let mut transaction = connection
         .begin_with(sqlx::AssertSqlSafe("BEGIN IMMEDIATE"))
@@ -1433,15 +1461,18 @@ async fn delete_secret(connection: &mut SqliteConnection, name: String) -> Resul
     Ok(())
 }
 
+#[cfg(any(test, feature = "test-support"))]
 async fn delete_secrets(
     connection: &mut SqliteConnection,
     prefix: String,
 ) -> Result<(), StoreError> {
+    let prefix_chars = i64::try_from(prefix.chars().count())
+        .map_err(|_| corrupt("secret prefix exceeds database range"))?;
     let mut transaction = connection
         .begin_with(sqlx::AssertSqlSafe("BEGIN IMMEDIATE"))
         .await?;
     sqlx::query("DELETE FROM space_secrets WHERE substr(name, 1, ?) = ?")
-        .bind(prefix.len() as i64)
+        .bind(prefix_chars)
         .bind(prefix)
         .execute(&mut *transaction)
         .await?;
@@ -1703,6 +1734,7 @@ fn spawn_writer(
         let mut connection = connection;
         while let Some(message) = messages.recv().await {
             match message {
+                #[cfg(any(test, feature = "test-support"))]
                 WriteRequest::PutSecret {
                     name,
                     ciphertext,
@@ -1727,9 +1759,11 @@ fn spawn_writer(
                         get_or_create_master_key(&mut connection, space_scope, ciphertext).await,
                     );
                 }
+                #[cfg(any(test, feature = "test-support"))]
                 WriteRequest::DeleteSecret { name, reply } => {
                     let _ = reply.send(delete_secret(&mut connection, name).await);
                 }
+                #[cfg(any(test, feature = "test-support"))]
                 WriteRequest::DeleteSecrets { prefix, reply } => {
                     let _ = reply.send(delete_secrets(&mut connection, prefix).await);
                 }
@@ -1808,14 +1842,57 @@ fn spawn_writer(
                 WriteRequest::RecordUsage { row, reply } => {
                     let _ = reply.send(sqlite_record_usage(&mut connection, *row).await);
                 }
+                #[cfg(any(test, feature = "test-support"))]
                 WriteRequest::SetQuotaPolicy { policy, reply } => {
                     let _ = reply.send(sqlite_set_quota_policy(&mut connection, policy).await);
                 }
+                WriteRequest::SetQuotaPolicyWithCommand {
+                    write,
+                    command,
+                    fingerprint,
+                    result,
+                    refuse_before_commit,
+                    reply,
+                } => {
+                    let _ = reply.send(
+                        sqlite_set_quota_policy_with_command(
+                            &mut connection,
+                            write,
+                            command,
+                            fingerprint,
+                            result,
+                            refuse_before_commit,
+                        )
+                        .await,
+                    );
+                }
+                #[cfg(any(test, feature = "test-support"))]
                 WriteRequest::SetMemberQuota { quota, reply } => {
                     let _ = reply.send(sqlite_set_member_quota(&mut connection, quota).await);
                 }
+                #[cfg(any(test, feature = "test-support"))]
                 WriteRequest::DeleteMemberQuota { user, reply } => {
                     let _ = reply.send(sqlite_delete_member_quota(&mut connection, user).await);
+                }
+                WriteRequest::SetMemberQuotaWithCommand {
+                    write,
+                    command,
+                    fingerprint,
+                    result,
+                    refuse_before_commit,
+                    reply,
+                } => {
+                    let _ = reply.send(
+                        sqlite_set_member_quota_with_command(
+                            &mut connection,
+                            write,
+                            command,
+                            fingerprint,
+                            result,
+                            refuse_before_commit,
+                        )
+                        .await,
+                    );
                 }
                 WriteRequest::MarkDeploymentUsageSynced { id, reply } => {
                     let _ = reply.send(sqlite_mark_deployment_synced(&mut connection, id).await);
@@ -2239,6 +2316,41 @@ async fn append(
                     .await?;
             }
         }
+    }
+    let secret_updated_at = at.as_microseconds();
+    for write in request.secret_writes {
+        match write {
+            SecretWrite::Upsert { name, ciphertext } => {
+                sqlx::query(
+                    "INSERT INTO space_secrets (name, ciphertext, updated_at) VALUES (?, ?, ?) \
+                     ON CONFLICT(name) DO UPDATE SET ciphertext = excluded.ciphertext, \
+                     updated_at = excluded.updated_at",
+                )
+                .bind(name)
+                .bind(ciphertext)
+                .bind(secret_updated_at)
+                .execute(&mut *transaction)
+                .await?;
+            }
+            SecretWrite::Delete { name } => {
+                sqlx::query("DELETE FROM space_secrets WHERE name = ?")
+                    .bind(name)
+                    .execute(&mut *transaction)
+                    .await?;
+            }
+            SecretWrite::DeletePrefix { prefix } => {
+                let prefix_chars = i64::try_from(prefix.chars().count())
+                    .map_err(|_| corrupt("secret prefix exceeds database range"))?;
+                sqlx::query("DELETE FROM space_secrets WHERE substr(name, 1, ?) = ?")
+                    .bind(prefix_chars)
+                    .bind(prefix)
+                    .execute(&mut *transaction)
+                    .await?;
+            }
+        }
+    }
+    if let Some(write) = request.quota_policy_write {
+        apply_sqlite_quota_policy_write(&mut transaction, write).await?;
     }
     if let Some(plan) = &plan {
         crate::entities::write_sqlite_entities(&mut transaction, plan.entity_mutations()).await?;
@@ -4987,6 +5099,7 @@ impl SqliteStore {
         })
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     async fn set_quota_policy_inner(
         &self,
         policy: crate::billing::StoredQuotaPolicy,
@@ -4994,6 +5107,41 @@ impl SqliteStore {
         let (reply, answer) = oneshot::channel();
         self.writer
             .send(WriteRequest::SetQuotaPolicy { policy, reply })
+            .await
+            .map_err(|_| StoreError::WriterGone)?;
+        answer.await.map_err(|_| StoreError::WriterGone)?
+    }
+
+    async fn set_quota_policy_with_command_inner(
+        &self,
+        write: QuotaPolicyWrite,
+        command: Id,
+        fingerprint: String,
+        result: serde_json::Value,
+    ) -> Result<Option<CommandRecord>, StoreError> {
+        #[cfg(feature = "test-support")]
+        let refuse_before_commit =
+            if let Ok(mut refused) = self.refused_appends_before_commit.lock() {
+                refused
+                    .iter()
+                    .position(|prefix| fingerprint.starts_with(prefix.as_str()))
+                    .map(|index| refused.remove(index))
+                    .is_some()
+            } else {
+                false
+            };
+        #[cfg(not(feature = "test-support"))]
+        let refuse_before_commit = false;
+        let (reply, answer) = oneshot::channel();
+        self.writer
+            .send(WriteRequest::SetQuotaPolicyWithCommand {
+                write,
+                command,
+                fingerprint,
+                result,
+                refuse_before_commit,
+                reply,
+            })
             .await
             .map_err(|_| StoreError::WriterGone)?;
         answer.await.map_err(|_| StoreError::WriterGone)?
@@ -5035,6 +5183,7 @@ impl SqliteStore {
         Ok(out)
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     async fn set_member_quota_inner(
         &self,
         quota: crate::billing::StoredMemberQuota,
@@ -5047,10 +5196,46 @@ impl SqliteStore {
         answer.await.map_err(|_| StoreError::WriterGone)?
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     async fn delete_member_quota_inner(&self, user: Id) -> Result<(), StoreError> {
         let (reply, answer) = oneshot::channel();
         self.writer
             .send(WriteRequest::DeleteMemberQuota { user, reply })
+            .await
+            .map_err(|_| StoreError::WriterGone)?;
+        answer.await.map_err(|_| StoreError::WriterGone)?
+    }
+
+    async fn set_member_quota_with_command_inner(
+        &self,
+        write: MemberQuotaWrite,
+        command: Id,
+        fingerprint: String,
+        result: serde_json::Value,
+    ) -> Result<Option<CommandRecord>, StoreError> {
+        #[cfg(feature = "test-support")]
+        let refuse_before_commit =
+            if let Ok(mut refused) = self.refused_appends_before_commit.lock() {
+                refused
+                    .iter()
+                    .position(|prefix| fingerprint.starts_with(prefix.as_str()))
+                    .map(|index| refused.remove(index))
+                    .is_some()
+            } else {
+                false
+            };
+        #[cfg(not(feature = "test-support"))]
+        let refuse_before_commit = false;
+        let (reply, answer) = oneshot::channel();
+        self.writer
+            .send(WriteRequest::SetMemberQuotaWithCommand {
+                write,
+                command,
+                fingerprint,
+                result,
+                refuse_before_commit,
+                reply,
+            })
             .await
             .map_err(|_| StoreError::WriterGone)?;
         answer.await.map_err(|_| StoreError::WriterGone)?
@@ -5192,6 +5377,113 @@ async fn sqlite_record_usage(
     Ok(())
 }
 
+async fn apply_sqlite_quota_policy_write(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    write: QuotaPolicyWrite,
+) -> Result<(), StoreError> {
+    match write {
+        QuotaPolicyWrite::ClearDefaultDeploymentModel {
+            updated_at,
+            updated_by,
+        } => {
+            sqlx::query(
+                "UPDATE space_quota_policy \
+                 SET default_deployment_model = NULL, updated_at = ?, updated_by = ? \
+                 WHERE policy_key = 'default' AND default_deployment_model IS NOT NULL",
+            )
+            .bind(updated_at)
+            .bind(updated_by.map(|id| id.to_string()))
+            .execute(&mut **tx)
+            .await?;
+        }
+        QuotaPolicyWrite::SetDefaultDeploymentModel {
+            model,
+            updated_at,
+            updated_by,
+        } => {
+            sqlx::query(
+                "INSERT INTO space_quota_policy (\
+                 policy_key, default_monthly_limit_micro_usd, default_deployment_model, updated_at, updated_by\
+                 ) VALUES ('default', NULL, ?, ?, ?) \
+                 ON CONFLICT(policy_key) DO UPDATE SET \
+                 default_deployment_model = excluded.default_deployment_model, \
+                 updated_at = excluded.updated_at, \
+                 updated_by = excluded.updated_by",
+            )
+            .bind(model.to_string())
+            .bind(updated_at)
+            .bind(updated_by.map(|id| id.to_string()))
+            .execute(&mut **tx)
+            .await?;
+        }
+        QuotaPolicyWrite::SetDefaultMonthlyLimit {
+            monthly_limit_micro_usd,
+            updated_at,
+            updated_by,
+        } => {
+            sqlx::query(
+                "INSERT INTO space_quota_policy (\
+                 policy_key, default_monthly_limit_micro_usd, default_deployment_model, updated_at, updated_by\
+                 ) VALUES ('default', ?, NULL, ?, ?) \
+                 ON CONFLICT(policy_key) DO UPDATE SET \
+                 default_monthly_limit_micro_usd = excluded.default_monthly_limit_micro_usd, \
+                 updated_at = excluded.updated_at, \
+                 updated_by = excluded.updated_by",
+            )
+            .bind(monthly_limit_micro_usd.map(|v| i64::try_from(v).unwrap_or(i64::MAX)))
+            .bind(updated_at)
+            .bind(updated_by.map(|id| id.to_string()))
+            .execute(&mut **tx)
+            .await?;
+        }
+    }
+    Ok(())
+}
+
+async fn apply_sqlite_member_quota_write(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    write: MemberQuotaWrite,
+) -> Result<(), StoreError> {
+    match write {
+        MemberQuotaWrite::Upsert(quota) => {
+            let mode_str = match quota.mode {
+                neha::surface::MemberQuotaMode::Default => "default",
+                neha::surface::MemberQuotaMode::Unlimited => "unlimited",
+                neha::surface::MemberQuotaMode::Custom => "custom",
+            };
+            sqlx::query(
+                "INSERT INTO space_member_quotas (\
+                 user_id, mode, monthly_limit_micro_usd, updated_at, updated_by\
+                 ) VALUES (?, ?, ?, ?, ?) \
+                 ON CONFLICT(user_id) DO UPDATE SET \
+                 mode = excluded.mode, \
+                 monthly_limit_micro_usd = excluded.monthly_limit_micro_usd, \
+                 updated_at = excluded.updated_at, \
+                 updated_by = excluded.updated_by",
+            )
+            .bind(quota.user_id.to_string())
+            .bind(mode_str)
+            .bind(
+                quota
+                    .monthly_limit_micro_usd
+                    .map(|v| i64::try_from(v).unwrap_or(i64::MAX)),
+            )
+            .bind(quota.updated_at)
+            .bind(quota.updated_by.to_string())
+            .execute(&mut **tx)
+            .await?;
+        }
+        MemberQuotaWrite::Delete { user } => {
+            sqlx::query("DELETE FROM space_member_quotas WHERE user_id = ?")
+                .bind(user.to_string())
+                .execute(&mut **tx)
+                .await?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(any(test, feature = "test-support"))]
 async fn sqlite_set_quota_policy(
     connection: &mut SqliteConnection,
     policy: crate::billing::StoredQuotaPolicy,
@@ -5223,6 +5515,45 @@ async fn sqlite_set_quota_policy(
     Ok(())
 }
 
+async fn sqlite_set_quota_policy_with_command(
+    connection: &mut SqliteConnection,
+    write: QuotaPolicyWrite,
+    command: Id,
+    fingerprint: String,
+    result: serde_json::Value,
+    refuse_before_commit: bool,
+) -> Result<Option<CommandRecord>, StoreError> {
+    let mut tx = connection
+        .begin_with(sqlx::AssertSqlSafe("BEGIN IMMEDIATE"))
+        .await?;
+    if let Some(record) = read_command(&mut tx, command).await? {
+        if record.fingerprint != fingerprint {
+            return Err(StoreError::IdempotencyConflict(command));
+        }
+        tx.commit().await?;
+        return Ok(Some(record));
+    }
+    apply_sqlite_quota_policy_write(&mut tx, write).await?;
+    let stored = serde_json::to_string(&result).map_err(|_| corrupt("command result"))?;
+    sqlx::query(
+        "INSERT INTO commands (command_id, fingerprint, first_seq, last_seq, result) \
+         VALUES (?, ?, 0, 0, ?)",
+    )
+    .bind(command.to_string())
+    .bind(fingerprint)
+    .bind(stored)
+    .execute(&mut *tx)
+    .await?;
+    if refuse_before_commit {
+        return Err(StoreError::Corrupt(
+            "a test refused this append before commit".to_owned(),
+        ));
+    }
+    tx.commit().await?;
+    Ok(None)
+}
+
+#[cfg(any(test, feature = "test-support"))]
 async fn sqlite_set_member_quota(
     connection: &mut SqliteConnection,
     quota: crate::billing::StoredMemberQuota,
@@ -5230,36 +5561,12 @@ async fn sqlite_set_member_quota(
     let mut tx = connection
         .begin_with(sqlx::AssertSqlSafe("BEGIN IMMEDIATE"))
         .await?;
-    let mode_str = match quota.mode {
-        neha::surface::MemberQuotaMode::Default => "default",
-        neha::surface::MemberQuotaMode::Unlimited => "unlimited",
-        neha::surface::MemberQuotaMode::Custom => "custom",
-    };
-    sqlx::query(
-        "INSERT INTO space_member_quotas (\
-         user_id, mode, monthly_limit_micro_usd, updated_at, updated_by\
-         ) VALUES (?, ?, ?, ?, ?) \
-         ON CONFLICT(user_id) DO UPDATE SET \
-         mode = excluded.mode, \
-         monthly_limit_micro_usd = excluded.monthly_limit_micro_usd, \
-         updated_at = excluded.updated_at, \
-         updated_by = excluded.updated_by",
-    )
-    .bind(quota.user_id.to_string())
-    .bind(mode_str)
-    .bind(
-        quota
-            .monthly_limit_micro_usd
-            .map(|v| i64::try_from(v).unwrap_or(i64::MAX)),
-    )
-    .bind(quota.updated_at)
-    .bind(quota.updated_by.to_string())
-    .execute(&mut *tx)
-    .await?;
+    apply_sqlite_member_quota_write(&mut tx, MemberQuotaWrite::Upsert(quota)).await?;
     tx.commit().await?;
     Ok(())
 }
 
+#[cfg(any(test, feature = "test-support"))]
 async fn sqlite_delete_member_quota(
     connection: &mut SqliteConnection,
     user: Id,
@@ -5267,12 +5574,47 @@ async fn sqlite_delete_member_quota(
     let mut tx = connection
         .begin_with(sqlx::AssertSqlSafe("BEGIN IMMEDIATE"))
         .await?;
-    sqlx::query("DELETE FROM space_member_quotas WHERE user_id = ?")
-        .bind(user.to_string())
-        .execute(&mut *tx)
-        .await?;
+    apply_sqlite_member_quota_write(&mut tx, MemberQuotaWrite::Delete { user }).await?;
     tx.commit().await?;
     Ok(())
+}
+
+async fn sqlite_set_member_quota_with_command(
+    connection: &mut SqliteConnection,
+    write: MemberQuotaWrite,
+    command: Id,
+    fingerprint: String,
+    result: serde_json::Value,
+    refuse_before_commit: bool,
+) -> Result<Option<CommandRecord>, StoreError> {
+    let mut tx = connection
+        .begin_with(sqlx::AssertSqlSafe("BEGIN IMMEDIATE"))
+        .await?;
+    if let Some(record) = read_command(&mut tx, command).await? {
+        if record.fingerprint != fingerprint {
+            return Err(StoreError::IdempotencyConflict(command));
+        }
+        tx.commit().await?;
+        return Ok(Some(record));
+    }
+    apply_sqlite_member_quota_write(&mut tx, write).await?;
+    let stored = serde_json::to_string(&result).map_err(|_| corrupt("command result"))?;
+    sqlx::query(
+        "INSERT INTO commands (command_id, fingerprint, first_seq, last_seq, result) \
+         VALUES (?, ?, 0, 0, ?)",
+    )
+    .bind(command.to_string())
+    .bind(fingerprint)
+    .bind(stored)
+    .execute(&mut *tx)
+    .await?;
+    if refuse_before_commit {
+        return Err(StoreError::Corrupt(
+            "a test refused this append before commit".to_owned(),
+        ));
+    }
+    tx.commit().await?;
+    Ok(None)
 }
 
 async fn sqlite_mark_deployment_synced(
@@ -5299,6 +5641,7 @@ impl RecordBackend for SqliteStore {
     fn space_scope(&self) -> &str {
         self.space_scope()
     }
+    #[cfg(any(test, feature = "test-support"))]
     fn put_secret(
         &self,
         name: String,
@@ -5341,9 +5684,11 @@ impl RecordBackend for SqliteStore {
     ) -> BoxFuture<'_, Result<Vec<u8>, StoreError>> {
         Box::pin(self.get_or_create_secret(name, ciphertext))
     }
+    #[cfg(any(test, feature = "test-support"))]
     fn delete_secret(&self, name: String) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(self.delete_secret(name))
     }
+    #[cfg(any(test, feature = "test-support"))]
     fn delete_secrets(&self, prefix: String) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(self.delete_secrets(prefix))
     }
@@ -5491,25 +5836,46 @@ impl RecordBackend for SqliteStore {
     fn quota_policy(&self) -> BoxFuture<'_, Result<crate::billing::StoredQuotaPolicy, StoreError>> {
         Box::pin(self.quota_policy_inner())
     }
+    #[cfg(any(test, feature = "test-support"))]
     fn set_quota_policy(
         &self,
         policy: crate::billing::StoredQuotaPolicy,
     ) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(self.set_quota_policy_inner(policy))
     }
+    fn set_quota_policy_with_command(
+        &self,
+        write: QuotaPolicyWrite,
+        command: Id,
+        fingerprint: String,
+        result: serde_json::Value,
+    ) -> BoxFuture<'_, Result<Option<CommandRecord>, StoreError>> {
+        Box::pin(self.set_quota_policy_with_command_inner(write, command, fingerprint, result))
+    }
     fn member_quotas(
         &self,
     ) -> BoxFuture<'_, Result<Vec<crate::billing::StoredMemberQuota>, StoreError>> {
         Box::pin(self.member_quotas_inner())
     }
+    #[cfg(any(test, feature = "test-support"))]
     fn set_member_quota(
         &self,
         quota: crate::billing::StoredMemberQuota,
     ) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(self.set_member_quota_inner(quota))
     }
+    #[cfg(any(test, feature = "test-support"))]
     fn delete_member_quota(&self, user: Id) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(self.delete_member_quota_inner(user))
+    }
+    fn set_member_quota_with_command(
+        &self,
+        write: MemberQuotaWrite,
+        command: Id,
+        fingerprint: String,
+        result: serde_json::Value,
+    ) -> BoxFuture<'_, Result<Option<CommandRecord>, StoreError>> {
+        Box::pin(self.set_member_quota_with_command_inner(write, command, fingerprint, result))
     }
     fn unsynced_deployment_usage(
         &self,

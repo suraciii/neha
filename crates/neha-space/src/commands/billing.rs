@@ -9,11 +9,12 @@ use neha::surface::{
 };
 
 use crate::billing::{
-    StoredMemberQuota, aggregate_usage_summary, build_member_usage_rows, period_start_micros,
-    resolve_member_quota_status, unpriced_space_models,
+    StoredMemberQuota, StoredQuotaPolicy, aggregate_usage_summary, build_member_usage_rows,
+    period_start_micros, resolve_member_quota_status, unpriced_space_models,
 };
 use crate::identity::Account;
 use crate::server::ApiError;
+use crate::store::{MemberQuotaWrite, QuotaPolicyWrite};
 
 use super::{
     CommandContext, Outcome, existing, existing_outcome, json_error, require_still_administers,
@@ -177,20 +178,13 @@ pub(super) async fn quota_status(
     })
 }
 
-/// Returns the Space's monthly quota policy, per-Member overrides, and Space credit status.
-pub(super) async fn space_quota_get(
+async fn build_space_quota_result(
     context: &CommandContext<'_>,
-    account: &Account,
-) -> Result<Outcome, ApiError> {
-    if !account.is_admin {
-        return Err(ApiError::forbidden(
-            "only the Space Owner or an Admin views Space quota settings",
-        ));
-    }
+    policy: &StoredQuotaPolicy,
+    overrides: &[StoredMemberQuota],
+) -> Result<SpaceQuotaGetResult, ApiError> {
     let now = context.expiry.clock().now();
     let month_key = now.utc_month_key();
-    let policy = context.store.quota_policy().await.map_err(store_error)?;
-    let overrides = context.store.member_quotas().await.map_err(store_error)?;
     let month_spend = context
         .store
         .all_members_month_space_spend(&month_key)
@@ -207,18 +201,33 @@ pub(super) async fn space_quota_get(
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         (
-            build_member_usage_rows(&state, &policy, &overrides, &month_spend, &period_map, now),
+            build_member_usage_rows(&state, policy, overrides, &month_spend, &period_map, now),
             unpriced_space_models(&state),
         )
     };
-    let result = SpaceQuotaGetResult {
+    Ok(SpaceQuotaGetResult {
         default_monthly_limit_micro_usd: policy.default_monthly_limit_micro_usd,
         month_key,
         resets_at: now.utc_next_month_start(),
         members,
         deployment_credit,
         unpriced_space_models: unpriced,
-    };
+    })
+}
+
+/// Returns the Space's monthly quota policy, per-Member overrides, and Space credit status.
+pub(super) async fn space_quota_get(
+    context: &CommandContext<'_>,
+    account: &Account,
+) -> Result<Outcome, ApiError> {
+    if !account.is_admin {
+        return Err(ApiError::forbidden(
+            "only the Space Owner or an Admin views Space quota settings",
+        ));
+    }
+    let policy = context.store.quota_policy().await.map_err(store_error)?;
+    let overrides = context.store.member_quotas().await.map_err(store_error)?;
+    let result = build_space_quota_result(context, &policy, &overrides).await?;
     Ok(Outcome {
         committed: None,
         result: serde_json::to_value(result).map_err(json_error)?,
@@ -251,22 +260,37 @@ pub(super) async fn space_quota_default_set(
             "only the Space Owner sets the default monthly Member limit",
         ));
     }
+    let updated_at = context.expiry.clock().now().as_microseconds();
     let mut policy = context.store.quota_policy().await.map_err(store_error)?;
     policy.default_monthly_limit_micro_usd = arguments.monthly_limit_micro_usd;
-    policy.updated_at = context.expiry.clock().now().as_microseconds();
+    policy.updated_at = updated_at;
     policy.updated_by = Some(account.id);
-    context
+    let overrides = context.store.member_quotas().await.map_err(store_error)?;
+    let quota_result = build_space_quota_result(context, &policy, &overrides).await?;
+    let result = serde_json::to_value(quota_result).map_err(json_error)?;
+    if let Some(record) = context
         .store
-        .set_quota_policy(&policy)
+        .set_quota_policy_with_command(
+            QuotaPolicyWrite::SetDefaultMonthlyLimit {
+                monthly_limit_micro_usd: arguments.monthly_limit_micro_usd,
+                updated_at,
+                updated_by: Some(account.id),
+            },
+            command_id,
+            fingerprint,
+            result.clone(),
+        )
         .await
-        .map_err(store_error)?;
-    let outcome = space_quota_get(context, account).await?;
-    context
-        .store
-        .record_command_result(command_id, fingerprint, outcome.result.clone())
-        .await
-        .map_err(store_error)?;
-    Ok(outcome)
+        .map_err(store_error)?
+    {
+        return existing_outcome(context.store, command_id, record).await;
+    }
+    Ok(Outcome {
+        committed: None,
+        result,
+        queued: Vec::new(),
+        events: Vec::new(),
+    })
 }
 
 /// Sets or clears one Member's monthly limit override.
@@ -308,51 +332,52 @@ pub(super) async fn space_quota_member_set(
         ));
     }
     let now = context.expiry.clock().now().as_microseconds();
-    match arguments.mode {
-        MemberQuotaMode::Default => {
-            context
-                .store
-                .delete_member_quota(arguments.user)
-                .await
-                .map_err(store_error)?;
-        }
-        MemberQuotaMode::Unlimited => {
-            context
-                .store
-                .set_member_quota(&StoredMemberQuota {
-                    user_id: arguments.user,
-                    mode: MemberQuotaMode::Unlimited,
-                    monthly_limit_micro_usd: None,
-                    updated_at: now,
-                    updated_by: account.id,
-                })
-                .await
-                .map_err(store_error)?;
-        }
+    let write = match arguments.mode {
+        MemberQuotaMode::Default => MemberQuotaWrite::Delete {
+            user: arguments.user,
+        },
+        MemberQuotaMode::Unlimited => MemberQuotaWrite::Upsert(StoredMemberQuota {
+            user_id: arguments.user,
+            mode: MemberQuotaMode::Unlimited,
+            monthly_limit_micro_usd: None,
+            updated_at: now,
+            updated_by: account.id,
+        }),
         MemberQuotaMode::Custom => {
             let Some(limit) = arguments.monthly_limit_micro_usd else {
                 return Err(ApiError::invalid_argument(
                     "a custom Member limit requires a monthly_limit_micro_usd value",
                 ));
             };
-            context
-                .store
-                .set_member_quota(&StoredMemberQuota {
-                    user_id: arguments.user,
-                    mode: MemberQuotaMode::Custom,
-                    monthly_limit_micro_usd: Some(limit),
-                    updated_at: now,
-                    updated_by: account.id,
-                })
-                .await
-                .map_err(store_error)?;
+            MemberQuotaWrite::Upsert(StoredMemberQuota {
+                user_id: arguments.user,
+                mode: MemberQuotaMode::Custom,
+                monthly_limit_micro_usd: Some(limit),
+                updated_at: now,
+                updated_by: account.id,
+            })
         }
+    };
+    let policy = context.store.quota_policy().await.map_err(store_error)?;
+    let mut overrides = context.store.member_quotas().await.map_err(store_error)?;
+    overrides.retain(|row| row.user_id != arguments.user);
+    if let MemberQuotaWrite::Upsert(ref quota) = write {
+        overrides.push(quota.clone());
     }
-    let outcome = space_quota_get(context, account).await?;
-    context
+    let quota_result = build_space_quota_result(context, &policy, &overrides).await?;
+    let result = serde_json::to_value(quota_result).map_err(json_error)?;
+    if let Some(record) = context
         .store
-        .record_command_result(command_id, fingerprint, outcome.result.clone())
+        .set_member_quota_with_command(write, command_id, fingerprint, result.clone())
         .await
-        .map_err(store_error)?;
-    Ok(outcome)
+        .map_err(store_error)?
+    {
+        return existing_outcome(context.store, command_id, record).await;
+    }
+    Ok(Outcome {
+        committed: None,
+        result,
+        queued: Vec::new(),
+        events: Vec::new(),
+    })
 }

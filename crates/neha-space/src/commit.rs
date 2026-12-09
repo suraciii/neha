@@ -10,7 +10,9 @@ use neha::record::{Event, EventDraft};
 use serde_json::Value;
 
 use crate::server::ApiError;
-use crate::store::{AppendRequest, AppendResult, ProjectedStore, Projection, VaultValueWrite};
+use crate::store::{
+    AppendRequest, AppendResult, ProjectedStore, Projection, SecretWrite, VaultValueWrite,
+};
 
 mod plan;
 #[allow(unused_imports)]
@@ -49,6 +51,24 @@ pub(crate) async fn append_with_vault(
 ) -> Result<AppendResult, ApiError> {
     let mut request =
         AppendRequest::new(command, fingerprint, drafts).with_vault_writes(vault_writes);
+    if let Some(result) = result {
+        request = request.with_result(result);
+    }
+    append_request(store, _state, request).await
+}
+
+/// Appends one command's events with auxiliary secret changes in the same transaction.
+pub(crate) async fn append_with_secrets(
+    store: &ProjectedStore,
+    _state: crate::state::StateRef<'_>,
+    command: Id,
+    fingerprint: String,
+    drafts: Vec<EventDraft>,
+    result: Option<Value>,
+    secret_writes: Vec<SecretWrite>,
+) -> Result<AppendResult, ApiError> {
+    let mut request =
+        AppendRequest::new(command, fingerprint, drafts).with_secret_writes(secret_writes);
     if let Some(result) = result {
         request = request.with_result(result);
     }

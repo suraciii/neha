@@ -332,8 +332,8 @@ async fn a_failed_connect_keeps_the_working_credential() {
     let space = TestSpace::open().await;
     let admin = account(true);
     let user = account(false);
-    let (url, _log, server_task) =
-        fake_mcp_server_with_delay(Some(std::time::Duration::from_millis(300))).await;
+    let (url, log, server_task) =
+        fake_mcp_server_with_delay(Some(std::time::Duration::from_millis(200))).await;
     let server = space.connect_server(admin.id, "docs", &url).await;
     space
         .secrets
@@ -343,19 +343,23 @@ async fn a_failed_connect_keeps_the_working_credential() {
     let context = space.context();
     // The command's id is claimed while the connection waits for the
     // server's handshake, so the append finds a command recorded under that
-    // id and fails.
+    // id and fails. The uncommitted credential is never visible in
+    // `space_secrets` during the probe.
     let command = Id::new();
     let collision = async {
-        while space
-            .secrets
-            .mcp_credential(server, Some(user.id))
-            .await
-            .unwrap()
-            .as_deref()
-            != Some("new-token")
-        {
+        while log.lock().unwrap().is_empty() {
             tokio::time::sleep(std::time::Duration::from_millis(2)).await;
         }
+        assert_eq!(
+            space
+                .secrets
+                .mcp_credential(server, Some(user.id))
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("old-token"),
+            "an uncommitted credential must not be exposed during the probe"
+        );
         space
             .record(
                 command,
@@ -397,7 +401,100 @@ async fn a_failed_connect_keeps_the_working_credential() {
             .unwrap()
             .as_deref(),
         Some("old-token"),
-        "the failed connection puts the working token back"
+        "the failed connection leaves the working token untouched"
+    );
+
+    // Replaying `mcp_connect` when the same command id commits during the probe
+    // hits `appended.existing == true` and must preserve the stored credential.
+    log.lock().unwrap().clear();
+    let replay_cmd = Id::new();
+    let race = async {
+        while log.lock().unwrap().is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+        }
+        space
+            .record(
+                replay_cmd,
+                "connect-replay",
+                vec![EventDraft::new(
+                    EventKind::McpServerUpdated,
+                    Author::User(user.id),
+                    json!({
+                        "server": server,
+                        "url": null,
+                        "credential": true,
+                        "by": user.id,
+                        "scope": "user",
+                    }),
+                )],
+                json!({
+                    "server": server,
+                    "credential": "user",
+                    "connected": true,
+                    "user": user.id,
+                }),
+            )
+            .await;
+    };
+    let (replayed, ()) = tokio::join!(
+        super::super::mcp_connect(
+            &context,
+            &user,
+            replay_cmd,
+            "connect-replay".to_owned(),
+            server,
+            Some("old-token".to_owned()),
+        ),
+        race,
+    );
+    let replayed = replayed.unwrap();
+    assert!(replayed.events.is_empty());
+    assert_eq!(
+        space
+            .secrets
+            .mcp_credential(server, Some(user.id))
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("old-token"),
+        "replaying mcp_connect must preserve the stored credential"
+    );
+
+    // `complete_sign_in` rolls back BOTH Event and secret when append fails.
+    let before_seq = space.store.last_seq().await.unwrap();
+    space
+        .store
+        .refuse_next_append_before_commit_for_test("mcp-sign-in");
+    let pending = super::super::PendingExchange {
+        sign_in: Id::new(),
+        account: user.id,
+        server: Some(server),
+        name: None,
+        url,
+        scope: neha::record::McpScope::User,
+        plan: sign_in_plan(),
+    };
+    let writes = super::super::SignInWrites {
+        store: context.store,
+        state: context.state,
+        secrets: context.secrets,
+        library: context.library,
+        mcp_tools: context.mcp_tools,
+    };
+    assert!(
+        super::super::complete_sign_in(writes, &pending, "sign-in-rollback")
+            .await
+            .is_err()
+    );
+    assert_eq!(space.store.last_seq().await.unwrap(), before_seq);
+    assert_eq!(
+        space
+            .secrets
+            .mcp_credential(server, Some(user.id))
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("old-token")
     );
     server_task.abort();
 }

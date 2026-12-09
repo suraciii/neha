@@ -8,8 +8,8 @@ use sqlx::{Row, SqliteConnection};
 
 use super::{HostError, SqliteHostStore};
 use crate::hosting::store::{
-    HostDeploymentConfig, HostDeploymentUsageRow, HostModelRecord, HostProviderRecord,
-    HostSpaceCreditGrant, HostSpaceCreditRecord,
+    HostDefaultModelUpdate, HostDeploymentConfig, HostDeploymentUsageRow, HostModelRecord,
+    HostProviderRecord, HostSpaceCreditGrant, HostSpaceCreditRecord,
 };
 use crate::server::DeploymentUsageDebit;
 
@@ -283,7 +283,8 @@ impl SqliteHostStore {
         &self,
         provider: &HostProviderRecord,
         models: &[HostModelRecord],
-    ) -> Result<(), HostError> {
+        adopt_default_model: Option<Id>,
+    ) -> Result<Option<Id>, HostError> {
         let mut transaction = self
             .pool
             .begin_with(sqlx::AssertSqlSafe("BEGIN IMMEDIATE"))
@@ -340,8 +341,32 @@ impl SqliteHostStore {
             .execute(&mut *transaction)
             .await?;
         }
+        if let Some(candidate) = adopt_default_model {
+            sqlx::query(
+                "INSERT INTO host_deployment_config \
+                 (config_key, managed_models_paused, default_initial_credit_micro_usd, \
+                  default_model_id, updated_at) \
+                 VALUES ('default', 0, 0, ?, ?) \
+                 ON CONFLICT(config_key) DO UPDATE SET \
+                    default_model_id = COALESCE(host_deployment_config.default_model_id, excluded.default_model_id), \
+                    updated_at = CASE \
+                        WHEN host_deployment_config.default_model_id IS NULL THEN excluded.updated_at \
+                        ELSE host_deployment_config.updated_at \
+                    END",
+            )
+            .bind(candidate.to_string())
+            .bind(provider.updated_at)
+            .execute(&mut *transaction)
+            .await?;
+        }
+        let default_model_id: Option<Option<String>> = sqlx::query_scalar(
+            "SELECT default_model_id FROM host_deployment_config WHERE config_key = 'default'",
+        )
+        .fetch_optional(&mut *transaction)
+        .await?;
+        let default_model_id = default_model_id.flatten().map(parse_id_col).transpose()?;
         transaction.commit().await?;
-        Ok(())
+        Ok(default_model_id)
     }
 
     pub async fn delete_host_provider(&self, id: Id) -> Result<bool, HostError> {
@@ -416,7 +441,11 @@ impl SqliteHostStore {
             .map_err(Into::into)
     }
 
-    pub async fn update_host_model(&self, model: &HostModelRecord) -> Result<bool, HostError> {
+    pub async fn update_host_model(
+        &self,
+        model: &HostModelRecord,
+        default_update: HostDefaultModelUpdate,
+    ) -> Result<bool, HostError> {
         let thinking_json = model
             .thinking
             .as_ref()
@@ -429,6 +458,10 @@ impl SqliteHostStore {
             .map(serde_json::to_string)
             .transpose()
             .map_err(|e| HostError::Invalid(e.to_string()))?;
+        let mut transaction = self
+            .pool
+            .begin_with(sqlx::AssertSqlSafe("BEGIN IMMEDIATE"))
+            .await?;
         let updated = sqlx::query(
             "UPDATE host_models SET \
                 display_name = ?, context_limit = ?, max_output = ?, \
@@ -446,8 +479,40 @@ impl SqliteHostStore {
         .bind(i64::from(model.published))
         .bind(model.updated_at)
         .bind(model.id.to_string())
-        .execute(&self.pool)
+        .execute(&mut *transaction)
         .await?;
+        if updated.rows_affected() > 0 {
+            match default_update {
+                HostDefaultModelUpdate::Keep => {}
+                HostDefaultModelUpdate::Set(id) => {
+                    sqlx::query(
+                        "INSERT INTO host_deployment_config \
+                         (config_key, managed_models_paused, default_initial_credit_micro_usd, \
+                          default_model_id, updated_at) \
+                         VALUES ('default', 0, 0, ?, ?) \
+                         ON CONFLICT(config_key) DO UPDATE SET \
+                            default_model_id = excluded.default_model_id, \
+                            updated_at = excluded.updated_at",
+                    )
+                    .bind(id.to_string())
+                    .bind(model.updated_at)
+                    .execute(&mut *transaction)
+                    .await?;
+                }
+                HostDefaultModelUpdate::ClearIf(id) => {
+                    sqlx::query(
+                        "UPDATE host_deployment_config \
+                         SET default_model_id = NULL, updated_at = ? \
+                         WHERE config_key = 'default' AND default_model_id = ?",
+                    )
+                    .bind(model.updated_at)
+                    .bind(id.to_string())
+                    .execute(&mut *transaction)
+                    .await?;
+                }
+            }
+        }
+        transaction.commit().await?;
         Ok(updated.rows_affected() > 0)
     }
 

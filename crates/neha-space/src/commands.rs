@@ -62,10 +62,10 @@ use crate::state::{
 use crate::store::{CommandRecord, ProjectedStore, Store};
 use crate::workers::WorkerRuntime;
 
-pub(crate) use crate::commit::{append, append_confirming, append_with_vault, apply, store_error};
-// Keep the request-level entry point at its original commands path.
-#[allow(unused_imports)]
-pub(crate) use crate::commit::append_request;
+pub(crate) use crate::commit::{
+    append, append_confirming, append_request, append_with_secrets, append_with_vault, apply,
+    store_error,
+};
 pub(crate) use board::{
     BoardRun, schedule_group, task_state_draft_for_run, task_transition_for_run,
 };
@@ -1364,31 +1364,6 @@ fn require_still_administers(
     }
 
     Ok(())
-}
-
-/// The `cleanup` field of an answer whose cleanup did not finish.
-fn cleanup_warning(failures: &[String]) -> String {
-    format!("incomplete: {}", failures.join("; "))
-}
-
-/// The `cleanup` field of an answer whose retried command finished the cleanup.
-const CLEANUP_FINISHED: &str = "finished";
-
-/// Adds the cleanup a command still owes to its answer.
-fn with_cleanup(mut result: Value, failures: &[String]) -> Value {
-    if !failures.is_empty() {
-        result["cleanup"] = json!(cleanup_warning(failures));
-    }
-    result
-}
-
-/// Says a recorded cleanup is still incomplete when the recorded answer already
-/// said so; otherwise the recorded answer is the answer.
-fn warned_replay(mut outcome: Outcome, failures: &[String]) -> Outcome {
-    if !failures.is_empty() && outcome.result.get("cleanup").is_some() {
-        outcome.result["cleanup"] = json!(cleanup_warning(failures));
-    }
-    outcome
 }
 
 /// Returns one grant in the form the Space stores and shows.

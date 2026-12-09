@@ -26,7 +26,7 @@ use crate::config::DeploymentMode;
 use crate::crypto::{self, KEY_BYTES};
 use crate::home::Home;
 use crate::kek::{self, KekProvider};
-use crate::store::Store;
+use crate::store::{SecretWrite, Store};
 
 const VAPID_BYTES: usize = 32;
 
@@ -178,7 +178,69 @@ impl Secrets {
         format!("v2:{}", URL_SAFE_NO_PAD.encode(hasher.finalize()))
     }
 
+    /// Seals a Provider's API key into an atomic [`SecretWrite`] for [`crate::store::AppendRequest`].
+    pub fn seal_provider_key_write(
+        &self,
+        provider: Id,
+        api_key: &str,
+    ) -> Result<SecretWrite, SecretsError> {
+        self.ensure_secrets_ready()?;
+        let name = provider_name(provider);
+        let ciphertext = self.seal_named(&name, api_key.as_bytes())?;
+        Ok(SecretWrite::Upsert { name, ciphertext })
+    }
+
+    /// Builds an atomic [`SecretWrite`] that deletes one Provider's API key.
+    pub fn delete_provider_key_write(&self, provider: Id) -> Result<SecretWrite, SecretsError> {
+        self.ensure_secrets_ready()?;
+        Ok(SecretWrite::Delete {
+            name: provider_name(provider),
+        })
+    }
+
+    /// Seals one MCP server's credential into an atomic [`SecretWrite`].
+    pub fn seal_mcp_credential_write(
+        &self,
+        server: Id,
+        user: Option<Id>,
+        credential: &str,
+    ) -> Result<SecretWrite, SecretsError> {
+        self.ensure_secrets_ready()?;
+        let name = mcp_name(server, user);
+        let ciphertext = self.seal_named(&name, credential.as_bytes())?;
+        Ok(SecretWrite::Upsert { name, ciphertext })
+    }
+
+    /// Builds an atomic [`SecretWrite`] that deletes one MCP server's credential slot.
+    pub fn delete_mcp_credential_write(
+        &self,
+        server: Id,
+        user: Option<Id>,
+    ) -> Result<SecretWrite, SecretsError> {
+        self.ensure_secrets_ready()?;
+        Ok(SecretWrite::Delete {
+            name: mcp_name(server, user),
+        })
+    }
+
+    /// Builds an atomic [`SecretWrite`] that deletes every credential slot of one MCP server.
+    pub fn delete_mcp_server_write(&self, server: Id) -> Result<SecretWrite, SecretsError> {
+        self.ensure_secrets_ready()?;
+        Ok(SecretWrite::DeletePrefix {
+            prefix: format!("mcp:{server}:"),
+        })
+    }
+
+    /// Builds an atomic [`SecretWrite`] that deletes one Hosted Computer's Worker token.
+    pub fn delete_worker_token_write(&self, computer: Id) -> Result<SecretWrite, SecretsError> {
+        self.ensure_secrets_ready()?;
+        Ok(SecretWrite::Delete {
+            name: worker_name(computer),
+        })
+    }
+
     /// Seals a Provider's API key in the database.
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn store_provider_key(
         &self,
         provider: Id,
@@ -192,6 +254,7 @@ impl Secrets {
     }
 
     /// Removes a Provider key that no command recorded.
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn discard_provider_key(&self, provider: Id) {
         if let Err(error) = self.ensure_secrets_ready() {
             tracing::warn!(target: "neha::secrets", error = %error, "Provider key removal is frozen");
@@ -224,6 +287,7 @@ impl Secrets {
     ///
     /// A server's credential is never in the record and never reaches a
     /// Computer: only the Space reads it when it calls the server.
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn store_mcp_credential(
         &self,
         server: Id,
@@ -242,6 +306,7 @@ impl Secrets {
     /// A server that holds no credential is already clean. A database failure is
     /// reported: the caller's record may already say the server is gone, and
     /// hiding a credential it could not delete would leave a secret behind.
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn discard_mcp_server(&self, server: Id) -> Result<(), SecretsError> {
         self.ensure_secrets_ready()?;
         self.store.delete_secrets(format!("mcp:{server}:")).await?;
@@ -249,6 +314,7 @@ impl Secrets {
     }
 
     /// Removes one MCP server's credential for the Space or one User.
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn discard_mcp_credential(&self, server: Id, user: Option<Id>) {
         if let Err(error) = self.ensure_secrets_ready() {
             tracing::warn!(target: "neha::secrets", error = %error, "MCP credential removal is frozen");
@@ -265,6 +331,7 @@ impl Secrets {
     }
 
     /// Removes one MCP credential slot and reports a database failure.
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn remove_mcp_credential(
         &self,
         server: Id,

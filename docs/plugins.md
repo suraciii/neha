@@ -307,9 +307,7 @@ The main `neha` CLI is for operating a Space. Its Plugin commands install,
 show, list, enable, disable, and remove Plugins; it has no Plugin developer
 scaffolding.
 
-A removal can succeed while its cleanup did not finish: the Plugin has left
-the record, but its directory or an MCP server's stored credential may remain.
-The command reports it with a `Cleanup incomplete: …` line. Running
-`neha plugin remove <plugin-id>` again finishes that cleanup even though the
-Plugin is already gone: the Space finds the removal its record holds for that
-Plugin, completes what it started, and reports `Cleanup finished.`
+`plugin remove` deletes the Plugin and its MCP server credentials atomically in
+one transaction, leaving the immutable archive in the File store. A failed
+removal leaves both the Record and the stored credentials unchanged for retry,
+and a completed removal leaves no pending credential cleanup.

@@ -1317,9 +1317,6 @@ define_state_access! {
     map resume_notes : ResumeNotes, Id => String {
         insert insert_resume_note; remove remove_resume_note;
     };
-    map removed_mcps : RemovedMcps, Id => super::RemovedMcpView {
-        insert insert_removed_mcp;
-    };
     map page_acls : PageAcls, Id => PageAcl {
         get page_acl; entries page_acl_entries;
         insert insert_page_acl; remove remove_page_acl;

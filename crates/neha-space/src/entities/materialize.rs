@@ -357,20 +357,6 @@ fn collect_simple_maps(
             }
         }
     }
-    for (id, change) in &delta.removed_mcps.changes {
-        match change {
-            Change::Upsert(touch) => {
-                output.upsert(
-                    &EntityPayload::RemovedMcp(RemovedMcpDto::new(&touch.value, *id)),
-                    id.to_string(),
-                    touch.seq,
-                )?;
-            }
-            Change::Delete { seq } => {
-                output.delete(EntityKindName::RemovedMcp, id.to_string(), *seq)
-            }
-        }
-    }
     for (id, change) in &delta.page_acls.changes {
         match change {
             Change::Upsert(touch) => output.upsert(

@@ -546,6 +546,10 @@ A start imports any legacy Provider, MCP, VAPID, and Worker files and `state/pus
 
 Each `space_secrets` row seals Provider keys, MCP credentials, VAPID keys, or Worker tokens with `b"neha/secret/v1\0" + space_scope + b"\0" + name` as its associated data, preventing cross-Space or cross-entry substitution. `space_scope` is the persistent per-Space identity in `meta`; a hosted Space uses its real `space_id` when that identity is first created.
 
+Each `space_secrets` row tied to a Record Event (`provider:*`, `mcp:*`, and `worker:*` deletions) commits and rolls back in one atomic transaction with its Event, matching `vault_values`. An idempotent replay skips the secret write, and a failed transaction leaves neither change.
+
+Space quota and default-model policy mutations (`space_quota_policy` and `space_member_quotas`) commit and roll back atomically with their Events or recorded command result per Law 10.
+
 ## Who can read the record
 
 A Space reads its record in clear. The Operator of a Space can read the record and what passes through it from a Local Computer.

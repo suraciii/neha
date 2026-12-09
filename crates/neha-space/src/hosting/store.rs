@@ -215,6 +215,17 @@ pub struct HostProviderRecord {
     pub updated_at: i64,
 }
 
+/// How an atomic Host Model update changes `host_deployment_config.default_model_id`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HostDefaultModelUpdate {
+    /// Leave `default_model_id` untouched.
+    Keep,
+    /// Set `default_model_id` to the named Model.
+    Set(Id),
+    /// Clear `default_model_id` only if it currently names this Model.
+    ClearIf(Id),
+}
+
 /// One Model belonging to a Deployment hosted Provider.
 #[derive(Clone, Debug)]
 pub struct HostModelRecord {
@@ -1171,7 +1182,8 @@ pub trait HostBackend: Send + Sync {
         &'a self,
         provider: &'a HostProviderRecord,
         models: &'a [HostModelRecord],
-    ) -> BoxFuture<'a, Result<(), HostError>>;
+        adopt_default_model: Option<Id>,
+    ) -> BoxFuture<'a, Result<Option<Id>, HostError>>;
     fn delete_host_provider(&self, id: Id) -> BoxFuture<'_, Result<bool, HostError>>;
     fn list_host_models(
         &self,
@@ -1181,6 +1193,7 @@ pub trait HostBackend: Send + Sync {
     fn update_host_model<'a>(
         &'a self,
         model: &'a HostModelRecord,
+        default_update: HostDefaultModelUpdate,
     ) -> BoxFuture<'a, Result<bool, HostError>>;
     fn space_credit(
         &self,

@@ -455,12 +455,19 @@ impl ProjectedStore {
         self.inner.record.quota_policy().await
     }
 
-    /// Saves the Space's monthly Member quota policy and optional Deployment default.
-    pub(crate) async fn set_quota_policy(
+    /// Applies one targeted `space_quota_policy` update and records its command
+    /// result in one atomic transaction.
+    pub(crate) async fn set_quota_policy_with_command(
         &self,
-        policy: &crate::billing::StoredQuotaPolicy,
-    ) -> Result<(), StoreError> {
-        self.inner.record.set_quota_policy(policy).await
+        write: crate::store::QuotaPolicyWrite,
+        command: neha::id::Id,
+        fingerprint: impl Into<String>,
+        result: serde_json::Value,
+    ) -> Result<Option<crate::store::CommandRecord>, StoreError> {
+        self.inner
+            .record
+            .set_quota_policy_with_command(write, command, fingerprint, result)
+            .await
     }
 
     /// Lists all per-Member monthly quota overrides.
@@ -470,17 +477,19 @@ impl ProjectedStore {
         self.inner.record.member_quotas().await
     }
 
-    /// Upserts one Member's monthly quota override.
-    pub(crate) async fn set_member_quota(
+    /// Applies one per-Member quota mutation and records its command result in
+    /// one atomic transaction.
+    pub(crate) async fn set_member_quota_with_command(
         &self,
-        quota: &crate::billing::StoredMemberQuota,
-    ) -> Result<(), StoreError> {
-        self.inner.record.set_member_quota(quota).await
-    }
-
-    /// Removes one Member's override so they inherit the Space default.
-    pub(crate) async fn delete_member_quota(&self, user: neha::id::Id) -> Result<(), StoreError> {
-        self.inner.record.delete_member_quota(user).await
+        write: crate::store::MemberQuotaWrite,
+        command: neha::id::Id,
+        fingerprint: impl Into<String>,
+        result: serde_json::Value,
+    ) -> Result<Option<crate::store::CommandRecord>, StoreError> {
+        self.inner
+            .record
+            .set_member_quota_with_command(write, command, fingerprint, result)
+            .await
     }
 }
 

@@ -14,7 +14,9 @@ use crate::net::destination_is_allowed;
 use crate::server::{DeploymentModelCatalog, DeploymentModelRuntime};
 use crate::state::{ModelView, ProviderView, legacy_thinking_levels};
 
-use super::store::{HostDeploymentConfig, HostModelRecord, HostProviderRecord};
+use super::store::{
+    HostDefaultModelUpdate, HostDeploymentConfig, HostModelRecord, HostProviderRecord,
+};
 use super::{HostAccount, Hosting, HostingError};
 
 const FALLBACK_CONTEXT_LIMIT: u32 = 128_000;
@@ -525,20 +527,14 @@ impl Hosting {
             created_at: now,
             updated_at: now,
         };
-        self.store
-            .insert_host_provider_with_models(&provider, &models)
-            .await?;
-
         // If no recommended Deployment default Model exists yet and we just
-        // published a tool-capable Model, adopt the first published one.
-        let mut config = self.store.deployment_config().await?;
-        if config.default_model_id.is_none()
-            && let Some(first_published) = models.iter().find(|m| m.published && m.tools)
-        {
-            config.default_model_id = Some(first_published.id);
-            config.updated_at = now;
-            self.store.set_deployment_config(&config).await?;
-        }
+        // published a tool-capable Model, adopt the first published one in the
+        // same Host DB transaction.
+        let adopt_default_model = models.iter().find(|m| m.published && m.tools).map(|m| m.id);
+        let default_model_id = self
+            .store
+            .insert_host_provider_with_models(&provider, &models, adopt_default_model)
+            .await?;
 
         let published_count = models.iter().filter(|m| m.published).count();
         let provider_view = AdminProviderView {
@@ -556,7 +552,7 @@ impl Hosting {
         let model_views = models
             .into_iter()
             .map(|m| AdminModelView {
-                is_default: config.default_model_id == Some(m.id),
+                is_default: default_model_id == Some(m.id),
                 provider_name: name.clone(),
                 id: m.id,
                 provider_id: m.provider_id,
@@ -679,9 +675,10 @@ impl Hosting {
         }
 
         // Validate all default-Model invariants BEFORE persisting any changes to
-        // `host_models` so a rejected PATCH leaves nothing half-written.
+        // `host_models` so a rejected PATCH leaves nothing half-written, then
+        // update both `host_models` and `host_deployment_config` in one transaction.
         let mut config = self.store.deployment_config().await?;
-        let mut config_changed = false;
+        let mut default_update = HostDefaultModelUpdate::Keep;
         if let Some(is_default) = patch.is_default {
             if is_default {
                 if !model.published {
@@ -695,29 +692,27 @@ impl Hosting {
                     ));
                 }
                 config.default_model_id = Some(model.id);
-                config_changed = true;
-            } else if config.default_model_id == Some(model.id) {
-                config.default_model_id = None;
-                config_changed = true;
+                default_update = HostDefaultModelUpdate::Set(model.id);
+            } else {
+                if config.default_model_id == Some(model.id) {
+                    config.default_model_id = None;
+                }
+                default_update = HostDefaultModelUpdate::ClearIf(model.id);
             }
         }
-        if config.default_model_id == Some(model.id) {
-            if !model.published {
+        if !model.published {
+            if config.default_model_id == Some(model.id) {
                 config.default_model_id = None;
-                config_changed = true;
-            } else if !model.tools {
-                return Err(HostingError::Message(
-                    "the Deployment default Model must support tool calls".to_owned(),
-                ));
             }
+            default_update = HostDefaultModelUpdate::ClearIf(model.id);
+        } else if config.default_model_id == Some(model.id) && !model.tools {
+            return Err(HostingError::Message(
+                "the Deployment default Model must support tool calls".to_owned(),
+            ));
         }
 
         model.updated_at = now;
-        self.store.update_host_model(&model).await?;
-        if config_changed {
-            config.updated_at = now;
-            self.store.set_deployment_config(&config).await?;
-        }
+        self.store.update_host_model(&model, default_update).await?;
 
         let provider_name = self
             .store
