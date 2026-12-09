@@ -502,9 +502,11 @@ pub(crate) fn hydrate_hot_state_checked(
                     .insert((dto.owner, dto.computer));
             }
             EntityPayload::LocalRun(dto) => {
+                child_runs.push((row, dto.run));
                 state.local_runs.insert(dto.run);
             }
             EntityPayload::RunDeniedCalls(dto) => {
+                child_runs.push((row, dto.run));
                 state.run_denied_calls.insert(dto.run, dto.calls);
             }
             EntityPayload::ScreenGeneration(dto) => {
@@ -872,12 +874,7 @@ pub(crate) fn verify_hot_state_parity(hydrated: &State, replayed: &State) -> Res
     );
     check_eq!(
         "local_runs",
-        hydrated
-            .local_runs
-            .iter()
-            .copied()
-            .filter(|run| active_runs.contains_key(run))
-            .collect::<std::collections::HashSet<_>>(),
+        hydrated.local_runs,
         replayed
             .local_runs
             .iter()
@@ -887,12 +884,7 @@ pub(crate) fn verify_hot_state_parity(hydrated: &State, replayed: &State) -> Res
     );
     check_eq!(
         "run_denied_calls",
-        hydrated
-            .run_denied_calls
-            .iter()
-            .filter(|(run, _)| active_runs.contains_key(run))
-            .map(|(run, calls)| (*run, calls.clone()))
-            .collect::<HashMap<_, _>>(),
+        hydrated.run_denied_calls,
         replayed
             .run_denied_calls
             .iter()

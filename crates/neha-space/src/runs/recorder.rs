@@ -2142,10 +2142,7 @@ impl RunRecorder<'_> {
                     neha_loop::Dispatched::default(),
                 ));
             }
-            // A Board Task Run was queued by the Board, not by a Message the
-            // Acting User read right now: its management writes stay strict.
-            let attended =
-                state.attended(&run) && !matches!(run.origin, neha::record::RunOrigin::BoardTask);
+            let attended = state.attended_for_management(&run);
             let risk = neha_loop::tools::space_management_risk(
                 &call.tool,
                 &call.arguments,

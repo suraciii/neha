@@ -445,6 +445,13 @@ impl State {
         self.approvals.iter().find(|view| view.approval == approval)
     }
 
+    /// Returns whether a Run has its Acting User present for a management
+    /// write: a Run their Message started, not one the Board scheduled later.
+    #[must_use]
+    pub fn attended_for_management(&self, run: &RunView) -> bool {
+        self.attended(run) && run.origin != neha::record::RunOrigin::BoardTask
+    }
+
     /// Returns whether a run's source Message was written by a User.
     ///
     /// Delegates to `waits::run_is_attended`; request expiry uses

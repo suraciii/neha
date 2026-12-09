@@ -1462,6 +1462,17 @@ fn the_machine_owner_may_always_allow_their_bots_in_the_terminal() {
 }
 
 #[test]
+fn a_group_card_never_offers_the_owner_first_use_answer() {
+    let card = ApprovalCard {
+        group: true,
+        lasting_scope: LastingScope::Named("every Bot of yours on this Local Computer".to_owned()),
+        ..approval_card("shell", "first_use_local")
+    };
+    assert_eq!(card.always_scope(), None);
+    assert_eq!(card.options(), "[a]llow / [d]eny / [q]uit");
+}
+
+#[test]
 fn a_local_computer_scope_reads_as_the_owner_answer() {
     let scope = json!({"local_computer": {"computer": Id::new()}});
     assert_eq!(

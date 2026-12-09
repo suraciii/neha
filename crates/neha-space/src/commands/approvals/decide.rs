@@ -50,7 +50,7 @@ pub(crate) async fn approval_decide(
         }
     };
     let management = view.reason == ApprovalReason::SpaceManagement;
-    refuse_scoped_management_lasting(&view, lasting)?;
+    refuse_scoped_management_lasting(context, &view, lasting)?;
     let group = {
         let state = context
             .state
@@ -265,13 +265,33 @@ pub(crate) async fn approval_decide(
 
 /// Refuses a lasting answer to a Space management action that only allows
 /// itself once.
-fn refuse_scoped_management_lasting(view: &ApprovalView, lasting: bool) -> Result<(), ApiError> {
-    if view.reason == ApprovalReason::SpaceManagement
-        && lasting
-        && neha_loop::tools::space_management_lasting_scope(&view.tool, &view.arguments).is_none()
-    {
+fn refuse_scoped_management_lasting(
+    context: &CommandContext<'_>,
+    view: &ApprovalView,
+    lasting: bool,
+) -> Result<(), ApiError> {
+    if view.reason != ApprovalReason::SpaceManagement || !lasting {
+        return Ok(());
+    }
+    // The card records the reach it offered. A card with none can never make
+    // a rule, whatever today's tool policy would derive, and a card a Run no
+    // User started answers once even when an older policy named a scope.
+    if view.lasting_scope.is_none() {
         return Err(ApiError::invalid_argument(
             "this Space management action only allows this one time",
+        ));
+    }
+    let state = context
+        .state
+        .read()
+        .map_err(|_| ApiError::internal("state lock"))?;
+    let run = state
+        .runs
+        .get(&view.run)
+        .ok_or_else(|| ApiError::internal("the approved Run is gone"))?;
+    if !state.attended_for_management(run) {
+        return Err(ApiError::invalid_argument(
+            "a Run no User started cannot make a lasting management answer",
         ));
     }
     Ok(())

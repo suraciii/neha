@@ -1072,10 +1072,8 @@ fn a_group_answer_keeps_its_consent_inside_the_run() {
             seq,
         ))
         .unwrap();
-    // The screen and app-control consents stay with their Run, as the
-    // certified entities hold them; the Run-scoped first use does not.
-    assert!(state.app_control_runs.contains(&run));
-    assert!(state.screen_run_allowed(run));
+    assert!(!state.app_control_runs.contains(&run));
+    assert!(!state.screen_run_allowed(run));
     assert!(!state.local_run_allowed(run));
 }
 

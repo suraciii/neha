@@ -750,6 +750,35 @@ async fn an_allow_rule_never_covers_an_unattended_management_write() {
         approval["lasting_scope"].is_null(),
         "an unattended card offers no lasting answer: {approval}"
     );
+    // A client that asks for a lasting answer anyway is refused before any
+    // rule is written, and the card keeps waiting.
+    let refused = try_command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ApprovalDecide {
+            approval: id_of(&approval["approval"]),
+            allow: true,
+            lasting: true,
+        },
+    )
+    .await;
+    assert!(
+        matches!(refused, Err((ErrorCode::InvalidArgument, ref message))
+                if message.contains("only allows this one time")),
+        "{refused:?}"
+    );
+    assert!(
+        approval_for_run(&mut socket, run).await["decided"].is_null(),
+        "the refused answer leaves the card waiting"
+    );
+    let rules = live_record(&running)
+        .await
+        .into_iter()
+        .filter(|event| {
+            event.kind == EventKind::RuleAdded && event.data["tool"] == json!("space_create_bot")
+        })
+        .count();
+    assert_eq!(rules, 1, "the manual rule is the only one");
 
     decide_approval(&mut socket, id_of(&approval["approval"]), true, false).await;
     assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");

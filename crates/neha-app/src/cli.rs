@@ -797,6 +797,11 @@ impl ApprovalCard {
     /// possible; the User never grants a lasting rule without seeing its
     /// reach.
     fn always_scope(&self) -> Option<String> {
+        // A Group Approval never makes a lasting rule, whatever the Space
+        // says about the scope: the answer covers one action.
+        if self.group {
+            return None;
+        }
         // The first use of a Local Computer offers a lasting answer only when
         // the Space named it: the machine owner's "all my Bots" answer.
         if self.reason == "first_use_local" {
@@ -805,12 +810,11 @@ impl ApprovalCard {
                 LastingScope::Unavailable | LastingScope::Missing => None,
             };
         }
-        if self.group
-            || self.reason != "rule"
-                && self.reason != "grant"
-                && self.reason != "first_script_run"
-                && self.reason != "first_mcp_call"
-                && self.reason != "first_screen_use"
+        if self.reason != "rule"
+            && self.reason != "grant"
+            && self.reason != "first_script_run"
+            && self.reason != "first_mcp_call"
+            && self.reason != "first_screen_use"
         {
             return None;
         }

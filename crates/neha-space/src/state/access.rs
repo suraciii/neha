@@ -630,9 +630,10 @@ pub(crate) trait StateAccess: StateCollections {
         self.remove_handed_off_run(&run);
         self.remove_run_app_context(&run);
         self.retain_run_steer_contexts(|(run_id, _), _| *run_id != run);
-        // The screen and app-control consent sets stay after their Run, as the
-        // certified entities hold them; a Run-scoped first-use and its denied
-        // calls are gone with the Run.
+        // Every Run-scoped consent and denial record goes with its Run; the
+        // manifest bump rebuilds older entities that still hold terminal rows.
+        self.remove_screen_run(&run);
+        self.remove_app_control_run(&run);
         self.remove_local_run(&run);
         self.remove_run_denied_calls(&run);
         self.retain_vault_answers(|(run_id, _, _), _| *run_id != run);
