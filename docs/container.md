@@ -35,10 +35,10 @@ From the repository root:
 ```bash
 docker build -f deploy/space.Dockerfile -t neha-space:dev .
 docker build -f deploy/worker.Dockerfile -t neha-worker:dev .
-docker build -f deploy/supervisor/Dockerfile -t neha-supervisor:dev deploy/supervisor
+docker build -f deploy/space.Dockerfile --target supervisor -t neha-supervisor:dev .
 ```
 
-The Space and worker images run as UID 10001. The build needs network access for the Rust and browser dependencies. The first build takes several minutes; later builds reuse the layer cache.
+The Space and worker images run as UID 10001. The `supervisor` target of `deploy/space.Dockerfile` shares the Rust build stage, skips the browser client build, and runs `neha supervisor --mode standalone` as `root` for Docker socket and Workspace management. The build needs network access for the Rust and browser dependencies. The first build takes several minutes; later builds reuse the layer cache.
 
 Both Dockerfiles build natively on `linux/amd64` and `linux/arm64`. `docker build` on an Apple Silicon Mac produces an arm64 image; publish a multi-architecture manifest with `docker buildx build --platform linux/amd64,linux/arm64` when one registry tag must serve both. The worker's `uv` download selects its architecture from BuildKit's `TARGETARCH`, falling back to `dpkg --print-architecture` when BuildKit does not set it, and refuses any architecture other than `amd64` or `arm64`.
 
@@ -510,7 +510,7 @@ Build the new images first:
 ```bash
 docker build -f deploy/space.Dockerfile -t neha-space:dev .
 docker build -f deploy/worker.Dockerfile -t neha-worker:dev .
-docker build -f deploy/supervisor/Dockerfile -t neha-supervisor:dev deploy/supervisor
+docker build -f deploy/space.Dockerfile --target supervisor -t neha-supervisor:dev .
 cd deploy
 # The fixed services use the tags named in compose.yml. `up` alone does not
 # rebuild an image from a changed Dockerfile; `build` does.

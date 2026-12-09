@@ -106,7 +106,7 @@ credential, a path, or an unbounded identity.
 | `neha::computer` | Computer pairing and channel |
 | `neha::computer::status` | Local daemon connection and screen activity for the desktop application menu |
 | `neha::worker` | worker lifecycle |
-| `neha::supervisor` | the local Docker Supervisor and its bridge |
+| `neha::supervisor` | the Docker Supervisor (Local and Standalone) and its Local bridge |
 | `neha::push` | Web Push delivery |
 | `neha::diag` | diagnostics themselves and panics |
 | `neha::cli` | CLI progress that is not a diagnostic |
@@ -165,9 +165,9 @@ identifiers that connect it to the record, and no content.
 | `computer.unsandboxed` | warn | `platform`, `reason` | a Windows build runs without an OS sandbox |
 | `worker.disabled` | error or warn | `reason`, `error_kind` | the worker Supervisor cannot be built |
 | `worker.fail` | warn | `computer_id`, `operation`, `error_message` | a worker operation fails |
-| `supervisor.start` | info | `supervisor`, `bridge` | the local Supervisor serves |
-| `supervisor.stop` | info | `reason` | a stop signal arrives |
-| `supervisor.docker` | info | `docker`, `api_version`, `engine_version` | the Docker daemon answered at startup |
+| `supervisor.start` | info | `mode`, `supervisor`, and `bridge` in Local mode | the Docker Supervisor serves |
+| `supervisor.stop` | info | `mode`, `reason` | a stop signal arrives |
+| `supervisor.docker` | info | `mode`, `docker`, `api_version`, `client_api`, `engine_version` | the Docker daemon answered at startup |
 | `supervisor.space.registered` | info | — | a Local Space registers its bridge origin |
 | `supervisor.epoch` | debug | `epoch` | the Space sends a fencing epoch |
 | `supervisor.worker.reset` | info | `computer_id`, `generation` | a Worker Workspace reset finished |

@@ -262,12 +262,13 @@ Running the Supervisor changes where a Hosted Computer's actions run. It is not 
 - When the Supervisor stops it stops every Worker it started for this Local Space, so a Worker does not keep retrying a bridge that has exited; their Workspace volumes survive, and the next start resumes the same files. It then removes the bridge network it created; if a stopped Worker still holds an endpoint, the next start reuses the network. While the container backend is unavailable (the Space was started with `NEHA_WORKERS_DISABLED=true`), a Hosted Computer keeps its recorded Docker Workspace: deleting it answers `503` with a retryable reason instead of guessing at a host directory, and succeeds once the backend returns.
 - On Linux the Worker reaches the bridge through the Docker bridge network's gateway. A host firewall that filters traffic from Docker bridge interfaces must allow the bridge port (and any port a further backend binds) from that network; otherwise the Worker retries its channel until it can connect. Binding a wildcard or public address is refused, so a disabled firewall is never the workaround.
 
-For a containerized Hosted Deployment with its own Supervisor container, see [Run a Space in containers](container.md); `neha supervisor` is the single-machine variant used by a Local Space and does not replace that deployment.
+For a containerized Hosted Deployment with its own Supervisor container (`neha supervisor --mode standalone`), see [Run a Space in containers](container.md); default `local` mode is the single-machine variant used by a Local Space.
 
 ### Supervisor settings
 
 | Flag | Environment | Default |
 | --- | --- | --- |
+| `--mode` | `NEHA_SUPERVISOR_MODE` | `local`; `standalone` for a containerized Hosted Deployment |
 | `--token` | `NEHA_SUPERVISOR_TOKEN` | none; required |
 | `--bind` | `NEHA_SUPERVISOR_BIND` | `127.0.0.1:8787` |
 | `--bridge-bind` | `NEHA_BRIDGE_BIND` | loopback on macOS, the Docker bridge gateway on Linux |
