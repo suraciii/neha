@@ -6,7 +6,7 @@
 //! record. Each handler validates the caller and returns what the client
 //! should see; a command that is already recorded answers from its store.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use base64::Engine as _;
@@ -16,7 +16,6 @@ use neha::record::{
     Author, EventDraft, EventKind, MAX_PLUGIN_SOURCE_BYTES, McpScope, McpTransport, SkillFile,
     SkillLibrary, SkillScript,
 };
-use neha::seq::Seq;
 use serde_json::{Value, json};
 
 use crate::blobs::{Blobs, BlobsError};
@@ -36,9 +35,8 @@ use crate::state::State;
 
 use super::mcp::recorded_working_directory;
 use super::{
-    CLEANUP_FINISHED, CommandContext, Outcome, append, cleanup_warning, json_error, read,
-    recorded_outcome, replay_owned, require_still_administers, still_administers, store_error,
-    warned_replay, with_cleanup,
+    CommandContext, Outcome, append, append_with_secrets, json_error, read, recorded_outcome,
+    replay_owned, require_still_administers, still_administers, store_error,
 };
 
 /// Maps a package reader failure to the answer its caller sees.
@@ -1347,26 +1345,17 @@ pub(super) async fn plugin_install_index(
     .await
 }
 
-/// Answers a retried install before it reads a package, and finishes the
-/// cleanup a stopped copy left behind.
+/// Answers a retried install before it reads a package.
 ///
-/// A recorded answer is final, but the work it describes may have stopped
-/// before it cleaned up after itself; a retry finishes that. The bytes the
-/// answer names are not recreated: a package's source bytes are not on the
-/// record, so the replay answers what was recorded and claims nothing.
+/// The bytes the answer names are not recreated: a package's source bytes are
+/// not on the record, so the replay answers what was recorded and claims nothing.
 async fn replay_install(
     context: &CommandContext<'_>,
     account: &Account,
     command_id: Id,
     fingerprint: &str,
 ) -> Result<Option<Outcome>, ApiError> {
-    let Some(outcome) = replay_owned(context.store, command_id, fingerprint, account).await? else {
-        return Ok(None);
-    };
-    let _library = context.library.lock().await;
-    let failures = finish_recorded_cleanup(context, command_id).await;
-
-    Ok(Some(warned_replay(outcome, &failures)))
+    replay_owned(context.store, command_id, fingerprint, account).await
 }
 
 /// Installs one package that was already read.
@@ -1412,8 +1401,7 @@ pub(super) async fn install_read(
     // again under the lock.
     let _library = context.library.lock().await;
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
-        let failures = finish_recorded_cleanup(context, command_id).await;
-        return Ok(warned_replay(outcome, &failures));
+        return Ok(outcome);
     }
     // Rule additions, removals, and approval answers serialize on `approvals`.
     // Keep that lock through the rule snapshot and append so a package update
@@ -1424,6 +1412,16 @@ pub(super) async fn install_read(
     let plan = plan_install(context, &prepared, expected_installed_digest.as_deref())?;
     let published = publish_package(context, &prepared, &plan).await?;
     let components = component_events(&plan, &published, account.id);
+    let secret_writes = components
+        .removed_server_ids
+        .iter()
+        .map(|server| {
+            context
+                .secrets
+                .delete_mcp_server_write(*server)
+                .map_err(|_| ApiError::internal("cannot remove the MCP credential"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     let rule_drafts = {
         let state = context
             .state
@@ -1435,36 +1433,24 @@ pub(super) async fn install_read(
     rule_cleanup_pause::before_append(command_id).await;
 
     let (drafts, result) = install_record(&prepared, &plan, &components, rule_drafts, account.id);
-    let appended = append(
+    let appended = append_with_secrets(
         context.store,
         context.state,
         command_id,
         fingerprint,
         drafts,
         Some(result.clone()),
-        None,
+        secret_writes,
     )
     .await?;
-    context.mcp_tools.invalidate();
-    // The replaced package's events are gone from the projection; its Vault
-    // credentials and its bytes are the Space's, not the record's. A cleanup
-    // that cannot finish is not an error: the record already changed, so the
-    // answer carries the warning and a retry finishes the cleanup.
-    let failures = if appended.existing || plan.replaced.is_some() {
-        finish_recorded_cleanup(context, command_id).await
-    } else {
-        Vec::new()
-    };
     if appended.existing {
-        return Ok(warned_replay(
-            recorded_outcome(context.store, command_id).await?,
-            &failures,
-        ));
+        return recorded_outcome(context.store, command_id).await;
     }
+    context.mcp_tools.invalidate();
 
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),
-        result: with_cleanup(result, &failures),
+        result,
         queued: Vec::new(),
         events: appended.events,
     })
@@ -1735,6 +1721,8 @@ struct ComponentEvents {
     server_ids: Vec<Id>,
     skill_ids: Vec<Id>,
     drafts: Vec<EventDraft>,
+    /// The active servers replaced by this upgrade whose credentials leave atomically.
+    removed_server_ids: Vec<Id>,
     /// The replaced package's servers the new package leaves behind.
     removed_server_rule_ids: Vec<Id>,
     /// The replaced package's skills the new package leaves behind.
@@ -1882,6 +1870,7 @@ fn component_events(
         server_ids,
         skill_ids,
         drafts,
+        removed_server_ids,
         removed_server_rule_ids,
         removed_skill_rule_ids,
     }
@@ -2134,18 +2123,15 @@ pub(super) async fn plugin_remove(
     // disposal and Bot deletion; no holder of `approvals` takes the other two.
     let _roles = context.roles.lock().await;
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
-        let _library = context.library.lock().await;
-        let failures = finish_recorded_cleanup(context, command_id).await;
         require_still_administers(context, account, "only the Admin removes a package")?;
-        return Ok(warned_replay(outcome, &failures));
+        return Ok(outcome);
     }
     // A removal takes skills away, so it takes the same lock a skill change
     // takes: its read and its append are one decision.
     let _library = context.library.lock().await;
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
-        let failures = finish_recorded_cleanup(context, command_id).await;
         require_still_administers(context, account, "only the Admin removes a package")?;
-        return Ok(warned_replay(outcome, &failures));
+        return Ok(outcome);
     }
     require_still_administers(context, account, "only the Admin removes a package")?;
     // Package removal deletes rules in the same append. Serialize with rule
@@ -2163,32 +2149,18 @@ pub(super) async fn plugin_remove(
             .cloned()
     };
     let Some(view) = view else {
-        // The package is not in the projection, but the record may still hold
-        // the removal that took it away. A CLI retry carries a new command id,
-        // so it cannot replay that command; what it can name is the package,
-        // and finishing the removal needs no new event.
-        let Some(removed) = removed_package(context, plugin).await? else {
-            return Err(ApiError::not_found("no such package"));
-        };
-        let name = removed.name.clone();
-        let failures = cleanup_removed_packages(context, std::slice::from_ref(&removed)).await;
-        let result = json!({
-            "plugin": plugin,
-            "name": name,
-            "user": account.id,
-            "cleanup": if failures.is_empty() {
-                CLEANUP_FINISHED.to_owned()
-            } else {
-                cleanup_warning(&failures)
-            },
-        });
-        return Ok(Outcome {
-            committed: None,
-            result,
-            queued: Vec::new(),
-            events: Vec::new(),
-        });
+        return Err(ApiError::not_found("no such package"));
     };
+    let secret_writes = view
+        .servers
+        .iter()
+        .map(|server| {
+            context
+                .secrets
+                .delete_mcp_server_write(*server)
+                .map_err(|_| ApiError::internal("cannot remove the MCP credential"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     let result = json!({
         "plugin": plugin,
         "name": view.name,
@@ -2226,31 +2198,24 @@ pub(super) async fn plugin_remove(
         Author::User(account.id),
         json!({"plugin": plugin}),
     ));
-    let appended = append(
+    let appended = append_with_secrets(
         context.store,
         context.state,
         command_id,
         fingerprint,
         drafts,
         Some(result.clone()),
-        None,
+        secret_writes,
     )
     .await?;
-    context.mcp_tools.invalidate();
-    // The record says the package is gone; its credentials and its bytes are
-    // the Space's. A cleanup that cannot finish is not an error: the record
-    // already changed, and the answer carries what is left for a retry.
-    let failures = finish_recorded_cleanup(context, command_id).await;
     if appended.existing {
-        return Ok(warned_replay(
-            recorded_outcome(context.store, command_id).await?,
-            &failures,
-        ));
+        return recorded_outcome(context.store, command_id).await;
     }
+    context.mcp_tools.invalidate();
 
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),
-        result: with_cleanup(result, &failures),
+        result,
         queued: Vec::new(),
         events: appended.events,
     })
@@ -2346,219 +2311,6 @@ pub(super) async fn plugin_set_enabled(
     })
 }
 
-/// One package's complete recorded cleanup history.
-#[derive(Clone, Default)]
-struct RemovedPackage {
-    /// Every MCP server any recorded version brought.
-    servers: Vec<Id>,
-    /// Its latest name from `plugin.json`.
-    name: String,
-}
-
-impl RemovedPackage {
-    /// Adds one recorded version to this package's cleanup history.
-    fn remember(&mut self, name: &str, servers: &[Id]) {
-        self.name = name.to_owned();
-        for server in servers {
-            if !self.servers.contains(server) {
-                self.servers.push(*server);
-            }
-        }
-    }
-}
-
-/// The server ids whose credentials a cleanup must keep.
-struct ActiveServers(HashSet<Id>);
-
-/// Reads the full cleanup history of every package a command touched.
-///
-/// A retry may use a fresh command id, so the current command's diff is not
-/// enough: every server the stable package id ever named is read, and the
-/// caller discards credentials for whichever are no longer active. Package
-/// archives stay in the File store under the storage contract's never-delete
-/// rule.
-async fn recorded_removals(
-    context: &CommandContext<'_>,
-    command_id: Id,
-) -> Result<Vec<RemovedPackage>, ApiError> {
-    let mut touched = HashSet::new();
-    let mut histories: HashMap<Id, RemovedPackage> = HashMap::new();
-    let events = context
-        .store
-        .reader()
-        .plugin_events(
-            &[
-                EventKind::PluginInstalled,
-                EventKind::PluginUpdated,
-                EventKind::PluginRemoved,
-            ],
-            Seq::ZERO,
-            None,
-        )
-        .await
-        .map_err(store_error)?;
-    for event in events {
-        match event.kind {
-            EventKind::PluginInstalled => {
-                let Ok(data) = serde_json::from_value::<neha::record::PluginInstalled>(event.data)
-                else {
-                    continue;
-                };
-                if event.command == Some(command_id) {
-                    touched.insert(data.plugin);
-                }
-                histories
-                    .entry(data.plugin)
-                    .or_default()
-                    .remember(&data.name, &data.servers);
-            }
-            EventKind::PluginUpdated => {
-                let Ok(data) = serde_json::from_value::<neha::record::PluginUpdated>(event.data)
-                else {
-                    continue;
-                };
-                if event.command == Some(command_id) {
-                    touched.insert(data.plugin);
-                }
-                histories
-                    .entry(data.plugin)
-                    .or_default()
-                    .remember(&data.name, &data.servers);
-            }
-            EventKind::PluginRemoved => {
-                let Ok(data) = serde_json::from_value::<neha::record::PluginRemoved>(event.data)
-                else {
-                    continue;
-                };
-                if event.command == Some(command_id) {
-                    touched.insert(data.plugin);
-                }
-            }
-            _ => {}
-        }
-    }
-    Ok(touched
-        .into_iter()
-        .filter_map(|plugin| histories.remove(&plugin))
-        .collect())
-}
-
-/// Reads one removed package's complete cleanup history.
-///
-/// The CLI retries a cleanup that did not finish with a fresh command id, so it
-/// cannot name the command that removed the package; the package is what it can
-/// name. Every install or update under that stable id contributes the digests
-/// and servers a retry must clean.
-async fn removed_package(
-    context: &CommandContext<'_>,
-    plugin: Id,
-) -> Result<Option<RemovedPackage>, ApiError> {
-    let mut history: Option<RemovedPackage> = None;
-    let mut removed = false;
-    let events = context
-        .store
-        .reader()
-        .plugin_events(
-            &[
-                EventKind::PluginInstalled,
-                EventKind::PluginUpdated,
-                EventKind::PluginRemoved,
-            ],
-            Seq::ZERO,
-            None,
-        )
-        .await
-        .map_err(store_error)?;
-    for event in events {
-        match event.kind {
-            EventKind::PluginInstalled => {
-                let Ok(data) = serde_json::from_value::<neha::record::PluginInstalled>(event.data)
-                else {
-                    continue;
-                };
-                if data.plugin == plugin {
-                    history
-                        .get_or_insert_with(RemovedPackage::default)
-                        .remember(&data.name, &data.servers);
-                }
-            }
-            EventKind::PluginUpdated => {
-                let Ok(data) = serde_json::from_value::<neha::record::PluginUpdated>(event.data)
-                else {
-                    continue;
-                };
-                if data.plugin == plugin {
-                    history
-                        .get_or_insert_with(RemovedPackage::default)
-                        .remember(&data.name, &data.servers);
-                }
-            }
-            EventKind::PluginRemoved => {
-                let Ok(data) = serde_json::from_value::<neha::record::PluginRemoved>(event.data)
-                else {
-                    continue;
-                };
-                if data.plugin == plugin {
-                    removed = true;
-                }
-            }
-            _ => {}
-        }
-    }
-    Ok(if removed { history } else { None })
-}
-
-/// Removes what recorded removals took out of the record but not out of the
-/// Space: Vault credentials, reporting what could not be cleaned. Installed
-/// Package archives are immutable File store objects and are never deleted.
-///
-/// Every step is attempted even when one fails: the steps are idempotent, a
-/// retry finishes what is left, and one failure must not hide another. What
-/// failed is fixed text that never repeats a credential; the record already
-/// changed, so the caller answers success with that text rather than an error.
-async fn cleanup_removed_packages(
-    context: &CommandContext<'_>,
-    packages: &[RemovedPackage],
-) -> Vec<String> {
-    let mut failures = Vec::new();
-    let active: Option<ActiveServers> = context
-        .state
-        .read()
-        .map(|state| ActiveServers(state.mcps.iter().map(|view| view.server).collect()))
-        .ok();
-    let Some(active) = active else {
-        // Without the projection, no removed server can be told from an
-        // active one, so no credential is discarded.
-        failures.push("the Space's state could not be read to finish the cleanup".to_owned());
-        return failures;
-    };
-    let ActiveServers(active_servers) = active;
-    for package in packages {
-        for server in &package.servers {
-            if active_servers.contains(server) {
-                continue;
-            }
-            if context.secrets.discard_mcp_server(*server).await.is_err() {
-                failures.push("an MCP server's Vault credential could not be discarded".to_owned());
-            }
-        }
-    }
-    failures
-}
-
-/// Finishes the cleanup one command's recorded removals need, and reports what
-/// could not be finished.
-///
-/// A record that cannot be read is reported as a cleanup failure rather than a
-/// command error: the caller's append already changed the record.
-async fn finish_recorded_cleanup(context: &CommandContext<'_>, command_id: Id) -> Vec<String> {
-    let packages = match recorded_removals(context, command_id).await {
-        Ok(packages) => packages,
-        Err(_) => return vec!["the record could not be read to finish the cleanup".to_owned()],
-    };
-    cleanup_removed_packages(context, &packages).await
-}
-
 #[cfg(test)]
 mod tests {
     use super::super::fixtures::{TestSpace, account};
@@ -2627,45 +2379,5 @@ mod tests {
         assert_eq!(state.plugins.len(), 1);
         assert_eq!(state.plugins[0].digest, first.result["digest"]);
         assert_eq!(state.plugins[0].version.as_deref(), Some("1.0.0"));
-    }
-
-    #[tokio::test]
-    async fn replay_cleanup_keeps_an_active_servers_credentials() {
-        let space = TestSpace::open().await;
-        let admin = account(true);
-        let server = space
-            .connect_server(admin.id, "active", "https://mcp.example")
-            .await;
-        let user = Id::new();
-        space
-            .secrets
-            .store_mcp_credential(server, None, "space-token")
-            .await
-            .unwrap();
-        space
-            .secrets
-            .store_mcp_credential(server, Some(user), "user-token")
-            .await
-            .unwrap();
-        let removed = RemovedPackage {
-            servers: vec![server],
-            name: "old-package".to_owned(),
-        };
-
-        let failures = cleanup_removed_packages(&space.context(), &[removed]).await;
-
-        assert!(failures.is_empty(), "{failures:?}");
-        assert_eq!(
-            space.secrets.mcp_credential(server, None).await.unwrap(),
-            Some("space-token".to_owned())
-        );
-        assert_eq!(
-            space
-                .secrets
-                .mcp_credential(server, Some(user))
-                .await
-                .unwrap(),
-            Some("user-token".to_owned())
-        );
     }
 }

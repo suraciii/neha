@@ -118,20 +118,12 @@ where
     Ok(())
 }
 
-/// Removes a server and keeps the index a later cleanup reads.
+/// Removes a server and clears every Bot's enabled reference.
 pub(super) fn apply_removed<S: StateAccess>(
     state: &mut S,
     data: McpServerRemoved,
 ) -> Result<(), String> {
-    // Keep what a cleanup that names only the server needs before the view
-    // leaves. A removal of a server the projection does not hold leaves the
-    // index alone: a replay of the same removal is then idempotent, and a
-    // historical record's odd shape does not fail the whole projection.
-    if let Some(server) = state.mcp(&data.server) {
-        let name = server.name.clone();
-        let scope = server.scope;
-        let user = server.user;
-        state.insert_removed_mcp(data.server, RemovedMcpView { name, scope, user });
+    if state.mcp(&data.server).is_some() {
         state.remove_mcp(&data.server);
         state.update_bots_where(
             |_, bot| bot.mcps.contains(&data.server),
@@ -189,15 +181,6 @@ impl State {
     #[must_use]
     pub fn mcp_named(&self, name: &str) -> Option<&McpServerView> {
         self.mcps.iter().find(|view| view.name == name)
-    }
-
-    /// Returns what a removed MCP server was, when the record removed it.
-    ///
-    /// The entry exists only to finish a cleanup that names the server; it is
-    /// never how a server that is still connected is read.
-    #[must_use]
-    pub fn removed_mcp(&self, server: Id) -> Option<&RemovedMcpView> {
-        self.removed_mcps.get(&server)
     }
 
     /// Returns the MCP servers a Bot may call for this acting User.

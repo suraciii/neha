@@ -576,10 +576,6 @@ fn missing_security_fields_fail_closed_instead_of_widening_access() {
             EntityKindName::McpServer,
             json!({"entity":"mcp_server","server":id}),
         ),
-        (
-            EntityKindName::RemovedMcp,
-            json!({"entity":"removed_mcp","server":id}),
-        ),
         (EntityKindName::Skill, json!({"entity":"skill","id":id})),
     ] {
         assert!(
@@ -596,10 +592,6 @@ fn missing_security_fields_fail_closed_instead_of_widening_access() {
         (
             EntityKindName::McpServer,
             json!({"entity":"mcp_server","server":id,"scope":"space","user":bot}),
-        ),
-        (
-            EntityKindName::RemovedMcp,
-            json!({"entity":"removed_mcp","server":id,"scope":"user","user":null}),
         ),
         (
             EntityKindName::Skill,
@@ -620,10 +612,6 @@ fn missing_security_fields_fail_closed_instead_of_widening_access() {
         (
             EntityKindName::McpServer,
             json!({"entity":"mcp_server","server":id,"scope":"user","user":bot}),
-        ),
-        (
-            EntityKindName::RemovedMcp,
-            json!({"entity":"removed_mcp","server":id,"scope":"user","user":bot}),
         ),
         (
             EntityKindName::Skill,
@@ -696,12 +684,6 @@ fn every_entity_kind_round_trips_with_defaults_and_checks_its_identity() {
     roundtrip!(
         McpServer,
         McpServerDto,
-        json!({"server":server,"scope":"user","user":user}),
-        &server.to_string()
-    );
-    roundtrip!(
-        RemovedMcp,
-        RemovedMcpDto,
         json!({"server":server,"scope":"user","user":user}),
         &server.to_string()
     );

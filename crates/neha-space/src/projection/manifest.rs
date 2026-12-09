@@ -11,21 +11,19 @@ use crate::schema;
 /// The entity/projection writer manifest. Bump this whenever the entity kind
 /// catalog, DTO layout, or fifteen-table writer contract changes.
 ///
-/// Version 6 certifies the complete Hot-hydration entity DTO layout on top of
-/// version 5's Board Task blocking rules: `PageAclDto` carries `bot` and
-/// `read_only`, `GroupDto` carries `failed`, `ActiveRunDto` carries
-/// `thread_id`, attendance, handoff, usage ledger, and `app_context`,
-/// `ActionDto`/`StandingAdmissionDto` carry ordinals, active-run
-/// Approvals/Questions stay retained until Run completion, and Vault requests
-/// stay resident. Upgraded Spaces holding version 5 or earlier rebuild once
-/// from seq0 to populate the complete entity set.
+/// Version 7 removes `EntityKindName::RemovedMcp` (`removed_mcp`) from the
+/// entity kind catalog on top of version 6's Hot-hydration DTO layout, now
+/// that MCP credential deletion commits atomically with `McpServerRemoved`
+/// and `PluginRemoved` / `PluginUpdated`. Upgraded Spaces holding version 6
+/// or earlier rebuild projections once from seq0 so any historical
+/// `removed_mcp` entity rows are purged before serving.
 ///
 /// The manifest is a writer contract, not a rollout phase: a Space starts with
-/// version 6 as soon as its schema 38 expansion includes every additive
+/// version 7 as soon as its schema 38 expansion includes every additive
 /// projection table. The deferred v38 contract phase is separate and does not
-/// gate startup. An N-1 writer that meets version 6 refuses its own append and
+/// gate startup. An N-1 writer that meets version 7 refuses its own append and
 /// rebuilds from seq0, so a rolling restart after `--expand` is sufficient.
-pub(crate) const HOT_STATE_MANIFEST_VERSION: &str = "6";
+pub(crate) const HOT_STATE_MANIFEST_VERSION: &str = "7";
 
 /// The greatest authority schema version understood by the v37/1 writer.
 pub(crate) const MAX_AUTHORITY_KIND_VERSION: i64 = 36;
@@ -339,19 +337,27 @@ mod tests {
     }
 
     #[test]
-    fn a_manifest_four_writer_refuses_a_manifest_five_marker() {
+    fn a_manifest_six_writer_refuses_a_manifest_seven_marker() {
         let one = Seq::from_i64(1).unwrap();
         assert!(
-            validate_append_marker_at_version(Some("1"), Some("5"), one, "4").is_err(),
+            validate_append_marker_at_version(Some("1"), Some("7"), one, "6").is_err(),
             "the N-1 writer must refuse the append and rebuild"
         );
-        assert!(validate_append_marker_at_version(Some("1"), Some("4"), one, "4").is_ok());
+        assert!(validate_append_marker_at_version(Some("1"), Some("6"), one, "6").is_ok());
     }
 
     #[test]
     fn an_older_manifest_cannot_be_resigned_by_this_writer() {
         let one = Seq::from_i64(1).unwrap();
-        for manifest in [None, Some("1"), Some("2"), Some("3"), Some("4")] {
+        for manifest in [
+            None,
+            Some("1"),
+            Some("2"),
+            Some("3"),
+            Some("4"),
+            Some("5"),
+            Some("6"),
+        ] {
             assert!(
                 validate_append_marker(Some("1"), manifest, one).is_err(),
                 "{manifest:?}"

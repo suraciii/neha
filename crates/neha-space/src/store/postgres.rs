@@ -57,10 +57,11 @@ use super::read::{
 };
 use super::{
     AppendPlanner, AppendRequest, AppendResult, ApprovalRouting, CommandRecord, EventPage,
-    PageRouting, PlannedAppend, Projection, RawEvent, RawEventPage, ReadBackend, ReasoningRow,
-    ReasoningSummary, RecordBackend, Routing, RoutingIds, RunRouting, StoreError,
-    StoredPushSubscription, StoredReasoning, StoredRunMetadata, StoredSecret, StoredVaultValue,
-    TaskRouting, VaultValueWrite, thinking_level_from_text, thinking_level_to_text,
+    MemberQuotaWrite, PageRouting, PlannedAppend, Projection, QuotaPolicyWrite, RawEvent,
+    RawEventPage, ReadBackend, ReasoningRow, ReasoningSummary, RecordBackend, Routing, RoutingIds,
+    RunRouting, SecretWrite, StoreError, StoredPushSubscription, StoredReasoning,
+    StoredRunMetadata, StoredSecret, StoredVaultValue, TaskRouting, VaultValueWrite,
+    thinking_level_from_text, thinking_level_to_text,
 };
 
 const EVENTS: &str = "SELECT seq, kind, class, version, at, author, acting, command, data \
@@ -265,6 +266,7 @@ impl PostgresStore {
     }
 
     /// Stores one sealed auxiliary secret, replacing its previous value.
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) async fn put_secret(
         &self,
         name: String,
@@ -433,6 +435,7 @@ impl PostgresStore {
     }
 
     /// Removes one auxiliary secret.
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) async fn delete_secret(&self, name: String) -> Result<(), StoreError> {
         let _write = self.write_lock.lock().await;
         let _permit = self.semaphore.clone().acquire_owned().await.unwrap();
@@ -446,7 +449,10 @@ impl PostgresStore {
     }
 
     /// Removes every auxiliary secret whose name starts with `prefix`.
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) async fn delete_secrets(&self, prefix: String) -> Result<(), StoreError> {
+        let prefix_chars = i32::try_from(prefix.chars().count())
+            .map_err(|_| corrupt("secret prefix exceeds database range"))?;
         let _write = self.write_lock.lock().await;
         let _permit = self.semaphore.clone().acquire_owned().await.unwrap();
         let (mut transaction, _) = self.begin_write().await?;
@@ -454,7 +460,7 @@ impl PostgresStore {
             self.space_id,
             "DELETE FROM space_secrets WHERE substr(name, 1, ?) = ?",
         )
-        .bind(prefix.len() as i64)
+        .bind(prefix_chars)
         .bind(prefix)
         .execute(&mut *transaction)
         .await?;
@@ -962,6 +968,45 @@ impl PostgresStore {
                         .await?;
                 }
             }
+        }
+        let secret_updated_at = at.as_microseconds();
+        for write in request.secret_writes {
+            match write {
+                SecretWrite::Upsert { name, ciphertext } => {
+                    space_query(
+                        self.space_id,
+                        "INSERT INTO space_secrets (name, ciphertext, updated_at) VALUES (?, ?, ?) \
+                         ON CONFLICT(space_id, name) DO UPDATE SET ciphertext = excluded.ciphertext, \
+                         updated_at = excluded.updated_at",
+                    )
+                    .bind(name)
+                    .bind(ciphertext)
+                    .bind(secret_updated_at)
+                    .execute(&mut *transaction)
+                    .await?;
+                }
+                SecretWrite::Delete { name } => {
+                    space_query(self.space_id, "DELETE FROM space_secrets WHERE name = ?")
+                        .bind(name)
+                        .execute(&mut *transaction)
+                        .await?;
+                }
+                SecretWrite::DeletePrefix { prefix } => {
+                    let prefix_chars = i32::try_from(prefix.chars().count())
+                        .map_err(|_| corrupt("secret prefix exceeds database range"))?;
+                    space_query(
+                        self.space_id,
+                        "DELETE FROM space_secrets WHERE substr(name, 1, ?) = ?",
+                    )
+                    .bind(prefix_chars)
+                    .bind(prefix)
+                    .execute(&mut *transaction)
+                    .await?;
+                }
+            }
+        }
+        if let Some(write) = request.quota_policy_write {
+            apply_postgres_quota_policy_write(&mut transaction, self.space_id, write).await?;
         }
 
         if let Some(plan) = &plan {
@@ -5212,6 +5257,7 @@ impl PostgresStore {
         })
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     async fn set_quota_policy_inner(
         &self,
         policy: crate::billing::StoredQuotaPolicy,
@@ -5243,6 +5289,58 @@ impl PostgresStore {
         .await?;
         tx.commit().await?;
         Ok(())
+    }
+
+    async fn set_quota_policy_with_command_inner(
+        &self,
+        write: QuotaPolicyWrite,
+        command: Id,
+        fingerprint: String,
+        result: serde_json::Value,
+    ) -> Result<Option<CommandRecord>, StoreError> {
+        #[cfg(feature = "test-support")]
+        let refuse_before_commit =
+            if let Ok(mut refused) = self.refused_appends_before_commit.lock() {
+                refused
+                    .iter()
+                    .position(|prefix| fingerprint.starts_with(prefix.as_str()))
+                    .map(|index| refused.remove(index))
+                    .is_some()
+            } else {
+                false
+            };
+        #[cfg(not(feature = "test-support"))]
+        let refuse_before_commit = false;
+
+        let _write = self.write_lock.lock().await;
+        let _permit = self.semaphore.clone().acquire_owned().await.unwrap();
+        let (mut tx, _) = self.begin_write().await?;
+        if let Some(record) = read_command(&mut tx, self.space_id, command).await? {
+            if record.fingerprint != fingerprint {
+                return Err(StoreError::IdempotencyConflict(command));
+            }
+            tx.commit().await?;
+            return Ok(Some(record));
+        }
+        apply_postgres_quota_policy_write(&mut tx, self.space_id, write).await?;
+        let stored = serde_json::to_string(&result).map_err(|_| corrupt("command result"))?;
+        space_query(
+            self.space_id,
+            "INSERT INTO commands (command_id, fingerprint, first_seq, last_seq, result) \
+             VALUES (?, ?, 0, 0, ?)",
+        )
+        .bind(command.to_string())
+        .bind(fingerprint)
+        .bind(stored)
+        .execute(&mut *tx)
+        .await?;
+        if refuse_before_commit {
+            return Err(StoreError::Corrupt(
+                "a test refused this append before commit".to_owned(),
+            ));
+        }
+        tx.commit().await?;
+        Ok(None)
     }
 
     async fn member_quotas_inner(
@@ -5283,6 +5381,7 @@ impl PostgresStore {
         Ok(out)
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     async fn set_member_quota_inner(
         &self,
         quota: crate::billing::StoredMemberQuota,
@@ -5290,52 +5389,77 @@ impl PostgresStore {
         let _write = self.write_lock.lock().await;
         let _permit = self.semaphore.clone().acquire_owned().await.unwrap();
         let (mut tx, _) = self.begin_write().await?;
-        let mode_str = match quota.mode {
-            neha::surface::MemberQuotaMode::Default => "default",
-            neha::surface::MemberQuotaMode::Unlimited => "unlimited",
-            neha::surface::MemberQuotaMode::Custom => "custom",
-        };
-        space_raw_query(
+        apply_postgres_member_quota_write(&mut tx, self.space_id, MemberQuotaWrite::Upsert(quota))
+            .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    async fn delete_member_quota_inner(&self, user: Id) -> Result<(), StoreError> {
+        let _write = self.write_lock.lock().await;
+        let _permit = self.semaphore.clone().acquire_owned().await.unwrap();
+        let (mut tx, _) = self.begin_write().await?;
+        apply_postgres_member_quota_write(
+            &mut tx,
             self.space_id,
-            "INSERT INTO space_member_quotas (\
-             space_id, user_id, mode, monthly_limit_micro_usd, updated_at, updated_by\
-             ) VALUES ($1, $2, $3, $4, $5, $6) \
-             ON CONFLICT(space_id, user_id) DO UPDATE SET \
-             mode = EXCLUDED.mode, \
-             monthly_limit_micro_usd = EXCLUDED.monthly_limit_micro_usd, \
-             updated_at = EXCLUDED.updated_at, \
-             updated_by = EXCLUDED.updated_by",
+            MemberQuotaWrite::Delete { user },
         )
-        .bind(self.space_id.as_uuid())
-        .bind(quota.user_id.to_string())
-        .bind(mode_str)
-        .bind(
-            quota
-                .monthly_limit_micro_usd
-                .map(|v| i64::try_from(v).unwrap_or(i64::MAX)),
-        )
-        .bind(quota.updated_at)
-        .bind(quota.updated_by.to_string())
-        .execute(&mut *tx)
         .await?;
         tx.commit().await?;
         Ok(())
     }
 
-    async fn delete_member_quota_inner(&self, user: Id) -> Result<(), StoreError> {
+    async fn set_member_quota_with_command_inner(
+        &self,
+        write: MemberQuotaWrite,
+        command: Id,
+        fingerprint: String,
+        result: serde_json::Value,
+    ) -> Result<Option<CommandRecord>, StoreError> {
+        #[cfg(feature = "test-support")]
+        let refuse_before_commit =
+            if let Ok(mut refused) = self.refused_appends_before_commit.lock() {
+                refused
+                    .iter()
+                    .position(|prefix| fingerprint.starts_with(prefix.as_str()))
+                    .map(|index| refused.remove(index))
+                    .is_some()
+            } else {
+                false
+            };
+        #[cfg(not(feature = "test-support"))]
+        let refuse_before_commit = false;
+
         let _write = self.write_lock.lock().await;
         let _permit = self.semaphore.clone().acquire_owned().await.unwrap();
         let (mut tx, _) = self.begin_write().await?;
-        space_raw_query(
+        if let Some(record) = read_command(&mut tx, self.space_id, command).await? {
+            if record.fingerprint != fingerprint {
+                return Err(StoreError::IdempotencyConflict(command));
+            }
+            tx.commit().await?;
+            return Ok(Some(record));
+        }
+        apply_postgres_member_quota_write(&mut tx, self.space_id, write).await?;
+        let stored = serde_json::to_string(&result).map_err(|_| corrupt("command result"))?;
+        space_query(
             self.space_id,
-            "DELETE FROM space_member_quotas WHERE space_id = $1 AND user_id = $2",
+            "INSERT INTO commands (command_id, fingerprint, first_seq, last_seq, result) \
+             VALUES (?, ?, 0, 0, ?)",
         )
-        .bind(self.space_id.as_uuid())
-        .bind(user.to_string())
+        .bind(command.to_string())
+        .bind(fingerprint)
+        .bind(stored)
         .execute(&mut *tx)
         .await?;
+        if refuse_before_commit {
+            return Err(StoreError::Corrupt(
+                "a test refused this append before commit".to_owned(),
+            ));
+        }
         tx.commit().await?;
-        Ok(())
+        Ok(None)
     }
 
     async fn unsynced_deployment_usage_inner(
@@ -5440,6 +5564,126 @@ fn decode_pg_usage_row(
     })
 }
 
+async fn apply_postgres_quota_policy_write(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    space_id: Id,
+    write: QuotaPolicyWrite,
+) -> Result<(), StoreError> {
+    match write {
+        QuotaPolicyWrite::ClearDefaultDeploymentModel {
+            updated_at,
+            updated_by,
+        } => {
+            space_raw_query(
+                space_id,
+                "UPDATE space_quota_policy \
+                 SET default_deployment_model = NULL, updated_at = $2, updated_by = $3 \
+                 WHERE space_id = $1 AND policy_key = 'default' AND default_deployment_model IS NOT NULL",
+            )
+            .bind(space_id.as_uuid())
+            .bind(updated_at)
+            .bind(updated_by.map(|id| id.to_string()))
+            .execute(&mut **tx)
+            .await?;
+        }
+        QuotaPolicyWrite::SetDefaultDeploymentModel {
+            model,
+            updated_at,
+            updated_by,
+        } => {
+            space_raw_query(
+                space_id,
+                "INSERT INTO space_quota_policy (\
+                 space_id, policy_key, default_monthly_limit_micro_usd, default_deployment_model, updated_at, updated_by\
+                 ) VALUES ($1, 'default', NULL, $2, $3, $4) \
+                 ON CONFLICT(space_id, policy_key) DO UPDATE SET \
+                 default_deployment_model = EXCLUDED.default_deployment_model, \
+                 updated_at = EXCLUDED.updated_at, \
+                 updated_by = EXCLUDED.updated_by",
+            )
+            .bind(space_id.as_uuid())
+            .bind(model.to_string())
+            .bind(updated_at)
+            .bind(updated_by.map(|id| id.to_string()))
+            .execute(&mut **tx)
+            .await?;
+        }
+        QuotaPolicyWrite::SetDefaultMonthlyLimit {
+            monthly_limit_micro_usd,
+            updated_at,
+            updated_by,
+        } => {
+            space_raw_query(
+                space_id,
+                "INSERT INTO space_quota_policy (\
+                 space_id, policy_key, default_monthly_limit_micro_usd, default_deployment_model, updated_at, updated_by\
+                 ) VALUES ($1, 'default', $2, NULL, $3, $4) \
+                 ON CONFLICT(space_id, policy_key) DO UPDATE SET \
+                 default_monthly_limit_micro_usd = EXCLUDED.default_monthly_limit_micro_usd, \
+                 updated_at = EXCLUDED.updated_at, \
+                 updated_by = EXCLUDED.updated_by",
+            )
+            .bind(space_id.as_uuid())
+            .bind(monthly_limit_micro_usd.map(|v| i64::try_from(v).unwrap_or(i64::MAX)))
+            .bind(updated_at)
+            .bind(updated_by.map(|id| id.to_string()))
+            .execute(&mut **tx)
+            .await?;
+        }
+    }
+    Ok(())
+}
+
+async fn apply_postgres_member_quota_write(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    space_id: Id,
+    write: MemberQuotaWrite,
+) -> Result<(), StoreError> {
+    match write {
+        MemberQuotaWrite::Upsert(quota) => {
+            let mode_str = match quota.mode {
+                neha::surface::MemberQuotaMode::Default => "default",
+                neha::surface::MemberQuotaMode::Unlimited => "unlimited",
+                neha::surface::MemberQuotaMode::Custom => "custom",
+            };
+            space_raw_query(
+                space_id,
+                "INSERT INTO space_member_quotas (\
+                 space_id, user_id, mode, monthly_limit_micro_usd, updated_at, updated_by\
+                 ) VALUES ($1, $2, $3, $4, $5, $6) \
+                 ON CONFLICT(space_id, user_id) DO UPDATE SET \
+                 mode = EXCLUDED.mode, \
+                 monthly_limit_micro_usd = EXCLUDED.monthly_limit_micro_usd, \
+                 updated_at = EXCLUDED.updated_at, \
+                 updated_by = EXCLUDED.updated_by",
+            )
+            .bind(space_id.as_uuid())
+            .bind(quota.user_id.to_string())
+            .bind(mode_str)
+            .bind(
+                quota
+                    .monthly_limit_micro_usd
+                    .map(|v| i64::try_from(v).unwrap_or(i64::MAX)),
+            )
+            .bind(quota.updated_at)
+            .bind(quota.updated_by.to_string())
+            .execute(&mut **tx)
+            .await?;
+        }
+        MemberQuotaWrite::Delete { user } => {
+            space_raw_query(
+                space_id,
+                "DELETE FROM space_member_quotas WHERE space_id = $1 AND user_id = $2",
+            )
+            .bind(space_id.as_uuid())
+            .bind(user.to_string())
+            .execute(&mut **tx)
+            .await?;
+        }
+    }
+    Ok(())
+}
+
 impl RecordBackend for PostgresStore {
     fn reader(&self) -> Arc<dyn ReadBackend> {
         Arc::new(PostgresReader {
@@ -5464,6 +5708,7 @@ impl RecordBackend for PostgresStore {
         Some(self.space_lease())
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     fn put_secret(
         &self,
         name: String,
@@ -5514,10 +5759,12 @@ impl RecordBackend for PostgresStore {
         Box::pin(self.get_or_create_secret(name, ciphertext))
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     fn delete_secret(&self, name: String) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(self.delete_secret(name))
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     fn delete_secrets(&self, prefix: String) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(self.delete_secrets(prefix))
     }
@@ -5677,25 +5924,46 @@ impl RecordBackend for PostgresStore {
     fn quota_policy(&self) -> BoxFuture<'_, Result<crate::billing::StoredQuotaPolicy, StoreError>> {
         Box::pin(self.quota_policy_inner())
     }
+    #[cfg(any(test, feature = "test-support"))]
     fn set_quota_policy(
         &self,
         policy: crate::billing::StoredQuotaPolicy,
     ) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(self.set_quota_policy_inner(policy))
     }
+    fn set_quota_policy_with_command(
+        &self,
+        write: QuotaPolicyWrite,
+        command: Id,
+        fingerprint: String,
+        result: serde_json::Value,
+    ) -> BoxFuture<'_, Result<Option<CommandRecord>, StoreError>> {
+        Box::pin(self.set_quota_policy_with_command_inner(write, command, fingerprint, result))
+    }
     fn member_quotas(
         &self,
     ) -> BoxFuture<'_, Result<Vec<crate::billing::StoredMemberQuota>, StoreError>> {
         Box::pin(self.member_quotas_inner())
     }
+    #[cfg(any(test, feature = "test-support"))]
     fn set_member_quota(
         &self,
         quota: crate::billing::StoredMemberQuota,
     ) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(self.set_member_quota_inner(quota))
     }
+    #[cfg(any(test, feature = "test-support"))]
     fn delete_member_quota(&self, user: Id) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(self.delete_member_quota_inner(user))
+    }
+    fn set_member_quota_with_command(
+        &self,
+        write: MemberQuotaWrite,
+        command: Id,
+        fingerprint: String,
+        result: serde_json::Value,
+    ) -> BoxFuture<'_, Result<Option<CommandRecord>, StoreError>> {
+        Box::pin(self.set_member_quota_with_command_inner(write, command, fingerprint, result))
     }
     fn unsynced_deployment_usage(
         &self,

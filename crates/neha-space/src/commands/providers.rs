@@ -17,12 +17,12 @@ use serde_json::{Value, json};
 use crate::identity::Account;
 use crate::server::{ApiError, DeploymentModelCatalog};
 use crate::state::{ModelView, ProviderView, State};
-use crate::store::CommandRecord;
+use crate::store::{AppendRequest, CommandRecord, QuotaPolicyWrite};
 
 use super::provider_metadata::{ensure_event_fits, recorded_model_view};
 use super::{
-    CommandContext, Outcome, append, ensure_primary_bot, existing, existing_outcome, json_error,
-    recorded_outcome, store_error,
+    CommandContext, Outcome, append_request, append_with_secrets, ensure_primary_bot, existing,
+    existing_outcome, json_error, recorded_outcome, store_error,
 };
 
 /// Checks whether `account` may modify `provider` (`owner` for Personal, Admin for Space).
@@ -324,23 +324,9 @@ pub(super) async fn provider_update(
     if arguments.api_key.trim().is_empty() {
         return Err(ApiError::invalid_argument("a Provider key cannot be empty"));
     }
-    // The append decides whether the replacement lands. Keep the key that
-    // worked until it commits, and put it back when it does not. A stored key
-    // that exists but cannot be opened refuses the write: reading it as "no
-    // key" would let the rollback delete a key the Admin still needs.
-    let previous = match context.secrets.provider_key(arguments.provider).await {
-        Ok(key) => Some(key),
-        Err(crate::secrets::SecretsError::NotFound) => None,
-        Err(_) => return Err(ApiError::internal("cannot read the Provider key")),
-    };
-    // Store the key and append its event as one step under the commit lock: a
-    // queued Run must see either the old key or the recorded new one, never a
-    // replacement whose event later fails to land.
-    let _commit = context.provider_commit.lock().await;
-    context
+    let secret_write = context
         .secrets
-        .store_provider_key(arguments.provider, &arguments.api_key)
-        .await
+        .seal_provider_key_write(arguments.provider, &arguments.api_key)
         .map_err(|_| ApiError::internal("cannot store the Provider key"))?;
     let mut data = json!({"provider": arguments.provider});
     let mut result = json!({"provider": arguments.provider});
@@ -353,41 +339,20 @@ pub(super) async fn provider_update(
         Author::User(account.id),
         data,
     );
-    let appended = match append(
+    // Commit the sealed key and its event in one transaction under the commit
+    // lock: a queued Run sees either the old key or the recorded new one.
+    let _commit = context.provider_commit.lock().await;
+    let appended = append_with_secrets(
         context.store,
         context.state,
         command_id,
         fingerprint,
         vec![draft],
         Some(result.clone()),
-        None,
+        vec![secret_write],
     )
-    .await
-    {
-        Ok(appended) => appended,
-        Err(error) => {
-            // The record did not change, so the key that worked before this
-            // command must not stay replaced by the one it wrote.
-            match previous {
-                Some(previous) => {
-                    let _ = context
-                        .secrets
-                        .store_provider_key(arguments.provider, &previous)
-                        .await;
-                }
-                None => {
-                    context
-                        .secrets
-                        .discard_provider_key(arguments.provider)
-                        .await
-                }
-            }
-            return Err(error);
-        }
-    };
+    .await?;
     if appended.existing {
-        // Another execution recorded this command; the key it stored is the
-        // one the record names, so it stays.
         return recorded_outcome(context.store, command_id).await;
     }
 
@@ -436,8 +401,12 @@ pub(super) async fn provider_remove(
         data["owner"] = json!(owner);
         result["owner"] = json!(owner);
     }
+    let secret_write = context
+        .secrets
+        .delete_provider_key_write(provider)
+        .map_err(|_| ApiError::internal("cannot remove the Provider key"))?;
     let _commit = context.provider_commit.lock().await;
-    let appended = append(
+    let appended = append_with_secrets(
         context.store,
         context.state,
         command_id,
@@ -448,16 +417,12 @@ pub(super) async fn provider_remove(
             data,
         )],
         Some(result.clone()),
-        None,
+        vec![secret_write],
     )
     .await?;
     if appended.existing {
         return recorded_outcome(context.store, command_id).await;
     }
-    // The event is the removal: the key of a Provider the record no longer
-    // holds leaves only once that removal is recorded, so a refusal above or a
-    // failed append never loses it.
-    context.secrets.discard_provider_key(provider).await;
 
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),
@@ -537,21 +502,7 @@ pub(super) async fn model_default(
                 "models": models,
                 "default_model": model,
             });
-            let _commit = context.provider_commit.lock().await;
-            let mut policy = context.store.quota_policy().await.map_err(store_error)?;
-            if policy.default_deployment_model.is_some() {
-                policy.default_deployment_model = None;
-                policy.updated_at = context.expiry.clock().now().as_microseconds();
-                policy.updated_by = Some(account.id);
-                context
-                    .store
-                    .set_quota_policy(&policy)
-                    .await
-                    .map_err(store_error)?;
-            }
-            let appended = append(
-                context.store,
-                context.state,
+            let request = AppendRequest::new(
                 command_id,
                 fingerprint,
                 vec![EventDraft::new(
@@ -559,10 +510,14 @@ pub(super) async fn model_default(
                     Author::User(account.id),
                     data,
                 )],
-                Some(result.clone()),
-                None,
             )
-            .await?;
+            .with_result(result.clone())
+            .with_quota_policy_write(QuotaPolicyWrite::ClearDefaultDeploymentModel {
+                updated_at: context.expiry.clock().now().as_microseconds(),
+                updated_by: Some(account.id),
+            });
+            let _commit = context.provider_commit.lock().await;
+            let appended = append_request(context.store, context.state, request).await?;
             if appended.existing {
                 return recorded_outcome(context.store, command_id).await;
             }
@@ -580,25 +535,24 @@ pub(super) async fn model_default(
                 .and_then(|catalog| catalog.models.iter().find(|view| view.id == model))
                 .ok_or_else(|| ApiError::not_found("no such Model"))?;
             check_default_model(selected)?;
-            let mut policy = context.store.quota_policy().await.map_err(store_error)?;
-            policy.default_deployment_model = Some(model);
-            policy.updated_at = context.expiry.clock().now().as_microseconds();
-            policy.updated_by = Some(account.id);
-            context
-                .store
-                .set_quota_policy(&policy)
-                .await
-                .map_err(store_error)?;
             let result = json!({
                 "provider": selected.provider,
                 "default_model": model,
                 "scope": selected.scope,
             });
-            context
+            let write = QuotaPolicyWrite::SetDefaultDeploymentModel {
+                model,
+                updated_at: context.expiry.clock().now().as_microseconds(),
+                updated_by: Some(account.id),
+            };
+            if let Some(record) = context
                 .store
-                .record_command_result(command_id, fingerprint, result.clone())
+                .set_quota_policy_with_command(write, command_id, fingerprint, result.clone())
                 .await
-                .map_err(store_error)?;
+                .map_err(store_error)?
+            {
+                return existing_outcome(context.store, command_id, record).await;
+            }
             Outcome {
                 committed: None,
                 result,

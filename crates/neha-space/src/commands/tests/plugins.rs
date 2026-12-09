@@ -3134,7 +3134,7 @@ async fn an_old_package_without_source_identity_rebuilds_components() {
 
 #[cfg(target_os = "linux")]
 #[tokio::test]
-async fn a_new_command_retry_and_uninstall_clean_the_packages_full_credential_history() {
+async fn upgrade_and_uninstall_remove_replaced_server_credentials_atomically() {
     let mut space = TestSpace::open().await;
     let admin = account(true);
     let (plugin, old_server, package) = install_one_server_package(&mut space, admin.id).await;
@@ -3148,17 +3148,51 @@ async fn a_new_command_retry_and_uninstall_clean_the_packages_full_credential_hi
     write_upgrade_package_source(&space, "2.0.0", json!({}), &[]);
     let context = space.context();
     let source = package.display().to_string();
+
+    // If the upgrade append fails before commit, BOTH the v1 package and the
+    // old server's credential stay intact.
+    let before_upgrade = space.store.last_seq().await.unwrap();
+    space
+        .store
+        .refuse_next_append_before_commit_for_test("upgrade:rollback");
+    let failed = refused(
+        super::super::plugin_install(
+            &context,
+            &admin,
+            Id::new(),
+            "upgrade:rollback".to_owned(),
+            source.clone(),
+            None,
+        )
+        .await,
+    );
+    assert_eq!(failed.code(), ErrorCode::Internal);
+    assert_eq!(space.store.last_seq().await.unwrap(), before_upgrade);
+    assert_eq!(
+        space
+            .secrets
+            .mcp_credential(old_server, None)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("old-token")
+    );
+    assert!(space.state.read().unwrap().mcp(old_server).is_some());
+
+    // Committing the upgrade removes the old server and its credential in one
+    // transaction while keeping the immutable archive.
     let upgraded = super::super::plugin_install(
         &context,
         &admin,
         Id::new(),
         "upgrade".to_owned(),
-        source.clone(),
+        source,
         None,
     )
     .await
     .unwrap();
     assert_eq!(upgraded.result["plugin"], json!(plugin));
+    assert!(upgraded.result.get("cleanup").is_none());
     assert_eq!(
         space.blobs.get_plugin_archive(&old_digest).await.unwrap(),
         old_archive
@@ -3178,52 +3212,6 @@ async fn a_new_command_retry_and_uninstall_clean_the_packages_full_credential_hi
         .await
         .unwrap();
 
-    // Simulate a cleanup that stopped after the upgrade commit. A fresh
-    // command id installing the same bytes must still find the old server in
-    // the stable plugin id's history.
-    space
-        .secrets
-        .store_mcp_credential(old_server, None, "old-token")
-        .await
-        .unwrap();
-    let retry = super::super::plugin_install(
-        &context,
-        &admin,
-        Id::new(),
-        "retry-new-command".to_owned(),
-        source,
-        None,
-    )
-    .await
-    .unwrap();
-    assert_eq!(retry.result["plugin"], json!(plugin));
-    assert_eq!(
-        space.blobs.get_plugin_archive(&old_digest).await.unwrap(),
-        old_archive
-    );
-    assert_eq!(
-        space
-            .secrets
-            .mcp_credential(old_server, None)
-            .await
-            .unwrap(),
-        None
-    );
-    assert_eq!(
-        space
-            .blobs
-            .get_plugin_archive(&current_digest)
-            .await
-            .unwrap(),
-        current_archive
-    );
-
-    // Uninstall reads the same complete history, not only the latest update.
-    space
-        .secrets
-        .store_mcp_credential(old_server, None, "old-token")
-        .await
-        .unwrap();
     super::super::plugin_remove(&context, &admin, Id::new(), "remove".to_owned(), plugin)
         .await
         .unwrap();
@@ -3238,14 +3226,6 @@ async fn a_new_command_retry_and_uninstall_clean_the_packages_full_credential_hi
             .await
             .unwrap(),
         current_archive
-    );
-    assert_eq!(
-        space
-            .secrets
-            .mcp_credential(old_server, None)
-            .await
-            .unwrap(),
-        None
     );
 }
 
@@ -3852,9 +3832,10 @@ async fn a_failed_archive_write_leaves_no_record_and_a_retry_installs() {
 }
 
 #[tokio::test]
-async fn a_replayed_removal_finishes_the_cleanup_it_recorded() {
+async fn plugin_remove_commits_and_rolls_back_package_and_credentials_atomically() {
     let space = TestSpace::open().await;
     let admin = account(true);
+    let user = account(false);
     let (plugin, digest, server) = space.install_package_with_server(admin.id, "reports").await;
     space
         .blobs
@@ -3866,93 +3847,114 @@ async fn a_replayed_removal_finishes_the_cleanup_it_recorded() {
         .store_mcp_credential(server, None, "space-token")
         .await
         .unwrap();
-    // A removal that wrote its event and answer but stopped before it
-    // cleaned the Vault: begin from what the record holds.
-    let command = Id::new();
-    let result = json!({"plugin": plugin, "name": "reports", "user": admin.id});
     space
-        .record(
-            command,
-            "remove",
-            vec![EventDraft::new(
-                EventKind::PluginRemoved,
-                Author::User(admin.id),
-                json!({"plugin": plugin}),
-            )],
-            result.clone(),
-        )
-        .await;
+        .secrets
+        .store_mcp_credential(server, Some(user.id), "user-token")
+        .await
+        .unwrap();
 
     let context = space.context();
-    let replayed =
-        super::super::plugin_remove(&context, &admin, command, "remove".to_owned(), plugin)
+    let cursor = space.store.last_seq().await.unwrap();
+    // An append failure before commit leaves BOTH the installed package and
+    // its server credentials untouched.
+    space
+        .store
+        .refuse_next_append_before_commit_for_test("plugin-remove:rollback");
+    let failed = refused(
+        super::super::plugin_remove(
+            &context,
+            &admin,
+            Id::new(),
+            "plugin-remove:rollback".to_owned(),
+            plugin,
+        )
+        .await,
+    );
+    assert_eq!(failed.code(), ErrorCode::Internal);
+    assert_eq!(space.store.last_seq().await.unwrap(), cursor);
+    assert_eq!(space.state.read().unwrap().plugins.len(), 1);
+    assert_eq!(
+        space
+            .secrets
+            .mcp_credential(server, None)
             .await
-            .unwrap();
+            .unwrap()
+            .as_deref(),
+        Some("space-token")
+    );
+    assert_eq!(
+        space
+            .secrets
+            .mcp_credential(server, Some(user.id))
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("user-token")
+    );
 
-    assert_eq!(replayed.result, result, "the recorded answer is the answer");
-    assert!(replayed.events.is_empty(), "a replay appends nothing");
+    // A successful removal deletes the package and every server credential in
+    // one transaction and keeps the immutable archive.
+    let command = Id::new();
+    let removed = super::super::plugin_remove(
+        &context,
+        &admin,
+        command,
+        "plugin-remove:ok".to_owned(),
+        plugin,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        removed.result,
+        json!({"plugin": plugin, "name": "reports", "user": admin.id})
+    );
+    assert!(removed.result.get("cleanup").is_none());
+    assert_eq!(removed.events.len(), 1);
+    assert!(space.state.read().unwrap().plugins.is_empty());
     assert_eq!(
         space.secrets.mcp_credential(server, None).await.unwrap(),
-        None,
-        "the Vault credential of a removed server leaves"
+        None
+    );
+    assert_eq!(
+        space
+            .secrets
+            .mcp_credential(server, Some(user.id))
+            .await
+            .unwrap(),
+        None
     );
     assert_eq!(
         space.blobs.get_plugin_archive(&digest).await.unwrap(),
-        b"archive",
-        "the immutable package archive stays in the File store"
+        b"archive"
     );
-}
 
-#[tokio::test]
-async fn a_replay_warns_again_while_the_cleanup_still_fails() {
-    let space = TestSpace::open().await;
-    let admin = account(true);
-    let (plugin, _digest, _server) = space.install_package_with_server(admin.id, "reports").await;
-    // The Vault cannot discard the credential while its table is unavailable.
-    space.block_secrets().await;
+    // Replaying the same command id returns the recorded answer cleanly.
+    let after = space.store.last_seq().await.unwrap();
+    let replayed = super::super::plugin_remove(
+        &context,
+        &admin,
+        command,
+        "plugin-remove:ok".to_owned(),
+        plugin,
+    )
+    .await
+    .unwrap();
+    assert_eq!(replayed.result, removed.result);
+    assert!(replayed.events.is_empty());
+    assert_eq!(space.store.last_seq().await.unwrap(), after);
 
-    // A removal whose recorded answer already warned about its cleanup.
-    let command = Id::new();
-    let recorded = json!({
-        "plugin": plugin,
-        "name": "reports",
-        "user": admin.id,
-        "cleanup": "incomplete: an earlier attempt",
-    });
-    space
-        .record(
-            command,
-            "remove",
-            vec![EventDraft::new(
-                EventKind::PluginRemoved,
-                Author::User(admin.id),
-                json!({"plugin": plugin}),
-            )],
-            recorded.clone(),
+    // A fresh command id for an already-removed package returns NotFound.
+    let missing = refused(
+        super::super::plugin_remove(
+            &context,
+            &admin,
+            Id::new(),
+            "plugin-remove:missing".to_owned(),
+            plugin,
         )
-        .await;
-    let context = space.context();
-
-    // The replay answers what the record holds, and warns again while the
-    // cleanup still does not finish.
-    let replayed =
-        super::super::plugin_remove(&context, &admin, command, "remove".to_owned(), plugin)
-            .await
-            .unwrap();
-    assert!(replayed.events.is_empty(), "a replay appends nothing");
-    assert_eq!(
-        replayed.result["cleanup"],
-        json!("incomplete: an MCP server's Vault credential could not be discarded")
+        .await,
     );
-
-    // Once the cleanup finishes, the recorded answer is the answer.
-    space.unblock_secrets().await;
-    let replayed =
-        super::super::plugin_remove(&context, &admin, command, "remove".to_owned(), plugin)
-            .await
-            .unwrap();
-    assert_eq!(replayed.result, recorded);
-    assert!(replayed.events.is_empty(), "a replay appends nothing");
+    assert_eq!(missing.code(), ErrorCode::NotFound);
 }
 
 #[cfg(target_os = "linux")]
@@ -4048,78 +4050,9 @@ async fn a_replayed_removal_keeps_a_later_installation_of_the_same_bytes() {
     }
 }
 
-#[tokio::test]
-async fn a_removal_reports_a_credential_it_could_not_discard() {
-    let space = TestSpace::open().await;
-    let admin = account(true);
-    let (plugin, digest, server) = space.install_package_with_server(admin.id, "reports").await;
-    space
-        .blobs
-        .put_plugin_archive(&digest, b"archive")
-        .await
-        .unwrap();
-    // The Vault cannot discard the credential while its table is unavailable.
-    // The stored value is one no answer may repeat.
-    let credential = "space-token";
-    space
-        .secrets
-        .store_mcp_credential(server, None, credential)
-        .await
-        .unwrap();
-    space.block_secrets().await;
-
-    let context = space.context();
-    let command = Id::new();
-    // The record changes, so the removal answers; the cleanup it could not
-    // finish is named in the answer instead of turning it into an error.
-    let removed =
-        super::super::plugin_remove(&context, &admin, command, "remove".to_owned(), plugin)
-            .await
-            .expect("a cleanup that does not finish does not suppress the committed removal");
-
-    assert_eq!(removed.result["plugin"], json!(plugin));
-    assert_eq!(removed.result["name"], json!("reports"));
-    assert_eq!(removed.result["user"], json!(admin.id));
-    assert_eq!(
-        removed.result["cleanup"],
-        json!("incomplete: an MCP server's Vault credential could not be discarded"),
-        "the answer names the cleanup it still owes"
-    );
-    assert!(
-        !removed.result.to_string().contains(credential),
-        "the warning never repeats a credential"
-    );
-    assert!(removed.committed.is_some());
-    assert_eq!(
-        removed.events.len(),
-        1,
-        "the committed removal is not suppressed by the cleanup"
-    );
-    assert_eq!(
-        space.blobs.get_plugin_archive(&digest).await.unwrap(),
-        b"archive"
-    );
-
-    // Once the obstacle is gone, a replay finishes the cleanup and answers
-    // what the record holds.
-    space.unblock_secrets().await;
-    let cursor = space.store.last_seq().await.unwrap();
-    let replayed =
-        super::super::plugin_remove(&context, &admin, command, "remove".to_owned(), plugin)
-            .await
-            .unwrap();
-    assert_eq!(
-        replayed.result,
-        json!({"plugin": plugin, "name": "reports", "user": admin.id}),
-        "the recorded answer is the answer"
-    );
-    assert!(replayed.events.is_empty(), "a replay appends nothing");
-    assert_eq!(space.store.last_seq().await.unwrap(), cursor);
-}
-
 #[cfg(target_os = "linux")]
 #[tokio::test]
-async fn a_replayed_install_finishes_the_replaced_packages_cleanup() {
+async fn replaying_a_replacing_install_keeps_archives_and_preserves_clean_state() {
     let mut space = TestSpace::open().await;
     let package = write_package_source(&space, "1.2.0");
     let sources = vec![format!("{}/", package.parent().unwrap().display())];
@@ -4146,8 +4079,14 @@ async fn a_replayed_install_finishes_the_replaced_packages_cleanup() {
     let first_server: Id =
         serde_json::from_value(first.result["servers"][0]["server"].clone()).unwrap();
     let first_archive = space.blobs.get_plugin_archive(&first_digest).await.unwrap();
+    space
+        .secrets
+        .store_mcp_credential(first_server, None, "old-token")
+        .await
+        .unwrap();
 
-    // A new version replaces the package under that name.
+    // A new version replaces the package under that name and atomically drops
+    // the removed server's credential.
     write_package_source(&space, "2.0.0");
     std::fs::write(
         package.join("mcp.json"),
@@ -4169,129 +4108,16 @@ async fn a_replayed_install_finishes_the_replaced_packages_cleanup() {
         .await
         .unwrap();
     assert_eq!(second.result["servers"], json!([]));
-    assert_eq!(
-        space.blobs.get_plugin_archive(&first_digest).await.unwrap(),
-        first_archive
-    );
-
-    // The Space stopped before it cleaned the replaced package's credential.
-    // A replay of the install command finishes that and keeps both archives.
-    space
-        .secrets
-        .store_mcp_credential(first_server, None, "old-token")
-        .await
-        .unwrap();
-    let replay = super::super::plugin_install(
-        &context,
-        &admin,
-        command,
-        "second".to_owned(),
-        package.display().to_string(),
-        None,
-    )
-    .await
-    .unwrap();
-
-    assert_eq!(replay.result, second.result);
-    assert!(replay.events.is_empty(), "a replay appends nothing");
-    assert_eq!(
-        space.blobs.get_plugin_archive(&first_digest).await.unwrap(),
-        first_archive
-    );
-    assert_eq!(
-        space
-            .blobs
-            .get_plugin_archive(&second_digest)
-            .await
-            .unwrap(),
-        second_archive
-    );
+    assert!(second.result.get("cleanup").is_none());
     assert_eq!(
         space
             .secrets
             .mcp_credential(first_server, None)
             .await
             .unwrap(),
-        None,
-        "the replaced package's server credential leaves on the replay"
-    );
-}
-
-#[cfg(target_os = "linux")]
-#[tokio::test]
-async fn a_replacing_install_reports_a_credential_cleanup_it_could_not_finish() {
-    let mut space = TestSpace::open().await;
-    let package = write_package_source(&space, "1.2.0");
-    let sources = vec![format!("{}/", package.parent().unwrap().display())];
-    space.config.plugins = PluginsConfig {
-        sources,
-        indexes: Vec::new(),
-        builtin_index: true,
-    };
-    let admin = account(true);
-    let context = space.context();
-    let source = package.display().to_string();
-
-    let first = super::super::plugin_install(
-        &context,
-        &admin,
-        Id::new(),
-        "first".to_owned(),
-        source.clone(),
-        None,
-    )
-    .await
-    .unwrap();
-    let first_digest = first.result["digest"].as_str().unwrap().to_owned();
-    let first_server: Id =
-        serde_json::from_value(first.result["servers"][0]["server"].clone()).unwrap();
-    let first_archive = space.blobs.get_plugin_archive(&first_digest).await.unwrap();
-    space
-        .secrets
-        .store_mcp_credential(first_server, None, "old-token")
-        .await
-        .unwrap();
-    space.block_secrets().await;
-
-    write_package_source(&space, "2.0.0");
-    std::fs::write(
-        package.join("mcp.json"),
-        format!(
-            "{{\"$schema\":\"{}\",\"mcpServers\":{{}}}}",
-            crate::plugins::MCP_SCHEMA
-        ),
-    )
-    .unwrap();
-    let command = Id::new();
-    // The replacement changes the record, so it answers; the credential
-    // cleanup it could not finish is named instead of turning it into an error.
-    let second =
-        super::super::plugin_install(&context, &admin, command, "second".to_owned(), source, None)
-            .await
-            .expect("a cleanup that does not finish does not suppress the committed replacement");
-    assert_eq!(second.result["version"], json!("2.0.0"));
-    assert_eq!(
-        second.result["cleanup"],
-        json!("incomplete: an MCP server's Vault credential could not be discarded")
-    );
-    assert!(
-        !second.events.is_empty(),
-        "the committed replacement is not suppressed by the cleanup"
-    );
-    let second_digest = second.result["digest"].as_str().unwrap().to_owned();
-    let second_archive = space
-        .blobs
-        .get_plugin_archive(&second_digest)
-        .await
-        .unwrap();
-    assert_eq!(
-        space.blobs.get_plugin_archive(&first_digest).await.unwrap(),
-        first_archive
+        None
     );
 
-    // With the Vault available, a replay finishes the cleanup and answers what
-    // the record holds; the recorded answer is what was recorded.
-    space.unblock_secrets().await;
     let replay = super::super::plugin_install(
         &context,
         &admin,
@@ -4302,12 +4128,8 @@ async fn a_replacing_install_reports_a_credential_cleanup_it_could_not_finish() 
     )
     .await
     .unwrap();
+    assert_eq!(replay.result, second.result);
     assert!(replay.events.is_empty(), "a replay appends nothing");
-    assert_eq!(replay.result["plugin"], second.result["plugin"]);
-    assert!(
-        replay.result.get("cleanup").is_none(),
-        "a replay answers what the record holds"
-    );
     assert_eq!(
         space.blobs.get_plugin_archive(&first_digest).await.unwrap(),
         first_archive

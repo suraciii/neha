@@ -17,9 +17,11 @@ use crate::state::{AccessView, RunView, State};
 ///
 /// Version 3 adds the event time to `MemoryView`. Version 4 adds the app
 /// context a Message carries. Version 5 adds the active-run attendance,
-/// handoff, and app-context indexes so an upgraded process discards older
-/// snapshots instead of restoring them without those indexes.
-pub const STATE_FORMAT_VERSION: i32 = 5;
+/// handoff, and app-context indexes. Version 6 removes `State.removed_mcps`
+/// after MCP credential cleanup became atomic with the record commit, so an
+/// upgraded process discards older snapshots instead of restoring them with a
+/// retired layout.
+pub const STATE_FORMAT_VERSION: i32 = 6;
 
 #[derive(Serialize, Deserialize)]
 struct SnapshotDocument {

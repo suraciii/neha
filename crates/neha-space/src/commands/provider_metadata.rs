@@ -23,13 +23,14 @@ use crate::model::catalog::Catalog;
 use crate::model::{DiscoveredModel, DiscoveryError, discover_models};
 use crate::server::ApiError;
 use crate::state::{ModelView, ProviderView, legacy_thinking_levels};
+use crate::store::{AppendRequest, QuotaPolicyWrite};
 
 use super::providers::{
     catalog_error, check_provider_replay_access, checked_thinking, require_provider_write_access,
     with_primary_bot_offer,
 };
 use super::{
-    CommandContext, Outcome, alternate_provider_add_fingerprint, append, existing,
+    CommandContext, Outcome, alternate_provider_add_fingerprint, append, append_request, existing,
     existing_compatible, existing_outcome, json_error, provider_protocol, recorded_outcome,
 };
 
@@ -845,46 +846,27 @@ async fn record_provider(
     if let Some(owner) = owner {
         result["owner"] = json!(owner);
     }
-    context
+    let secret_write = context
         .secrets
-        .store_provider_key(provider, &api_key)
-        .await
+        .seal_provider_key_write(provider, &api_key)
         .map_err(|_| ApiError::internal("cannot store the Provider key"))?;
     let draft = EventDraft::new(EventKind::ProviderAdded, Author::User(account.id), data);
-    let _commit = context.provider_commit.lock().await;
-    let appended = match append(
-        context.store,
-        context.state,
-        command_id,
-        fingerprint,
-        vec![draft],
-        Some(result.clone()),
-        None,
-    )
-    .await
-    {
-        Ok(appended) => appended,
-        Err(error) => {
-            context.secrets.discard_provider_key(provider).await;
-            return Err(error);
-        }
-    };
-    if appended.existing {
-        context.secrets.discard_provider_key(provider).await;
-        return recorded_outcome(context.store, command_id).await;
+    let mut request = AppendRequest::new(command_id, fingerprint, vec![draft])
+        .with_result(result.clone())
+        .with_secret_writes(vec![secret_write]);
+    // If a Space Provider sets an explicit Space default Model, clear any
+    // previous Space Deployment default override in the same transaction so
+    // the new Space default wins atomically.
+    if owner.is_none() && !default_model.is_null() {
+        request = request.with_quota_policy_write(QuotaPolicyWrite::ClearDefaultDeploymentModel {
+            updated_at: context.expiry.clock().now().as_microseconds(),
+            updated_by: Some(account.id),
+        });
     }
-
-    // If a Space Provider just set an explicit Space default Model, clear any
-    // previous Space Deployment default override so the new Space default wins.
-    if owner.is_none()
-        && !default_model.is_null()
-        && let Ok(mut policy) = context.store.quota_policy().await
-        && policy.default_deployment_model.is_some()
-    {
-        policy.default_deployment_model = None;
-        policy.updated_at = context.expiry.clock().now().as_microseconds();
-        policy.updated_by = Some(account.id);
-        let _ = context.store.set_quota_policy(&policy).await;
+    let _commit = context.provider_commit.lock().await;
+    let appended = append_request(context.store, context.state, request).await?;
+    if appended.existing {
+        return recorded_outcome(context.store, command_id).await;
     }
 
     Ok(Outcome {

@@ -10,8 +10,8 @@ use crate::postgres::{pg_query, pg_query_scalar};
 
 use super::{HostError, PostgresHostStore};
 use crate::hosting::store::{
-    HostDeploymentConfig, HostDeploymentUsageRow, HostModelRecord, HostProviderRecord,
-    HostSpaceCreditGrant, HostSpaceCreditRecord,
+    HostDefaultModelUpdate, HostDeploymentConfig, HostDeploymentUsageRow, HostModelRecord,
+    HostProviderRecord, HostSpaceCreditGrant, HostSpaceCreditRecord,
 };
 use crate::server::DeploymentUsageDebit;
 
@@ -195,7 +195,8 @@ impl PostgresHostStore {
         &self,
         provider: &HostProviderRecord,
         models: &[HostModelRecord],
-    ) -> Result<(), HostError> {
+        adopt_default_model: Option<Id>,
+    ) -> Result<Option<Id>, HostError> {
         let mut transaction = self.pool.begin().await?;
         pg_query(
             "INSERT INTO host_providers \
@@ -249,8 +250,32 @@ impl PostgresHostStore {
             .execute(&mut *transaction)
             .await?;
         }
+        if let Some(candidate) = adopt_default_model {
+            pg_query(
+                "INSERT INTO host_deployment_config \
+                 (config_key, managed_models_paused, default_initial_credit_micro_usd, \
+                  default_model_id, updated_at) \
+                 VALUES ('default', 0, 0, $1, $2) \
+                 ON CONFLICT(config_key) DO UPDATE SET \
+                    default_model_id = COALESCE(host_deployment_config.default_model_id, EXCLUDED.default_model_id), \
+                    updated_at = CASE \
+                        WHEN host_deployment_config.default_model_id IS NULL THEN EXCLUDED.updated_at \
+                        ELSE host_deployment_config.updated_at \
+                    END",
+            )
+            .bind(candidate.to_string())
+            .bind(provider.updated_at)
+            .execute(&mut *transaction)
+            .await?;
+        }
+        let default_model_id: Option<Option<String>> = pg_query_scalar(
+            "SELECT default_model_id FROM host_deployment_config WHERE config_key = 'default'",
+        )
+        .fetch_optional(&mut *transaction)
+        .await?;
+        let default_model_id = default_model_id.flatten().map(parse_id_col).transpose()?;
         transaction.commit().await?;
-        Ok(())
+        Ok(default_model_id)
     }
 
     pub async fn delete_host_provider(&self, id: Id) -> Result<bool, HostError> {
@@ -322,7 +347,11 @@ impl PostgresHostStore {
             .map_err(Into::into)
     }
 
-    pub async fn update_host_model(&self, model: &HostModelRecord) -> Result<bool, HostError> {
+    pub async fn update_host_model(
+        &self,
+        model: &HostModelRecord,
+        default_update: HostDefaultModelUpdate,
+    ) -> Result<bool, HostError> {
         let thinking_json = model
             .thinking
             .as_ref()
@@ -335,6 +364,7 @@ impl PostgresHostStore {
             .map(serde_json::to_string)
             .transpose()
             .map_err(|e| HostError::Invalid(e.to_string()))?;
+        let mut transaction = self.pool.begin().await?;
         let updated = pg_query(
             "UPDATE host_models SET \
                 display_name = $1, context_limit = $2, max_output = $3, \
@@ -352,8 +382,40 @@ impl PostgresHostStore {
         .bind(i64::from(model.published))
         .bind(model.updated_at)
         .bind(model.id.to_string())
-        .execute(&self.pool)
+        .execute(&mut *transaction)
         .await?;
+        if updated.rows_affected() > 0 {
+            match default_update {
+                HostDefaultModelUpdate::Keep => {}
+                HostDefaultModelUpdate::Set(id) => {
+                    pg_query(
+                        "INSERT INTO host_deployment_config \
+                         (config_key, managed_models_paused, default_initial_credit_micro_usd, \
+                          default_model_id, updated_at) \
+                         VALUES ('default', 0, 0, $1, $2) \
+                         ON CONFLICT(config_key) DO UPDATE SET \
+                            default_model_id = EXCLUDED.default_model_id, \
+                            updated_at = EXCLUDED.updated_at",
+                    )
+                    .bind(id.to_string())
+                    .bind(model.updated_at)
+                    .execute(&mut *transaction)
+                    .await?;
+                }
+                HostDefaultModelUpdate::ClearIf(id) => {
+                    pg_query(
+                        "UPDATE host_deployment_config \
+                         SET default_model_id = NULL, updated_at = $1 \
+                         WHERE config_key = 'default' AND default_model_id = $2",
+                    )
+                    .bind(model.updated_at)
+                    .bind(id.to_string())
+                    .execute(&mut *transaction)
+                    .await?;
+                }
+            }
+        }
+        transaction.commit().await?;
         Ok(updated.rows_affected() > 0)
     }
 

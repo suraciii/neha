@@ -20,7 +20,7 @@ use neha::time::Timestamp;
 use neha_space::computer_link::AccessCapabilities;
 use neha_space::home::Home;
 use neha_space::server::test_support as server_test;
-use neha_space::store::VaultValueWrite;
+use neha_space::store::{MemberQuotaWrite, QuotaPolicyWrite, SecretWrite, VaultValueWrite};
 use neha_space::test_support::expiry::{Clock, ManualClock};
 use neha_space::test_support::postgres as pg_test;
 use neha_space::workers::{WorkerConfig, WorkerRuntime};
@@ -342,6 +342,8 @@ async fn an_old_owner_is_fenced_from_every_write_and_supervisor_stop() {
         fixture.count("push_subscriptions").await,
         fixture.count("vault_values").await,
         fixture.count("space_snapshots").await,
+        fixture.count("space_quota_policy").await,
+        fixture.count("space_member_quotas").await,
     );
 
     // A fake Supervisor accepts only the newest epoch, like the K8s Supervisor.
@@ -430,6 +432,54 @@ async fn an_old_owner_is_fenced_from_every_write_and_supervisor_stop() {
         Err(StoreError::AlreadyOwned)
     ));
     assert!(matches!(
+        server_test::store(first)
+            .append(
+                AppendRequest::new(Id::new(), "stale-secret-append", vec![event()])
+                    .with_secret_writes(vec![SecretWrite::Upsert {
+                        name: "provider:stale-atomic".to_owned(),
+                        ciphertext: b"stale".to_vec(),
+                    }])
+                    .with_quota_policy_write(QuotaPolicyWrite::ClearDefaultDeploymentModel {
+                        updated_at: 1,
+                        updated_by: Some(owner.id),
+                    }),
+            )
+            .await,
+        Err(StoreError::AlreadyOwned)
+    ));
+    assert!(matches!(
+        server_test::store(first)
+            .set_quota_policy_with_command(
+                QuotaPolicyWrite::SetDefaultMonthlyLimit {
+                    monthly_limit_micro_usd: Some(1_000),
+                    updated_at: 1,
+                    updated_by: Some(owner.id),
+                },
+                Id::new(),
+                "stale-quota-policy",
+                serde_json::json!({"ok": true}),
+            )
+            .await,
+        Err(StoreError::AlreadyOwned)
+    ));
+    assert!(matches!(
+        server_test::store(first)
+            .set_member_quota_with_command(
+                MemberQuotaWrite::Upsert(neha_space::billing::StoredMemberQuota {
+                    user_id: owner.id,
+                    mode: neha::surface::MemberQuotaMode::Unlimited,
+                    monthly_limit_micro_usd: None,
+                    updated_at: 1,
+                    updated_by: owner.id,
+                }),
+                Id::new(),
+                "stale-member-quota",
+                serde_json::json!({"ok": true}),
+            )
+            .await,
+        Err(StoreError::AlreadyOwned)
+    ));
+    assert!(matches!(
         server_test::identity(first)
             .create_delegated_account("neha-host", "test:mallory", "Mallory", Role::Member)
             .await,
@@ -491,6 +541,8 @@ async fn an_old_owner_is_fenced_from_every_write_and_supervisor_stop() {
     assert_eq!(fixture.count("push_subscriptions").await, counts.4);
     assert_eq!(fixture.count("vault_values").await, counts.5);
     assert_eq!(fixture.count("space_snapshots").await, counts.6);
+    assert_eq!(fixture.count("space_quota_policy").await, counts.7);
+    assert_eq!(fixture.count("space_member_quotas").await, counts.8);
     append(&second, "new-owner").await.unwrap();
     assert_eq!(fixture.count("events").await, counts.0 + 1);
     supervisor_task.abort();

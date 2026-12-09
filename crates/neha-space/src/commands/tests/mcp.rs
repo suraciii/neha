@@ -679,6 +679,36 @@ async fn a_pending_legacy_import_freezes_mcp_credential_paths() {
         space.secrets.discard_mcp_server(server).await,
         Err(crate::secrets::SecretsError::LegacyImportPending(_))
     ));
+    let provider = Id::new();
+    let computer = Id::new();
+    assert!(matches!(
+        space.secrets.seal_provider_key_write(provider, "sk-key"),
+        Err(crate::secrets::SecretsError::LegacyImportPending(_))
+    ));
+    assert!(matches!(
+        space.secrets.delete_provider_key_write(provider),
+        Err(crate::secrets::SecretsError::LegacyImportPending(_))
+    ));
+    assert!(matches!(
+        space
+            .secrets
+            .seal_mcp_credential_write(server, Some(user), "token"),
+        Err(crate::secrets::SecretsError::LegacyImportPending(_))
+    ));
+    assert!(matches!(
+        space
+            .secrets
+            .delete_mcp_credential_write(server, Some(user)),
+        Err(crate::secrets::SecretsError::LegacyImportPending(_))
+    ));
+    assert!(matches!(
+        space.secrets.delete_mcp_server_write(server),
+        Err(crate::secrets::SecretsError::LegacyImportPending(_))
+    ));
+    assert!(matches!(
+        space.secrets.delete_worker_token_write(computer),
+        Err(crate::secrets::SecretsError::LegacyImportPending(_))
+    ));
 }
 
 /// A Vault read that fails is not an absent credential, whichever slot it
@@ -1751,20 +1781,24 @@ async fn a_failed_credential_rotation_keeps_the_working_token() {
     let context = space.context();
     // The command's id is claimed while the rotation waits for the server's
     // handshake, so the append finds a command recorded under that id and
-    // fails. A rotation that finds a recorded command is the same append
-    // failure whatever caused it.
+    // fails. Because secret writes commit atomically with the Event, the
+    // uncommitted replacement is never exposed in `space_secrets` during the
+    // probe and the working token stays intact after the failure.
     let command = Id::new();
     let collision = async {
-        while space
-            .secrets
-            .mcp_credential(server, None)
-            .await
-            .unwrap()
-            .as_deref()
-            != Some("new-token")
-        {
+        while log.lock().unwrap().is_empty() {
             tokio::time::sleep(std::time::Duration::from_millis(2)).await;
         }
+        assert_eq!(
+            space
+                .secrets
+                .mcp_credential(server, None)
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("old-token"),
+            "an uncommitted credential must not be exposed during the probe"
+        );
         space
             .record(
                 command,
@@ -1886,255 +1920,10 @@ async fn a_direct_add_refuses_a_query_string() {
 }
 
 #[tokio::test]
-async fn a_replayed_mcp_removal_runs_the_cleanup_it_recorded() {
-    let space = TestSpace::open().await;
-    let admin = account(true);
-    let server = space
-        .connect_server(admin.id, "docs", "https://example.com/mcp")
-        .await;
-    space
-        .secrets
-        .store_mcp_credential(server, None, "space-token")
-        .await
-        .unwrap();
-
-    // A removal that wrote its event and answer but stopped before it
-    // discarded the credential: begin from what the record holds.
-    let command = Id::new();
-    let result = json!({"server": server, "name": "docs", "user": admin.id});
-    space
-        .record(
-            command,
-            "remove",
-            vec![EventDraft::new(
-                EventKind::McpServerRemoved,
-                Author::User(admin.id),
-                json!({"server": server}),
-            )],
-            result.clone(),
-        )
-        .await;
-    let cursor = space.store.last_seq().await.unwrap();
-    let context = space.context();
-
-    let replayed = super::super::mcp_remove(&context, &admin, command, "remove".to_owned(), server)
-        .await
-        .unwrap();
-
-    assert_eq!(replayed.result, result, "the recorded answer is the answer");
-    assert!(replayed.events.is_empty(), "a replay appends nothing");
-    assert_eq!(
-        space.store.last_seq().await.unwrap(),
-        cursor,
-        "a replay writes no event"
-    );
-    assert_eq!(
-        space.secrets.mcp_credential(server, None).await.unwrap(),
-        None,
-        "the replayed cleanup discards the credential"
-    );
-}
-
-#[tokio::test]
-async fn a_failed_mcp_cleanup_is_reported_and_a_new_command_finishes_it() {
-    let space = TestSpace::open().await;
-    let admin = account(true);
-    let server = space
-        .connect_server(admin.id, "docs", "https://example.com/mcp")
-        .await;
-    // A Space server may hold the Space's credential and one User's: both
-    // slots are the server's.
-    space
-        .secrets
-        .store_mcp_credential(server, None, "space-token")
-        .await
-        .unwrap();
-    space
-        .secrets
-        .store_mcp_credential(server, Some(admin.id), "user-token")
-        .await
-        .unwrap();
-    // The database cannot discard the credentials while its table is
-    // unavailable. The rows stay intact for the retry.
-    space.block_secrets().await;
-
-    let context = space.context();
-    let removed =
-        super::super::mcp_remove(&context, &admin, Id::new(), "remove".to_owned(), server)
-            .await
-            .expect("a cleanup that does not finish does not suppress the committed removal");
-
-    assert_eq!(removed.result["server"], json!(server));
-    assert_eq!(removed.result["name"], json!("docs"));
-    assert_eq!(removed.result["user"], json!(admin.id));
-    assert_eq!(
-        removed.result["cleanup"],
-        json!("incomplete: an MCP server's Vault credential could not be discarded"),
-        "the answer names the cleanup it still owes"
-    );
-    assert!(removed.committed.is_some());
-    assert_eq!(
-        removed.events.len(),
-        1,
-        "the committed removal is not suppressed by the cleanup"
-    );
-    assert!(space.state.read().unwrap().mcp(server).is_none());
-
-    // While the obstacle stays, the fresh-id retry answers the warning form
-    // and still writes no event.
-    let cursor = space.store.last_seq().await.unwrap();
-    let still_blocked = super::super::mcp_remove(
-        &context,
-        &admin,
-        Id::new(),
-        "recover blocked".to_owned(),
-        server,
-    )
-    .await
-    .unwrap();
-    assert_eq!(
-        still_blocked.result,
-        json!({
-            "server": server,
-            "name": "docs",
-            "user": admin.id,
-            "cleanup": "incomplete: an MCP server's Vault credential could not be discarded",
-        })
-    );
-    assert!(
-        still_blocked.events.is_empty(),
-        "finishing a cleanup appends nothing"
-    );
-    assert!(still_blocked.committed.is_none());
-    assert_eq!(space.store.last_seq().await.unwrap(), cursor);
-
-    // The obstacle is gone, and the credentials the failed discard left are
-    // where the retry will find them.
-    space.unblock_secrets().await;
-    assert_eq!(
-        space
-            .secrets
-            .mcp_credential(server, None)
-            .await
-            .unwrap()
-            .as_deref(),
-        Some("space-token"),
-        "the Vault still holds the slot the cleanup owes"
-    );
-
-    // The CLI retries with a fresh command id, so it cannot replay the
-    // removal. Naming the server finishes the cleanup and writes no event.
-    let cursor = space.store.last_seq().await.unwrap();
-    let recovered =
-        super::super::mcp_remove(&context, &admin, Id::new(), "recover".to_owned(), server)
-            .await
-            .unwrap();
-    assert_eq!(
-        recovered.result,
-        json!({
-            "server": server,
-            "name": "docs",
-            "user": admin.id,
-            "cleanup": "finished",
-        })
-    );
-    assert!(
-        recovered.events.is_empty(),
-        "finishing a cleanup appends nothing"
-    );
-    assert!(recovered.committed.is_none());
-    assert_eq!(
-        space.store.last_seq().await.unwrap(),
-        cursor,
-        "finishing a cleanup writes no event"
-    );
-    assert_eq!(
-        space.secrets.mcp_credential(server, None).await.unwrap(),
-        None,
-        "the Space slot leaves"
-    );
-    assert_eq!(
-        space
-            .secrets
-            .mcp_credential(server, Some(admin.id))
-            .await
-            .unwrap(),
-        None,
-        "the User slot leaves"
-    );
-
-    // The same request again is idempotent: the record still names the
-    // removal and its cleanup is already done.
-    let again = super::super::mcp_remove(
-        &context,
-        &admin,
-        Id::new(),
-        "recover again".to_owned(),
-        server,
-    )
-    .await
-    .unwrap();
-    assert_eq!(again.result, recovered.result);
-    assert!(again.events.is_empty());
-    assert_eq!(space.store.last_seq().await.unwrap(), cursor);
-}
-
-#[tokio::test]
-async fn a_new_command_for_an_unknown_server_finds_nothing_to_finish() {
-    let space = TestSpace::open().await;
-    let admin = account(true);
-    let context = space.context();
-    let cursor = space.store.last_seq().await.unwrap();
-
-    // A server the record never held cannot be recovered, whatever the
-    // command id.
-    let unknown = refused(
-        super::super::mcp_remove(&context, &admin, Id::new(), "unknown".to_owned(), Id::new())
-            .await,
-    );
-    assert_eq!(unknown.code(), ErrorCode::NotFound);
-    assert_eq!(space.store.last_seq().await.unwrap(), cursor);
-}
-
-#[tokio::test]
-async fn a_removed_server_does_not_make_an_unknown_server_recoverable() {
-    let space = TestSpace::open().await;
-    let admin = account(true);
-    let server = space
-        .connect_server(admin.id, "docs", "https://example.com/mcp")
-        .await;
-    let context = space.context();
-    super::super::mcp_remove(&context, &admin, Id::new(), "remove".to_owned(), server)
-        .await
-        .unwrap();
-    let cursor = space.store.last_seq().await.unwrap();
-    assert_eq!(
-        space
-            .state
-            .read()
-            .unwrap()
-            .removed_mcp(server)
-            .map(|view| view.name.as_str()),
-        Some("docs"),
-        "removing a server keeps it for finishing the cleanup"
-    );
-
-    // The index holds the server that left, not one the record never held:
-    // a fresh command for an unknown id is not found and appends nothing.
-    let unknown = refused(
-        super::super::mcp_remove(&context, &admin, Id::new(), "unknown".to_owned(), Id::new())
-            .await,
-    );
-    assert_eq!(unknown.code(), ErrorCode::NotFound);
-    assert_eq!(space.store.last_seq().await.unwrap(), cursor);
-}
-
-#[tokio::test]
-async fn only_an_account_that_could_remove_a_server_finishes_its_cleanup() {
+async fn mcp_remove_commits_and_rolls_back_event_and_credentials_atomically() {
     let space = TestSpace::open().await;
     let admin = account(true);
     let user = account(false);
-    let stranger = account(false);
     let server = space
         .connect_server(admin.id, "docs", "https://example.com/mcp")
         .await;
@@ -2143,31 +1932,32 @@ async fn only_an_account_that_could_remove_a_server_finishes_its_cleanup() {
         .store_mcp_credential(server, None, "space-token")
         .await
         .unwrap();
-    // The record says the Space's server left, and its credential is still
-    // the Space's.
     space
-        .record(
-            Id::new(),
-            "remove",
-            vec![EventDraft::new(
-                EventKind::McpServerRemoved,
-                Author::User(admin.id),
-                json!({"server": server}),
-            )],
-            json!({"server": server, "name": "docs", "user": admin.id}),
-        )
-        .await;
+        .secrets
+        .store_mcp_credential(server, Some(user.id), "user-token")
+        .await
+        .unwrap();
     let context = space.context();
+    let cursor = space.store.last_seq().await.unwrap();
 
-    // A Space's server is listed to every account, but removing it is the
-    // Admin's, so only the Admin finishes its cleanup.
-    for other in [&user, &stranger] {
-        let error = refused(
-            super::super::mcp_remove(&context, other, Id::new(), "recover".to_owned(), server)
-                .await,
-        );
-        assert_eq!(error.code(), ErrorCode::Forbidden);
-    }
+    // An append failure before commit rolls back BOTH the removal Event and
+    // both credential slots.
+    space
+        .store
+        .refuse_next_append_before_commit_for_test("remove:rollback");
+    let failed = refused(
+        super::super::mcp_remove(
+            &context,
+            &admin,
+            Id::new(),
+            "remove:rollback".to_owned(),
+            server,
+        )
+        .await,
+    );
+    assert_eq!(failed.code(), ErrorCode::Internal);
+    assert_eq!(space.store.last_seq().await.unwrap(), cursor);
+    assert!(space.state.read().unwrap().mcp(server).is_some());
     assert_eq!(
         space
             .secrets
@@ -2175,74 +1965,161 @@ async fn only_an_account_that_could_remove_a_server_finishes_its_cleanup() {
             .await
             .unwrap()
             .as_deref(),
-        Some("space-token"),
-        "a refused recovery discards nothing"
+        Some("space-token")
+    );
+    assert_eq!(
+        space
+            .secrets
+            .mcp_credential(server, Some(user.id))
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("user-token")
     );
 
-    // A User's own server is not another account's to see: a stranger's
-    // answer is the one a remove of a server that is not there gives.
-    let owner = account(false);
-    let theirs = Id::new();
-    space
-        .record(
+    // A successful removal deletes the server and every credential slot in one
+    // transaction, with no split-commit `cleanup` field.
+    let command = Id::new();
+    let removed =
+        super::super::mcp_remove(&context, &admin, command, "remove:ok".to_owned(), server)
+            .await
+            .unwrap();
+    assert_eq!(
+        removed.result,
+        json!({"server": server, "name": "docs", "user": admin.id})
+    );
+    assert!(removed.result.get("cleanup").is_none());
+    assert_eq!(removed.events.len(), 1);
+    assert!(space.state.read().unwrap().mcp(server).is_none());
+    assert_eq!(
+        space.secrets.mcp_credential(server, None).await.unwrap(),
+        None
+    );
+    assert_eq!(
+        space
+            .secrets
+            .mcp_credential(server, Some(user.id))
+            .await
+            .unwrap(),
+        None
+    );
+
+    // Replaying the same command id returns the recorded answer without new events.
+    let after = space.store.last_seq().await.unwrap();
+    let replayed =
+        super::super::mcp_remove(&context, &admin, command, "remove:ok".to_owned(), server)
+            .await
+            .unwrap();
+    assert_eq!(replayed.result, removed.result);
+    assert!(replayed.events.is_empty());
+    assert_eq!(space.store.last_seq().await.unwrap(), after);
+
+    // A fresh command id for an already-removed server is NotFound.
+    let again = refused(
+        super::super::mcp_remove(
+            &context,
+            &admin,
             Id::new(),
-            "connect",
-            vec![EventDraft::new(
-                EventKind::McpServerAdded,
-                Author::User(owner.id),
-                json!({
-                    "server": theirs,
-                    "name": "mine",
-                    "url": "https://example.com/mcp",
-                    "scope": "user",
-                    "user": owner.id,
-                    "by": owner.id,
-                }),
-            )],
-            json!({}),
+            "remove:again".to_owned(),
+            server,
         )
-        .await;
-    space
-        .record(
-            Id::new(),
-            "remove",
-            vec![EventDraft::new(
-                EventKind::McpServerRemoved,
-                Author::User(owner.id),
-                json!({"server": theirs}),
-            )],
-            json!({"server": theirs, "name": "mine", "user": owner.id}),
-        )
-        .await;
-    let hidden = refused(
-        super::super::mcp_remove(&context, &stranger, Id::new(), "recover".to_owned(), theirs)
+        .await,
+    );
+    assert_eq!(again.code(), ErrorCode::NotFound);
+    assert_eq!(space.store.last_seq().await.unwrap(), after);
+}
+
+#[tokio::test]
+async fn a_new_command_for_an_unknown_server_returns_not_found() {
+    let space = TestSpace::open().await;
+    let admin = account(true);
+    let context = space.context();
+    let cursor = space.store.last_seq().await.unwrap();
+
+    let unknown = refused(
+        super::super::mcp_remove(&context, &admin, Id::new(), "unknown".to_owned(), Id::new())
             .await,
     );
-    assert_eq!(hidden.code(), ErrorCode::NotFound);
+    assert_eq!(unknown.code(), ErrorCode::NotFound);
+    assert_eq!(space.store.last_seq().await.unwrap(), cursor);
+}
 
-    // The owner finishes their own server's cleanup.
-    let recovered = super::super::mcp_remove(
+#[tokio::test]
+async fn mcp_add_existing_replay_during_probe_preserves_stored_credential() {
+    let space = TestSpace::open().await;
+    let admin = account(true);
+    let (url, log, server_task) =
+        fake_mcp_server_with_delay(Some(std::time::Duration::from_millis(200))).await;
+    let server = space.connect_server(admin.id, "docs", &url).await;
+    space
+        .secrets
+        .store_mcp_credential(server, None, "recorded-token")
+        .await
+        .unwrap();
+    let context = space.context();
+    let command = Id::new();
+
+    // Simulate the same command id + fingerprint committing while an in-flight
+    // duplicate is probing the HTTP endpoint: `append` hits `existing == true`
+    // and must NEVER wipe the stored credential.
+    let race = async {
+        while log.lock().unwrap().is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+        }
+        space
+            .record(
+                command,
+                "rotate-replay",
+                vec![EventDraft::new(
+                    EventKind::McpServerUpdated,
+                    Author::User(admin.id),
+                    json!({
+                        "server": server,
+                        "url": null,
+                        "credential": true,
+                        "by": admin.id,
+                        "scope": "space",
+                    }),
+                )],
+                json!({
+                    "server": server,
+                    "name": "docs",
+                    "url": url,
+                    "scope": "space",
+                    "user": admin.id,
+                    "by": admin.id,
+                    "connected": true,
+                }),
+            )
+            .await;
+    };
+    let rotate = super::super::mcp_add(
         &context,
-        &owner,
-        Id::new(),
-        "recover own".to_owned(),
-        theirs,
-    )
-    .await
-    .unwrap();
+        &admin,
+        command,
+        "rotate-replay".to_owned(),
+        neha::surface::McpAdd {
+            name: "docs".to_owned(),
+            url: url.clone(),
+            scope: neha::record::McpScope::Space,
+            credential: Some("recorded-token".to_owned()),
+            probe_only: false,
+        },
+    );
+    let (outcome, ()) = tokio::join!(rotate, race);
+    let outcome = outcome.unwrap();
+    assert!(outcome.events.is_empty());
     assert_eq!(
-        recovered.result,
-        json!({
-            "server": theirs,
-            "name": "mine",
-            "user": owner.id,
-            "cleanup": "finished",
-        })
+        space
+            .secrets
+            .mcp_credential(server, None)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("recorded-token"),
+        "replaying mcp_add onto an existing server must preserve its credential"
     );
-    assert!(
-        recovered.events.is_empty(),
-        "finishing a cleanup appends nothing"
-    );
+    server_task.abort();
 }
 
 #[tokio::test]

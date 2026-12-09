@@ -23,8 +23,8 @@ use thiserror::Error;
 use crate::model::Usage;
 use crate::state::{
     ActionView, ApprovalView, BoardView, BotView, ChatStatus, ChatView, ComputerView, GroupView,
-    McpServerView, MemoryView, ModelView, PluginView, ProviderView, QuestionView, RemovedMcpView,
-    RuleView, RunView, SkillView, StandingWorkView, StepView, TaskView, UserView, VaultRequestView,
+    McpServerView, MemoryView, ModelView, PluginView, ProviderView, QuestionView, RuleView,
+    RunView, SkillView, StandingWorkView, StepView, TaskView, UserView, VaultRequestView,
     VaultView,
 };
 
@@ -393,29 +393,6 @@ copy_dto!(McpServerDto, McpServerView {
     headers: BTreeMap<String, String> = "Default::default",
     seq: Seq = "seq_zero",
 } + ordinal: u32);
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub(crate) struct RemovedMcpDto {
-    #[serde(default)]
-    pub(crate) server: Id,
-    #[serde(default)]
-    pub(crate) name: String,
-    #[serde(default = "default_mcp_scope")]
-    pub(crate) scope: McpScope,
-    #[serde(default)]
-    pub(crate) user: Option<Id>,
-}
-
-impl RemovedMcpDto {
-    pub(crate) fn new(source: &RemovedMcpView, server: Id) -> Self {
-        Self {
-            server,
-            name: source.name.clone(),
-            scope: source.scope,
-            user: source.user,
-        }
-    }
-}
 
 copy_dto!(PluginDto, PluginView {
     plugin: Id = "Default::default",
@@ -1048,7 +1025,6 @@ pub(crate) enum EntityKindName {
     Rule,
     Skill,
     McpServer,
-    RemovedMcp,
     Plugin,
     VaultEntry,
     Memory,
@@ -1085,7 +1061,7 @@ pub(crate) enum EntityKindName {
 
 impl EntityKindName {
     #[allow(dead_code)]
-    pub(crate) const ALL: [Self; 44] = [
+    pub(crate) const ALL: [Self; 43] = [
         Self::SpaceSettings,
         Self::User,
         Self::Bot,
@@ -1097,7 +1073,6 @@ impl EntityKindName {
         Self::Rule,
         Self::Skill,
         Self::McpServer,
-        Self::RemovedMcp,
         Self::Plugin,
         Self::VaultEntry,
         Self::Memory,
@@ -1145,7 +1120,6 @@ impl EntityKindName {
             Self::Rule => "rule",
             Self::Skill => "skill",
             Self::McpServer => "mcp_server",
-            Self::RemovedMcp => "removed_mcp",
             Self::Plugin => "plugin",
             Self::VaultEntry => "vault_entry",
             Self::Memory => "memory",
@@ -1203,7 +1177,6 @@ pub(crate) enum EntityPayload {
     Rule(RuleDto),
     Skill(SkillDto),
     McpServer(McpServerDto),
-    RemovedMcp(RemovedMcpDto),
     Plugin(PluginDto),
     VaultEntry(VaultEntryDto),
     Memory(MemoryDto),
@@ -1252,7 +1225,6 @@ impl EntityPayload {
             Self::Rule(_) => EntityKindName::Rule,
             Self::Skill(_) => EntityKindName::Skill,
             Self::McpServer(_) => EntityKindName::McpServer,
-            Self::RemovedMcp(_) => EntityKindName::RemovedMcp,
             Self::Plugin(_) => EntityKindName::Plugin,
             Self::VaultEntry(_) => EntityKindName::VaultEntry,
             Self::Memory(_) => EntityKindName::Memory,
@@ -1327,9 +1299,6 @@ impl EntityPayload {
             EntityKindName::Rule => Self::Rule(decode_json(kind, entity_id, data_json)?),
             EntityKindName::Skill => Self::Skill(decode_json(kind, entity_id, data_json)?),
             EntityKindName::McpServer => Self::McpServer(decode_json(kind, entity_id, data_json)?),
-            EntityKindName::RemovedMcp => {
-                Self::RemovedMcp(decode_json(kind, entity_id, data_json)?)
-            }
             EntityKindName::Plugin => Self::Plugin(decode_json(kind, entity_id, data_json)?),
             EntityKindName::VaultEntry => {
                 Self::VaultEntry(decode_json(kind, entity_id, data_json)?)
@@ -1424,9 +1393,6 @@ impl EntityPayload {
                 )),
             },
             Self::McpServer(dto) => validate_mcp_scope(self.kind(), dto.scope, dto.user, entity_id),
-            Self::RemovedMcp(dto) => {
-                validate_mcp_scope(self.kind(), dto.scope, dto.user, entity_id)
-            }
             Self::Skill(dto) => match dto.library {
                 SkillLibrary::Space if dto.bot.is_none() => Ok(()),
                 SkillLibrary::Bot if dto.bot.is_some() => Ok(()),
@@ -1456,7 +1422,6 @@ impl EntityPayload {
             Self::Rule(dto) => check_id(kind, entity_id, dto.rule)?,
             Self::Skill(dto) => check_id(kind, entity_id, dto.id)?,
             Self::McpServer(dto) => check_id(kind, entity_id, dto.server)?,
-            Self::RemovedMcp(dto) => check_id(kind, entity_id, dto.server)?,
             Self::Plugin(dto) => check_id(kind, entity_id, dto.plugin)?,
             Self::VaultEntry(dto) => check_id(kind, entity_id, dto.entry)?,
             Self::Memory(dto) => check_id(kind, entity_id, dto.memory)?,

@@ -1399,6 +1399,10 @@ async fn computer_delete_with_space(
             "the container backend is offline; retry once it returns",
         ));
     }
+    let secret_write = context
+        .secrets
+        .delete_worker_token_write(computer)
+        .map_err(|_| ApiError::internal("cannot remove the Worker token"))?;
     if let Some(worker) = context.worker {
         worker
             .delete(computer, context.runtime)
@@ -1421,14 +1425,14 @@ async fn computer_delete_with_space(
         json!({"computer": computer}),
     );
     let result = json!({"computer": computer, "owner": account.id});
-    let appended = append(
+    let appended = append_with_secrets(
         context.store,
         context.state,
         command_id,
         fingerprint,
         vec![draft],
         Some(result.clone()),
-        None,
+        vec![secret_write],
     )
     .await?;
     if appended.existing {
@@ -1644,7 +1648,7 @@ async fn replay_owned_computer(
 mod tests {
     use std::sync::Arc;
 
-    use super::super::fixtures::TestSpace;
+    use super::super::fixtures::{TestSpace, account};
     use super::*;
     use serde_json::json;
 
@@ -1917,6 +1921,93 @@ mod tests {
                 .unwrap()
                 .computers
                 .contains_key(&computer)
+        );
+    }
+
+    #[tokio::test]
+    async fn deleting_a_hosted_computer_removes_its_worker_token_atomically() {
+        let space = TestSpace::open().await;
+        let owner = account(true);
+        let computer = Id::new();
+        space
+            .record(
+                Id::new(),
+                "seed-computer",
+                vec![
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(owner.id),
+                        json!({"display_name": "Ada", "is_admin": true}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(owner.id),
+                        json!({
+                            "computer": computer,
+                            "owner": owner.id,
+                            "kind": "hosted",
+                            "workspace": space.home.root().join("workspaces").join(computer.to_string()).display().to_string(),
+                        }),
+                    ),
+                ],
+                json!({}),
+            )
+            .await;
+        let _token = space.secrets.worker_token(computer).await.unwrap();
+        let secret_name = format!("worker:{computer}");
+        assert!(space.store.secret(&secret_name).await.unwrap().is_some());
+
+        let context = space.context();
+        let before = space.store.last_seq().await.unwrap();
+        space
+            .store
+            .refuse_next_append_before_commit_for_test("computer-delete:rollback");
+        assert!(
+            computer_delete(
+                &context,
+                &owner,
+                Id::new(),
+                "computer-delete:rollback".to_owned(),
+                computer,
+            )
+            .await
+            .is_err()
+        );
+        assert_eq!(space.store.last_seq().await.unwrap(), before);
+        assert!(
+            space
+                .state
+                .read()
+                .unwrap()
+                .computers
+                .contains_key(&computer)
+        );
+        assert!(
+            space.store.secret(&secret_name).await.unwrap().is_some(),
+            "a rolled-back Computer deletion keeps its Worker token"
+        );
+
+        computer_delete(
+            &context,
+            &owner,
+            Id::new(),
+            "computer-delete:ok".to_owned(),
+            computer,
+        )
+        .await
+        .unwrap();
+        assert!(
+            !space
+                .state
+                .read()
+                .unwrap()
+                .computers
+                .contains_key(&computer)
+        );
+        assert_eq!(
+            space.store.secret(&secret_name).await.unwrap(),
+            None,
+            "deleting a Hosted Computer deletes its Worker token in the same transaction"
         );
     }
 }

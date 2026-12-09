@@ -14,8 +14,8 @@ use crate::projection::StoredEntityRow;
 use crate::state::{
     AccessView, ActionView, ApprovalView, BotView, ChatView, ComputerView, GroupView,
     McpServerView, MemoryView, ModelView, PageAcl, PluginView, ProviderView, QuestionView,
-    RemovedMcpView, RuleView, RunUsage, RunView, SkillView, StandingWorkView, State,
-    StateCollections as _, StepView, TaskView, UserView, VaultRequestView, VaultView,
+    RuleView, RunUsage, RunView, SkillView, StandingWorkView, State, StateCollections as _,
+    StepView, TaskView, UserView, VaultRequestView, VaultView,
 };
 
 use super::dto::{ENTITY_DTO_VERSION, EntityKindName, EntityPayload, RunAnswerKind};
@@ -158,16 +158,6 @@ pub(crate) fn hydrate_hot_state(rows: &[StoredEntityRow]) -> Result<State, Strin
             EntityPayload::McpServer(dto) => {
                 let ordinal = dto.ordinal;
                 mcps.push((ordinal, McpServerView::from(dto)));
-            }
-            EntityPayload::RemovedMcp(dto) => {
-                state.insert_removed_mcp(
-                    dto.server,
-                    RemovedMcpView {
-                        name: dto.name,
-                        scope: dto.scope,
-                        user: dto.user,
-                    },
-                );
             }
             EntityPayload::Plugin(dto) => {
                 let ordinal = dto.ordinal;

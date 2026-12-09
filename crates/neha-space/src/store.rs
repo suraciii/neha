@@ -76,8 +76,77 @@ pub struct AppendRequest {
     pub run_metadata: Option<RunMetadataWrite>,
     /// Vault values to write with the events that name them.
     pub vault_writes: Vec<VaultValueWrite>,
+    /// Auxiliary secrets to upsert or delete with the events that name them.
+    pub secret_writes: Vec<SecretWrite>,
+    /// Space quota-policy update to commit with the command's events.
+    pub quota_policy_write: Option<QuotaPolicyWrite>,
     /// An injected event time for schedulers; absent uses the wall clock.
     pub at: Option<neha::time::Timestamp>,
+}
+
+/// One auxiliary secret change that commits with a command's events.
+#[derive(Clone, Debug)]
+pub enum SecretWrite {
+    /// Saves or replaces one sealed auxiliary secret row.
+    Upsert {
+        /// The stable secret name.
+        name: String,
+        /// AES-256-GCM `nonce || ciphertext || tag`.
+        ciphertext: Vec<u8>,
+    },
+    /// Removes one auxiliary secret row; an absent row is already clean.
+    Delete {
+        /// The stable secret name.
+        name: String,
+    },
+    /// Removes every auxiliary secret row whose name starts with `prefix`.
+    DeletePrefix {
+        /// The exact secret-name prefix.
+        prefix: String,
+    },
+}
+
+/// One targeted update to `space_quota_policy` that commits atomically with
+/// a command's events or recorded result.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum QuotaPolicyWrite {
+    /// Clears `default_deployment_model` when set, preserving the monthly limit.
+    ClearDefaultDeploymentModel {
+        /// The update timestamp, in Unix microseconds.
+        updated_at: i64,
+        /// The User who authored the change.
+        updated_by: Option<Id>,
+    },
+    /// Sets `default_deployment_model`, preserving the monthly limit.
+    SetDefaultDeploymentModel {
+        /// The selected published Deployment Model.
+        model: Id,
+        /// The update timestamp, in Unix microseconds.
+        updated_at: i64,
+        /// The User who authored the change.
+        updated_by: Option<Id>,
+    },
+    /// Sets or clears `default_monthly_limit_micro_usd`, preserving any Deployment default.
+    SetDefaultMonthlyLimit {
+        /// The monthly limit in micro-USD, or `None` for unlimited.
+        monthly_limit_micro_usd: Option<u64>,
+        /// The update timestamp, in Unix microseconds.
+        updated_at: i64,
+        /// The User who authored the change.
+        updated_by: Option<Id>,
+    },
+}
+
+/// One per-Member monthly quota change that commits atomically with a command result.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MemberQuotaWrite {
+    /// Upserts one Member's monthly quota override.
+    Upsert(StoredMemberQuota),
+    /// Removes one Member's override so they inherit the Space default.
+    Delete {
+        /// The Member whose override is removed.
+        user: Id,
+    },
 }
 
 /// One Vault value change that commits with a command's events.
@@ -372,6 +441,8 @@ impl AppendRequest {
             reasoning: None,
             run_metadata: None,
             vault_writes: Vec::new(),
+            secret_writes: Vec::new(),
+            quota_policy_write: None,
             at: None,
         }
     }
@@ -422,6 +493,20 @@ impl AppendRequest {
     #[must_use]
     pub fn with_vault_writes(mut self, writes: Vec<VaultValueWrite>) -> Self {
         self.vault_writes = writes;
+        self
+    }
+
+    /// Writes auxiliary secrets in the same transaction as the command's events.
+    #[must_use]
+    pub fn with_secret_writes(mut self, writes: Vec<SecretWrite>) -> Self {
+        self.secret_writes = writes;
+        self
+    }
+
+    /// Applies one `space_quota_policy` update in the same transaction as the command's events.
+    #[must_use]
+    pub fn with_quota_policy_write(mut self, write: QuotaPolicyWrite) -> Self {
+        self.quota_policy_write = Some(write);
         self
     }
 }
@@ -665,6 +750,7 @@ pub(crate) trait RecordBackend: ReadBackend + Send + Sync {
     fn space_lease(&self) -> Option<SpaceLease> {
         None
     }
+    #[cfg(any(test, feature = "test-support"))]
     fn put_secret(
         &self,
         name: String,
@@ -691,7 +777,9 @@ pub(crate) trait RecordBackend: ReadBackend + Send + Sync {
         name: String,
         ciphertext: Vec<u8>,
     ) -> BoxFuture<'_, Result<Vec<u8>, StoreError>>;
+    #[cfg(any(test, feature = "test-support"))]
     fn delete_secret(&self, name: String) -> BoxFuture<'_, Result<(), StoreError>>;
+    #[cfg(any(test, feature = "test-support"))]
     fn delete_secrets(&self, prefix: String) -> BoxFuture<'_, Result<(), StoreError>>;
     fn push_subscriptions(&self) -> BoxFuture<'_, Result<Vec<StoredPushSubscription>, StoreError>>;
     fn save_push_subscriptions(
@@ -782,10 +870,27 @@ pub(crate) trait RecordBackend: ReadBackend + Send + Sync {
         runs: Vec<Id>,
     ) -> BoxFuture<'_, Result<HashMap<Id, RunCostTotals>, StoreError>>;
     fn quota_policy(&self) -> BoxFuture<'_, Result<StoredQuotaPolicy, StoreError>>;
+    #[cfg(any(test, feature = "test-support"))]
     fn set_quota_policy(&self, policy: StoredQuotaPolicy) -> BoxFuture<'_, Result<(), StoreError>>;
+    fn set_quota_policy_with_command(
+        &self,
+        write: QuotaPolicyWrite,
+        command: Id,
+        fingerprint: String,
+        result: serde_json::Value,
+    ) -> BoxFuture<'_, Result<Option<CommandRecord>, StoreError>>;
     fn member_quotas(&self) -> BoxFuture<'_, Result<Vec<StoredMemberQuota>, StoreError>>;
+    #[cfg(any(test, feature = "test-support"))]
     fn set_member_quota(&self, quota: StoredMemberQuota) -> BoxFuture<'_, Result<(), StoreError>>;
+    #[cfg(any(test, feature = "test-support"))]
     fn delete_member_quota(&self, user: Id) -> BoxFuture<'_, Result<(), StoreError>>;
+    fn set_member_quota_with_command(
+        &self,
+        write: MemberQuotaWrite,
+        command: Id,
+        fingerprint: String,
+        result: serde_json::Value,
+    ) -> BoxFuture<'_, Result<Option<CommandRecord>, StoreError>>;
     fn unsynced_deployment_usage(&self) -> BoxFuture<'_, Result<Vec<UsageRecordRow>, StoreError>>;
     fn unsynced_deployment_spend_micro_usd(&self) -> BoxFuture<'_, Result<u64, StoreError>>;
     fn mark_deployment_usage_synced(&self, id: Id) -> BoxFuture<'_, Result<(), StoreError>>;
@@ -1559,6 +1664,7 @@ impl Store {
     }
 
     /// Stores one sealed auxiliary secret, replacing its previous value.
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) async fn put_secret(
         &self,
         name: String,
@@ -1625,11 +1731,13 @@ impl Store {
     }
 
     /// Removes one auxiliary secret.
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) async fn delete_secret(&self, name: String) -> Result<(), StoreError> {
         self.backend.delete_secret(name).await
     }
 
     /// Removes every auxiliary secret whose name starts with `prefix`.
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) async fn delete_secrets(&self, prefix: String) -> Result<(), StoreError> {
         self.backend.delete_secrets(prefix).await
     }
@@ -1794,8 +1902,26 @@ impl Store {
     }
 
     /// Saves the Space's monthly Member quota policy and optional Deployment default.
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn set_quota_policy(&self, policy: &StoredQuotaPolicy) -> Result<(), StoreError> {
         self.backend.set_quota_policy(policy.clone()).await
+    }
+
+    /// Applies one targeted `space_quota_policy` update and records its command
+    /// result in one atomic transaction.
+    ///
+    /// Returns `Ok(Some(record))` when `command` was already recorded with a
+    /// matching fingerprint, leaving `space_quota_policy` untouched.
+    pub async fn set_quota_policy_with_command(
+        &self,
+        write: QuotaPolicyWrite,
+        command: Id,
+        fingerprint: impl Into<String>,
+        result: serde_json::Value,
+    ) -> Result<Option<CommandRecord>, StoreError> {
+        self.backend
+            .set_quota_policy_with_command(write, command, fingerprint.into(), result)
+            .await
     }
 
     /// Lists all per-Member monthly quota overrides.
@@ -1804,13 +1930,32 @@ impl Store {
     }
 
     /// Upserts one Member's monthly quota override.
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn set_member_quota(&self, quota: &StoredMemberQuota) -> Result<(), StoreError> {
         self.backend.set_member_quota(quota.clone()).await
     }
 
     /// Removes one Member's override so they inherit the Space default.
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn delete_member_quota(&self, user: Id) -> Result<(), StoreError> {
         self.backend.delete_member_quota(user).await
+    }
+
+    /// Applies one per-Member quota mutation and records its command result in
+    /// one atomic transaction.
+    ///
+    /// Returns `Ok(Some(record))` when `command` was already recorded with a
+    /// matching fingerprint, leaving `space_member_quotas` untouched.
+    pub async fn set_member_quota_with_command(
+        &self,
+        write: MemberQuotaWrite,
+        command: Id,
+        fingerprint: impl Into<String>,
+        result: serde_json::Value,
+    ) -> Result<Option<CommandRecord>, StoreError> {
+        self.backend
+            .set_member_quota_with_command(write, command, fingerprint.into(), result)
+            .await
     }
 
     /// Lists Deployment ledger rows whose Control Plane debit has not yet confirmed.

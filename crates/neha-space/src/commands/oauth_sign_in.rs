@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 
 use crate::oauth::{OAuthClient, SignInPlan};
 use crate::secrets::Secrets;
-use crate::store::ProjectedStore;
+use crate::store::{ProjectedStore, SecretWrite};
 
 use super::{
     Account, ApiError, CommandContext, Outcome, mcp_reader_reachable, replay_owned, store_error,
@@ -231,7 +231,7 @@ pub(crate) fn sweep_sign_ins(signins: &mut HashMap<Id, PendingSignIn>) {
     });
 }
 
-/// Records the events a finished MCP sign-in writes.
+/// Records the events and sealed credential a finished MCP sign-in writes.
 ///
 /// A sign-in is not a client command: it has no recorded answer to replay, so
 /// it appends under a fresh id and keeps nothing. The caller broadcasts the
@@ -240,15 +240,16 @@ pub(crate) async fn record_sign_in(
     store: &ProjectedStore,
     state: crate::state::StateRef<'_>,
     drafts: Vec<EventDraft>,
+    secret_writes: Vec<SecretWrite>,
 ) -> Result<Vec<Event>, super::ApiError> {
-    let appended = super::append(
+    let appended = super::append_with_secrets(
         store,
         state,
         Id::new(),
         "mcp-sign-in".to_owned(),
         drafts,
         None,
-        None,
+        secret_writes,
     )
     .await?;
     if appended.existing {
@@ -417,22 +418,9 @@ pub(crate) async fn complete_sign_in(
             (Id::new(), user, pending.scope)
         }
     };
-    let previous = match pending.server {
-        Some(_) => writes
-            .secrets
-            .mcp_credential(server_id, user)
-            .await
-            .map_err(|_| "the Space cannot read the credential".to_owned())?,
-        None => None,
-    };
-    // A discovery already in flight must not publish tools read with the old
-    // credential, and one that starts during this write is invalidated again
-    // when the record accepts it or rolls it back.
-    writes.mcp_tools.invalidate();
-    writes
+    let secret_write = writes
         .secrets
-        .store_mcp_credential(server_id, user, token)
-        .await
+        .seal_mcp_credential_write(server_id, user, token)
         .map_err(|_| "the Space cannot store the credential".to_owned())?;
     let Some(draft) = (match pending.server {
         Some(_) => Some(mcp_sign_in_updated(server_id, pending.account, scope)),
@@ -442,29 +430,12 @@ pub(crate) async fn complete_sign_in(
     }) else {
         return Err("the sign-in named no MCP server".to_owned());
     };
-    match record_sign_in(writes.store, writes.state, vec![draft]).await {
+    match record_sign_in(writes.store, writes.state, vec![draft], vec![secret_write]).await {
         Ok(events) => {
             writes.mcp_tools.invalidate();
             Ok((server_id, events))
         }
-        Err(_) => {
-            // The record did not change, so the credential this sign-in stored
-            // is not the Space's to keep.
-            match (pending.server, &previous) {
-                (Some(_), Some(previous)) => {
-                    let _ = writes
-                        .secrets
-                        .store_mcp_credential(server_id, user, previous)
-                        .await;
-                }
-                (Some(_), None) => writes.secrets.discard_mcp_credential(server_id, user).await,
-                (None, _) => {
-                    let _ = writes.secrets.discard_mcp_server(server_id).await;
-                }
-            }
-            writes.mcp_tools.invalidate();
-            Err("the Space cannot record the connection".to_owned())
-        }
+        Err(_) => Err("the Space cannot record the connection".to_owned()),
     }
 }
 

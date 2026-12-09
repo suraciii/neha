@@ -14,14 +14,18 @@ use neha::time::Timestamp;
 use serde_json::json;
 use tempfile::TempDir;
 
+use crate::config::RegistrationMode;
 use crate::home::Home;
+use crate::hosting::store::{
+    HostDefaultModelUpdate, HostDeploymentConfig, HostModelRecord, HostProviderRecord,
+};
 use crate::hosting::{HostError, HostStore, SpaceLeave};
 use crate::identity::{Account, Identity, PAIRING_TTL_SECS, PairingState};
 use crate::secrets::{Secrets, SecretsError};
 use crate::store::read::{HistoryAuthor, HistorySearchRequest, HistoryWindowRequest};
 use crate::store::{
-    AppendRequest, ReasoningRow, ReasoningWrite, RunMetadataWrite, Store, StoreError,
-    StoredPushSubscription, VaultValueWrite,
+    AppendRequest, MemberQuotaWrite, QuotaPolicyWrite, ReasoningRow, ReasoningWrite,
+    RunMetadataWrite, SecretWrite, Store, StoreError, StoredPushSubscription, VaultValueWrite,
 };
 
 #[cfg(feature = "postgres")]
@@ -725,6 +729,494 @@ async fn secrets_for_batches_duplicates_chunks_and_isolates_spaces<F: ContractFi
         chunked.get("chunk:0504").map(Vec::as_slice),
         Some(&b"second-chunk"[..])
     );
+}
+
+async fn secret_writes_commit_skip_replay_and_roll_back_atomically<F: ContractFixture>() {
+    let fixture = F::open().await;
+    let provider = Id::new();
+    let server = Id::new();
+    let user = Id::new();
+    let provider_name = format!("provider:{provider}");
+    let mcp_space = format!("mcp:{server}:space");
+    let mcp_user = format!("mcp:{server}:{user}");
+    let utf8_a = "pfx:日本語:a".to_owned();
+    let utf8_b = "pfx:日本語:b".to_owned();
+    let utf8_keep = "pfx:日本:keep".to_owned();
+
+    // Commit Upsert writes atomically with an Event.
+    let add_cmd = Id::new();
+    let added = fixture
+        .store
+        .append(
+            AppendRequest::new(add_cmd, "secret:add", vec![event()])
+                .with_result(json!({"ok": true}))
+                .with_secret_writes(vec![
+                    SecretWrite::Upsert {
+                        name: provider_name.clone(),
+                        ciphertext: b"prov-v1".to_vec(),
+                    },
+                    SecretWrite::Upsert {
+                        name: mcp_space.clone(),
+                        ciphertext: b"mcp-space-v1".to_vec(),
+                    },
+                    SecretWrite::Upsert {
+                        name: mcp_user.clone(),
+                        ciphertext: b"mcp-user-v1".to_vec(),
+                    },
+                    SecretWrite::Upsert {
+                        name: utf8_a.clone(),
+                        ciphertext: b"utf8-a".to_vec(),
+                    },
+                    SecretWrite::Upsert {
+                        name: utf8_b.clone(),
+                        ciphertext: b"utf8-b".to_vec(),
+                    },
+                    SecretWrite::Upsert {
+                        name: utf8_keep.clone(),
+                        ciphertext: b"utf8-keep".to_vec(),
+                    },
+                ]),
+        )
+        .await
+        .unwrap();
+    assert!(!added.existing);
+    let seq_after_add = fixture.store.last_seq().await.unwrap();
+    assert_eq!(
+        fixture.store.secret(&provider_name).await.unwrap(),
+        Some(b"prov-v1".to_vec())
+    );
+    assert_eq!(
+        fixture.store.secret(&mcp_space).await.unwrap(),
+        Some(b"mcp-space-v1".to_vec())
+    );
+
+    // Replaying the same command skips secret_writes completely.
+    let replayed = fixture
+        .store
+        .append(
+            AppendRequest::new(add_cmd, "secret:add", vec![event()]).with_secret_writes(vec![
+                SecretWrite::Delete {
+                    name: provider_name.clone(),
+                },
+                SecretWrite::DeletePrefix {
+                    prefix: format!("mcp:{server}:"),
+                },
+            ]),
+        )
+        .await
+        .unwrap();
+    assert!(replayed.existing);
+    assert_eq!(fixture.store.last_seq().await.unwrap(), seq_after_add);
+    assert_eq!(
+        fixture.store.secret(&provider_name).await.unwrap(),
+        Some(b"prov-v1".to_vec())
+    );
+    assert_eq!(
+        fixture.store.secret(&mcp_space).await.unwrap(),
+        Some(b"mcp-space-v1".to_vec())
+    );
+
+    // An injected failure before commit rolls back BOTH the Event and every SecretWrite.
+    let rollback_cmd = Id::new();
+    fixture
+        .store
+        .refuse_next_append_before_commit_for_test("secret:rollback");
+    assert!(
+        fixture
+            .store
+            .append(
+                AppendRequest::new(rollback_cmd, "secret:rollback", vec![event()])
+                    .with_secret_writes(vec![
+                        SecretWrite::Upsert {
+                            name: provider_name.clone(),
+                            ciphertext: b"prov-v2".to_vec(),
+                        },
+                        SecretWrite::Delete {
+                            name: mcp_user.clone(),
+                        },
+                        SecretWrite::DeletePrefix {
+                            prefix: "pfx:日本語:".to_owned(),
+                        },
+                    ]),
+            )
+            .await
+            .is_err()
+    );
+    assert_eq!(fixture.store.last_seq().await.unwrap(), seq_after_add);
+    assert!(fixture.store.command(rollback_cmd).await.unwrap().is_none());
+    assert_eq!(
+        fixture.store.secret(&provider_name).await.unwrap(),
+        Some(b"prov-v1".to_vec())
+    );
+    assert_eq!(
+        fixture.store.secret(&mcp_user).await.unwrap(),
+        Some(b"mcp-user-v1".to_vec())
+    );
+    assert_eq!(
+        fixture.store.secret(&utf8_a).await.unwrap(),
+        Some(b"utf8-a".to_vec())
+    );
+
+    // Delete and DeletePrefix (both ASCII and multi-byte UTF-8) commit atomically.
+    let delete_cmd = Id::new();
+    let deleted = fixture
+        .store
+        .append(
+            AppendRequest::new(delete_cmd, "secret:delete", vec![event()]).with_secret_writes(
+                vec![
+                    SecretWrite::Delete {
+                        name: provider_name.clone(),
+                    },
+                    SecretWrite::DeletePrefix {
+                        prefix: format!("mcp:{server}:"),
+                    },
+                    SecretWrite::DeletePrefix {
+                        prefix: "pfx:日本語:".to_owned(),
+                    },
+                ],
+            ),
+        )
+        .await
+        .unwrap();
+    assert!(!deleted.existing);
+    assert_eq!(fixture.store.secret(&provider_name).await.unwrap(), None);
+    assert_eq!(fixture.store.secret(&mcp_space).await.unwrap(), None);
+    assert_eq!(fixture.store.secret(&mcp_user).await.unwrap(), None);
+    assert_eq!(fixture.store.secret(&utf8_a).await.unwrap(), None);
+    assert_eq!(fixture.store.secret(&utf8_b).await.unwrap(), None);
+    assert_eq!(
+        fixture.store.secret(&utf8_keep).await.unwrap(),
+        Some(b"utf8-keep".to_vec()),
+        "DeletePrefix must match character count, never delete shorter prefixes"
+    );
+}
+
+async fn append_quota_policy_write_commits_skips_replay_and_rolls_back<F: ContractFixture>() {
+    let fixture = F::open().await;
+    let dep_model = Id::new();
+    let admin = Id::new();
+    fixture
+        .store
+        .set_quota_policy(&crate::billing::StoredQuotaPolicy {
+            default_monthly_limit_micro_usd: Some(500_000),
+            default_deployment_model: Some(dep_model),
+            updated_at: 100,
+            updated_by: Some(admin),
+        })
+        .await
+        .unwrap();
+
+    // Failure before commit rolls back BOTH the Event and the clear.
+    let seq_before = fixture.store.last_seq().await.unwrap();
+    fixture
+        .store
+        .refuse_next_append_before_commit_for_test("policy:rollback");
+    assert!(
+        fixture
+            .store
+            .append(
+                AppendRequest::new(Id::new(), "policy:rollback", vec![event()])
+                    .with_quota_policy_write(QuotaPolicyWrite::ClearDefaultDeploymentModel {
+                        updated_at: 200,
+                        updated_by: Some(admin),
+                    }),
+            )
+            .await
+            .is_err()
+    );
+    assert_eq!(fixture.store.last_seq().await.unwrap(), seq_before);
+    let policy = fixture.store.quota_policy().await.unwrap();
+    assert_eq!(policy.default_deployment_model, Some(dep_model));
+    assert_eq!(policy.default_monthly_limit_micro_usd, Some(500_000));
+
+    // Commit clears default_deployment_model while preserving default_monthly_limit_micro_usd.
+    let clear_cmd = Id::new();
+    let cleared = fixture
+        .store
+        .append(
+            AppendRequest::new(clear_cmd, "policy:clear", vec![event()]).with_quota_policy_write(
+                QuotaPolicyWrite::ClearDefaultDeploymentModel {
+                    updated_at: 300,
+                    updated_by: Some(admin),
+                },
+            ),
+        )
+        .await
+        .unwrap();
+    assert!(!cleared.existing);
+    let policy = fixture.store.quota_policy().await.unwrap();
+    assert_eq!(policy.default_deployment_model, None);
+    assert_eq!(policy.default_monthly_limit_micro_usd, Some(500_000));
+
+    // Replay of the same command does not re-apply the clear.
+    let other_dep = Id::new();
+    fixture
+        .store
+        .set_quota_policy(&crate::billing::StoredQuotaPolicy {
+            default_monthly_limit_micro_usd: Some(500_000),
+            default_deployment_model: Some(other_dep),
+            updated_at: 400,
+            updated_by: Some(admin),
+        })
+        .await
+        .unwrap();
+    let replayed = fixture
+        .store
+        .append(
+            AppendRequest::new(clear_cmd, "policy:clear", vec![event()]).with_quota_policy_write(
+                QuotaPolicyWrite::ClearDefaultDeploymentModel {
+                    updated_at: 500,
+                    updated_by: Some(admin),
+                },
+            ),
+        )
+        .await
+        .unwrap();
+    assert!(replayed.existing);
+    assert_eq!(
+        fixture
+            .store
+            .quota_policy()
+            .await
+            .unwrap()
+            .default_deployment_model,
+        Some(other_dep)
+    );
+}
+
+async fn command_quota_writes_commit_replay_conflict_and_roll_back<F: ContractFixture>() {
+    let fixture = F::open().await;
+    let owner = Id::new();
+    let member = Id::new();
+    let dep_model = Id::new();
+
+    // Policy rollback leaves neither policy nor command row.
+    let rolled_cmd = Id::new();
+    fixture
+        .store
+        .refuse_next_append_before_commit_for_test("quota-policy:rollback");
+    assert!(
+        fixture
+            .store
+            .set_quota_policy_with_command(
+                QuotaPolicyWrite::SetDefaultMonthlyLimit {
+                    monthly_limit_micro_usd: Some(1_000_000),
+                    updated_at: 10,
+                    updated_by: Some(owner),
+                },
+                rolled_cmd,
+                "quota-policy:rollback",
+                json!({"default_monthly_limit_micro_usd": 1_000_000}),
+            )
+            .await
+            .is_err()
+    );
+    assert!(fixture.store.command(rolled_cmd).await.unwrap().is_none());
+    assert_eq!(
+        fixture
+            .store
+            .quota_policy()
+            .await
+            .unwrap()
+            .default_monthly_limit_micro_usd,
+        None
+    );
+
+    // Commit monthly limit, then commit deployment default; neither clobbers the other.
+    let limit_cmd = Id::new();
+    assert!(
+        fixture
+            .store
+            .set_quota_policy_with_command(
+                QuotaPolicyWrite::SetDefaultMonthlyLimit {
+                    monthly_limit_micro_usd: Some(1_000_000),
+                    updated_at: 20,
+                    updated_by: Some(owner),
+                },
+                limit_cmd,
+                "quota-policy:limit",
+                json!({"limit": 1_000_000}),
+            )
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let dep_cmd = Id::new();
+    assert!(
+        fixture
+            .store
+            .set_quota_policy_with_command(
+                QuotaPolicyWrite::SetDefaultDeploymentModel {
+                    model: dep_model,
+                    updated_at: 30,
+                    updated_by: Some(owner),
+                },
+                dep_cmd,
+                "quota-policy:dep",
+                json!({"default_model": dep_model}),
+            )
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let policy = fixture.store.quota_policy().await.unwrap();
+    assert_eq!(policy.default_monthly_limit_micro_usd, Some(1_000_000));
+    assert_eq!(policy.default_deployment_model, Some(dep_model));
+
+    // Replaying limit_cmd skips mutation and returns the recorded result.
+    let replay = fixture
+        .store
+        .set_quota_policy_with_command(
+            QuotaPolicyWrite::SetDefaultMonthlyLimit {
+                monthly_limit_micro_usd: Some(9_999_999),
+                updated_at: 40,
+                updated_by: Some(owner),
+            },
+            limit_cmd,
+            "quota-policy:limit",
+            json!({"limit": 9_999_999}),
+        )
+        .await
+        .unwrap()
+        .expect("replay returns stored record");
+    assert_eq!(replay.result, Some(json!({"limit": 1_000_000})));
+    assert_eq!(
+        fixture
+            .store
+            .quota_policy()
+            .await
+            .unwrap()
+            .default_monthly_limit_micro_usd,
+        Some(1_000_000)
+    );
+
+    // Reusing limit_cmd with a different fingerprint conflicts without mutating policy.
+    assert!(matches!(
+        fixture
+            .store
+            .set_quota_policy_with_command(
+                QuotaPolicyWrite::SetDefaultMonthlyLimit {
+                    monthly_limit_micro_usd: None,
+                    updated_at: 50,
+                    updated_by: Some(owner),
+                },
+                limit_cmd,
+                "quota-policy:different",
+                json!({}),
+            )
+            .await,
+        Err(StoreError::IdempotencyConflict(id)) if id == limit_cmd
+    ));
+    assert_eq!(
+        fixture
+            .store
+            .quota_policy()
+            .await
+            .unwrap()
+            .default_monthly_limit_micro_usd,
+        Some(1_000_000)
+    );
+
+    // Member quota rollback leaves neither row nor command.
+    let member_rollback = Id::new();
+    fixture
+        .store
+        .refuse_next_append_before_commit_for_test("member-quota:rollback");
+    assert!(
+        fixture
+            .store
+            .set_member_quota_with_command(
+                MemberQuotaWrite::Upsert(crate::billing::StoredMemberQuota {
+                    user_id: member,
+                    mode: neha::surface::MemberQuotaMode::Custom,
+                    monthly_limit_micro_usd: Some(250_000),
+                    updated_at: 60,
+                    updated_by: owner,
+                }),
+                member_rollback,
+                "member-quota:rollback",
+                json!({"ok": true}),
+            )
+            .await
+            .is_err()
+    );
+    assert!(
+        fixture
+            .store
+            .command(member_rollback)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(fixture.store.member_quotas().await.unwrap().is_empty());
+
+    // Member quota commit, replay, conflict, and atomic delete.
+    let member_cmd = Id::new();
+    assert!(
+        fixture
+            .store
+            .set_member_quota_with_command(
+                MemberQuotaWrite::Upsert(crate::billing::StoredMemberQuota {
+                    user_id: member,
+                    mode: neha::surface::MemberQuotaMode::Custom,
+                    monthly_limit_micro_usd: Some(250_000),
+                    updated_at: 70,
+                    updated_by: owner,
+                }),
+                member_cmd,
+                "member-quota:set",
+                json!({"member": member, "limit": 250_000}),
+            )
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let member_replay = fixture
+        .store
+        .set_member_quota_with_command(
+            MemberQuotaWrite::Delete { user: member },
+            member_cmd,
+            "member-quota:set",
+            json!({"member": member, "limit": null}),
+        )
+        .await
+        .unwrap()
+        .expect("replay returns stored record");
+    assert_eq!(
+        member_replay.result,
+        Some(json!({"member": member, "limit": 250_000}))
+    );
+    assert_eq!(fixture.store.member_quotas().await.unwrap().len(), 1);
+
+    assert!(matches!(
+        fixture
+            .store
+            .set_member_quota_with_command(
+                MemberQuotaWrite::Delete { user: member },
+                member_cmd,
+                "member-quota:other",
+                json!({}),
+            )
+            .await,
+        Err(StoreError::IdempotencyConflict(id)) if id == member_cmd
+    ));
+    assert_eq!(fixture.store.member_quotas().await.unwrap().len(), 1);
+
+    let delete_cmd = Id::new();
+    assert!(
+        fixture
+            .store
+            .set_member_quota_with_command(
+                MemberQuotaWrite::Delete { user: member },
+                delete_cmd,
+                "member-quota:delete",
+                json!({"deleted": true}),
+            )
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(fixture.store.member_quotas().await.unwrap().is_empty());
 }
 
 async fn master_key_first_write_converges<F: ContractFixture>() {
@@ -1592,6 +2084,214 @@ async fn hosting_enforces_accounts_memberships_quota_and_retention<F: ContractFi
             .await
             .unwrap()
     );
+}
+
+async fn host_provider_and_model_default_updates_are_atomic_and_preserve_config<
+    F: ContractFixture,
+>() {
+    let fixture = F::open().await;
+    let make_provider = |name: &str, at: i64| HostProviderRecord {
+        id: Id::new(),
+        name: name.to_owned(),
+        protocol: "openai_compatible".to_owned(),
+        base_url: format!("https://{name}.example/v1"),
+        vendor: Some(name.to_owned()),
+        sealed_api_key: vec![1, 2, 3, 4],
+        enabled: true,
+        created_at: at,
+        updated_at: at,
+    };
+    let make_model = |provider_id: Id, name: &str, at: i64| HostModelRecord {
+        id: Id::new(),
+        provider_id,
+        name: name.to_owned(),
+        display_name: Some(name.to_owned()),
+        context_limit: 128_000,
+        max_output: 8_192,
+        reads_images: true,
+        tools: true,
+        thinking: None,
+        pricing: None,
+        published: true,
+        created_at: at,
+        updated_at: at,
+    };
+    let assert_sibling_config = |config: &HostDeploymentConfig| {
+        assert!(config.managed_models_paused);
+        assert_eq!(config.default_initial_credit_micro_usd, 5_000_000);
+        assert_eq!(config.registration_mode, Some(RegistrationMode::Open));
+        assert_eq!(config.default_space_quota, Some(2));
+    };
+
+    // 1. Seed host_deployment_config with non-default sibling columns and no default model.
+    let seeded = HostDeploymentConfig {
+        managed_models_paused: true,
+        default_initial_credit_micro_usd: 5_000_000,
+        default_model_id: None,
+        registration_mode: Some(RegistrationMode::Open),
+        default_space_quota: Some(2),
+        updated_at: 100,
+    };
+    fixture.host.set_deployment_config(&seeded).await.unwrap();
+
+    // 2. First Provider adopts default_model_id atomically and preserves sibling columns.
+    let provider1 = make_provider("first", 200);
+    let mut model_a = make_model(provider1.id, "model-a", 200);
+    let adopted = fixture
+        .host
+        .insert_host_provider_with_models(
+            &provider1,
+            std::slice::from_ref(&model_a),
+            Some(model_a.id),
+        )
+        .await
+        .unwrap();
+    assert_eq!(adopted, Some(model_a.id));
+    let config = fixture.host.deployment_config().await.unwrap();
+    assert_eq!(config.default_model_id, Some(model_a.id));
+    assert_eq!(config.updated_at, 200);
+    assert_sibling_config(&config);
+
+    // 3. Second Provider must not overwrite the existing default_model_id or updated_at.
+    let provider2 = make_provider("second", 300);
+    let mut model_b = make_model(provider2.id, "model-b", 300);
+    let kept = fixture
+        .host
+        .insert_host_provider_with_models(
+            &provider2,
+            std::slice::from_ref(&model_b),
+            Some(model_b.id),
+        )
+        .await
+        .unwrap();
+    assert_eq!(kept, Some(model_a.id));
+    let config = fixture.host.deployment_config().await.unwrap();
+    assert_eq!(config.default_model_id, Some(model_a.id));
+    assert_eq!(config.updated_at, 200);
+    assert_sibling_config(&config);
+
+    // 4a. update_host_model with Set switches default_model_id and preserves sibling columns.
+    model_b.display_name = Some("Model B Default".to_owned());
+    model_b.updated_at = 400;
+    assert!(
+        fixture
+            .host
+            .update_host_model(&model_b, HostDefaultModelUpdate::Set(model_b.id))
+            .await
+            .unwrap()
+    );
+    let config = fixture.host.deployment_config().await.unwrap();
+    assert_eq!(config.default_model_id, Some(model_b.id));
+    assert_eq!(config.updated_at, 400);
+    assert_sibling_config(&config);
+    assert_eq!(
+        fixture
+            .host
+            .host_model(model_b.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .display_name
+            .as_deref(),
+        Some("Model B Default")
+    );
+
+    // 4b. update_host_model with Keep leaves default_model_id and config.updated_at untouched.
+    model_b.display_name = Some("Model B Kept".to_owned());
+    model_b.updated_at = 500;
+    assert!(
+        fixture
+            .host
+            .update_host_model(&model_b, HostDefaultModelUpdate::Keep)
+            .await
+            .unwrap()
+    );
+    let config = fixture.host.deployment_config().await.unwrap();
+    assert_eq!(config.default_model_id, Some(model_b.id));
+    assert_eq!(config.updated_at, 400);
+    assert_sibling_config(&config);
+
+    // 4c. ClearIf for a non-default model leaves the current default untouched.
+    model_a.updated_at = 600;
+    assert!(
+        fixture
+            .host
+            .update_host_model(&model_a, HostDefaultModelUpdate::ClearIf(model_a.id))
+            .await
+            .unwrap()
+    );
+    let config = fixture.host.deployment_config().await.unwrap();
+    assert_eq!(config.default_model_id, Some(model_b.id));
+    assert_eq!(config.updated_at, 400);
+    assert_sibling_config(&config);
+
+    // 4d. ClearIf for the current default clears default_model_id to None.
+    model_b.published = false;
+    model_b.updated_at = 700;
+    assert!(
+        fixture
+            .host
+            .update_host_model(&model_b, HostDefaultModelUpdate::ClearIf(model_b.id))
+            .await
+            .unwrap()
+    );
+    let config = fixture.host.deployment_config().await.unwrap();
+    assert_eq!(config.default_model_id, None);
+    assert_eq!(config.updated_at, 700);
+    assert_sibling_config(&config);
+
+    // 4e. Updating a nonexistent model ID leaves host_deployment_config untouched.
+    let missing = make_model(provider2.id, "ghost", 800);
+    assert!(
+        !fixture
+            .host
+            .update_host_model(&missing, HostDefaultModelUpdate::Set(missing.id))
+            .await
+            .unwrap()
+    );
+    let config = fixture.host.deployment_config().await.unwrap();
+    assert_eq!(config.default_model_id, None);
+    assert_eq!(config.updated_at, 700);
+    assert_sibling_config(&config);
+
+    // 5. Duplicate (provider_id, name) model rolls back provider, models, and default adoption.
+    let provider3 = make_provider("broken", 900);
+    let dup_first = make_model(provider3.id, "dup-model", 900);
+    let dup_second = make_model(provider3.id, "dup-model", 900);
+    assert!(
+        fixture
+            .host
+            .insert_host_provider_with_models(
+                &provider3,
+                &[dup_first.clone(), dup_second],
+                Some(dup_first.id),
+            )
+            .await
+            .is_err(),
+        "duplicate (provider_id, name) must fail and roll back the transaction"
+    );
+    assert!(
+        fixture
+            .host
+            .host_provider(provider3.id)
+            .await
+            .unwrap()
+            .is_none(),
+        "rolled-back provider must not persist"
+    );
+    assert!(
+        fixture
+            .host
+            .list_host_models(Some(provider3.id))
+            .await
+            .unwrap()
+            .is_empty(),
+        "rolled-back models must not persist"
+    );
+    let config = fixture.host.deployment_config().await.unwrap();
+    assert_eq!(config.default_model_id, None);
+    assert_eq!(config.updated_at, 700);
+    assert_sibling_config(&config);
 }
 
 /// The cursors one seeded history keeps for its assertions.
@@ -2500,6 +3200,36 @@ macro_rules! contract_tests {
             }
 
             #[tokio::test]
+            async fn secret_writes_commit_skip_replay_and_roll_back_atomically() {
+                if let Some(reason) = skip_reason() {
+                    eprintln!("skipping PostgreSQL contract: {reason}");
+                    return;
+                }
+                super::secret_writes_commit_skip_replay_and_roll_back_atomically::<$fixture>()
+                    .await;
+            }
+
+            #[tokio::test]
+            async fn append_quota_policy_write_commits_skips_replay_and_rolls_back() {
+                if let Some(reason) = skip_reason() {
+                    eprintln!("skipping PostgreSQL contract: {reason}");
+                    return;
+                }
+                super::append_quota_policy_write_commits_skips_replay_and_rolls_back::<$fixture>()
+                    .await;
+            }
+
+            #[tokio::test]
+            async fn command_quota_writes_commit_replay_conflict_and_roll_back() {
+                if let Some(reason) = skip_reason() {
+                    eprintln!("skipping PostgreSQL contract: {reason}");
+                    return;
+                }
+                super::command_quota_writes_commit_replay_conflict_and_roll_back::<$fixture>()
+                    .await;
+            }
+
+            #[tokio::test]
             async fn master_key_first_write_converges() {
                 if let Some(reason) = skip_reason() {
                     eprintln!("skipping PostgreSQL contract: {reason}");
@@ -2534,6 +3264,18 @@ macro_rules! contract_tests {
                 }
                 super::hosting_enforces_accounts_memberships_quota_and_retention::<$fixture>()
                     .await;
+            }
+
+            #[tokio::test]
+            async fn host_provider_and_model_default_updates_are_atomic_and_preserve_config() {
+                if let Some(reason) = skip_reason() {
+                    eprintln!("skipping PostgreSQL contract: {reason}");
+                    return;
+                }
+                super::host_provider_and_model_default_updates_are_atomic_and_preserve_config::<
+                    $fixture,
+                >()
+                .await;
             }
 
             #[tokio::test]

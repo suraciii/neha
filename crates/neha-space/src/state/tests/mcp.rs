@@ -66,11 +66,10 @@ fn a_stdio_server_projects_its_launch_configuration() {
 }
 
 #[test]
-fn a_removal_keeps_what_finishing_its_cleanup_needs() {
+fn a_removal_drops_the_server_and_replays_idempotently() {
     let owner = Id::new();
     let space_server = Id::new();
     let user_server = Id::new();
-    // The events the record holds: two servers connect, then both leave.
     let record = [
         event(
             EventKind::McpServerAdded,
@@ -110,38 +109,19 @@ fn a_removal_keeps_what_finishing_its_cleanup_needs() {
             4,
         ),
     ];
-    // A Space start rebuilds the projection by replaying the record.
     let mut state = State::default();
     for event in &record {
         state.apply(event).unwrap();
     }
 
     assert!(state.mcp(space_server).is_none());
-    let space_removed = state
-        .removed_mcp(space_server)
-        .expect("a replay keeps the Space's server that left");
-    assert_eq!(space_removed.name, "docs");
-    assert_eq!(space_removed.scope, McpScope::Space);
-    assert_eq!(space_removed.user, None);
+    assert!(state.mcp(user_server).is_none());
 
-    let user_removed = state
-        .removed_mcp(user_server)
-        .expect("a replay keeps the User's server that left");
-    assert_eq!(user_removed.name, "mine");
-    assert_eq!(user_removed.scope, McpScope::User);
-    assert_eq!(user_removed.user, Some(owner));
-
-    // A removal applied twice changes nothing: the second finds no server
-    // to remove and leaves the index as it was.
+    // A removal applied twice changes nothing.
     for event in &record[2..] {
         state.apply(event).unwrap();
     }
-    assert_eq!(
-        state
-            .removed_mcp(space_server)
-            .map(|view| view.name.as_str()),
-        Some("docs")
-    );
+    assert!(state.mcps.is_empty());
 }
 
 #[test]

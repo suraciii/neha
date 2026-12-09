@@ -547,7 +547,7 @@ async fn the_message_cursor_projection_is_fresh_expanded_and_marker_resetting() 
     // marker in one transaction so the next open rebuilds from seq0.
     sqlx::query(
         "INSERT INTO meta (key, value) VALUES \
-         ('projection_seq', '1'), ('hot_state_manifest_version', '5'), \
+         ('projection_seq', '1'), ('hot_state_manifest_version', '7'), \
          ('max_authority_kind_version', '36') \
          ON CONFLICT(key) DO UPDATE SET value = excluded.value",
     )
@@ -599,7 +599,7 @@ async fn the_message_cursor_projection_is_fresh_expanded_and_marker_resetting() 
     );
 
     // An existing table is left alone; a later open must not reset trust.
-    sqlx::query("UPDATE meta SET value = '5' WHERE key = 'hot_state_manifest_version'")
+    sqlx::query("UPDATE meta SET value = '7' WHERE key = 'hot_state_manifest_version'")
         .execute(&mut connection)
         .await
         .unwrap();
