@@ -717,6 +717,16 @@ async fn plan_send(
             .map(crate::expiry::expiry_draft),
     );
     for (question, run, text) in &question_answers {
+        if let Some(task) = crate::commands::task_transition_for_run(
+            context.store,
+            context.state,
+            run,
+            neha::record::TaskState::Claimed,
+        )
+        .await?
+        {
+            drafts.push(task);
+        }
         drafts.push(
             EventDraft::new(
                 EventKind::QuestionDecided,

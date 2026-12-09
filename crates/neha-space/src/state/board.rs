@@ -327,9 +327,15 @@ where
 
 /// Projects a Run standing aside on a person or resuming from one.
 pub(super) fn apply_run_waiting<S: StateAccess>(state: &mut S, run: Id, waiting: bool) {
+    let expected = if waiting {
+        TaskState::Claimed
+    } else {
+        TaskState::Blocked
+    };
     let Some(task) = state
         .tasks()
         .find(|task| task.active_run == Some(run))
+        .filter(|task| task.state == expected)
         .map(|task| task.task)
     else {
         return;
@@ -337,11 +343,11 @@ pub(super) fn apply_run_waiting<S: StateAccess>(state: &mut S, run: Id, waiting:
     let Some(task) = state.task_mut(&task) else {
         return;
     };
-    if waiting && task.state == TaskState::Claimed {
-        task.state = TaskState::Blocked;
-    } else if !waiting && task.state == TaskState::Blocked {
-        task.state = TaskState::Claimed;
-    }
+    task.state = if waiting {
+        TaskState::Blocked
+    } else {
+        TaskState::Claimed
+    };
 }
 
 /// Settles the Task one finished Run was working.

@@ -25,24 +25,39 @@ pub(crate) async fn takeover_decide(
     // guard is held from the read through the append, so a claim, a release,
     // and another answer to the same request are ordered with it and can never
     // record incompatible answers.
-    let first = {
+    let (first, group) = {
         let state = context
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        state
+        let first = state
             .runs
             .get(&run)
             .cloned()
-            .ok_or_else(|| ApiError::not_found("no such run"))?
+            .ok_or_else(|| ApiError::not_found("no such run"))?;
+        let group = state.groups.contains_key(&first.chat);
+        (first, group)
     };
     if first.acting != account.id {
         return Err(ApiError::forbidden(
             "only the User the Bot acts for answers a takeover request",
         ));
     }
-    // Taking the Bot's access away takes the right to answer for its Run.
-    can_use_bot_or_not_found(context, first.bot, account.id)?;
+    if group {
+        let allowed = {
+            let state = context
+                .state
+                .read()
+                .map_err(|_| ApiError::internal("state lock"))?;
+            state.can_act_in_conversation(first.chat, first.bot, account.id)
+        };
+        if !allowed {
+            return Err(ApiError::not_found("no such run"));
+        }
+    } else {
+        // Taking the Bot's access away takes the right to answer for its Run.
+        can_use_bot_or_not_found(context, first.bot, account.id)?;
+    }
     let computer = first
         .computer
         .ok_or_else(|| ApiError::internal("the run has no Computer"))?;
@@ -63,6 +78,13 @@ pub(crate) async fn takeover_decide(
                 || !context.links.supports_local_control(computer))
         {
             return Err(ApiError::invalid_argument("this Local screen is read-only"));
+        }
+        // Only the Bot's owner can open, claim, or release its Screen; letting
+        // a non-owner accept Take control would strand the Run in taking_control.
+        if take_control && state.owned_bot(first.bot, account.id).is_none() {
+            return Err(ApiError::forbidden(
+                "only the Bot's owner can take control of its screen",
+            ));
         }
         state
             .runs
@@ -178,6 +200,16 @@ pub(crate) async fn takeover_decide(
             MessageDraft::user_reply(account.id, view.chat, message, text.to_owned(), run)
                 .into_draft(),
         );
+        if let Some(task) = crate::commands::task_transition_for_run(
+            context.store,
+            context.state,
+            &view,
+            neha::record::TaskState::Claimed,
+        )
+        .await?
+        {
+            drafts.push(task);
+        }
         drafts.push(
             EventDraft::new(
                 EventKind::RunWaiting,
@@ -372,8 +404,14 @@ pub(crate) async fn control_release(
         )
         .await;
     };
-    let resumed =
-        crate::screens::control_resume_drafts(context.state, change.computer(), change.bot());
+    let resumed = crate::screens::control_resume_drafts(
+        context.store,
+        context.state,
+        change.computer(),
+        change.bot(),
+    )
+    .await
+    .map_err(store_error)?;
     // The release reads the waits its screen held, then records them: the
     // screen's guard stays held across both, so another resume path cannot
     // record a second resume for the same wait in between.
@@ -491,9 +529,21 @@ async fn release_unclaimed_takeover(
         "message": message,
         "text": text,
     });
-    let drafts = vec![
+    let mut drafts = vec![
         MessageDraft::user_reply(account.id, run.chat, message, text.to_owned(), run.id)
             .into_draft(),
+    ];
+    if let Some(task) = crate::commands::task_transition_for_run(
+        context.store,
+        context.state,
+        &run,
+        neha::record::TaskState::Claimed,
+    )
+    .await?
+    {
+        drafts.push(task);
+    }
+    drafts.push(
         EventDraft::new(
             EventKind::RunWaiting,
             Author::User(account.id),
@@ -506,12 +556,12 @@ async fn release_unclaimed_takeover(
             }),
         )
         .acting(account.id),
-        crate::screens::run_resumed_draft(
-            &run,
-            neha::record::RunResumeReason::TakeoverDeclined,
-            crate::state::TAKEOVER_DECLINED_NOTE,
-        ),
-    ];
+    );
+    drafts.push(crate::screens::run_resumed_draft(
+        &run,
+        neha::record::RunResumeReason::TakeoverDeclined,
+        crate::state::TAKEOVER_DECLINED_NOTE,
+    ));
     let appended = append(
         context.store,
         context.state,

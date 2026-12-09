@@ -1088,9 +1088,11 @@ pub(crate) fn run_tools_and_skills(
         tools.extend(neha_loop::tools::space_management_specs());
     }
     match screens {
-        super::ScreenOffer::Hosted => {
+        super::ScreenOffer::Hosted { takeover } => {
             tools.extend(neha_loop::tools::screen_specs());
-            tools.push(neha_loop::tools::takeover_spec());
+            if takeover {
+                tools.push(neha_loop::tools::takeover_spec());
+            }
         }
         super::ScreenOffer::Local { apps, takeover } => {
             if apps {

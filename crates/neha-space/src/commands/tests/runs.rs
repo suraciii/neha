@@ -5386,10 +5386,14 @@ async fn queue_budget_and_task_reads_match_hot_state_parity() {
     )
     .await
     .unwrap();
-    let sql_ready =
-        crate::commands::runs::task_ready_draft(&space.store, &space.state, &parent_view)
-            .await
-            .unwrap();
+    let sql_ready = crate::commands::task_transition_for_run(
+        &space.store,
+        &space.state,
+        &parent_view,
+        neha::record::TaskState::Ready,
+    )
+    .await
+    .unwrap();
 
     // Verify exact parity against Hot State scans.
     let state = space.state.read().unwrap();
@@ -5485,7 +5489,7 @@ async fn queue_budget_and_task_reads_match_hot_state_parity() {
     assert_eq!(
         sql_ready.unwrap().data["task"],
         json!(task_id),
-        "task_ready_draft matches Hot active_run lookup"
+        "task_transition_for_run(Ready) matches Hot active_run lookup"
     );
 }
 
@@ -7064,4 +7068,385 @@ mod read_details {
         assert_eq!(shown["subagents"][0]["run"], json!(child.id));
         assert_eq!(shown["subagents"][0]["title"], json!("Audit logs"));
     }
+}
+
+#[tokio::test]
+async fn fail_run_locked_transitions_bound_board_task_to_failed() {
+    let (space, owner, bot, _chat, _parent) = vault_recorder_space().await;
+    let group = Id::new();
+    space
+        .record(
+            Id::new(),
+            "board-task-fail-group",
+            vec![
+                EventDraft::new(
+                    EventKind::GroupCreated,
+                    Author::User(owner),
+                    json!({
+                        "group": group,
+                        "owner": owner,
+                        "name": "Ops",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::GroupGrantSet,
+                    Author::User(owner),
+                    json!({
+                        "group": group,
+                        "principal": {"kind": "bot", "id": bot},
+                        "role": "post",
+                    }),
+                ),
+            ],
+            json!({}),
+        )
+        .await;
+
+    for start_blocked in [false, true] {
+        let root = Id::new();
+        let task_id = Id::new();
+        let run_id = Id::new();
+        let run_command = Id::new();
+        let mut setup = vec![
+            EventDraft::new(
+                EventKind::MessageAdded,
+                Author::User(owner),
+                json!({
+                    "message": root,
+                    "chat": group,
+                    "text": "task root",
+                    "mentions": [],
+                    "all_bots": false,
+                }),
+            ),
+            EventDraft::new(
+                EventKind::TaskCreated,
+                Author::User(owner),
+                json!({
+                    "task": task_id,
+                    "group": group,
+                    "root_message": root,
+                    "owner": owner,
+                    "state": "ready",
+                    "tags": [],
+                    "needs": [],
+                }),
+            ),
+            EventDraft::new(
+                EventKind::TaskStateChanged,
+                Author::Bot(bot),
+                json!({
+                    "task": task_id,
+                    "state": "claimed",
+                    "run": run_id,
+                    "bot": bot,
+                    "by": owner,
+                }),
+            )
+            .acting(owner),
+            EventDraft::new(
+                EventKind::RunQueued,
+                Author::Bot(bot),
+                json!({
+                    "run": run_id,
+                    "chat": group,
+                    "bot": bot,
+                    "command": run_command,
+                    "message": root,
+                    "settles_command": false,
+                    "origin": "board_task",
+                }),
+            )
+            .acting(owner),
+            EventDraft::new(
+                EventKind::RunStarted,
+                Author::Bot(bot),
+                json!({
+                    "run": run_id,
+                    "chat": group,
+                    "bot": bot,
+                    "command": run_command,
+                    "message": root,
+                }),
+            )
+            .acting(owner),
+        ];
+        if start_blocked {
+            setup.push(
+                EventDraft::new(
+                    EventKind::TaskStateChanged,
+                    Author::Bot(bot),
+                    json!({
+                        "task": task_id,
+                        "state": "blocked",
+                        "run": run_id,
+                        "bot": bot,
+                        "by": owner,
+                    }),
+                )
+                .acting(owner),
+            );
+        }
+        space
+            .record(
+                Id::new(),
+                &format!("board-task-fail-setup-{start_blocked}"),
+                setup,
+                json!({}),
+            )
+            .await;
+        let run_view = space.state.read().unwrap().runs[&run_id].clone();
+
+        let _gate = space.runs.gate(bot).await;
+        let events = crate::runs::fail_run_locked(
+            &space.store,
+            &space.state,
+            &run_view,
+            "I could not continue my run.",
+            "the Run's pump stopped",
+        )
+        .await
+        .unwrap();
+
+        let task_idx = events
+            .iter()
+            .position(|event| event.kind == EventKind::TaskStateChanged)
+            .expect("fail_run_locked emits TaskStateChanged for a bound Board Task");
+        let finished_idx = events
+            .iter()
+            .position(|event| event.kind == EventKind::RunFinished)
+            .expect("fail_run_locked emits RunFinished");
+        assert!(
+            task_idx < finished_idx,
+            "TaskStateChanged commits before RunFinished in the same append"
+        );
+        assert_eq!(events[task_idx].command, events[finished_idx].command);
+        assert_eq!(events[task_idx].data["task"], json!(task_id));
+        assert_eq!(events[task_idx].data["state"], json!("failed"));
+        assert!(events[task_idx].data["run"].is_null());
+
+        {
+            let state = space.state.read().unwrap();
+            let task = &state.tasks[&task_id];
+            assert_eq!(task.state, neha::record::TaskState::Failed);
+            assert!(task.active_run.is_none());
+            assert_eq!(task.changed_seq, events[task_idx].seq);
+        }
+
+        assert_eq!(
+            space
+                .store
+                .reader()
+                .active_task_for_run(run_id)
+                .await
+                .unwrap(),
+            None
+        );
+    }
+}
+
+#[tokio::test]
+async fn non_owner_acting_user_cannot_accept_take_control_but_can_decline_not_now() {
+    let (space, owner, bot, _chat, _parent) = vault_recorder_space().await;
+    let member = Id::new();
+    let group = Id::new();
+    let root = Id::new();
+    let task_id = Id::new();
+    let run_id = Id::new();
+    let run_command = Id::new();
+    let takeover_request = Id::new();
+
+    space
+        .record(
+            Id::new(),
+            "non-owner-takeover-setup",
+            vec![
+                EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(member),
+                    json!({
+                        "display_name": "Member",
+                        "is_admin": false,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::GroupCreated,
+                    Author::User(owner),
+                    json!({
+                        "group": group,
+                        "owner": owner,
+                        "name": "Ops",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::GroupGrantSet,
+                    Author::User(owner),
+                    json!({
+                        "group": group,
+                        "principal": {"kind": "bot", "id": bot},
+                        "role": "post",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::GroupGrantSet,
+                    Author::User(owner),
+                    json!({
+                        "group": group,
+                        "principal": {"kind": "user", "id": member},
+                        "role": "post",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(member),
+                    json!({
+                        "message": root,
+                        "chat": group,
+                        "text": "member task",
+                        "mentions": [],
+                        "all_bots": false,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::TaskCreated,
+                    Author::User(member),
+                    json!({
+                        "task": task_id,
+                        "group": group,
+                        "root_message": root,
+                        "owner": member,
+                        "state": "ready",
+                        "tags": [],
+                        "needs": [],
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::TaskStateChanged,
+                    Author::Bot(bot),
+                    json!({
+                        "task": task_id,
+                        "state": "claimed",
+                        "run": run_id,
+                        "bot": bot,
+                        "by": member,
+                    }),
+                )
+                .acting(member),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({
+                        "run": run_id,
+                        "chat": group,
+                        "bot": bot,
+                        "command": run_command,
+                        "message": root,
+                        "settles_command": false,
+                        "origin": "board_task",
+                    }),
+                )
+                .acting(member),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({
+                        "run": run_id,
+                        "chat": group,
+                        "bot": bot,
+                        "command": run_command,
+                        "message": root,
+                    }),
+                )
+                .acting(member),
+                EventDraft::new(
+                    EventKind::TaskStateChanged,
+                    Author::Bot(bot),
+                    json!({
+                        "task": task_id,
+                        "state": "blocked",
+                        "run": run_id,
+                        "bot": bot,
+                        "by": member,
+                    }),
+                )
+                .acting(member),
+                EventDraft::new(
+                    EventKind::RunWaiting,
+                    Author::Bot(bot),
+                    json!({
+                        "run": run_id,
+                        "reason": "takeover",
+                        "text": "Please sign in.",
+                        "request": takeover_request,
+                    }),
+                )
+                .acting(member),
+            ],
+            json!({}),
+        )
+        .await;
+
+    let caller = crate::identity::Account {
+        id: member,
+        display_name: "Member".to_owned(),
+        is_admin: false,
+        role: neha::role::Role::Member,
+    };
+    let session = crate::identity::Session {
+        id: Id::new(),
+        kind: "cli".to_owned(),
+        name: String::new(),
+        created_at: 0,
+        last_seen: 0,
+        credential_source: None,
+    };
+
+    // Non-owner Acting User cannot accept Take control (cannot view/claim/release the Screen).
+    let accepted = super::super::execute(
+        &space.context(),
+        &caller,
+        &session,
+        Id::new(),
+        CommandCall::TakeoverDecide {
+            run: run_id,
+            request: takeover_request,
+            take_control: true,
+        },
+    )
+    .await
+    .err()
+    .expect("non-owner Acting User must not enter unclaimable taking_control");
+    assert_eq!(accepted.code(), ErrorCode::Forbidden);
+    assert_eq!(
+        space.state.read().unwrap().tasks[&task_id].state,
+        neha::record::TaskState::Blocked
+    );
+
+    // Non-owner Acting User can still resolve the Control request with Not now under Group authority.
+    let outcome = super::super::execute(
+        &space.context(),
+        &caller,
+        &session,
+        Id::new(),
+        CommandCall::TakeoverDecide {
+            run: run_id,
+            request: takeover_request,
+            take_control: false,
+        },
+    )
+    .await
+    .expect("non-owner Acting User can decline with Not now");
+    assert_eq!(outcome.result["status"], json!("declined"));
+    assert!(
+        outcome
+            .events
+            .iter()
+            .any(|event| event.kind == EventKind::TaskStateChanged
+                && event.data["state"] == json!("claimed")),
+        "Not now emits TaskStateChanged(Claimed) atomically"
+    );
+    assert_eq!(
+        space.state.read().unwrap().tasks[&task_id].state,
+        neha::record::TaskState::Claimed
+    );
 }

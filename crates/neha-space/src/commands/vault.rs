@@ -26,7 +26,7 @@ pub(super) use crate::vault::{vault_list_json, vault_listing};
 
 use super::{
     CommandContext, Outcome, append, append_with_vault, can_use_bot_or_not_found, known_usage,
-    recorded_outcome, replay_owned,
+    recorded_outcome, replay_owned, store_error,
 };
 
 /// Returns the refusal a Vault rule gives, in words a caller reads.
@@ -398,8 +398,15 @@ pub(super) async fn vault_submit(
                 "only the User the Bot acts for answers a credential request",
             ));
         }
-        // Taking the Bot's access away takes the right to answer for its Run.
-        if state.can_use_bot(request.bot, account.id).is_none() {
+        // In a Group, Group membership (`Post` + Bot membership) governs the
+        // Run rather than direct Bot sharing; in a Chat, direct Bot access
+        // still applies.
+        let allowed = if state.groups.contains_key(&request.chat) {
+            state.can_act_in_conversation(request.chat, request.bot, account.id)
+        } else {
+            state.can_use_bot(request.bot, account.id).is_some()
+        };
+        if !allowed {
             return Err(ApiError::not_found("no such credential request"));
         }
         if !request.pending() {
@@ -552,12 +559,29 @@ pub(super) async fn vault_submit(
     if let Some(replaced) = request.replace {
         writes.push(VaultValueWrite::Delete { entry: replaced });
     }
+    let mut drafts = Vec::new();
+    if let Some(task) = crate::commands::task_state_draft_for_run(
+        context.store,
+        context.state,
+        crate::commands::BoardRun {
+            bot: request.bot,
+            run: request.run,
+            acting: request.acting,
+        },
+        neha::record::TaskState::Claimed,
+    )
+    .await
+    .map_err(store_error)?
+    {
+        drafts.push(task);
+    }
+    drafts.push(draft);
     let appended = append_with_vault(
         context.store,
         context.state,
         command_id,
         fingerprint,
-        vec![draft],
+        drafts,
         Some(result.clone()),
         writes,
     )
@@ -607,8 +631,21 @@ pub(super) async fn vault_decline(
             "only the User the Bot acts for answers a credential request",
         ));
     }
-    // Taking the Bot's access away takes the right to answer for its Run.
-    can_use_bot_or_not_found(context, request.bot, account.id)?;
+    let group = {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let group = state.groups.contains_key(&request.chat);
+        if group && !state.can_act_in_conversation(request.chat, request.bot, account.id) {
+            return Err(ApiError::not_found("no such credential request"));
+        }
+        group
+    };
+    if !group {
+        // Taking the Bot's access away takes the right to answer for its Run.
+        can_use_bot_or_not_found(context, request.bot, account.id)?;
+    }
     if !request.pending() {
         return Err(ApiError::conflict(
             "the credential request is already answered",
@@ -683,7 +720,7 @@ pub(super) async fn vault_decline(
     let text = "I asked you for a credential and you declined, so I stopped.";
     let reply = Id::new();
     let usage = known_usage(context.state, run.id);
-    let drafts = vec![
+    let mut drafts = vec![
         EventDraft::new(
             EventKind::VaultDeclined,
             Author::User(account.id),
@@ -694,6 +731,18 @@ pub(super) async fn vault_decline(
             }),
         )
         .acting(account.id),
+    ];
+    if let Some(task) = crate::commands::task_transition_for_run(
+        context.store,
+        context.state,
+        &run,
+        neha::record::TaskState::Failed,
+    )
+    .await?
+    {
+        drafts.push(task);
+    }
+    drafts.push(
         MessageDraft::bot_reply(
             request.bot,
             account.id,
@@ -703,6 +752,8 @@ pub(super) async fn vault_decline(
             run.id,
         )
         .into_draft(),
+    );
+    drafts.push(
         EventDraft::new(
             EventKind::RunFinished,
             Author::Bot(request.bot),
@@ -715,7 +766,7 @@ pub(super) async fn vault_decline(
             }),
         )
         .acting(account.id),
-    ];
+    );
     let result = json!({
         "request": request.request,
         "run": run.id,

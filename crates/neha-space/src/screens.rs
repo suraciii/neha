@@ -364,7 +364,8 @@ impl Screens {
             };
             #[cfg(any(test, feature = "test-support"))]
             pause_account_release(account).await;
-            let settled = control::control_resume_drafts(&server.state, computer, bot);
+            let settled =
+                control::control_resume_drafts(&server.store, &server.state, computer, bot).await?;
             let resumed = control::record_control_change(server, &change, settled).await?;
             self.release_held(computer, bot, account);
             control::notify_control_change(&server.links, &server.state, &change);

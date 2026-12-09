@@ -1909,3 +1909,127 @@ fn message_history_overlay_touches_only_the_changed_key() {
     assert_eq!(large.base().messages.len(), 1001);
     assert_eq!(small.materialize().messages.len(), 1);
 }
+
+#[test]
+fn passive_control_wait_and_resume_leave_overlay_tasks_clean() {
+    let (mut base, owner, bot, _chat) = vault_state();
+    let group = Id::new();
+    let root = Id::new();
+    let task = Id::new();
+    let run = Id::new();
+    let command = Id::new();
+    for event in [
+        event(
+            EventKind::GroupCreated,
+            Author::User(owner),
+            serde_json::json!({"group": group, "owner": owner, "name": "Ops"}),
+            4,
+        ),
+        event(
+            EventKind::GroupGrantSet,
+            Author::User(owner),
+            serde_json::json!({
+                "group": group,
+                "principal": {"kind": "bot", "id": bot},
+                "role": "post",
+            }),
+            5,
+        ),
+        event(
+            EventKind::MessageAdded,
+            Author::User(owner),
+            serde_json::json!({"message": root, "chat": group, "text": "task"}),
+            6,
+        ),
+        event(
+            EventKind::TaskCreated,
+            Author::User(owner),
+            serde_json::json!({
+                "task": task,
+                "group": group,
+                "root_message": root,
+                "owner": owner,
+                "state": "ready",
+                "tags": [],
+                "needs": [],
+            }),
+            7,
+        ),
+        acted_event(
+            EventKind::TaskStateChanged,
+            Author::Bot(bot),
+            owner,
+            serde_json::json!({
+                "task": task,
+                "state": "claimed",
+                "run": run,
+                "bot": bot,
+                "by": owner,
+            }),
+            8,
+        ),
+        acted_event(
+            EventKind::RunQueued,
+            Author::Bot(bot),
+            owner,
+            serde_json::json!({
+                "run": run,
+                "chat": group,
+                "bot": bot,
+                "command": command,
+                "message": root,
+                "origin": "board_task",
+            }),
+            9,
+        ),
+        acted_event(
+            EventKind::RunStarted,
+            Author::Bot(bot),
+            owner,
+            serde_json::json!({
+                "run": run,
+                "chat": group,
+                "bot": bot,
+                "command": command,
+                "message": root,
+            }),
+            10,
+        ),
+    ] {
+        base.apply(&event).unwrap();
+    }
+
+    let mut direct = base.clone();
+    let mut overlay = OverlayState::new(&base, ReadSet::all());
+    apply_both_ok(
+        &mut direct,
+        &mut overlay,
+        &acted_event(
+            EventKind::RunWaiting,
+            Author::Bot(bot),
+            owner,
+            serde_json::json!({"run": run, "reason": "control"}),
+            11,
+        ),
+    );
+    apply_both_ok(
+        &mut direct,
+        &mut overlay,
+        &acted_event(
+            EventKind::RunResumed,
+            Author::Bot(bot),
+            owner,
+            serde_json::json!({
+                "run": run,
+                "reason": "control",
+                "instruction": AFTER_CONTROL_NOTE,
+            }),
+            12,
+        ),
+    );
+    assert_eq!(direct.tasks[&task].state, TaskState::Claimed);
+    assert!(
+        overlay.into_delta().tasks.changes.is_empty(),
+        "passive Control wait and resume must not dirty OverlayState.tasks"
+    );
+}

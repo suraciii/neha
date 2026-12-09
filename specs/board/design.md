@@ -54,11 +54,17 @@ The Task owner, the Bot's owner, or a User with Group `Manage` MAY stop the Run.
 
 | Cause | Same-transaction result |
 | --- | --- |
-| The active Run waits for a Question or Approval | Claimed becomes blocked; `active_run` stays bound |
-| An authorized User answers or Allows | The same Run resumes; blocked becomes claimed |
-| An authorized User denies | The Run fails; blocked becomes failed |
+| The active Run posts a Question, Approval (including Space management), Credential request, or Control request Card | Claimed becomes blocked; `active_run` stays bound |
+| The Acting User accepts a Control request with Take control | Blocked stays blocked until control ends |
+| An authorized User answers or skips a Question (via Card or Message), allows an Approval, saves a Credential request, answers a Control request with Not now, or ends an accepted Control request (including Space restart) | The same Run resumes; blocked becomes claimed |
+| An authorized User denies an Approval or declines a Credential request | The Run fails; blocked becomes failed |
+| The active Run fails | `active_run` clears; claimed or blocked becomes failed |
 | The active Run stops or recovery finds it dead | `active_run` clears; blocked becomes ready |
 | The Task is canceled | The Task becomes canceled; `active_run` is canceled |
+
+Every state transition of a bound Task MUST commit `neha.task.state_changed` in the same transaction as its Run or request Event. Passive Take control without a Control request Card (`neha.run.waiting` with `reason = "control"` and no `answer`) pauses the Run without writing `neha.task.state_changed` and leaves the Task claimed.
+
+Control requests are offered and accepted with Take control only when the Acting User owns the Bot's Screen. In a Group, a Credential request or Control request authorizes the Acting User under Group authority rather than direct Bot sharing, and a non-owner Acting User MAY still resolve an existing Control request with Not now.
 
 A blocked Task holds no execution place and has no unattended-request expiry. A Bot cannot release its own binding.
 

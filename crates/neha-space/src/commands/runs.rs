@@ -375,7 +375,13 @@ pub(crate) async fn stop_end_events(
     context: &CommandContext<'_>,
     run: &crate::state::RunView,
 ) -> Result<(Vec<EventDraft>, Value), ApiError> {
-    let task = task_ready_draft(context.store, context.state, run).await?;
+    let task = crate::commands::task_transition_for_run(
+        context.store,
+        context.state,
+        run,
+        neha::record::TaskState::Ready,
+    )
+    .await?;
     stop_end_events_with_task(context, run, task)
 }
 
@@ -456,44 +462,6 @@ fn stop_end_events_with_task(
     });
 
     Ok((drafts, confirmation))
-}
-
-/// The Task event that returns a stopped Run's Task to ready.
-///
-/// The projection narrows by `proj_tasks_active_run`; Hot stays the authority
-/// for the Task's current binding and owner.
-pub(crate) async fn task_ready_draft(
-    store: &crate::store::ProjectedStore,
-    state: crate::state::StateRef<'_>,
-    run: &crate::state::RunView,
-) -> Result<Option<EventDraft>, ApiError> {
-    let Some(task_id) = store
-        .reader()
-        .active_task_for_run(run.id)
-        .await
-        .map_err(store_error)?
-    else {
-        return Ok(None);
-    };
-    let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
-    Ok(state
-        .tasks
-        .get(&task_id)
-        .filter(|task| task.active_run == Some(run.id))
-        .map(|task| {
-            EventDraft::new(
-                EventKind::TaskStateChanged,
-                Author::Bot(run.bot),
-                json!({
-                    "task": task.task,
-                    "state": neha::record::TaskState::Ready,
-                    "run": null,
-                    "bot": null,
-                    "by": task.owner,
-                }),
-            )
-            .acting(run.acting)
-        }))
 }
 
 const RUN_ACTION_ARGUMENT_BYTES: usize = 16 * 1024;

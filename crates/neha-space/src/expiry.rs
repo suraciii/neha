@@ -1057,4 +1057,226 @@ mod tests {
         let restored: State = serde_json::from_value(value).unwrap();
         assert!(restored.run_activity.is_empty());
     }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn fail_stale_runs_transitions_bound_board_task_to_failed() {
+        let dir = tempfile::tempdir().unwrap();
+        let home =
+            crate::home::Home::open_with_ticket_directory(dir.path(), dir.path().join("tickets"))
+                .unwrap();
+        let clock = Arc::new(ManualClock::default());
+        let running = crate::server::start_with_clock(home, 0, clock.clone())
+            .await
+            .unwrap();
+
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while clock.sleepers() == 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("expiry watcher armed its timer");
+
+        let owner = Id::new();
+        let computer = Id::new();
+        let bot = Id::new();
+        let chat = Id::new();
+        let group = Id::new();
+        let root = Id::new();
+        let task = Id::new();
+        let run = Id::new();
+        let run_command = Id::new();
+        let started_at = clock.now();
+        running
+            .server
+            .store
+            .append(
+                AppendRequest::new(
+                    Id::new(),
+                    format!("test.stale.board.task:{task}"),
+                    vec![
+                        EventDraft::new(
+                            EventKind::UserJoined,
+                            Author::User(owner),
+                            serde_json::json!({
+                                "display_name": "Owner",
+                                "is_admin": true,
+                            }),
+                        ),
+                        EventDraft::new(
+                            EventKind::ComputerCreated,
+                            Author::User(owner),
+                            serde_json::json!({
+                                "computer": computer,
+                                "owner": owner,
+                                "kind": "managed",
+                                "workspace": "/tmp/workspace",
+                            }),
+                        ),
+                        EventDraft::new(
+                            EventKind::BotCreated,
+                            Author::User(owner),
+                            serde_json::json!({
+                                "bot": bot,
+                                "owner": owner,
+                                "name": "Worker",
+                                "computer": computer,
+                                "chat": chat,
+                            }),
+                        ),
+                        EventDraft::new(
+                            EventKind::GroupCreated,
+                            Author::User(owner),
+                            serde_json::json!({
+                                "group": group,
+                                "owner": owner,
+                                "name": "Ops",
+                            }),
+                        ),
+                        EventDraft::new(
+                            EventKind::GroupGrantSet,
+                            Author::User(owner),
+                            serde_json::json!({
+                                "group": group,
+                                "principal": {"kind": "bot", "id": bot},
+                                "role": "post",
+                            }),
+                        ),
+                        EventDraft::new(
+                            EventKind::MessageAdded,
+                            Author::User(owner),
+                            serde_json::json!({
+                                "message": root,
+                                "chat": group,
+                                "text": "stale task",
+                                "mentions": [],
+                                "all_bots": false,
+                            }),
+                        ),
+                        EventDraft::new(
+                            EventKind::TaskCreated,
+                            Author::User(owner),
+                            serde_json::json!({
+                                "task": task,
+                                "group": group,
+                                "root_message": root,
+                                "owner": owner,
+                                "state": "ready",
+                                "tags": [],
+                                "needs": [],
+                            }),
+                        ),
+                        EventDraft::new(
+                            EventKind::TaskStateChanged,
+                            Author::Bot(bot),
+                            serde_json::json!({
+                                "task": task,
+                                "state": "claimed",
+                                "run": run,
+                                "bot": bot,
+                                "by": owner,
+                            }),
+                        )
+                        .acting(owner),
+                        EventDraft::new(
+                            EventKind::RunQueued,
+                            Author::Bot(bot),
+                            serde_json::json!({
+                                "run": run,
+                                "chat": group,
+                                "bot": bot,
+                                "message": root,
+                                "command": run_command,
+                                "settles_command": false,
+                                "origin": "board_task",
+                            }),
+                        )
+                        .acting(owner),
+                        EventDraft::new(
+                            EventKind::RunStarted,
+                            Author::Bot(bot),
+                            serde_json::json!({
+                                "run": run,
+                                "chat": group,
+                                "bot": bot,
+                                "command": run_command,
+                                "message": root,
+                            }),
+                        )
+                        .acting(owner),
+                    ],
+                )
+                .with_at(started_at),
+            )
+            .await
+            .unwrap();
+
+        // Advance the ManualClock past RUN_STALE_AFTER (10m) so fail_stale_runs closes the Run.
+        clock.advance(Duration::from_secs(11 * 60));
+
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let done = running
+                    .server
+                    .state
+                    .read()
+                    .unwrap()
+                    .tasks
+                    .get(&task)
+                    .is_some_and(|view| view.state == neha::record::TaskState::Failed);
+                if done {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("fail_stale_runs moves the bound Board Task to failed");
+
+        let events = running
+            .server
+            .store
+            .events_from(neha::seq::Seq::ZERO, 1000)
+            .await
+            .unwrap()
+            .events;
+        let finished = events
+            .iter()
+            .find(|event| {
+                event.kind == EventKind::RunFinished && event.data["run"] == serde_json::json!(run)
+            })
+            .expect("stale sweep writes RunFinished");
+        let task_failed = events
+            .iter()
+            .find(|event| {
+                event.kind == EventKind::TaskStateChanged
+                    && event.data["task"] == serde_json::json!(task)
+                    && event.data["state"] == serde_json::json!("failed")
+            })
+            .expect("stale sweep writes TaskStateChanged(Failed)");
+        assert_eq!(
+            task_failed.command, finished.command,
+            "fail_stale_runs commits TaskStateChanged(Failed) atomically with RunFinished"
+        );
+        assert!(task_failed.seq < finished.seq);
+        {
+            let state = running.server.state.read().unwrap();
+            assert_eq!(state.runs[&run].status, RunStatus::Failed);
+            assert_eq!(state.tasks[&task].state, neha::record::TaskState::Failed);
+            assert!(state.tasks[&task].active_run.is_none());
+            assert_eq!(state.tasks[&task].changed_seq, task_failed.seq);
+        }
+        assert_eq!(
+            running
+                .server
+                .store
+                .reader()
+                .active_task_for_run(run)
+                .await
+                .unwrap(),
+            None
+        );
+
+        running.shutdown().await;
+    }
 }

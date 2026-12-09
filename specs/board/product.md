@@ -56,7 +56,7 @@ Assigning a ready Task to a Bot posts a Message in the Task's Thread that addres
 | waiting | A need has not completed. |
 | ready | A Bot can be scheduled for the Task. |
 | claimed | A Run is bound to the Task. |
-| blocked | The Task waits for a User: an answer or an Approval. |
+| blocked | The Task waits for a User: a Question, an Approval, a Credential request, or a Control request. |
 | completed | The work is done. |
 | failed | The work ended in failure. |
 | canceled | No one will do the Task. |
@@ -79,11 +79,26 @@ A Bot runs a Task only when it has Group `Post`. Writing a Message is not claimi
 
 ## Blocked work
 
-A Task becomes blocked when its `active_run` waits for a User: a Question or an Approval. The same transaction moves claimed to blocked and keeps `active_run`; the Task holds no execution place and has no 30-minute expiry.
+A Task becomes blocked when its `active_run` posts a request Card waiting for a User: a Question, an Approval (including Space management Approvals), a Credential request, or a Control request. The same transaction moves claimed to blocked and keeps `active_run`; the Task holds no execution place and has no 30-minute unattended-request expiry.
 
-Any User with Group `Post` or `Manage` can answer. An answer or Allow resumes the same `active_run` and moves blocked to claimed in the same transaction.
+Proactively taking control of the Screen without a Control request Card pauses the `active_run` and MUST NOT move the Task to blocked; the Task stays claimed until control ends.
 
-A Deny fails the `active_run` and moves blocked to failed in the same transaction. Stop ends the waiting request, clears `active_run`, and moves blocked to ready. Cancel moves the Task to canceled and cancels `active_run`.
+Who MAY answer depends on the request Card:
+
+- For a Question or an ordinary Group Approval, any User with Group `Post` or `Manage` MAY answer.
+- For a Space management Approval, only the Acting User or the Bot's owner MAY answer.
+- For a Credential request, only the Acting User (the Task owner) MAY save or decline; Group `Post` or `Manage` grants no authority over another User's Vault.
+- For a Control request, the Bot offers Control requests only when the Acting User owns the Bot's Screen, and only that Acting User MAY accept with Take control. If a Control request exists for a non-owner Acting User, only Not now is allowed.
+
+Resolving a request resumes the same `active_run` and moves blocked to claimed in the same transaction:
+
+- Answering or skipping a Question, through the Card or a Group Message.
+- Allowing an Approval or saving a Credential request.
+- Answering a Control request with Not now, or ending an accepted Control request (`I'm done`, lost control, or Space restart).
+
+Accepting a Control request with Take control keeps the Task blocked until control ends.
+
+Denying an Approval or declining a Credential request fails the `active_run` and moves blocked to failed in the same transaction. Stop ends the waiting request, clears `active_run`, and moves blocked to ready. Cancel moves the Task to canceled and cancels `active_run`.
 
 A Bot cannot unblock a Task by itself. [Board design](design.md) owns the scheduler and recovery boundaries.
 

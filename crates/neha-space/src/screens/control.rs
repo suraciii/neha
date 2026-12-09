@@ -948,20 +948,43 @@ fn control_resume_draft(run: &crate::state::RunView) -> Option<EventDraft> {
 /// The drafts that resume the runs waiting on one released screen.
 ///
 /// Only the runs whose wait is for control resume; a run waiting for an answer
-/// keeps its request.
-pub(crate) fn control_resume_drafts(
+/// keeps its request. A bound Board Task that was blocked by a Control request
+/// returns to claimed in the same transaction; a passive Take control wait kept
+/// its Task claimed and emits no Task event.
+pub(crate) async fn control_resume_drafts(
+    store: &crate::store::Store,
     state: crate::state::StateRef<'_>,
     computer: Id,
     bot: Id,
-) -> Vec<EventDraft> {
-    let Ok(state) = state.read() else {
-        return Vec::new();
+) -> Result<Vec<EventDraft>, StoreError> {
+    let waiting = {
+        let state = state
+            .read()
+            .map_err(|_| StoreError::Corrupt("the Space state is locked".to_owned()))?;
+        state.runs_waiting_for_control(computer, bot)
     };
-    state
-        .runs_waiting_for_control(computer, bot)
-        .iter()
-        .filter_map(control_resume_draft)
-        .collect()
+    let mut drafts = Vec::new();
+    for run in &waiting {
+        let Some(resumed) = control_resume_draft(run) else {
+            continue;
+        };
+        if let Some(task) = crate::commands::task_state_draft_for_run(
+            store,
+            state,
+            crate::commands::BoardRun {
+                bot: run.bot,
+                run: run.id,
+                acting: run.acting,
+            },
+            neha::record::TaskState::Claimed,
+        )
+        .await?
+        {
+            drafts.push(task);
+        }
+        drafts.push(resumed);
+    }
+    Ok(drafts)
 }
 
 pub(crate) fn resumed_bots(drafts: &[EventDraft]) -> Vec<Id> {
@@ -1017,7 +1040,13 @@ pub(crate) async fn resume_if_free(resume: ControlResume<'_>, run: Id) -> Option
     if resume.screens.controlled(computer, bot) {
         return None;
     }
-    let drafts = control_resume_drafts(resume.state, computer, bot);
+    let drafts = match control_resume_drafts(resume.store, resume.state, computer, bot).await {
+        Ok(drafts) => drafts,
+        Err(error) => {
+            eprintln!("neha: cannot read a waiting run's Task: {error}");
+            return None;
+        }
+    };
     if drafts.is_empty() {
         return None;
     }
@@ -1151,11 +1180,26 @@ async fn wait_out_grace(server: std::sync::Weak<SpaceServer>, grace: crate::scre
             // The record takes the end and the resumes it settles before the
             // live grace ends or the Computer hears it: a store failure leaves
             // the control held, and a retry records one end.
-            let settled = crate::screens::control_resume_drafts(
+            let settled = match crate::screens::control_resume_drafts(
+                &active.store,
                 &active.state,
                 change.computer(),
                 change.bot(),
-            );
+            )
+            .await
+            {
+                Ok(settled) => settled,
+                Err(error) => {
+                    drop(ordering);
+                    eprintln!(
+                        "neha: cannot plan an ended screen grace; the screen stays held until the record takes it: {error}"
+                    );
+                    drop(active);
+                    tokio::time::sleep(backoff).await;
+                    backoff = backoff.saturating_mul(2).min(GRACE_EXPIRY_MAX_BACKOFF);
+                    continue;
+                }
+            };
             match record_control_change(&active, &change, settled).await {
                 Ok(resumed) => {
                     let expired =
@@ -1329,8 +1373,21 @@ pub(crate) async fn end_lost_input(
     };
     // The record takes the end and the resumes it settles before the live
     // control ends or the Computer hears it.
-    let settled =
-        crate::screens::control_resume_drafts(&server.state, change.computer(), change.bot());
+    let settled = match crate::screens::control_resume_drafts(
+        &server.store,
+        &server.state,
+        change.computer(),
+        change.bot(),
+    )
+    .await
+    {
+        Ok(settled) => settled,
+        Err(error) => {
+            eprintln!("neha: cannot plan a lost input session: {error}");
+            drop(ordering);
+            return LostInputEnd::Unrecorded;
+        }
+    };
     let resumed = match record_control_change(server, &change, settled).await {
         Ok(resumed) => resumed,
         Err(error) => {
@@ -1629,7 +1686,8 @@ pub(crate) async fn update_permissions(
             })
     };
     if let Some(change) = change {
-        let drafts = control_resume_drafts(&server.state, computer, change.bot());
+        let drafts =
+            control_resume_drafts(&server.store, &server.state, computer, change.bot()).await?;
         let bots = record_control_change(server, &change, drafts).await?;
         server
             .screens
@@ -1671,7 +1729,21 @@ pub(crate) async fn release_control(server: &Arc<SpaceServer>, session: &str) ->
     // lease gives the screen back or the Computer hears it. A store failure
     // leaves the screen held, so the retry records one release and wakes the
     // waiting run.
-    let settled = control_resume_drafts(&server.state, change.computer(), change.bot());
+    let settled = match control_resume_drafts(
+        &server.store,
+        &server.state,
+        change.computer(),
+        change.bot(),
+    )
+    .await
+    {
+        Ok(settled) => settled,
+        Err(error) => {
+            eprintln!("neha: cannot plan a screen release: {error}");
+            drop(ordering);
+            return ReleaseOutcome::Unrecorded;
+        }
+    };
     match record_control_change(server, &change, settled).await {
         Ok(resumed) => {
             let released = server.screens.release(session);

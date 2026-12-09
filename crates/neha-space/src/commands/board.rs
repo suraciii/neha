@@ -116,45 +116,79 @@ async fn tasks_for_group(
     tasks_for_groups(store, state, vec![group], account).await
 }
 
+/// The Task event that follows a Run into, out of, or to the end of its work.
+///
+/// The projection narrows by `proj_tasks_active_run`; Hot stays the authority
+/// for the Task's current binding, state, and owner. Only allowed transitions
+/// produce an Event, so passive pauses and already-settled Tasks stay quiet.
+pub(crate) async fn task_state_draft_for_run(
+    store: &crate::store::Store,
+    state: crate::state::StateRef<'_>,
+    run: BoardRun,
+    target: TaskState,
+) -> Result<Option<EventDraft>, crate::store::StoreError> {
+    let Some(task_id) = store.reader().active_task_for_run(run.run).await? else {
+        return Ok(None);
+    };
+    let state = state
+        .read()
+        .map_err(|_| crate::store::StoreError::Corrupt("the Space state is locked".to_owned()))?;
+    let Some(task) = state
+        .tasks
+        .get(&task_id)
+        .filter(|task| task.active_run == Some(run.run))
+    else {
+        return Ok(None);
+    };
+    let transitions = matches!(
+        (task.state, target),
+        (TaskState::Claimed, TaskState::Blocked)
+            | (TaskState::Blocked, TaskState::Claimed)
+            | (
+                TaskState::Claimed | TaskState::Blocked,
+                TaskState::Failed | TaskState::Ready
+            )
+    );
+    if !transitions {
+        return Ok(None);
+    }
+    let bound = matches!(target, TaskState::Claimed | TaskState::Blocked);
+    let data = serde_json::to_value(TaskStateChanged {
+        task: task.task,
+        state: target,
+        run: bound.then_some(run.run),
+        bot: bound.then_some(run.bot),
+        by: task.owner,
+        reason: None,
+    })
+    .map_err(|error| crate::store::StoreError::Corrupt(error.to_string()))?;
+    Ok(Some(
+        EventDraft::new(EventKind::TaskStateChanged, Author::Bot(run.bot), data).acting(run.acting),
+    ))
+}
+
 /// The Task event that follows a Run into or out of a wait.
 ///
 /// The projection narrows by `proj_tasks_active_run`; Hot stays the authority
 /// for the Task's current binding and owner.
 pub(crate) async fn task_transition_for_run(
-    store: &crate::store::ProjectedStore,
+    store: &crate::store::Store,
     state: crate::state::StateRef<'_>,
     run: &crate::state::RunView,
     target: TaskState,
 ) -> Result<Option<EventDraft>, ApiError> {
-    let Some(task_id) = store
-        .reader()
-        .active_task_for_run(run.id)
-        .await
-        .map_err(store_error)?
-    else {
-        return Ok(None);
-    };
-    let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
-    let Some(task) = state
-        .tasks
-        .get(&task_id)
-        .filter(|task| task.active_run == Some(run.id))
-    else {
-        return Ok(None);
-    };
-    let bound = matches!(target, TaskState::Claimed | TaskState::Blocked);
-    let data = serde_json::to_value(TaskStateChanged {
-        task: task.task,
-        state: target,
-        run: bound.then_some(run.id),
-        bot: bound.then_some(run.bot),
-        by: task.owner,
-        reason: None,
-    })
-    .map_err(json_error)?;
-    Ok(Some(
-        EventDraft::new(EventKind::TaskStateChanged, Author::Bot(run.bot), data).acting(run.acting),
-    ))
+    task_state_draft_for_run(
+        store,
+        state,
+        BoardRun {
+            bot: run.bot,
+            run: run.id,
+            acting: run.acting,
+        },
+        target,
+    )
+    .await
+    .map_err(store_error)
 }
 
 /// The capabilities a bot-side Board write needs from the Run it works.

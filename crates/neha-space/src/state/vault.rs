@@ -63,6 +63,7 @@ where
     )?;
     run.status = RunStatus::Waiting;
     run.vault_request = Some(data.request);
+    super::board::apply_run_waiting(state, data.run, true);
     state.insert_vault_request(
         data.request,
         VaultRequestView {
@@ -174,6 +175,7 @@ where
         if let Some(run) = optional(state.run_mut(&request.run))? {
             run.status = RunStatus::Running;
         }
+        super::board::apply_run_waiting(state, request.run, false);
         state.follow_run(request.run)?;
     }
     Ok(())
@@ -275,6 +277,7 @@ where
     )?;
     run.vault_request = None;
     run.status = RunStatus::Running;
+    super::board::apply_run_waiting(state, data.run, false);
     state.follow_run(data.run)?;
     Ok(())
 }
