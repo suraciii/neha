@@ -34,8 +34,9 @@ pub use space_management::{
     SPACE_LIST_BOTS, SPACE_LIST_CAPABILITIES, SPACE_LIST_COMPUTERS, SPACE_LIST_GROUPS,
     SPACE_MANAGEMENT_NAMES, SPACE_REMOVE_GROUP_MEMBER, SPACE_REVOKE_GROUP_GRANT,
     SPACE_SET_GROUP_GRANT, SPACE_SUBSCRIBE_GROUP_BOT, SPACE_UPDATE_BOT, SpaceManagementCall,
-    is_space_management, is_space_management_read, space_management_lasting_scope,
-    space_management_specs,
+    SpaceManagementRisk, is_space_management, is_space_management_read,
+    space_management_always_asks, space_management_lasting_scope, space_management_risk,
+    space_management_rule_may_cover, space_management_specs,
 };
 
 /// The largest path a file tool accepts.

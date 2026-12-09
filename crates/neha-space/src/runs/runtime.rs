@@ -1425,6 +1425,8 @@ pub(crate) async fn discover_tools(
                 description,
                 input_schema: tool.input_schema,
                 ui_resource: tool.ui_resource,
+                read_only_hint: tool.read_only_hint,
+                destructive_hint: tool.destructive_hint,
             });
         }
     }

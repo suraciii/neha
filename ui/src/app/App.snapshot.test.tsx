@@ -537,8 +537,9 @@ describe("App with a Chat the Space already knows", () => {
     // sent now queues behind a Run.
     expect(element<HTMLTextAreaElement>(view, "textarea").disabled).toBe(false);
 
-    // The User turns r2 down. Its Run failed, but r1 still works: the failure
-    // must not close the composer, and the Chat does not read as failed.
+    // The User turns r2 down; its Run continues, then fails for its own
+    // reason while r1 still works: the failure must not close the composer,
+    // and the Chat does not read as failed.
     press(view, "Deny");
     await waitFor(() => expect(element(view, ".approval").textContent).toContain("Action denied"));
     record("neha.run.finished", {

@@ -98,7 +98,7 @@ Resolving a request resumes the same `active_run` and moves blocked to claimed i
 
 Accepting a Control request with Take control keeps the Task blocked until control ends.
 
-Denying an Approval or declining a Credential request fails the `active_run` and moves blocked to failed in the same transaction. Stop ends the waiting request, clears `active_run`, and moves blocked to ready. Cancel moves the Task to canceled and cancels `active_run`.
+Denying an Approval rejects that one action and resumes the `active_run`, so the Task returns to claimed; declining a Credential request fails the `active_run` and moves blocked to failed in the same transaction. Stop ends the waiting request, clears `active_run`, and moves blocked to ready. Cancel moves the Task to canceled and cancels `active_run`.
 
 A Bot cannot unblock a Task by itself. [Board design](design.md) owns the scheduler and recovery boundaries.
 

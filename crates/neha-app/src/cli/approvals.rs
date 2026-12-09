@@ -30,7 +30,7 @@ pub(super) enum ApprovalCommand {
         #[arg(long)]
         always: bool,
     },
-    /// Deny one approval; the waiting run stops.
+    /// Deny one approval; the run continues without that action.
     Deny {
         /// The approval identifier.
         approval: Id,

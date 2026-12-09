@@ -64,9 +64,13 @@ The Space offers these tools only for a Run that passes both conditions:
 
 The read tools need no Approval. They return metadata only: they never return another Bot's private Chat Messages or `note` and `user` Memory. A Bot's instructions are part of the permitted metadata.
 
-Every write uses the ordinary Approval gate on Hosted and Local Computers. The card names the Bot or Group and the intended change. Deny ends the Run and writes no management event.
+Every write uses the ordinary Approval gate on Hosted and Local Computers. The card names the Bot or Group and the intended change. A Deny rejects that one action and writes no management event; the Run continues.
 
-Deleting a Bot and changing its Model, thinking level, or instructions always require one Allow. The Space refuses a lasting answer for these actions. Other writes MAY offer Always allow, which covers later calls of that management tool; an Approval in a Group still cannot create a lasting Approval rule.
+In a Run the User started, creating a Bot or a Group, subscribing a Bot, changing a Bot's name, Model, or thinking level, and adding or removing the User's own Bots run without asking. An unattended Run asks for every write.
+
+Deleting a Bot, changing its instructions, changing a Group grant, and adding another person to a Group always require one Allow. The Space refuses a lasting answer for those actions.
+
+A card an Ask rule raises MAY offer Always allow, which covers later calls of that management tool; an Approval in a Group still cannot create a lasting Approval rule.
 
 No management tool changes `manage_bots`, sharing, file access, a Computer, enabled Skills, or MCP servers. The owner changes those settings directly. This boundary prevents a Bot from granting itself or a new Bot management authority.
 
@@ -203,7 +207,7 @@ A Bot on a worker-backed Hosted Computer has a screen of its own. It looks at th
 
 It types text, including text its keyboard map cannot produce, and presses one key or a chord. A screenshot is an action result the record keeps like any other.
 
-The Bot asks before its first screen action of each run. That answer permits every later screen action of the run, and an Always allow covers every screen tool for that Bot. A denial or a removed Approval rule makes the next run ask again.
+A Hosted Computer runs screen actions without asking. An Ask rule the User sets for a screen tool makes that tool wait; Allow runs that action once, and Always allow covers later actions of that tool.
 
 A Bot can ask its Acting User to take control with `request_takeover`, naming the User's task in one sentence. The run waits for them: Take control gives the User the keyboard and mouse until I'm done, and Not now continues the run without them.
 
@@ -313,9 +317,13 @@ A Bot does what it was asked without asking. It asks before an action that goes 
 
 It also asks before the first action it runs on a Local Computer, once for each Bot, Acting User, and Local Computer, and before an action a lasting Ask rule names.
 
-It also asks before a screen action of a Bot on a Hosted Computer, unless this run's consent or a lasting screen Allow rule covers it. An Allow covers every later screen action of that run, and an Always allow covers every screen tool for that Bot.
+A Hosted Computer is the Space's own sandbox. A Bot runs shell, file, screen, and enabled skill-script actions there without asking; only an Ask rule the User sets makes one wait.
 
-It also asks before the first call of a tool an MCP server gives the Bot and the Acting User, and before the first run of a skill's script for them. An Always allow there covers that tool or that script.
+An MCP tool that declares itself read-only, or whose name the Space reads as a read, runs without asking. A destructive hint or a write verb in the name still makes it a write.
+
+Every other MCP tool asks until the User allows it for good. An Always allow covers that server's tool for every Bot the User owns that has the server enabled.
+
+On a Local Computer, a skill's script asks before its first run for the Acting User and that script, whatever Bot runs it.
 
 In a Chat, only the User the Bot acts for answers the approval. In a Group, any User with `Post` or `Manage` can answer, and Allow covers one action. An Always allow also covers later actions of that kind in a Chat.
 
@@ -323,21 +331,25 @@ A folder grant is the owner's: a User the Bot is shared with allows one action a
 
 On a Computer, an Always allow covers the same tool and either a shell command that starts with the approved command's first word or a file path from the approved action's directory, including files below it. For a tool with no command or path, other than `run_skill_script`, it covers every action of that tool.
 
-On a server's tool, an Always allow covers every call of that tool; on a skill's script, that script alone.
+On a server's tool, an Always allow covers every call of that tool by every Bot the User owns with that server enabled; on a skill's script, that script alone.
 
-A file at the Workspace root makes the covered directory the Workspace root, so relative paths in the Workspace are covered and absolute ones are not. The first use of a Local Computer offers no Always allow, and no Approval rule covers it.
+A file at the Workspace root makes the covered directory the Workspace root, so relative paths in the Workspace are covered and absolute ones are not.
+
+The first use of a Local Computer asks the machine's owner: Allow covers that Bot on that machine, and Always allow covers every Bot the owner has there. An Approval rule never covers a first use.
 
 An Always allow that would grant a folder is refused when the Bot's Computer serves no grants, and the approval still waits for an answer.
 
 An Ask rule makes the Bot ask before a kind of action, and an Allow rule lets it proceed without asking. Which Approval rule wins, which forms an Approval rule cannot judge, and what an Always allow writes follow [design](design.md#approvals).
 
-An Ask or Allow rule covers an action or a call the Space answers, never a memory write. An Approval rule a User adds about an action the Bot's Computer runs belongs to a Bot on a Local Computer; a Hosted Computer holds only the Allow rules its screen consent writes.
+An Ask or Allow rule covers an action or a call the Space answers, never a memory write. An Approval rule a User adds about an action the Bot's Computer runs is recorded for either Computer kind; on a Hosted Computer an Ask rule is how the User tightens an action the sandbox runs without asking.
 
 An Approval rule for a call the Space answers itself — a skill's script or an MCP server's tool — belongs to a Bot on either Computer, because that call asks on both.
 
 A Run whose request waits for an answer keeps no place in the queue, so runs already queued behind it go on. A Message sent to the Chat queues a new Run without stopping the waiting Run, unless it answers an open Question.
 
-A Deny ends the run, and the Bot says that it stopped.
+A Deny rejects that one action. The Bot receives a result saying the User denied it and MUST NOT retry the same action. The run continues, and the Bot MAY take another approach or explain.
+
+A later call in the same run that repeats the denied action is refused without asking again.
 
 A request from a run a User's Message started has no time limit. By default, a request from a run no User started expires after 30 minutes; the Space's Operator sets the period in the Space's configuration. A Board Task's Question, Approval, or Credential request has no unattended-request expiry.
 
@@ -396,7 +408,7 @@ stateDiagram-v2
 
 These actions always need an Allow, and an Approval rule never covers them:
 
-- Changing the Bot's Ask or Allow rules, its access, meaning who MAY use it or which folders it MAY write, its Model, or its Computer.
+- Changing the Bot's instructions, its Ask or Allow rules, its access (who MAY use it or which folders it MAY write), or its Computer.
 - Accepting a Bot connection from another owner.
 - The first use of a Local Computer.
 - The first use of an app on a Computer.
@@ -513,8 +525,6 @@ The owner shares a Bot as a template: a link that admits any User of the Space t
 
 - Cancelling an approval is not yet available.
 - A management tool does not attach Skills or MCP servers or name a Board; the owner changes those directly.
-- The built-in approval triggers other than the first use of a Local Computer and the first use of a screen are not yet available.
-- A Hosted Computer asks before the first use of its screen and no other action it runs.
 - The Bot's details panel does not show approvals yet.
 - An independent reviewer of approvals is not yet specified.
 - A template shared across Spaces is not yet specified.

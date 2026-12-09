@@ -48,6 +48,13 @@ pub(super) fn plan_approval(
     log: &RunLog<'_>,
     call: &LoopCall,
 ) -> Result<ApprovalPlan, LoopError> {
+    // A denied call never asks again in the same Run: repeating it is refused
+    // outright, so a Model cannot turn one denial into a loop of cards.
+    if state.was_denied_in_run(log.run, &call.tool, call.server, &call.arguments) {
+        return Ok(ApprovalPlan::Refuse(
+            "You already tried this action and the user denied it. Do not retry it.".to_owned(),
+        ));
+    }
     let run = state
         .runs
         .get(&log.run)
@@ -68,18 +75,21 @@ pub(super) fn plan_approval(
         .ok_or_else(|| LoopError::Record("the run has no Computer".to_owned()))?;
     let style = log.links.path_style(computer);
     let local = computer_view.kind == "local";
-    let first_use = local && !state.first_use_allowed(bot.id, log.acting, computer);
-    // A skill's script asks before its first run for the Bot and the acting
-    // User, whatever Computer runs it. A call that names no script the Bot has
-    // cannot run at all: it fails here, before a card could consume a Computer's
-    // first use or a script's.
+    // A Group's FirstUseLocal answer covers its own Run only, so it counts
+    // beside the lasting first-use allowance and never writes one.
+    let first_use = local
+        && !state.first_use_allowed(bot.id, log.acting, computer)
+        && !state.local_run_allowed(log.run);
+    // A Local skill's script asks before its first run for the acting User. A
+    // call that names no script the Bot has cannot run at all: it fails here,
+    // before a card could consume a Computer's first use or a script's.
     let script = match script_call(state, bot.id, call) {
         Ok(script) => script,
         Err(reason) => return Ok(ApprovalPlan::Refuse(reason)),
     };
-    let script_first = script.as_ref().is_some_and(|script| {
-        !state.script_run_allowed(bot.id, log.acting, script.skill, &script.name)
-    });
+    let script_first = script
+        .as_ref()
+        .is_some_and(|script| !state.script_run_allowed(log.acting, script.skill, &script.name));
     let tool_rules: Vec<RuleView> = state
         .rules_of(bot.id)
         .into_iter()
@@ -97,38 +107,33 @@ pub(super) fn plan_approval(
             "Local app control requires the Computer owner and a ready driver".into(),
         ));
     }
-    let screen =
-        app_tool || (computer_view.kind == "hosted" && neha_loop::tools::is_screen(&call.tool));
-    // A screen action runs only on the consent this run recorded, or on a lasting
-    // rule the answer to that consent wrote. A rule that merely shares a screen
-    // tool's name is no consent.
-    let screen_allowed = if app_tool {
-        state.app_control_runs.contains(&log.run)
+    let explicit_ask = matching.iter().any(|rule| rule.effect == RuleEffect::Ask);
+    // A form a prefix cannot judge must not slip through the Hosted early
+    // allow: a compound command can miss the prefix of an Ask rule it must
+    // still respect. The ordinary rule logic below answers it.
+    let ambiguous = ambiguous_rule_at(call, &tool_rules, log.cwd.as_deref(), style);
+    // A local app action runs only on the consent this run recorded, or on a
+    // lasting rule the answer to that consent wrote. A rule that merely shares
+    // a screen tool's name is no consent.
+    let app_allowed = app_tool
+        && (state.app_control_runs.contains(&log.run)
             || matching
                 .iter()
-                .any(|r| r.app_computer == Some(computer) && r.effect == RuleEffect::Allow)
-    } else {
-        screen
-            && (state.screen_run_allowed(log.run)
-                || matching
-                    .iter()
-                    .any(|r| r.screen && r.effect == RuleEffect::Allow))
-    };
+                .any(|r| r.app_computer == Some(computer) && r.effect == RuleEffect::Allow));
     let identity = script.as_ref().map(ScriptCall::identity);
-    if screen_allowed {
-        // An answer to this run's first screen use covers the rest of the run,
-        // and a lasting answer's rule covers later runs: one card per run, not
-        // one per action, until the rule is removed.
+    if app_allowed {
+        // An answer to this run's first app control covers the rest of the
+        // run, and a lasting answer's rule covers later runs.
         return Ok(ApprovalPlan::Allow(Dispatched {
             script: identity,
             mcp: None,
         }));
     }
-    if !local && call.tool != neha_loop::tools::RUN_SKILL_SCRIPT && !screen {
-        // A Hosted Computer has no fence yet (M2-B), so the actions it runs never
-        // ask. Its first screen use is the one exception, and a call the Space
-        // answers itself has its own approvals whatever Computer the Bot works
-        // on.
+    if !local && !explicit_ask && !ambiguous {
+        // A Hosted Computer is an isolated sandbox, so its built-in actions
+        // never ask by themselves. A User who wants to be asked writes an
+        // explicit Ask rule for the tool, which still asks through the ordinary
+        // rule logic below.
         return Ok(ApprovalPlan::Allow(Dispatched {
             script: identity,
             mcp: None,
@@ -155,11 +160,6 @@ pub(super) fn plan_approval(
         .any(|rule| rule.effect == RuleEffect::Ask && rule.skill.is_some());
     let (reason, rule, ambiguous) = if app_tool {
         (ApprovalReason::FirstAppControl, None, false)
-    } else if screen {
-        // A screen action with no consent to run on asks again: the same consent
-        // question every run, never a fall-through to a rule or the Hosted
-        // Computer's early allow.
-        (ApprovalReason::FirstScreenUse, None, false)
     } else if grant.is_some() {
         (ApprovalReason::Grant, None, false)
     } else if first_use {
@@ -168,7 +168,7 @@ pub(super) fn plan_approval(
         (ApprovalReason::FirstUseLocal, None, false)
     } else if script_first && !ask_rule_names_it {
         (ApprovalReason::FirstScriptRun, None, false)
-    } else if ambiguous_rule_at(call, &tool_rules, log.cwd.as_deref(), style) {
+    } else if ambiguous {
         // A form a prefix rule cannot judge is never allowed by a rule: with any
         // rule for its tool it goes to the User instead. No rule actually
         // matched, so none is named or removed later.
@@ -194,10 +194,10 @@ pub(super) fn plan_approval(
     let lasting_scope = match reason {
         ApprovalReason::Rule => lasting_scope_at(call, log.cwd.as_deref(), style),
         ApprovalReason::Grant => {
-            if first_use {
-                // The first use of a Local Computer always asks; the owner can
-                // allow this one action, but no lasting answer is offered on the
-                // first card.
+            if first_use && log.acting != computer_view.owner {
+                // Another User's first use of the owner's machine asks; that
+                // answer allows this one action, and only the owner may widen
+                // the machine's file access.
                 None
             } else {
                 grant
@@ -208,7 +208,11 @@ pub(super) fn plan_approval(
                     })
             }
         }
-        ApprovalReason::FirstUseLocal => None,
+        ApprovalReason::FirstUseLocal => {
+            // The machine owner may answer "all my Bots on this Computer";
+            // another User only allows this one action.
+            (log.acting == computer_view.owner).then_some(ApprovalScope::LocalComputer { computer })
+        }
         ApprovalReason::FirstScreenUse => Some(ApprovalScope::Screen {}),
         ApprovalReason::FirstAppControl => Some(ApprovalScope::AppControl { computer }),
         ApprovalReason::FirstScriptRun => lasting_scope_at(call, log.cwd.as_deref(), style),

@@ -27,7 +27,9 @@ On the roster row Waiting takes precedence over Working, and Working over Unread
 
 A Run waits for the User when a Question, an Approval, or a Credential request lands, when a Bot asks the User to take control of its screen, or when the User takes control. [Bot Questions](../bot/product.md#questions) owns Questions, [Bot asking](../bot/product.md#asking-before-an-action) owns Approvals, and [Bot design](../bot/design.md) records each wait and its reason.
 
-An answer ends the waiting Card: an Allow or a saved value lets the Run continue, and a Deny or a decline ends it. A Question's answer or Skip lets the Run continue, and Skip writes no Message. An expired Approval, Question, or Credential request takes no answer, and the Run continues.
+An answer ends the waiting Card: an Allow or a saved value lets the Run continue. A Deny rejects that one action and the Run continues without it, while a declined Credential request ends it. A Question's answer or Skip lets the Run continue, and Skip writes no Message.
+
+An expired Approval, Question, or Credential request takes no answer, and the Run continues.
 
 A new Message queues a Run behind the Bot's active Runs unless it answers an open Question. [Bot Questions](../bot/product.md#questions) states the exception.
 

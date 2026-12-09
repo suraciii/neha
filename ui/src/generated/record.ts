@@ -381,7 +381,11 @@ script: string, } } | { "server": {
 /**
  * The server's name.
  */
-server: string, } } | { "screen": Record<symbol, never> } | { "app_control": { computer: string, } } | { "grant": { 
+server: string, } } | { "screen": Record<symbol, never> } | { "local_computer": { 
+/**
+ * The Local Computer.
+ */
+computer: string, } } | { "app_control": { computer: string, } } | { "grant": { 
 /**
  * The folder, as the Space recorded it.
  */

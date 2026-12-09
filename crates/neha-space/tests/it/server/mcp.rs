@@ -397,6 +397,12 @@ async fn an_unreadable_vault_entry_fails_the_next_mcp_call_value_free() {
     held.arrived.notified().await;
     corrupt_named_generation(&running, entry).await;
     held.release.notify_one();
+    // Allow once covers the call it answered only: the step's second call asks
+    // its own card.
+    wait_status(&mut socket, run, "waiting").await;
+    let approvals = approvals_in(&mut socket, Some(chat)).await;
+    let approval: Id = serde_json::from_value(approvals[0]["approval"].clone()).unwrap();
+    decide_approval(&mut socket, approval, true, false).await;
     let finished = wait_run(&mut socket, run).await;
     assert_eq!(finished["status"], "succeeded", "{}", finished["error"]);
 
@@ -698,7 +704,7 @@ async fn a_server_disabled_before_the_answer_runs_nothing() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_first_mcp_call_asks_even_when_an_ask_rule_names_it() {
+async fn an_ask_rule_names_its_card_for_an_mcp_write_tool() {
     let (_dir, running, invite) = running().await;
     let (mut socket, _token) = admin(&running, &invite).await;
     let (url, _log, server_task) =
@@ -719,13 +725,13 @@ async fn the_first_mcp_call_asks_even_when_an_ask_rule_names_it() {
         CommandCall::BotMcpEnable { bot, server },
     )
     .await;
-    // An Allow-shaped rule may not answer for the first call.
-    command(
+    // A User's explicit Ask rule asks before the write call and is named.
+    let rule = command(
         &mut socket,
         Id::new(),
         CommandCall::RuleAdd {
             bot,
-            effect: neha::record::RuleEffect::Allow,
+            effect: neha::record::RuleEffect::Ask,
             tool: "search".to_owned(),
             command_prefix: None,
             path_prefix: None,
@@ -735,13 +741,24 @@ async fn the_first_mcp_call_asks_even_when_an_ask_rule_names_it() {
         },
     )
     .await;
+    let rule_id: Id = serde_json::from_value(rule["rule"].clone()).unwrap();
     let run = run_of(&submit(&mut socket, chat, "search", None).await);
     wait_status(&mut socket, run, "waiting").await;
     let approvals = approvals_in(&mut socket, Some(chat)).await;
-    assert_eq!(approvals[0]["reason"], "first_mcp_call");
+    assert_eq!(approvals[0]["reason"], "rule", "{}", approvals[0]);
+    assert_eq!(approvals[0]["rule"], json!(rule_id));
     let approval: Id = serde_json::from_value(approvals[0]["approval"].clone()).unwrap();
-    decide_approval(&mut socket, approval, true, false).await;
-    assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
+    decide_approval(&mut socket, approval, false, false).await;
+    let finished = wait_run(&mut socket, run).await;
+    assert_eq!(finished["status"], "succeeded", "{finished}");
+    assert_eq!(last_message(&mut socket, chat).await["text"], "done");
+    assert!(
+        approvals_of(&mut socket, bot)
+            .await
+            .iter()
+            .any(|known| known["rule"] == json!(rule_id)),
+        "a one-shot denial leaves the Ask rule in place"
+    );
     socket.close(None).await.unwrap();
     provider_task.abort();
     server_task.abort();
@@ -1523,9 +1540,8 @@ async fn a_builtin_rule_needs_no_discovery_on_either_computer() {
     .await;
     assert!(made["rule"].is_string(), "{made}");
 
-    // The one built-in a Hosted Computer can never ask for is a Computer
-    // action; a Space-served built-in, a skill's script, is accepted there,
-    // and the refusal of the Computer action says so.
+    // A Hosted Computer's built-in actions run without asking, so an Ask
+    // rule is how the User tightens one; neither rule needs MCP discovery.
     let (hosted, _chat, _computer) =
         tool_bot(&mut socket, "http://127.0.0.1:1/v1".to_owned()).await;
     let added = command(
@@ -1553,7 +1569,7 @@ async fn a_builtin_rule_needs_no_discovery_on_either_computer() {
     .await;
     assert!(made["rule"].is_string(), "{made}");
 
-    let refused = try_command(
+    let made = command(
         &mut socket,
         Id::new(),
         add_rule(
@@ -1565,12 +1581,7 @@ async fn a_builtin_rule_needs_no_discovery_on_either_computer() {
         ),
     )
     .await;
-    assert!(
-        matches!(refused, Err((ErrorCode::InvalidArgument, ref message))
-                if message.contains("Hosted Computer never asks")
-                    && message.contains("Space-served")),
-        "the refusal names the rule a Hosted Computer can have: {refused:?}"
-    );
+    assert!(made["rule"].is_string(), "{made}");
 
     socket.close(None).await.unwrap();
     running.shutdown().await;
@@ -1667,6 +1678,229 @@ async fn a_rule_list_names_the_identity_each_rule_covers() {
     assert!(script_rule["server"].is_null());
 
     socket.close(None).await.unwrap();
+    server_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_read_only_mcp_tool_asks_nothing() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (url, log, server_task) = fake_mcp_server_declaring_tool(
+        "list_issues",
+        json!({"readOnlyHint": true}),
+        |_call| json!({"content": [{"type": "text", "text": "issue one"}]}),
+    )
+    .await;
+    let server = add_mcp_server(&mut socket, "tracker", &url, Some("token-1")).await;
+    let (base, provider_task) = scripted_provider(vec![
+        tool("mcp__tracker__list_issues", json!({"project": "docs"})),
+        text("done"),
+    ])
+    .await;
+    let created = command(&mut socket, Id::new(), add_bot("Scout", None)).await;
+    let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
+    let chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
+    command(&mut socket, Id::new(), provider_add(base)).await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotMcpEnable { bot, server },
+    )
+    .await;
+
+    let run = run_of(&submit(&mut socket, chat, "list the issues", None).await);
+    let finished = wait_run(&mut socket, run).await;
+    assert_eq!(finished["status"], "succeeded", "{finished}");
+    assert_eq!(last_message(&mut socket, chat).await["text"], "done");
+    assert!(
+        requested_approvals(&running, run).await.is_empty(),
+        "a read-only tool never asks its first call"
+    );
+    let calls = log
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|message| message["method"] == "tools/call")
+        .count();
+    assert_eq!(calls, 1, "the read-only call reached the server");
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    server_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_allow_once_answers_only_the_call_it_answered() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (url, _log, server_task) =
+        fake_mcp_server(|_call| json!({"content": [{"type": "text", "text": "ok"}]})).await;
+    let server = add_mcp_server(&mut socket, "docs", &url, Some("token-1")).await;
+    let (base, provider_task) = scripted_provider(vec![
+        tools(&[
+            ("mcp__docs__search", json!({"query": "one"})),
+            ("mcp__docs__search", json!({"query": "two"})),
+        ]),
+        text("done"),
+    ])
+    .await;
+    let created = command(&mut socket, Id::new(), add_bot("Scout", None)).await;
+    let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
+    let chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
+    command(&mut socket, Id::new(), provider_add(base)).await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotMcpEnable { bot, server },
+    )
+    .await;
+
+    let run = run_of(&submit(&mut socket, chat, "search twice", None).await);
+    let first = approval_for_run(&mut socket, run).await;
+    assert_eq!(first["reason"], "first_mcp_call");
+    let first_id: Id = serde_json::from_value(first["approval"].clone()).unwrap();
+    decide_approval(&mut socket, first_id, true, false).await;
+
+    // Allow once is honest: the step's second write call asks its own card.
+    let second = approval_for_run(&mut socket, run).await;
+    assert_eq!(second["reason"], "first_mcp_call");
+    let second_id: Id = serde_json::from_value(second["approval"].clone()).unwrap();
+    decide_approval(&mut socket, second_id, true, false).await;
+    let finished = wait_run(&mut socket, run).await;
+    assert_eq!(finished["status"], "succeeded", "{finished}");
+    assert_eq!(last_message(&mut socket, chat).await["text"], "done");
+    assert_eq!(
+        requested_approvals(&running, run).await.len(),
+        2,
+        "one card per write call"
+    );
+    assert!(
+        approvals_of(&mut socket, bot).await.is_empty(),
+        "Allow once writes no lasting rule"
+    );
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    server_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_always_allow_covers_another_bots_write_call() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (url, log, server_task) =
+        fake_mcp_server(|_call| json!({"content": [{"type": "text", "text": "ok"}]})).await;
+    let server = add_mcp_server(&mut socket, "docs", &url, Some("token-1")).await;
+    let (base, provider_task) = scripted_provider(vec![
+        tool("mcp__docs__search", json!({"query": "one"})),
+        text("first done"),
+        tool("mcp__docs__search", json!({"query": "two"})),
+        text("second done"),
+    ])
+    .await;
+    let (bot, chat, _computer) = tool_bot(&mut socket, base).await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotMcpEnable { bot, server },
+    )
+    .await;
+    let created = command(&mut socket, Id::new(), add_bot("Pathfinder", None)).await;
+    let other: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
+    let other_chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotMcpEnable { bot: other, server },
+    )
+    .await;
+
+    let first = run_of(&submit(&mut socket, chat, "search once", None).await);
+    let approval: Id =
+        serde_json::from_value(approval_for_run(&mut socket, first).await["approval"].clone())
+            .unwrap();
+    decide_approval(&mut socket, approval, true, true).await;
+    assert_eq!(wait_run(&mut socket, first).await["status"], "succeeded");
+
+    // The other Bot of the same User reads the same lasting answer.
+    let second = run_of(&submit(&mut socket, other_chat, "search again", None).await);
+    let finished = wait_run(&mut socket, second).await;
+    assert_eq!(finished["status"], "succeeded", "{finished}");
+    assert!(
+        requested_approvals(&running, second).await.is_empty(),
+        "one Always allow covers every Bot of its User"
+    );
+    let calls = log
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|message| message["method"] == "tools/call")
+        .count();
+    assert_eq!(calls, 2, "both Bots reached the server");
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    server_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bots_ask_rule_wins_over_another_bots_allow() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (url, _log, server_task) =
+        fake_mcp_server(|_call| json!({"content": [{"type": "text", "text": "ok"}]})).await;
+    let server = add_mcp_server(&mut socket, "docs", &url, Some("token-1")).await;
+    let (base, provider_task) = scripted_provider(vec![
+        tool("mcp__docs__search", json!({"query": "one"})),
+        text("done"),
+    ])
+    .await;
+    let (bot, chat, _computer) = tool_bot(&mut socket, base).await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotMcpEnable { bot, server },
+    )
+    .await;
+    let created = command(&mut socket, Id::new(), add_bot("Pathfinder", None)).await;
+    let other: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotMcpEnable { bot: other, server },
+    )
+    .await;
+
+    // The first Bot's tool-wide Ask rule is the User's own tightening.
+    let ask = command(
+        &mut socket,
+        Id::new(),
+        add_rule(bot, neha::record::RuleEffect::Ask, "search", None, None),
+    )
+    .await;
+    let ask_id: Id = serde_json::from_value(ask["rule"].clone()).unwrap();
+    // The other Bot's server rule is a more specific Allow.
+    command(
+        &mut socket,
+        Id::new(),
+        add_rule_to_server(other, neha::record::RuleEffect::Allow, "search", "docs"),
+    )
+    .await;
+
+    let run = run_of(&submit(&mut socket, chat, "search", None).await);
+    wait_status(&mut socket, run, "waiting").await;
+    let approval = approval_for_run(&mut socket, run).await;
+    assert_eq!(
+        approval["reason"], "rule",
+        "another Bot's Allow never overrides this Bot's Ask: {approval}"
+    );
+    assert_eq!(approval["rule"], json!(ask_id));
+    let approval_id: Id = serde_json::from_value(approval["approval"].clone()).unwrap();
+    decide_approval(&mut socket, approval_id, true, false).await;
+    assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
+    socket.close(None).await.unwrap();
+    provider_task.abort();
     server_task.abort();
     running.shutdown().await;
 }

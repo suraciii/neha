@@ -19,7 +19,7 @@ use crate::state::{RunStatus, State};
 
 use super::{
     CommandContext, CommandEnvelope, Outcome, append, can_use_bot_or_not_found, grants_with_for,
-    json_error, known_usage, offered_tools, recorded_outcome, replay_owned, store_error,
+    json_error, offered_tools, recorded_outcome, replay_owned, store_error,
 };
 #[cfg(any(test, feature = "test-support"))]
 use super::{pause_release_before_resume, pause_withdraw_before_answer};

@@ -95,6 +95,7 @@ function scopeText(scope: ApprovalScope | string): string {
     return t("approval.scope.server", { server: escapeControls(scope.server.server) });
   if ("screen" in scope) return t("approval.scope.screen");
   if ("app_control" in scope) return t("approval.scope.appControl");
+  if ("local_computer" in scope) return t("approval.scope.localComputer");
   return t("approval.scope.grant", { folder: escapeControls(scope.grant.folder) });
 }
 
@@ -176,6 +177,7 @@ export default function ApprovalCard(props: ApprovalCardProps) {
     if (
       (approval.reason !== "rule" &&
         approval.reason !== "grant" &&
+        approval.reason !== "first_use_local" &&
         approval.reason !== "first_script_run" &&
         approval.reason !== "first_mcp_call" &&
         approval.reason !== "first_screen_use" &&
@@ -195,6 +197,9 @@ export default function ApprovalCard(props: ApprovalCardProps) {
       if ("legacy" in shownScope && shownScope.legacy === "") return null;
       return t("approval.scope", { scope: scopeText(shownScope) });
     }
+    // The first use of a Local Computer has no derived range: an old record
+    // without a stated scope still offers no lasting answer.
+    if (approval.reason === "first_use_local") return null;
     const local = localScope(approval);
     return local ? t("approval.scope", { scope: t(local.key, local.params) }) : null;
   };

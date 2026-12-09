@@ -26,6 +26,10 @@ pub(crate) struct ExposedMcpTool {
     pub(crate) input_schema: Value,
     /// The `ui://` resource that renders the tool's answer, when it names one.
     pub(crate) ui_resource: Option<String>,
+    /// Whether the server declared the tool changes nothing.
+    pub(crate) read_only_hint: Option<bool>,
+    /// Whether the server declared the tool changes data.
+    pub(crate) destructive_hint: bool,
 }
 
 /// The MCP tools one run offers, by the name the Model sees.

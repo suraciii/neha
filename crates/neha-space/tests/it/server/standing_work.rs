@@ -2925,3 +2925,336 @@ async fn a_queued_run_that_stays_offline_for_a_day_is_cancelled_once() {
     );
     fixture.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_denied_quiet_check_cancels_silently() {
+    let mut fixture = fixture(vec![
+        tool(
+            "standing_work_create",
+            json!({
+                "name": "denied check",
+                "when": {"kind": "watch", "command": "printf never", "every_seconds": 300},
+                "prompt": "explain a change"
+            }),
+        ),
+        text("created"),
+    ])
+    .await;
+    let (_created, work, _) = create_work(&mut fixture).await;
+    fixture.clock.advance(Duration::from_secs(300));
+    fixture
+        .wait_for("the quiet check approval", || {
+            let state = fixture.state();
+            state.approvals.iter().any(|approval| {
+                state
+                    .runs
+                    .get(&approval.run)
+                    .is_some_and(|run| run.quiet && run.standing_work == Some(work))
+            })
+        })
+        .await;
+    let (run, approval) = {
+        let state = fixture.state();
+        let approval = state
+            .approvals
+            .iter()
+            .find(|approval| {
+                state
+                    .runs
+                    .get(&approval.run)
+                    .is_some_and(|run| run.quiet && run.standing_work == Some(work))
+            })
+            .unwrap()
+            .clone();
+        (approval.run, approval.approval)
+    };
+    let before = fixture
+        .running
+        .test_fields()
+        .store
+        .last_seq()
+        .await
+        .unwrap();
+    decide_approval(&mut fixture.local.socket, approval, false, false).await;
+    fixture
+        .wait_for_full("the denied check to converge", |state| {
+            state
+                .runs
+                .get(&run)
+                .is_some_and(|run| run.status == RunStatus::Cancelled)
+        })
+        .await;
+    let denied = fixture.full_state().await;
+    assert!(denied.runs[&run].actions.is_empty());
+    assert!(
+        denied.runs[&run]
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("denied the Watcher action")),
+        "the check says it was denied quietly"
+    );
+    let events = fixture
+        .running
+        .test_fields()
+        .store
+        .events_from(before, 100_000)
+        .await
+        .unwrap()
+        .events;
+    assert!(
+        events.iter().all(|event| {
+            event.kind != EventKind::ActionStarted || event.data["run"] != json!(run)
+        }),
+        "the denied check runs no action"
+    );
+    assert!(
+        events.iter().all(|event| {
+            event.kind != EventKind::MessageAdded || event.data.get("run") != Some(&json!(run))
+        }),
+        "a denied quiet check writes no Chat Message"
+    );
+    fixture.shutdown().await;
+}
+
+async fn enable_management(local: &mut LocalBot) {
+    command(
+        &mut local.socket,
+        Id::new(),
+        CommandCall::BotUpdate(neha::surface::BotUpdate {
+            picture: None,
+            bot: local.bot,
+            name: None,
+            full_access: None,
+            full_access_consent: None,
+            grants: None,
+            grant_add: None,
+            grant_remove: None,
+            model: None,
+            thinking: None,
+            reset_model: false,
+            reset_thinking: false,
+            response_mode: None,
+            manage_bots: Some(true),
+            instructions: None,
+            clear_instructions: false,
+        }),
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unattended_management_write_asks() {
+    let mut fixture = fixture(vec![
+        tool(
+            "standing_work_create",
+            json!({
+                "name": "management check",
+                "when": {"kind": "watch", "command": "printf never", "every_seconds": 300},
+                "prompt": "organize the Space"
+            }),
+        ),
+        text("created"),
+        tool(
+            neha_loop::tools::SPACE_CREATE_BOT,
+            json!({"name": "Behind the back"}),
+        ),
+        text("check done"),
+    ])
+    .await;
+    enable_management(&mut fixture.local).await;
+    let (_created, work, _) = create_work(&mut fixture).await;
+    watch_twice(&mut fixture, work).await;
+    let card = wait_management_card(&fixture, |_| true).await;
+    assert_eq!(card.reason, neha::record::ApprovalReason::SpaceManagement);
+    let run = card.run;
+    decide_approval(&mut fixture.local.socket, card.approval, false, false).await;
+    fixture
+        .wait_for_full("the denied prompt run to finish", |state| {
+            state
+                .runs
+                .get(&run)
+                .is_some_and(|run| run.status == RunStatus::Succeeded)
+        })
+        .await;
+    assert!(
+        fixture
+            .running
+            .test_fields()
+            .store
+            .events_from(neha::seq::Seq::ZERO, 100_000)
+            .await
+            .unwrap()
+            .events
+            .iter()
+            .all(|event| event.kind != EventKind::BotCreated
+                || event.data["name"] != json!("Behind the back")),
+        "an unattended write never runs without its answer"
+    );
+    fixture.shutdown().await;
+}
+
+/// Runs a watch once to record its baseline and once to change its output, so
+/// the standing work starts its prompt Run.
+async fn watch_twice(fixture: &mut Fixture, work: Id) {
+    fixture.clock.advance(Duration::from_secs(300));
+    let check = allow_first_check(fixture, work).await;
+    answer_shell(&mut fixture.local.device, 0, "never", "").await;
+    fixture
+        .wait_for_full("the baseline firing", |state| {
+            state
+                .standing_firings
+                .get(&work)
+                .is_some_and(|history| history.len() == 1)
+                && state
+                    .runs
+                    .get(&check)
+                    .is_some_and(|run| run.status == RunStatus::Succeeded)
+        })
+        .await;
+    fixture.clock.advance(Duration::from_secs(300));
+    answer_shell(&mut fixture.local.device, 0, "changed", "").await;
+    fixture
+        .wait_for_full("the changed firing", |state| {
+            state.standing_firings.get(&work).is_some_and(|history| {
+                history
+                    .iter()
+                    .any(|firing| matches!(firing.outcome, StandingOutcome::Started { .. }))
+            })
+        })
+        .await;
+}
+
+/// Answers the watcher's first-use card for the machine's owner.
+async fn allow_first_check(fixture: &mut Fixture, work: Id) -> Id {
+    fixture
+        .wait_for("the check approval", || {
+            let state = fixture.state();
+            state.approvals.iter().any(|approval| {
+                state
+                    .runs
+                    .get(&approval.run)
+                    .is_some_and(|run| run.quiet && run.standing_work == Some(work))
+            })
+        })
+        .await;
+    let (run, approval) = {
+        let state = fixture.state();
+        let approval = state
+            .approvals
+            .iter()
+            .find(|approval| {
+                state
+                    .runs
+                    .get(&approval.run)
+                    .is_some_and(|run| run.quiet && run.standing_work == Some(work))
+            })
+            .unwrap();
+        (approval.run, approval.approval)
+    };
+    decide_approval(&mut fixture.local.socket, approval, true, true).await;
+    run
+}
+
+/// Waits for a Space management card the predicate accepts.
+async fn wait_management_card(
+    fixture: &Fixture,
+    keep: impl Fn(&neha_space::state::ApprovalView) -> bool,
+) -> neha_space::state::ApprovalView {
+    let mut found = None;
+    fixture
+        .wait_for("the management approval", || {
+            found = fixture
+                .state()
+                .approvals
+                .iter()
+                .find(|approval| {
+                    approval.reason == neha::record::ApprovalReason::SpaceManagement
+                        && keep(approval)
+                })
+                .cloned();
+            found.is_some()
+        })
+        .await;
+    found.expect("the management card")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_model_or_thinking_change_is_never_covered_by_a_management_allow_rule() {
+    let other = Id::new();
+    let mut fixture = fixture(vec![
+        tool(
+            "standing_work_create",
+            json!({
+                "name": "model check",
+                "when": {"kind": "watch", "command": "printf never", "every_seconds": 300},
+                "prompt": "change a Bot"
+            }),
+        ),
+        text("created"),
+        tool(
+            neha_loop::tools::SPACE_UPDATE_BOT,
+            json!({"bot": other, "name": "Renamed"}),
+        ),
+        text("first check done"),
+        tool(
+            neha_loop::tools::SPACE_UPDATE_BOT,
+            json!({"bot": other, "model": Id::new()}),
+        ),
+        text("second check done"),
+    ])
+    .await;
+    enable_management(&mut fixture.local).await;
+    let (_created, work, _) = create_work(&mut fixture).await;
+
+    // The first unattended update asks, and offers no lasting answer: a Run
+    // the User did not start always asks again.
+    watch_twice(&mut fixture, work).await;
+    let card = wait_management_card(&fixture, |_| true).await;
+    assert!(
+        card.lasting_scope.is_none(),
+        "an unattended card offers no lasting answer"
+    );
+    let first = card.run;
+    decide_approval(&mut fixture.local.socket, card.approval, true, false).await;
+    fixture
+        .wait_for_full("the first prompt run to finish", |state| {
+            state
+                .runs
+                .get(&first)
+                .is_some_and(|run| run.status == RunStatus::Succeeded)
+        })
+        .await;
+    // A User's hand-written tool rule still never covers a Model change.
+    command(
+        &mut fixture.local.socket,
+        Id::new(),
+        add_rule(
+            fixture.local.bot,
+            neha::record::RuleEffect::Allow,
+            neha_loop::tools::SPACE_UPDATE_BOT,
+            None,
+            None,
+        ),
+    )
+    .await;
+
+    // A Model change is a boundary the rule never covers: the next changed
+    // check's prompt Run asks again.
+    fixture.clock.advance(Duration::from_secs(300));
+    answer_shell(&mut fixture.local.device, 0, "changed again", "").await;
+    let card = wait_management_card(&fixture, |approval| {
+        approval.run != first && approval.lasting_scope.is_none()
+    })
+    .await;
+    let run = card.run;
+    decide_approval(&mut fixture.local.socket, card.approval, false, false).await;
+    fixture
+        .wait_for_full("the second prompt run to finish", |state| {
+            state
+                .runs
+                .get(&run)
+                .is_some_and(|run| run.status == RunStatus::Succeeded)
+        })
+        .await;
+    fixture.shutdown().await;
+}

@@ -329,6 +329,17 @@ async fn a_package_upgrade_keeps_approved_server_and_skill_rules_effective() {
     decide_approval(&mut socket, approval, true, true).await;
     assert_eq!(wait_run(&mut socket, first).await["status"], "succeeded");
 
+    command(
+        &mut socket,
+        Id::new(),
+        add_script_rule(
+            bot,
+            neha::record::RuleEffect::Ask,
+            "weekly-report",
+            "collect.sh",
+        ),
+    )
+    .await;
     let second = run_of(&submit(&mut socket, chat, "script", None).await);
     wait_status(&mut socket, second, "waiting").await;
     let approval: Id =
@@ -841,6 +852,10 @@ async fn a_bot_calls_a_package_stdio_server_and_records_its_card() {
     assert_eq!(attached["credential"], json!("user"));
     assert_eq!(attached["connected"], json!(true));
     let second = run_of(&submit(&mut socket, chat, "echo again", None).await);
+    let approval: Id =
+        serde_json::from_value(approval_for_run(&mut socket, second).await["approval"].clone())
+            .unwrap();
+    decide_approval(&mut socket, approval, true, false).await;
     let finished = wait_run(&mut socket, second).await;
     assert_eq!(finished["status"], "succeeded", "{finished}");
     assert_eq!(last_message(&mut socket, chat).await["text"], "second done");

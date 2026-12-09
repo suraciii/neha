@@ -189,14 +189,17 @@ where
         return Err("an approval is answered by its acting User".to_owned());
     }
 
+    // The card records whether its action could last when it was written. An
+    // older policy offered a tool-wide answer for writes today's policy asks
+    // one at a time, and replay keeps the answer the record holds; the answer
+    // command checks today's policy before it writes a lasting decision.
     if approval.reason == ApprovalReason::SpaceManagement
         && data.lasting
-        && neha_loop::tools::space_management_lasting_scope(&approval.tool, &approval.arguments)
-            .is_none()
+        && approval.lasting_scope.is_none()
     {
         return Err("a one-shot Space management approval cannot last".to_owned());
     }
-    let (allow, reason, bot, acting, computer, scope, chat) = {
+    let (allow, reason, bot, acting, computer, scope, chat, call, index, tool, server, arguments) = {
         let approval = state
             .approval_mut(&data.approval)
             .ok_or("a decided approval must have been requested")?;
@@ -209,9 +212,15 @@ where
             approval.computer,
             approval.grant_folder.clone(),
             approval.chat,
+            approval.call.clone(),
+            approval.index,
+            approval.tool.clone(),
+            approval.server,
+            approval.arguments.clone(),
         )
     };
     let group = state.group(&chat).is_some();
+    let computer_owner = state.computer(&computer).map(|view| view.owner);
     let run = required(
         state.run_mut(&data.run),
         "a decided approval must belong to a started run",
@@ -247,13 +256,26 @@ where
     // Consent sets are written only after the Run lookup succeeds, matching
     // the legacy reducer's observable partial-update order.
     if allow {
-        if !group && reason == ApprovalReason::FirstUseLocal {
+        if reason == ApprovalReason::FirstUseLocal && !group {
+            // Only a Chat writes the Bot-level first use; a Group's answer is
+            // run-scoped and never covers a later Run.
             state.insert_first_use_allowed((bot, acting, computer));
         }
-        if !group && reason == ApprovalReason::FirstAppControl {
+        if reason == ApprovalReason::FirstUseLocal && group && computer_owner == Some(data.user) {
+            // The machine owner answered in a Group: the consent covers the
+            // rest of this Run only, so nobody gains a later Run's trust.
+            state.insert_local_run(data.run);
+        }
+        if reason == ApprovalReason::FirstUseLocal && data.lasting && computer_owner == Some(acting)
+        {
+            // The owner chose "all my Bots" on this machine. The approval
+            // itself carries the decision, so no new event or rule is written.
+            state.insert_owner_computer_allowed((acting, computer));
+        }
+        if reason == ApprovalReason::FirstAppControl {
             state.insert_app_control_run(data.run);
         }
-        if !group && reason == ApprovalReason::FirstScreenUse {
+        if reason == ApprovalReason::FirstScreenUse {
             // The answer covers every later screen action of the run it was
             // given in, whether or not it also lasts. A lasting answer's
             // rules carry the consent for later runs.
@@ -274,12 +296,39 @@ where
             run.once_grant = scope;
         }
     }
-    state.follow_run(data.run)?;
-    if allow {
-        super::board::apply_run_waiting(state, data.run, false);
+    if !allow
+        && matches!(
+            state.run(&data.run),
+            Lookup::Loaded(run) if run.status == RunStatus::Running
+        )
+    {
+        // The action never runs. Its resumed step reads this exact tool result
+        // and records the call as skipped, so the Model continues without it.
+        state
+            .wait_skip_entry(data.run)
+            .push(neha::record::SkippedCall {
+                call,
+                text: DENIED_TOOL_RESULT.to_owned(),
+                index: Some(index),
+            });
+        let denied = super::DeniedCallKey {
+            tool,
+            server,
+            arguments,
+        };
+        let calls = state.run_denied_call_entry(data.run);
+        if !calls.contains(&denied) {
+            calls.push(denied);
+        }
     }
+    state.follow_run(data.run)?;
+    super::board::apply_run_waiting(state, data.run, false);
     Ok(())
 }
+
+/// The result a denied action's call carries into the resumed step.
+pub(crate) const DENIED_TOOL_RESULT: &str = "The user denied this action. Do not retry the exact same action; continue without it or \
+     explain to the user.";
 
 /// Adds a lasting Rule made by its User.
 pub(super) fn apply_rule_added<S>(
@@ -351,9 +400,38 @@ where
 impl State {
     /// Returns whether a Bot's first Local use for a User on one Computer was
     /// allowed.
+    ///
+    /// The machine owner's "all my Bots" answer covers every Bot of theirs on
+    /// that Computer beside the answer that named one Bot.
     #[must_use]
     pub fn first_use_allowed(&self, bot: Id, acting: Id, computer: Id) -> bool {
         self.first_use_allowed.contains(&(bot, acting, computer))
+            || self.owner_computer_allowed.contains(&(acting, computer))
+    }
+
+    /// Returns whether one Run's User already allowed a Local first use in it.
+    #[must_use]
+    pub fn local_run_allowed(&self, run: Id) -> bool {
+        self.local_runs.contains(&run)
+    }
+
+    /// Returns whether a Run's User already denied this exact call.
+    ///
+    /// A denied call never asks again: a Model that repeats it is refused, so
+    /// a denial cannot become a retry loop of cards.
+    #[must_use]
+    pub fn was_denied_in_run(
+        &self,
+        run: Id,
+        tool: &str,
+        server: Option<Id>,
+        arguments: &serde_json::Value,
+    ) -> bool {
+        self.run_denied_calls.get(&run).is_some_and(|calls| {
+            calls.iter().any(|call| {
+                call.tool == tool && call.server == server && &call.arguments == arguments
+            })
+        })
     }
 
     /// Returns whether a run's User already allowed a screen action in it.
@@ -366,6 +444,13 @@ impl State {
     #[must_use]
     pub fn approval(&self, approval: Id) -> Option<&ApprovalView> {
         self.approvals.iter().find(|view| view.approval == approval)
+    }
+
+    /// Returns whether a Run has its Acting User present for a management
+    /// write: a Run their Message started, not one the Board scheduled later.
+    #[must_use]
+    pub fn attended_for_management(&self, run: &RunView) -> bool {
+        self.attended(run) && run.origin != neha::record::RunOrigin::BoardTask
     }
 
     /// Returns whether a run's source Message was written by a User.

@@ -109,6 +109,8 @@ An Approval shows the action, its summary, and the cautions the Space records. A
 
 An Allow given in a Group covers one action. A lasting Approval rule is given in a Chat, never in a Group.
 
+A Deny given in a Group rejects that one action. The Run continues without it, and the Acting User's Bot stays in the Group.
+
 ## Leaving and end
 
 A private Group member MAY leave at any time. The Group Owner does not leave and MAY delete the Group.

@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::state::ApprovalView;
+use neha::record::ApprovalScope;
 
 /// Answers an approval the acting User is shown.
 pub(crate) async fn approval_decide(
@@ -49,7 +50,6 @@ pub(crate) async fn approval_decide(
         }
     };
     let management = view.reason == ApprovalReason::SpaceManagement;
-    refuse_scoped_management_lasting(&view, lasting)?;
     let group = {
         let state = context
             .state
@@ -80,7 +80,18 @@ pub(crate) async fn approval_decide(
             "the approval is already decided",
         ));
     }
-    check_answer_shape(&view, allow, lasting)?;
+    // Only an answer that can still land reaches the lasting policy: a
+    // caller who cannot see the card, or a card already answered, learns
+    // nothing about it.
+    refuse_scoped_management_lasting(context, &view, lasting)?;
+    let computer_owner = {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        state.computers.get(&view.computer).map(|view| view.owner)
+    };
+    check_answer_shape(&view, account.id, computer_owner, allow, lasting)?;
 
     // The read of the Bot's grants and the events this answer writes must not
     // interleave with a run start's read and start event: hold the Bot's admit
@@ -155,7 +166,14 @@ pub(crate) async fn approval_decide(
     } else {
         None
     };
-    let lasting_rule = if lasting && view.reason != ApprovalReason::Grant && screen_rules.is_none()
+    // A Local first-use answer records its consent in the projection of the
+    // decision itself; it writes no lasting rule.
+    let lasting_rule = if lasting
+        && !matches!(
+            view.reason,
+            ApprovalReason::Grant | ApprovalReason::FirstUseLocal
+        )
+        && screen_rules.is_none()
     {
         Some(Id::new())
     } else {
@@ -164,6 +182,13 @@ pub(crate) async fn approval_decide(
     let (decision, mut result) =
         decision_draft(approval, account.id, &view, allow, lasting, lasting_rule);
     let mut drafts = vec![decision];
+    if lasting && view.reason == ApprovalReason::FirstUseLocal {
+        // The owner's answer covers every Bot of theirs on this Computer; the
+        // result names the scope so a client can say so.
+        result["scope"] = json!(ApprovalScope::LocalComputer {
+            computer: view.computer
+        });
+    }
     drafts.extend(lasting_consequences(
         context,
         &view,
@@ -173,37 +198,46 @@ pub(crate) async fn approval_decide(
         lasting_grant.as_deref(),
         &mut result,
     )?);
-    if allow {
-        let run = {
-            let state = context
-                .state
-                .read()
-                .map_err(|_| ApiError::internal("state lock"))?;
-            state.runs.get(&view.run).cloned()
-        };
-        if let Some(run) = run
-            && let Some(task) = crate::commands::task_transition_for_run(
-                context.store,
-                context.state,
-                &run,
-                neha::record::TaskState::Claimed,
-            )
-            .await?
-        {
-            drafts.insert(0, task);
-        }
+    let run = {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        state.runs.get(&view.run).cloned()
+    };
+    // An answer resumes the Run whether it allowed or denied the action, so a
+    // Board Task it blocked goes back to the working state. Only a quiet
+    // Watcher check has no Task and no work to resume.
+    if let Some(run) = run.as_ref()
+        && !run.quiet
+        && let Some(task) = crate::commands::task_transition_for_run(
+            context.store,
+            context.state,
+            run,
+            neha::record::TaskState::Claimed,
+        )
+        .await?
+    {
+        drafts.insert(0, task);
     }
-    let mut confirmation = None;
-    if !allow {
-        // A denied action ends its run now, in the same transaction as the
-        // decision: another run may hold the Bot, and a subscriber must see
-        // the decision, the Bot's explanation, and the final state in order.
-        let denial = denial_plan(context, &view).await?;
-        drafts.extend(denial.drafts);
-        for (key, value) in denial.result {
-            result[key] = value;
-        }
-        confirmation = denial.confirmation;
+    if !allow && run.as_ref().is_some_and(|run| run.quiet) {
+        // A quiet Watcher check has no Model loop to resume after a denial, so
+        // the answer cancels it here: no Chat Message, and the Automation keeps
+        // its normal state.
+        drafts.push(
+            EventDraft::new(
+                EventKind::RunFinished,
+                Author::Bot(view.bot),
+                json!({
+                    "run": view.run,
+                    "status": RunStatus::Cancelled,
+                    "reply": null,
+                    "usage": neha::usage::Usage::default(),
+                    "error": "You denied the Watcher action, so the check stopped.",
+                }),
+            )
+            .acting(view.acting),
+        );
     }
     let appended = append(
         context.store,
@@ -212,7 +246,7 @@ pub(crate) async fn approval_decide(
         fingerprint,
         drafts,
         Some(result.clone()),
-        confirmation,
+        None,
     )
     .await?;
     if appended.existing {
@@ -234,13 +268,43 @@ pub(crate) async fn approval_decide(
 
 /// Refuses a lasting answer to a Space management action that only allows
 /// itself once.
-fn refuse_scoped_management_lasting(view: &ApprovalView, lasting: bool) -> Result<(), ApiError> {
-    if view.reason == ApprovalReason::SpaceManagement
-        && lasting
-        && neha_loop::tools::space_management_lasting_scope(&view.tool, &view.arguments).is_none()
-    {
+fn refuse_scoped_management_lasting(
+    context: &CommandContext<'_>,
+    view: &ApprovalView,
+    lasting: bool,
+) -> Result<(), ApiError> {
+    if view.reason != ApprovalReason::SpaceManagement || !lasting {
+        return Ok(());
+    }
+    // The card records the reach it offered. A card with none can never make
+    // a rule, whatever today's tool policy would derive, and a card a Run no
+    // User started answers once even when an older policy named a scope.
+    if view.lasting_scope.is_none() {
         return Err(ApiError::invalid_argument(
             "this Space management action only allows this one time",
+        ));
+    }
+    // Today's policy decides the command even when an older card promised a
+    // scope: a boundary action never gains a lasting answer by upgrading.
+    if neha_loop::tools::space_management_lasting_scope(&view.tool, &view.arguments).is_none() {
+        return Err(ApiError::invalid_argument(
+            "this Space management action only allows this one time",
+        ));
+    }
+    let state = context
+        .state
+        .read()
+        .map_err(|_| ApiError::internal("state lock"))?;
+    let Some(run) = state.runs.get(&view.run) else {
+        // A cold start reads a settled card from the projection, but Hot no
+        // longer carries an ended Run. Only a live Run can make a new rule.
+        return Err(ApiError::invalid_argument(
+            "this approval's Run is no longer available",
+        ));
+    };
+    if !state.attended_for_management(run) {
+        return Err(ApiError::invalid_argument(
+            "a Run no User started cannot make a lasting management answer",
         ));
     }
     Ok(())
@@ -322,12 +386,24 @@ fn refuse_non_owner_grant(
     Ok(())
 }
 
-/// Refuses an answer whose shape the approval cannot take: a lasting rule over
-/// a Local Computer's first use, or a lasting denial.
-fn check_answer_shape(view: &ApprovalView, allow: bool, lasting: bool) -> Result<(), ApiError> {
-    if lasting && view.reason == ApprovalReason::FirstUseLocal {
+/// Refuses an answer whose shape the approval cannot take: a lasting denial, or
+/// a lasting first use that is not the machine owner's "all my Bots" answer.
+fn check_answer_shape(
+    view: &ApprovalView,
+    account: Id,
+    computer_owner: Option<Id>,
+    allow: bool,
+    lasting: bool,
+) -> Result<(), ApiError> {
+    if lasting
+        && view.reason == ApprovalReason::FirstUseLocal
+        && !(matches!(
+            view.lasting_scope,
+            Some(ApprovalScope::LocalComputer { computer }) if computer == view.computer
+        ) && computer_owner == Some(account))
+    {
         return Err(ApiError::invalid_argument(
-            "a lasting rule cannot cover the first use of a Local Computer",
+            "only the machine owner can allow every Bot on a Local Computer",
         ));
     }
     if lasting && !allow {
@@ -583,7 +659,11 @@ fn lasting_consequences(
         // a rule that merely guarded an ambiguous command (or an Allow rule)
         // stays. A script's Allow covers only the Ask for that same skill and
         // script.
-        let overridden = if view.reason == ApprovalReason::Rule && !view.ambiguous {
+        let overridden = if matches!(
+            view.reason,
+            ApprovalReason::Rule | ApprovalReason::SpaceManagement
+        ) && !view.ambiguous
+        {
             let state = context
                 .state
                 .read()
@@ -647,97 +727,6 @@ fn lasting_consequences(
         ));
     }
     Ok(drafts)
-}
-
-/// What a denial records besides the decision.
-struct DenialPlan {
-    /// The task's failure, the Bot's reply, and the Run's end.
-    drafts: Vec<EventDraft>,
-    /// What the result says about the ended Run.
-    result: Vec<(&'static str, Value)>,
-    /// What an older client's command gets instead of an unsettled answer.
-    confirmation: Option<(Id, Value)>,
-}
-
-/// Plans a denied action: its Run ends now, in the same transaction as the
-/// decision, so another run may hold the Bot and a subscriber sees the
-/// decision, the Bot's explanation, and the final state in order.
-async fn denial_plan(
-    context: &CommandContext<'_>,
-    view: &ApprovalView,
-) -> Result<DenialPlan, ApiError> {
-    let run = {
-        let state = context
-            .state
-            .read()
-            .map_err(|_| ApiError::internal("state lock"))?;
-        state.runs.get(&view.run).cloned()
-    }
-    .ok_or_else(|| ApiError::internal("the denied run vanished"))?;
-    let reply = Id::new();
-    let usage = known_usage(context.state, run.id);
-    let text = "You denied the action, so I stopped.";
-    let error = text;
-    let mut drafts = Vec::new();
-    if let Some(task) = crate::commands::task_transition_for_run(
-        context.store,
-        context.state,
-        &run,
-        neha::record::TaskState::Failed,
-    )
-    .await?
-    {
-        drafts.push(task);
-    }
-    drafts.push(
-        MessageDraft::bot_reply(
-            view.bot,
-            view.acting,
-            run.chat,
-            reply,
-            text.to_owned(),
-            run.id,
-        )
-        .into_draft(),
-    );
-    drafts.push(
-        EventDraft::new(
-            EventKind::RunFinished,
-            Author::Bot(view.bot),
-            json!({
-                "run": run.id,
-                "status": RunStatus::Failed,
-                "reply": reply,
-                "usage": usage,
-                "error": error,
-            }),
-        )
-        .acting(view.acting),
-    );
-    let result = vec![
-        ("message", json!(run.message)),
-        ("reply", json!(reply)),
-        ("usage", json!(usage)),
-        ("error", json!(error)),
-    ];
-    let confirmation = crate::commands::maybe_settle_legacy_command(
-        run.settles_command,
-        run.command,
-        json!({
-            "run": run.id,
-            "message": run.message,
-            "status": RunStatus::Failed,
-            "reply": reply,
-            "text": text,
-            "usage": usage,
-            "error": error,
-        }),
-    );
-    Ok(DenialPlan {
-        drafts,
-        result,
-        confirmation,
-    })
 }
 
 /// The decision event and the result every answer returns.

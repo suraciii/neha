@@ -41,6 +41,8 @@ fn no_two_server_tools_share_a_model_name() {
         description: String::new(),
         input_schema: json!({"type": "object"}),
         ui_resource: None,
+        read_only_hint: None,
+        destructive_hint: false,
     };
     // Names that fold to one another, a long name, and plain names all
     // keep an identity of their own.
@@ -74,6 +76,8 @@ fn a_pending_call_matches_only_the_server_it_was_made_for() {
         description: String::new(),
         input_schema: json!({"type": "object"}),
         ui_resource: None,
+        read_only_hint: None,
+        destructive_hint: false,
     };
     let mut call = super::super::LoopCall {
         tool: "mcp__docs__search".to_owned(),
@@ -105,6 +109,7 @@ fn a_declaration_that_carries_the_credential_is_left_out() {
         model_visible: true,
         app_visible: true,
         destructive_hint: false,
+        read_only_hint: None,
     };
     let secrets = crate::vault::SecretSet::single("token-1");
     assert!(!crate::runs::declaration_carries(
@@ -139,6 +144,7 @@ fn a_malformed_server_declaration_is_left_out_of_the_run() {
         model_visible: true,
         app_visible: true,
         destructive_hint: false,
+        read_only_hint: None,
     };
     assert!(super::super::mcp_declaration_fits(&tool(
         "search",
@@ -4941,6 +4947,7 @@ async fn double_scrubbing_cached_tool_description_does_not_nest_markers() {
             model_visible: false,
             app_visible: true,
             destructive_hint: true,
+            read_only_hint: None,
         },
         &secrets,
     );
@@ -5009,6 +5016,7 @@ fn declaration_carries_detects_encoded_credentials_and_connection_metadata() {
             model_visible: true,
             app_visible: true,
             destructive_hint: false,
+            read_only_hint: None,
         }
     };
 

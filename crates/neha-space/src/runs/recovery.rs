@@ -964,7 +964,10 @@ pub(crate) fn prepare_resume(
                     && approval.step == recorded.step
                     && approval.index == position
             });
-            if approval.is_some_and(|approval| approval.expired) {
+            // A denied call resumes like an expired one: the step skips it and
+            // keeps the handoff rule its card recorded.
+            if approval.is_some_and(|approval| approval.expired || approval.decided == Some(false))
+            {
                 handoff |= approval.is_some_and(|approval| approval.handoff);
             }
             if state.questions.values().any(|question| {
@@ -1104,6 +1107,13 @@ pub(crate) fn prepare_resume(
                     return Err(ApiError::internal(
                         "an expired approval has no recorded skip",
                     ));
+                }
+                if approval.decided == Some(false) {
+                    // A record that denied the call but wrote no skip (a build
+                    // before denials resumed Runs) continues from the call, so
+                    // the dispatch refuses the retry instead of asking again.
+                    from = index;
+                    break;
                 }
                 return Err(ApiError::internal("a pending approval cannot resume a run"));
             }

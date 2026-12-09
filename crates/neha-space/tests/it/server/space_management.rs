@@ -347,6 +347,20 @@ async fn allowing_create_writes_the_bot_and_chat_once_with_management_off() {
         text("done"),
     ])
     .await;
+    // The attended write runs by default; the User's explicit Ask rule is the
+    // tightening the card belongs to.
+    command(
+        &mut fixture.socket,
+        Id::new(),
+        add_rule(
+            fixture.bot,
+            neha::record::RuleEffect::Ask,
+            SPACE_CREATE_BOT,
+            None,
+            None,
+        ),
+    )
+    .await;
     let run = run_of(&submit(&mut fixture.socket, fixture.chat, "make Researcher", None).await);
     let approval = approval_for_run(&mut fixture.socket, run).await;
     assert_eq!(approval["reason"], "space_management");
@@ -397,13 +411,32 @@ async fn allowing_create_writes_the_bot_and_chat_once_with_management_off() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn denying_create_fails_the_run_and_writes_no_bot() {
-    let mut fixture = Fixture::new(vec![tool(SPACE_CREATE_BOT, json!({"name":"Refused"}))]).await;
+async fn denying_create_writes_no_bot_and_continues_the_run() {
+    let mut fixture = Fixture::new(vec![
+        tool(SPACE_CREATE_BOT, json!({"name":"Refused"})),
+        text("done"),
+    ])
+    .await;
+    command(
+        &mut fixture.socket,
+        Id::new(),
+        add_rule(
+            fixture.bot,
+            neha::record::RuleEffect::Ask,
+            SPACE_CREATE_BOT,
+            None,
+            None,
+        ),
+    )
+    .await;
     let run = run_of(&submit(&mut fixture.socket, fixture.chat, "make one", None).await);
     let approval = approval_for_run(&mut fixture.socket, run).await;
     let id: Id = serde_json::from_value(approval["approval"].clone()).unwrap();
     decide_approval(&mut fixture.socket, id, false, false).await;
-    assert_eq!(wait_run(&mut fixture.socket, run).await["status"], "failed");
+    assert_eq!(
+        wait_run(&mut fixture.socket, run).await["status"],
+        "succeeded"
+    );
     assert_eq!(fixture.bot_count().await, 1);
     assert_eq!(
         fixture
@@ -423,6 +456,18 @@ async fn revoking_management_refuses_a_waiting_write() {
         tool(SPACE_CREATE_BOT, json!({"name":"After"})),
         text("done"),
     ])
+    .await;
+    command(
+        &mut fixture.socket,
+        Id::new(),
+        add_rule(
+            fixture.bot,
+            neha::record::RuleEffect::Ask,
+            SPACE_CREATE_BOT,
+            None,
+            None,
+        ),
+    )
     .await;
     let run = run_of(&submit(&mut fixture.socket, fixture.chat, "make one", None).await);
     let approval = approval_for_run(&mut fixture.socket, run).await;
@@ -478,6 +523,18 @@ async fn a_refused_member_name_never_reaches_the_run() {
             text("done"),
         ])
         .await;
+    command(
+        &mut fixture.socket,
+        Id::new(),
+        add_rule(
+            fixture.bot,
+            neha::record::RuleEffect::Ask,
+            SPACE_CREATE_GROUP,
+            None,
+            None,
+        ),
+    )
+    .await;
     let run = run_of(&submit(&mut fixture.socket, fixture.chat, "make a group", None).await);
     let approval = approval_for_run(&mut fixture.socket, run).await;
     assert!(
@@ -523,6 +580,18 @@ async fn always_allow_covers_a_later_create_without_another_card() {
         text("done"),
     ])
     .await;
+    command(
+        &mut fixture.socket,
+        Id::new(),
+        add_rule(
+            fixture.bot,
+            neha::record::RuleEffect::Ask,
+            SPACE_CREATE_BOT,
+            None,
+            None,
+        ),
+    )
+    .await;
     let run = run_of(&submit(&mut fixture.socket, fixture.chat, "make two", None).await);
     let approval = approval_for_run(&mut fixture.socket, run).await;
     let id: Id = serde_json::from_value(approval["approval"].clone()).unwrap();
@@ -545,7 +614,8 @@ async fn always_allow_covers_a_later_create_without_another_card() {
             .iter()
             .filter(|event| event.kind == EventKind::RuleAdded)
             .count(),
-        1
+        2,
+        "the seeded Ask rule and the derived Allow rule"
     );
     fixture.shutdown().await;
 }
@@ -644,6 +714,18 @@ async fn a_waiting_management_approval_survives_restart_and_executes_once() {
         text("done"),
     ])
     .await;
+    command(
+        &mut fixture.socket,
+        Id::new(),
+        add_rule(
+            fixture.bot,
+            neha::record::RuleEffect::Ask,
+            SPACE_CREATE_BOT,
+            None,
+            None,
+        ),
+    )
+    .await;
     let run = run_of(&submit(&mut fixture.socket, fixture.chat, "make one", None).await);
     let approval = approval_for_run(&mut fixture.socket, run).await;
     let id: Id = serde_json::from_value(approval["approval"].clone()).unwrap();
@@ -703,6 +785,18 @@ async fn a_local_run_also_waits_for_management_approval() {
         }),
     )
     .await;
+    command(
+        &mut local.socket,
+        Id::new(),
+        add_rule(
+            local.bot,
+            neha::record::RuleEffect::Ask,
+            SPACE_CREATE_BOT,
+            None,
+            None,
+        ),
+    )
+    .await;
     let run = run_of(&submit(&mut local.socket, local.chat, "make one", None).await);
     let approval = approval_for_run(&mut local.socket, run).await;
     assert_eq!(approval["reason"], "space_management");
@@ -729,11 +823,26 @@ async fn a_local_run_also_waits_for_management_approval() {
 async fn changing_model_or_thinking_has_no_lasting_scope() {
     let mut fixture = Fixture::new(vec![text("unused")]).await;
     fixture
-        .reprovide(vec![tool(
-            SPACE_UPDATE_BOT,
-            json!({"bot":fixture.bot,"thinking":"high"}),
-        )])
+        .reprovide(vec![
+            tool(
+                SPACE_UPDATE_BOT,
+                json!({"bot":fixture.bot,"thinking":"high"}),
+            ),
+            text("done"),
+        ])
         .await;
+    command(
+        &mut fixture.socket,
+        Id::new(),
+        add_rule(
+            fixture.bot,
+            neha::record::RuleEffect::Ask,
+            SPACE_UPDATE_BOT,
+            None,
+            None,
+        ),
+    )
+    .await;
     let run = run_of(&submit(&mut fixture.socket, fixture.chat, "think harder", None).await);
     let approval = approval_for_run(&mut fixture.socket, run).await;
     assert_eq!(approval["reason"], "space_management");
@@ -754,7 +863,10 @@ async fn changing_model_or_thinking_has_no_lasting_scope() {
         neha::error::ErrorCode::InvalidArgument
     );
     decide_approval(&mut fixture.socket, id, false, false).await;
-    assert_eq!(wait_run(&mut fixture.socket, run).await["status"], "failed");
+    assert_eq!(
+        wait_run(&mut fixture.socket, run).await["status"],
+        "succeeded"
+    );
     fixture.shutdown().await;
 }
 
@@ -825,7 +937,10 @@ async fn denying_an_instruction_change_writes_nothing() {
     let approval = approval_for_run(&mut fixture.socket, run).await;
     let id: Id = serde_json::from_value(approval["approval"].clone()).unwrap();
     decide_approval(&mut fixture.socket, id, false, false).await;
-    assert_eq!(wait_run(&mut fixture.socket, run).await["status"], "failed");
+    assert_eq!(
+        wait_run(&mut fixture.socket, run).await["status"],
+        "succeeded"
+    );
     assert!(
         !fixture
             .events()
@@ -864,6 +979,18 @@ async fn another_group_writer_cannot_answer_a_management_approval() {
             text("done"),
         ])
         .await;
+    command(
+        &mut fixture.socket,
+        Id::new(),
+        add_rule(
+            fixture.bot,
+            neha::record::RuleEffect::Ask,
+            SPACE_CREATE_GROUP,
+            None,
+            None,
+        ),
+    )
+    .await;
     let queued = command(
         &mut fixture.socket,
         Id::new(),
@@ -915,5 +1042,132 @@ async fn another_group_writer_cannot_answer_a_management_approval() {
         "succeeded"
     );
     member.close(None).await.unwrap();
+    fixture.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn attended_everyday_management_runs_without_a_card() {
+    let mut fixture = Fixture::new(vec![text("unused")]).await;
+    let bot = fixture.bot;
+    // The script names the Bot the fixture made.
+    fixture
+        .reprovide(vec![
+            tool(SPACE_CREATE_BOT, json!({"name": "Direct"})),
+            tool(SPACE_CREATE_GROUP, json!({"name": "Direct group"})),
+            tool(SPACE_UPDATE_BOT, json!({"bot": bot, "name": "Renamed"})),
+            text("done"),
+        ])
+        .await;
+
+    let run = run_of(&submit(&mut fixture.socket, fixture.chat, "organize", None).await);
+    let finished = wait_run(&mut fixture.socket, run).await;
+    assert_eq!(finished["status"], "succeeded", "{finished}");
+    assert_eq!(
+        last_message(&mut fixture.socket, fixture.chat).await["text"],
+        "done"
+    );
+    assert_eq!(fixture.bot_count().await, 2);
+    assert_eq!(
+        fixture
+            .events()
+            .await
+            .iter()
+            .filter(|event| event.kind == EventKind::ApprovalRequested)
+            .count(),
+        0,
+        "attended everyday organization asks nothing"
+    );
+    let bots = command(&mut fixture.socket, Id::new(), CommandCall::BotList).await;
+    assert!(
+        bots.as_array()
+            .unwrap()
+            .iter()
+            .any(|bot| bot["name"] == "Renamed")
+    );
+    fixture.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn granting_a_role_or_adding_a_human_still_asks() {
+    let mut fixture = Fixture::new(vec![text("unused")]).await;
+    let session = join(&fixture.running, "", "Eve", "correct horse battery").await;
+    let eve: Id = serde_json::from_value(session["account"]["id"].clone()).unwrap();
+    let created = command(
+        &mut fixture.socket,
+        Id::new(),
+        CommandCall::GroupCreate(neha::surface::GroupCreate {
+            name: "Project".to_owned(),
+            users: Vec::new(),
+            bots: vec![fixture.bot],
+            public: false,
+        }),
+    )
+    .await;
+    let group: Id = serde_json::from_value(created["group"].clone()).unwrap();
+    fixture
+        .reprovide(vec![
+            tools(&[
+                (
+                    neha_loop::tools::SPACE_SET_GROUP_GRANT,
+                    json!({
+                        "group": group,
+                        "principal": {"kind": "everyone"},
+                        "role": "read",
+                    }),
+                ),
+                (
+                    neha_loop::tools::SPACE_ADD_GROUP_MEMBER,
+                    json!({
+                        "group": group,
+                        "member": {"kind": "user", "id": eve},
+                    }),
+                ),
+            ]),
+            text("done"),
+        ])
+        .await;
+
+    let run = run_of(&submit(&mut fixture.socket, fixture.chat, "open it up", None).await);
+    let first = approval_for_run(&mut fixture.socket, run).await;
+    assert_eq!(first["reason"], "space_management");
+    assert_eq!(
+        first["lasting_scope"],
+        Value::Null,
+        "a Group grant offers no Always allow"
+    );
+    let first: Id = serde_json::from_value(first["approval"].clone()).unwrap();
+    decide_approval(&mut fixture.socket, first, false, false).await;
+    let second = approval_for_run(&mut fixture.socket, run).await;
+    assert_eq!(second["reason"], "space_management");
+    assert_eq!(
+        second["lasting_scope"],
+        Value::Null,
+        "adding a human offers no Always allow"
+    );
+    let second: Id = serde_json::from_value(second["approval"].clone()).unwrap();
+    decide_approval(&mut fixture.socket, second, false, false).await;
+    assert_eq!(
+        wait_run(&mut fixture.socket, run).await["status"],
+        "succeeded"
+    );
+    assert_eq!(
+        requested_approvals(&fixture.running, run).await.len(),
+        2,
+        "each boundary action asks its own card"
+    );
+    let events = fixture.events().await;
+    assert!(
+        events.iter().all(|event| {
+            event.kind != EventKind::GroupGrantSet
+                || event.data["principal"]["kind"] != json!("everyone")
+        }),
+        "a denied Group grant records nothing"
+    );
+    assert!(
+        events.iter().all(|event| {
+            event.kind != EventKind::GroupMemberAdded || event.data["member"]["id"] != json!(eve)
+        }),
+        "a denied human membership records nothing"
+    );
     fixture.shutdown().await;
 }

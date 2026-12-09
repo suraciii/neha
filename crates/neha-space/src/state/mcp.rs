@@ -204,6 +204,10 @@ impl State {
     }
 
     /// Whether the Bot and the acting User already called one server's tool.
+    ///
+    /// Historical Records project this from every `ActionStarted`; the
+    /// approval gate no longer reads it, because one Allow answer now covers
+    /// each Bot of its User and an Allow-once answer covers only its call.
     #[must_use]
     pub fn mcp_call_allowed(&self, bot: Id, acting: Id, server: Id, tool: &str) -> bool {
         self.mcp_calls

@@ -394,6 +394,14 @@ where
     let group = state.group(&run.chat).is_some();
     let bot = run.bot;
     let pair = run.computer.map(|computer| (computer, bot));
+    // Only a Local Computer gates a skill's first script run. A Hosted
+    // Computer's scripts run without a consent, so their actions must not
+    // grant the Acting User a Local script's first-run answer.
+    let local = run
+        .computer
+        .or_else(|| state.bot(&bot).map(|bot| bot.computer))
+        .and_then(|computer| state.computer(&computer))
+        .is_some_and(|computer| computer.kind == "local");
     // The action start checkpoints the calls the step already
     // skipped before it: a restart before the step completes reads
     // them at their positions instead of matching their tools
@@ -402,6 +410,7 @@ where
         state.insert_wait_skip(data.run, data.skipped.clone());
     }
     if !group
+        && local
         && let (Some(skill), Some(script), Some(acting)) = (data.skill, data.script.clone(), acting)
     {
         state.insert_script_run((bot, acting, skill, script));
@@ -1425,6 +1434,10 @@ impl State {
 
     /// Returns the earliest Run of one Bot whose approval was denied and that
     /// the caller's lane accepts.
+    ///
+    /// A denial now resumes its Run, so a denied Run left Waiting is a record
+    /// written before that rule (or one interrupted between the denial and its
+    /// failure); the pump still ends it as the record says.
     #[must_use]
     pub fn denied_run_in(&self, bot: Id, keep: impl Fn(&RunView) -> bool) -> Option<&RunView> {
         self.runs

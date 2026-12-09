@@ -156,7 +156,7 @@ Ask the Bot to work and check where the work ran:
 target/debug/neha chat send --bot "$RUNNER_ID" "pwd; echo hi > a.txt"
 ```
 
-The first action on this Local Computer asks for approval in the Chat: the Bot waits until you Allow or Deny, and the first use has no Always allow. Each Local Computer asks once for each Bot and User, so a Bot moved to another Local Computer asks again there. [Approvals](approvals.md) covers the card and the commands.
+The first action on this Local Computer asks for approval in the Chat: the Bot waits until you Allow or Deny. Each Local Computer asks once for each Bot and User, so a Bot moved to another Local Computer asks again there. When you own the machine, the card also offers Always allow, which covers every Bot you have there. [Approvals](approvals.md) covers the card and the commands.
 
 ## The Hosted Computer
 
@@ -515,7 +515,7 @@ The machine ends the command it was running when the channel drops. macOS cleans
 - A Hosted Computer in a Local Space still runs only in the Space process. The containerized Hosted Space runs it in a worker container; a Local Computer never does.
 - There is no client command to start, stop, or delete a Hosted Computer, and no on-demand stop for a process-local one. A worker-backed Hosted Computer wakes and stops from its work and idle settings; the Supervisor is internal. A provider-backed Hosted machine is not specified yet.
 - A worker-backed Hosted Computer has a Screen and a browser of its own, which its User can watch and take control of ([Screen](screen.md)); a process-local one has neither, and no Hosted Computer has a Vault credential yet.
-- A Hosted Computer asks before only the first use of its screen; [Approvals](approvals.md) covers the gate for an action it runs.
+- A Hosted Computer runs its sandbox actions without asking unless an Ask rule names one; [Approvals](approvals.md) covers the gate for an action it runs.
 - An independent reviewer of approvals is not available.
 - The screen and process streams are not shown or carried by this channel yet.
 - The desktop app starts the Local Computer when you select **This computer** with the Local Computer checkbox and sign in to the Local Space. Startup requires a working [platform write fence](#the-local-computers-workspace-and-the-write-fence).
@@ -544,7 +544,7 @@ A Bot cannot move to a Computer with a different path style while it carries gra
 
 A record that turned full access on before the owner's answer was versioned replays as granted, so a Space updated from an older build shows the Bot as granted. The owner turns it on again with `neha bot full-access <bot-id> on --yes`, which records the new answer.
 
-In granted mode a `write_file` action that would write outside the Bot's own directory, the granted folders, and the run's `--cwd` directory makes the run wait for the owner's approval instead of running the action; the Space asks only when it can locate the target path. Allow runs that action once; Always allow grants the folder for later runs. Deny stops the run. A shell that writes outside the fence is refused rather than turned into a request, because the Space does not know the Local Computer's Workspace path. A shell mounted into a grant or into the run's `--cwd` directory is not writable when that folder contains a hard link, symlink or reparse point, or special file, so it cannot change a file outside it. The approval gate still applies with full access: the first use of the Computer asks, and an Ask rule still asks, but full access raises no folder card.
+In granted mode a `write_file` action that would write outside the Bot's own directory, the granted folders, and the run's `--cwd` directory makes the run wait for the owner's approval instead of running the action; the Space asks only when it can locate the target path. Allow runs that action once; Always allow grants the folder for later runs. Deny rejects that action and the run continues. A shell that writes outside the fence is refused rather than turned into a request, because the Space does not know the Local Computer's Workspace path. A shell mounted into a grant or into the run's `--cwd` directory is not writable when that folder contains a hard link, symlink or reparse point, or special file, so it cannot change a file outside it. The approval gate still applies with full access: the first use of the Computer asks, and an Ask rule still asks, but full access raises no folder card.
 
 A run can start its actions in another directory with `neha chat send --cwd`:
 

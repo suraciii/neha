@@ -216,6 +216,7 @@ where
     state.remove_in_flight_mode(&user);
     state.remove_primary_bot(&user);
     state.retain_first_use_allowed(|(_, owner, _)| *owner != user);
+    state.retain_owner_computer_allowed(|(owner, _)| *owner != user);
     state.retain_script_runs(|(_, owner, _, _)| *owner != user);
     state.retain_mcp_calls(|(_, owner, _, _)| *owner != user);
     state.set_roster_seq(Some(event.seq));

@@ -803,7 +803,10 @@ async fn try_command(
 }
 
 async fn command(socket: &mut Socket, id: Id, command: CommandCall) -> Value {
-    try_command(socket, id, command).await.unwrap().1
+    match try_command(socket, id, command).await {
+        Ok((_, value)) => value,
+        Err((code, message)) => panic!("command failed: {code:?}: {message}"),
+    }
 }
 
 /// Sends a command and keeps the event frames that arrive before its answer.
@@ -3993,20 +3996,11 @@ async fn answer_screen_text(device: &mut Socket, output: &str) -> WireAction {
     action
 }
 
-/// Seeds one lasting Allow rule in the running Space's record.
+/// Seeds one lasting rule about a skill's script in the running Space's record.
 ///
-/// The command surface refuses a screen-tool rule today; a record written
-/// before that refusal can still hold one, so a test covers that shape.
-async fn seed_rule(running: &Running, bot: Id, tool: &str) {
-    seed_rule_with(running, bot, tool, neha::record::RuleEffect::Allow).await;
-}
-
-/// Seeds one lasting rule of any effect in the running Space's record.
-///
-/// The command surface refuses a Computer-action rule on a Hosted Computer; a
-/// record can still hold one from a Bot that used to live on a Local
-/// Computer, so a test writes the shape the command refuses.
-async fn seed_rule_with(running: &Running, bot: Id, tool: &str, effect: neha::record::RuleEffect) {
+/// The command surface writes such a rule for a normal skill flow; tests use
+/// the shape to tighten a script that would otherwise ask or run freely.
+async fn seed_script_rule(running: &Running, bot: Id, skill: Id, script: &str) {
     let owner = {
         let state = running.test_fields().state.read().unwrap();
         *state.users.keys().next().expect("the Space has an Admin")
@@ -4015,7 +4009,7 @@ async fn seed_rule_with(running: &Running, bot: Id, tool: &str, effect: neha::re
     running
         .append_for_test(AppendRequest::new(
             Id::new(),
-            "seed-rule",
+            "seed-script-rule",
             vec![
                 EventDraft::new(
                     EventKind::RuleAdded,
@@ -4024,13 +4018,13 @@ async fn seed_rule_with(running: &Running, bot: Id, tool: &str, effect: neha::re
                         "rule": rule,
                         "bot": bot,
                         "user": owner,
-                        "effect": effect,
-                        "tool": tool,
+                        "effect": neha::record::RuleEffect::Ask,
+                        "tool": neha_loop::tools::RUN_SKILL_SCRIPT,
                         "command_prefix": null,
                         "path_prefix": null,
                         "server": null,
-                        "skill": null,
-                        "script": null,
+                        "skill": skill,
+                        "script": script,
                     }),
                 )
                 .acting(owner),
@@ -4361,6 +4355,17 @@ async fn fake_mcp_server_tool(
     tool: &'static str,
     tool_answer: impl Fn(&Value) -> Value + Send + Sync + 'static,
 ) -> (String, McpLog, tokio::task::JoinHandle<()>) {
+    // A tool the approval tests expect to be gated is a write unless the test
+    // declares otherwise.
+    fake_mcp_server_declaring_tool(tool, json!({"readOnlyHint": false}), tool_answer).await
+}
+
+/// Runs a fake MCP server that lists one named tool with these annotations.
+async fn fake_mcp_server_declaring_tool(
+    tool: &'static str,
+    annotations: Value,
+    tool_answer: impl Fn(&Value) -> Value + Send + Sync + 'static,
+) -> (String, McpLog, tokio::task::JoinHandle<()>) {
     use axum::Router;
     use axum::body::{Body, Bytes};
     use axum::http::{HeaderMap, header::CONTENT_TYPE};
@@ -4370,11 +4375,13 @@ async fn fake_mcp_server_tool(
     let log: McpLog = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let seen = log.clone();
     let answer = std::sync::Arc::new(tool_answer);
+    let annotations = std::sync::Arc::new(annotations);
     let app = Router::new().route(
         "/",
         post(move |_headers: HeaderMap, body: Bytes| {
             let log = seen.clone();
             let answer = answer.clone();
+            let annotations = std::sync::Arc::clone(&annotations);
             async move {
                 let message: Value = serde_json::from_slice(&body).unwrap();
                 log.lock().unwrap().push(message.clone());
@@ -4391,6 +4398,7 @@ async fn fake_mcp_server_tool(
                             "name": tool,
                             "description": "A tool the test names.",
                             "inputSchema": {"type": "object"},
+                            "annotations": *annotations,
                         }],
                     }),
                     Some("tools/call") => answer(&message),
@@ -4470,6 +4478,7 @@ async fn fake_mcp_server_tool_gated(tool: &'static str) -> GatedMcpServer {
                                 "name": tool,
                                 "description": "A tool the test names.",
                                 "inputSchema": {"type": "object"},
+                                "annotations": {"readOnlyHint": false},
                             }],
                         })
                     }
@@ -4594,6 +4603,7 @@ async fn fake_mcp_app_server(
                             "name": "search",
                             "description": "Search the docs.",
                             "inputSchema": {"type": "object"},
+                            "annotations": {"readOnlyHint": false},
                             "_meta": *meta,
                         }],
                     }),
@@ -4843,6 +4853,7 @@ async fn fake_mcp_server_with_headers() -> (
                             "name": "search",
                             "description": "Search the docs.",
                             "inputSchema": {"type": "object"},
+                            "annotations": {"readOnlyHint": false},
                         }],
                     }),
                     _ => json!({"content": [{"type": "text", "text": "found"}]}),
@@ -5570,6 +5581,7 @@ async fn fake_mcp_server_holding_a_call() -> HeldMcpServer {
                             "name": "search",
                             "description": "Search the docs.",
                             "inputSchema": {"type": "object"},
+                            "annotations": {"readOnlyHint": false},
                         }],
                     }),
                     Some("tools/call") => {

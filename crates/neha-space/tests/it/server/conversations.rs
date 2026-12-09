@@ -237,7 +237,14 @@ async fn a_restart_replays_the_chat_status() {
     let mut local = local_bot(
         &first,
         &invite,
-        vec![tool("shell", json!({"command": "pwd"})), text("done")],
+        vec![
+            tool("shell", json!({"command": "pwd"})),
+            ScriptedReply::StreamError {
+                code: "invalid_request_error".to_owned(),
+                message: "the denied step cannot continue".to_owned(),
+            },
+            hold("new done"),
+        ],
     )
     .await;
     let run = run_of(&submit(&mut local.socket, local.chat, "run pwd", None).await);
@@ -248,8 +255,8 @@ async fn a_restart_replays_the_chat_status() {
     assert_eq!(view["status"], "waiting");
     assert_eq!(view["active_run"], json!(run));
 
+    let provider_task = local.provider_task;
     local.device.close(None).await.unwrap();
-    local.provider_task.abort();
     local.socket.close(None).await.unwrap();
     first.shutdown().await;
 
@@ -257,6 +264,10 @@ async fn a_restart_replays_the_chat_status() {
     let second = crate::start(root.clone(), 0).await.unwrap();
     let token = sign_in(&second, "Ada").await;
     let mut socket = open_socket(&second, &token).await;
+    // The resumed Run needs its Computer online even though the denied action
+    // starts nothing.
+    let mut device = connect_computer(&second, &local.machine, local.computer).await;
+    wait_online(&mut socket, local.computer).await;
     let view = chat_view(&mut socket, local.chat).await;
     assert_eq!(
         view["status"], "waiting",
@@ -264,7 +275,8 @@ async fn a_restart_replays_the_chat_status() {
     );
     assert_eq!(view["active_run"], json!(run));
 
-    // Answering the approval fails the run, and the projection follows.
+    // The denial resumes the Run, whose next Model request fails; the
+    // projection follows.
     decide_approval(&mut socket, approval, false, false).await;
     assert_eq!(wait_run(&mut socket, run).await["status"], "failed");
     let view = chat_view(&mut socket, local.chat).await;
@@ -274,12 +286,20 @@ async fn a_restart_replays_the_chat_status() {
         "a failed Chat follows no run: {view}"
     );
 
-    // A new run in the Chat works again as soon as it queues.
+    // A new run in the Chat works again as soon as it queues; here it reads
+    // the scripted answer and ends, so the Chat no longer fails.
     let next = run_of(&submit(&mut socket, local.chat, "run pwd again", None).await);
+    assert_eq!(wait_run(&mut socket, next).await["status"], "succeeded");
+    assert_eq!(
+        last_message(&mut socket, local.chat).await["text"],
+        "new done"
+    );
     let view = chat_view(&mut socket, local.chat).await;
-    assert_eq!(view["status"], "working");
-    assert_eq!(view["active_run"], json!(next));
+    assert_ne!(view["status"], "failed");
+    assert!(view["active_run"].is_null());
 
+    device.close(None).await.unwrap();
+    provider_task.abort();
     socket.close(None).await.unwrap();
     second.shutdown().await;
 }
@@ -293,6 +313,10 @@ async fn chat_list_keeps_the_later_failure_after_an_earlier_success() {
         vec![
             tool("shell", json!({"command": "pwd"})),
             text("second done"),
+            ScriptedReply::StreamError {
+                code: "invalid_request_error".to_owned(),
+                message: "the denied step cannot continue".to_owned(),
+            },
         ],
     )
     .await;
@@ -330,9 +354,9 @@ async fn chat_list_keeps_the_later_failure_after_an_earlier_success() {
     );
     assert_eq!(view["active_run"], json!(first));
 
-    // Denying the first run fails it. Its end is the latest event that
-    // ended a run, so the Chat stays failed; the newer success must not
-    // hide it.
+    // Denying the first action resumes it, and its next Model request fails.
+    // Its end is the latest event that ended a run, so the Chat stays failed;
+    // the newer success must not hide it.
     decide_approval(&mut local.socket, approval, false, false).await;
     assert_eq!(wait_run(&mut local.socket, first).await["status"], "failed");
     let view = chat_view(&mut local.socket, local.chat).await;

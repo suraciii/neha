@@ -126,10 +126,13 @@ uses a server only when its owner enables it.
 
 ## Approvals
 
-The first call of one server's tool asks once for each Bot and acting User.
-The card names the server and the tool it calls, and the answer is bound to
-them: a server whose tool list changes cannot make the answer run another
-tool. An Always allow writes a lasting Allow rule for that server's tool alone.
+A tool that writes asks the acting User before every call until they Always
+allow it. A tool the server declares read-only, whose name the Space also reads
+as a read, runs without asking. The card names the server and the tool it
+calls, and the answer is bound to them: a server whose tool list changes cannot
+make the answer run another tool. An Always allow writes a lasting Allow rule
+for that server's tool, and every Bot the User owns that has the server enabled
+uses it.
 
 ```bash
 target/debug/neha rule add --bot <bot-id> --effect ask --tool search --server docs

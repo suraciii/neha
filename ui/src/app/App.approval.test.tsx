@@ -714,9 +714,10 @@ describe("App with approvals", () => {
     // A waiting Run holds no place, so the composer names none.
     expect(view.container.querySelector(".composer__queue")).toBeNull();
 
-    // A denied approval ends the wait on this page; the record finishes the Run.
+    // A denied approval rejects that action; the Run works again.
     press(view, "Deny");
     await waitFor(() => expect(card(view)).toContain("Action denied"));
+    await waitFor(() => expect(header(view)).toContain("Working"));
     expect(header(view)).not.toContain("Waiting for your approval");
   });
 

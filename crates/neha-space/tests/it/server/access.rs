@@ -124,7 +124,7 @@ async fn a_lasting_grant_checks_the_computers_access() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_first_grant_cannot_become_lasting() {
+async fn a_first_grant_of_the_owner_can_last() {
     let (_dir, running, invite) = running().await;
     let mut local = local_bot(
         &running,
@@ -135,6 +135,11 @@ async fn a_first_grant_cannot_become_lasting() {
                 json!({"path": "/tmp/first-grant.txt", "content": "x"}),
             ),
             text("done"),
+            tool(
+                "write_file",
+                json!({"path": "/tmp/second-grant.txt", "content": "y"}),
+            ),
+            text("again"),
         ],
     )
     .await;
@@ -142,24 +147,14 @@ async fn a_first_grant_cannot_become_lasting() {
     let approval = approval_for_run(&mut local.socket, run).await;
     assert_eq!(approval["reason"], "grant");
     assert!(approval["grant_folder"].is_string());
-    assert!(
-        approval["lasting_scope"].is_null(),
-        "the first use cannot offer a lasting grant"
+    assert_eq!(
+        approval["lasting_scope"],
+        json!({"grant": {"folder": "/tmp"}}),
+        "the owner answers the first use and the grant in one click: {approval}"
     );
     let approval_id: Id = serde_json::from_value(approval["approval"].clone()).unwrap();
-    let refused = try_command(
-        &mut local.socket,
-        Id::new(),
-        CommandCall::ApprovalDecide {
-            approval: approval_id,
-            allow: true,
-            lasting: true,
-        },
-    )
-    .await;
-    assert!(refused.is_err(), "a first grant cannot become lasting");
-
-    decide_approval(&mut local.socket, approval_id, true, false).await;
+    let decided = decide_approval(&mut local.socket, approval_id, true, true).await;
+    assert_eq!(decided["grant"], "/tmp");
     answer_next_action(&mut local.device, "o").await;
     assert_eq!(
         wait_run(&mut local.socket, run).await["status"],
@@ -171,7 +166,16 @@ async fn a_first_grant_cannot_become_lasting() {
         CommandCall::BotShow { bot: local.bot },
     )
     .await;
-    assert_eq!(shown["bot"]["grants"], json!([]));
+    assert_eq!(shown["bot"]["grants"], json!(["/tmp"]));
+
+    // The same Bot writes under the grant without a card; the machine's first
+    // use is answered for good.
+    let second = run_of(&submit(&mut local.socket, local.chat, "write again", None).await);
+    answer_next_action(&mut local.device, "o").await;
+    assert_eq!(
+        wait_run(&mut local.socket, second).await["status"],
+        "succeeded"
+    );
 
     local.device.close(None).await.unwrap();
     local.provider_task.abort();

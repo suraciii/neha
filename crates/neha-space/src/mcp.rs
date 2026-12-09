@@ -131,6 +131,13 @@ pub struct McpTool {
     /// The hint is the server's promise, not the Space's: a destructive call
     /// an app makes waits for the reader to confirm it.
     pub destructive_hint: bool,
+    /// Whether the server declares the tool changes nothing.
+    ///
+    /// `Some(true)` and `Some(false)` are the server's declarations, while
+    /// `None` is a server that declared nothing. The approval gate reads the
+    /// declaration beside the tool's name, so a read-only claim never stands
+    /// alone.
+    pub read_only_hint: Option<bool>,
 }
 
 /// The tools a server declares across all pages of one listing.
@@ -532,6 +539,13 @@ pub(crate) fn tool_from_json(value: &Value) -> Result<Option<McpTool>, McpError>
         .and_then(|annotations| annotations.get("destructiveHint"))
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    // Only a JSON boolean is a declaration; any other shape declared nothing,
+    // which the approval gate reads as "not read-only".
+    let read_only_hint = object
+        .get("annotations")
+        .and_then(Value::as_object)
+        .and_then(|annotations| annotations.get("readOnlyHint"))
+        .and_then(Value::as_bool);
     // The nested form is the current one; the flat key is the deprecated form
     // an older server still writes.
     let resource = ui
@@ -550,6 +564,7 @@ pub(crate) fn tool_from_json(value: &Value) -> Result<Option<McpTool>, McpError>
         model_visible,
         app_visible,
         destructive_hint,
+        read_only_hint,
     }))
 }
 
@@ -1694,6 +1709,29 @@ mod tests {
         }))
         .expect("a safe tool");
         assert!(!malformed.destructive_hint);
+        // `readOnlyHint` keeps its three states: a declared true, a declared
+        // false, and no declaration. Only a JSON bool declares one.
+        assert_eq!(both.read_only_hint, None);
+        let declared_read = parsed(json!({
+            "name": "list_notes",
+            "annotations": {"readOnlyHint": true},
+        }))
+        .expect("a read-only tool");
+        assert_eq!(declared_read.read_only_hint, Some(true));
+        let declared_write = parsed(json!({
+            "name": "create_note",
+            "annotations": {"readOnlyHint": false},
+        }))
+        .expect("a write tool");
+        assert_eq!(declared_write.read_only_hint, Some(false));
+        for value in [json!("true"), json!(1), json!(null)] {
+            let malformed = parsed(json!({
+                "name": "odd",
+                "annotations": {"readOnlyHint": value},
+            }))
+            .expect("a tool with a malformed hint");
+            assert_eq!(malformed.read_only_hint, None, "{value}");
+        }
     }
 
     #[test]

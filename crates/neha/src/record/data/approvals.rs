@@ -41,6 +41,11 @@ pub enum ApprovalReason {
     /// The first use of a Local Computer by this Bot for this User.
     FirstUseLocal,
     /// The first use of a screen by this Bot for this User.
+    ///
+    /// A record written before Hosted screen actions ran without consent still
+    /// carries this reason, and replay reads it. New records ask for a screen
+    /// action only when an explicit Ask rule names its tool, under
+    /// [`ApprovalReason::Rule`].
     FirstScreenUse,
     /// The owner permits this Bot to operate apps on one Local Computer.
     FirstAppControl,
@@ -50,7 +55,9 @@ pub enum ApprovalReason {
     Grant,
     /// The first run of a skill's script by this Bot for this User.
     FirstScriptRun,
-    /// The first call of an MCP server's tool by this Bot for this User.
+    /// A call of an MCP server's tool that writes and no lasting Allow rule
+    /// covers. A read-only tool asks nothing, and an Allow rule the User
+    /// answers here covers the same server and tool for every Bot of theirs.
     FirstMcpCall,
     /// A Space management write asked for by a Bot acting for its owner.
     SpaceManagement,
@@ -108,6 +115,15 @@ pub enum ApprovalScope {
     },
     /// Every action on one Bot's screen.
     Screen {},
+    /// Every Bot of one User on one Local Computer.
+    ///
+    /// This is the machine-owner's "allow all my Bots" answer to a first use;
+    /// it is recorded on the approval only, never as a lasting Rule, so a
+    /// record written before it existed still replays.
+    LocalComputer {
+        /// The Local Computer.
+        computer: Id,
+    },
     /// All app-control tools on the named Local Computer.
     AppControl { computer: Id },
     /// The folder a grant answer writes in.

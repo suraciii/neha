@@ -4,17 +4,21 @@ This guide shows when a Bot asks before an action, how to answer Approvals and Q
 
 ## When a Bot asks
 
-A Bot runs a Computer action without asking by default. It asks before the first action it runs on a Local Computer, once for each Bot, acting User, and Local Computer, and before an action that a lasting Ask rule names. A Bot moved to another Local Computer asks again on its first action there.
+A Bot on a Hosted Computer runs its sandbox actions without asking: shell commands, file tools, screen actions, and the scripts of skills its owner enabled. Only an Ask rule you set makes one of those actions wait.
 
-A Bot on a Hosted Computer also asks before a screen action unless the run already allowed one or a lasting screen Approval rule covers it. The answer covers the rest of that run; Always allow covers the whole screen tool family, and a removed Approval rule makes the next run ask again.
+A Bot on a Local Computer asks before its first action there, once for each Bot, acting User, and Local Computer, and before an app-control action. A Bot moved to another Local Computer asks again on its first action there. When you own the machine, the first-use card also offers an Always allow that covers every Bot you have there.
 
-A Bot also asks before the first run of a skill's script, on a Hosted or a Local Computer, once for each Bot, acting User, skill, and script. [Skills](skills.md#scripts) covers that action.
+A Bot asks before the first run of a skill's script on a Local Computer, once for each acting User, skill, and script; a Hosted Computer asks only for an Ask rule. [Skills](skills.md#scripts) covers that action.
+
+An MCP server's tool asks only when it writes. A tool the server declares read-only, whose name the Space also reads as a read, runs without asking; every other tool asks until you Always allow it. Always allow covers that server's tool for every Bot you own that has the server enabled. [MCP servers](mcp.md) covers the connection and the tools.
 
 A Bot can also send a Control request asking you to take control of its Screen. That request is not an Approval: it shows as a Control request Card in the Chat with its two answers. A terminal answers Not now with `neha chat send`, while Take control needs the browser panel. [Watch and control a Bot's Screen](screen.md#take-control) covers it.
 
 Files move through the Bot's shell (`neha file get` and `neha chat send --file`), so they wait on the shell action's approval; there is no separate File action.
 
-In granted mode a `write_file` that would write outside the Bot's own directory inside its Computer's Workspace, its granted folders, and the run's `--cwd` directory asks as well, when the Space can locate the target path. Allow runs it once, Always allow grants the folder for later runs, and Deny ends the run. A shell that writes outside that range is refused by the fence rather than turned into a request, and a Bot with full access never gets a folder card. [Computers](computer.md#file-access-and-a-runs-directory) covers the fence and the commands that widen it.
+In granted mode a `write_file` that would write outside the Bot's own directory inside its Computer's Workspace, its granted folders, and the run's `--cwd` directory asks as well, when the Space can locate the target path. Allow runs it once, Always allow grants the folder for later runs, and Deny rejects that one action. A shell that writes outside that range is refused by the fence rather than turned into a request, and a Bot with full access never gets a folder card. [Computers](computer.md#file-access-and-a-runs-directory) covers the fence and the commands that widen it.
+
+When the Bot manages your Space, it asks only for the writes that need an answer. In a Run you started, creating a Bot or a Group, subscribing a Bot to a Group, changing a Bot's name, Model, or thinking level, and adding or removing your own Bots in a Group run without asking. Deleting a Bot, changing a Bot's instructions, changing a Group grant, and adding another person to a Group always ask. In a Run you did not start, every management write asks.
 
 Only the User the Bot acts for can answer. An Allow runs the action once; an Always allow also covers later actions of that kind. A Group Allow runs the action once and creates no lasting Approval rule.
 
@@ -26,7 +30,7 @@ Run `neha chat send` as usual. When the run waits, a terminal shows the approval
 [a]llow / [A]lways allow / [d]eny / [q]uit
 ```
 
-The first use of a Local Computer offers no Always allow; a screen consent offers one, and its Approval rule covers every screen tool. A Group Approval offers no Always allow. `q` leaves the run waiting, and the command prints the run and approval ids.
+The first use of a Local Computer offers Always allow only when you own the machine, and that answer covers every Bot you have there. A Group Approval offers no Always allow. `q` leaves the run waiting, and the command prints the run and approval ids.
 
 Without a terminal, the command prints the ids and stops instead of waiting:
 
@@ -49,7 +53,7 @@ APPROVAL_ID="<the approval you mean>"
 target/debug/neha approval show "$APPROVAL_ID"
 ```
 
-`neha approval show <approval-id>` prints where the action sits, the directory its run works in when the run named one, and its full arguments. The directory its run works in is read exactly as the run recorded it, so a name that ends in a space keeps it and a relative path is matched against that same directory. `neha approval allow <approval-id> --always` also makes the action's kind a lasting Allow rule. It is refused for the first use of a Local Computer, while a screen consent may last. On an approval for a folder the owner has not granted, `--always` grants that folder instead, and `neha bot access <bot-id>` shows it among the Bot's grants. On a Computer that cannot serve granted folders, `--always` is refused instead and the approval still waits.
+`neha approval show <approval-id>` prints where the action sits, the directory its run works in when the run named one, and its full arguments. The directory its run works in is read exactly as the run recorded it, so a name that ends in a space keeps it and a relative path is matched against that same directory. `neha approval allow <approval-id> --always` also makes the action's kind a lasting Allow rule. It is refused for the first use of a Local Computer when you do not own the machine; when you do, it covers every Bot you have there. On an approval for a folder the owner has not granted, `--always` grants that folder instead, and `neha bot access <bot-id>` shows it among the Bot's grants. On a Computer that cannot serve granted folders, `--always` is refused instead and the approval still waits.
 
 Answer it one way or the other, never both:
 
@@ -61,17 +65,17 @@ target/debug/neha approval allow "$APPROVAL_ID"
 target/debug/neha approval deny "$APPROVAL_ID"
 ```
 
-A Deny ends the run, and the Bot says that it stopped.
+A Deny rejects that one action; the run continues. The Bot receives a result that says the action was denied and must not retry it, so it may take another approach or explain. A second call in the same Run that repeats the denied action is refused without showing another card.
 
 ## Answer in a Group
 
-A Group Approval appears in the Group where the request was made. Every member sees it, but only the Acting User can answer it.
+A Group Approval appears in the Group where the request was made. Every member sees it; any User with Post or Manage can answer, and a Read-only User cannot.
 
-The Acting User sees the action, a redacted summary, and the cautions the Space records. A sensitive value never appears.
+A User who can answer sees the action, a redacted summary, and the cautions the Space records. A sensitive value never appears.
 
 Other members see a read-only card with the Bot, tool, cautions, and the User the Approval waits for. They see no action arguments, command summary, directory, or working directory, and they get no answer controls.
 
-An Allow covers one action. `neha approval allow <approval-id> --always` is refused for a Group Approval. Give a lasting Approval rule in a Chat instead. [Chat in a Group](groups.md#approvals-in-a-group) covers the Group stream.
+An Allow covers one action. `neha approval allow <approval-id> --always` is refused for a Group Approval. Give a lasting Approval rule in a Chat instead. A Deny rejects that one action too, and the Run continues. [Chat in a Group](groups.md#approvals-in-a-group) covers the Group stream.
 
 ## What an Always allow covers
 
@@ -80,14 +84,14 @@ An Always allow covers the same tool and one of these:
 - every shell command whose text starts with the approved command's first word: `printf` covers `printf 'hello'` and `printfx`;
 - every path at or below the approved action's directory;
 - the same skill and script for a `run_skill_script` action;
-- every screen tool, for the answer that consents to a Screen;
+- every Bot you own on the same Local Computer, for the owner's answer to its first use;
 - every action of a tool with no command or path.
 
 An Always allow derives its Approval rule from the action itself: a command gives its first word, a path gives its parent directory, a skill's script gives its skill and script, an MCP server's tool gives that server and the tool, and only a Computer action with neither gives a tool-only Approval rule.
 
 An Approval triggered by an Approval rule offers no Always allow, and `--always` is refused, when the action cannot make a lasting Approval rule: a path with a `..` or all-whitespace component, a shell command with no first word, or a file action with no usable path. A folder approval offers no Always allow when the folder no grant can store — a `..` climb, a relative form, or a NUL — and `--always` is refused for it; Allow still runs that one action. An ambiguous form that can still make a lasting Approval rule does offer Always allow, and that answer removes no Approval rule.
 
-For a file at the Workspace root, the covered directory is the Workspace root: relative paths are covered and absolute ones are not. When an Approval rule asks, the card names the scope: `shell commands starting with "printf"`, `files under "logs"`, `files in the Workspace root`, or `all <tool> actions`. The first use of a Local Computer never offers Always allow, and no lasting Approval rule covers it; a screen consent is the exception and its Approval rule covers every screen tool.
+For a file at the Workspace root, the covered directory is the Workspace root: relative paths are covered and absolute ones are not. When an Approval rule asks, the card names the scope: `shell commands starting with "printf"`, `files under "logs"`, `files in the Workspace root`, or `all <tool> actions`. The first use of a Local Computer never offers Always allow to a User who does not own the machine, and no lasting Approval rule covers it; the owner's Always allow covers every Bot they have there.
 
 ## Lasting Approval rules
 
@@ -111,11 +115,11 @@ target/debug/neha rule remove "$RULE_ID"
 
 An Ask rule makes the Bot ask before that kind of action, and an Allow rule lets it proceed without asking. A `run_skill_script` Approval rule names a skill and a script instead of a prefix, so `--skill` and `--script` go with `--tool run_skill_script`. An Approval rule for an MCP server's tool names the server and the tool's original name, so `--server` goes with `--tool <tool>` and no prefix; without `--server`, an MCP tool's name matches every enabled server that offers that tool, and a name no enabled server that the acting User can reach lists is refused as unknown. `neha rule list` shows an Approval rule's server by name, and a script Approval rule's skill and script, so two servers that offer the same tool are told apart and a script Approval rule never reads as covering every script.
 
-An Approval rule about a Computer action belongs to a Bot on a Local Computer, and a Hosted Computer refuses one. Its only asking action is a screen action no lasting screen Approval rule covers, and a lasting answer writes the screen Approval rules. An Approval rule with a shared tool name is no screen Approval rule. An Approval rule about a Space-served call — a skill's script or an MCP server's tool — is recorded for a Bot on either Computer, because the Space asks for those calls whatever the Computer.
+An Approval rule about a Computer action is recorded for a Bot on either Computer. On a Hosted Computer an Ask rule makes that action wait in the sandbox; a screen Ask rule names the screen tool. An Approval rule with a shared tool name is no screen Approval rule. An Approval rule about a Space-served call — a skill's script or an MCP server's tool — is recorded for a Bot on either Computer, because the Space asks for those calls whatever the Computer.
 
 When both match, the more specific Approval rule wins: an Approval rule with a command or path prefix beats one with only the tool, a longer prefix beats a shorter one, and a skill and script beat both. If they are equally specific, the Ask rule wins.
 
-Some forms a prefix cannot judge. A shell command with `;`, `&`, `|`, `$`, a backtick, a parenthesis, `<`, `>`, or a line break asks whenever the Bot and User have any shell Approval rule: `echo hi; rm x` is never covered by an `rm` Approval rule. A file path with `..`, or an absolute/relative form unlike the Approval rule's prefix, asks whenever the Bot and User have any Approval rule for that tool: a `logs` Approval rule does not cover `../logs/x` or `/var/logs/x`. With no Approval rule for the tool, the action runs. An approval raised by this protection reports `ambiguous` true and names no Approval rule: `neha approval show` shows none, and its Always allow removes no Approval rule.
+Some forms a prefix cannot judge. A shell command with `;`, `&`, `|`, `$`, a backtick, a parenthesis, `<`, `>`, or a line break asks whenever the Bot and User have an Ask rule for shell: `echo hi; rm x` is never covered by an `rm` Ask rule. A file path with `..`, or an absolute/relative form unlike the Ask rule's prefix, asks whenever the Bot and User have an Ask rule for that tool: a `logs` Ask rule does not cover `../logs/x` or `/var/logs/x`. An Ask rule names the form's tool; an Allow rule alone never makes the action ask. With no Ask rule for the tool, the action runs. An approval raised by this protection reports `ambiguous` true and names no Approval rule: `neha approval show` shows none, and its Always allow removes no Approval rule.
 
 `neha rule add` trims and normalizes a path prefix once, and the Space stores that form; matching does not trim the stored prefix again. A raw action path is trimmed once, then compared after collapsing repeated `/` and removing `.` components, while keeping the absolute or relative form. So `./logs/x`, `logs//x`, and `logs/./x` match a `logs` Approval rule; `.` matches `./a.txt` but no absolute path. A `..` component is not removed and still follows the fail-closed behavior above.
 
@@ -168,7 +172,7 @@ The value is a duration string from 1 minute to 30 days, such as `90m`, `2h`, or
 | Question | Writes no answer Message | `expired` |
 | Credential request | Saves no value | `expired` |
 
-After any of these, the run continues and the Bot says what expired. Deny still ends the run.
+After any of these, the run continues and the Bot says what expired. A Deny rejects one action and the run continues too.
 
 ## Answer a Question
 
@@ -211,6 +215,5 @@ At a terminal, `neha chat send` prints the waiting Question and these commands. 
 - A Model asking for approval on its own is not available.
 - The other actions that always ask, such as paying or filling a saved credential, are not available.
 - Cancelling an approval and undoing a decision are not available.
-- A Hosted Computer asks only before a screen action, the first run of a skill's script, and the first call of an MCP server's tool.
 - The Bot's details panel does not show approvals yet.
 - An independent reviewer of approvals is not available.

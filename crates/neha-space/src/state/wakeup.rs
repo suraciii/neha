@@ -23,7 +23,7 @@ use neha::time::Timestamp;
 use crate::model::Usage;
 use crate::standing;
 use crate::state::State;
-use crate::state::waits::{self, ExpirableWait, RunWaitState, WaitTransition};
+use crate::state::waits::{self, ExpirableWait, RunWaitState, WaitSlots, WaitTransition};
 
 const MAX_OCCURRENCE_INTERVALS: usize = 256;
 const MAX_STARTED_RUNS_PER_WORK: usize = 256;
@@ -800,7 +800,7 @@ impl WakeupState {
                         allow: data.allow,
                     },
                 )?;
-                if data.allow {
+                if run.wait.status() == RunStatus::Running {
                     self.revive_run(data.run)?;
                 } else {
                     self.cleanup_terminal_run(data.run);

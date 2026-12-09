@@ -900,6 +900,50 @@ fn collect_set_entities(
             output.delete(EntityKindName::McpCall, id, *seq);
         }
     }
+    for ((owner, computer), inserted, seq) in &delta.owner_computer_allowed.changes {
+        let id = tuple_json(&[
+            serde_json::to_value(owner).expect("id serializes"),
+            serde_json::to_value(computer).expect("id serializes"),
+        ]);
+        if *inserted {
+            output.upsert(
+                &EntityPayload::OwnerComputer(OwnerComputerDto {
+                    owner: *owner,
+                    computer: *computer,
+                }),
+                id,
+                *seq,
+            )?;
+        } else {
+            output.delete(EntityKindName::OwnerComputer, id, *seq);
+        }
+    }
+    for (run, inserted, seq) in &delta.local_runs.changes {
+        if *inserted {
+            output.upsert(
+                &EntityPayload::LocalRun(RunIdDto { run: *run }),
+                run.to_string(),
+                *seq,
+            )?;
+        } else {
+            output.delete(EntityKindName::LocalRun, run.to_string(), *seq);
+        }
+    }
+    for (run, change) in &delta.run_denied_calls.changes {
+        match change {
+            Change::Upsert(touch) => output.upsert(
+                &EntityPayload::RunDeniedCalls(RunDeniedCallsDto {
+                    run: *run,
+                    calls: touch.value.clone(),
+                }),
+                run.to_string(),
+                touch.seq,
+            )?,
+            Change::Delete { seq } => {
+                output.delete(EntityKindName::RunDeniedCalls, run.to_string(), *seq)
+            }
+        }
+    }
     for (run, inserted, seq) in &delta.screen_runs.changes {
         if *inserted {
             output.upsert(

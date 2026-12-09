@@ -1,6 +1,7 @@
 //! First-use approvals and lasting rules through the real service.
 
 use super::*;
+use neha::record::QuestionDecision;
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_local_run_asks_before_its_first_action() {
@@ -202,14 +203,16 @@ async fn a_denial_reaches_a_subscriber_in_record_order() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn denying_a_local_action_fails_the_run_and_asks_again() {
+async fn denying_a_local_action_continues_the_run_and_asks_again() {
     let (_dir, running, invite) = running().await;
-    let mut local = local_bot(
+    let (mut local, recorded) = local_bot_recording(
         &running,
         &invite,
         vec![
             tool("shell", json!({"command": "pwd"})),
+            text("I continued without it."),
             tool("shell", json!({"command": "pwd"})),
+            text("I continued again."),
         ],
     )
     .await;
@@ -220,17 +223,19 @@ async fn denying_a_local_action_fails_the_run_and_asks_again() {
     .unwrap();
     let decided = decide_approval(&mut local.socket, approval, false, false).await;
     assert_eq!(decided["status"], "denied");
-
-    let finished = wait_run(&mut local.socket, first).await;
-    assert_eq!(finished["status"], "failed");
     assert!(
-        finished["error"].as_str().unwrap().contains("denied"),
-        "the run says it was denied: {}",
-        finished["error"]
+        decided.get("error").is_none() && decided.get("reply").is_none(),
+        "a denial settles with the decision alone: {decided}"
+    );
+
+    // The Run resumes and the Model reads the denied call's result.
+    assert_eq!(
+        wait_run(&mut local.socket, first).await["status"],
+        "succeeded"
     );
     assert_eq!(
         last_message(&mut local.socket, local.chat).await["text"],
-        "You denied the action, so I stopped."
+        "I continued without it."
     );
     assert!(
         started_actions(&running, first).await.is_empty(),
@@ -244,6 +249,13 @@ async fn denying_a_local_action_fails_the_run_and_asks_again() {
         .await
         .is_err(),
         "a denied action never reaches the Computer"
+    );
+    let resumed = recorded.lock().unwrap().last().cloned().unwrap();
+    assert!(
+        serde_json::to_string(&resumed)
+            .unwrap()
+            .contains("The user denied this action. Do not retry the exact same action"),
+        "the Model reads the denial result: {resumed}"
     );
 
     // The denied first use was not allowed, so the next run asks again.
@@ -261,12 +273,115 @@ async fn denying_a_local_action_fails_the_run_and_asks_again() {
     decide_approval(&mut local.socket, approval, false, false).await;
     assert_eq!(
         wait_run(&mut local.socket, second).await["status"],
-        "failed"
+        "succeeded",
+        "the denied first use never allowed the action"
+    );
+    assert!(
+        started_actions(&running, second).await.is_empty(),
+        "the denied first use started no action"
     );
 
     local.device.close(None).await.unwrap();
     local.provider_task.abort();
     local.socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_denied_action_does_not_end_a_run_that_asks_its_own_question() {
+    let (_dir, running, invite) = running().await;
+    let (mut local, _recorded) = local_bot_recording(
+        &running,
+        &invite,
+        vec![
+            tool("shell", json!({"command": "pwd"})),
+            tool("ask_user", json!({"text": "Continue without it?"})),
+            text("Done after the question."),
+        ],
+    )
+    .await;
+    let run = run_of(&submit(&mut local.socket, local.chat, "run pwd", None).await);
+    let approval: Id =
+        serde_json::from_value(approval_for_run(&mut local.socket, run).await["approval"].clone())
+            .unwrap();
+    decide_approval(&mut local.socket, approval, false, false).await;
+
+    // The denial resumes the Run; the Model asks its own Question, and that
+    // wait is not mistaken for the denied card the old pump used to fail.
+    wait_status(&mut local.socket, run, "waiting").await;
+    let requested = run_events(&running, run, EventKind::QuestionRequested).await;
+    assert_eq!(requested.len(), 1, "the Run asked its own Question");
+    let question: Id = serde_json::from_value(requested[0].data["question"].clone()).unwrap();
+    command(
+        &mut local.socket,
+        Id::new(),
+        CommandCall::QuestionDecide {
+            question,
+            decision: QuestionDecision::Answered {
+                text: "yes".to_owned(),
+                option: None,
+            },
+        },
+    )
+    .await;
+    assert_eq!(
+        wait_run(&mut local.socket, run).await["status"],
+        "succeeded",
+        "the denied action never failed the Run behind the Question"
+    );
+    assert_eq!(
+        last_message(&mut local.socket, local.chat).await["text"],
+        "Done after the question."
+    );
+
+    local.device.close(None).await.unwrap();
+    local.provider_task.abort();
+    local.socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hosted_ask_rule_still_asks_for_an_ambiguous_command() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (base, provider_task) = scripted_provider(vec![
+        tool(
+            "shell",
+            json!({"command": "ls; rm -rf /tmp/neha-approval-marker"}),
+        ),
+        text("continued without it"),
+    ])
+    .await;
+    let (bot, chat, _computer) = tool_bot(&mut socket, base).await;
+    command(
+        &mut socket,
+        Id::new(),
+        add_rule(
+            bot,
+            neha::record::RuleEffect::Ask,
+            "shell",
+            Some("rm"),
+            None,
+        ),
+    )
+    .await;
+
+    // The command misses the Ask rule's prefix, but its form can bypass the
+    // rule: a Hosted Bot must ask instead of running it on the early allow.
+    let run = run_of(&submit(&mut socket, chat, "clean up", None).await);
+    wait_status(&mut socket, run, "waiting").await;
+    let approval = approval_for_run(&mut socket, run).await;
+    assert_eq!(approval["reason"], "rule");
+    assert_eq!(approval["ambiguous"], true);
+    decide_approval(&mut socket, id_of(&approval["approval"]), false, false).await;
+    assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
+    assert!(
+        started_actions(&running, run).await.is_empty(),
+        "the ambiguous shell command never ran"
+    );
+
+    socket.close(None).await.unwrap();
+    provider_task.abort();
     running.shutdown().await;
 }
 
@@ -352,22 +467,12 @@ async fn only_the_acting_user_answers_once() {
     let approval = approval_for_run(&mut local.socket, run).await;
     let approval_id: Id = serde_json::from_value(approval["approval"].clone()).unwrap();
 
-    // A lasting answer cannot cover a first use.
-    let refused = try_command(
-        &mut local.socket,
-        Id::new(),
-        CommandCall::ApprovalDecide {
-            approval: approval_id,
-            allow: true,
-            lasting: true,
-        },
-    )
-    .await;
-    assert!(matches!(
-        refused,
-        Err((ErrorCode::InvalidArgument, message))
-            if message == "a lasting rule cannot cover the first use of a Local Computer"
-    ));
+    // The machine owner is offered "all my Bots on this Computer"; the card
+    // names that scope, and the answer comes after the audience checks below.
+    assert_eq!(
+        approval["lasting_scope"],
+        json!({"local_computer": {"computer": local.computer}})
+    );
 
     // Only the User the Bot acts for answers.
     let context = running.command_context();
@@ -649,6 +754,7 @@ async fn a_specific_allow_rule_beats_a_wide_ask_rule() {
             tool("shell", json!({"command": "printf 3"})),
             text("third"),
             tool("shell", json!({"command": "rm -rf build"})),
+            text("denied and done"),
         ],
     )
     .await;
@@ -760,7 +866,12 @@ async fn a_specific_allow_rule_beats_a_wide_ask_rule() {
     decide_approval(&mut local.socket, approval_id, false, false).await;
     assert_eq!(
         wait_run(&mut local.socket, fourth).await["status"],
-        "failed"
+        "succeeded",
+        "a denial rejects the action and the Run continues"
+    );
+    assert!(
+        started_actions(&running, fourth).await.is_empty(),
+        "a denied action never starts"
     );
 
     let rules = approvals_of(&mut local.socket, local.bot).await;
@@ -908,6 +1019,7 @@ async fn a_rule_only_asks_for_its_own_tool_and_path() {
             tool("write_file", json!({"path": "/tmp/b", "content": "x"})),
             text("second"),
             tool("write_file", json!({"path": "/etc/passwd", "content": "x"})),
+            text("denied and done"),
         ],
     )
     .await;
@@ -990,7 +1102,15 @@ async fn a_rule_only_asks_for_its_own_tool_and_path() {
     .await;
     let approval_id: Id = serde_json::from_value(approval["approval"].clone()).unwrap();
     decide_approval(&mut local.socket, approval_id, false, false).await;
-    assert_eq!(wait_run(&mut local.socket, third).await["status"], "failed");
+    assert_eq!(
+        wait_run(&mut local.socket, third).await["status"],
+        "succeeded",
+        "a denial rejects the action and the Run continues"
+    );
+    assert_eq!(
+        last_message(&mut local.socket, local.chat).await["text"],
+        "denied and done"
+    );
 
     local.device.close(None).await.unwrap();
     local.provider_task.abort();
@@ -1008,6 +1128,7 @@ async fn an_ask_rule_wins_a_specificity_tie_with_an_allow_rule() {
             tool("shell", json!({"command": "printf 1"})),
             text("first"),
             tool("shell", json!({"command": "printf 2"})),
+            text("denied and done"),
         ],
     )
     .await;
@@ -1058,7 +1179,12 @@ async fn an_ask_rule_wins_a_specificity_tie_with_an_allow_rule() {
     decide_approval(&mut local.socket, approval_id, false, false).await;
     assert_eq!(
         wait_run(&mut local.socket, second).await["status"],
-        "failed"
+        "succeeded",
+        "a denial rejects the action and the Run continues"
+    );
+    assert_eq!(
+        last_message(&mut local.socket, local.chat).await["text"],
+        "denied and done"
     );
 
     local.device.close(None).await.unwrap();
@@ -1418,7 +1544,7 @@ async fn an_allowed_run_waits_for_its_offline_computer() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_restart_fails_a_denied_run() {
+async fn a_restart_continues_a_denied_run() {
     let dir = tempfile::tempdir().unwrap();
     let root = test_home(dir.path());
     let first = crate::start(root.clone(), 0).await.unwrap();
@@ -1426,21 +1552,29 @@ async fn a_restart_fails_a_denied_run() {
     let mut local = local_bot(
         &first,
         &invite,
-        vec![tool("shell", json!({"command": "pwd"}))],
+        vec![
+            tool("shell", json!({"command": "pwd"})),
+            text("I continued after the restart."),
+        ],
     )
     .await;
     let run = run_of(&submit(&mut local.socket, local.chat, "run pwd", None).await);
     let approval: Id =
         serde_json::from_value(approval_for_run(&mut local.socket, run).await["approval"].clone())
             .unwrap();
+    // The Provider outlives the Space so the resumed Run can read its answer.
+    let provider_task = local.provider_task;
     local.device.close(None).await.unwrap();
-    local.provider_task.abort();
     local.socket.close(None).await.unwrap();
     first.shutdown().await;
 
     let second = crate::start(root.clone(), 0).await.unwrap();
     let token = sign_in(&second, "Ada").await;
     let mut socket = open_socket(&second, &token).await;
+    // The resumed Run needs its Computer online even though the denied action
+    // starts nothing: the pump only continues a Run whose Computer is there.
+    let mut device = connect_computer(&second, &local.machine, local.computer).await;
+    wait_online(&mut socket, local.computer).await;
     assert_eq!(
         wait_status(&mut socket, run, "waiting").await["status"],
         "waiting"
@@ -1448,26 +1582,24 @@ async fn a_restart_fails_a_denied_run() {
     let decided = decide_approval(&mut socket, approval, false, false).await;
     assert_eq!(decided["status"], "denied");
     let finished = wait_run(&mut socket, run).await;
-    assert_eq!(finished["status"], "failed");
-    assert!(
-        finished["error"].as_str().unwrap().contains("denied"),
-        "the denied run fails after the restart: {}",
-        finished["error"]
-    );
+    assert_eq!(finished["status"], "succeeded", "{finished}");
+    assert!(finished["error"].is_null());
     assert_eq!(
         last_message(&mut socket, local.chat).await["text"],
-        "You denied the action, so I stopped."
+        "I continued after the restart."
+    );
+    assert_eq!(
+        requested_approvals(&second, run).await.len(),
+        1,
+        "the restart never asks a second card for the denied call"
     );
 
+    device.close(None).await.unwrap();
     socket.close(None).await.unwrap();
+    provider_task.abort();
     second.shutdown().await;
 }
 
-// A restart after the step that consumed an approval must not dispatch the
-// approved action again. The record the restart replays holds the completed
-// step with the approved call skipped, so the stale answer selects the handoff
-// recovery instead of the approval path, and the run continues at the next
-// step.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_restart_does_not_dispatch_the_action_a_completed_step_skipped() {
     let (_dir, running, invite) = running().await;
@@ -1772,6 +1904,7 @@ async fn an_always_allow_of_a_bare_relative_file_covers_relative_paths() {
                 "write_file",
                 json!({"path": "/tmp/abs.txt", "content": "four"}),
             ),
+            text("denied and done"),
         ],
     )
     .await;
@@ -1864,7 +1997,12 @@ async fn an_always_allow_of_a_bare_relative_file_covers_relative_paths() {
     decide_approval(&mut local.socket, approval_id, false, false).await;
     assert_eq!(
         wait_run(&mut local.socket, fourth).await["status"],
-        "failed"
+        "succeeded",
+        "a denial rejects the action and the Run continues"
+    );
+    assert!(
+        started_actions(&running, fourth).await.is_empty(),
+        "a denied action never starts"
     );
 
     local.device.close(None).await.unwrap();
@@ -1883,9 +2021,11 @@ async fn an_ambiguous_command_or_path_is_never_covered_by_a_rule() {
             tool("shell", json!({"command": "true"})),
             text("one"),
             tool("shell", json!({"command": "echo hi; rm x"})),
+            text("second done"),
             tool("read_file", json!({"path": " logs/../secret"})),
+            text("third done"),
             tool("shell", json!({"command": "echo hi; rm x"})),
-            text("two"),
+            text("fourth done"),
         ],
     )
     .await;
@@ -1935,7 +2075,11 @@ async fn an_ambiguous_command_or_path_is_never_covered_by_a_rule() {
     decide_approval(&mut local.socket, approval_id, false, false).await;
     assert_eq!(
         wait_run(&mut local.socket, second).await["status"],
-        "failed"
+        "succeeded"
+    );
+    assert!(
+        started_actions(&running, second).await.is_empty(),
+        "the denied combined command never starts"
     );
 
     // A path with `..` is never judged by a relative prefix rule.
@@ -1966,7 +2110,10 @@ async fn an_ambiguous_command_or_path_is_never_covered_by_a_rule() {
         "a path that leaves the Workspace cannot make a lasting rule"
     );
     decide_approval(&mut local.socket, approval_id, false, false).await;
-    assert_eq!(wait_run(&mut local.socket, third).await["status"], "failed");
+    assert_eq!(
+        wait_run(&mut local.socket, third).await["status"],
+        "succeeded"
+    );
 
     // Without a rule for the tool, a combined command keeps its default.
     let created = command(
@@ -2004,7 +2151,6 @@ async fn an_ambiguous_command_or_path_is_never_covered_by_a_rule() {
     running.shutdown().await;
 }
 
-/// Answers the channel frame a File delivery makes: reads the machine.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_path_rule_normalizes_relative_spellings() {
     let (_dir, running, invite) = running().await;
@@ -2015,11 +2161,15 @@ async fn a_path_rule_normalizes_relative_spellings() {
             tool("read_file", json!({"path": "./logs/a.txt"})),
             text("one"),
             tool("read_file", json!({"path": "logs//b.txt"})),
-            tool("read_file", json!({"path": "logs/./c.txt"})),
-            tool("read_file", json!({"path": "  ./logs/d.txt  "})),
-            tool("read_file", json!({"path": "./a.txt"})),
             text("two"),
+            tool("read_file", json!({"path": "logs/./c.txt"})),
+            text("three"),
+            tool("read_file", json!({"path": "  ./logs/d.txt  "})),
+            text("four"),
+            tool("read_file", json!({"path": "./a.txt"})),
+            text("five"),
             tool("read_file", json!({"path": "/a.txt"})),
+            text("six"),
         ],
     )
     .await;
@@ -2058,7 +2208,11 @@ async fn a_path_rule_normalizes_relative_spellings() {
         assert_eq!(approval["ambiguous"], false, "{text}");
         let approval_id: Id = serde_json::from_value(approval["approval"].clone()).unwrap();
         decide_approval(&mut local.socket, approval_id, false, false).await;
-        assert_eq!(wait_run(&mut local.socket, run).await["status"], "failed");
+        assert_eq!(
+            wait_run(&mut local.socket, run).await["status"],
+            "succeeded",
+            "{text}"
+        );
     }
 
     // `.` is the Workspace root: it covers a relative spelling...
@@ -2121,7 +2275,7 @@ async fn a_path_rule_normalizes_relative_spellings() {
     decide_approval(&mut local.socket, approval_id, false, false).await;
     assert_eq!(
         wait_run(&mut local.socket, absolute).await["status"],
-        "failed"
+        "succeeded"
     );
 
     local.device.close(None).await.unwrap();
@@ -2141,6 +2295,8 @@ async fn an_ambiguous_approval_never_deletes_a_rule() {
             text("one"),
             tool("shell", json!({"command": "echo hi; rm x"})),
             text("two"),
+            tool("shell", json!({"command": "echo hi; rm x"})),
+            text("three"),
         ],
     )
     .await;
@@ -2156,8 +2312,8 @@ async fn an_ambiguous_approval_never_deletes_a_rule() {
         "succeeded"
     );
 
-    // Only an Allow rule exists, and a combined command is ambiguous: the
-    // card asks, but no rule actually asked.
+    // An Allow rule alone never makes a form ask: a combined command is not
+    // one the prefix judges, and no ask rule exists to be bypassed.
     let allow = command(
         &mut local.socket,
         Id::new(),
@@ -2172,7 +2328,37 @@ async fn an_ambiguous_approval_never_deletes_a_rule() {
     .await;
     let allow_id: Id = serde_json::from_value(allow["rule"].clone()).unwrap();
     let second = run_of(&submit(&mut local.socket, local.chat, "run it", None).await);
-    let approval = approval_for_run(&mut local.socket, second).await;
+    assert!(
+        requested_approvals(&running, second).await.is_empty(),
+        "an Allow rule is never stricter than no rule"
+    );
+    answer_next_action(&mut local.device, "o").await;
+    assert_eq!(
+        wait_run(&mut local.socket, second).await["status"],
+        "succeeded"
+    );
+    let rules = approvals_of(&mut local.socket, local.bot).await;
+    assert!(
+        rules.iter().any(|rule| rule["rule"] == json!(allow_id)),
+        "the user's Allow rule survives"
+    );
+
+    // With an Ask rule, the same form asks, and its ambiguous answer names no
+    // rule to remove.
+    command(
+        &mut local.socket,
+        Id::new(),
+        add_rule(
+            local.bot,
+            neha::record::RuleEffect::Ask,
+            "shell",
+            None,
+            None,
+        ),
+    )
+    .await;
+    let third = run_of(&submit(&mut local.socket, local.chat, "run it again", None).await);
+    let approval = approval_for_run(&mut local.socket, third).await;
     assert_eq!(approval["reason"], "rule");
     assert_eq!(approval["ambiguous"], true);
     assert_eq!(approval["rule"], Value::Null, "no rule actually asked");
@@ -2182,9 +2368,9 @@ async fn an_ambiguous_approval_never_deletes_a_rule() {
     assert!(decided["rule"].is_string(), "Always allow derives an allow");
     assert!(decided["overridden"].is_null(), "no trigger Ask to remove");
     answer_next_action(&mut local.device, "o").await;
-    assert_eq!(started_actions(&running, second).await.len(), 1);
+    assert_eq!(started_actions(&running, third).await.len(), 1);
     assert_eq!(
-        wait_run(&mut local.socket, second).await["status"],
+        wait_run(&mut local.socket, third).await["status"],
         "succeeded"
     );
 
@@ -2193,7 +2379,10 @@ async fn an_ambiguous_approval_never_deletes_a_rule() {
         rules.iter().any(|rule| rule["rule"] == json!(allow_id)),
         "the user's Allow rule survives an ambiguous answer"
     );
-    assert_eq!(rules.len(), 2, "the original Allow and the derived allow");
+    assert!(
+        rules.iter().any(|rule| rule["effect"] == "ask"),
+        "the tool-wide Ask rule stays: an ambiguous answer removes no rule"
+    );
 
     local.device.close(None).await.unwrap();
     local.provider_task.abort();
@@ -2208,14 +2397,16 @@ async fn two_directory_names_that_differ_by_a_space_stay_apart() {
         &running,
         &invite,
         vec![
-            tool("read_file", json!({"path": "logs /report.txt"})),
-            text("one"),
-            tool("read_file", json!({"path": "logs /other.txt"})),
-            text("two"),
             tool("read_file", json!({"path": "logs/other.txt"})),
-            tool("read_file", json!({"path": "logs/report2.txt"})),
+            text("one"),
+            tool("read_file", json!({"path": "logs/other.txt"})),
+            text("two"),
+            tool("read_file", json!({"path": "logs /report.txt"})),
             text("three"),
-            tool("read_file", json!({"path": "logs /more.txt"})),
+            tool("read_file", json!({"path": "logs /other.txt"})),
+            text("four"),
+            tool("read_file", json!({"path": "logs/other.txt"})),
+            text("five"),
         ],
     )
     .await;
@@ -2245,18 +2436,46 @@ async fn two_directory_names_that_differ_by_a_space_stay_apart() {
     .await;
     let wide_id: Id = serde_json::from_value(wide["rule"].clone()).unwrap();
 
-    // Always allowing the directory whose name ends in a space keeps that
-    // exact space in the derived rule.
-    let second = run_of(&submit(&mut local.socket, local.chat, "logs space", None).await);
+    // Always allowing `logs` derives exactly that directory.
+    let second = run_of(&submit(&mut local.socket, local.chat, "logs plain", None).await);
     let approval = approval_for_run(&mut local.socket, second).await;
     assert_eq!(approval["rule"], json!(wide_id));
+    let approval_id: Id = serde_json::from_value(approval["approval"].clone()).unwrap();
+    let decided = decide_approval(&mut local.socket, approval_id, true, true).await;
+    let plain_rule: Id = serde_json::from_value(decided["rule"].clone()).unwrap();
+    answer_next_action(&mut local.device, "o").await;
+    assert_eq!(
+        wait_run(&mut local.socket, second).await["status"],
+        "succeeded"
+    );
+    let rules = approvals_of(&mut local.socket, local.bot).await;
+    let plain = rules
+        .iter()
+        .find(|rule| rule["rule"] == json!(plain_rule))
+        .expect("the derived rule");
+    assert_eq!(plain["path_prefix"], "logs");
+
+    // The `logs` allow does not cover the `logs ` directory, whose exact
+    // trailing space the next answer keeps.
+    let third = run_of(&submit(&mut local.socket, local.chat, "logs space", None).await);
+    let approval = approval_for_run(&mut local.socket, third).await;
+    assert_eq!(
+        approval["rule"],
+        json!(wide_id),
+        "the `logs` allow does not cover the `logs ` directory"
+    );
     let approval_id: Id = serde_json::from_value(approval["approval"].clone()).unwrap();
     let decided = decide_approval(&mut local.socket, approval_id, true, true).await;
     let spaced_rule: Id = serde_json::from_value(decided["rule"].clone()).unwrap();
     answer_next_action(&mut local.device, "o").await;
     assert_eq!(
-        wait_run(&mut local.socket, second).await["status"],
+        wait_run(&mut local.socket, third).await["status"],
         "succeeded"
+    );
+    assert_eq!(
+        approval["lasting_scope"],
+        json!({"files": {"path": "logs "}}),
+        "the card shows the exact directory"
     );
     let rules = approvals_of(&mut local.socket, local.bot).await;
     let spaced = rules
@@ -2264,55 +2483,28 @@ async fn two_directory_names_that_differ_by_a_space_stay_apart() {
         .find(|rule| rule["rule"] == json!(spaced_rule))
         .expect("the derived rule");
     assert_eq!(spaced["path_prefix"], "logs ");
-    assert_eq!(
-        approval["lasting_scope"],
-        json!({"files": {"path": "logs "}}),
-        "the card shows the exact directory"
+
+    // Each derived allow covers its own directory only.
+    let fourth = run_of(&submit(&mut local.socket, local.chat, "logs space again", None).await);
+    assert!(
+        waits_without_approval(&mut local.socket, local.chat).await,
+        "the `logs ` allow covers `logs /other.txt`"
     );
-
-    // The `logs ` allow does not cover the `logs` directory.
-    let third = run_of(&submit(&mut local.socket, local.chat, "logs plain", None).await);
-    let approval = approval_for_run(&mut local.socket, third).await;
-    assert_eq!(approval["reason"], "rule");
-    assert_eq!(approval["rule"], json!(wide_id));
-    let approval_id: Id = serde_json::from_value(approval["approval"].clone()).unwrap();
-    decide_approval(&mut local.socket, approval_id, false, false).await;
-    assert_eq!(wait_run(&mut local.socket, third).await["status"], "failed");
-
-    // Allow the plain `logs` directory as well, then the `logs ` allow
-    // must not cover it either.
-    command(
-        &mut local.socket,
-        Id::new(),
-        CommandCall::RuleRemove { rule: spaced_rule },
-    )
-    .await;
-    let fourth = run_of(&submit(&mut local.socket, local.chat, "logs again", None).await);
-    let approval = approval_for_run(&mut local.socket, fourth).await;
-    assert_eq!(approval["rule"], json!(wide_id));
-    let approval_id: Id = serde_json::from_value(approval["approval"].clone()).unwrap();
-    let _decided = decide_approval(&mut local.socket, approval_id, true, true).await;
     answer_next_action(&mut local.device, "o").await;
     assert_eq!(
         wait_run(&mut local.socket, fourth).await["status"],
         "succeeded"
     );
-    let rules = approvals_of(&mut local.socket, local.bot).await;
+    let fifth = run_of(&submit(&mut local.socket, local.chat, "logs plain again", None).await);
     assert!(
-        rules.iter().any(|rule| rule["path_prefix"] == "logs"),
-        "the plain logs allow was derived: {rules:?}"
+        waits_without_approval(&mut local.socket, local.chat).await,
+        "the `logs` allow covers `logs/other.txt`"
     );
-
-    let fifth = run_of(&submit(&mut local.socket, local.chat, "logs space again", None).await);
-    let approval = approval_for_run(&mut local.socket, fifth).await;
+    answer_next_action(&mut local.device, "o").await;
     assert_eq!(
-        approval["rule"],
-        json!(wide_id),
-        "the `logs` allow does not cover the `logs ` directory"
+        wait_run(&mut local.socket, fifth).await["status"],
+        "succeeded"
     );
-    let approval_id: Id = serde_json::from_value(approval["approval"].clone()).unwrap();
-    decide_approval(&mut local.socket, approval_id, false, false).await;
-    assert_eq!(wait_run(&mut local.socket, fifth).await["status"], "failed");
 
     local.device.close(None).await.unwrap();
     local.provider_task.abort();
@@ -2330,6 +2522,7 @@ async fn an_all_space_path_is_not_the_workspace_root() {
             tool("read_file", json!({"path": "a.txt"})),
             text("one"),
             tool("read_file", json!({"path": "   "})),
+            text("two"),
         ],
     )
     .await;
@@ -2345,7 +2538,8 @@ async fn an_all_space_path_is_not_the_workspace_root() {
         "succeeded"
     );
 
-    // The Workspace root allow must not cover a name made of spaces.
+    // The Workspace root allows relative paths; a name made of spaces is no
+    // path any rule can judge, so with an Ask rule it asks instead.
     command(
         &mut local.socket,
         Id::new(),
@@ -2355,6 +2549,18 @@ async fn an_all_space_path_is_not_the_workspace_root() {
             "read_file",
             None,
             Some("."),
+        ),
+    )
+    .await;
+    command(
+        &mut local.socket,
+        Id::new(),
+        add_rule(
+            local.bot,
+            neha::record::RuleEffect::Ask,
+            "read_file",
+            None,
+            None,
         ),
     )
     .await;
@@ -2387,13 +2593,14 @@ async fn an_all_space_path_is_not_the_workspace_root() {
     assert_eq!(decided["status"], "denied");
     assert_eq!(
         wait_run(&mut local.socket, second).await["status"],
-        "failed"
+        "succeeded",
+        "the denial rejects the action and the Run continues"
     );
 
     let rules = approvals_of(&mut local.socket, local.bot).await;
-    assert_eq!(rules.len(), 1, "no derived rule for an all-space path");
-    assert_eq!(rules[0]["effect"], "allow");
-    assert_eq!(rules[0]["path_prefix"], ".");
+    assert_eq!(rules.len(), 2, "no derived rule for an all-space path");
+    assert!(rules.iter().any(|rule| rule["effect"] == "allow"));
+    assert!(rules.iter().any(|rule| rule["effect"] == "ask"));
 
     local.device.close(None).await.unwrap();
     local.provider_task.abort();
@@ -2583,31 +2790,27 @@ async fn a_rule_names_a_declared_tool() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_hosted_bot_records_no_rule() {
+async fn a_hosted_bot_accepts_ask_rules_but_no_screen_allow() {
     let (_dir, running, invite) = running().await;
     let mut socket = admin_socket(&running, &invite).await;
     let created = command(&mut socket, Id::new(), add_bot("Scout", None)).await;
     let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
 
-    // A Hosted Computer never asks, so a rule there would never match.
+    // A Hosted Computer runs its sandbox actions without asking, so an Ask
+    // rule is exactly how the User tightens one of them.
     let before = running.test_fields().store.last_seq().await.unwrap();
-    let refused = try_command(
+    let added = command(
         &mut socket,
         Id::new(),
-        add_rule(bot, neha::record::RuleEffect::Allow, "shell", None, None),
+        add_rule(bot, neha::record::RuleEffect::Ask, "shell", None, None),
     )
     .await;
+    assert!(added["rule"].is_string(), "{added}");
     assert!(
-        matches!(refused, Err((ErrorCode::InvalidArgument, ref message))
-                if message.contains("Hosted Computer never asks")),
-        "{refused:?}"
+        running.test_fields().store.last_seq().await.unwrap() > before,
+        "the Ask rule is recorded"
     );
-    assert_eq!(
-        running.test_fields().store.last_seq().await.unwrap(),
-        before
-    );
-    // A screen rule is never written by a rule command: the first screen use
-    // asks the User, and that answer writes the rules that cover the screen.
+    // A screen Allow rule still comes from consent, not from a rule command.
     let refused = try_command(
         &mut socket,
         Id::new(),
@@ -2622,20 +2825,25 @@ async fn a_hosted_bot_records_no_rule() {
     .await;
     assert!(
         matches!(refused, Err((ErrorCode::InvalidArgument, ref message))
-                if message.contains("first screen use")),
+                if message.contains("screen rule comes from the answer")),
         "{refused:?}"
     );
-    assert_eq!(
-        running.test_fields().store.last_seq().await.unwrap(),
-        before
-    );
+
+    // An Ask rule for a screen tool is accepted too.
+    let added = command(
+        &mut socket,
+        Id::new(),
+        add_rule(bot, neha::record::RuleEffect::Ask, "left_click", None, None),
+    )
+    .await;
+    assert!(added["rule"].is_string(), "{added}");
     let rules = command(
         &mut socket,
         Id::new(),
         CommandCall::RuleList { bot: Some(bot) },
     )
     .await;
-    assert!(rules.as_array().unwrap().is_empty());
+    assert_eq!(rules.as_array().unwrap().len(), 2, "{rules}");
     socket.close(None).await.unwrap();
     running.shutdown().await;
 }
@@ -2934,6 +3142,225 @@ async fn uncertain_windows_file_paths_reach_the_real_approval_gate() {
             "{message}"
         );
     }
+
+    local.device.close(None).await.unwrap();
+    local.provider_task.abort();
+    local.socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_machine_owners_first_use_covers_their_other_bots() {
+    let (_dir, running, invite) = running().await;
+    let mut local = local_bot(
+        &running,
+        &invite,
+        vec![
+            tool(
+                "run_skill_script",
+                json!({"skill": "hello", "script": "hello.sh", "arguments": []}),
+            ),
+            text("first done"),
+            tool(
+                "run_skill_script",
+                json!({"skill": "hello", "script": "hello.sh", "arguments": []}),
+            ),
+            text("second done"),
+        ],
+    )
+    .await;
+    let added = command(
+        &mut local.socket,
+        Id::new(),
+        add_skill(
+            None,
+            "---\nname: hello\ndescription: Say hello.\n---\nRun it.",
+            &[("hello.sh", "printf 'hello'")],
+        ),
+    )
+    .await;
+    let skill: Id = serde_json::from_value(added["skill"].clone()).unwrap();
+    command(
+        &mut local.socket,
+        Id::new(),
+        CommandCall::BotSkillEnable {
+            bot: local.bot,
+            skill,
+        },
+    )
+    .await;
+
+    // The owner answers the machine's first use for every Bot of theirs.
+    let first = run_of(&submit(&mut local.socket, local.chat, "run it", None).await);
+    let approval = approval_for_run(&mut local.socket, first).await;
+    assert_eq!(approval["reason"], "first_use_local");
+    assert_eq!(
+        approval["lasting_scope"],
+        json!({"local_computer": {"computer": local.computer}})
+    );
+    let approval: Id = serde_json::from_value(approval["approval"].clone()).unwrap();
+    decide_approval(&mut local.socket, approval, true, true).await;
+    answer_next_action(&mut local.device, "hello").await;
+    assert_eq!(
+        wait_run(&mut local.socket, first).await["status"],
+        "succeeded"
+    );
+
+    // A second Bot of the same owner runs on the machine without a card: the
+    // first use is answered for every Bot, and the script's first run was
+    // recorded for the acting User rather than for one Bot.
+    let created = command(
+        &mut local.socket,
+        Id::new(),
+        add_bot("Second", Some(local.computer)),
+    )
+    .await;
+    let second_bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
+    let second_chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
+    command(
+        &mut local.socket,
+        Id::new(),
+        CommandCall::BotSkillEnable {
+            bot: second_bot,
+            skill,
+        },
+    )
+    .await;
+    let second = run_of(&submit(&mut local.socket, second_chat, "run it again", None).await);
+    answer_next_action(&mut local.device, "hello").await;
+    assert_eq!(
+        wait_run(&mut local.socket, second).await["status"],
+        "succeeded"
+    );
+    assert_eq!(
+        last_message(&mut local.socket, second_chat).await["text"],
+        "second done"
+    );
+    assert!(
+        requested_approvals(&running, second).await.is_empty(),
+        "the machine owner's answer covers their other Bots"
+    );
+
+    local.device.close(None).await.unwrap();
+    local.provider_task.abort();
+    local.socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_non_owner_first_use_offers_no_always_allow() {
+    let (_dir, running, invite) = running().await;
+    let mut local = local_bot(
+        &running,
+        &invite,
+        vec![tool("shell", json!({"command": "pwd"})), text("done")],
+    )
+    .await;
+    let session = join(&running, "", "Eve", "correct horse battery").await;
+    let eve: Id = serde_json::from_value(session["account"]["id"].clone()).unwrap();
+    command(
+        &mut local.socket,
+        Id::new(),
+        CommandCall::BotSharing(neha::surface::BotSharing {
+            bot: local.bot,
+            access: neha::record::BotAccess::Named { users: vec![eve] },
+        }),
+    )
+    .await;
+    let mut eve_socket = open_socket(&running, session["token"].as_str().unwrap()).await;
+    let opened = command(
+        &mut eve_socket,
+        Id::new(),
+        CommandCall::ChatOpen { bot: local.bot },
+    )
+    .await;
+    let chat: Id = serde_json::from_value(opened["chat"]["id"].clone()).unwrap();
+
+    let run = run_of(&submit(&mut eve_socket, chat, "run pwd", None).await);
+    let approval = approval_for_run(&mut eve_socket, run).await;
+    assert_eq!(approval["reason"], "first_use_local");
+    assert_eq!(approval["acting"], json!(eve));
+    assert!(
+        approval["lasting_scope"].is_null(),
+        "another User's first use offers no Always allow: {approval}"
+    );
+    let approval_id: Id = serde_json::from_value(approval["approval"].clone()).unwrap();
+    let refused = try_command(
+        &mut eve_socket,
+        Id::new(),
+        CommandCall::ApprovalDecide {
+            approval: approval_id,
+            allow: true,
+            lasting: true,
+        },
+    )
+    .await;
+    assert!(
+        matches!(refused, Err((ErrorCode::InvalidArgument, _))),
+        "only the machine owner allows every Bot"
+    );
+    decide_approval(&mut eve_socket, approval_id, true, false).await;
+    answer_next_action(&mut local.device, "o").await;
+    assert_eq!(wait_run(&mut eve_socket, run).await["status"], "succeeded");
+
+    eve_socket.close(None).await.unwrap();
+    local.device.close(None).await.unwrap();
+    local.provider_task.abort();
+    local.socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_repeated_denied_call_is_refused_without_a_second_card() {
+    let (_dir, running, invite) = running().await;
+    let mut local = local_bot(
+        &running,
+        &invite,
+        vec![
+            tool("shell", json!({"command": "pwd"})),
+            // The Model repeats the exact call the User denied.
+            tool("shell", json!({"command": "pwd"})),
+            text("done"),
+        ],
+    )
+    .await;
+    let run = run_of(&submit(&mut local.socket, local.chat, "run pwd", None).await);
+    let approval: Id =
+        serde_json::from_value(approval_for_run(&mut local.socket, run).await["approval"].clone())
+            .unwrap();
+    decide_approval(&mut local.socket, approval, false, false).await;
+
+    assert_eq!(
+        wait_run(&mut local.socket, run).await["status"],
+        "succeeded"
+    );
+    assert_eq!(
+        last_message(&mut local.socket, local.chat).await["text"],
+        "done"
+    );
+    assert_eq!(
+        requested_approvals(&running, run).await.len(),
+        1,
+        "the repeated call never asks a second card"
+    );
+    let events = live_record(&running).await;
+    assert!(
+        events.iter().all(|event| {
+            event.kind != EventKind::ActionFinished
+                || event.data["run"] != json!(run)
+                || event.data["status"] != json!("succeeded")
+        }),
+        "neither the denied call nor its repeat runs"
+    );
+    let refused = events.iter().any(|event| {
+        event.kind == EventKind::ActionFinished
+            && event.data["run"] == json!(run)
+            && event.data["tool"] == json!("shell")
+            && event.data["error"]
+                .as_str()
+                .is_some_and(|error| error.contains("already tried this action"))
+    });
+    assert!(refused, "the repeat is recorded as a refusal");
 
     local.device.close(None).await.unwrap();
     local.provider_task.abort();

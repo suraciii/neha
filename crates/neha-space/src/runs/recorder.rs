@@ -32,7 +32,8 @@ use neha_loop::{
 use serde_json::{Value, json};
 
 use crate::approvals::{
-    cautions, decisive_rule, rule_matches_at_for, rule_specificity, sanitize_text, script_fields,
+    cautions, decisive_rule, mcp_tool_is_read_only, rule_matches_at_for, rule_specificity,
+    sanitize_text, script_fields,
 };
 use crate::blobs::Blobs;
 use crate::commands::CommandPlane;
@@ -668,9 +669,12 @@ fn add_approval_skips(
 
 /// Decides one call of a tool an MCP server gives the Bot.
 ///
-/// The first call for the Bot and the acting User always asks; a lasting
-/// rule for that server's tool answers later calls. The card names the
-/// server as the action's target, because no Computer runs it.
+/// A read-only tool runs without a card unless an explicit Ask rule names it.
+/// A write tool runs when a lasting Allow rule covers it, asks under such an
+/// Ask rule, and otherwise asks its first-call card. An Allow rule another Bot
+/// of the same acting User holds covers the same server and tool, so a trust
+/// answer is never repeated Bot by Bot. The card names the server as the
+/// action's target, because no Computer runs it.
 async fn approve_mcp(
     recorder: &mut RunRecorder<'_>,
     step: u32,
@@ -688,7 +692,7 @@ async fn approve_mcp(
         script: None,
         mcp: Some(identity),
     };
-    let (bot, chat, server_name, matching, first, enabled) = {
+    let (bot, chat, server_name, matching, cross_allow, read_only) = {
         let state = recorder
             .log
             .state
@@ -705,6 +709,24 @@ async fn approve_mcp(
             .mcps_of(run.bot, recorder.log.acting)
             .iter()
             .any(|enabled| enabled.server == tool.server);
+        // A User's lasting answer only travels between Bots of theirs. A Bot
+        // someone else owns is not theirs to trust with this answer.
+        let cross_bot_allowed = state.owned_bot(run.bot, recorder.log.acting).is_some();
+        if !enabled {
+            return Ok(neha_loop::Authorization::Refuse(
+                "the MCP server is no longer enabled for this Bot".to_owned(),
+            ));
+        }
+        if state.was_denied_in_run(
+            recorder.log.run,
+            &tool.tool,
+            Some(tool.server),
+            &call.arguments,
+        ) {
+            return Ok(neha_loop::Authorization::Refuse(
+                "You already tried this action and the user denied it. Do not retry it.".to_owned(),
+            ));
+        }
         // A rule about a server's tool names the server and the tool; a rule
         // that names no server asks for every server's tool of that name.
         let matching: Vec<RuleView> = state
@@ -720,40 +742,60 @@ async fn approve_mcp(
             })
             .cloned()
             .collect();
-        let first = !state.mcp_call_allowed(run.bot, recorder.log.acting, tool.server, &tool.tool);
+        // A User's lasting Allow rule about one server's tool covers every Bot
+        // of theirs, because the Bot is already enabled for that server by its
+        // owner. An Ask rule stays with the Bot it was written for.
+        let cross_allow: Vec<RuleView> = state
+            .rules
+            .iter()
+            .filter(|_| cross_bot_allowed)
+            .filter(|rule| rule.bot != run.bot && rule.effect == RuleEffect::Allow)
+            .filter(|rule| rule.user == recorder.log.acting)
+            .filter(|rule| rule.server == Some(tool.server) && rule.tool == tool.tool)
+            .filter(|rule| {
+                rule.command_prefix.is_none()
+                    && rule.path_prefix.is_none()
+                    && rule.skill.is_none()
+                    && rule.script.is_none()
+            })
+            .filter(|rule| state.owned_bot(rule.bot, recorder.log.acting).is_some())
+            .cloned()
+            .collect();
+        let read_only =
+            mcp_tool_is_read_only(&tool.tool, tool.read_only_hint, tool.destructive_hint);
         (
             run.bot,
             run.chat,
             server.name.clone(),
             matching,
-            first,
-            enabled,
+            cross_allow,
+            read_only,
         )
     };
-    if !enabled {
-        return Ok(neha_loop::Authorization::Refuse(
-            "the MCP server is no longer enabled for this Bot".to_owned(),
-        ));
-    }
     let ask_rule = matching
         .iter()
         .filter(|rule| rule.effect == RuleEffect::Ask)
         .max_by_key(|rule| rule_specificity(rule))
         .map(|rule| rule.rule);
-    let (reason, rule) = if first {
-        // The first call asks whatever rules exist: an Allow rule for the tool
-        // stands in for it only after that consent is recorded.
-        match ask_rule {
-            Some(rule) => (neha::record::ApprovalReason::Rule, Some(rule)),
-            None => (neha::record::ApprovalReason::FirstMcpCall, None),
-        }
+    let allowed = if read_only {
+        // A read-only call asks nothing unless the User tightened its tool.
+        ask_rule.is_none()
     } else {
+        // A Bot's own rules decide first: its explicit Ask is never overridden
+        // by another Bot's Allow, even when that Allow is more specific. Only a
+        // Bot with no rule at all falls back to its User's other Bots.
         match decisive_rule(&matching) {
-            Some(Decision::Wait) => (neha::record::ApprovalReason::Rule, ask_rule),
-            Some(Decision::Allow) | None => {
-                return Ok(neha_loop::Authorization::Allow(dispatched));
-            }
+            Some(Decision::Wait) => false,
+            Some(Decision::Allow) => true,
+            None => !cross_allow.is_empty(),
         }
+    };
+    if allowed {
+        return Ok(neha_loop::Authorization::Allow(dispatched));
+    }
+    let (reason, rule) = match ask_rule {
+        Some(rule) => (neha::record::ApprovalReason::Rule, Some(rule)),
+        None => (neha::record::ApprovalReason::FirstMcpCall, None),
     };
     let index = recorder.call_index(step, call)?;
     let approval = Id::new();
@@ -1161,7 +1203,8 @@ impl Recorder for RunRecorder<'_> {
                 let computer = run.computer.unwrap_or(bot.computer);
                 let view = state.computers.get(&computer)?;
                 (view.kind == "local"
-                    && !state.first_use_allowed(bot.id, self.log.acting, computer))
+                    && !state.first_use_allowed(bot.id, self.log.acting, computer)
+                    && !state.local_run_allowed(self.log.run))
                 .then_some((bot.id, self.log.acting, computer))
             })
         };
@@ -2071,6 +2114,12 @@ impl RunRecorder<'_> {
                 .get(&run.bot)
                 .ok_or_else(|| LoopError::Record("the Bot is gone".to_owned()))?
                 .clone();
+            if state.was_denied_in_run(self.log.run, &call.tool, None, &call.arguments) {
+                return Ok(neha_loop::Authorization::Refuse(
+                    "You already tried this action and the user denied it. Do not retry it."
+                        .to_owned(),
+                ));
+            }
             if !state.manages_space(run.bot, run.acting) {
                 return Ok(neha_loop::Authorization::Refuse(
                     "this Run cannot manage the acting User's Space".to_owned(),
@@ -2093,11 +2142,25 @@ impl RunRecorder<'_> {
                     neha_loop::Dispatched::default(),
                 ));
             }
-            let lasting_scope =
-                neha_loop::tools::space_management_lasting_scope(&call.tool, &call.arguments);
-            // A one-shot card cannot be covered by a rule. Other management
-            // writes may use the ordinary tool-wide Allow and Ask rules.
-            let matching: Vec<RuleView> = if lasting_scope.is_some() {
+            let attended = state.attended_for_management(&run);
+            let risk = neha_loop::tools::space_management_risk(
+                &call.tool,
+                &call.arguments,
+                attended,
+                named_bots_owned(&state, run.acting, &call.arguments),
+            );
+            let always_asks =
+                neha_loop::tools::space_management_always_asks(&call.tool, &call.arguments);
+            let rules_may_cover =
+                neha_loop::tools::space_management_rule_may_cover(&call.tool, &call.arguments);
+            // A one-shot card cannot be covered by a rule, and a boundary
+            // action asks whatever rules exist. A Model or thinking change
+            // keeps only the Ask rules, so a tool-wide Allow given for a
+            // rename never covers it. Every other write reads the ordinary
+            // tool-wide Allow and Ask rules.
+            let matching: Vec<RuleView> = if always_asks {
+                Vec::new()
+            } else {
                 state
                     .rules_of(bot.id)
                     .into_iter()
@@ -2111,17 +2174,27 @@ impl RunRecorder<'_> {
                             neha::folder::PathStyle::Posix,
                         )
                     })
+                    .filter(|rule| rules_may_cover || rule.effect == RuleEffect::Ask)
                     .cloned()
                     .collect()
-            } else {
-                Vec::new()
             };
             let decision = decisive_rule(&matching);
-            if decision == Some(Decision::Allow) {
+            let decided_allow = decision == Some(Decision::Allow);
+            let runs = matches!(risk, neha_loop::tools::SpaceManagementRisk::Allow)
+                && decision != Some(Decision::Wait);
+            // A lasting Allow rule answers a card an attended Run raised, but
+            // a Run no User started asks every management write: an automation
+            // never quietly creates Bots or changes configuration.
+            if runs || (attended && !always_asks && decided_allow) {
                 return Ok(neha_loop::Authorization::Allow(
                     neha_loop::Dispatched::default(),
                 ));
             }
+            let lasting_scope = if always_asks || !attended {
+                None
+            } else {
+                neha_loop::tools::space_management_lasting_scope(&call.tool, &call.arguments)
+            };
             let rule = matching
                 .iter()
                 .find(|rule| rule.effect == RuleEffect::Ask)
@@ -3038,6 +3111,37 @@ pub(super) fn approval_summary(
     }
 
     clip_summary(&text)
+}
+
+/// Whether every Bot a management call names belongs to the acting User.
+///
+/// A member write about one of the User's own Bots is reversible everyday
+/// organization; one about anybody else's Bot, or about a human, is not. An id
+/// this build cannot read names no Bot of the user's.
+fn named_bots_owned(state: &State, acting: Id, arguments: &Value) -> bool {
+    let owned = |value: &Value| {
+        value
+            .as_str()
+            .and_then(|id| id.parse::<Id>().ok())
+            .is_some_and(|id| state.owned_bot(id, acting).is_some())
+    };
+    if let Some(bot) = arguments.get("bot")
+        && !owned(bot)
+    {
+        return false;
+    }
+    if let Some(bots) = arguments.get("bots").and_then(Value::as_array)
+        && !bots.iter().all(owned)
+    {
+        return false;
+    }
+    if let Some(member) = arguments.get("member")
+        && member.get("kind").and_then(Value::as_str) == Some("bot")
+        && member.get("id").is_some_and(|id| !owned(id))
+    {
+        return false;
+    }
+    true
 }
 
 /// The user-facing summary of one Space management Approval.

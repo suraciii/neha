@@ -31,8 +31,6 @@ struct ResolvedRule {
     existing: Option<crate::state::RuleView>,
     /// Whether the caller owns the Bot.
     owned: bool,
-    /// Whether the Bot works on a Hosted Computer.
-    hosted: bool,
     skill: Option<Id>,
     script: Option<String>,
     server: Option<Id>,
@@ -69,7 +67,7 @@ pub(crate) async fn rule_add(
             .map(|computer| context.links.path_style(computer.id))
             .unwrap_or_default()
     };
-    let rule = normalize_rule(input, path_style)?;
+    let rule = normalize_rule(input, path_style, effect)?;
     // A rule that names no server and no script matches a tool name, whether
     // the Bot loop runs it or every MCP server of that name's tool. A name
     // the loop does not run may still be one a server offers, so it is
@@ -113,20 +111,19 @@ pub(crate) async fn rule_add(
     if !resolved.owned {
         return Err(ApiError::not_found("no such Bot"));
     }
-    // A Hosted Computer runs inside its sandbox with no approval step, so a
-    // rule about a Computer action would never match there: refuse to record
-    // one the User would believe was in force. A call the Space serves itself
-    // — a skill's script or an MCP server's tool — has its own approvals on
-    // every Computer kind, so a rule about it is recorded.
-    if resolved.hosted
+    // A User's Ask rule tightens a Hosted Computer's sandbox actions too, so
+    // a Computer-action rule is recorded for either Computer kind.
+    if effect == RuleEffect::Allow
         && resolved.server.is_none()
-        && neha_loop::tools::is_builtin(&rule.tool)
-        && rule.tool != neha_loop::tools::RUN_SKILL_SCRIPT
+        && matches!(
+            rule.tool.as_str(),
+            neha_loop::tools::SPACE_DELETE_BOT
+                | neha_loop::tools::SPACE_SET_GROUP_GRANT
+                | neha_loop::tools::SPACE_REVOKE_GROUP_GRANT
+        )
     {
         return Err(ApiError::invalid_argument(
-            "a rule about a Computer action applies only to a Bot on a Local Computer; \
-             a Hosted Computer never asks. A skill's script and an MCP server's tool are \
-             Space-served calls, so a rule about them is allowed on either Computer.",
+            "an Allow rule never covers this Space management action",
         ));
     }
     if let Some(existing) = resolved.existing {
@@ -192,6 +189,7 @@ pub(crate) async fn rule_add(
 fn normalize_rule(
     input: RuleInput,
     path_style: neha::folder::PathStyle,
+    effect: RuleEffect,
 ) -> Result<NormalizedRule, ApiError> {
     let RuleInput {
         tool,
@@ -207,14 +205,16 @@ fn normalize_rule(
     }
     // A lasting rule covers a Computer action; a record tool is an operation
     // the rules never see. A Vault tool is one too: its call never asks the
-    // approvals, so a rule about it could never match. A server's tool may
-    // share a built-in name, and a server rule names its server, so only a
-    // rule with no server can mistake one for a Computer action.
+    // approvals, so a rule about it could never match. A management tool is a
+    // Run operation, but an Ask rule tightens one of its default-allow writes
+    // and an Allow rule never covers a boundary action, so a management rule
+    // is kept. A server's tool may share a built-in name, and a server rule
+    // names its server, so only a rule with no server can mistake one for a
+    // Computer action.
     if server.is_none()
         && skill.is_none()
         && script.is_none()
-        && (neha_loop::tools::is_space_management(&tool)
-            || neha_loop::tools::is_memory(&tool)
+        && (neha_loop::tools::is_memory(&tool)
             || neha_loop::tools::is_plan(&tool)
             || neha_loop::tools::is_vault(&tool))
     {
@@ -222,10 +222,15 @@ fn normalize_rule(
             "a lasting rule names a Computer action, not a record tool",
         ));
     }
-    // A screen tool asks for the User's consent by itself on its first use, and
-    // that answer writes the rules that cover the screen family. A rule command
-    // cannot stand in for that consent, so it names no screen tool.
-    if server.is_none() && skill.is_none() && script.is_none() && neha_loop::tools::is_screen(&tool)
+    // A Hosted screen action runs in the isolated sandbox, so an Allow rule for
+    // one would never match: only a historical first-screen answer writes the
+    // rules that cover a screen. An Ask rule is the User's deliberate
+    // tightening and is accepted, so the sandbox can be made to ask again.
+    if server.is_none()
+        && skill.is_none()
+        && script.is_none()
+        && neha_loop::tools::is_screen(&tool)
+        && effect == RuleEffect::Allow
     {
         return Err(ApiError::invalid_argument(
             "a screen rule comes from the answer to the first screen use, not from a rule command",
@@ -563,16 +568,9 @@ fn resolve_rule(
         })
         .cloned();
     let owned = state.owned_bot(bot, account).is_some();
-    let hosted = state.bots.get(&bot).is_some_and(|view| {
-        state
-            .computers
-            .get(&view.computer)
-            .is_some_and(|computer| computer.kind == "hosted")
-    });
     Ok(ResolvedRule {
         existing,
         owned,
-        hosted,
         skill,
         script,
         server,

@@ -12,15 +12,18 @@ use crate::schema;
 /// entities-only cold open restores active Run staleness clocks and Question
 /// answer app contexts identically to full replay. Version 7 removed
 /// `EntityKindName::RemovedMcp` (`removed_mcp`) from the entity kind catalog.
-/// Upgraded Spaces holding version 8 or earlier rebuild projections once from
-/// seq0 so every Group carries its Canvas before serving.
+///
+/// Version 10 adds the machine-owner Local Computer consent, the Run-scoped
+/// Local first-use consent, and the denied-call keys a Run keeps. Upgraded
+/// Spaces holding version 9 or earlier rebuild once so the new rows exist
+/// before the shadow parity check compares them.
 ///
 /// The manifest is a writer contract, not a rollout phase: a Space starts with
-/// version 9 as soon as its schema 38 expansion includes every additive
+/// version 10 as soon as its schema 38 expansion includes every additive
 /// projection table. The v38 contract phase is separate and does not gate
-/// startup. An N-1 writer that meets version 9 refuses its own append and
+/// startup. An N-1 writer that meets version 10 refuses its own append and
 /// rebuilds from seq0, so a rolling restart after `--expand` is sufficient.
-pub(crate) const HOT_STATE_MANIFEST_VERSION: &str = "9";
+pub(crate) const HOT_STATE_MANIFEST_VERSION: &str = "10";
 
 /// The greatest authority schema version understood by the v37/1 writer.
 pub(crate) const MAX_AUTHORITY_KIND_VERSION: i64 = 36;

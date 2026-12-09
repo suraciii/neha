@@ -1886,6 +1886,7 @@ fn affects_event_matches_every_event_kind_exhaustively_and_non_wakeup_plans_skip
             | EventKind::GroupBotSubscriptionSet
             | EventKind::GroupStateChanged
             | EventKind::GroupBoardSet
+            | EventKind::GroupCanvasSaved
             | EventKind::TaskCreated
             | EventKind::TaskUpdated
             | EventKind::TaskStateChanged

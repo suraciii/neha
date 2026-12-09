@@ -48,7 +48,7 @@ A change of control is recorded as `neha.computer.control`; when a Bot moves to 
 
 ## What the Bot sees
 
-Before its first screen action of a run, the Bot asks in the Chat whether it may use screen tools on its Hosted Computer for that run. An allow covers the rest of that run, and Always allow covers every screen action for that Bot. Without a lasting Approval rule, the next run asks again.
+A Hosted Computer runs screen actions without asking. An Ask rule you add for a screen tool makes that tool wait for an answer in the Chat.
 
 The Bot then sees a JPEG of its Screen, kept with the action that took it. Its clicks, drags, scrolls, and typing are actions like any other: the record keeps each one, and reopening the Chat shows it with the action. Text is typed with the keyboard map, so a Screen receives Chinese as the characters a keyboard would send.
 

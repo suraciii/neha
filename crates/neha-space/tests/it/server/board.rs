@@ -79,10 +79,8 @@ async fn board_task_passive_take_control_keeps_task_claimed_and_completes() {
     .await;
     let (bot, chat, mut device) = worker_bot(&mut socket, &running, &tokens, base, true).await;
 
-    // Allow first screen use once so the Board Task hits passive control directly.
+    // A Hosted screen runs without a consent, so the setup run needs no card.
     let setup = run_of(&submit(&mut socket, chat, "prepare screen", None).await);
-    let approval = approval_for_run(&mut socket, setup).await;
-    decide_approval(&mut socket, id_of(&approval["approval"]), true, true).await;
     answer_screen_picture(&mut device).await;
     assert_eq!(wait_run(&mut socket, setup).await["status"], "succeeded");
 
@@ -692,6 +690,98 @@ async fn board_task_space_management_approval_blocks_and_resolves() {
     );
     assert_eq!(state_events[2].command, decided[0].command);
 
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_allow_rule_never_covers_an_unattended_management_write() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _owner) = admin(&running, &invite).await;
+    let (base, provider_task) = scripted_provider(vec![
+        tool("space_create_bot", json!({"name": "Unattended"})),
+        text("created anyway"),
+    ])
+    .await;
+    let (bot, _chat, _computer) = tool_bot(&mut socket, base).await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotUpdate(BotUpdate {
+            picture: None,
+            bot,
+            name: None,
+            full_access: None,
+            full_access_consent: None,
+            grants: None,
+            grant_add: None,
+            grant_remove: None,
+            model: None,
+            thinking: None,
+            reset_model: false,
+            reset_thinking: false,
+            response_mode: None,
+            manage_bots: Some(true),
+            instructions: None,
+            clear_instructions: false,
+        }),
+    )
+    .await;
+    // An Allow rule the User wrote by hand must not answer a Run the Board
+    // started: an unattended management write always asks.
+    command(
+        &mut socket,
+        Id::new(),
+        add_rule(
+            bot,
+            neha::record::RuleEffect::Allow,
+            "space_create_bot",
+            None,
+            None,
+        ),
+    )
+    .await;
+    let group = create_group_with_bot(&mut socket, bot, Vec::new()).await;
+    let (_task, _root, run) = create_assigned_task(&mut socket, group, bot, "create a bot").await;
+    let approval = approval_for_run(&mut socket, run).await;
+    assert_eq!(approval["reason"], "space_management");
+    assert!(
+        approval["lasting_scope"].is_null(),
+        "an unattended card offers no lasting answer: {approval}"
+    );
+    // A client that asks for a lasting answer anyway is refused before any
+    // rule is written, and the card keeps waiting.
+    let refused = try_command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ApprovalDecide {
+            approval: id_of(&approval["approval"]),
+            allow: true,
+            lasting: true,
+        },
+    )
+    .await;
+    assert!(
+        matches!(refused, Err((ErrorCode::InvalidArgument, ref message))
+                if message.contains("lasting") || message.contains("only allows this one time")),
+        "{refused:?}"
+    );
+    assert!(
+        approval_for_run(&mut socket, run).await["decided"].is_null(),
+        "the refused answer leaves the card waiting"
+    );
+    let rules = live_record(&running)
+        .await
+        .into_iter()
+        .filter(|event| {
+            event.kind == EventKind::RuleAdded && event.data["tool"] == json!("space_create_bot")
+        })
+        .count();
+    assert_eq!(rules, 1, "the manual rule is the only one");
+
+    decide_approval(&mut socket, id_of(&approval["approval"]), true, false).await;
+    assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
     socket.close(None).await.unwrap();
     provider_task.abort();
     running.shutdown().await;

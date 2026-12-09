@@ -1480,6 +1480,17 @@ pub struct ApprovalView {
     pub seq: Seq,
 }
 
+/// One call a Run's User denied, as the retry guard reads it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DeniedCallKey {
+    /// The tool the denied call named.
+    pub tool: String,
+    /// The MCP server the call named, when it named one.
+    pub server: Option<Id>,
+    /// The exact arguments the denied call carried.
+    pub arguments: serde_json::Value,
+}
+
 /// The Approval fields a Group member may read without answering it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "state.ts")]
@@ -2042,11 +2053,16 @@ pub struct State {
     /// The (Bot, acting User, Computer) triples whose first Local use a User
     /// allowed. A Bot moved to another machine asks again there.
     pub first_use_allowed: HashSet<(Id, Id, Id)>,
+    /// The (owner, Computer) pairs that a machine owner allowed every Bot of
+    /// theirs to use. A first use reads this beside the Bot-level allowance.
+    pub owner_computer_allowed: HashSet<(Id, Id)>,
     /// The (Bot, acting User, skill, script name) that already ran a skill's
-    /// script; the first run of each asks.
+    /// script. The first run of each asks; the query ignores the Bot, so one
+    /// User's answer covers their other Bots on the same machine.
     pub script_runs: HashSet<(Id, Id, Id, String)>,
-    /// The (Bot, acting User, server, tool) that already called a server's
-    /// tool; the first call of each asks.
+    /// The (Bot, acting User, server, tool) that called a server's tool, as
+    /// historical `ActionStarted` events projected it. The approval gate no
+    /// longer reads it: a lasting Allow rule is the consent that counts.
     pub mcp_calls: HashSet<(Id, Id, Id, String)>,
     /// The runs in which a User allowed a screen action. A non-lasting allow
     /// covers every later screen action of that run, so the record's decision
@@ -2054,6 +2070,12 @@ pub struct State {
     pub screen_runs: HashSet<Id>,
     /// Local application consent within an individual run.
     pub app_control_runs: HashSet<Id>,
+    /// Local Computer first-use consent within an individual run, when the
+    /// machine owner answered in a Group and no lasting rule could be made.
+    pub local_runs: HashSet<Id>,
+    /// The calls each Run already had denied, by Run. A retry of one exact call
+    /// is refused instead of asking a second card; `RunFinished` drops them.
+    pub run_denied_calls: HashMap<Id, Vec<DeniedCallKey>>,
     /// The Model's replies per unfinished run, in the order the record holds
     /// them. `RunFinished` drops the entry; history reads the retained RunView.
     pub replies: HashMap<Id, Vec<RunReply>>,
