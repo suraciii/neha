@@ -33,7 +33,9 @@ mod resume;
 pub use calls::call_id;
 use calls::{StepCall, screen_input};
 use projection::Anchor;
-pub use projection::{chars_of, context_threshold, estimate_tokens, message_chars};
+pub use projection::{
+    chars_of, context_threshold, estimate_tokens, estimate_tokens_with_system, message_chars,
+};
 #[cfg(test)]
 use request::final_reply;
 use request::{RequestConfig, RequestState, RequestStep, budget_outcome, request_step};

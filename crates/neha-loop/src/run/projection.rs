@@ -78,6 +78,21 @@ pub fn estimate_tokens(messages: &[Message], tools: &[ToolSpec]) -> u32 {
     tokens_of(chars_of(messages).saturating_add(tool_chars(tools)))
 }
 
+/// Estimates the tokens of an optional system message, a history slice, and
+/// tool schemas without cloning the history into a combined vector.
+#[must_use]
+pub fn estimate_tokens_with_system(
+    system: Option<&Message>,
+    messages: &[Message],
+    tools: &[ToolSpec],
+) -> u32 {
+    let sys = system.map_or(0, message_chars);
+    tokens_of(
+        sys.saturating_add(chars_of(messages))
+            .saturating_add(tool_chars(tools)),
+    )
+}
+
 /// The token budget above which a conversation compacts.
 ///
 /// A window with no headroom over its own maximum output compacts at its
@@ -333,6 +348,17 @@ mod tests {
 
         assert_eq!(estimate_tokens(&messages, &tools), 4);
         assert_eq!(estimate_tokens(&messages, &[]), 1);
+        let system = Message::system("12345678".to_owned());
+        let mut combined = vec![system.clone()];
+        combined.extend(messages.iter().cloned());
+        assert_eq!(
+            super::estimate_tokens_with_system(Some(&system), &messages, &tools),
+            estimate_tokens(&combined, &tools)
+        );
+        assert_eq!(
+            super::estimate_tokens_with_system(None, &messages, &tools),
+            estimate_tokens(&messages, &tools)
+        );
     }
 
     /// A tool schema small enough that the counts in the anchor probe stay

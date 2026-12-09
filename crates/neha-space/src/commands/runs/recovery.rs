@@ -414,23 +414,23 @@ pub(crate) async fn resume_run(
 
 /// Builds recovery history from the rows in its projected snapshot.
 fn recovery_input_from_snapshot<'a>(
-    snapshot: &HistorySnapshot,
+    snapshot: HistorySnapshot,
     state: &State,
     run: &crate::state::RunView,
     mcp: &'a dyn RecordedToolNames,
 ) -> RecoveryInput<'a> {
     let (history, history_cursors) = if run.subagent.is_some() {
-        (subagent_history_from_snapshot(snapshot, run), Vec::new())
+        (subagent_history_from_snapshot(&snapshot, run), Vec::new())
     } else {
         (
-            history_messages_from_snapshot(snapshot, state, Some(run.message)),
-            crate::runs::history_cursors_from_snapshot(snapshot, Some(run.message)),
+            history_messages_from_snapshot(&snapshot, state, Some(run.message)),
+            crate::runs::history_cursors_from_snapshot(&snapshot, Some(run.message)),
         )
     };
     RecoveryInput {
         history,
         history_cursors,
-        snapshot: snapshot.clone(),
+        snapshot,
         mcp,
     }
 }
@@ -457,7 +457,7 @@ pub(crate) async fn prepare_resume(
         .get(&run.id)
         .cloned()
         .ok_or_else(|| ApiError::internal("the Run is gone"))?;
-    let input = recovery_input_from_snapshot(&snapshot, &state, &run, mcp);
+    let input = recovery_input_from_snapshot(snapshot, &state, &run, mcp);
     plan_resume(&state, &run, input, pictures)
 }
 
@@ -479,7 +479,7 @@ pub(crate) fn recovery_input<'a>(
     mcp: &'a dyn RecordedToolNames,
 ) -> RecoveryInput<'a> {
     let snapshot = HistorySnapshot::from_state(HistoryRequest::for_run(run, state), state);
-    recovery_input_from_snapshot(&snapshot, state, run, mcp)
+    recovery_input_from_snapshot(snapshot, state, run, mcp)
 }
 
 #[cfg(test)]
@@ -499,7 +499,7 @@ pub(crate) fn prepare_resume_for_test(
 > {
     let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
     let snapshot = HistorySnapshot::from_state(HistoryRequest::for_run(run, &state), &state);
-    let input = recovery_input_from_snapshot(&snapshot, &state, run, mcp);
+    let input = recovery_input_from_snapshot(snapshot, &state, run, mcp);
     plan_resume(&state, run, input, pictures)
 }
 
@@ -512,7 +512,7 @@ pub(crate) fn prepare_recovery_for_test(
 ) -> Result<RecoveryPlan, String> {
     let state = state.read().map_err(|_| "the state is locked".to_owned())?;
     let snapshot = HistorySnapshot::from_state(HistoryRequest::for_run(run, &state), &state);
-    let input = recovery_input_from_snapshot(&snapshot, &state, run, mcp);
+    let input = recovery_input_from_snapshot(snapshot, &state, run, mcp);
     plan_recovery(&state, run, input, pictures)
 }
 

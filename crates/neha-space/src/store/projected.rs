@@ -354,6 +354,37 @@ impl ProjectedStore {
         self.checkpoint().await
     }
 
+    /// Returns the earliest Standing Work deadline from the incremental
+    /// `WakeupState` cache without scanning `State::runs` or
+    /// `State::standing_firings`.
+    pub(crate) fn next_standing_wake(
+        &self,
+        now: Timestamp,
+    ) -> Result<Option<Timestamp>, StoreError> {
+        let state = self
+            .inner
+            .state
+            .read()
+            .map_err(|_| StoreError::FatalProjection("the Space state is locked".to_owned()))?;
+        let mut cache = self.inner.cache.lock().map_err(|_| {
+            StoreError::FatalProjection("the projection cache is locked".to_owned())
+        })?;
+        if !cache.valid {
+            return Err(StoreError::FatalProjection(
+                "the live projection is invalid".to_owned(),
+            ));
+        }
+        if cache.wakeup_dirty {
+            cache.wakeup = WakeupState::from_state(&state).map_err(|error| {
+                StoreError::FatalProjection(format!(
+                    "the wakeup cache could not follow synthetic record events: {error}"
+                ))
+            })?;
+            cache.wakeup_dirty = false;
+        }
+        Ok(cache.wakeup.next_standing_wake(now))
+    }
+
     /// Reads immutable usage ledger rows filtered by Acting User, time bound, and scope.
     pub(crate) async fn usage_records(
         &self,

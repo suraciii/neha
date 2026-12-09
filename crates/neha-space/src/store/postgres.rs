@@ -50,9 +50,10 @@ use super::read::{
     PendingDeliveryQuery, QueuePlaceQuery, ReadRequest, ReadResponse, RunActionTool,
     RunIdentityRow, RunListQuery, RunReadRequest, RunReadRow, RunSnapshot, RunSnapshotBatch,
     RunUsageRow, StandingBaselineCandidateRow, StandingBaselineRequest, StandingHistoryRow,
-    SubagentQuery, SubagentReadRow, TASK_COLUMNS, TERMINAL_RUN_STATUSES, ThreadActivity,
-    ThreadActivityRequest, bot_usages, optional_id, ordered_events, read_limit,
-    search_like_pattern, sorted_unique_ids, standing_baseline_from_rows, total,
+    StandingOccurrence, SteerMessages, SubagentQuery, SubagentReadRow, TASK_COLUMNS,
+    TERMINAL_RUN_STATUSES, ThreadActivity, ThreadActivityRequest, bot_usages, optional_id,
+    ordered_events, read_limit, search_like_pattern, sorted_unique_ids,
+    standing_baseline_from_rows, total,
 };
 use super::{
     AppendPlanner, AppendRequest, AppendResult, ApprovalRouting, CommandRecord, EventPage,
@@ -2231,74 +2232,121 @@ async fn read_history_snapshot(
     .await?
     .ok_or_else(|| corrupt("history snapshot is missing its Run"))?
     .into_view()?;
-    let thread_parameter = if group && thread.is_some() {
-        Some(5)
-    } else {
-        None
+    let expected_thread = thread.filter(|_| group);
+    let thread_key = expected_thread.map(|id| id.to_string()).unwrap_or_default();
+    let compactions = space_raw_query_as::<CompactionRow>(
+        space_id,
+        "SELECT chat_id, thread_id, thread_key, bot_id, up_to_seq, summary, seq \
+         FROM proj_compactions \
+         WHERE space_id = $1 AND chat_id = $2 AND thread_key = $3 AND bot_id = $4 \
+           AND up_to_seq < $5",
+    )
+    .bind(*space_id.as_uuid())
+    .bind(chat.to_string())
+    .bind(&thread_key)
+    .bind(bot.to_string())
+    .bind(cutoff.as_i64())
+    .fetch_all(&mut *transaction)
+    .await?
+    .into_iter()
+    .map(|row| row.into_view())
+    .collect::<Result<Vec<_>, _>>()?;
+
+    let compaction_up_to = compactions
+        .first()
+        .map(|view| view.up_to_seq)
+        .filter(|up_to| *up_to > after);
+    let (lower_op, lower_seq) = match compaction_up_to {
+        // Keep the single boundary row at `up_to_seq` so `summary_up_to_at`
+        // finds its date while skipping all earlier compacted Messages.
+        Some(up_to) => (">=", up_to),
+        None => (">", after),
     };
-    let thread_predicate = if let Some(parameter) = thread_parameter {
-        format!("thread_id = ${parameter}")
+    let thread_predicate = if expected_thread.is_some() {
+        "thread_id = $5"
     } else {
-        "thread_id IS NULL".to_owned()
+        "thread_id IS NULL"
     };
-    let mut sql = format!(
+    let range_sql = format!(
         "SELECT {PG_MESSAGE_COLUMNS} FROM proj_messages \
-         WHERE space_id = $1 AND chat_id = $2 AND seq > $3 AND seq <= $4 AND {thread_predicate}"
+         WHERE space_id = $1 AND chat_id = $2 AND seq {lower_op} $3 AND seq <= $4 \
+           AND {thread_predicate} ORDER BY seq ASC"
     );
-    let mut next_parameter = if thread_parameter.is_some() { 6 } else { 5 };
-    if !message_ids.is_empty() {
-        let chat_parameter = next_parameter;
-        next_parameter += 1;
-        let thread_predicate = if let Some(parameter) = thread_parameter {
-            format!("thread_id = ${parameter}")
-        } else {
-            "thread_id IS NULL".to_owned()
-        };
-        let ids_parameter = next_parameter;
-        sql.push_str(&format!(
-            " OR (space_id = $1 AND chat_id = ${chat_parameter} AND {thread_predicate} \
-             AND message_id = ANY(${ids_parameter}))"
-        ));
-    }
-    sql.push_str(" ORDER BY seq ASC");
-    let mut query = space_raw_query_as::<MessageRow>(space_id, &sql)
+    let mut range_query = space_raw_query_as::<MessageRow>(space_id, &range_sql)
         .bind(*space_id.as_uuid())
         .bind(chat.to_string())
-        .bind(after.as_i64())
+        .bind(lower_seq.as_i64())
         .bind(cutoff.as_i64());
-    if let Some(thread) = thread.filter(|_| group) {
-        query = query.bind(thread.to_string());
+    if let Some(thread) = expected_thread {
+        range_query = range_query.bind(thread.to_string());
     }
-    if !message_ids.is_empty() {
-        query = query.bind(chat.to_string());
-        query = query.bind(
-            message_ids
-                .iter()
-                .map(|message| message.to_string())
-                .collect::<Vec<_>>(),
-        );
-    }
-    let mut messages = query
+    let mut messages = range_query
         .fetch_all(&mut *transaction)
         .await?
         .into_iter()
         .map(|row| row.into_view())
         .collect::<Result<Vec<_>, _>>()?;
+    let mut seen_messages: std::collections::HashSet<Id> =
+        messages.iter().map(|message| message.id).collect();
+    let mut extra_ids: Vec<Id> = message_ids
+        .iter()
+        .copied()
+        .filter(|id| !seen_messages.contains(id))
+        .collect();
+    if !seen_messages.contains(&current.message) {
+        extra_ids.push(current.message);
+    }
+    let steer_set: std::collections::HashSet<Id> = message_ids.iter().copied().collect();
+    for chunk in sorted_unique_ids(extra_ids).chunks(PG_SEARCH_CHAT_CHUNK) {
+        let rows = space_raw_query_as::<MessageRow>(
+            space_id,
+            &format!(
+                "SELECT {PG_MESSAGE_COLUMNS} FROM proj_messages \
+                 WHERE space_id = $1 AND chat_id = $2 AND message_id = ANY($3)"
+            ),
+        )
+        .bind(*space_id.as_uuid())
+        .bind(chat.to_string())
+        .bind(chunk.iter().map(|id| id.to_string()).collect::<Vec<_>>())
+        .fetch_all(&mut *transaction)
+        .await?;
+        for row in rows {
+            let message = row.into_view()?;
+            if message.id != current.message && message.thread_id != expected_thread {
+                continue;
+            }
+            if seen_messages.insert(message.id) {
+                messages.push(message);
+            }
+        }
+    }
     messages.sort_by_key(|message| message.seq);
     after_messages().await;
     #[cfg(any(test, feature = "test-support"))]
     crate::store::read::run_history_snapshot_hook(run).await;
 
-    let file_ids = sorted_unique_ids(messages.iter().filter_map(|message| message.file).collect());
+    let file_ids = sorted_unique_ids(
+        messages
+            .iter()
+            .filter(|message| {
+                compaction_up_to.is_none_or(|up_to| message.seq != up_to)
+                    || steer_set.contains(&message.id)
+                    || message.id == current.message
+            })
+            .filter_map(|message| message.file)
+            .collect(),
+    );
     let mut files = HashMap::new();
     for chunk in file_ids.chunks(PG_SEARCH_CHAT_CHUNK) {
         let rows = space_raw_query_as::<FileRow>(
             space_id,
             &format!(
-                "SELECT {FILE_COLUMNS} FROM proj_files WHERE space_id = $1 AND file_id = ANY($2)"
+                "SELECT {FILE_COLUMNS} FROM proj_file_scopes \
+                 WHERE space_id = $1 AND chat_id = $2 AND file_id = ANY($3)"
             ),
         )
         .bind(*space_id.as_uuid())
+        .bind(chat.to_string())
         .bind(
             chunk
                 .iter()
@@ -2312,32 +2360,6 @@ async fn read_history_snapshot(
             files.insert((file.id, file.chat), file);
         }
     }
-
-    let compaction_thread_predicate = if group && thread.is_some() {
-        "thread_id = $4"
-    } else {
-        "thread_id IS NULL"
-    };
-    let compaction_cutoff_parameter = if group && thread.is_some() { 5 } else { 4 };
-    let compaction_sql = format!(
-        "SELECT chat_id, thread_id, thread_key, bot_id, up_to_seq, summary, seq \
-         FROM proj_compactions WHERE space_id = $1 AND chat_id = $2 AND bot_id = $3 \
-         AND {compaction_thread_predicate} AND up_to_seq < ${compaction_cutoff_parameter}"
-    );
-    let mut compaction_query = space_raw_query_as::<CompactionRow>(space_id, &compaction_sql)
-        .bind(*space_id.as_uuid())
-        .bind(chat.to_string())
-        .bind(bot.to_string());
-    if let Some(thread) = thread.filter(|_| group) {
-        compaction_query = compaction_query.bind(thread.to_string());
-    }
-    let compactions = compaction_query
-        .bind(cutoff.as_i64())
-        .fetch_all(&mut *transaction)
-        .await?
-        .into_iter()
-        .map(|row| row.into_view())
-        .collect::<Result<Vec<_>, _>>()?;
 
     let mut runs = HashMap::from([(current.id, current)]);
     for chunk in sorted_unique_ids(run_ids).chunks(PG_SEARCH_CHAT_CHUNK) {
@@ -2400,9 +2422,36 @@ async fn read_history_snapshot(
         if group && let Some(thread) = thread {
             query = query.bind(thread.to_string());
         }
+        let mut catalog_anchors = Vec::new();
         for row in query.fetch_all(&mut *transaction).await? {
             let run = row.into_view()?;
+            if !seen_messages.contains(&run.message) {
+                catalog_anchors.push(run.message);
+            }
             runs.insert(run.id, run);
+        }
+        if !catalog_anchors.is_empty() {
+            for chunk in sorted_unique_ids(catalog_anchors).chunks(PG_SEARCH_CHAT_CHUNK) {
+                let rows = space_raw_query_as::<MessageRow>(
+                    space_id,
+                    &format!(
+                        "SELECT {PG_MESSAGE_COLUMNS} FROM proj_messages \
+                         WHERE space_id = $1 AND chat_id = $2 AND message_id = ANY($3)"
+                    ),
+                )
+                .bind(*space_id.as_uuid())
+                .bind(chat.to_string())
+                .bind(chunk.iter().map(|id| id.to_string()).collect::<Vec<_>>())
+                .fetch_all(&mut *transaction)
+                .await?;
+                for row in rows {
+                    let message = row.into_view()?;
+                    if seen_messages.insert(message.id) {
+                        messages.push(message);
+                    }
+                }
+            }
+            messages.sort_by_key(|message| message.seq);
         }
     }
 
@@ -3408,6 +3457,26 @@ async fn read_projection_snapshot(
         ReadRequest::ActiveTaskForRun { run } => ReadResponse::ActiveTaskForRun(
             read_active_task_for_run(space_id, &mut transaction, run).await?,
         ),
+        ReadRequest::SteerMessages { chat, message_ids } => ReadResponse::SteerMessages(
+            read_steer_messages(space_id, &mut transaction, chat, message_ids).await?,
+        ),
+        ReadRequest::StandingActiveRuns { work } => ReadResponse::StandingActiveRuns(
+            read_standing_active_runs(space_id, &mut transaction, work).await?,
+        ),
+        ReadRequest::StandingOccurrence { work, scheduled_at } => {
+            ReadResponse::StandingOccurrence(Box::new(
+                read_standing_occurrence(space_id, &mut transaction, work, scheduled_at).await?,
+            ))
+        }
+        ReadRequest::StandingHandledOccurrences { work, from, until } => {
+            ReadResponse::StandingHandledOccurrences(
+                read_standing_handled_occurrences(space_id, &mut transaction, work, from, until)
+                    .await?,
+            )
+        }
+        ReadRequest::StandingUnfiredChecks => ReadResponse::StandingUnfiredChecks(
+            read_standing_unfired_checks(space_id, &mut transaction).await?,
+        ),
         ReadRequest::CompletionTasks { run } => {
             let mut tasks = CompletionTaskIds::default();
             let active: Option<(String, String)> = space_raw_query_as(
@@ -3854,6 +3923,235 @@ async fn read_active_task_for_run(
     .fetch_optional(&mut *connection)
     .await?;
     parse_id(task)
+}
+
+/// Point-reads steer Messages and their Conversation-scoped File rows.
+async fn read_steer_messages(
+    space_id: Id,
+    connection: &mut PgConnection,
+    chat: Id,
+    message_ids: Vec<Id>,
+) -> Result<SteerMessages, StoreError> {
+    let mut messages = HashMap::new();
+    let mut file_ids = Vec::new();
+    for chunk in sorted_unique_ids(message_ids).chunks(PG_SEARCH_CHAT_CHUNK) {
+        let rows = space_raw_query_as::<MessageRow>(
+            space_id,
+            &format!(
+                "SELECT {PG_MESSAGE_COLUMNS} FROM proj_messages \
+                 WHERE space_id = $1 AND chat_id = $2 AND message_id = ANY($3)"
+            ),
+        )
+        .bind(*space_id.as_uuid())
+        .bind(chat.to_string())
+        .bind(chunk.iter().map(|id| id.to_string()).collect::<Vec<_>>())
+        .fetch_all(&mut *connection)
+        .await?;
+        for row in rows {
+            let message = row.into_view()?;
+            if let Some(file) = message.file {
+                file_ids.push(file);
+            }
+            messages.insert(message.id, message);
+        }
+    }
+    let mut files = HashMap::new();
+    for chunk in sorted_unique_ids(file_ids).chunks(PG_SEARCH_CHAT_CHUNK) {
+        let rows = space_raw_query_as::<FileRow>(
+            space_id,
+            &format!(
+                "SELECT {FILE_COLUMNS} FROM proj_file_scopes \
+                 WHERE space_id = $1 AND chat_id = $2 AND file_id = ANY($3)"
+            ),
+        )
+        .bind(*space_id.as_uuid())
+        .bind(chat.to_string())
+        .bind(chunk.iter().map(|id| id.to_string()).collect::<Vec<_>>())
+        .fetch_all(&mut *connection)
+        .await?;
+        for row in rows {
+            let file = row.into_view()?;
+            files.insert(file.id, file);
+        }
+    }
+    Ok(SteerMessages { messages, files })
+}
+
+/// Reads active (`queued`, `running`, `waiting`) Standing Work Run IDs via
+/// `proj_runs_standing_active`.
+async fn read_standing_active_runs(
+    space_id: Id,
+    connection: &mut PgConnection,
+    work: Option<Id>,
+) -> Result<Vec<Id>, StoreError> {
+    let rows: Vec<String> = match work {
+        Some(work) => {
+            space_raw_query_scalar(
+                space_id,
+                "SELECT run_id FROM proj_runs \
+                 WHERE space_id = $1 AND origin = 'standing_work' \
+                   AND status IN ('queued', 'running', 'waiting') \
+                   AND standing_work_id = $2 ORDER BY seq ASC",
+            )
+            .bind(*space_id.as_uuid())
+            .bind(work.to_string())
+            .fetch_all(&mut *connection)
+            .await?
+        }
+        None => {
+            space_raw_query_scalar(
+                space_id,
+                "SELECT run_id FROM proj_runs \
+                 WHERE space_id = $1 AND origin = 'standing_work' \
+                   AND status IN ('queued', 'running', 'waiting') \
+                 ORDER BY seq ASC",
+            )
+            .bind(*space_id.as_uuid())
+            .fetch_all(&mut *connection)
+            .await?
+        }
+    };
+    rows.into_iter().map(required_id).collect()
+}
+
+/// Point-reads the firing and/or earliest quiet check Run for one Standing
+/// Work occurrence `(work, scheduled_at)`.
+async fn read_standing_occurrence(
+    space_id: Id,
+    connection: &mut PgConnection,
+    work: Id,
+    scheduled_at: Timestamp,
+) -> Result<StandingOccurrence, StoreError> {
+    let firing = space_raw_query_as::<StandingHistoryRow>(
+        space_id,
+        "SELECT scheduled_at, fired_at, outcome_json, run_status, run_error \
+         FROM proj_standing_firings \
+         WHERE space_id = $1 AND work_id = $2 AND scheduled_at = $3 LIMIT 1",
+    )
+    .bind(*space_id.as_uuid())
+    .bind(work.to_string())
+    .bind(scheduled_at.as_microseconds())
+    .fetch_optional(&mut *connection)
+    .await?
+    .map(StandingHistoryRow::into_view)
+    .transpose()?;
+    let check_id: Option<String> = space_raw_query_scalar(
+        space_id,
+        "SELECT run_id FROM proj_runs \
+         WHERE space_id = $1 AND quiet = 1 \
+           AND standing_work_id = $2 AND standing_scheduled_at = $3 \
+         ORDER BY seq ASC LIMIT 1",
+    )
+    .bind(*space_id.as_uuid())
+    .bind(work.to_string())
+    .bind(scheduled_at.as_microseconds())
+    .fetch_optional(&mut *connection)
+    .await?;
+    Ok(StandingOccurrence {
+        firing,
+        check_run: parse_id(check_id)?,
+    })
+}
+
+/// Reads handled (fired or quiet-checked) occurrence instants for `work` in
+/// `[from, until]` (inclusive).
+async fn read_standing_handled_occurrences(
+    space_id: Id,
+    connection: &mut PgConnection,
+    work: Id,
+    from: Timestamp,
+    until: Option<Timestamp>,
+) -> Result<std::collections::BTreeSet<Timestamp>, StoreError> {
+    let fired: Vec<i64> = match until {
+        Some(until) => {
+            space_raw_query_scalar(
+                space_id,
+                "SELECT scheduled_at FROM proj_standing_firings \
+                 WHERE space_id = $1 AND work_id = $2 \
+                   AND scheduled_at >= $3 AND scheduled_at <= $4",
+            )
+            .bind(*space_id.as_uuid())
+            .bind(work.to_string())
+            .bind(from.as_microseconds())
+            .bind(until.as_microseconds())
+            .fetch_all(&mut *connection)
+            .await?
+        }
+        None => {
+            space_raw_query_scalar(
+                space_id,
+                "SELECT scheduled_at FROM proj_standing_firings \
+                 WHERE space_id = $1 AND work_id = $2 AND scheduled_at >= $3",
+            )
+            .bind(*space_id.as_uuid())
+            .bind(work.to_string())
+            .bind(from.as_microseconds())
+            .fetch_all(&mut *connection)
+            .await?
+        }
+    };
+    let checked: Vec<i64> = match until {
+        Some(until) => {
+            space_raw_query_scalar(
+                space_id,
+                "SELECT DISTINCT standing_scheduled_at FROM proj_runs \
+                 WHERE space_id = $1 AND quiet = 1 AND standing_work_id = $2 \
+                   AND standing_scheduled_at >= $3 AND standing_scheduled_at <= $4",
+            )
+            .bind(*space_id.as_uuid())
+            .bind(work.to_string())
+            .bind(from.as_microseconds())
+            .bind(until.as_microseconds())
+            .fetch_all(&mut *connection)
+            .await?
+        }
+        None => {
+            space_raw_query_scalar(
+                space_id,
+                "SELECT DISTINCT standing_scheduled_at FROM proj_runs \
+                 WHERE space_id = $1 AND quiet = 1 AND standing_work_id = $2 \
+                   AND standing_scheduled_at >= $3",
+            )
+            .bind(*space_id.as_uuid())
+            .bind(work.to_string())
+            .bind(from.as_microseconds())
+            .fetch_all(&mut *connection)
+            .await?
+        }
+    };
+    let mut handled = std::collections::BTreeSet::new();
+    for micros in fired.into_iter().chain(checked) {
+        let timestamp = Timestamp::from_microseconds(micros)
+            .ok_or_else(|| corrupt("Standing Work occurrence timestamp is out of range"))?;
+        handled.insert(timestamp);
+    }
+    Ok(handled)
+}
+
+/// Reads terminal quiet check Runs that have not yet recorded a firing row.
+async fn read_standing_unfired_checks(
+    space_id: Id,
+    connection: &mut PgConnection,
+) -> Result<Vec<Id>, StoreError> {
+    let rows: Vec<String> = space_raw_query_scalar(
+        space_id,
+        "SELECT r.run_id FROM proj_runs AS r \
+         WHERE r.space_id = $1 AND r.quiet = 1 \
+           AND r.status IN ('succeeded', 'failed', 'cancelled') \
+           AND r.standing_work_id IS NOT NULL \
+           AND r.standing_scheduled_at IS NOT NULL \
+           AND NOT EXISTS ( \
+               SELECT 1 FROM proj_standing_firings AS f \
+               WHERE f.space_id = r.space_id \
+                 AND f.work_id = r.standing_work_id \
+                 AND f.scheduled_at = r.standing_scheduled_at \
+           ) \
+         ORDER BY r.seq ASC",
+    )
+    .bind(*space_id.as_uuid())
+    .fetch_all(&mut *connection)
+    .await?;
+    rows.into_iter().map(required_id).collect()
 }
 
 async fn read_standing_history(
@@ -5939,6 +6237,14 @@ mod tests {
             .execute(&admin)
             .await
             .unwrap();
+        sqlx::query("DROP INDEX proj_runs_standing_active")
+            .execute(&admin)
+            .await
+            .unwrap();
+        sqlx::query("DROP INDEX proj_runs_standing_quiet")
+            .execute(&admin)
+            .await
+            .unwrap();
         crate::postgres::initialize(&admin).await.unwrap();
         let after: i64 = sqlx::query_scalar("SELECT version FROM neha_schema")
             .fetch_one(&admin)
@@ -5974,6 +6280,8 @@ mod tests {
             ("proj_runs_active_bot", "subagent IS NULL"),
             ("proj_runs_pending_delivery", "delivered = 0"),
             ("proj_runs_active_subagent", "subagent IS NOT NULL"),
+            ("proj_runs_standing_active", "origin = 'standing_work'"),
+            ("proj_runs_standing_quiet", "quiet = 1"),
         ] {
             let definition: String = sqlx::query_scalar(
                 "SELECT indexdef FROM pg_indexes \
@@ -9054,6 +9362,272 @@ mod runtime_read_tests {
         transaction.rollback().await.unwrap();
         drop(connection);
 
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn the_standing_steer_and_compaction_reads_are_space_scoped() {
+        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+            return;
+        };
+        let (pool, _schema) = test_pool(&url).await.unwrap();
+        let (space, other_space) = (Id::new(), Id::new());
+        let (chat, bot, acting, work) = (Id::new(), Id::new(), Id::new(), Id::new());
+        let t1 = neha::time::Timestamp::from_microseconds(1_000_000).unwrap();
+        let t2 = neha::time::Timestamp::from_microseconds(2_000_000).unwrap();
+
+        // Steer Message + chat-scoped File in `space` vs foreign `other_space`.
+        let (steer_msg, shared_file) = (Id::new(), Id::new());
+        let author = serde_json::to_string(&neha::record::Author::User(acting)).unwrap();
+        for (target_space, file_name) in [(space, "ours.txt"), (other_space, "theirs.txt")] {
+            space_raw_query(
+                target_space,
+                "INSERT INTO proj_file_scopes \
+                 (space_id, chat_id, file_id, name, name_folded, media_type, size, sha256, \
+                  author, at, seq) \
+                 VALUES ($1, $2, $3, $4, $5, 'text/plain', 10, 'abc', $6, 0, 1)",
+            )
+            .bind(*target_space.as_uuid())
+            .bind(chat.to_string())
+            .bind(shared_file.to_string())
+            .bind(file_name)
+            .bind(file_name)
+            .bind(&author)
+            .execute(&*pool)
+            .await
+            .unwrap();
+            space_raw_query(
+                target_space,
+                "INSERT INTO proj_messages \
+                 (space_id, message_id, chat_id, thread_id, author, text, text_folded, file_id, \
+                  at, seq, runs_json, mentions_json, all_bots, compacted) \
+                 VALUES ($1, $2, $3, NULL, $4, 'steer', 'steer', $5, 0, 10, '[]', '[]', 0, 0)",
+            )
+            .bind(*target_space.as_uuid())
+            .bind(steer_msg.to_string())
+            .bind(chat.to_string())
+            .bind(&author)
+            .bind(shared_file.to_string())
+            .execute(&*pool)
+            .await
+            .unwrap();
+        }
+        let steers = read_projection_snapshot(
+            &pool,
+            space,
+            ReadRequest::SteerMessages {
+                chat,
+                message_ids: vec![steer_msg],
+            },
+        )
+        .await
+        .unwrap()
+        .steer_messages()
+        .unwrap();
+        assert!(
+            steers
+                .model_text(&steers.messages[&steer_msg])
+                .contains("name=\"ours.txt\"")
+        );
+
+        // Standing active run + quiet unfired check in `space`, plus foreign rows.
+        let (active_run, unfired_check, foreign_active) = (Id::new(), Id::new(), Id::new());
+        for (target_space, run, quiet, status, at, seq) in [
+            (space, active_run, 0, "queued", t1.as_microseconds(), 1),
+            (
+                space,
+                unfired_check,
+                1,
+                "succeeded",
+                t2.as_microseconds(),
+                2,
+            ),
+            (
+                other_space,
+                foreign_active,
+                0,
+                "queued",
+                t1.as_microseconds(),
+                1,
+            ),
+        ] {
+            space_raw_query(
+                target_space,
+                "INSERT INTO proj_runs (\
+                     space_id, run_id, chat_id, bot_id, acting_id, command_id, message_id, \
+                     origin, standing_work_id, quiet, standing_scheduled_at, status, seq, \
+                     usage_seq, cwd_writable, usage_uncached_input, usage_cache_read, \
+                     usage_cache_write, usage_output, usage_reasoning, steps_json, actions_json, \
+                     plan_json, delivered\
+                 ) VALUES ($1, $2, $3, $4, $5, 'cmd', 'm', 'standing_work', $6, $7, $8, $9, $10, \
+                           0, 0, 0, 0, 0, 0, 0, '[]', '[]', '[]', 0)",
+            )
+            .bind(*target_space.as_uuid())
+            .bind(run.to_string())
+            .bind(chat.to_string())
+            .bind(bot.to_string())
+            .bind(acting.to_string())
+            .bind(work.to_string())
+            .bind(quiet)
+            .bind(at)
+            .bind(status)
+            .bind(seq)
+            .execute(&*pool)
+            .await
+            .unwrap();
+        }
+        assert_eq!(
+            read_projection_snapshot(
+                &pool,
+                space,
+                ReadRequest::StandingActiveRuns { work: Some(work) }
+            )
+            .await
+            .unwrap()
+            .standing_active_runs()
+            .unwrap(),
+            [active_run]
+        );
+        let occ = read_projection_snapshot(
+            &pool,
+            space,
+            ReadRequest::StandingOccurrence {
+                work,
+                scheduled_at: t2,
+            },
+        )
+        .await
+        .unwrap()
+        .standing_occurrence()
+        .unwrap();
+        assert!(occ.firing.is_none());
+        assert_eq!(occ.check_run, Some(unfired_check));
+        let handled = read_projection_snapshot(
+            &pool,
+            space,
+            ReadRequest::StandingHandledOccurrences {
+                work,
+                from: t1,
+                until: Some(t2),
+            },
+        )
+        .await
+        .unwrap()
+        .standing_handled_occurrences()
+        .unwrap();
+        assert!(handled.contains(&t2));
+        assert!(!handled.contains(&t1));
+        assert_eq!(
+            read_projection_snapshot(&pool, space, ReadRequest::StandingUnfiredChecks)
+                .await
+                .unwrap()
+                .standing_unfired_checks()
+                .unwrap(),
+            [unfired_check]
+        );
+
+        // Compaction-first HistorySnapshot skips compacted rows < up_to_seq.
+        let (compacted_msg, boundary_msg, live_msg, hist_run) =
+            (Id::new(), Id::new(), Id::new(), Id::new());
+        for (id, seq) in [(compacted_msg, 1i64), (boundary_msg, 2), (live_msg, 3)] {
+            space_raw_query(
+                space,
+                "INSERT INTO proj_messages \
+                 (space_id, message_id, chat_id, thread_id, author, text, text_folded, at, seq, \
+                  runs_json, mentions_json, all_bots, compacted) \
+                 VALUES ($1, $2, $3, NULL, $4, 'm', 'm', $5, $6, '[]', '[]', 0, 0)",
+            )
+            .bind(*space.as_uuid())
+            .bind(id.to_string())
+            .bind(chat.to_string())
+            .bind(&author)
+            .bind(seq * 1_000_000)
+            .bind(seq)
+            .execute(&*pool)
+            .await
+            .unwrap();
+        }
+        space_raw_query(
+            space,
+            "INSERT INTO proj_compactions \
+             (space_id, chat_id, thread_id, thread_key, bot_id, up_to_seq, summary, seq) \
+             VALUES ($1, $2, NULL, '', $3, 2, 'sum', 2)",
+        )
+        .bind(*space.as_uuid())
+        .bind(chat.to_string())
+        .bind(bot.to_string())
+        .execute(&*pool)
+        .await
+        .unwrap();
+        insert_scope_run(
+            &pool, space, hist_run, chat, bot, acting, "user", "running", live_msg, 3,
+        )
+        .await;
+        let snapshot = read_projection_snapshot(
+            &pool,
+            space,
+            ReadRequest::HistorySnapshot(crate::store::read::HistoryRequest {
+                run: hist_run,
+                chat,
+                thread: None,
+                group: false,
+                bot,
+                acting,
+                after: Seq::ZERO,
+                cutoff: Seq::from_i64(3).unwrap(),
+                run_seq: Seq::from_i64(3).unwrap(),
+                subagent: None,
+                message_ids: Vec::new(),
+                run_ids: Vec::new(),
+                include_subagent_catalog: false,
+            }),
+        )
+        .await
+        .unwrap()
+        .history_snapshot()
+        .unwrap();
+        assert!(snapshot.message(compacted_msg).is_none());
+        assert!(snapshot.message(boundary_msg).is_some());
+        assert!(snapshot.message(live_msg).is_some());
+
+        // Forced plans prove both Standing Work partial indexes are chosen on PG.
+        let mut connection = pool.acquire().await.unwrap();
+        let mut transaction = connection.begin().await.unwrap();
+        sqlx::query("SET LOCAL enable_seqscan = off")
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+        for (sql, expected_index) in [
+            (
+                "EXPLAIN (FORMAT TEXT) SELECT run_id FROM proj_runs \
+                 WHERE space_id = $1 AND origin = 'standing_work' \
+                   AND status IN ('queued', 'running', 'waiting') \
+                   AND standing_work_id = $2 ORDER BY seq ASC",
+                "proj_runs_standing_active",
+            ),
+            (
+                "EXPLAIN (FORMAT TEXT) SELECT run_id FROM proj_runs \
+                 WHERE space_id = $1 AND quiet = 1 AND standing_work_id = $2 \
+                   AND standing_scheduled_at = 100 ORDER BY seq ASC LIMIT 1",
+                "proj_runs_standing_quiet",
+            ),
+        ] {
+            let plan: Vec<String> = space_raw_query(space, sql)
+                .bind(*space.as_uuid())
+                .bind(work.to_string())
+                .fetch_all(&mut *transaction)
+                .await
+                .unwrap()
+                .iter()
+                .map(|row| row.get::<String, _>("QUERY PLAN"))
+                .collect();
+            assert!(
+                plan.join("\n").contains(expected_index),
+                "expected {expected_index} in plan for `{sql}`: {plan:?}"
+            );
+        }
+        transaction.rollback().await.unwrap();
+        drop(connection);
         pool.close().await;
     }
 }

@@ -306,6 +306,30 @@ impl HistorySnapshot {
     }
 }
 
+/// Point-read steer Messages and their Conversation-scoped File rows.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct SteerMessages {
+    pub(crate) messages: HashMap<Id, MessageView>,
+    pub(crate) files: HashMap<Id, FileView>,
+}
+
+impl SteerMessages {
+    /// Renders one steer Message with its File row from this snapshot.
+    pub(crate) fn model_text(&self, message: &MessageView) -> String {
+        let file = message.file.and_then(|file| self.files.get(&file));
+        message_model_text(message, file)
+    }
+}
+
+/// The projected firing and/or quiet check for one Standing Work occurrence.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct StandingOccurrence {
+    /// The recorded firing row from `proj_standing_firings`, if any.
+    pub(crate) firing: Option<crate::state::StandingWorkFireView>,
+    /// The earliest quiet check Run for `(work, scheduled_at)`, if any.
+    pub(crate) check_run: Option<Id>,
+}
+
 impl super::StoreReader {
     /// Reports whether a Bot wrote in this Thread after the prior summary.
     pub(crate) async fn bot_replied_since(&self, query: BotReplyQuery) -> Result<bool, StoreError> {
@@ -441,6 +465,69 @@ impl super::StoreReader {
             .projection_read(ReadRequest::ActiveTaskForRun { run })
             .await?
             .active_task_for_run()
+    }
+
+    /// Point-reads steer Messages and their Conversation-scoped File rows.
+    pub(crate) async fn steer_messages(
+        &self,
+        chat: Id,
+        message_ids: Vec<Id>,
+    ) -> Result<SteerMessages, StoreError> {
+        if message_ids.is_empty() {
+            return Ok(SteerMessages::default());
+        }
+        self.backend
+            .projection_read(ReadRequest::SteerMessages { chat, message_ids })
+            .await?
+            .steer_messages()
+    }
+
+    /// Reads active (`queued`, `running`, `waiting`) Standing Work Run IDs,
+    /// optionally scoped to one Standing Work, in `seq ASC` order.
+    pub(crate) async fn standing_active_runs(
+        &self,
+        work: Option<Id>,
+    ) -> Result<Vec<Id>, StoreError> {
+        self.backend
+            .projection_read(ReadRequest::StandingActiveRuns { work })
+            .await?
+            .standing_active_runs()
+    }
+
+    /// Point-reads the firing and/or quiet check Run for one Standing Work
+    /// occurrence `(work, scheduled_at)`.
+    pub(crate) async fn standing_occurrence(
+        &self,
+        work: Id,
+        scheduled_at: Timestamp,
+    ) -> Result<StandingOccurrence, StoreError> {
+        self.backend
+            .projection_read(ReadRequest::StandingOccurrence { work, scheduled_at })
+            .await?
+            .standing_occurrence()
+    }
+
+    /// Reads the handled (fired or quiet-checked) occurrence instants of one
+    /// Standing Work in `[from, until]` (inclusive).
+    pub(crate) async fn standing_handled_occurrences(
+        &self,
+        work: Id,
+        from: Timestamp,
+        until: Option<Timestamp>,
+    ) -> Result<std::collections::BTreeSet<Timestamp>, StoreError> {
+        self.backend
+            .projection_read(ReadRequest::StandingHandledOccurrences { work, from, until })
+            .await?
+            .standing_handled_occurrences()
+    }
+
+    /// Reads terminal quiet check Runs whose `(work, scheduled_at)` has no
+    /// firing row in `proj_standing_firings`, in `seq ASC` order.
+    pub(crate) async fn standing_unfired_checks(&self) -> Result<Vec<Id>, StoreError> {
+        self.backend
+            .projection_read(ReadRequest::StandingUnfiredChecks)
+            .await?
+            .standing_unfired_checks()
     }
 
     /// Reads the Task identifiers a finishing Run owns and readies.
@@ -887,6 +974,23 @@ pub(crate) enum ReadRequest {
     ActiveTaskForRun {
         run: Id,
     },
+    SteerMessages {
+        chat: Id,
+        message_ids: Vec<Id>,
+    },
+    StandingActiveRuns {
+        work: Option<Id>,
+    },
+    StandingOccurrence {
+        work: Id,
+        scheduled_at: Timestamp,
+    },
+    StandingHandledOccurrences {
+        work: Id,
+        from: Timestamp,
+        until: Option<Timestamp>,
+    },
+    StandingUnfiredChecks,
     CompletionTasks {
         run: Id,
     },
@@ -946,6 +1050,11 @@ pub(crate) enum ReadResponse {
     DeliveryContext(DeliveryContext),
     QueuePlace(u32),
     ActiveTaskForRun(Option<Id>),
+    SteerMessages(SteerMessages),
+    StandingActiveRuns(Vec<Id>),
+    StandingOccurrence(Box<StandingOccurrence>),
+    StandingHandledOccurrences(std::collections::BTreeSet<Timestamp>),
+    StandingUnfiredChecks(Vec<Id>),
     CompletionTasks(CompletionTaskIds),
     PendingQuestionIds(Vec<Id>),
     ActiveRunCount(u64),
@@ -1176,6 +1285,43 @@ impl ReadResponse {
         match self {
             Self::ActiveTaskForRun(task) => Ok(task),
             _ => Err(Self::wrong_response("active Task for Run")),
+        }
+    }
+
+    pub(crate) fn steer_messages(self) -> Result<SteerMessages, StoreError> {
+        match self {
+            Self::SteerMessages(steers) => Ok(steers),
+            _ => Err(Self::wrong_response("steer Messages")),
+        }
+    }
+
+    pub(crate) fn standing_active_runs(self) -> Result<Vec<Id>, StoreError> {
+        match self {
+            Self::StandingActiveRuns(runs) => Ok(runs),
+            _ => Err(Self::wrong_response("active Standing Work Runs")),
+        }
+    }
+
+    pub(crate) fn standing_occurrence(self) -> Result<StandingOccurrence, StoreError> {
+        match self {
+            Self::StandingOccurrence(occurrence) => Ok(*occurrence),
+            _ => Err(Self::wrong_response("Standing Work occurrence")),
+        }
+    }
+
+    pub(crate) fn standing_handled_occurrences(
+        self,
+    ) -> Result<std::collections::BTreeSet<Timestamp>, StoreError> {
+        match self {
+            Self::StandingHandledOccurrences(instants) => Ok(instants),
+            _ => Err(Self::wrong_response("handled Standing Work occurrences")),
+        }
+    }
+
+    pub(crate) fn standing_unfired_checks(self) -> Result<Vec<Id>, StoreError> {
+        match self {
+            Self::StandingUnfiredChecks(runs) => Ok(runs),
+            _ => Err(Self::wrong_response("unfired Standing Work checks")),
         }
     }
 

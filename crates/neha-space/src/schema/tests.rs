@@ -275,6 +275,16 @@ async fn the_runtime_run_indexes_are_fresh_expanded_and_legacy_guarded() {
             &["bot_id", "subagent", "seq"][..],
             "SUBAGENT IS NOT NULL",
         ),
+        (
+            "proj_runs_standing_active",
+            &["standing_work_id", "seq"][..],
+            "ORIGIN = 'STANDING_WORK'",
+        ),
+        (
+            "proj_runs_standing_quiet",
+            &["standing_work_id", "standing_scheduled_at", "seq"][..],
+            "QUIET = 1",
+        ),
     ] {
         let definition: String =
             sqlx::query_scalar("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?")
@@ -300,6 +310,8 @@ async fn the_runtime_run_indexes_are_fresh_expanded_and_legacy_guarded() {
         "proj_runs_active_bot",
         "proj_runs_pending_delivery",
         "proj_runs_active_subagent",
+        "proj_runs_standing_active",
+        "proj_runs_standing_quiet",
     ] {
         sqlx::query(sqlx::AssertSqlSafe(format!("DROP INDEX {index}")))
             .execute(&mut connection)
@@ -312,6 +324,8 @@ async fn the_runtime_run_indexes_are_fresh_expanded_and_legacy_guarded() {
         "proj_runs_active_bot",
         "proj_runs_pending_delivery",
         "proj_runs_active_subagent",
+        "proj_runs_standing_active",
+        "proj_runs_standing_quiet",
     ] {
         let count: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = ?",
@@ -334,6 +348,8 @@ async fn the_runtime_run_indexes_are_fresh_expanded_and_legacy_guarded() {
         "proj_runs_active_bot",
         "proj_runs_pending_delivery",
         "proj_runs_active_subagent",
+        "proj_runs_standing_active",
+        "proj_runs_standing_quiet",
     ] {
         let count: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = ?",
@@ -884,6 +900,14 @@ async fn opening_a_version_thirty_seven_database_adds_expanded_run_columns() {
         .execute(&mut connection)
         .await
         .unwrap();
+    sqlx::query("DROP INDEX IF EXISTS proj_runs_standing_active")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    sqlx::query("DROP INDEX IF EXISTS proj_runs_standing_quiet")
+        .execute(&mut connection)
+        .await
+        .unwrap();
     for column in [
         "standing_manual",
         "standing_generation",
@@ -931,6 +955,8 @@ async fn opening_a_version_thirty_seven_database_adds_expanded_run_columns() {
         "proj_runs_active_bot",
         "proj_runs_pending_delivery",
         "proj_runs_active_subagent",
+        "proj_runs_standing_active",
+        "proj_runs_standing_quiet",
     ] {
         let definition: Option<String> =
             sqlx::query_scalar("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?")

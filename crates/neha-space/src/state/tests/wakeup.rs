@@ -1771,3 +1771,57 @@ fn a_seeded_two_hundred_event_commit_sequence_matches_full_wakeups() {
         assert_eq!(rebuilt.next_wakeup_at(now), wakeup.next_wakeup_at(now));
     }
 }
+
+#[test]
+fn next_standing_wake_omits_expiries_and_matches_standing_schedule() {
+    let (mut state, owner, bot, private_chat) = vault_state();
+    let work = Id::new();
+    let work_payload = standing_work(work, bot, private_chat, owner, "Check");
+    state
+        .apply(&acted_event(
+            EventKind::StandingWorkAdded,
+            Author::Bot(bot),
+            owner,
+            work_payload,
+            1,
+        ))
+        .unwrap();
+    let expected_standing = WakeupState::from_state(&state)
+        .unwrap()
+        .next_wakeup_at(Timestamp::UNIX_EPOCH)
+        .expect("standing schedule has a next wakeup");
+    let run = Id::new();
+    start_run(&mut state, bot, owner, private_chat, run, 2);
+    let earlier_expiry =
+        Timestamp::from_microseconds(expected_standing.as_microseconds() - 10_000_000).unwrap();
+    let approval = Id::new();
+    let mut requested = approval_requested(
+        private_chat,
+        bot,
+        state.bots[&bot].computer,
+        owner,
+        run,
+        approval,
+    );
+    requested["expires_at"] = serde_json::json!(earlier_expiry);
+    state
+        .apply(&acted_event(
+            EventKind::ApprovalRequested,
+            Author::Bot(bot),
+            owner,
+            requested,
+            4,
+        ))
+        .unwrap();
+    let wakeup = WakeupState::from_state(&state).unwrap();
+    assert_eq!(
+        wakeup.next_wakeup_at(Timestamp::UNIX_EPOCH),
+        Some(earlier_expiry),
+        "global wakeup includes the earlier Approval expiry"
+    );
+    assert_eq!(
+        wakeup.next_standing_wake(Timestamp::UNIX_EPOCH),
+        Some(expected_standing),
+        "standing wakeup omits Approval expiries and keeps the Standing schedule"
+    );
+}

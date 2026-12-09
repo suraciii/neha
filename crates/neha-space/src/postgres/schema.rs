@@ -216,6 +216,10 @@ const V38_PENDING_DELIVERY_INDEX: &str = "CREATE INDEX IF NOT EXISTS proj_runs_p
 
 const V38_ACTIVE_SUBAGENT_INDEX: &str = "CREATE INDEX IF NOT EXISTS proj_runs_active_subagent ON proj_runs(space_id, bot_id, subagent, seq) WHERE subagent IS NOT NULL AND status IN ('queued', 'running', 'waiting')";
 
+const V38_STANDING_ACTIVE_INDEX: &str = "CREATE INDEX IF NOT EXISTS proj_runs_standing_active ON proj_runs(space_id, standing_work_id, seq) WHERE origin = 'standing_work' AND status IN ('queued', 'running', 'waiting')";
+
+const V38_STANDING_QUIET_INDEX: &str = "CREATE INDEX IF NOT EXISTS proj_runs_standing_quiet ON proj_runs(space_id, standing_work_id, standing_scheduled_at, seq) WHERE quiet = 1";
+
 const V37_EVENT_INDEX: &str =
     "CREATE INDEX IF NOT EXISTS events_kind_seq ON events(space_id, kind, seq)";
 
@@ -341,6 +345,8 @@ static FRESH_BASELINE_SQL: LazyLock<String> = LazyLock::new(|| {
         V38_ACTIVE_BOT_INDEX,
         V38_PENDING_DELIVERY_INDEX,
         V38_ACTIVE_SUBAGENT_INDEX,
+        V38_STANDING_ACTIVE_INDEX,
+        V38_STANDING_QUIET_INDEX,
     ] {
         push(statement);
     }
@@ -835,6 +841,28 @@ pub(super) async fn ensure_v38_schema(connection: &mut PgConnection) -> Result<(
             .execute(&mut *connection)
             .await?;
         sqlx::query(V38_ACTIVE_SUBAGENT_INDEX)
+            .execute(&mut *connection)
+            .await?;
+    }
+    if existing_column_count(
+        connection,
+        "proj_runs",
+        &[
+            "origin",
+            "status",
+            "standing_work_id",
+            "standing_scheduled_at",
+            "quiet",
+            "seq",
+        ],
+    )
+    .await?
+        == 6
+    {
+        sqlx::query(V38_STANDING_ACTIVE_INDEX)
+            .execute(&mut *connection)
+            .await?;
+        sqlx::query(V38_STANDING_QUIET_INDEX)
             .execute(&mut *connection)
             .await?;
     }

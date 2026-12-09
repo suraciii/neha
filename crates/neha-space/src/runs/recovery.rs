@@ -1322,7 +1322,7 @@ pub(crate) fn prepare_recovery(
         return Ok(RecoveryPlan::Continue(Box::new(ContinuePlan {
             next_step,
             history,
-            history_cursors: history_cursors.clone(),
+            history_cursors,
             resume: None,
             base_usage,
             unknown: None,
@@ -1377,7 +1377,7 @@ pub(crate) fn prepare_recovery(
             return Ok(RecoveryPlan::Continue(Box::new(ContinuePlan {
                 next_step,
                 history,
-                history_cursors: history_cursors.clone(),
+                history_cursors,
                 resume: Some(resume),
                 base_usage,
                 unknown: None,
@@ -1570,7 +1570,7 @@ pub(crate) fn prepare_recovery(
         return Ok(RecoveryPlan::Continue(Box::new(ContinuePlan {
             next_step,
             history,
-            history_cursors: history_cursors.clone(),
+            history_cursors,
             resume: None,
             base_usage,
             unknown: Some(actions[position].clone()),
@@ -1638,7 +1638,7 @@ pub(crate) fn prepare_recovery(
     Ok(RecoveryPlan::Continue(Box::new(ContinuePlan {
         next_step,
         history,
-        history_cursors: history_cursors.clone(),
+        history_cursors,
         resume: Some(resume),
         base_usage,
         unknown: None,

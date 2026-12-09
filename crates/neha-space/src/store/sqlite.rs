@@ -44,10 +44,10 @@ use super::read::{
     PAGE_COLUMNS, PendingDeliveryQuery, QueuePlaceQuery, RUN_COLUMNS, ReadRequest, ReadResponse,
     RunActionTool, RunIdentityRow, RunListQuery, RunReadRequest, RunReadRow, RunSnapshot,
     RunSnapshotBatch, RunUsageRow, StandingBaselineCandidateRow, StandingBaselineRequest,
-    StandingHistoryRow, SubagentQuery, SubagentReadRow, TASK_COLUMNS, TERMINAL_RUN_STATUSES,
-    THREAD_COLUMNS, ThreadActivity, ThreadActivityRequest, bot_usages, optional_id, ordered_events,
-    read_limit, search_like_pattern, sorted_unique_ids, sqlite_fts_query,
-    standing_baseline_from_rows, total,
+    StandingHistoryRow, StandingOccurrence, SteerMessages, SubagentQuery, SubagentReadRow,
+    TASK_COLUMNS, TERMINAL_RUN_STATUSES, THREAD_COLUMNS, ThreadActivity, ThreadActivityRequest,
+    bot_usages, optional_id, ordered_events, read_limit, search_like_pattern, sorted_unique_ids,
+    sqlite_fts_query, standing_baseline_from_rows, total,
 };
 use super::{
     AppendPlanner, AppendRequest, AppendResult, ApprovalRouting, CommandRecord, EventPage,
@@ -2452,65 +2452,117 @@ async fn read_history_snapshot(
     .await?
     .ok_or_else(|| corrupt("history snapshot is missing its Run"))?
     .into_view()?;
-    let thread_predicate = if group {
-        if thread.is_some() {
-            "thread_id = ?"
-        } else {
-            "thread_id IS NULL"
-        }
+    let expected_thread = thread.filter(|_| group);
+    let thread_key = expected_thread.map(|id| id.to_string()).unwrap_or_default();
+    let compactions = sqlx::query_as::<sqlx::Sqlite, CompactionRow>(sqlx::AssertSqlSafe(
+        "SELECT chat_id, thread_id, thread_key, bot_id, up_to_seq, summary, seq \
+         FROM proj_compactions \
+         WHERE chat_id = ? AND thread_key = ? AND bot_id = ? AND up_to_seq < ?",
+    ))
+    .bind(chat.to_string())
+    .bind(&thread_key)
+    .bind(bot.to_string())
+    .bind(cutoff.as_i64())
+    .fetch_all(&mut *transaction)
+    .await?
+    .into_iter()
+    .map(|row| row.into_view())
+    .collect::<Result<Vec<_>, _>>()?;
+
+    let compaction_up_to = compactions
+        .first()
+        .map(|view| view.up_to_seq)
+        .filter(|up_to| *up_to > after);
+    let (lower_op, lower_seq) = match compaction_up_to {
+        // Keep the single boundary row at `up_to_seq` so `summary_up_to_at`
+        // finds its date while skipping all earlier compacted Messages.
+        Some(up_to) => (">=", up_to),
+        None => (">", after),
+    };
+    let thread_predicate = if expected_thread.is_some() {
+        "thread_id = ?"
     } else {
         "thread_id IS NULL"
     };
-    let mut sql = format!(
+    let range_sql = format!(
         "SELECT {MESSAGE_COLUMNS} FROM proj_messages \
-         WHERE chat_id = ? AND seq > ? AND seq <= ? AND {thread_predicate}"
+         WHERE chat_id = ? AND {thread_predicate} AND seq {lower_op} ? AND seq <= ? \
+         ORDER BY seq ASC"
     );
-    if !message_ids.is_empty() {
-        let placeholders = std::iter::repeat_n("?", message_ids.len())
-            .collect::<Vec<_>>()
-            .join(", ");
-        sql.push_str(&format!(
-            " OR (chat_id = ? AND {thread_predicate} AND message_id IN ({placeholders}))"
-        ));
+    let mut range_query =
+        sqlx::query_as::<sqlx::Sqlite, MessageRow>(sqlx::AssertSqlSafe(range_sql.as_str()))
+            .bind(chat.to_string());
+    if let Some(thread) = expected_thread {
+        range_query = range_query.bind(thread.to_string());
     }
-    sql.push_str(" ORDER BY seq ASC");
-    let mut query = sqlx::query_as::<sqlx::Sqlite, MessageRow>(sqlx::AssertSqlSafe(sql.as_str()))
-        .bind(chat.to_string())
-        .bind(after.as_i64())
-        .bind(cutoff.as_i64());
-    if group && let Some(thread) = thread {
-        query = query.bind(thread.to_string());
-    }
-    if !message_ids.is_empty() {
-        query = query.bind(chat.to_string());
-        if group && let Some(thread) = thread {
-            query = query.bind(thread.to_string());
-        }
-        for message in &message_ids {
-            query = query.bind(message.to_string());
-        }
-    }
-    let rows = query;
-    let mut messages = rows
+    let mut messages = range_query
+        .bind(lower_seq.as_i64())
+        .bind(cutoff.as_i64())
         .fetch_all(&mut *transaction)
         .await?
         .into_iter()
         .map(|row| row.into_view())
         .collect::<Result<Vec<_>, _>>()?;
+    let mut seen_messages: std::collections::HashSet<Id> =
+        messages.iter().map(|message| message.id).collect();
+    let mut extra_ids: Vec<Id> = message_ids
+        .iter()
+        .copied()
+        .filter(|id| !seen_messages.contains(id))
+        .collect();
+    if !seen_messages.contains(&current.message) {
+        extra_ids.push(current.message);
+    }
+    let steer_set: std::collections::HashSet<Id> = message_ids.iter().copied().collect();
+    for chunk in sorted_unique_ids(extra_ids).chunks(ROUTING_CHUNK) {
+        let placeholders = std::iter::repeat_n("?", chunk.len())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let mut query = sqlx::query_as::<sqlx::Sqlite, MessageRow>(sqlx::AssertSqlSafe(format!(
+            "SELECT {MESSAGE_COLUMNS} FROM proj_messages WHERE message_id IN ({placeholders})"
+        )));
+        for id in chunk {
+            query = query.bind(id.to_string());
+        }
+        for row in query.fetch_all(&mut *transaction).await? {
+            let message = row.into_view()?;
+            if message.chat != chat {
+                continue;
+            }
+            if message.id != current.message && message.thread_id != expected_thread {
+                continue;
+            }
+            if seen_messages.insert(message.id) {
+                messages.push(message);
+            }
+        }
+    }
     messages.sort_by_key(|message| message.seq);
     after_messages().await;
     #[cfg(any(test, feature = "test-support"))]
     crate::store::read::run_history_snapshot_hook(run).await;
 
-    let file_ids = sorted_unique_ids(messages.iter().filter_map(|message| message.file).collect());
+    let file_ids = sorted_unique_ids(
+        messages
+            .iter()
+            .filter(|message| {
+                compaction_up_to.is_none_or(|up_to| message.seq != up_to)
+                    || steer_set.contains(&message.id)
+                    || message.id == current.message
+            })
+            .filter_map(|message| message.file)
+            .collect(),
+    );
     let mut files = HashMap::new();
-    for chunk in file_ids.chunks(ROUTING_CHUNK) {
+    for chunk in file_ids.chunks(ROUTING_CHUNK - 1) {
         let placeholders = std::iter::repeat_n("?", chunk.len())
             .collect::<Vec<_>>()
             .join(", ");
         let mut query = sqlx::query_as::<sqlx::Sqlite, FileRow>(sqlx::AssertSqlSafe(format!(
-            "SELECT {FILE_COLUMNS} FROM proj_files WHERE file_id IN ({placeholders})"
-        )));
+            "SELECT {FILE_COLUMNS} FROM proj_file_scopes \
+             WHERE chat_id = ? AND file_id IN ({placeholders})"
+        )))
+        .bind(chat.to_string());
         for file in chunk {
             query = query.bind(file.to_string());
         }
@@ -2519,26 +2571,6 @@ async fn read_history_snapshot(
             files.insert((file.id, file.chat), file);
         }
     }
-
-    let compaction_sql = format!(
-        "SELECT chat_id, thread_id, thread_key, bot_id, up_to_seq, summary, seq \
-         FROM proj_compactions WHERE chat_id = ? AND bot_id = ? AND {thread_predicate} \
-         AND up_to_seq < ?"
-    );
-    let mut compaction_query =
-        sqlx::query_as::<sqlx::Sqlite, CompactionRow>(sqlx::AssertSqlSafe(compaction_sql.as_str()))
-            .bind(chat.to_string())
-            .bind(bot.to_string());
-    if group && let Some(thread) = thread {
-        compaction_query = compaction_query.bind(thread.to_string());
-    }
-    compaction_query = compaction_query.bind(cutoff.as_i64());
-    let compactions = compaction_query
-        .fetch_all(&mut *transaction)
-        .await?
-        .into_iter()
-        .map(|row| row.into_view())
-        .collect::<Result<Vec<_>, _>>()?;
 
     let mut runs = HashMap::from([(current.id, current)]);
     for chunk in sorted_unique_ids(run_ids).chunks(ROUTING_CHUNK) {
@@ -2594,9 +2626,35 @@ async fn read_history_snapshot(
             query = query.bind(thread.to_string());
         }
         let rows = query.fetch_all(&mut *transaction).await?;
+        let mut catalog_anchors = Vec::new();
         for row in rows {
             let run = row.into_view()?;
+            if !seen_messages.contains(&run.message) {
+                catalog_anchors.push(run.message);
+            }
             runs.insert(run.id, run);
+        }
+        if !catalog_anchors.is_empty() {
+            for chunk in sorted_unique_ids(catalog_anchors).chunks(ROUTING_CHUNK) {
+                let placeholders = std::iter::repeat_n("?", chunk.len())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let mut anchor_query =
+                    sqlx::query_as::<sqlx::Sqlite, MessageRow>(sqlx::AssertSqlSafe(format!(
+                        "SELECT {MESSAGE_COLUMNS} FROM proj_messages \
+                         WHERE message_id IN ({placeholders})"
+                    )));
+                for id in chunk {
+                    anchor_query = anchor_query.bind(id.to_string());
+                }
+                for row in anchor_query.fetch_all(&mut *transaction).await? {
+                    let message = row.into_view()?;
+                    if message.chat == chat && seen_messages.insert(message.id) {
+                        messages.push(message);
+                    }
+                }
+            }
+            messages.sort_by_key(|message| message.seq);
         }
     }
 
@@ -2611,7 +2669,7 @@ async fn read_history_snapshot(
         files,
         compactions,
         runs,
-        consumed_messages: message_ids.clone(),
+        consumed_messages: message_ids,
     })
 }
 
@@ -3419,6 +3477,23 @@ async fn read_projection(
         ReadRequest::ActiveTaskForRun { run } => {
             ReadResponse::ActiveTaskForRun(read_active_task_for_run(&mut transaction, run).await?)
         }
+        ReadRequest::SteerMessages { chat, message_ids } => ReadResponse::SteerMessages(
+            read_steer_messages(&mut transaction, chat, message_ids).await?,
+        ),
+        ReadRequest::StandingActiveRuns { work } => ReadResponse::StandingActiveRuns(
+            read_standing_active_runs(&mut transaction, work).await?,
+        ),
+        ReadRequest::StandingOccurrence { work, scheduled_at } => ReadResponse::StandingOccurrence(
+            Box::new(read_standing_occurrence(&mut transaction, work, scheduled_at).await?),
+        ),
+        ReadRequest::StandingHandledOccurrences { work, from, until } => {
+            ReadResponse::StandingHandledOccurrences(
+                read_standing_handled_occurrences(&mut transaction, work, from, until).await?,
+            )
+        }
+        ReadRequest::StandingUnfiredChecks => ReadResponse::StandingUnfiredChecks(
+            read_standing_unfired_checks(&mut transaction).await?,
+        ),
         ReadRequest::CompletionTasks { run } => {
             let mut tasks = CompletionTaskIds::default();
             let active: Option<(String, String)> = sqlx::query_as(
@@ -3880,6 +3955,206 @@ async fn read_active_task_for_run(
     .fetch_optional(&mut *connection)
     .await?;
     parse_id(task)
+}
+
+/// Point-reads steer Messages and their Conversation-scoped File rows.
+async fn read_steer_messages(
+    connection: &mut SqliteConnection,
+    chat: Id,
+    message_ids: Vec<Id>,
+) -> Result<SteerMessages, StoreError> {
+    let mut messages = HashMap::new();
+    let mut file_ids = Vec::new();
+    for chunk in sorted_unique_ids(message_ids).chunks(ROUTING_CHUNK) {
+        let placeholders = std::iter::repeat_n("?", chunk.len())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let mut query = sqlx::query_as::<sqlx::Sqlite, MessageRow>(sqlx::AssertSqlSafe(format!(
+            "SELECT {MESSAGE_COLUMNS} FROM proj_messages WHERE message_id IN ({placeholders})"
+        )));
+        for id in chunk {
+            query = query.bind(id.to_string());
+        }
+        for row in query.fetch_all(&mut *connection).await? {
+            let message = row.into_view()?;
+            if message.chat != chat {
+                continue;
+            }
+            if let Some(file) = message.file {
+                file_ids.push(file);
+            }
+            messages.insert(message.id, message);
+        }
+    }
+    let mut files = HashMap::new();
+    for chunk in sorted_unique_ids(file_ids).chunks(ROUTING_CHUNK - 1) {
+        let placeholders = std::iter::repeat_n("?", chunk.len())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let mut query = sqlx::query_as::<sqlx::Sqlite, FileRow>(sqlx::AssertSqlSafe(format!(
+            "SELECT {FILE_COLUMNS} FROM proj_file_scopes \
+             WHERE chat_id = ? AND file_id IN ({placeholders})"
+        )))
+        .bind(chat.to_string());
+        for file in chunk {
+            query = query.bind(file.to_string());
+        }
+        for row in query.fetch_all(&mut *connection).await? {
+            let file = row.into_view()?;
+            files.insert(file.id, file);
+        }
+    }
+    Ok(SteerMessages { messages, files })
+}
+
+/// Reads active (`queued`, `running`, `waiting`) Standing Work Run IDs via
+/// `proj_runs_standing_active`.
+async fn read_standing_active_runs(
+    connection: &mut SqliteConnection,
+    work: Option<Id>,
+) -> Result<Vec<Id>, StoreError> {
+    let rows: Vec<String> = match work {
+        Some(work) => {
+            sqlx::query_scalar(
+                "SELECT run_id FROM proj_runs INDEXED BY proj_runs_standing_active \
+                 WHERE origin = 'standing_work' AND status IN ('queued', 'running', 'waiting') \
+                   AND standing_work_id = ? ORDER BY seq ASC",
+            )
+            .bind(work.to_string())
+            .fetch_all(&mut *connection)
+            .await?
+        }
+        None => {
+            sqlx::query_scalar(
+                "SELECT run_id FROM proj_runs INDEXED BY proj_runs_standing_active \
+                 WHERE origin = 'standing_work' AND status IN ('queued', 'running', 'waiting') \
+                 ORDER BY seq ASC",
+            )
+            .fetch_all(&mut *connection)
+            .await?
+        }
+    };
+    rows.into_iter().map(required_id).collect()
+}
+
+/// Point-reads the firing and/or earliest quiet check Run for one Standing
+/// Work occurrence `(work, scheduled_at)`.
+async fn read_standing_occurrence(
+    connection: &mut SqliteConnection,
+    work: Id,
+    scheduled_at: Timestamp,
+) -> Result<StandingOccurrence, StoreError> {
+    let firing = sqlx::query_as::<sqlx::Sqlite, StandingHistoryRow>(sqlx::AssertSqlSafe(
+        "SELECT scheduled_at, fired_at, outcome_json, run_status, run_error \
+         FROM proj_standing_firings WHERE work_id = ? AND scheduled_at = ? LIMIT 1",
+    ))
+    .bind(work.to_string())
+    .bind(scheduled_at.as_microseconds())
+    .fetch_optional(&mut *connection)
+    .await?
+    .map(StandingHistoryRow::into_view)
+    .transpose()?;
+    let check_id: Option<String> = sqlx::query_scalar(
+        "SELECT run_id FROM proj_runs INDEXED BY proj_runs_standing_quiet \
+         WHERE quiet = 1 AND standing_work_id = ? AND standing_scheduled_at = ? \
+         ORDER BY seq ASC LIMIT 1",
+    )
+    .bind(work.to_string())
+    .bind(scheduled_at.as_microseconds())
+    .fetch_optional(&mut *connection)
+    .await?;
+    Ok(StandingOccurrence {
+        firing,
+        check_run: parse_id(check_id)?,
+    })
+}
+
+/// Reads handled (fired or quiet-checked) occurrence instants for `work` in
+/// `[from, until]` (inclusive).
+async fn read_standing_handled_occurrences(
+    connection: &mut SqliteConnection,
+    work: Id,
+    from: Timestamp,
+    until: Option<Timestamp>,
+) -> Result<std::collections::BTreeSet<Timestamp>, StoreError> {
+    let fired: Vec<i64> = match until {
+        Some(until) => {
+            sqlx::query_scalar(
+                "SELECT scheduled_at FROM proj_standing_firings \
+                 WHERE work_id = ? AND scheduled_at >= ? AND scheduled_at <= ?",
+            )
+            .bind(work.to_string())
+            .bind(from.as_microseconds())
+            .bind(until.as_microseconds())
+            .fetch_all(&mut *connection)
+            .await?
+        }
+        None => {
+            sqlx::query_scalar(
+                "SELECT scheduled_at FROM proj_standing_firings \
+                 WHERE work_id = ? AND scheduled_at >= ?",
+            )
+            .bind(work.to_string())
+            .bind(from.as_microseconds())
+            .fetch_all(&mut *connection)
+            .await?
+        }
+    };
+    let checked: Vec<i64> = match until {
+        Some(until) => {
+            sqlx::query_scalar(
+                "SELECT DISTINCT standing_scheduled_at FROM proj_runs \
+                 INDEXED BY proj_runs_standing_quiet \
+                 WHERE quiet = 1 AND standing_work_id = ? \
+                   AND standing_scheduled_at >= ? AND standing_scheduled_at <= ?",
+            )
+            .bind(work.to_string())
+            .bind(from.as_microseconds())
+            .bind(until.as_microseconds())
+            .fetch_all(&mut *connection)
+            .await?
+        }
+        None => {
+            sqlx::query_scalar(
+                "SELECT DISTINCT standing_scheduled_at FROM proj_runs \
+                 INDEXED BY proj_runs_standing_quiet \
+                 WHERE quiet = 1 AND standing_work_id = ? AND standing_scheduled_at >= ?",
+            )
+            .bind(work.to_string())
+            .bind(from.as_microseconds())
+            .fetch_all(&mut *connection)
+            .await?
+        }
+    };
+    let mut handled = std::collections::BTreeSet::new();
+    for micros in fired.into_iter().chain(checked) {
+        let timestamp = Timestamp::from_microseconds(micros)
+            .ok_or_else(|| corrupt("Standing Work occurrence timestamp is out of range"))?;
+        handled.insert(timestamp);
+    }
+    Ok(handled)
+}
+
+/// Reads terminal quiet check Runs that have not yet recorded a firing row.
+async fn read_standing_unfired_checks(
+    connection: &mut SqliteConnection,
+) -> Result<Vec<Id>, StoreError> {
+    let rows: Vec<String> = sqlx::query_scalar(
+        "SELECT r.run_id FROM proj_runs AS r INDEXED BY proj_runs_standing_quiet \
+         WHERE r.quiet = 1 \
+           AND r.status IN ('succeeded', 'failed', 'cancelled') \
+           AND r.standing_work_id IS NOT NULL \
+           AND r.standing_scheduled_at IS NOT NULL \
+           AND NOT EXISTS ( \
+               SELECT 1 FROM proj_standing_firings AS f \
+               WHERE f.work_id = r.standing_work_id \
+                 AND f.scheduled_at = r.standing_scheduled_at \
+           ) \
+         ORDER BY r.seq ASC",
+    )
+    .fetch_all(&mut *connection)
+    .await?;
+    rows.into_iter().map(required_id).collect()
 }
 
 async fn read_standing_history(
@@ -5327,7 +5602,8 @@ mod history_tests {
 
         // Missing optional rows keep the established empty fallback; the Run
         // itself is required so a deleted or wrong-Space Run fails closed.
-        sqlx::query("DELETE FROM proj_files WHERE file_id = ?")
+        sqlx::query("DELETE FROM proj_file_scopes WHERE chat_id = ? AND file_id = ?")
+            .bind(fixture.chat.to_string())
             .bind(fixture.file.to_string())
             .execute(&pool)
             .await
@@ -7675,5 +7951,439 @@ mod runtime_read_tests {
             active_task.contains("proj_tasks_active_run"),
             "{active_task}"
         );
+        let standing_active = plan(
+            &mut connection,
+            "EXPLAIN QUERY PLAN SELECT run_id FROM proj_runs \
+             INDEXED BY proj_runs_standing_active \
+             WHERE origin = 'standing_work' AND status IN ('queued', 'running', 'waiting') \
+               AND standing_work_id = 'work' ORDER BY seq ASC",
+        )
+        .await;
+        assert!(
+            standing_active.contains("proj_runs_standing_active"),
+            "{standing_active}"
+        );
+        assert!(
+            !standing_active.contains("TEMP B-TREE"),
+            "{standing_active}"
+        );
+        let standing_quiet = plan(
+            &mut connection,
+            "EXPLAIN QUERY PLAN SELECT run_id FROM proj_runs \
+             INDEXED BY proj_runs_standing_quiet \
+             WHERE quiet = 1 AND standing_work_id = 'work' AND standing_scheduled_at = 100 \
+             ORDER BY seq ASC LIMIT 1",
+        )
+        .await;
+        assert!(
+            standing_quiet.contains("proj_runs_standing_quiet"),
+            "{standing_quiet}"
+        );
+        assert!(!standing_quiet.contains("TEMP B-TREE"), "{standing_quiet}");
+    }
+
+    #[tokio::test]
+    async fn steer_messages_point_read_chunks_large_batches_and_scopes_files() {
+        let pool = pool().await;
+        let (chat, other_chat) = (Id::new(), Id::new());
+        let shared_file = Id::new();
+        let author = serde_json::to_string(&neha::record::Author::User(Id::new())).unwrap();
+        for (file_chat, name) in [(chat, "target.txt"), (other_chat, "foreign.txt")] {
+            sqlx::query(
+                "INSERT INTO proj_file_scopes \
+                 (chat_id, file_id, name, name_folded, media_type, size, sha256, author, at, seq) \
+                 VALUES (?, ?, ?, ?, 'text/plain', 42, 'abc', ?, 0, 1)",
+            )
+            .bind(file_chat.to_string())
+            .bind(shared_file.to_string())
+            .bind(name)
+            .bind(name)
+            .bind(&author)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        // Exceed SQLite's 999 bind parameter limit on both `proj_messages` (1005
+        // steer IDs) and `proj_file_scopes` (1005 unique file IDs + `chat_id`).
+        let mut steer_ids = Vec::with_capacity(1005);
+        for index in 0..1005i64 {
+            let id = Id::new();
+            steer_ids.push(id);
+            let file_id = if index == 0 {
+                shared_file
+            } else {
+                let extra = Id::new();
+                let name = format!("f-{index}.txt");
+                sqlx::query(
+                    "INSERT INTO proj_file_scopes \
+                     (chat_id, file_id, name, name_folded, media_type, size, sha256, author, at, \
+                      seq) \
+                     VALUES (?, ?, ?, ?, 'text/plain', 42, 'abc', ?, 0, ?)",
+                )
+                .bind(chat.to_string())
+                .bind(extra.to_string())
+                .bind(&name)
+                .bind(&name)
+                .bind(&author)
+                .bind(index + 1)
+                .execute(&pool)
+                .await
+                .unwrap();
+                extra
+            };
+            sqlx::query(
+                "INSERT INTO proj_messages \
+                 (message_id, chat_id, thread_id, author, text, text_folded, file_id, at, seq, \
+                  runs_json, mentions_json, all_bots, compacted) \
+                 VALUES (?, ?, NULL, ?, ?, ?, ?, 0, ?, '[]', '[]', 0, 0)",
+            )
+            .bind(id.to_string())
+            .bind(chat.to_string())
+            .bind(&author)
+            .bind(format!("steer-{index}"))
+            .bind(format!("steer-{index}"))
+            .bind(file_id.to_string())
+            .bind(index + 1)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        let foreign_msg = Id::new();
+        sqlx::query(
+            "INSERT INTO proj_messages \
+             (message_id, chat_id, thread_id, author, text, text_folded, at, seq, \
+              runs_json, mentions_json, all_bots, compacted) \
+             VALUES (?, ?, NULL, ?, 'foreign', 'foreign', 0, 2000, '[]', '[]', 0, 0)",
+        )
+        .bind(foreign_msg.to_string())
+        .bind(other_chat.to_string())
+        .bind(&author)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let mut requested = steer_ids.clone();
+        requested.push(foreign_msg);
+
+        let steers = read_projection(
+            &pool,
+            ReadRequest::SteerMessages {
+                chat,
+                message_ids: requested,
+            },
+        )
+        .await
+        .unwrap()
+        .steer_messages()
+        .unwrap();
+        assert_eq!(steers.messages.len(), 1005);
+        assert_eq!(steers.files.len(), 1005);
+        assert!(!steers.messages.contains_key(&foreign_msg));
+        let first = &steers.messages[&steer_ids[0]];
+        assert!(
+            steers.model_text(first).contains("name=\"target.txt\""),
+            "file must resolve from chat-scoped proj_file_scopes"
+        );
+        let last = &steers.messages[&steer_ids[1004]];
+        assert!(
+            steers.model_text(last).contains("name=\"f-1004.txt\""),
+            "chunked proj_file_scopes lookup must return files past the 997-file boundary"
+        );
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn standing_reads_cover_active_occurrences_handled_and_unfired_under_100k_noise() {
+        let pool = pool().await;
+        let (chat, bot, acting) = (Id::new(), Id::new(), Id::new());
+        let (work, other_work) = (Id::new(), Id::new());
+        let t1 = neha::time::Timestamp::from_microseconds(1_000_000).unwrap();
+        let t2 = neha::time::Timestamp::from_microseconds(2_000_000).unwrap();
+        let t3 = neha::time::Timestamp::from_microseconds(3_000_000).unwrap();
+        let t4 = neha::time::Timestamp::from_microseconds(4_000_000).unwrap();
+
+        sqlx::query(
+            "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 100000) \
+             INSERT INTO proj_runs (\
+                 run_id, chat_id, bot_id, acting_id, command_id, message_id, origin, quiet, \
+                 status, seq, usage_seq, cwd_writable, usage_uncached_input, usage_cache_read, \
+                 usage_cache_write, usage_output, usage_reasoning, steps_json, actions_json, \
+                 plan_json, delivered\
+             ) SELECT 'noise-st-' || x, 'c', 'b', 'a', 'cmd', 'm', 'user', 0, 'succeeded', \
+                      x + 100, 0, 0, 0, 0, 0, 0, 0, '[]', '[]', '[]', 0 FROM n",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let (active_work_run, active_other_run, quiet_fired_run, quiet_unfired_run) =
+            (Id::new(), Id::new(), Id::new(), Id::new());
+        for (run, sw, quiet, status, at, seq) in [
+            (active_work_run, work, 0, "queued", t1.as_microseconds(), 1),
+            (
+                active_other_run,
+                other_work,
+                0,
+                "running",
+                t1.as_microseconds(),
+                2,
+            ),
+            (
+                quiet_fired_run,
+                work,
+                1,
+                "succeeded",
+                t2.as_microseconds(),
+                3,
+            ),
+            (
+                quiet_unfired_run,
+                work,
+                1,
+                "succeeded",
+                t3.as_microseconds(),
+                4,
+            ),
+        ] {
+            sqlx::query(
+                "INSERT INTO proj_runs (\
+                     run_id, chat_id, bot_id, acting_id, command_id, message_id, origin, \
+                     standing_work_id, quiet, standing_scheduled_at, status, seq, usage_seq, \
+                     cwd_writable, usage_uncached_input, usage_cache_read, usage_cache_write, \
+                     usage_output, usage_reasoning, steps_json, actions_json, plan_json, delivered\
+                 ) VALUES (?, ?, ?, ?, 'cmd', 'm', 'standing_work', ?, ?, ?, ?, ?, 0, \
+                           0, 0, 0, 0, 0, 0, '[]', '[]', '[]', 0)",
+            )
+            .bind(run.to_string())
+            .bind(chat.to_string())
+            .bind(bot.to_string())
+            .bind(acting.to_string())
+            .bind(sw.to_string())
+            .bind(quiet)
+            .bind(at)
+            .bind(status)
+            .bind(seq)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        sqlx::query(
+            "INSERT INTO proj_standing_firings \
+             (work_id, scheduled_at, fired_at, outcome_json, seq) \
+             VALUES (?, ?, ?, ?, 10)",
+        )
+        .bind(work.to_string())
+        .bind(t2.as_microseconds())
+        .bind(t2.as_microseconds())
+        .bind(
+            serde_json::to_string(&neha::record::StandingOutcome::Checked {
+                run: quiet_fired_run,
+            })
+            .unwrap(),
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        assert_eq!(
+            read_projection(&pool, ReadRequest::StandingActiveRuns { work: Some(work) })
+                .await
+                .unwrap()
+                .standing_active_runs()
+                .unwrap(),
+            [active_work_run]
+        );
+        assert_eq!(
+            read_projection(&pool, ReadRequest::StandingActiveRuns { work: None })
+                .await
+                .unwrap()
+                .standing_active_runs()
+                .unwrap(),
+            [active_work_run, active_other_run]
+        );
+        let occ_t2 = read_projection(
+            &pool,
+            ReadRequest::StandingOccurrence {
+                work,
+                scheduled_at: t2,
+            },
+        )
+        .await
+        .unwrap()
+        .standing_occurrence()
+        .unwrap();
+        assert!(occ_t2.firing.is_some());
+        assert_eq!(occ_t2.check_run, Some(quiet_fired_run));
+        let occ_t4 = read_projection(
+            &pool,
+            ReadRequest::StandingOccurrence {
+                work,
+                scheduled_at: t4,
+            },
+        )
+        .await
+        .unwrap()
+        .standing_occurrence()
+        .unwrap();
+        assert!(occ_t4.firing.is_none());
+        assert!(occ_t4.check_run.is_none());
+
+        let handled = read_projection(
+            &pool,
+            ReadRequest::StandingHandledOccurrences {
+                work,
+                from: t1,
+                until: Some(t3),
+            },
+        )
+        .await
+        .unwrap()
+        .standing_handled_occurrences()
+        .unwrap();
+        assert!(handled.contains(&t2));
+        assert!(handled.contains(&t3));
+        assert!(!handled.contains(&t1));
+
+        assert_eq!(
+            read_projection(&pool, ReadRequest::StandingUnfiredChecks)
+                .await
+                .unwrap()
+                .standing_unfired_checks()
+                .unwrap(),
+            [quiet_unfired_run]
+        );
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn history_snapshot_reads_compaction_first_and_chunks_steers() {
+        let pool = pool().await;
+        let (chat, bot, acting, thread) = (Id::new(), Id::new(), Id::new(), Id::new());
+        let (run, catalog_child, anchor_msg, catalog_anchor_msg, boundary_msg) =
+            (Id::new(), Id::new(), Id::new(), Id::new(), Id::new());
+        let author = serde_json::to_string(&neha::record::Author::User(acting)).unwrap();
+        for seq in 1..=55i64 {
+            let id = match seq {
+                10 => anchor_msg,
+                12 => catalog_anchor_msg,
+                50 => boundary_msg,
+                _ => Id::new(),
+            };
+            sqlx::query(
+                "INSERT INTO proj_messages \
+                 (message_id, chat_id, thread_id, author, text, text_folded, at, seq, \
+                  runs_json, mentions_json, all_bots, compacted) \
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, '[]', '[]', 0, 0)",
+            )
+            .bind(id.to_string())
+            .bind(chat.to_string())
+            .bind(thread.to_string())
+            .bind(&author)
+            .bind(format!("msg-{seq}"))
+            .bind(format!("msg-{seq}"))
+            .bind(seq * 1_000_000)
+            .bind(seq)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        // 1005 steer messages after cutoff (seq 60..=1064) to exercise chunking.
+        let mut steers = Vec::with_capacity(1005);
+        for offset in 0..1005i64 {
+            let id = Id::new();
+            steers.push(id);
+            sqlx::query(
+                "INSERT INTO proj_messages \
+                 (message_id, chat_id, thread_id, author, text, text_folded, at, seq, \
+                  runs_json, mentions_json, all_bots, compacted) \
+                 VALUES (?, ?, ?, ?, 'steer', 'steer', 0, ?, '[]', '[]', 0, 0)",
+            )
+            .bind(id.to_string())
+            .bind(chat.to_string())
+            .bind(thread.to_string())
+            .bind(&author)
+            .bind(60 + offset)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        sqlx::query(
+            "INSERT INTO proj_compactions \
+             (chat_id, thread_id, thread_key, bot_id, up_to_seq, summary, seq) \
+             VALUES (?, ?, ?, ?, 50, 'prior summary', 50)",
+        )
+        .bind(chat.to_string())
+        .bind(thread.to_string())
+        .bind(thread.to_string())
+        .bind(bot.to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
+        insert_run(
+            &pool,
+            run,
+            &RunSeed {
+                status: "running",
+                ..RunSeed::main(chat, Some(thread), bot, acting, 55)
+            },
+        )
+        .await;
+        sqlx::query("UPDATE proj_runs SET message_id = ? WHERE run_id = ?")
+            .bind(anchor_msg.to_string())
+            .bind(run.to_string())
+            .execute(&pool)
+            .await
+            .unwrap();
+        insert_run(
+            &pool,
+            catalog_child,
+            &RunSeed::child(chat, Some(thread), bot, acting, 12),
+        )
+        .await;
+        sqlx::query("UPDATE proj_runs SET message_id = ? WHERE run_id = ?")
+            .bind(catalog_anchor_msg.to_string())
+            .bind(catalog_child.to_string())
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let snapshot = read_projection(
+            &pool,
+            ReadRequest::HistorySnapshot(crate::store::read::HistoryRequest {
+                run,
+                chat,
+                thread: Some(thread),
+                group: true,
+                bot,
+                acting,
+                after: Seq::ZERO,
+                cutoff: Seq::from_i64(55).unwrap(),
+                run_seq: Seq::from_i64(55).unwrap(),
+                subagent: None,
+                message_ids: steers.clone(),
+                run_ids: Vec::new(),
+                include_subagent_catalog: true,
+            }),
+        )
+        .await
+        .unwrap()
+        .history_snapshot()
+        .unwrap();
+
+        assert_eq!(
+            snapshot.messages.len(),
+            1 + 5 + 2 + 1005,
+            "boundary(50) + post-compaction(51..=55) + 2 anchors(10,12) + 1005 steers"
+        );
+        assert!(snapshot.message(boundary_msg).is_some());
+        assert!(snapshot.message(anchor_msg).is_some());
+        assert!(snapshot.message(catalog_anchor_msg).is_some());
+        assert_eq!(snapshot.consumed_messages.len(), 1005);
+        assert!(!snapshot.consumed_messages.contains(&anchor_msg));
+        let cursors = crate::runs::history_cursors_from_snapshot(&snapshot, Some(anchor_msg));
+        assert_eq!(
+            cursors.iter().map(|c| c.seq.as_i64()).collect::<Vec<_>>(),
+            vec![51, 52, 53, 54, 55]
+        );
+        pool.close().await;
     }
 }

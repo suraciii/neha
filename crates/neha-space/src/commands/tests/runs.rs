@@ -5490,6 +5490,76 @@ async fn queue_budget_and_task_reads_match_hot_state_parity() {
 }
 
 #[tokio::test]
+async fn recorder_steers_point_reads_projected_message_and_file_after_hot_eviction() {
+    use neha_loop::Recorder as _;
+
+    let (space, owner, bot, chat, parent) = vault_recorder_space().await;
+    let (steer_msg, file_id) = (Id::new(), Id::new());
+    space
+        .record(
+            Id::new(),
+            "steer-point-read",
+            vec![
+                EventDraft::new(
+                    EventKind::FileAdded,
+                    Author::User(owner),
+                    json!({
+                        "file": file_id,
+                        "chat": chat,
+                        "name": "notes.md",
+                        "media_type": "text/markdown",
+                        "size": 128,
+                        "sha256": "a".repeat(64),
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({
+                        "message": steer_msg,
+                        "chat": chat,
+                        "text": "focus on the log",
+                        "file": file_id,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::RunSteered,
+                    Author::User(owner),
+                    json!({
+                        "run": parent,
+                        "message": steer_msg,
+                    }),
+                ),
+            ],
+            json!({}),
+        )
+        .await;
+
+    let model = crate::model::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap();
+    let mut recorder = vault_recorder(&space, &model, (owner, bot, chat, parent), Vec::new());
+
+    // First read with Hot intact.
+    let live = recorder.steers().await.unwrap();
+    assert_eq!(live.len(), 1);
+    assert_eq!(live[0].message, steer_msg);
+    assert!(live[0].text.contains("focus on the log"));
+    assert!(live[0].text.contains("name=\"notes.md\""));
+
+    // Evict the steer Message and File from Hot State; point-read projection
+    // must still produce the identical Steer.
+    {
+        let mut state = space.state.write().unwrap();
+        let seq = state.message(steer_msg, chat).unwrap().seq;
+        state.messages.remove(&(steer_msg, seq));
+        state.files.remove(&(file_id, chat));
+    }
+    let after_evict = recorder.steers().await.unwrap();
+    assert_eq!(after_evict.len(), 1);
+    assert_eq!(after_evict[0].message, steer_msg);
+    assert_eq!(after_evict[0].text, live[0].text);
+}
+
+#[tokio::test]
 async fn stopping_a_waiting_subagent_releases_its_first_use_claim() {
     use neha_loop::Recorder as _;
 

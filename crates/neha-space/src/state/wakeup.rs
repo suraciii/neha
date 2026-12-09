@@ -990,8 +990,11 @@ impl WakeupState {
         Ok(())
     }
 
-    /// Returns the earliest durable wakeup represented by this cache.
-    pub(crate) fn next_wakeup_at(&self, now: Timestamp) -> Option<Timestamp> {
+    /// Returns the earliest Standing Work schedule or stale-run deadline.
+    ///
+    /// Matches `standing::next_wake` without scanning `State::runs` or
+    /// `State::standing_firings`, and omits Approval/Question/Vault expiries.
+    pub(crate) fn next_standing_wake(&self, now: Timestamp) -> Option<Timestamp> {
         let mut next = self
             .works
             .iter()
@@ -1013,6 +1016,12 @@ impl WakeupState {
                 }
             }
         }
+        next
+    }
+
+    /// Returns the earliest durable wakeup represented by this cache.
+    pub(crate) fn next_wakeup_at(&self, now: Timestamp) -> Option<Timestamp> {
+        let mut next = self.next_standing_wake(now);
         for (key, expiry) in &self.expiries {
             if self
                 .runs
