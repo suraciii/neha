@@ -137,6 +137,7 @@ pub mod test_support {
     /// PostgreSQL fixtures and failure-injection clocks.
     #[cfg(feature = "postgres")]
     pub mod postgres {
+        pub use super::super::hosting::store::SCHEMA_VERSION as HOST_SCHEMA_VERSION;
         pub use super::super::postgres::cluster::ClusterNode;
         pub use super::super::postgres::cluster::{
             bump_fencing_token, due_wakeups_in, expire_pod_for_test, fencing_token_for_test,

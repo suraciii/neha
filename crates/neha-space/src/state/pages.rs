@@ -920,14 +920,12 @@ mod acl_tests {
         assert_eq!(direct.page_acls[&changed_page].bot, bot);
         assert!(direct.page_acls[&archived].read_only);
 
-        let snapshot = serde_cbor_2::to_vec(&direct).unwrap();
-        let mut decoded: State = serde_cbor_2::from_slice(&snapshot).unwrap();
+        let encoded = serde_json::to_vec(&direct).unwrap();
+        let mut decoded: State = serde_json::from_slice(&encoded).unwrap();
         assert!(decoded.page_acls.is_empty());
         decoded.prune_finished_replay_state();
         assert_eq!(decoded.page_acls, direct.page_acls);
-        let mut restored = State::default();
-        restored.restore_snapshot(&decoded).unwrap();
-        assert_eq!(restored, direct);
+        assert_eq!(decoded, direct);
     }
 
     /// A partial Page base still carries the complete ACL index. A Bot deletion
@@ -1122,94 +1120,5 @@ mod acl_tests {
         assert!(delta.page_acls.changes.is_empty());
         assert_eq!(partial.page_acls[&shared].owner, member);
         assert_eq!(partial.page_acls[&private].owner, member);
-    }
-
-    /// The PostgreSQL cold load applies the record's tail to a decoded
-    /// snapshot before pruning. The serialized snapshot omits the derived ACL
-    /// index, so decode must rebuild it; otherwise a tail Bot deletion leaves
-    /// an editable Page behind and a later rebuild resurrects its ACL.
-    #[cfg(feature = "postgres")]
-    #[test]
-    fn postgres_snapshot_decode_makes_page_acls_ready_for_a_bot_deletion_tail() {
-        let owner = Id::new();
-        let bot = Id::new();
-        let mut state = State::default();
-        user(&mut state, owner, true, 1);
-        add_bot(&mut state, owner, bot, 3);
-        let chat = chat(&mut state, owner, bot, 5);
-        let page = page(&mut state, owner, bot, chat, 6);
-        assert!(state.page_acls.contains_key(&page));
-
-        let bytes = crate::postgres::snapshot::encode(&state).unwrap();
-        let mut decoded = crate::postgres::snapshot::decode(&bytes).unwrap();
-        assert!(
-            decoded.page_acls.contains_key(&page),
-            "a decoded snapshot rebuilds the derived ACL index"
-        );
-        decoded
-            .apply(&event(
-                EventKind::BotDeleted,
-                Author::User(owner),
-                serde_json::json!({"bot": bot, "deleted_by": owner, "groups": []}),
-                7,
-            ))
-            .unwrap();
-        assert!(!decoded.pages.contains_key(&page));
-        assert!(!decoded.page_acls.contains_key(&page));
-    }
-
-    /// A tail User removal on a decoded snapshot removes the private Page and
-    /// transfers the shared one, which needs the ACL index decode rebuilds.
-    #[cfg(feature = "postgres")]
-    #[test]
-    fn postgres_snapshot_decode_makes_page_acls_ready_for_a_user_removal_tail() {
-        let owner = Id::new();
-        let member = Id::new();
-        let bot = Id::new();
-        let mut state = State::default();
-        user(&mut state, owner, true, 1);
-        user(&mut state, member, false, 2);
-        add_bot(&mut state, owner, bot, 3);
-        state
-            .apply(&event(
-                EventKind::BotAccessChanged,
-                Author::User(owner),
-                serde_json::json!({"bot": bot, "access": {"kind": "everyone"}}),
-                5,
-            ))
-            .unwrap();
-        let chat = chat(&mut state, member, bot, 6);
-        let private = page(&mut state, member, bot, chat, 7);
-        let shared = page(&mut state, member, bot, chat, 8);
-        state
-            .apply(&event(
-                EventKind::PageAccessChanged,
-                Author::User(member),
-                serde_json::json!({
-                    "page": shared,
-                    "previous": {"kind": "owner_only"},
-                    "access": {"kind": "space"},
-                }),
-                9,
-            ))
-            .unwrap();
-
-        let bytes = crate::postgres::snapshot::encode(&state).unwrap();
-        let mut decoded = crate::postgres::snapshot::decode(&bytes).unwrap();
-        assert!(decoded.page_acls.contains_key(&private));
-        decoded
-            .apply(&event(
-                EventKind::UserRemoved,
-                Author::User(member),
-                serde_json::json!({"user": member, "owner": owner}),
-                10,
-            ))
-            .unwrap();
-        assert!(!decoded.pages.contains_key(&private));
-        assert!(!decoded.page_acls.contains_key(&private));
-        assert_eq!(decoded.pages[&shared].view.owner, owner);
-        assert!(decoded.pages[&shared].view.read_only);
-        assert_eq!(decoded.page_acls[&shared].owner, owner);
-        assert!(decoded.page_acls[&shared].read_only);
     }
 }

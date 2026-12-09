@@ -102,10 +102,8 @@ fn a_compaction_accepts_an_earlier_cursor_of_a_repeated_message() {
     apply_event(&mut overlay, &compacted).unwrap();
     assert_eq!(overlay.materialize(), state);
 
-    // A legacy positional snapshot restores both cursors, then replays the
-    // same tail.
-    let snapshot = serde_cbor_2::to_vec(&base).unwrap();
-    let mut replayed: State = serde_cbor_2::from_slice(&snapshot).unwrap();
+    let encoded = serde_json::to_vec(&base).unwrap();
+    let mut replayed: State = serde_json::from_slice(&encoded).unwrap();
     replayed
         .apply(&event(
             EventKind::MessageAdded,
@@ -234,25 +232,22 @@ fn a_partial_message_scope_refuses_a_cursor_read_even_with_an_overlay_hit() {
 }
 
 #[test]
-fn legacy_positional_cbor_restores_every_cursor() {
+fn positional_serde_restores_every_cursor() {
     let (mut state, owner, _bot, chat) = vault_state();
     let message = Id::new();
     add_message(&mut state, owner, message, chat, "first", 4);
     add_message(&mut state, owner, message, chat, "second", 5);
 
-    let legacy = serde_cbor_2::to_vec(&state.messages.iter().cloned().collect::<Vec<_>>()).unwrap();
-    let encoded = serde_cbor_2::to_vec(&state.messages).unwrap();
-    assert_eq!(
-        encoded, legacy,
-        "history does not change the snapshot shape"
-    );
-    let restored: HistoryCollection<MessageView> = serde_cbor_2::from_slice(&legacy).unwrap();
+    let legacy = serde_json::to_vec(&state.messages.iter().cloned().collect::<Vec<_>>()).unwrap();
+    let encoded = serde_json::to_vec(&state.messages).unwrap();
+    assert_eq!(encoded, legacy, "history serializes as a flat vector");
+    let restored: HistoryCollection<MessageView> = serde_json::from_slice(&legacy).unwrap();
     assert_eq!(restored, state.messages);
     assert_eq!(restored.len(), 2);
     assert_eq!(restored.get_first(message, chat).unwrap().seq, seq(4));
 
-    let snapshot = serde_cbor_2::to_vec(&state).unwrap();
-    let decoded: State = serde_cbor_2::from_slice(&snapshot).unwrap();
+    let encoded_state = serde_json::to_vec(&state).unwrap();
+    let decoded: State = serde_json::from_slice(&encoded_state).unwrap();
     assert_eq!(decoded, state);
     assert_eq!(decoded.messages.len(), 2);
     assert_eq!(

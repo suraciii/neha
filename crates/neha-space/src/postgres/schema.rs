@@ -17,7 +17,7 @@ pub(crate) const OLDEST_SUPPORTED_SPACE_VERSION: i64 = SCHEMA_VERSION - 2;
 pub(crate) const OLDEST_SUPPORTED_HOST_VERSION: i64 = HOST_SCHEMA_VERSION - 2;
 pub(crate) const OLDEST_STARTUP_HOST_VERSION: i64 = HOST_SCHEMA_VERSION - 2;
 
-const BASELINE_V36_TABLE_NAMES: [&str; 24] = [
+const BASELINE_V36_TABLE_NAMES: [&str; 23] = [
     "meta",
     "events",
     "commands",
@@ -39,16 +39,16 @@ const BASELINE_V36_TABLE_NAMES: [&str; 24] = [
     "space_secrets",
     "space_master_keys",
     "space_cursors",
-    "space_snapshots",
     "space_leases",
     "space_next_wakeups",
 ];
 
-/// The tables an issued PostgreSQL v36 baseline already contains.
+/// The tables an issued PostgreSQL v36 baseline already contains (excluding the
+/// transitional `space_snapshots` table retired by schema 38 contract).
 pub(crate) const BASELINE_V36_TABLES: &[&str] = &BASELINE_V36_TABLE_NAMES;
 
-const fn all_space_tables() -> [&'static str; 46] {
-    let mut tables = [""; 46];
+const fn all_space_tables() -> [&'static str; 45] {
+    let mut tables = [""; 45];
     let mut index = 0;
     while index < BASELINE_V36_TABLE_NAMES.len() {
         tables[index] = BASELINE_V36_TABLE_NAMES[index];
@@ -78,10 +78,9 @@ pub(crate) const SPACE_TABLES: &[&str] = &all_space_tables();
 const CREATE_SPACE_MASTER_KEYS: &str = "CREATE TABLE IF NOT EXISTS space_master_keys (space_id UUID PRIMARY KEY, ciphertext BYTEA NOT NULL, created_at BIGINT NOT NULL, kek_version BIGINT NOT NULL DEFAULT 1 CHECK(kek_version = 1))";
 
 const MIGRATE_READER: &str = "neha_migrate_reader";
-const MIGRATE_READER_TABLES: [&str; 5] = [
+const MIGRATE_READER_TABLES: [&str; 4] = [
     "space_cursors",
     "space_leases",
-    "space_snapshots",
     "space_master_keys",
     "space_next_wakeups",
 ];
@@ -120,7 +119,6 @@ const SPACE_SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS space_secrets (space_id UUID NOT NULL, name TEXT NOT NULL, ciphertext BYTEA NOT NULL, updated_at BIGINT NOT NULL, PRIMARY KEY(space_id, name))",
     CREATE_SPACE_MASTER_KEYS,
     "CREATE TABLE IF NOT EXISTS space_cursors (space_id UUID PRIMARY KEY, last_seq BIGINT NOT NULL)",
-    "CREATE TABLE IF NOT EXISTS space_snapshots (space_id UUID PRIMARY KEY, schema_version BIGINT NOT NULL, state_format_version INTEGER NOT NULL, seq BIGINT NOT NULL, state_blob BYTEA NOT NULL)",
     "CREATE TABLE IF NOT EXISTS space_leases (space_id UUID PRIMARY KEY, owner_id UUID, owner_pod_id UUID, fencing_token BIGINT NOT NULL DEFAULT 0, heartbeat_at TIMESTAMPTZ, draining BOOLEAN NOT NULL DEFAULT false)",
     "CREATE TABLE IF NOT EXISTS space_worker_cleanups (space_id UUID PRIMARY KEY, epoch BIGINT NOT NULL, keep_data BOOLEAN NOT NULL, created_at BIGINT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS space_next_wakeups (space_id UUID PRIMARY KEY, next_due_at BIGINT NOT NULL)",
@@ -425,7 +423,7 @@ static V37_STATIC_SQL: LazyLock<String> = LazyLock::new(|| {
 
 /// Checks whether a table or view visible to `current_user` exists in
 /// `current_schema()`, matching `information_schema.tables` privilege rules.
-pub(super) async fn table_exists(
+pub(crate) async fn table_exists(
     connection: &mut PgConnection,
     table: &str,
 ) -> Result<bool, SchemaError> {
@@ -1143,7 +1141,11 @@ pub(super) async fn ensure_migrate_reader(
         .await?;
     let schema = quote_pg_identifier(&schema);
     let mut script = format!("GRANT USAGE ON SCHEMA {schema} TO {MIGRATE_READER};\n");
-    for table in MIGRATE_READER_TABLES {
+    let has_legacy_snapshots = table_exists(connection, "space_snapshots").await?;
+    for table in MIGRATE_READER_TABLES
+        .into_iter()
+        .chain(has_legacy_snapshots.then_some("space_snapshots"))
+    {
         let policy = format!("{table}_migrate_read");
         script.push_str(&format!(
             "GRANT SELECT ON {schema}.{table} TO {MIGRATE_READER};\n\
@@ -1163,7 +1165,7 @@ pub(super) async fn ensure_migrate_reader(
     Ok(())
 }
 
-fn quote_pg_identifier(identifier: &str) -> String {
+pub(super) fn quote_pg_identifier(identifier: &str) -> String {
     format!("\"{}\"", identifier.replace('"', "\"\""))
 }
 
@@ -1335,6 +1337,23 @@ async fn check_version(
 pub(super) async fn enable_space_security(
     connection: &mut PgConnection,
 ) -> Result<(), SchemaError> {
+    if table_exists(connection, "space_snapshots").await? {
+        // Drop any legacy assignment trigger on `space_snapshots` BEFORE
+        // `SPACE_SECURITY_SQL` drops `neha_assign_space_id()`, and keep forced
+        // RLS on pre-contract v36/v37 databases until `--contract` drops the
+        // retired transitional table.
+        sqlx::raw_sql(
+            "ALTER TABLE space_snapshots ENABLE ROW LEVEL SECURITY;\n\
+             ALTER TABLE space_snapshots FORCE ROW LEVEL SECURITY;\n\
+             DROP POLICY IF EXISTS neha_space_isolation ON space_snapshots;\n\
+             CREATE POLICY neha_space_isolation ON space_snapshots \
+             USING (space_id = neha_current_space_id()) \
+             WITH CHECK (space_id = neha_current_space_id());\n\
+             DROP TRIGGER IF EXISTS neha_assign_space_id ON space_snapshots;\n",
+        )
+        .execute(&mut *connection)
+        .await?;
+    }
     sqlx::raw_sql(sqlx::AssertSqlSafe(SPACE_SECURITY_SQL.as_str()))
         .execute(&mut *connection)
         .await?;
@@ -1384,10 +1403,11 @@ mod tests {
         assert!(SPACE_TABLES.contains(&"space_worker_cleanups"));
         assert!(SPACE_TABLES.contains(&"space_next_wakeups"));
         assert!(!SPACE_TABLES.contains(&"cluster_nodes"));
-        assert_eq!(&SPACE_TABLES[24..38], V37_TABLES);
-        assert_eq!(&SPACE_TABLES[38..38 + V38_TABLES.len()], V38_TABLES);
+        assert!(!SPACE_TABLES.contains(&"space_snapshots"));
+        assert_eq!(&SPACE_TABLES[23..37], V37_TABLES);
+        assert_eq!(&SPACE_TABLES[37..37 + V38_TABLES.len()], V38_TABLES);
         assert_eq!(
-            &SPACE_TABLES[38 + V38_TABLES.len()..SPACE_TABLES.len() - 1],
+            &SPACE_TABLES[37 + V38_TABLES.len()..SPACE_TABLES.len() - 1],
             V38_PROJECTION_TABLES
         );
         assert!(

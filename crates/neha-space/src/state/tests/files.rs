@@ -579,8 +579,8 @@ fn card_file_validation_uses_the_chat_scoped_composite_key() {
     base.apply(&card(chat_a, 9)).unwrap();
     base.apply(&card(chat_b, 10)).unwrap();
 
-    let snapshot = serde_cbor_2::to_vec(&base).unwrap();
-    let mut restored: State = serde_cbor_2::from_slice(&snapshot).unwrap();
+    let encoded = serde_json::to_vec(&base).unwrap();
+    let mut restored: State = serde_json::from_slice(&encoded).unwrap();
     restored.apply(&card(chat_a, 11)).unwrap();
     restored.apply(&card(chat_b, 12)).unwrap();
     assert_eq!(restored.messages_of(chat_a, None).len(), 2);

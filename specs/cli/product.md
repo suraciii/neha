@@ -716,7 +716,7 @@ Every Local Computer MUST pair again. External File-store bytes and Worker conta
 
 Expand MUST preserve every global and per-Space minimum reader version. The [Space design](../space/design.md#postgresql-expand-and-contract) owns the independent Space and Host version gates.
 
-For Space schema 38, expand MUST accept Space versions 36 through 38 and Host versions 9 through 10. It MUST install any missing schema 37 and schema 38 objects. It MUST preserve existing Spaces, snapshots, and rows.
+For Space schema 38, expand MUST accept Space versions 36 through 38 and Host versions 10 through 12. It MUST install any missing schema 37, schema 38, and Host schema 11 and 12 objects. It MUST preserve existing Spaces, rows, and any pre-contract legacy snapshot table until contract.
 
 | Space state before expand | `--expand` result | Schema 38 startup | Schema 37 rollback |
 | --- | --- | --- | --- |
@@ -724,17 +724,15 @@ For Space schema 38, expand MUST accept Space versions 36 through 38 and Host ve
 | 37/37 | Install missing objects; keep 37/37 | Accept only with schema 37 and schema 38 objects | Accept |
 | 38/38 | Install missing objects; keep 38/38 | Accept only with schema 37 and schema 38 objects | Refuse as too new |
 
-A fresh PostgreSQL baseline MUST use Space version 38 and minimum reader version 38. A schema 38 Pod MUST refuse missing schema 37 or schema 38 objects and name `migrate-schema --expand`. It MUST refuse a Space baseline older than 36 or a Host baseline older than 9 without rebasing it.
+A fresh PostgreSQL baseline MUST use Space version 38 and minimum reader version 38. A schema 38 Pod MUST refuse missing schema 37 or schema 38 objects and name `migrate-schema --expand`. It MUST refuse a Space baseline older than 36 or a Host baseline older than 10 without rebasing it.
 
-Space schema 38 `--contract` MUST refuse before database work with `v38 contract is deferred until Phase 1B snapshot retirement`. It MUST NOT change either physical version or either minimum reader version.
+`--contract` MUST accept each dimension only in a supported expanded or contracted state with all schema 37, schema 38, and Host schema 11 and 12 objects present. It MUST refuse an older physical version, missing expanded objects, or any other minimum reader version.
 
-For a future contract-ready schema, `--contract` MUST accept each dimension only at its target version and minimum reader version, or one version below both. It MUST refuse an older physical version or any other minimum reader version.
+For a gate refusal, the error MUST name the found Space and Host versions when either physical version is too old. For any other gate refusal, it MUST name `migrate-schema --expand` as the required phase.
 
-For a future gate refusal, the error MUST name the found Space and Host versions when either physical version is too old. For any other future gate refusal, it MUST name `migrate-schema --expand` as the required phase.
+Contract that advances an expanded dimension MUST refuse while an active N-1 Space Pod heartbeats. The refusal MUST name the active N-1 Cluster Pods. Host Pods do not register in `cluster_nodes`, so the Operator MUST complete their rollout before contract.
 
-A future contract that advances an expanded dimension MUST refuse while an active N-1 Space Pod heartbeats. The refusal MUST name the active N-1 Cluster Pods. Host Pods do not register in `cluster_nodes`, so the Operator MUST complete their rollout before contract.
-
-After the checks pass, a future contract MUST advance each expanded dimension to its target. It MUST set both minimum reader versions to their targets. If both dimensions are already at their targets, it MUST succeed without changing their physical versions.
+After the checks pass, contract MUST drop the retired transitional `space_snapshots` table and advance each expanded dimension and minimum reader version to its target. It MUST align each Space's `meta.min_reader_version`. When already at target versions, contract MUST drop any remaining `space_snapshots` table and succeed idempotently.
 
 `neha migrate-db --data <root> [--dry-run] [--resume]` migrates a stopped SQLite Deployment with `host/` and `spaces/<space_id>/` to PostgreSQL. It MUST refuse an old flat single-Space home and MUST NOT adopt that layout.
 

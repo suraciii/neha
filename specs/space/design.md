@@ -218,13 +218,12 @@ Only one Space process owns a Space at a time, so no authority decision is made 
 
 In Local and SQLite Standalone deployments, a start takes an exclusive lock on the Space's `<home>/space.lock` before it reads the Record. A second owner refuses while the first runs.
 
-Any deployment using PostgreSQL (Standalone or Cluster) MUST enforce single-writer ownership in PostgreSQL rather than relying only on `<home>/space.lock`. Cluster deployments coordinate Space Virtual Actors through four PostgreSQL tables:
+Any deployment using PostgreSQL (Standalone or Cluster) MUST enforce single-writer ownership in PostgreSQL rather than relying only on `<home>/space.lock`. Cluster deployments coordinate Space Virtual Actors through three PostgreSQL tables:
 
 | Table | Purpose |
 | --- | --- |
 | `cluster_nodes` | One row per Space Pod (`pod_id`, `pod_addr`, `draining`, `last_heartbeat`) |
 | `space_leases` | One row per Space (`space_id`, nullable `owner_pod_id`, monotonic `fencing_token`) |
-| `space_snapshots` | Periodic serialized projection (`space_id`, `schema_version`, `state_format_version`, `seq`, `state_blob`) |
 | `space_next_wakeups` | Earliest due Automation or expiry timestamp per Space (`space_id`, `next_due_at`) |
 
 Liveness tracks Pods rather than individual Spaces so renewals stay proportional to Pod count and never contend with per-Space write transactions. PostgreSQL `now()` is the sole clock for `cluster_nodes.last_heartbeat` and expiry checks.
@@ -232,22 +231,19 @@ Liveness tracks Pods rather than individual Spaces so renewals stay proportional
 1. Each Space Pod updates its single `cluster_nodes` row every 3 seconds; a Pod whose heartbeat is older than 15 seconds is expired.
 2. Claiming a cold or orphaned Space runs one atomic transaction verifying `owner_pod_id IS NULL` or an expired owner in `cluster_nodes`, setting `owner_pod_id`, and incrementing `fencing_token`. A draining Pod keeps ownership until it releases the Space or expires.
 3. **Watchdog self-fencing**: each Pod timestamps heartbeat send start with a monotonic clock and unloads every owned Space after 8 seconds without a successful renewal, before the 15-second expiry.
-4. **Database transaction fencing**: every mutating Space transaction MUST assert `SELECT 1 FROM space_leases WHERE space_id = $1 AND fencing_token = $2 FOR SHARE` in the same transaction. This covers `events`, `Identity`, `Vault`, `Secrets`, `Push`, `space_snapshots`, `space_next_wakeups`, and `space_leases` release.
+4. **Database transaction fencing**: every mutating Space transaction MUST assert `SELECT 1 FROM space_leases WHERE space_id = $1 AND fencing_token = $2 FOR SHARE` in the same transaction. This covers `events`, `space_entities`, projection tables, `Identity`, `Vault`, `Secrets`, `Push`, `space_next_wakeups`, and `space_leases` release.
 5. **Supervisor epoch fencing**: every Worker lifecycle mutation carries `X-Neha-Epoch: <fencing_token>`. Space disable, delete, or purge MUST atomically increment `space_leases.fencing_token` in PostgreSQL before calling the Supervisor ([Computer](../computer/design.md#lifecycle)).
 
-### Snapshots, passivation, and cold wakeups
+### Activation, passivation, and cold wakeups
 
-When activating a Space, the owner loads `space_snapshots` if the snapshot's `schema_version` is no newer than the build and `state_format_version` matches, then replays only Events after `snapshot.seq`. The owner MUST discard an incompatible snapshot and rebuild from full replay.
-
-A snapshot written during an expanded PostgreSQL rollout MUST use the physical `neha_schema.version`, not the build's target schema version. An N-1 reader MUST refuse a snapshot written at schema N.
+When activating a Space, the owner checks the durable projection marker. When `projection_seq == last_seq` and the manifest matches, the owner hydrates hot control-plane state directly from `space_entities` without replaying `events`. Otherwise, the owner rebuilds `space_entities` and projection tables from `events`.
 
 A Space updates `space_next_wakeups` durably inside every transaction that creates, updates, or fires an Automation, and whenever a waiting Run has a pending unattended request expiry.
 
 Idle passivation triggers when a Space has no connected clients, no active or queued Runs, and no online Computers for its idle window:
 
-1. Persist a fresh `space_snapshots` row under `fencing_token`.
-2. Verify `space_next_wakeups` reflects the earliest due wakeup.
-3. Unload the local runtime and set `space_leases.owner_pod_id = NULL` under `fencing_token` without deleting the row.
+1. Verify under `fencing_token` that `projection_seq == last_seq` and `space_next_wakeups` reflects the earliest due wakeup.
+2. Unload the local runtime and set `space_leases.owner_pod_id = NULL` under `fencing_token` without deleting the row.
 
 A single elected scanner polls `space_next_wakeups WHERE next_due_at <= now()` every 5 seconds and sends an internal wake request through the Gateway so cold Spaces execute due Automations and unattended request expiries on time.
 
@@ -297,7 +293,7 @@ A Space MUST then refuse `min_reader_version` newer than the build's `SCHEMA_VER
 
 A Cluster deployment MUST NOT run implicit destructive migrations on Pod boot. An upgrade MUST run expand before the rolling rollout and keep `min_reader_version` compatible with the previous build.
 
-A contract-ready upgrade MUST then run contract and raise `min_reader_version` after the rollout completes. Schema 38 stops after expand until Phase 1B enables contract.
+A contract-ready upgrade MUST then run contract and raise `min_reader_version` after the rollout completes.
 
 On `SIGTERM`, a Cluster Space Pod MUST set `cluster_nodes.draining = true`, then checkpoint, close, and release its owned Spaces at a bounded rate to avoid thundering herds.
 
@@ -562,7 +558,7 @@ Expand MUST add only backward-compatible objects. It MUST leave each physical sc
 
 Expand MUST preserve every global and per-Space minimum reader version. It MUST apply forced row-level security and configured role grants to every Space table.
 
-For Space schema 38, expand MUST accept Space versions 36 through 38 and Host versions 9 through 10. It MUST install missing schema 37 and schema 38 objects. It MUST preserve existing Spaces, snapshots, and rows.
+For Space schema 38, expand MUST accept Space versions 36 through 38 and Host versions 10 through 12. It MUST install missing schema 37 and schema 38 objects. It MUST preserve existing Spaces, rows, and any pre-contract legacy snapshot table until contract.
 
 | Space state | Schema 38 startup | Schema 37 rollback |
 | --- | --- | --- |
@@ -570,33 +566,30 @@ For Space schema 38, expand MUST accept Space versions 36 through 38 and Host ve
 | 37/37 with schema 37 and schema 38 objects | Accept | Accept |
 | 38/38 with schema 37 and schema 38 objects | Accept | Refuse as too new |
 
-A schema 38 binary MUST refuse a supported physical baseline that lacks schema 37 objects, schema 38 objects, or required projection columns. The refusal MUST name `migrate-schema --expand`. A baseline older than Space 36 or Host 9 MUST be refused without an implicit rebaseline.
+A schema 38 binary MUST refuse a supported physical baseline that lacks schema 37 objects, schema 38 objects, or required projection columns. The refusal MUST name `migrate-schema --expand`. A baseline older than Space 36 or Host 10 MUST be refused without an implicit rebaseline.
 
 After schema 38 expand, a schema 37 binary MUST remain able to start on 36/36 or 37/37. It MUST refuse 38/38 as too new.
 
-Space schema 38 `--contract` MUST refuse in every supported gate state. The refusal MUST say `v38 contract is deferred until Phase 1B snapshot retirement`. It MUST NOT change either physical version or either minimum reader version.
-
-For a future contract-ready schema version, the Space and Host minimum reader versions MUST advance independently:
+Space and Host minimum reader versions MUST advance independently during `--contract`:
 
 | Dimension | Expanded state | Contract state |
 | --- | --- | --- |
-| Space | `version = N-1`, `min_reader_version = N-1` | `version = N`, `min_reader_version = N` |
-| Host | `version = H-1`, `min_reader_version = H-1` | `version = H`, `min_reader_version = H` |
+| Space | `version = 36` or `37`, matching `min_reader_version` | `version = 38`, `min_reader_version = 38` |
+| Host | `version = 10` or `11`, matching `min_reader_version` | `version = 12`, `min_reader_version = 12` |
 
-A Space-only upgrade MUST NOT require the Host to be at H-1. A Host-only upgrade MUST NOT require the Space to be at N-1.
+A Space-only upgrade MUST NOT require the Host to be below its target. A Host-only upgrade MUST NOT require the Space to be below its target.
 
-Each Space's `meta.min_reader_version` MUST match the global Space minimum after a future contract. The N binary MUST accept an expanded N-1 physical Space baseline. After a Space expand, the real N-1 binary MUST keep its exact-version startup gate and remain able to restart during the mixed rollout.
+Each Space's `meta.min_reader_version` MUST match the global Space minimum after contract. The N binary MUST accept an expanded N-1 physical Space baseline. After a Space expand, the real N-1 binary MUST keep its exact-version startup gate and remain able to restart during the mixed rollout.
 
-A future contract MUST accept each dimension only in its expanded or contract state. It MUST refuse an older physical version or any other minimum reader version. That refusal MUST name `migrate-schema --expand` as the required phase.
+Contract MUST accept each dimension only in a supported expanded or contracted state with all schema 37, schema 38, and Host schema 11 and 12 objects present. It MUST refuse an older physical version, missing expanded objects, or any other minimum reader version. That refusal MUST name `migrate-schema --expand`.
 
-A future contract that advances an expanded dimension MUST refuse while an active N-1 Space Pod heartbeats. Host Pods do not register in `cluster_nodes`, so the Operator MUST complete the Host rollout before contract.
+Contract that advances an expanded dimension MUST refuse while an active N-1 Space Pod heartbeats. Host Pods do not register in `cluster_nodes`, so the Operator MUST complete the Host rollout before contract.
 
-After the checks pass, a future contract MUST advance each expanded dimension to its target. It MUST set both minimum reader versions to their targets. If both dimensions are already at their targets, that contract MUST succeed without changing their physical versions.
+After the checks pass, contract MUST drop the retired transitional `space_snapshots` table and advance each expanded dimension and minimum reader version to its target. If both dimensions are already at their targets, contract MUST drop any remaining `space_snapshots` table and succeed idempotently.
 
-A real N-1 binary started after a future contract MUST be refused as too new. Expand and contract MUST remain separate transactions. Schema 38 expand MUST NOT remove an old column or table.
+A real N-1 binary started after contract MUST be refused as too new. Expand and contract MUST remain separate transactions. Schema 38 expand MUST NOT remove an old column or table.
 
 ## Gaps
 
 - Version negotiation is not implemented: a Space refuses any caller that names another protocol version, so an updated client and an older Space cannot talk at all. Serving an older caller needs a negotiation path.
 - `host_config` is not implemented. Hosting reads its pairwise subject key from `host/host.key` or the `NEHA_HOST_KEY` Secret.
-- Schema 37 entity and projection writers and their watermarks are implemented. Their read paths still use the in-memory State and PostgreSQL still uses transitional versioned `space_snapshots`; reader migration and schema 38 contract remain deferred until Phase 1B.

@@ -1575,7 +1575,7 @@ async fn postgres_incremental_projection_rows_match_full_rebuild_for_complex_cor
 
 #[cfg(feature = "postgres")]
 #[tokio::test]
-async fn postgres_snapshot_tail_replay_matches_seq0_file_projections() {
+async fn postgres_multi_chat_file_projections_match_seq0_rebuild() {
     let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
         return;
     };
@@ -1599,20 +1599,9 @@ async fn postgres_snapshot_tail_replay_matches_seq0_file_projections() {
     let bot = Id::new();
     let computer = Id::new();
     let second_chat = Id::new();
-    let snapshot_seq = record.last_seq().await.unwrap();
-    let mut snapshot_state = crate::State::default();
-    assert_eq!(
-        record.replay(&mut snapshot_state).await.unwrap(),
-        snapshot_seq
-    );
-    record
-        .write_snapshot(&snapshot_state, snapshot_seq, None)
-        .await
-        .unwrap();
-    drop(snapshot_state);
 
-    // The tail moves the same File ID into a second Conversation, so both
-    // File projections have rows a snapshot-only replay would not produce.
+    // Moving the same File ID into a second Conversation ensures both File
+    // projections match a seq0 rebuild.
     projected
         .append(AppendRequest::new(
             Id::new(),
@@ -1650,7 +1639,7 @@ async fn postgres_snapshot_tail_replay_matches_seq0_file_projections() {
     let rebuilt = postgres_dump(&pool, space).await;
     assert_eq!(
         incremental, rebuilt,
-        "snapshot + tail projection rows differ from the seq0 rebuild"
+        "incremental multi-chat File projection rows differ from the seq0 rebuild"
     );
     let (snapshot_state, snapshot_seq) = crate::store::postgres::load_projection(&pool, space)
         .await
@@ -3957,45 +3946,18 @@ async fn postgres_trusted_reopen_hydrates_hot_control_state_and_wakeup_identical
     );
     assert!(hydrated.questions.contains_key(&decided_question));
     assert!(hydrated.vault_requests.contains_key(&answered_vault_req));
-    // Trusted open verifies full 55-field Hot State + WakeupState parity on PG.
+    // Trusted open verifies full Hot State + WakeupState parity on PG without snapshots.
     let reopened = ProjectedStore::open(Arc::clone(&record)).await.unwrap();
-    reopened.checkpoint().await.unwrap();
-    drop(reopened);
-    Arc::try_unwrap(record)
-        .ok()
-        .expect("record released")
-        .close()
-        .await
-        .unwrap();
-
-    // Downgrade the persisted snapshot to state_format_version 4 (pre-manifest-5)
-    // while keeping manifest 5 + space_entities intact. Reopen must discard the
-    // stale v4 snapshot and pass full Hot/Wakeup parity on the active attended Run.
-    crate::postgres::space_raw_query(
-        space,
-        "UPDATE space_snapshots SET state_format_version = 4 WHERE space_id = $1",
-    )
-    .bind(*space.as_uuid())
-    .execute(&*pool)
-    .await
-    .unwrap();
-    let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
-    let metadata = record.projection_metadata().await.unwrap();
-    assert_eq!(
-        metadata.trust(),
-        crate::projection::ProjectionTrust::Trusted
-    );
-    let reopened_after_v4 = ProjectedStore::open(Arc::clone(&record)).await.unwrap();
     assert!(
-        reopened_after_v4
+        reopened
             .shared_state()
             .read()
             .unwrap()
             .attended_runs
             .contains(&active_run)
     );
-    reopened_after_v4.checkpoint().await.unwrap();
-    drop(reopened_after_v4);
+    reopened.checkpoint().await.unwrap();
+    drop(reopened);
     Arc::try_unwrap(record)
         .ok()
         .expect("record released")

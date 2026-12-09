@@ -1647,8 +1647,8 @@ fn cross_chat_file_keys_survive_the_opposite_scope_delete() {
         8,
     ))
     .unwrap();
-    let snapshot = serde_cbor_2::to_vec(&base).unwrap();
-    let restored: State = serde_cbor_2::from_slice(&snapshot).unwrap();
+    let encoded = serde_json::to_vec(&base).unwrap();
+    let restored: State = serde_json::from_slice(&encoded).unwrap();
     assert_eq!(restored.files.len(), 2);
     assert!(restored.files.get_keyed(&(file, chat_a)).is_some());
     assert!(restored.files.get_keyed(&(file, chat_b)).is_some());

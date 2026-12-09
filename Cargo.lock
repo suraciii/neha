@@ -2607,7 +2607,6 @@ dependencies = [
  "sad-web-push",
  "semver",
  "serde",
- "serde_cbor_2",
  "serde_json",
  "serde_norway",
  "sha1 0.11.0",

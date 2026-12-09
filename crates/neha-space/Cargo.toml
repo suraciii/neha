@@ -11,7 +11,7 @@ publish.workspace = true
 # turns it on; a production build does not compile it.
 test-support = []
 # PostgreSQL is opt-in so Local desktop builds keep zero PostgreSQL dependencies.
-postgres = ["sqlx/postgres", "sqlx/uuid", "dep:uuid", "dep:serde_cbor_2"]
+postgres = ["sqlx/postgres", "sqlx/uuid", "dep:uuid"]
 
 [dependencies]
 aho-corasick.workspace = true
@@ -21,7 +21,6 @@ argon2 = "0.6"
 axum = { version = "0.8", features = ["http1", "json", "tokio", "ws"] }
 base64 = "0.23"
 bytes = "1"
-serde_cbor_2 = { version = "0.13", optional = true }
 data-encoding = "2"
 hmac = "0.13"
 eventsource-stream = "0.2"
