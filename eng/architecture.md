@@ -17,7 +17,7 @@ Neha is one Rust codebase that runs in several forms. A Deployment has one Contr
 | Worker | One process per Hosted Computer in a Docker container (Local Space with the local Supervisor, or Standalone) or Kubernetes Pod (Cluster) | An outbound Computer channel it initiates |
 | Hosted Deployment | A Control Plane and its Space runtimes on a server (Standalone) or Kubernetes cluster (Cluster) | Direct proxy (Standalone) or Deployment-aware Gateway (Cluster) |
 | Gateway | A stateless HTTP and WebSocket routing proxy in a Cluster deployment (`neha-gateway`) | Routes Control Plane traffic to stateless host handlers and Space traffic to each Space's owner Pod |
-| Supervisor | An internal control process for Docker (`neha-supervisor-docker` via `neha supervisor` for a Local Space, or Standalone) or Kubernetes via `kube-rs` (Cluster) | Internal HTTP from a Space; never public |
+| Supervisor | An internal control process for Docker (`neha-supervisor-docker` via `neha supervisor` for Local and Standalone deployments) or Kubernetes via `kube-rs` (Cluster) | Internal HTTP from a Space; never public |
 
 A Deployment runs in one of three topologies: **Local** (personal computer), **Standalone** (single host, native or Docker Compose), or **Cluster** (multi-node Kubernetes high availability). Every topology has one Control Plane and one or more Spaces.
 
@@ -28,7 +28,7 @@ SingleOrigin uses one Host Session cookie for the Control Plane and the default 
 | Topology | Control Plane database | Space database and store | Keys | Single-writer ownership | Worker runtime |
 | --- | --- | --- | --- | --- | --- |
 | Local | SQLite under `$NEHA_HOME/host/` | One SQLite database under each `$NEHA_HOME/spaces/<space_id>/`; local directory or S3 for bytes | One master key per Space | Space file lock; one process serves the Control Plane | Process-local (`bubblewrap`) or optional local Docker Supervisor (`neha-supervisor-docker`) |
-| Standalone | SQLite under the Deployment root, or PostgreSQL | One database per Space; local directory or S3 for bytes | One master key per Space, optionally KEK-sealed | Each Space's file lock or PostgreSQL lease | Process-local (`bubblewrap`) or Docker Supervisor ([Container deployment](container-deployment.md)) |
+| Standalone | SQLite under the Deployment root, or PostgreSQL | One database per Space; local directory or S3 for bytes | One master key per Space, optionally KEK-sealed | Each Space's file lock or PostgreSQL lease | Process-local (`bubblewrap`) or Docker Supervisor (`neha-supervisor-docker`, [Container deployment](container-deployment.md)) |
 | Cluster | PostgreSQL (mandatory) | PostgreSQL and S3 (mandatory) | One master key per Space, KEK-sealed | PostgreSQL Space leases with fencing | Kubernetes Supervisor (`kube-rs`) |
 
 [Space](../specs/space/product.md) states deployment behavior, [Space design](../specs/space/design.md) states storage, leasing, and Cluster routing contracts, and [Computer design](../specs/computer/design.md) states Worker lifecycle and isolation contracts.
@@ -136,7 +136,7 @@ crates/
   neha-loop/      the built-in Bot loop
   neha-space/     the server: HTTP, command surface, storage, MCP client
   neha-gateway/   stateless Cluster HTTP and WebSocket router
-  neha-supervisor-docker/  local Docker Worker lifecycle Supervisor for Local Spaces
+  neha-supervisor-docker/  Docker Worker lifecycle Supervisor (Local and Standalone)
   neha-supervisor-k8s/     Kubernetes Worker lifecycle Supervisor
   neha-computer/  the resident Computer
   neha-app/       the `neha` binary: serve, computer, supervisor, and the CLI subcommands
@@ -145,14 +145,14 @@ apps/
   desktop/        the Electron shell, outside the core workspace
   android/        the Capacitor shell, outside the core workspace
 ui/               the Solid client shared by Web, desktop, and Android, outside the core workspace
-deploy/           the container deployment: the Compose file, images, and the Supervisor
+deploy/           the container and Cluster deployments: Compose files, Dockerfiles, and Kubernetes manifests
 docs/             user-facing guidance
 eng/              engineering practices
 scripts/          verification tools
 specs/            product contracts
 ```
 
-The repository root is a virtual manifest: the root `Cargo.toml` declares the members and the shared settings, and each crate lives under `crates/`. `just ci` covers the core workspace, the browser client, the desktop shell, and the Supervisor; the Android shell has its own recipes.
+The repository root is a virtual manifest: the root `Cargo.toml` declares the members and the shared settings, and each crate lives under `crates/`. `just ci` covers the core workspace, the browser client, the desktop shell, and the deployment checks; the Android shell has its own recipes.
 
 The Android shell keeps the Capacitor bridge on its bundled address and error pages. The Space is user-supplied content and runs in a plain `WebView` with no JavaScript interface; the two share Android's cookie jar, and a provider sign-in gets one temporary plain `WebView` so its bind nonce and callback stay in one browser. This is the shell's native security boundary, not a UI preference.
 
@@ -176,7 +176,7 @@ Shared dependency versions are declared once in the root `[workspace.dependencie
 
 ## Container and Cluster deployment
 
-A Standalone Hosted Deployment can run in Docker containers on one host. A Space container keeps no bwrap and no Docker socket; a Docker Supervisor creates one Worker per Hosted Computer, and each connects out over the Computer channel. [Container deployment](container-deployment.md) states the Standalone Docker topology, trust boundaries, storage, and lifecycle.
+A Standalone Hosted Deployment can run in Docker containers on one host. A Space container keeps no bwrap and no Docker socket; the Rust Docker Supervisor (`neha-supervisor-docker` via `neha supervisor --mode standalone`) creates one Worker per Hosted Computer, and each connects out over the Computer channel. [Container deployment](container-deployment.md) states the Standalone Docker topology, trust boundaries, storage, and lifecycle.
 
 A Cluster Hosted Deployment runs its Control Plane and partitioned single-writer Space Virtual Actors behind `neha-gateway`, backed by PostgreSQL, S3, a deployment KEK, and a `kube-rs` Supervisor managing Workers in an isolated namespace. [Space](../specs/space/design.md#cluster-routing) and [Computer](../specs/computer/design.md#lifecycle) state the Cluster contracts. A Local Space may optionally pair with its own local Docker Supervisor (`neha-supervisor-docker`) to run isolated Hosted Computer Workers on the User's machine, while a Local Computer always stays outside containerized shapes.
 

@@ -152,9 +152,8 @@ checks-android: android-lint check-android-release
 # The gate's fast half; none of it starts the sandbox or the S3 store.
 checks: checks-docs checks-rust ui-check desktop-check checks-android test-deploy
 
-# Check the container deployment's Supervisor request construction.
+# Check the container and Cluster deployment manifests and scripts.
 test-deploy:
-    cd deploy/supervisor && python3 -m unittest -v test_supervisor.py
     python3 -m unittest discover -s deploy/tests -v
     python3 deploy/k8s/tests/audit.py
     bash deploy/k8s/tests/smoke-safety.sh

@@ -11,7 +11,7 @@ This repository holds the product contracts, the engineering practices, and the 
 | `crates/` | The core Rust workspace; [Architecture](eng/architecture.md#repository-layout) states what each crate owns |
 | `apps/` | The Electron desktop shell and the Capacitor Android shell; both are outside the core Rust workspace |
 | `ui/` | The Solid browser client the Space serves |
-| `deploy/` | The container deployment: the Compose file, images, and the Supervisor |
+| `deploy/` | The container and Cluster deployments: Compose files, Dockerfiles, and Kubernetes manifests |
 | `specs/` | Product contracts: observable behavior, boundaries, invariants |
 | `docs/` | User-facing guidance |
 | `eng/` | Engineering practices |

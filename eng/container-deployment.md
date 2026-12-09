@@ -160,13 +160,13 @@ workers      created by the Supervisor, not fixed Compose services
 
 The images are built from one checkout:
 
-- `deploy/space.Dockerfile` builds the Rust binary and the browser client; the Space image runs as UID 10001.
+- `deploy/space.Dockerfile` (default `space` stage) builds the Rust binary and the browser client; the Space image runs as UID 10001.
+- `deploy/space.Dockerfile` (`--target supervisor`) packages only the `neha` binary (`neha supervisor --mode standalone`, backed by `neha-supervisor-docker`) without the browser client; it runs as `root` for Docker socket and Workspace management.
 - `deploy/worker.Dockerfile` builds the same Rust binary, the worker's shell tools, and the desktop programs a screen needs (`Xvnc`, `openbox`, `chromium`, CJK fonts); the worker image runs as UID 10001.
-- `deploy/supervisor/Dockerfile` packages the Python Supervisor.
 
 Images are built locally for the first deployment. Publishing them to a registry is a release step; the names in `deploy/.env.example` are local tags.
 
-The Supervisor's Docker API client uses `/var/run/docker.sock` and API version `v1.43`. It validates Computer ids, requires a Workspace path under the deployment data directory, and returns only after Docker accepted the operation. Docker reset is synchronous: `POST /v1/workers/{id}/reset` returns `204` after the clear, and `GET /v1/workers/{id}/reset` reports `complete`.
+The Supervisor (`neha-supervisor-docker`, invoked as `neha supervisor --mode standalone`) uses `/var/run/docker.sock` with API version `v1.43` for host bind mounts and `v1.45` for shared named-volume `Subpath` mounts. It validates Computer ids, requires a Workspace path under the deployment data directory, and returns only after Docker accepted the operation. Docker reset clears the Workspace synchronously: `POST /v1/workers/{id}/reset` returns `202` with the reset generation after the clear, and `GET /v1/workers/{id}/reset` reports `complete`.
 
 ## Non-goals
 

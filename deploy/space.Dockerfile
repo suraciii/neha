@@ -7,6 +7,17 @@ COPY apps ./apps
 # Cluster images need the optional PostgreSQL and Gateway roles.
 RUN cargo build --locked --release -p neha-app --bin neha --features postgres
 
+FROM debian:bookworm-slim AS supervisor
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=rust-build /src/target/release/neha /usr/local/bin/neha
+# The Docker socket is root-owned and Workspace management needs `fchown` to
+# UID/GID 10001; the Supervisor publishes no port and stays on internal networks.
+USER root
+EXPOSE 8787
+ENTRYPOINT ["neha", "supervisor", "--mode", "standalone"]
+
 FROM node:24-bookworm-slim AS ui-build
 WORKDIR /src/ui
 RUN corepack enable && corepack prepare pnpm@11.21.0 --activate
@@ -15,7 +26,7 @@ RUN pnpm install --frozen-lockfile
 COPY ui ./
 RUN pnpm run build
 
-FROM debian:bookworm-slim
+FROM debian:bookworm-slim AS space
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates \
     && rm -rf /var/lib/apt/lists/* \
