@@ -1271,31 +1271,42 @@
   .chat__bubble-row {
     position: relative;
     display: flex;
-    flex-direction: column;
-    align-items: flex-start;
+    flex-direction: row;
+    align-items: flex-end;
+    justify-content: flex-start;
+    gap: 6px;
     width: 100%;
     min-width: 0;
   }
 
   .chat__turn--user .chat__bubble-row {
-    align-items: flex-end;
+    justify-content: flex-end;
   }
 
-  /* Quiet action strip for Bot turns (Copy + opt-in Run details): floats in the
-   empty trailing margin beside the bubble on wide columns without shifting row
-   height or covering Cards below, matching Grok Bot's subtle turn controls. */
+  /* Quiet action strip for Bot turns (Copy + opt-in Run details): rides in the
+   row right beside the bubble's bottom-trailing edge on wide columns so it
+   never floats across empty space on short replies, stays shorter than a single
+   bubble line, and reveals with opacity only so hover or focus never shifts
+   row geometry. */
 
   .chat__bot-actions {
-    position: absolute;
-    right: 0;
-    bottom: 0;
+    flex: none;
     display: inline-flex;
     align-items: center;
     gap: 4px;
     opacity: 0;
     pointer-events: none;
     transition: opacity 140ms var(--ease-soft);
-    z-index: 1;
+  }
+
+  /* A Card-only Bot turn (for example a Question Card or a textless Page/App
+   Card) draws no bubble; keep its opt-in Run entry out of vertical flow on
+   wide columns so the hidden control never reserves blank height above the
+   Card. */
+  :where(.chat__bubble-row:not(:has(.chat__bubble))) .chat__bot-actions {
+    position: absolute;
+    inset-inline-end: 0;
+    bottom: 0;
   }
 
   .chat__turn:hover .chat__bot-actions,
@@ -1363,9 +1374,14 @@
   }
 
   @container (max-width: 680px) {
+    .chat__bubble-row:has(.chat__run-entry) {
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 2px;
+    }
+
     .chat__bot-actions:has(.chat__run-entry) {
       position: static;
-      margin-top: 2px;
       opacity: 1;
       pointer-events: auto;
     }
@@ -1377,9 +1393,18 @@
   }
 
   @container (max-width: 600px) {
+    .chat__bubble-row {
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 2px;
+    }
+
+    .chat__turn--user .chat__bubble-row {
+      align-items: flex-end;
+    }
+
     .chat__bot-actions {
       position: static;
-      margin-top: 2px;
       opacity: 1;
       pointer-events: auto;
     }
@@ -2032,6 +2057,16 @@
 
     .chat__panel-toggle {
       display: none;
+    }
+
+    .chat__bubble-row {
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 2px;
+    }
+
+    .chat__turn--user .chat__bubble-row {
+      align-items: flex-end;
     }
 
     .chat__bot-actions {
