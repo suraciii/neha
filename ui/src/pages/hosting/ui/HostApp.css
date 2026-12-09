@@ -242,10 +242,38 @@
 
   .host__section-head {
     display: flex;
-    align-items: baseline;
+    align-items: center;
     justify-content: space-between;
     gap: 12px;
     flex-wrap: wrap;
+  }
+
+  .host__spaces-head {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: var(--sp-3);
+  }
+
+  .host__spaces-title {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: var(--sp-1) var(--sp-3);
+  }
+
+  .host__spaces-actions {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--sp-2);
+  }
+
+  .host__spaces-actions .btn[aria-expanded="true"] {
+    border-color: var(--line-strong);
+    background: var(--sunken);
+    color: var(--ink);
   }
 
   /* Email verification is an inline Account task on Your Spaces, not a card
@@ -387,8 +415,7 @@
     gap: var(--sp-3);
   }
 
-  .host__operator h2,
-  .host__invitations-head h3 {
+  .host__operator h2 {
     margin: 0;
     font-size: var(--text-title);
     font-weight: 600;
@@ -544,14 +571,6 @@
     min-width: 0;
     font-family: var(--font-mono);
     font-size: var(--text-sm);
-  }
-
-  .host__invitations-head {
-    display: flex;
-    align-items: baseline;
-    justify-content: space-between;
-    gap: var(--sp-3);
-    margin-top: var(--sp-2);
   }
 
   .host__invitations {

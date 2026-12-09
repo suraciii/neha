@@ -1,10 +1,10 @@
 //! The signed-in Host home: email verification, Space cards, joining another
 //! Space, and creation.
 
-import type { JSX } from "@solidjs/web";
-import { createSignal, For, Show } from "solid-js";
+import { createEffect, createSignal, For, Show } from "solid-js";
 import { t } from "@/shared/i18n";
 import { readInvitationLink } from "@/shared/lib/domain";
+import { openShortcutLayer } from "@/shared/lib/shortcuts";
 import ActionMenu, { type ActionMenuItem } from "@/shared/ui/ActionMenu";
 import type { Account, Space } from "../model/hostTypes";
 
@@ -53,7 +53,7 @@ export interface SpacesHomeActions {
   /** From HostApp's ownsSpace predicate. */
   ownsSpace: (space: Space) => boolean;
   /** From HostApp's create handler. */
-  create: (event: SubmitEvent) => void;
+  create: (event: SubmitEvent) => Promise<boolean>;
   /** From HostApp's rename handler. */
   rename: (space: Space) => void;
   /** From HostApp's submitRename handler. */
@@ -84,10 +84,8 @@ export interface SpacesHomeProps {
   state: SpacesHomeState;
   /** Callbacks keep their original identities and invocation timing. */
   actions: SpacesHomeActions;
-  /** The three focus and selection refs owned by HostApp. */
+  /** The focus and selection refs owned by HostApp. */
   refs: SpacesHomeRefs;
-  /** The Operator invitation slot supplied by HostApp. */
-  invitationControls: () => JSX.Element;
   /** From HostApp's configured deployment domain. */
   domain: string;
   /** From HostApp's deployment origin, which an invitation must belong to. */
@@ -98,12 +96,27 @@ export default function SpacesHome(props: SpacesHomeProps) {
   const menuTriggers = new Map<string, HTMLButtonElement>();
   const [joinDraft, setJoinDraft] = createSignal("");
   const [joinError, setJoinError] = createSignal<string | null>(null);
+  const [panelChoice, setPanelChoice] = createSignal<"join" | "create" | null>(null);
+  let headingElement: HTMLHeadingElement | undefined;
+  let joinTrigger: HTMLButtonElement | undefined;
+  let createTrigger: HTMLButtonElement | undefined;
+  let joinInput: HTMLInputElement | undefined;
+  let createNameInput: HTMLInputElement | undefined;
 
   // A quota names how many Spaces the Account may own in all, so a full quota
-  // is the count already owned. The create form appears only when a create can
-  // succeed; the two refused states say why in one quiet line.
+  // is the count already owned. The create action appears only when a create
+  // can succeed; the two refused states say why in one quiet line.
   const quota = () => props.state.account?.space_quota ?? 0;
   const canCreate = () => quota() > 0 && props.state.ownedSpaceCount < quota();
+  const openPanel = (): "join" | "create" | null => {
+    const choice = panelChoice();
+    if (choice === "create") {
+      return canCreate() ? "create" : props.state.spaces.length === 0 ? "join" : null;
+    }
+    if (choice === "join") return "join";
+    if (props.state.spaces.length === 0) return canCreate() ? "create" : "join";
+    return null;
+  };
   const createNote = () =>
     quota() === 0
       ? t("host.spaces.quotaZero")
@@ -111,6 +124,40 @@ export default function SpacesHome(props: SpacesHomeProps) {
           used: props.state.ownedSpaceCount,
           total: quota(),
         });
+
+  function closePanel(restoreTo?: HTMLButtonElement) {
+    setPanelChoice(null);
+    if (restoreTo) queueMicrotask(() => restoreTo.focus());
+  }
+
+  function togglePanel(target: "join" | "create") {
+    if (openPanel() === target) {
+      if (props.state.spaces.length === 0) return;
+      closePanel(target === "join" ? joinTrigger : createTrigger);
+      return;
+    }
+    setPanelChoice(target);
+    if (target === "join") queueMicrotask(() => joinInput?.focus());
+    if (target === "create") queueMicrotask(() => createNameInput?.focus());
+  }
+
+  createEffect(
+    () => (props.state.spaces.length > 0 ? openPanel() : null),
+    (panel) => {
+      if (panel === null) return;
+      return openShortcutLayer({
+        id: `host-${panel}-space-panel`,
+        close: () => closePanel(panel === "join" ? joinTrigger : createTrigger),
+      });
+    },
+  );
+
+  async function submitCreate(event: SubmitEvent) {
+    if (await props.actions.create(event)) {
+      setPanelChoice(null);
+      queueMicrotask(() => headingElement?.focus());
+    }
+  }
   const joinDomain = () => {
     try {
       return new URL(props.origin).host;
@@ -161,21 +208,57 @@ export default function SpacesHome(props: SpacesHomeProps) {
   return (
     <>
       <section class="host__section">
-        <div class="host__section-head">
-          <h1
-            ref={(element) => {
-              props.refs.setSpacesHeading(element);
-            }}
-            tabindex="-1"
-          >
-            {t("host.spaces.title")}
-          </h1>
-          <span class="host__muted">
-            {t("host.spaces.quota", {
-              used: props.state.ownedSpaceCount,
-              total: props.state.account?.space_quota ?? 0,
-            })}
-          </span>
+        <div class="host__spaces-head">
+          <div class="host__spaces-title">
+            <h1
+              ref={(element) => {
+                headingElement = element;
+                props.refs.setSpacesHeading(element);
+              }}
+              tabindex="-1"
+            >
+              {t("host.spaces.title")}
+            </h1>
+            <span class="host__muted">
+              {t("host.spaces.quota", {
+                used: props.state.ownedSpaceCount,
+                total: props.state.account?.space_quota ?? 0,
+              })}
+            </span>
+          </div>
+          <div class="host__spaces-actions">
+            <Show when={props.state.account?.is_operator}>
+              <a class="btn btn--quiet" href="/admin">
+                {t("host.admin.title")}
+              </a>
+            </Show>
+            <button
+              ref={(element) => {
+                joinTrigger = element;
+              }}
+              class="btn btn--quiet"
+              type="button"
+              aria-expanded={openPanel() === "join" ? "true" : "false"}
+              aria-controls={openPanel() === "join" ? "host-join-space-panel" : undefined}
+              onClick={() => togglePanel("join")}
+            >
+              {t("host.spaces.joinTitle")}
+            </button>
+            <Show when={canCreate()}>
+              <button
+                ref={(element) => {
+                  createTrigger = element;
+                }}
+                class="btn btn--quiet"
+                type="button"
+                aria-expanded={openPanel() === "create" ? "true" : "false"}
+                aria-controls={openPanel() === "create" ? "host-create-space-panel" : undefined}
+                onClick={() => togglePanel("create")}
+              >
+                {t("host.create.title")}
+              </button>
+            </Show>
+          </div>
         </div>
         <Show when={props.state.emailVerification && props.state.account?.email_verified === false}>
           <section
@@ -267,6 +350,109 @@ export default function SpacesHome(props: SpacesHomeProps) {
             </Show>
           </section>
         </Show>
+        <Show when={openPanel() === "join"}>
+          <section
+            id="host-join-space-panel"
+            class="host__card host__join-space"
+            aria-labelledby="host-join-space-title"
+          >
+            <div class="host__section-head">
+              <h2 id="host-join-space-title">{t("host.spaces.joinTitle")}</h2>
+              <Show when={props.state.spaces.length > 0}>
+                <button
+                  class="btn btn--quiet"
+                  type="button"
+                  onClick={() => closePanel(joinTrigger)}
+                >
+                  {t("common.cancel")}
+                </button>
+              </Show>
+            </div>
+            <p class="host__muted">{t("host.spaces.joinHint")}</p>
+            <form class="host__join-form" onSubmit={join}>
+              <label class="field">
+                <span class="field__label">{t("host.spaces.joinLabel")}</span>
+                <input
+                  ref={(element) => {
+                    joinInput = element;
+                  }}
+                  class="input"
+                  name="invitation_link"
+                  inputmode="url"
+                  autocomplete="off"
+                  spellcheck={false}
+                  placeholder={t("host.spaces.joinPlaceholder")}
+                  value={joinDraft()}
+                  aria-invalid={joinError() === null ? undefined : "true"}
+                  aria-describedby={joinError() === null ? undefined : "host-join-space-error"}
+                  onInput={(event) => {
+                    setJoinDraft(event.currentTarget.value);
+                    setJoinError(null);
+                  }}
+                />
+              </label>
+              <button class="btn btn--primary" type="submit" disabled={props.state.busy}>
+                {t("host.spaces.joinAction")}
+              </button>
+            </form>
+            <Show when={joinError()}>
+              <p class="form__error" id="host-join-space-error" role="alert">
+                {joinError()}
+              </p>
+            </Show>
+          </section>
+        </Show>
+
+        <Show when={openPanel() === "create"}>
+          <section
+            id="host-create-space-panel"
+            class="host__card host__create"
+            aria-labelledby="host-create-space-title"
+          >
+            <div class="host__section-head">
+              <h2 id="host-create-space-title">{t("host.create.title")}</h2>
+              <Show when={props.state.spaces.length > 0}>
+                <button
+                  class="btn btn--quiet"
+                  type="button"
+                  onClick={() => closePanel(createTrigger)}
+                >
+                  {t("common.cancel")}
+                </button>
+              </Show>
+            </div>
+            <p class="host__muted">{t("host.create.hint")}</p>
+            <form onSubmit={(event) => void submitCreate(event)}>
+              <label class="field">
+                <span class="field__label">{t("host.create.name")}</span>
+                <input
+                  ref={(element) => {
+                    createNameInput = element;
+                  }}
+                  class="input"
+                  value={props.state.spaceName}
+                  onInput={(event) => props.actions.setSpaceName(event.currentTarget.value)}
+                  placeholder={t("host.create.name_hint")}
+                  required
+                />
+              </label>
+              <label class="field">
+                <span class="field__label">{t("host.create.address")}</span>
+                <input
+                  class="input"
+                  value={props.state.spaceAddress}
+                  onInput={(event) => props.actions.setSpaceAddress(event.currentTarget.value)}
+                  placeholder={t("host.create.address_hint")}
+                  pattern="[a-z0-9][a-z0-9-]*[a-z0-9]"
+                />
+              </label>
+              <button class="btn btn--primary" type="submit" disabled={props.state.busy}>
+                {props.state.busy ? t("host.working") : t("host.create.action")}
+              </button>
+            </form>
+          </section>
+        </Show>
+
         <Show
           when={props.state.spaces.length > 0}
           fallback={
@@ -361,93 +547,10 @@ export default function SpacesHome(props: SpacesHomeProps) {
             </For>
           </ul>
         </Show>
-      </section>
-
-      <section class="host__card host__join-space" aria-labelledby="host-join-space-title">
-        <h2 id="host-join-space-title">{t("host.spaces.joinTitle")}</h2>
-        <p class="host__muted">{t("host.spaces.joinHint")}</p>
-        <form class="host__join-form" onSubmit={join}>
-          <label class="field">
-            <span class="field__label">{t("host.spaces.joinLabel")}</span>
-            <input
-              class="input"
-              name="invitation_link"
-              inputmode="url"
-              autocomplete="off"
-              spellcheck={false}
-              placeholder={t("host.spaces.joinPlaceholder")}
-              value={joinDraft()}
-              aria-invalid={joinError() === null ? undefined : "true"}
-              aria-describedby={joinError() === null ? undefined : "host-join-space-error"}
-              onInput={(event) => {
-                setJoinDraft(event.currentTarget.value);
-                setJoinError(null);
-              }}
-            />
-          </label>
-          <button class="btn btn--primary" type="submit" disabled={props.state.busy}>
-            {t("host.spaces.joinAction")}
-          </button>
-        </form>
-        <Show when={joinError()}>
-          <p class="form__error" id="host-join-space-error" role="alert">
-            {joinError()}
-          </p>
+        <Show when={!canCreate()}>
+          <p class="host__muted">{createNote()}</p>
         </Show>
       </section>
-
-      <Show
-        when={canCreate()}
-        fallback={
-          <section class="host__card host__create">
-            <h2>{t("host.create.title")}</h2>
-            <p class="host__muted">{createNote()}</p>
-          </section>
-        }
-      >
-        <section class="host__card host__create">
-          <h2>{t("host.create.title")}</h2>
-          <p class="host__muted">{t("host.create.hint")}</p>
-          <form onSubmit={props.actions.create}>
-            <label class="field">
-              <span class="field__label">{t("host.create.name")}</span>
-              <input
-                class="input"
-                value={props.state.spaceName}
-                onInput={(event) => props.actions.setSpaceName(event.currentTarget.value)}
-                placeholder={t("host.create.name_hint")}
-                required
-              />
-            </label>
-            <label class="field">
-              <span class="field__label">{t("host.create.address")}</span>
-              <input
-                class="input"
-                value={props.state.spaceAddress}
-                onInput={(event) => props.actions.setSpaceAddress(event.currentTarget.value)}
-                placeholder={t("host.create.address_hint")}
-                pattern="[a-z0-9][a-z0-9-]*[a-z0-9]"
-              />
-            </label>
-            <button class="btn btn--primary" type="submit" disabled={props.state.busy}>
-              {props.state.busy ? t("host.working") : t("host.create.action")}
-            </button>
-          </form>
-        </section>
-      </Show>
-
-      <Show when={props.state.account?.is_operator}>
-        <section class="host__section host__operator" aria-labelledby="host-operator-title">
-          <div class="host__section-head">
-            <h2 id="host-operator-title">{t("host.operator.title")}</h2>
-            <a class="btn btn--quiet" href="/admin">
-              {t("host.admin.title")}
-            </a>
-          </div>
-          <p class="host__muted">{t("host.operator.hint")}</p>
-          {props.invitationControls()}
-        </section>
-      </Show>
     </>
   );
 }

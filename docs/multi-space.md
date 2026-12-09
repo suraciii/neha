@@ -296,8 +296,8 @@ fifteen minutes is refused. A sender that is unreachable may delay a code.
 
 ## Account invitations
 
-An Operator makes an Account invitation from the Operator panel on the root
-page or with `neha operator invite`. The invitation carries a Space quota and
+An Operator makes an Account invitation from **Admin → Invitations** (`/admin`)
+or with `neha operator invite`. The invitation carries a Space quota and
 opens at `/invite#<token>`. It lasts seven days and may be revoked until used.
 
 A new Account redeems the invitation at that page: it chooses an email,

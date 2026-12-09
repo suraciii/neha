@@ -342,8 +342,9 @@ export default function HostApp() {
   async function loadAccountData(value: Account, availableSpaces?: Space[]) {
     if (availableSpaces !== undefined) setSpaces(availableSpaces);
     const requests = availableSpaces === undefined ? [loadSpaces()] : [];
-    if (value.is_operator) requests.push(loadInvitations());
-    if (admin() && value.is_operator) requests.push(loadAdminAccounts(), loadAdminSpaces());
+    if (admin() && value.is_operator) {
+      requests.push(loadInvitations(), loadAdminAccounts(), loadAdminSpaces());
+    }
     await Promise.all(requests);
   }
 
@@ -539,9 +540,8 @@ export default function HostApp() {
     }
   }
 
-  const invitationControls = (showListHeading: boolean) => (
+  const invitationControls = () => (
     <OperatorInvitationControls
-      showListHeading={showListHeading}
       busy={busy()}
       invitationQuota={invitationQuota()}
       setInvitationQuota={setInvitationQuota}
@@ -829,7 +829,6 @@ export default function HostApp() {
                       emailCodeInput = element;
                     },
                   }}
-                  invitationControls={() => invitationControls(true)}
                   domain={known().domain ?? ""}
                   origin={known().origin ?? known().root_origin}
                 />

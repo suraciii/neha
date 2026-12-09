@@ -36,11 +36,13 @@ The Space entry point serves the browser client. In a SingleOrigin Deployment, t
 
 A multi-Space Deployment serves its root domain for sign-in, the **Your Spaces** view, Account security, and Operator controls, sharing authentication and Account security components with the Space entry point. In **Your Spaces**, an Account lists the Spaces it belongs to and creates, renames, opens, joins, or manages them.
 
-Every signed-in Account sees **Join a Space** on Your Spaces, whatever its Space quota and however many Spaces it belongs to. The field takes a Space invitation link (`/space-invite#<token>`) or Account invitation link (`/invite#<token>`) from that Deployment and accepts the relative path alone.
+Every signed-in Account sees **Join a Space** in the Your Spaces header. Opening it reveals an inline field for a Space (`/space-invite#<token>`) or Account (`/invite#<token>`) invitation link, accepting the relative path alone. It opens automatically when the Account has no Spaces and no create quota.
 
 An accepted link opens its invitation view in place, without reloading. Any other address shows one line saying where an invitation comes from and stays on the view.
 
-**Make a Space** appears only while the Account's Space quota has room. An Account with no quota reads one quiet line instead of a form that would be refused, and so does an Account that has used its whole quota; both point to **Join a Space** or deleting a Space.
+**Make a Space** appears in the Your Spaces header while the Account's quota has room. It opens automatically when the Account has no Spaces, and otherwise stays collapsed until requested so the Space list leads.
+
+An Account with no quota or a full quota reads one quiet line instead of a form that would be refused. Both point to **Join a Space** or deleting a Space.
 
 Your Spaces lists only opening, renaming, deleting, and leaving Spaces. Members and Invitations live in each Space's Settings for every Deployment.
 
@@ -56,7 +58,7 @@ The window title names the Space: `{name} — Neha`, and `({n}) {name} — Neha`
 
 A Subdomain Space with no Session sends the browser to the root `/login`, naming that Space. After sign-in, the root returns the browser to that Space without another choice. A failed return shows an error and stops.
 
-An Operator sees an Operator panel on the multi-Space Deployment view. It makes Account invitations with a Space quota, shows each Account invitation's state, and revokes a pending one. An Account opens `/invite#<token>` to create an Account with that quota or accept it as the signed-in Account.
+An Operator sees an **Admin** link in the Your Spaces header leading to `/admin`. There the Invitations tab manages registration admission and Account invitations with a Space quota, shows each Account invitation's state, and revokes a pending one. An Account opens `/invite#<token>` to create an Account with that quota or accept it as the signed-in Account.
 
 When the Deployment sends email, the invitation view asks for a six-digit code before creating the Account. A signed-in Account whose email is unverified sees a prompt to verify it before password reset.
 

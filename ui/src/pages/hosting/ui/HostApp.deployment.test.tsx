@@ -315,6 +315,20 @@ function mockHostApi(options: {
         consumed: options.consumed ?? true,
       });
     }
+    if (path === "/api/host/spaces" && method === "POST") {
+      const body = JSON.parse(String(init?.body)) as { name: string; address?: string };
+      const created: TestAdminSpace = {
+        id: `space-${spaces.length + 1}`,
+        owner_account_id: account?.id ?? "",
+        address: body.address || body.name.toLowerCase(),
+        name: body.name,
+        owner_email: account?.email ?? "",
+        status: "active",
+        role: "owner",
+      };
+      spaces = [...spaces, created];
+      return answer(created);
+    }
     if (path === "/api/host/spaces") return answer({ spaces });
     if (path.startsWith("/api/host/spaces/") && path.endsWith("/enter") && method === "POST") {
       if (options.spaceEnterFailure) throw options.spaceEnterFailure;
@@ -1505,7 +1519,7 @@ describe("HostApp Space return", () => {
       fetchSpy.mock.calls.some(([url]) => String(url) === "/api/host/spaces/space-1/enter"),
     ).toBe(false);
     expect(fetchSpy).toHaveBeenCalledWith(
-      "/api/host/invitations",
+      "/api/host/spaces",
       expect.objectContaining({ method: "GET" }),
     );
   });
@@ -2041,16 +2055,20 @@ describe("HostApp administration", () => {
     expect(buttonByText(view.container, "Restore")).toBeUndefined();
   });
 
-  it("keeps invitation management on Your Spaces and links to Admin", async () => {
-    mockHostApi({ account: operator, quota: 1 });
+  it("links Operators to Admin from the Your Spaces header without duplicating invitations", async () => {
+    const fetchSpy = mockHostApi({ account: operator, quota: 1 });
     const view = render(() => <HostApp />);
 
-    await waitFor(() => expect(view.container.textContent).toContain("Generate invitation"));
+    await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
     const admin = required(
       view.container.querySelector('a[href="/admin"]'),
       "the Admin link is missing",
     );
     expect(admin.textContent?.trim()).toBe("Admin");
+    expect(view.container.textContent).not.toContain("Generate invitation");
+    expect(fetchSpy.mock.calls.some(([url]) => String(url) === "/api/host/invitations")).toBe(
+      false,
+    );
   });
 
   it("manages Deployment Models pricing, publishing, and global pause in Admin", async () => {
@@ -2182,18 +2200,28 @@ describe("HostApp joining a Space from Your Spaces", () => {
     status: "active",
   };
 
+  function openJoinPanel(view: ReturnType<typeof render>) {
+    if (view.container.querySelector('input[name="invitation_link"]') !== null) return;
+    const trigger = required(
+      buttonByText(view.container, "Join a Space"),
+      "the Join a Space trigger is missing",
+    );
+    flush(() => fireEvent.click(trigger));
+  }
+
   function joinField(view: ReturnType<typeof render>): HTMLInputElement {
     return inputBySelector(view.container, 'input[name="invitation_link"]');
   }
 
   function submitJoin(view: ReturnType<typeof render>, value: string) {
+    openJoinPanel(view);
     const field = joinField(view);
     flush(() => fireEvent.input(field, { target: { value } }));
     const form = required(field.closest("form"), "the Join form is missing");
     flush(() => fireEvent.submit(form));
   }
 
-  it("shows Join a Space to an Account with no quota and hides the failing form", async () => {
+  it("auto-opens Join a Space for an Account with no Spaces and no quota", async () => {
     mockHostApi({ account: { ...account, space_quota: 0 }, quota: 1 });
     const view = render(() => <HostApp />);
 
@@ -2201,10 +2229,50 @@ describe("HostApp joining a Space from Your Spaces", () => {
     expect(view.getByRole("heading", { name: "Join a Space" })).toBeTruthy();
     expect(joinField(view)).toBeTruthy();
     expect(view.container.querySelector(".host__create form")).toBeNull();
+    expect(buttonByText(view.container, "Make a Space")).toBeUndefined();
     expect(view.container.textContent).toContain("You have no Space quota right now.");
     expect(view.container.textContent).toContain(
-      "No Space yet. Paste an invitation link below to join one.",
+      "No Space yet. Use Join a Space to paste an invitation link.",
     );
+  });
+
+  it("auto-opens Make a Space with zero Spaces and re-opens after deleting the last Space", async () => {
+    mockHostApi({ account, quota: 2, spaces: [] });
+    const view = render(() => <HostApp />);
+
+    await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
+    expect(view.container.querySelector(".host__create form")).not.toBeNull();
+
+    // Opening Join and closing via Cancel / Escape works once a Space exists.
+    const nameInput = inputBySelector(view.container, '.host__create input[placeholder="Work"]');
+    flush(() => fireEvent.input(nameInput, { target: { value: "Work" } }));
+    const createForm = required(nameInput.closest("form"), "the Make a Space form is missing");
+    flush(() => fireEvent.submit(createForm));
+
+    await waitFor(() => {
+      const trigger = view.container.querySelector<HTMLButtonElement>(
+        '.host__space [aria-haspopup="menu"]',
+      );
+      expect(trigger).not.toBeNull();
+      expect(trigger?.disabled).toBe(false);
+    });
+    expect(view.container.querySelector(".host__create form")).toBeNull();
+
+    // Delete the sole Space: returning to zero Spaces re-opens Make a Space.
+    const deleteAction = required(
+      rowAction(spaceRowByText(view.container, "Work"), "Delete Space"),
+      "the Delete Space action is missing",
+    );
+    flush(() => fireEvent.click(deleteAction));
+    const dialog = required(
+      view.container.querySelector<HTMLElement>('[role="dialog"]'),
+      "the Space deletion dialog is missing",
+    );
+    const confirmInput = inputBySelector(dialog, "#host-space-delete-name");
+    flush(() => fireEvent.input(confirmInput, { target: { value: "Work" } }));
+    flush(() => fireEvent.submit(formWithInput(dialog, "#host-space-delete-name")));
+
+    await waitFor(() => expect(view.container.querySelector(".host__create form")).not.toBeNull());
   });
 
   it("hides a create that a full quota would refuse", async () => {
@@ -2213,16 +2281,50 @@ describe("HostApp joining a Space from Your Spaces", () => {
 
     await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
     expect(view.container.querySelector(".host__create form")).toBeNull();
+    expect(buttonByText(view.container, "Make a Space")).toBeUndefined();
     expect(view.container.textContent).toContain("You have used all 1 of your 1 Spaces.");
   });
 
-  it("keeps the create form while the quota has room", async () => {
+  it("keeps create and join collapsed until toggled and restores focus on Cancel and Escape", async () => {
     mockHostApi({ account, quota: 1, spaces: [space] });
     const view = render(() => <HostApp />);
 
     await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
+    expect(view.container.querySelector(".host__create form")).toBeNull();
+    expect(view.container.querySelector(".host__join-space")).toBeNull();
+
+    const makeTrigger = required(
+      buttonByText(view.container, "Make a Space"),
+      "the Make a Space trigger is missing",
+    );
+    expect(makeTrigger.getAttribute("aria-controls")).toBeNull();
+    flush(() => fireEvent.click(makeTrigger));
+    expect(makeTrigger.getAttribute("aria-controls")).toBe("host-create-space-panel");
     expect(view.container.querySelector(".host__create form")).not.toBeNull();
+    expect(view.container.querySelector(".host__join-space")).toBeNull();
+
+    const cancelCreate = required(
+      buttonByText(
+        required(view.container.querySelector(".host__create"), "create card"),
+        "Cancel",
+      ),
+      "the Cancel button is missing",
+    );
+    flush(() => fireEvent.click(cancelCreate));
+    expect(view.container.querySelector(".host__create form")).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(makeTrigger));
+
+    const joinTrigger = required(
+      buttonByText(view.container, "Join a Space"),
+      "the Join a Space trigger is missing",
+    );
+    flush(() => fireEvent.click(joinTrigger));
+    expect(joinTrigger.getAttribute("aria-controls")).toBe("host-join-space-panel");
     expect(view.container.querySelector(".host__join-space")).not.toBeNull();
+
+    flush(() => fireEvent.keyDown(document, { key: "Escape" }));
+    expect(view.container.querySelector(".host__join-space")).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(joinTrigger));
   });
 
   it("opens this deployment's Space invitation in place", async () => {

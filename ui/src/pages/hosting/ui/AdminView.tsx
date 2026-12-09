@@ -40,7 +40,7 @@ export interface AdminViewProps {
   resetAccountAuthenticator: (value: AdminAccount) => Promise<void>;
   toggleSpace: (value: AdminSpace) => Promise<void>;
   restoreSpace: (value: AdminSpace) => Promise<void>;
-  invitationControls: (space: boolean) => JSX.Element;
+  invitationControls: () => JSX.Element;
   billing: AdminBillingController;
   registrationMode: RegistrationMode;
   defaultSpaceQuota: number;
@@ -167,7 +167,7 @@ export default function AdminView(props: AdminViewProps) {
           <section class="host__section host__operator">
             <h2>{t("host.admin.invitations.title")}</h2>
             <p class="host__muted">{t("host.admin.invitations.hint")}</p>
-            {props.invitationControls(false)}
+            {props.invitationControls()}
           </section>
         </div>
       </Show>

@@ -2084,8 +2084,8 @@ const en = {
   "host.logout": "Sign out",
   "host.spaces.title": "Your Spaces",
   "host.spaces.quota": "{used} of {total} Spaces",
-  "host.spaces.empty": "No Space yet. Make one below.",
-  "host.spaces.emptyJoin": "No Space yet. Paste an invitation link below to join one.",
+  "host.spaces.empty": "No Space yet. Make one to get started.",
+  "host.spaces.emptyJoin": "No Space yet. Use Join a Space to paste an invitation link.",
   "host.spaces.joinTitle": "Join a Space",
   "host.spaces.joinHint":
     "Paste a Space invitation link to join a team, or an Account invitation to unlock creating Spaces.",
@@ -2093,7 +2093,7 @@ const en = {
   "host.spaces.joinPlaceholder": "Paste the link you were sent",
   "host.spaces.joinAction": "Continue",
   "host.spaces.quotaZero":
-    "You have no Space quota right now. Paste the Account invitation your Operator sent above to unlock creating Spaces.",
+    "You have no Space quota right now. Use Join a Space to paste the Account invitation your Operator sent to unlock creating Spaces.",
   "host.spaces.quotaFull":
     "You have used all {used} of your {total} Spaces. Delete a Space, or ask your Operator for more.",
   "host.spaces.paused": "Paused",
@@ -2359,9 +2359,6 @@ const en = {
   "host.admin.status.disabled": "Disabled",
   "host.admin.status.deleted": "Deleted",
   "host.admin.status.creating": "Creating",
-  "host.operator.title": "Operator",
-  "host.operator.hint":
-    "Invite people to this deployment and choose how many Spaces each Account may create.",
   "host.operator.quota": "Space quota",
   "host.operator.quota_hint": "Choose 1 to 100 Spaces.",
   "host.operator.generate": "Generate invitation",
@@ -2373,7 +2370,6 @@ const en = {
   "host.operator.copied": "Link copied",
   "host.operator.copy_failed":
     "The link could not be copied. Select it from the field and copy it manually.",
-  "host.operator.list": "Invitations",
   "host.operator.empty": "No invitations yet.",
   "host.operator.status.pending": "Pending",
   "host.operator.status.used": "Used",
@@ -4623,15 +4619,15 @@ const zh: Record<MessageKey, string> = {
   "host.logout": "退出登录",
   "host.spaces.title": "你的 Space",
   "host.spaces.quota": "{used} / {total} 个 Space",
-  "host.spaces.empty": "还没有 Space，在下面创建一个。",
-  "host.spaces.emptyJoin": "还没有 Space。在下方粘贴邀请链接加入。",
+  "host.spaces.empty": "还没有 Space，创建一个即可开始。",
+  "host.spaces.emptyJoin": "还没有 Space，可通过加入 Space 粘贴邀请链接。",
   "host.spaces.joinTitle": "加入 Space",
   "host.spaces.joinHint": "粘贴 Space 邀请链接即可加入团队；粘贴账号邀请链接可解锁创建 Space。",
   "host.spaces.joinLabel": "邀请链接",
   "host.spaces.joinPlaceholder": "粘贴收到的链接",
   "host.spaces.joinAction": "继续",
   "host.spaces.quotaZero":
-    "你当前没有创建 Space 的配额。在上方粘贴 Operator 发出的账号邀请，即可解锁创建。",
+    "你当前没有创建 Space 的配额。可通过加入 Space 粘贴 Operator 发出的账号邀请，即可解锁创建。",
   "host.spaces.quotaFull":
     "你已用完 {used} / {total} 个 Space 配额。删除一个 Space，或向 Operator 申请更多。",
   "host.spaces.paused": "已暂停",
@@ -4880,8 +4876,6 @@ const zh: Record<MessageKey, string> = {
   "host.admin.status.disabled": "已停用",
   "host.admin.status.deleted": "已删除",
   "host.admin.status.creating": "创建中",
-  "host.operator.title": "Operator",
-  "host.operator.hint": "邀请他人加入这个部署，并为每个账号选择可创建的 Space 数量。",
   "host.operator.quota": "Space 配额",
   "host.operator.quota_hint": "选择 1 到 100 个 Space。",
   "host.operator.generate": "生成邀请",
@@ -4892,7 +4886,6 @@ const zh: Record<MessageKey, string> = {
   "host.operator.copy": "复制链接",
   "host.operator.copied": "链接已复制",
   "host.operator.copy_failed": "无法复制链接。请选择链接并手动复制。",
-  "host.operator.list": "邀请",
   "host.operator.empty": "还没有邀请。",
   "host.operator.status.pending": "待使用",
   "host.operator.status.used": "已使用",

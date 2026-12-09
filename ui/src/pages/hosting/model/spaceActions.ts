@@ -31,9 +31,9 @@ export function createSpaceActions(deps: SpaceActionDeps) {
   const [deletingSpace, setDeletingSpace] = createSignal<Space | null>(null);
   const [leavingSpace, setLeavingSpace] = createSignal<Space | null>(null);
 
-  function create(event: SubmitEvent) {
+  async function create(event: SubmitEvent): Promise<boolean> {
     event.preventDefault();
-    void deps.withBusy(async () => {
+    const ok = await deps.withBusy(async () => {
       const address = spaceAddress().trim();
       await call("POST", "/api/host/spaces", {
         name: spaceName().trim(),
@@ -42,7 +42,9 @@ export function createSpaceActions(deps: SpaceActionDeps) {
       setSpaceName("");
       setSpaceAddress("");
       await deps.loadSpaces();
+      return true;
     });
+    return ok === true;
   }
 
   function rename(space: Space) {
