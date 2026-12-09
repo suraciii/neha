@@ -1239,12 +1239,12 @@ fn batched_and_incremental_entity_rows_match_across_deletes_and_run_cascades() {
 
 #[test]
 fn materializer_expands_active_runs_and_cascades_finished_children() {
-    let run = run(Id::new());
-    let mut base = State::default();
-    base.runs.insert(run.id, run.clone());
-    let mut overlay = OverlayState::new(&base, ReadSet::all());
+    let mut run = run(Id::new());
+    run.status = RunStatus::Running;
+    let empty_base = State::default();
+    let mut overlay = OverlayState::new(&empty_base, ReadSet::all());
     overlay.begin_event(seq(8));
-    run_mut(&mut overlay, run.id).status = RunStatus::Running;
+    overlay.insert_run(run.id, run.clone());
     overlay.reply_entry(run.id).push(RunReply {
         run: run.id,
         step: 1,
@@ -1260,7 +1260,7 @@ fn materializer_expands_active_runs_and_cascades_finished_children() {
     overlay.insert_wait_skip(run.id, run.steps[0].skipped.clone());
     overlay.commit_event();
     let delta = overlay.into_delta();
-    let mutations = EntityMaterializer::mutations(&delta, &base, &[]).unwrap();
+    let mutations = EntityMaterializer::mutations(&delta, &empty_base, &[]).unwrap();
     for (kind, id) in [
         (EntityKindName::ActiveRun, run.id.to_string()),
         (
@@ -1291,6 +1291,8 @@ fn materializer_expands_active_runs_and_cascades_finished_children() {
         ));
     }
 
+    let mut base = State::default();
+    base.runs.insert(run.id, run.clone());
     let mut overlay = OverlayState::new(&base, ReadSet::all());
     overlay.begin_event(seq(9));
     let finished = run_mut(&mut overlay, run.id);
@@ -1731,4 +1733,742 @@ fn batched_and_incremental_plans_converge_to_the_same_entity_rows() {
         plan.apply(previous, &mut state, &mut wakeup).unwrap();
     }
     assert_eq!(batch_rows, incremental);
+}
+
+#[test]
+fn incremental_action_finished_and_run_step_emit_only_dirty_children_with_full_rebuild_parity() {
+    let owner = Id::new();
+    let computer = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let message = Id::new();
+    let run_id = Id::new();
+
+    let make_event = |kind, author, acting: Option<Id>, data, at_seq: i64| Event {
+        seq: seq(at_seq),
+        kind,
+        version: KIND_VERSION,
+        at: Timestamp::UNIX_EPOCH,
+        author,
+        acting,
+        command: Some(Id::new()),
+        data,
+    };
+
+    let mut events = vec![
+        make_event(
+            EventKind::UserJoined,
+            Author::User(owner),
+            None,
+            json!({"display_name":"Owner","is_admin":true}),
+            1,
+        ),
+        make_event(
+            EventKind::ComputerCreated,
+            Author::User(owner),
+            None,
+            json!({"computer":computer,"owner":owner,"kind":"local","workspace":"/tmp"}),
+            2,
+        ),
+        make_event(
+            EventKind::BotCreated,
+            Author::User(owner),
+            None,
+            json!({"bot":bot,"owner":owner,"name":"Bot","computer":computer,"chat":chat}),
+            3,
+        ),
+        make_event(
+            EventKind::ChatCreated,
+            Author::User(owner),
+            None,
+            json!({"chat":chat,"owner":owner,"bot":bot}),
+            4,
+        ),
+        make_event(
+            EventKind::MessageAdded,
+            Author::User(owner),
+            None,
+            json!({"message":message,"chat":chat,"text":"work"}),
+            5,
+        ),
+        make_event(
+            EventKind::RunQueued,
+            Author::Bot(bot),
+            Some(owner),
+            json!({"run":run_id,"chat":chat,"bot":bot,"command":run_id,"message":message}),
+            6,
+        ),
+        make_event(
+            EventKind::RunStarted,
+            Author::Bot(bot),
+            Some(owner),
+            json!({"run":run_id,"chat":chat,"bot":bot,"command":run_id,"message":message}),
+            7,
+        ),
+    ];
+
+    let mut next_seq = 8_i64;
+    for index in 0..20_u32 {
+        let action_id = Id::new();
+        let step = (index / 10) + 1;
+        events.push(make_event(
+            EventKind::ActionStarted,
+            Author::Bot(bot),
+            Some(owner),
+            json!({
+                "run": run_id,
+                "action": action_id,
+                "step": step,
+                "tool": "shell",
+                "arguments": {"command": format!("echo {index}")},
+            }),
+            next_seq,
+        ));
+        next_seq += 1;
+        events.push(make_event(
+            EventKind::ActionFinished,
+            Author::Bot(bot),
+            Some(owner),
+            json!({
+                "run": run_id,
+                "action": action_id,
+                "step": step,
+                "tool": "shell",
+                "status": "succeeded",
+                "output": format!("out {index}"),
+            }),
+            next_seq,
+        ));
+        next_seq += 1;
+        if index == 9 || index == 19 {
+            events.push(make_event(
+                EventKind::RunStep,
+                Author::Bot(bot),
+                Some(owner),
+                json!({"run": run_id, "step": step, "tool_calls": 10}),
+                next_seq,
+            ));
+            next_seq += 1;
+        }
+    }
+
+    // Add a 21st action + finish + step 3 to measure dirty mutation counts.
+    let action_21 = Id::new();
+    let start_21_seq = next_seq;
+    events.push(make_event(
+        EventKind::ActionStarted,
+        Author::Bot(bot),
+        Some(owner),
+        json!({
+            "run": run_id,
+            "action": action_21,
+            "step": 3,
+            "tool": "shell",
+            "arguments": {"command": "echo 20"},
+        }),
+        next_seq,
+    ));
+    next_seq += 1;
+    let finish_21_seq = next_seq;
+    events.push(make_event(
+        EventKind::ActionFinished,
+        Author::Bot(bot),
+        Some(owner),
+        json!({
+            "run": run_id,
+            "action": action_21,
+            "step": 3,
+            "tool": "shell",
+            "status": "succeeded",
+            "output": "out 20",
+        }),
+        next_seq,
+    ));
+    next_seq += 1;
+    let step_3_seq = next_seq;
+    events.push(make_event(
+        EventKind::RunStep,
+        Author::Bot(bot),
+        Some(owner),
+        json!({"run": run_id, "step": 3, "tool_calls": 1}),
+        next_seq,
+    ));
+
+    let rows = |mutations: &[EntityMutation]| {
+        mutations
+            .iter()
+            .filter_map(|mutation| match &mutation.change {
+                EntityChange::Upsert {
+                    data_json,
+                    updated_seq,
+                } => Some((
+                    (mutation.kind, mutation.entity_id.clone()),
+                    (mutation.dto_version, data_json.clone(), *updated_seq),
+                )),
+                EntityChange::Delete { .. }
+                | EntityChange::DeleteRunChildren { .. }
+                | EntityChange::DeleteRunScope { .. } => None,
+            })
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+
+    let base = State::default();
+    let wakeup = WakeupState::from_state(&base).unwrap();
+    let full_batch = CommitPlan::build(
+        &base,
+        Seq::ZERO,
+        events.clone(),
+        &wakeup,
+        Timestamp::UNIX_EPOCH,
+    )
+    .unwrap();
+    let full_rows = rows(full_batch.entity_mutations());
+
+    let mut state = base;
+    let mut wakeup = wakeup;
+    let mut cursor = Seq::ZERO;
+    let mut incremental = std::collections::BTreeMap::new();
+    for ev in events {
+        let plan = CommitPlan::build(
+            &state,
+            cursor,
+            vec![ev.clone()],
+            &wakeup,
+            Timestamp::UNIX_EPOCH,
+        )
+        .unwrap();
+        let action_upserts = plan
+            .entity_mutations()
+            .iter()
+            .filter(|m| m.kind == EntityKindName::RunAction)
+            .count();
+        let step_upserts = plan
+            .entity_mutations()
+            .iter()
+            .filter(|m| m.kind == EntityKindName::RunStep)
+            .count();
+        if ev.seq == seq(start_21_seq) {
+            assert_eq!(action_upserts, 1, "ActionStarted emits only the new action");
+            assert_eq!(step_upserts, 0, "ActionStarted emits no unchanged steps");
+        } else if ev.seq == seq(finish_21_seq) {
+            assert_eq!(
+                action_upserts, 1,
+                "ActionFinished on a Run with 20 prior actions emits 1 RunAction upsert, not 21"
+            );
+            assert_eq!(step_upserts, 0, "ActionFinished emits no unchanged steps");
+        } else if ev.seq == seq(step_3_seq) {
+            assert_eq!(step_upserts, 1, "RunStep emits only the new step");
+            assert_eq!(action_upserts, 0, "RunStep emits no unchanged actions");
+        }
+        incremental.extend(rows(plan.entity_mutations()));
+        let previous = cursor;
+        cursor = ev.seq;
+        plan.apply(previous, &mut state, &mut wakeup).unwrap();
+    }
+    assert_eq!(
+        incremental, full_rows,
+        "incremental dirty child materialization matches full-rebuild parity including updated_seq"
+    );
+}
+
+fn apply_entity_mutations(
+    table: &mut std::collections::BTreeMap<(EntityKindName, String), (u16, String, Seq)>,
+    mutations: &[EntityMutation],
+) {
+    for mutation in mutations {
+        match &mutation.change {
+            EntityChange::Upsert {
+                data_json,
+                updated_seq,
+            } => {
+                table.insert(
+                    (mutation.kind, mutation.entity_id.clone()),
+                    (mutation.dto_version, data_json.clone(), *updated_seq),
+                );
+            }
+            EntityChange::Delete { .. } => {
+                table.remove(&(mutation.kind, mutation.entity_id.clone()));
+            }
+            EntityChange::DeleteRunChildren {
+                run, action_ids, ..
+            } => {
+                let prefix = format!("[{:?},", run.to_string());
+                table.retain(|(kind, entity_id), _| {
+                    if matches!(
+                        kind,
+                        EntityKindName::RunStep
+                            | EntityKindName::RunReply
+                            | EntityKindName::RunSteer
+                            | EntityKindName::RunAnswer
+                            | EntityKindName::ReplySeq
+                            | EntityKindName::WaitSkip
+                    ) && entity_id.starts_with(&prefix)
+                    {
+                        return false;
+                    }
+                    if *kind == EntityKindName::RunAction
+                        && action_ids.iter().any(|id| id.to_string() == *entity_id)
+                    {
+                        return false;
+                    }
+                    true
+                });
+            }
+            EntityChange::DeleteRunScope { .. } => {
+                panic!("unexpected DeleteRunScope in active-run child test");
+            }
+        }
+    }
+}
+
+#[test]
+fn duplicate_step_index_retains_latest_step_across_later_run_mutations_with_rebuild_parity() {
+    let owner = Id::new();
+    let computer = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let message = Id::new();
+    let run_id = Id::new();
+    let action_id = Id::new();
+
+    let make_event = |kind, author, acting: Option<Id>, data, at_seq: i64| Event {
+        seq: seq(at_seq),
+        kind,
+        version: KIND_VERSION,
+        at: Timestamp::UNIX_EPOCH,
+        author,
+        acting,
+        command: Some(Id::new()),
+        data,
+    };
+
+    let events = vec![
+        make_event(
+            EventKind::UserJoined,
+            Author::User(owner),
+            None,
+            json!({"display_name":"Owner","is_admin":true}),
+            1,
+        ),
+        make_event(
+            EventKind::ComputerCreated,
+            Author::User(owner),
+            None,
+            json!({"computer":computer,"owner":owner,"kind":"local","workspace":"/tmp"}),
+            2,
+        ),
+        make_event(
+            EventKind::BotCreated,
+            Author::User(owner),
+            None,
+            json!({"bot":bot,"owner":owner,"name":"Bot","computer":computer,"chat":chat}),
+            3,
+        ),
+        make_event(
+            EventKind::ChatCreated,
+            Author::User(owner),
+            None,
+            json!({"chat":chat,"owner":owner,"bot":bot}),
+            4,
+        ),
+        make_event(
+            EventKind::MessageAdded,
+            Author::User(owner),
+            None,
+            json!({"message":message,"chat":chat,"text":"work"}),
+            5,
+        ),
+        make_event(
+            EventKind::RunQueued,
+            Author::Bot(bot),
+            Some(owner),
+            json!({"run":run_id,"chat":chat,"bot":bot,"command":run_id,"message":message}),
+            6,
+        ),
+        make_event(
+            EventKind::RunStarted,
+            Author::Bot(bot),
+            Some(owner),
+            json!({"run":run_id,"chat":chat,"bot":bot,"command":run_id,"message":message}),
+            7,
+        ),
+        // Two RunStep events sharing step.index = 1 (older tool_calls=2, newer tool_calls=5).
+        make_event(
+            EventKind::RunStep,
+            Author::Bot(bot),
+            Some(owner),
+            json!({"run": run_id, "step": 1, "tool_calls": 2}),
+            8,
+        ),
+        make_event(
+            EventKind::RunStep,
+            Author::Bot(bot),
+            Some(owner),
+            json!({"run": run_id, "step": 1, "tool_calls": 5}),
+            9,
+        ),
+        // Follow-up Run mutation must NOT revert step 1 back to the earlier duplicate.
+        make_event(
+            EventKind::ActionStarted,
+            Author::Bot(bot),
+            Some(owner),
+            json!({
+                "run": run_id,
+                "action": action_id,
+                "step": 2,
+                "tool": "shell",
+                "arguments": {"command": "echo hi"},
+            }),
+            10,
+        ),
+        make_event(
+            EventKind::RunStep,
+            Author::Bot(bot),
+            Some(owner),
+            json!({"run": run_id, "step": 2, "tool_calls": 1}),
+            11,
+        ),
+    ];
+
+    let base = State::default();
+    let wakeup = WakeupState::from_state(&base).unwrap();
+    let full_batch = CommitPlan::build(
+        &base,
+        Seq::ZERO,
+        events.clone(),
+        &wakeup,
+        Timestamp::UNIX_EPOCH,
+    )
+    .unwrap();
+    let mut full_rows = std::collections::BTreeMap::new();
+    apply_entity_mutations(&mut full_rows, full_batch.entity_mutations());
+
+    let mut state = base;
+    let mut wakeup = wakeup;
+    let mut cursor = Seq::ZERO;
+    let mut incremental = std::collections::BTreeMap::new();
+    for ev in events {
+        let plan = CommitPlan::build(
+            &state,
+            cursor,
+            vec![ev.clone()],
+            &wakeup,
+            Timestamp::UNIX_EPOCH,
+        )
+        .unwrap();
+        let step_upserts = plan
+            .entity_mutations()
+            .iter()
+            .filter(|m| m.kind == EntityKindName::RunStep)
+            .count();
+        if ev.seq == seq(9) {
+            assert_eq!(
+                step_upserts, 1,
+                "duplicate step index emits only latest step"
+            );
+        } else if ev.seq == seq(10) {
+            assert_eq!(
+                step_upserts, 0,
+                "later Run mutation must not re-emit or revert duplicate step.index"
+            );
+        }
+        apply_entity_mutations(&mut incremental, plan.entity_mutations());
+        let previous = cursor;
+        cursor = ev.seq;
+        plan.apply(previous, &mut state, &mut wakeup).unwrap();
+    }
+
+    let step_1_key = (
+        EntityKindName::RunStep,
+        tuple_json(&[json!(run_id), json!(1)]),
+    );
+    let (_, step_1_json, step_1_seq) = incremental
+        .get(&step_1_key)
+        .expect("step 1 must remain present");
+    let step_1: serde_json::Value = serde_json::from_str(step_1_json).unwrap();
+    assert_eq!(step_1["tool_calls"], 5, "step 1 must retain latest value");
+    assert_eq!(*step_1_seq, seq(9));
+    assert_eq!(
+        incremental, full_rows,
+        "duplicate step index matches full-rebuild parity including updated_seq"
+    );
+}
+
+#[test]
+fn late_terminal_revival_re_emits_all_run_steps_and_actions_with_rebuild_parity() {
+    let owner = Id::new();
+    let computer = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let message = Id::new();
+    let run_id = Id::new();
+    let action_1 = Id::new();
+    let action_2 = Id::new();
+    let action_3 = Id::new();
+    let approval_id = Id::new();
+
+    let make_event = |kind, author, acting: Option<Id>, data, at_seq: i64| Event {
+        seq: seq(at_seq),
+        kind,
+        version: KIND_VERSION,
+        at: Timestamp::UNIX_EPOCH,
+        author,
+        acting,
+        command: Some(Id::new()),
+        data,
+    };
+
+    let events = vec![
+        make_event(
+            EventKind::UserJoined,
+            Author::User(owner),
+            None,
+            json!({"display_name":"Owner","is_admin":true}),
+            1,
+        ),
+        make_event(
+            EventKind::ComputerCreated,
+            Author::User(owner),
+            None,
+            json!({"computer":computer,"owner":owner,"kind":"local","workspace":"/tmp"}),
+            2,
+        ),
+        make_event(
+            EventKind::BotCreated,
+            Author::User(owner),
+            None,
+            json!({"bot":bot,"owner":owner,"name":"Bot","computer":computer,"chat":chat}),
+            3,
+        ),
+        make_event(
+            EventKind::ChatCreated,
+            Author::User(owner),
+            None,
+            json!({"chat":chat,"owner":owner,"bot":bot}),
+            4,
+        ),
+        make_event(
+            EventKind::MessageAdded,
+            Author::User(owner),
+            None,
+            json!({"message":message,"chat":chat,"text":"work"}),
+            5,
+        ),
+        make_event(
+            EventKind::RunQueued,
+            Author::Bot(bot),
+            Some(owner),
+            json!({"run":run_id,"chat":chat,"bot":bot,"command":run_id,"message":message}),
+            6,
+        ),
+        make_event(
+            EventKind::RunStarted,
+            Author::Bot(bot),
+            Some(owner),
+            json!({"run":run_id,"chat":chat,"bot":bot,"command":run_id,"message":message}),
+            7,
+        ),
+        make_event(
+            EventKind::ActionStarted,
+            Author::Bot(bot),
+            Some(owner),
+            json!({
+                "run": run_id,
+                "action": action_1,
+                "step": 1,
+                "tool": "shell",
+                "arguments": {"command": "echo 1"},
+            }),
+            8,
+        ),
+        make_event(
+            EventKind::ActionFinished,
+            Author::Bot(bot),
+            Some(owner),
+            json!({
+                "run": run_id,
+                "action": action_1,
+                "step": 1,
+                "tool": "shell",
+                "status": "succeeded",
+                "output": "1",
+            }),
+            9,
+        ),
+        make_event(
+            EventKind::RunStep,
+            Author::Bot(bot),
+            Some(owner),
+            json!({"run": run_id, "step": 1, "tool_calls": 1}),
+            10,
+        ),
+        make_event(
+            EventKind::ActionStarted,
+            Author::Bot(bot),
+            Some(owner),
+            json!({
+                "run": run_id,
+                "action": action_2,
+                "step": 2,
+                "tool": "shell",
+                "arguments": {"command": "echo 2"},
+            }),
+            11,
+        ),
+        make_event(
+            EventKind::ActionFinished,
+            Author::Bot(bot),
+            Some(owner),
+            json!({
+                "run": run_id,
+                "action": action_2,
+                "step": 2,
+                "tool": "shell",
+                "status": "succeeded",
+                "output": "2",
+            }),
+            12,
+        ),
+        make_event(
+            EventKind::RunStep,
+            Author::Bot(bot),
+            Some(owner),
+            json!({"run": run_id, "step": 2, "tool_calls": 1}),
+            13,
+        ),
+        make_event(
+            EventKind::ApprovalRequested,
+            Author::Bot(bot),
+            Some(owner),
+            json!({
+                "approval": approval_id,
+                "run": run_id,
+                "bot": bot,
+                "computer": computer,
+                "chat": chat,
+                "acting": owner,
+                "action": Id::new(),
+                "index": 0,
+                "step": 3,
+                "call": "call-1",
+                "tool": "shell",
+                "arguments": {"command": "true"},
+                "summary": "shell: true",
+                "reason": "rule",
+                "rule": null,
+                "lasting_scope": null,
+                "cautions": ["not_undoable"],
+            }),
+            14,
+        ),
+        // Terminal finish cascades away ActiveRun and all RunStep/RunAction rows.
+        make_event(
+            EventKind::RunFinished,
+            Author::Bot(bot),
+            Some(owner),
+            json!({"run": run_id, "status": "cancelled"}),
+            15,
+        ),
+        // Late ApprovalDecided(allow=true) revives the terminal Run to Running.
+        make_event(
+            EventKind::ApprovalDecided,
+            Author::User(owner),
+            Some(owner),
+            json!({
+                "approval": approval_id,
+                "run": run_id,
+                "allow": true,
+                "lasting": false,
+                "user": owner,
+            }),
+            16,
+        ),
+        // A follow-up action after revival again diffs incrementally (1 action, 0 steps).
+        make_event(
+            EventKind::ActionStarted,
+            Author::Bot(bot),
+            Some(owner),
+            json!({
+                "run": run_id,
+                "action": action_3,
+                "step": 3,
+                "tool": "shell",
+                "arguments": {"command": "echo 3"},
+            }),
+            17,
+        ),
+    ];
+
+    let base = State::default();
+    let wakeup = WakeupState::from_state(&base).unwrap();
+    let full_batch = CommitPlan::build(
+        &base,
+        Seq::ZERO,
+        events.clone(),
+        &wakeup,
+        Timestamp::UNIX_EPOCH,
+    )
+    .unwrap();
+    let mut full_rows = std::collections::BTreeMap::new();
+    apply_entity_mutations(&mut full_rows, full_batch.entity_mutations());
+
+    let mut state = base;
+    let mut wakeup = wakeup;
+    let mut cursor = Seq::ZERO;
+    let mut incremental = std::collections::BTreeMap::new();
+    for ev in events {
+        let plan = CommitPlan::build(
+            &state,
+            cursor,
+            vec![ev.clone()],
+            &wakeup,
+            Timestamp::UNIX_EPOCH,
+        )
+        .unwrap();
+        let step_upserts = plan
+            .entity_mutations()
+            .iter()
+            .filter(|m| {
+                m.kind == EntityKindName::RunStep && matches!(m.change, EntityChange::Upsert { .. })
+            })
+            .count();
+        let action_upserts = plan
+            .entity_mutations()
+            .iter()
+            .filter(|m| {
+                m.kind == EntityKindName::RunAction
+                    && matches!(m.change, EntityChange::Upsert { .. })
+            })
+            .count();
+        apply_entity_mutations(&mut incremental, plan.entity_mutations());
+        if ev.seq == seq(15) {
+            assert!(
+                !incremental.keys().any(|(kind, _)| matches!(
+                    kind,
+                    EntityKindName::RunStep | EntityKindName::RunAction
+                )),
+                "RunFinished must cascade away all RunStep and RunAction rows"
+            );
+        } else if ev.seq == seq(16) {
+            assert_eq!(step_upserts, 2, "revival must re-emit every prior RunStep");
+            assert_eq!(
+                action_upserts, 2,
+                "revival must re-emit every prior RunAction"
+            );
+        } else if ev.seq == seq(17) {
+            assert_eq!(step_upserts, 0, "post-revival ActionStarted emits 0 steps");
+            assert_eq!(
+                action_upserts, 1,
+                "post-revival ActionStarted emits only the new action"
+            );
+        }
+        let previous = cursor;
+        cursor = ev.seq;
+        plan.apply(previous, &mut state, &mut wakeup).unwrap();
+    }
+
+    assert_eq!(
+        incremental, full_rows,
+        "late terminal revival matches full-rebuild parity including updated_seq"
+    );
 }

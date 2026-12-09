@@ -191,6 +191,7 @@ const V38_SCHEMA: &[&str] = &[
     "CREATE INDEX IF NOT EXISTS usage_records_user_created ON usage_records(space_id, acting_user_id, created_at DESC)",
     "CREATE INDEX IF NOT EXISTS usage_records_scope_created ON usage_records(space_id, provider_scope, created_at DESC)",
     "CREATE INDEX IF NOT EXISTS usage_records_run ON usage_records(space_id, run_id)",
+    "CREATE INDEX IF NOT EXISTS usage_records_unsynced_deployment ON usage_records(space_id, created_at ASC) WHERE provider_scope = 'deployment' AND deployment_synced = 0",
     "CREATE TABLE IF NOT EXISTS space_quota_policy (space_id UUID NOT NULL, policy_key TEXT NOT NULL, default_monthly_limit_micro_usd BIGINT, default_deployment_model TEXT, updated_at BIGINT NOT NULL, updated_by TEXT, PRIMARY KEY(space_id, policy_key))",
     "CREATE TABLE IF NOT EXISTS space_member_quotas (space_id UUID NOT NULL, user_id TEXT NOT NULL, mode TEXT NOT NULL, monthly_limit_micro_usd BIGINT, updated_at BIGINT NOT NULL, updated_by TEXT NOT NULL, PRIMARY KEY(space_id, user_id))",
 ];
@@ -1807,6 +1808,56 @@ mod tests {
         let predicate = definition.to_ascii_uppercase();
         assert!(predicate.contains("STATE = 'READY'"), "{definition}");
         assert!(predicate.contains("ACTIVE_RUN_ID IS NULL"), "{definition}");
+        drop(connection);
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn postgres_unsynced_deployment_usage_index_is_fresh_and_idempotently_repaired() {
+        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+            return;
+        };
+
+        let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
+        let admin = crate::postgres::test_admin_pool(&url, &schema)
+            .await
+            .unwrap();
+        crate::postgres::initialize(&admin).await.unwrap();
+        crate::postgres::initialize(&admin).await.unwrap();
+        let mut connection = admin.acquire().await.unwrap();
+        let count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM pg_indexes \
+             WHERE schemaname = current_schema() AND indexname = 'usage_records_unsynced_deployment'",
+        )
+        .fetch_one(&mut *connection)
+        .await
+        .unwrap();
+        assert_eq!(
+            count, 1,
+            "a fresh v38 schema has usage_records_unsynced_deployment"
+        );
+
+        sqlx::query("DROP INDEX usage_records_unsynced_deployment")
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+        super::ensure_v38_schema(&mut connection).await.unwrap();
+        super::ensure_v38_schema(&mut connection).await.unwrap();
+        let definition: String = sqlx::query_scalar(
+            "SELECT indexdef FROM pg_indexes \
+             WHERE schemaname = current_schema() AND indexname = 'usage_records_unsynced_deployment'",
+        )
+        .fetch_one(&mut *connection)
+        .await
+        .unwrap();
+        let upper = definition.to_ascii_uppercase();
+        assert!(upper.contains("SPACE_ID"), "{definition}");
+        assert!(upper.contains("CREATED_AT"), "{definition}");
+        assert!(
+            upper.contains("PROVIDER_SCOPE") && upper.contains("DEPLOYMENT"),
+            "{definition}"
+        );
+        assert!(upper.contains("DEPLOYMENT_SYNCED = 0"), "{definition}");
         drop(connection);
         pool.close().await;
     }

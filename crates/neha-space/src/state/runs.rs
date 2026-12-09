@@ -322,9 +322,10 @@ where
                 .collect::<Vec<_>>()
         })
         .unwrap_or_default();
-    for action in screenshot_actions {
-        state.remove_screenshot_generation(&action);
+    for action in &screenshot_actions {
+        state.remove_screenshot_generation(action);
     }
+    state.clear_run_child_touches(data.run, &screenshot_actions);
     state.remove_resume_note(&data.run);
     standing::apply_run_finished(state, data.run, data.status, error.as_deref())?;
     super::board::apply_run_finished(state, data.run, data.status);
@@ -355,6 +356,7 @@ pub(super) fn apply_step<S: StateAccess>(
         tool_calls: data.tool_calls,
         skipped: data.skipped,
     });
+    state.touch_run_step(data.run, data.step);
     if state.record_run_step_usage(data.run, data.step, data.usage) {
         state.refresh_run_usage(data.run, event.seq)?;
     }
@@ -436,6 +438,7 @@ where
         error: None,
         image: None,
     });
+    state.touch_run_action(data.action);
     Ok(())
 }
 
@@ -496,6 +499,7 @@ where
     if data.observation_required {
         state.insert_observation_required(data.run);
     }
+    state.touch_run_action(data.action);
     Ok(())
 }
 

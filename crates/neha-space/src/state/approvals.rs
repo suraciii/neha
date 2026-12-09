@@ -216,6 +216,10 @@ where
         state.run_mut(&data.run),
         "a decided approval must belong to a started run",
     )?;
+    let was_terminal = !matches!(
+        run.status,
+        RunStatus::Queued | RunStatus::Running | RunStatus::Waiting
+    );
     waits::transition(
         run,
         WaitTransition::DecideApproval {
@@ -223,6 +227,23 @@ where
             allow,
         },
     )?;
+    let revived_children = (was_terminal
+        && matches!(
+            run.status,
+            RunStatus::Queued | RunStatus::Running | RunStatus::Waiting
+        ))
+    .then(|| {
+        (
+            run.steps.iter().map(|step| step.index).collect::<Vec<_>>(),
+            run.actions
+                .iter()
+                .map(|action| action.id)
+                .collect::<Vec<_>>(),
+        )
+    });
+    if let Some((steps, actions)) = revived_children {
+        state.touch_revived_run_children(data.run, &steps, &actions);
+    }
     // Consent sets are written only after the Run lookup succeeds, matching
     // the legacy reducer's observable partial-update order.
     if allow {

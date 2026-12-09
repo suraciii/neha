@@ -22,7 +22,9 @@ use neha::seq::Seq;
 pub(crate) use dto::EntityPayload;
 pub(crate) use dto::{AccessDto, ActionDto, ApprovalCardDto, StepDto};
 pub(crate) use dto::{ENTITY_DTO_VERSION, EntityKindName};
+#[cfg(test)]
 pub(crate) use hydrate::hydrate_hot_state;
+pub(crate) use hydrate::hydrate_hot_state_checked;
 #[cfg(test)]
 pub(crate) use hydrate::verify_hot_state_parity;
 pub(crate) use materialize::EntityMaterializer;

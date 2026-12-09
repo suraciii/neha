@@ -5743,7 +5743,8 @@ impl SqliteStore {
              bot_id, bot_name, run_id, call_kind, provider_scope, provider_id, provider_name, \
              model_name, uncached_input, cache_read, cache_write, output, reasoning, \
              cost_micro_usd, cache_savings_micro_usd, pricing_status, deployment_synced \
-             FROM usage_records WHERE provider_scope = 'deployment' AND deployment_synced = 0 \
+             FROM usage_records INDEXED BY usage_records_unsynced_deployment \
+             WHERE provider_scope = 'deployment' AND deployment_synced = 0 \
              ORDER BY created_at ASC",
         )
         .fetch_all(&self.reader)
@@ -5753,7 +5754,8 @@ impl SqliteStore {
 
     async fn unsynced_deployment_spend_micro_usd_inner(&self) -> Result<u64, StoreError> {
         let total: i64 = sqlx::query_scalar(
-            "SELECT COALESCE(SUM(cost_micro_usd), 0) FROM usage_records \
+            "SELECT COALESCE(SUM(cost_micro_usd), 0) \
+             FROM usage_records INDEXED BY usage_records_unsynced_deployment \
              WHERE provider_scope = 'deployment' AND deployment_synced = 0",
         )
         .fetch_one(&self.reader)

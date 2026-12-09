@@ -416,6 +416,19 @@ impl WakeupState {
         Ok(wakeup)
     }
 
+    /// Reports whether `kind` is handled by [`Self::apply_event`].
+    ///
+    /// Callers can skip cloning `WakeupState` for batches where no event
+    /// satisfies this predicate.
+    #[must_use]
+    pub(crate) fn affects_event(kind: EventKind) -> bool {
+        event_affects_wakeup(kind)
+            || matches!(
+                kind,
+                EventKind::ChatCreated | EventKind::GroupCreated | EventKind::GroupGrantSet
+            )
+    }
+
     /// Applies one already-validated event to the cache.
     ///
     /// The production wakeup predicate deliberately keeps its existing shape.
@@ -427,12 +440,7 @@ impl WakeupState {
     /// calls it only on a cloned cache, so rejection leaves the caller's cache
     /// unchanged. Direct callers must likewise clone or discard on error.
     pub(crate) fn apply_event(&mut self, event: &Event) -> Result<(), String> {
-        if !event_affects_wakeup(event.kind)
-            && !matches!(
-                event.kind,
-                EventKind::ChatCreated | EventKind::GroupCreated | EventKind::GroupGrantSet
-            )
-        {
+        if !Self::affects_event(event.kind) {
             return Ok(());
         }
         let data = event
