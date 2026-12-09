@@ -78,6 +78,7 @@ const markdown = "shared/ui/Markdown/Markdown.css";
 const approvals = "pages/chat/ui/ApprovalCard.css";
 const activity = "pages/chat/ui/ActivityCard.css";
 const activityTab = "pages/chat/ui/botPanel/ActivityTab.css";
+const pageViewer = "pages/chat/ui/PageViewer.css";
 const taskCard = "shared/ui/TaskCard/TaskCard.css";
 
 describe("the turn's actions and the composer's mode", () => {
@@ -153,11 +154,38 @@ describe("the Group header with an open Thread", () => {
 });
 
 describe("the opt-in Run details entries", () => {
-  it("reveals a reply entry with opacity only and keeps its phone target", () => {
+  it("reveals a reply entry beside the bubble with opacity only and keeps its phone target", () => {
+    const bubbleRow = rule(view, ".chat__bubble-row");
+    expect(declaration(bubbleRow, "flex-direction")).toBe("row");
+    expect(declaration(bubbleRow, "align-items")).toBe("flex-end");
+    expect(declaration(rule(view, ".chat__turn--user .chat__bubble-row"), "justify-content")).toBe(
+      "flex-end",
+    );
     const actions = rule(view, ".chat__bot-actions");
-    expect(declaration(actions, "position")).toBe("absolute");
+    expect(declaration(actions, "flex")).toBe("none");
     expect(declaration(actions, "opacity")).toBe("0");
     expect(declaration(actions, "pointer-events")).toBe("none");
+    expect(body(actions)).not.toMatch(/(?:^|;)\s*(?:height|min-height|margin):/);
+    const actionsShown = ruleWith(view, ".chat__turn:hover .chat__bot-actions", "opacity");
+    expect(declaration(actionsShown, "opacity")).toBe("1");
+    expect(body(actionsShown)).not.toMatch(/(?:^|;)\s*(?:height|min-height|margin|padding):/);
+    expect(
+      declaration(
+        ruleWith(view, ".chat__turn:focus-within .chat__bot-actions", "opacity"),
+        "opacity",
+      ),
+    ).toBe("1");
+    // A Card-only Bot turn renders no bubble; keep its opt-in Run entry out of
+    // flow on wide columns so the hidden row reserves no blank height above the
+    // Card, and restore static flow on phones.
+    const bubbleless = rule(
+      view,
+      ":where(.chat__bubble-row:not(:has(.chat__bubble))) .chat__bot-actions",
+    );
+    expect(declaration(bubbleless, "position")).toBe("absolute");
+    expect(declaration(media(view, "(max-width: 900px)", ".chat__bot-actions"), "position")).toBe(
+      "static",
+    );
     const entry = rule(view, ".chat__run-entry");
     expect(declaration(entry, "opacity")).toBe("0");
     expect(declaration(entry, "pointer-events")).toBe("none");
@@ -170,6 +198,15 @@ describe("the opt-in Run details entries", () => {
         "opacity",
       ),
     ).toBe("1");
+    expect(
+      declaration(media(view, "(max-width: 900px)", ".chat__bubble-row"), "flex-direction"),
+    ).toBe("column");
+    expect(
+      declaration(
+        media(view, "(max-width: 900px)", ".chat__turn--user .chat__bubble-row"),
+        "align-items",
+      ),
+    ).toBe("flex-end");
     const phone = media(view, "(max-width: 900px)", ".chat__run-entry");
     expect(declaration(phone, "position")).toBe("static");
     expect(declaration(phone, "opacity")).toBe("1");
@@ -432,6 +469,16 @@ describe("the Chat conversation surface", () => {
     // The mark is a control: it keeps the 32px step rather than the height of
     // its own text line.
     expect(declaration(rule(view, ".chat__compacted"), "min-height")).toBe("32px");
+  });
+
+  it("sizes image File previews with a definite width so file-only bubbles align flush", () => {
+    // A percentage inside `min(100%, 320px)` lets the 4:3 preview's max-height
+    // inflate a shrink-to-fit bubble past 320px, leaving a transparent gap on
+    // right-aligned User turns. A definite 320px width capped by max-width: 100%
+    // keeps the bubble tight at wide viewports and still shrinks on phones.
+    const preview = rule(pageViewer, ".file-card--preview");
+    expect(declaration(preview, "width")).toBe("320px");
+    expect(declaration(preview, "max-width")).toBe("100%");
   });
 
   it("lets a Question option grow with a wrapped answer", () => {
