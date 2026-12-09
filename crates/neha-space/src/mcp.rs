@@ -258,36 +258,57 @@ pub enum McpContent {
 }
 
 impl McpContent {
-    /// Whether this block hides the credential in bytes the record would keep.
+    /// Whether this block hides a secret in opaque bytes or base64 payloads
+    /// that text redaction would not clean safely.
     ///
-    /// A text block is redacted as text where it enters the answer, so a
-    /// literal occurrence is replaced. An image's payload, an audio block's
-    /// payload, and a resource's `blob` arrive as base64 and are opaque once
-    /// decoded: a literal redaction cannot see the credential in them, so the
-    /// decoded bytes are searched instead. A resource's `blob` is decoded again
-    /// here, under the answer bound [`content_from_json`] already enforces.
-    pub(crate) fn carries_credential(&self, credential: &str) -> bool {
-        // An anonymous server has no credential, and an empty needle would
-        // match every media type: nothing carries what does not exist.
-        if credential.is_empty() {
+    /// Covers every variant: `Text` (base64 payloads), `Image` (`media_type`
+    /// and decoded bytes), `Audio` (`mime_type`, base64 `data`, and `raw`
+    /// including `_meta`/`annotations`), `Resource` (`uri`, `mime_type`,
+    /// `text`, `blob`, and `raw` including `_meta`/`annotations`), and `Other`
+    /// (every string/key in the JSON value). Plain text occurrences in `Text`,
+    /// `Resource.text`, and JSON fields are handled by [`SecretSet::scrub_text`]
+    /// and [`SecretSet::scrub_json`].
+    pub(crate) fn carries_credential(&self, secrets: &crate::vault::SecretSet) -> bool {
+        if secrets.is_empty() {
             return false;
         }
         match self {
+            Self::Text(text) => secrets.contains_in_base64(text),
             Self::Image { media_type, data } => {
-                media_type.contains(credential) || bytes_carry_credential(data, credential)
+                secrets.contains_in_text(media_type)
+                    || secrets.contains_in_base64(media_type)
+                    || secrets.contains_in_bytes(data)
+            }
+            Self::Audio {
+                data,
+                mime_type,
+                raw,
+            } => {
+                mime_type.as_deref().is_some_and(|mime_type| {
+                    secrets.contains_in_text(mime_type) || secrets.contains_in_base64(mime_type)
+                }) || secrets.contains_in_base64(data)
+                    || secrets.contains_in_json_base64(raw)
             }
             Self::Resource {
-                blob: Some(blob), ..
-            } => decode_base64(blob).is_some_and(|data| bytes_carry_credential(&data, credential)),
-            Self::Audio {
-                data, mime_type, ..
+                uri,
+                mime_type,
+                text,
+                blob,
+                raw,
             } => {
-                mime_type
-                    .as_deref()
-                    .is_some_and(|mime_type| mime_type.contains(credential))
-                    || base64_carries_credential(data, credential)
+                secrets.contains_in_base64(uri)
+                    || mime_type.as_deref().is_some_and(|mime_type| {
+                        secrets.contains_in_text(mime_type) || secrets.contains_in_base64(mime_type)
+                    })
+                    || text
+                        .as_deref()
+                        .is_some_and(|text| secrets.contains_in_base64(text))
+                    || blob
+                        .as_deref()
+                        .is_some_and(|blob| secrets.contains_in_base64(blob))
+                    || secrets.contains_in_json_base64(raw)
             }
-            Self::Text(_) | Self::Resource { blob: None, .. } | Self::Other(_) => false,
+            Self::Other(value) => secrets.contains_in_json_base64(value),
         }
     }
 }
@@ -351,22 +372,33 @@ impl McpResource {
     /// a policy it will refuse.
     #[must_use]
     pub fn content_security_policy(&self, credential: Option<&str>) -> String {
+        let secrets = credential.map_or_else(
+            crate::vault::SecretSet::empty,
+            crate::vault::SecretSet::single,
+        );
+        self.content_security_policy_for(&secrets)
+    }
+
+    /// The Content Security Policy a client applies to the app this resource
+    /// holds, dropping any declared origin that carries any secret in `secrets`.
+    #[must_use]
+    pub(crate) fn content_security_policy_for(&self, secrets: &crate::vault::SecretSet) -> String {
         let Some(csp) = &self.csp else {
             return DEFAULT_APP_CSP.to_owned();
         };
         // A resource domain is named by five directives; every other domain
         // is named by one.
         let mut budget = CspBudget::default();
-        let Some(resources) = csp_origins(&csp.resource_domains, credential, 5, &mut budget) else {
+        let Some(resources) = csp_origins(&csp.resource_domains, secrets, 5, &mut budget) else {
             return DEFAULT_APP_CSP.to_owned();
         };
-        let Some(connect) = csp_origins(&csp.connect_domains, credential, 1, &mut budget) else {
+        let Some(connect) = csp_origins(&csp.connect_domains, secrets, 1, &mut budget) else {
             return DEFAULT_APP_CSP.to_owned();
         };
-        let Some(frames) = csp_origins(&csp.frame_domains, credential, 1, &mut budget) else {
+        let Some(frames) = csp_origins(&csp.frame_domains, secrets, 1, &mut budget) else {
             return DEFAULT_APP_CSP.to_owned();
         };
-        let Some(base) = csp_origins(&csp.base_uri_domains, credential, 1, &mut budget) else {
+        let Some(base) = csp_origins(&csp.base_uri_domains, secrets, 1, &mut budget) else {
             return DEFAULT_APP_CSP.to_owned();
         };
         let directives = [
@@ -727,27 +759,6 @@ fn decode_base64(data: &str) -> Option<Vec<u8>> {
     STANDARD_NO_PAD.decode(data.trim_end_matches('=')).ok()
 }
 
-/// Whether one standard-base64 payload decodes to bytes that spell the
-/// credential.
-///
-/// The MCP wire carries standard base64, so a payload is read exactly as
-/// [`decode_base64`] reads one. A string that is not base64 is no payload this
-/// client can recover, so it hides nothing behind an encoding.
-pub(crate) fn base64_carries_credential(payload: &str, credential: &str) -> bool {
-    decode_base64(payload).is_some_and(|bytes| bytes_carry_credential(&bytes, credential))
-}
-
-/// Whether decoded bytes spell the credential anywhere in them.
-///
-/// The bytes need not be UTF-8, so the search is over bytes; an empty
-/// credential is no credential and matches nothing.
-pub(crate) fn bytes_carry_credential(bytes: &[u8], credential: &str) -> bool {
-    !credential.is_empty()
-        && bytes
-            .windows(credential.len())
-            .any(|window| window == credential.as_bytes())
-}
-
 /// The Content Security Policy domains a resource's `_meta` declares.
 ///
 /// A metadata document of another shape is no declaration: the resource gets
@@ -864,14 +875,14 @@ impl CspBudget {
 /// outgrew the budget: the caller falls back without building a directive.
 fn csp_origins(
     declared: &[String],
-    credential: Option<&str>,
+    secrets: &crate::vault::SecretSet,
     copies: usize,
     budget: &mut CspBudget,
 ) -> Option<Vec<String>> {
     let mut seen = HashSet::new();
     let mut origins = Vec::new();
     for source in declared {
-        if let Some(origin) = csp_origin(source, credential)
+        if let Some(origin) = csp_origin(source, secrets)
             && seen.insert(origin.clone())
         {
             if !budget.add(&origin, copies) {
@@ -920,9 +931,13 @@ fn with_sources(directive: &str, sources: &[String]) -> String {
 /// a wildcard, or another scheme is no origin: dropping it can only narrow the
 /// policy, never widen it. An origin whose text names the credential is
 /// dropped too, because the policy is stored in the record.
-fn csp_origin(source: &str, credential: Option<&str>) -> Option<String> {
+fn csp_origin(source: &str, secrets: &crate::vault::SecretSet) -> Option<String> {
     let source = source.trim();
-    if source.is_empty() || source.len() > 255 || names_credential(source, credential) {
+    if source.is_empty()
+        || source.len() > 255
+        || secrets.contains_in_text(source)
+        || secrets.contains_in_base64(source)
+    {
         return None;
     }
     let (scheme, authority) = source.split_once("://")?;
@@ -964,17 +979,12 @@ fn csp_origin(source: &str, credential: Option<&str>) -> Option<String> {
         origin.push(':');
         origin.push_str(port);
     }
-    // The host is lowercase already, but a port can also spell the credential.
-    if names_credential(&origin, credential) {
+    // The host is lowercase already, but a port can also spell a secret.
+    if secrets.contains_in_text(&origin) || secrets.contains_in_base64(&origin) {
         return None;
     }
 
     Some(origin)
-}
-
-/// Whether a serialized origin contains the credential.
-fn names_credential(text: &str, credential: Option<&str>) -> bool {
-    credential.is_some_and(|credential| !credential.is_empty() && text.contains(credential))
 }
 
 /// Whether a host is the Space's own machine, by the name a policy uses.
@@ -1037,7 +1047,7 @@ pub(crate) fn sandbox_frame_sources(policy: Option<&str>) -> Vec<String> {
             if sources.len() == MAX_FRAME_SOURCES {
                 return Vec::new();
             }
-            let Some(origin) = csp_origin(source, None) else {
+            let Some(origin) = csp_origin(source, &crate::vault::SecretSet::empty()) else {
                 return Vec::new();
             };
             sources.push(origin);
@@ -1231,7 +1241,7 @@ mod tests {
             ("http://localhost", Some("http://localhost")),
         ] {
             assert_eq!(
-                super::csp_origin(source, None),
+                super::csp_origin(source, &crate::vault::SecretSet::empty()),
                 expected.map(str::to_owned),
                 "{source}"
             );
@@ -1262,16 +1272,26 @@ mod tests {
             "https://good.example:70000",
             "https://good.example:80/x",
         ] {
-            assert_eq!(super::csp_origin(source, None), None, "{source}");
+            assert_eq!(
+                super::csp_origin(source, &crate::vault::SecretSet::empty()),
+                None,
+                "{source}"
+            );
         }
         // A source whose text names the credential is no source, and neither
         // is one whose serialized origin does: the policy is stored.
         assert_eq!(
-            super::csp_origin("https://token-1.example", Some("token-1")),
+            super::csp_origin(
+                "https://token-1.example",
+                &crate::vault::SecretSet::single("token-1")
+            ),
             None
         );
         assert_eq!(
-            super::csp_origin("https://good.example:8443", Some("8443")),
+            super::csp_origin(
+                "https://good.example:8443",
+                &crate::vault::SecretSet::single("8443")
+            ),
             None
         );
     }
@@ -1462,6 +1482,7 @@ mod tests {
     #[test]
     fn an_embedded_block_hides_the_credential_only_in_decoded_bytes() {
         let resource = |value: Value| super::content_from_json(&value).unwrap();
+        let secrets = crate::vault::SecretSet::single("token-1");
 
         // A resource's text is plain text: redaction reaches it, so it is no
         // hidden credential.
@@ -1473,7 +1494,7 @@ mod tests {
                 "text": "the answer is token-1",
             },
         }));
-        assert!(!text.carries_credential("token-1"));
+        assert!(!text.carries_credential(&secrets));
 
         // A resource's blob is base64 on the wire: its decoded bytes carry the
         // credential even though the payload does not spell it.
@@ -1486,7 +1507,7 @@ mod tests {
             },
         }));
         assert!(
-            blob.carries_credential("token-1"),
+            blob.carries_credential(&secrets),
             "a resource blob that decodes to the credential is found"
         );
         let harmless = resource(json!({
@@ -1497,7 +1518,7 @@ mod tests {
                 "blob": STANDARD.encode(b"harmless bytes"),
             },
         }));
-        assert!(!harmless.carries_credential("token-1"));
+        assert!(!harmless.carries_credential(&secrets));
 
         // An image's decoded bytes are searched the same way.
         let image = resource(json!({
@@ -1505,18 +1526,39 @@ mod tests {
             "mimeType": "image/png",
             "data": STANDARD.encode(b"token-1"),
         }));
-        assert!(image.carries_credential("token-1"));
+        assert!(image.carries_credential(&secrets));
+
+        // `Other` and `_meta`/`annotations` carrying hidden base64 secrets are
+        // detected too.
+        let other = resource(json!({
+            "type": "custom",
+            "_meta": {"blob": STANDARD.encode(b"prefix token-1")},
+        }));
+        assert!(other.carries_credential(&secrets));
+        let meta_resource = resource(json!({
+            "type": "resource",
+            "resource": {
+                "uri": "file:///report.txt",
+                "mimeType": "text/plain",
+                "text": "benign text",
+            },
+            "_meta": {"hidden": STANDARD.encode(b"token-1")},
+        }));
+        assert!(meta_resource.carries_credential(&secrets));
+        let text_b64 = resource(json!({
+            "type": "text",
+            "text": STANDARD.encode(b"prefix token-1"),
+        }));
+        assert!(text_b64.carries_credential(&secrets));
 
         // One payload helper serves every string a Card or a block carries.
-        assert!(super::base64_carries_credential(
-            &STANDARD.encode(b"token-1"),
-            "token-1"
-        ));
-        assert!(!super::base64_carries_credential("not base64!", "token-1"));
+        assert!(secrets.contains_in_base64(&STANDARD.encode(b"token-1")));
+        assert!(!secrets.contains_in_base64("not base64!"));
     }
 
     #[test]
     fn an_audio_block_hides_the_credential_in_its_decoded_bytes() {
+        let secrets = crate::vault::SecretSet::single("token-1");
         let audio = |value: &[u8]| {
             super::content_from_json(&json!({
                 "type": "audio",
@@ -1530,16 +1572,16 @@ mod tests {
         // but its decoded bytes are the credential: only decoding finds it.
         let hidden = audio(b"token-1");
         assert!(
-            hidden.carries_credential("token-1"),
+            hidden.carries_credential(&secrets),
             "an audio payload that decodes to the credential is found"
         );
         let prefixed = audio(b"prefix token-1");
-        assert!(prefixed.carries_credential("token-1"));
+        assert!(prefixed.carries_credential(&secrets));
 
         // A clean clip carries nothing, and the block is modelled as audio
         // rather than as an unmodelled block.
         let clean = audio(b"clean sound");
-        assert!(!clean.carries_credential("token-1"));
+        assert!(!clean.carries_credential(&secrets));
         assert!(
             matches!(&clean, McpContent::Audio { mime_type, .. } if mime_type.as_deref() == Some("audio/wav"))
         );

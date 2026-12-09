@@ -18,16 +18,14 @@ use serde_json::{Value, json};
 use crate::error::ApiError;
 use crate::identity::Account;
 use crate::mcp::{MAX_UI_RESOURCE_URI, McpAnswer, McpClient, McpError, McpResource};
-use crate::runs::{McpDiscoveryFailure, discover_server_tools};
+use crate::runs::{McpDiscoveryFailure, discover_server_tools, server_secret_set};
 use crate::state::McpServerView;
 
 use super::mcp::{
     STDIO_CALL_TIMEOUT, StdioDeadline, selected_mcp_credential, stdio_spec_with_credential,
 };
 use super::mcp_tools::{CachedTool, cached_tool};
-use super::runs::{
-    CommandMcp, Scrubbed, carries_credential, scrubbed_credential_text, serialized_redacted,
-};
+use super::runs::CommandMcp;
 use super::{CommandContext, Outcome, ensure_result_size};
 
 /// The fixed answer a relayed request gives when its server cannot be reached.
@@ -67,53 +65,6 @@ enum AppTools {
     AuthRequired,
 }
 
-/// The secret one relayed request keeps out of its answer.
-///
-/// The credential is carried both as the plain secret and as one of the
-/// scrubber's values, so its base64 and percent-encoded spellings are removed
-/// too. A server that echoes its credential in an encoded form cannot hand it
-/// to the app.
-struct AppScrub {
-    secret: String,
-    values: Vec<String>,
-}
-
-impl AppScrub {
-    /// Collects the credential, the server's address, and its configured
-    /// headers: the tool-list path already hides declarations that name any of
-    /// them, so a relayed answer must not hand them to the app either.
-    fn new(credential: Option<&str>, view: &McpServerView) -> Self {
-        let secret = credential.unwrap_or_default().to_owned();
-        let mut values = Vec::new();
-        if !secret.is_empty() {
-            values.push(secret.clone());
-        }
-        // Every configured value is scrubbed, however short: a header the
-        // package configures is not the App's to receive, and a one-word
-        // answer is cheaper to lose than a configured value.
-        let mut connection: Vec<&String> = view.headers.values().collect();
-        if let Some(url) = &view.url {
-            connection.push(url);
-        }
-        values.extend(connection.into_iter().cloned());
-        values.retain(|value| !value.is_empty());
-        values.sort_unstable();
-        values.dedup();
-        Self { secret, values }
-    }
-
-    fn secret(&self) -> &str {
-        &self.secret
-    }
-
-    fn scrubbed(&self) -> Scrubbed<'_> {
-        Scrubbed {
-            token: None,
-            values: &self.values,
-        }
-    }
-}
-
 /// Calls one app-visible tool the Card's server declares.
 pub(super) async fn mcp_app_call(
     context: &CommandContext<'_>,
@@ -125,8 +76,7 @@ pub(super) async fn mcp_app_call(
         AppTools::Ready { tools, credential } => (tools, credential),
         AppTools::AuthRequired => return Ok(auth_required(&view)),
     };
-    let scrub = AppScrub::new(credential.as_deref(), &view);
-    let secret = scrub.secret();
+    let secrets = server_secret_set(credential.as_deref(), &view);
     // Only a tool the server offers an app may run. A tool the Model alone
     // sees is refused like one that does not exist, so a client cannot widen
     // the server's declaration by naming a tool.
@@ -142,15 +92,23 @@ pub(super) async fn mcp_app_call(
     // A destructive call waits for the reader to confirm it: nothing reaches
     // the server until the client repeats the call with `confirmed`.
     if tool.destructive_hint && !arguments.confirmed {
-        let description = confirmation_description(&tool.description, &scrub);
-        // A description the text scrubber cannot fully clean must not be
-        // shown: the whole call is refused instead.
-        if carries_credential(&Value::String(description.clone()), secret) {
+        // The cached description was already scrubbed once before truncation;
+        // do not scrub it a second time or short values inside `[redacted]`
+        // would nest markers.
+        if tool.description_refused {
+            return Err(ApiError::invalid_argument(MCP_APP_CREDENTIAL_REFUSAL));
+        }
+        let description = bounded_confirmation_description(&tool.description);
+        if secrets.contains_unredacted_in_text(&description) {
+            return Err(ApiError::invalid_argument(MCP_APP_CREDENTIAL_REFUSAL));
+        }
+        let scrubbed_name = secrets.scrub_text(&tool.name);
+        if secrets.contains_unredacted_in_text(&scrubbed_name) {
             return Err(ApiError::invalid_argument(MCP_APP_CREDENTIAL_REFUSAL));
         }
         let confirmation = json!({
             "status": "confirmation_required",
-            "tool": scrubbed_credential_text(&tool.name, secret, scrub.scrubbed()),
+            "tool": scrubbed_name,
             "description": description,
         });
         ensure_result_size(
@@ -175,25 +133,21 @@ pub(super) async fn mcp_app_call(
             return Err(ApiError::unavailable(MCP_APP_UNAVAILABLE));
         }
     };
-    // A block can hide the credential in bytes a text scrubber cannot see (an
-    // image, an audio payload, a resource's blob). The answer is refused whole
-    // rather than returned in a form that keeps it.
+    // A block can hide the credential or connection metadata in bytes a text
+    // scrubber cannot see (an image, an audio payload, a resource's blob,
+    // `Other`, or `_meta`). The answer is refused whole rather than returned
+    // in a form that keeps it.
     if answer
         .content
         .iter()
-        .any(|content| content.carries_credential(secret))
+        .any(|content| content.carries_credential(&secrets))
     {
         return Err(ApiError::invalid_argument(MCP_APP_CREDENTIAL_REFUSAL));
     }
-    // Every string of the raw result is redacted before it is serialized: the
-    // server's own answer enters the client exactly as the server sent it,
-    // minus the credential the call used, in any spelling a tool can echo.
-    let redacted = serialized_redacted(&answer.raw, secret, scrub.scrubbed());
-    let redacted: Value =
-        serde_json::from_str(&redacted).map_err(|_| ApiError::internal("bad command result"))?;
-    // The scrubber removes the forms it knows; an encoding it does not know
-    // leaves the credential behind, and the whole answer is refused instead.
-    if carries_credential(&redacted, secret) {
+    // Every string, key, and scalar of the raw result is redacted once through
+    // the compiled `SecretSet`.
+    let redacted = secrets.scrub_json(answer.raw);
+    if secrets.contains_unredacted_in_json(&redacted) {
         return Err(ApiError::invalid_argument(MCP_APP_CREDENTIAL_REFUSAL));
     }
     let result = json!({"status": "ok", "result": redacted});
@@ -216,7 +170,7 @@ pub(super) async fn mcp_app_resource(
         AppTools::Ready { credential, .. } => credential,
         AppTools::AuthRequired => return Ok(auth_required(&view)),
     };
-    let scrub = AppScrub::new(credential.as_deref(), &view);
+    let secrets = server_secret_set(credential.as_deref(), &view);
     // The relay serves the MCP Apps extension only: another scheme is no app
     // resource this Space reads, and an oversized URI is no declaration.
     if arguments.uri.len() > MAX_UI_RESOURCE_URI || !arguments.uri.starts_with("ui://") {
@@ -235,12 +189,12 @@ pub(super) async fn mcp_app_resource(
     // The app renders text; a resource of another encoding is no document it
     // can show, and its bytes may hide the credential behind an encoding the
     // literal redaction cannot see.
-    let text = String::from_utf8(resource.data)
+    let raw_text = String::from_utf8(resource.data)
         .map_err(|_| ApiError::invalid_argument("the MCP resource is not text"))?;
-    let text = scrubbed_credential_text(&text, scrub.secret(), scrub.scrubbed());
-    // An encoding the text scrubber does not know would keep the credential
-    // in the document; the read is refused instead of handing it over.
-    if carries_credential(&Value::String(text.clone()), scrub.secret()) {
+    let text = secrets.scrub_text(&raw_text);
+    // An encoding the text scrubber does not know would keep the secret in
+    // the document; the read is refused instead of handing it over.
+    if secrets.contains_unredacted_in_text(&text) {
         return Err(ApiError::invalid_argument(MCP_APP_CREDENTIAL_REFUSAL));
     }
     let mut content = serde_json::Map::new();
@@ -250,10 +204,7 @@ pub(super) async fn mcp_app_resource(
     if let Some(mime_type) = resource.mime_type {
         // A server names its own media type; one that spells a secret would
         // hand the app a value the text scrubber would not see as a payload.
-        let scrubbed = scrubbed_credential_text(&mime_type, scrub.secret(), scrub.scrubbed());
-        if scrubbed != mime_type
-            || carries_credential(&Value::String(mime_type.clone()), scrub.secret())
-        {
+        if secrets.contains_in_text(&mime_type) || secrets.contains_in_base64(&mime_type) {
             return Err(ApiError::invalid_argument(MCP_APP_CREDENTIAL_REFUSAL));
         }
         content.insert("mimeType".to_owned(), json!(mime_type));
@@ -374,10 +325,11 @@ async fn app_tools(
             // its answer; a Vault write after the discovery cannot make the
             // server receive a token the redaction does not know.
             let credential = discovered.credential.clone();
+            let secrets = server_secret_set(credential.as_deref(), view);
             let tools: Vec<CachedTool> = discovered
                 .tools
                 .iter()
-                .map(|tool| cached_tool(tool, credential.as_deref(), view))
+                .map(|tool| cached_tool(tool, &secrets))
                 .collect();
             context
                 .mcp_tools
@@ -541,18 +493,18 @@ fn validate_arguments(arguments: &Value) -> Result<(), ApiError> {
     Ok(())
 }
 
-/// Bounds one confirmation description and keeps the credential out of it.
-fn confirmation_description(description: &str, scrub: &AppScrub) -> String {
-    let scrubbed = scrubbed_credential_text(description, scrub.secret(), scrub.scrubbed());
-    if scrubbed.len() <= MAX_CONFIRMATION_DESCRIPTION_BYTES {
-        return scrubbed;
+/// Bounds an already-scrubbed confirmation description without splitting a
+/// UTF-8 character.
+fn bounded_confirmation_description(description: &str) -> String {
+    if description.len() <= MAX_CONFIRMATION_DESCRIPTION_BYTES {
+        return description.to_owned();
     }
     // The ellipsis marks the cut, and a cut never splits a character.
     let mut end = MAX_CONFIRMATION_DESCRIPTION_BYTES - 3;
-    while !scrubbed.is_char_boundary(end) {
+    while !description.is_char_boundary(end) {
         end -= 1;
     }
-    let mut bounded = scrubbed[..end].to_owned();
+    let mut bounded = description[..end].to_owned();
     bounded.push_str("...");
 
     bounded

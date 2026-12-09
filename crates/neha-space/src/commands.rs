@@ -245,9 +245,9 @@ use runs::{
     VaultRead, read_selected_vault_value, read_selected_vault_value_bounded, recorded_pictures,
 };
 #[cfg(test)]
-use runs::{carries_credential, content_carries_vault, scrubbed_app_card, serialized_redacted};
-#[cfg(test)]
 use runs::{compaction_span, history_messages_for_run, model_message};
+#[cfg(test)]
+use runs::{content_carries_vault, scrubbed_app_card, serialized_redacted};
 #[cfg(test)]
 use runs::{distinct_forms, percent_encoded, redaction_spans};
 use runs::{fill_run_summaries, run_item_detail, run_list, run_show, run_stop, run_trace};
@@ -2965,10 +2965,7 @@ pub mod test_support {
             async move {
                 super::redacted_result(
                     self.inner.execute(action).await,
-                    super::Scrubbed {
-                        token: self.secret.as_deref(),
-                        values: &self.vault_values,
-                    },
+                    &super::Scrubbed::new(self.secret.as_deref(), &self.vault_values),
                 )
             }
         }

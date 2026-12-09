@@ -14,6 +14,7 @@ test-support = []
 postgres = ["sqlx/postgres", "sqlx/uuid", "dep:uuid", "dep:serde_cbor_2"]
 
 [dependencies]
+aho-corasick.workspace = true
 ts-rs.workspace = true
 aes-gcm = "0.11"
 argon2 = "0.6"

@@ -14,8 +14,9 @@ use serde_json::{Value, json};
 
 use crate::identity::Account;
 use crate::mcp::McpTool;
-use crate::runs::{discover_server_tools, mcp_tool_fits_run};
+use crate::runs::{discover_server_tools, mcp_tool_fits_run, server_secret_set};
 use crate::server::ApiError;
+use crate::vault::SecretSet;
 
 use super::runs::CommandMcp;
 use super::{CommandContext, MAX_COMMAND_RESULT_BYTES, Outcome, ensure_result_size};
@@ -42,8 +43,11 @@ const MAX_CACHE_BYTES: usize = 8 * 1024 * 1024;
 pub(crate) struct CachedTool {
     /// The tool's original name.
     pub(crate) name: String,
-    /// What the tool does, bounded.
+    /// What the tool does, already scrubbed once and bounded.
     pub(crate) description: String,
+    /// Whether the description still carried an unredactable secret after
+    /// scrubbing, so the app relay must refuse confirming this tool.
+    pub(crate) description_refused: bool,
     /// Whether an app may call the tool.
     pub(crate) app_visible: bool,
     /// Whether the server marks a call as changing data.
@@ -72,53 +76,25 @@ fn cached_description(description: &str) -> String {
     bounded
 }
 
-/// Removes the credential and the connection data a server may have printed
-/// into a declaration before the entry is cached.
-///
-/// The cached description is truncated, so a secret must be removed before
-/// the cut: a fragment left behind by truncation is no longer a form the
-/// confirmation scrubber can recognize.
-fn scrubbed_declaration(
-    text: &str,
-    credential: &str,
-    view: &crate::state::McpServerView,
-) -> String {
-    let mut values = Vec::new();
-    if !credential.is_empty() {
-        values.push(credential.to_owned());
-    }
-    if let Some(url) = &view.url {
-        values.push(url.clone());
-    }
-    values.extend(view.headers.values().cloned());
-    values.retain(|value| !value.is_empty());
-    values.sort_unstable();
-    values.dedup();
-    // One pass over the original text: applying one `replace` per value would
-    // let a later pass match inside the marker an earlier pass inserted, and
-    // a short shared value could grow without bound before the 1 KiB cut.
-    super::runs::scrubbed_credential_text(
-        text,
-        credential,
-        super::runs::Scrubbed {
-            token: None,
-            values: &values,
-        },
-    )
-}
-
 /// Projects one discovered declaration into the bounded cache entry.
-pub(crate) fn cached_tool(
-    tool: &McpTool,
-    credential: Option<&str>,
-    view: &crate::state::McpServerView,
-) -> CachedTool {
-    let credential = credential.unwrap_or_default();
+///
+/// The description is scrubbed once through the server's compiled [`SecretSet`]
+/// before truncation, so a secret crossing the 1 KiB cut leaves no prefix and
+/// the app relay never re-scrubs already-inserted `[redacted]` markers.
+pub(crate) fn cached_tool(tool: &McpTool, secrets: &SecretSet) -> CachedTool {
+    let scrubbed = secrets.scrub_text(&tool.description);
+    let description_refused = secrets.contains_unredacted_in_text(&scrubbed);
+    let description = if description_refused {
+        String::new()
+    } else {
+        cached_description(&scrubbed)
+    };
     CachedTool {
         // The name is the identifier the relay matches and sends to the
         // server; only the description is display data the cache may scrub.
         name: tool.name.clone(),
-        description: cached_description(&scrubbed_declaration(&tool.description, credential, view)),
+        description,
+        description_refused,
         app_visible: tool.app_visible,
         destructive_hint: tool.destructive_hint,
     }
@@ -346,12 +322,13 @@ pub(super) async fn mcp_tools(
     };
     let mut tools = Vec::new();
     let mut truncated = false;
+    let secrets = server_secret_set(discovered.credential.as_deref(), &view);
     // The entry keeps every declaration the discovery found, before either
     // reader's filter: the app relay calls a tool the Model never sees.
     let declared_tools: Vec<CachedTool> = discovered
         .tools
         .iter()
-        .map(|tool| cached_tool(tool, discovered.credential.as_deref(), &view))
+        .map(|tool| cached_tool(tool, &secrets))
         .collect();
     let mut result = json!({
         "server": server,
@@ -372,10 +349,7 @@ pub(super) async fn mcp_tools(
         }
         // Only a tool the Model is offered appears in the listing; an app-only
         // tool stays callable through the app relay.
-        if !tool.model_visible
-            || !mcp_tool_fits_run(&tool, discovered.credential.as_deref())
-            || declaration_names_connection(&tool, &view)
-        {
+        if !tool.model_visible || !mcp_tool_fits_run(&tool, &secrets) {
             continue;
         }
         let (description, description_truncated) = bounded_description(tool.description);
@@ -424,17 +398,6 @@ fn bounded_description(description: String) -> (String, bool) {
     bounded.push_str("...");
 
     (bounded, true)
-}
-
-/// Whether a declaration would expose the server's address or configured
-/// headers in the command's answer. Credential filtering is shared with Runs.
-fn declaration_names_connection(
-    tool: &crate::mcp::McpTool,
-    server: &crate::state::McpServerView,
-) -> bool {
-    let carries = |value: &str| !value.is_empty() && crate::runs::declaration_carries(tool, value);
-    server.url.as_deref().is_some_and(carries)
-        || server.headers.values().any(|value| carries(value))
 }
 
 fn read_outcome(result: Value) -> Outcome {

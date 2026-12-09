@@ -97,12 +97,9 @@ impl RedactingRuntime<'_> {
             || self.plane.as_ref().is_some_and(|plane| plane.is_closed())
     }
 
-    /// Returns this run's redaction rule for one action's Vault values.
-    pub(crate) fn scrubbed<'b>(&'b self, values: &'b [String]) -> Scrubbed<'b> {
-        Scrubbed {
-            token: self.secret.as_deref(),
-            values,
-        }
+    /// Returns this run's compiled redaction rule for one action's Vault values.
+    pub(crate) fn scrubbed(&self, values: &[String]) -> Scrubbed {
+        Scrubbed::new(self.secret.as_deref(), values)
     }
 
     /// Resolves the Vault entries one action receives now.
@@ -127,11 +124,20 @@ impl RedactingRuntime<'_> {
 
     /// Returns a failed action with the run's secrets removed from the text.
     ///
-    /// An MCP server's own error is server-supplied text: it can echo a Vault
-    /// value an earlier action gave the server, so it passes through the same
-    /// scrubber as an answer before it reaches the record and the Model.
-    pub(super) fn refused(&self, scrubbed: Scrubbed<'_>, detail: String) -> ActionResult {
-        ActionResult::failed(scrubbed.text(&detail))
+    /// An MCP server's own error is server-supplied text: it can echo its
+    /// credential, URL, headers, or a Vault value an earlier action gave the
+    /// server, so it passes through the unified `SecretSet` before it reaches
+    /// the record and the Model.
+    pub(super) fn refused(
+        &self,
+        secrets: &crate::vault::SecretSet,
+        detail: String,
+    ) -> ActionResult {
+        let scrubbed = secrets.scrub_text(&detail);
+        if secrets.contains_unredacted_in_text(&scrubbed) {
+            return ActionResult::failed(crate::commands::MCP_CREDENTIAL_REFUSAL);
+        }
+        ActionResult::failed(scrubbed)
     }
 
     /// Finalizes one Computer action's result: scrubs it or withholds it.
@@ -166,7 +172,7 @@ impl RedactingRuntime<'_> {
         else {
             return withheld_vault_result(result);
         };
-        redacted_result(result, self.scrubbed(&values))
+        redacted_result(result, &self.scrubbed(&values))
     }
 
     /// Opens the historical values this Computer may still hold.
@@ -521,11 +527,8 @@ impl ReasoningRedactor for VaultReasoningRedactor<'_> {
                     redacted: capture.redacted,
                 }));
             };
-            let scrubbed = Scrubbed {
-                token: self.secret.as_deref(),
-                values: &values,
-            };
-            Ok(reasoning_row_with(capture, scrubbed))
+            let scrubbed = Scrubbed::new(self.secret.as_deref(), &values);
+            Ok(reasoning_row_with(capture, &scrubbed))
         })
     }
 }
@@ -1061,20 +1064,6 @@ impl RunActionRuntime for RedactingRuntime<'_> {
     }
 
     fn scrubbed<'a>(&'a self, values: &'a [String]) -> impl ActionScrubber + Send + 'a {
-        CommandScrubbed {
-            runtime: self,
-            values,
-        }
-    }
-}
-
-struct CommandScrubbed<'a> {
-    runtime: &'a RedactingRuntime<'a>,
-    values: &'a [String],
-}
-
-impl ActionScrubber for CommandScrubbed<'_> {
-    fn text(&self, text: &str) -> String {
-        RedactingRuntime::scrubbed(self.runtime, self.values).text(text)
+        RedactingRuntime::scrubbed(self, values)
     }
 }

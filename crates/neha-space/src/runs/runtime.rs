@@ -1112,24 +1112,46 @@ pub(crate) fn mcp_declaration_fits(tool: &crate::mcp::McpTool) -> bool {
             .is_ok_and(|schema| schema.len() <= MAX_MCP_SCHEMA_BYTES)
 }
 
-/// Whether a tool declaration would carry a credential into a model request.
-///
-/// The schema is searched as decoded JSON: a token that JSON would escape
-/// must not pass a check that reads the serialized text.
-pub(crate) fn declaration_carries(tool: &crate::mcp::McpTool, credential: &str) -> bool {
-    fn holds(value: &Value, credential: &str) -> bool {
-        match value {
-            Value::String(text) => text.contains(credential),
-            Value::Array(items) => items.iter().any(|item| holds(item, credential)),
-            Value::Object(entries) => entries
-                .iter()
-                .any(|(key, entry)| key.contains(credential) || holds(entry, credential)),
-            _ => false,
-        }
+/// Builds the compiled secret set covering one MCP server's credential,
+/// address, and configured headers.
+pub(crate) fn server_secret_set(
+    credential: Option<&str>,
+    server: &crate::state::McpServerView,
+) -> crate::vault::SecretSet {
+    let mut builder = crate::vault::SecretSet::builder();
+    if let Some(credential) = credential {
+        builder.add_secret(credential);
     }
-    tool.name.contains(credential)
-        || tool.description.contains(credential)
-        || holds(&tool.input_schema, credential)
+    if let Some(url) = &server.url {
+        builder.add_secret(url);
+    }
+    for value in server.headers.values() {
+        builder.add_secret(value);
+    }
+    builder.build()
+}
+
+/// Whether a tool declaration would carry a credential or connection secret
+/// into a Model request or listing.
+///
+/// Checked across name, description, `ui://` URI, and decoded input schema in
+/// plain, encoded, and base64 forms through [`crate::vault::SecretSet`].
+pub(crate) fn declaration_carries(
+    tool: &crate::mcp::McpTool,
+    secrets: &crate::vault::SecretSet,
+) -> bool {
+    if secrets.is_empty() {
+        return false;
+    }
+    secrets.contains_in_text(&tool.name)
+        || secrets.contains_in_base64(&tool.name)
+        || secrets.contains_in_text(&tool.description)
+        || secrets.contains_in_base64(&tool.description)
+        || tool
+            .ui_resource
+            .as_deref()
+            .is_some_and(|uri| secrets.contains_in_text(uri) || secrets.contains_in_base64(uri))
+        || secrets.contains_in_json(&tool.input_schema)
 }
 
 /// Whether one run offers the screen tools.
@@ -1238,10 +1260,14 @@ fn stdio_discovery_failure(error: crate::stdio::StdioError) -> McpDiscoveryFailu
 /// Whether one declaration is safe and valid for a run's Model request.
 ///
 /// Both a Run's tool offer and the command that shows a server's tools use this
-/// one rule, so a tool hidden from a Model never appears in the command either.
-pub(crate) fn mcp_tool_fits_run(tool: &crate::mcp::McpTool, credential: Option<&str>) -> bool {
-    mcp_declaration_fits(tool)
-        && !credential.is_some_and(|credential| declaration_carries(tool, credential))
+/// one rule, so a tool hidden from a Model never appears in the command either,
+/// and neither the credential nor the server's address/headers can slip into a
+/// Model prompt.
+pub(crate) fn mcp_tool_fits_run(
+    tool: &crate::mcp::McpTool,
+    secrets: &crate::vault::SecretSet,
+) -> bool {
+    mcp_declaration_fits(tool) && !declaration_carries(tool, secrets)
 }
 
 /// Discovers one server's tools with the same transport, deadline, credential,
@@ -1374,10 +1400,11 @@ pub(crate) async fn discover_tools(
     .await;
     let mut found = Vec::new();
     for (server, list, credential) in discovered {
+        let secrets = server_secret_set(credential.as_deref(), &server);
         for tool in list {
             // A server may hide a tool from the Model while an app still calls
             // it: only a tool the Model sees becomes part of the run's offer.
-            if !tool.model_visible || !mcp_tool_fits_run(&tool, credential.as_deref()) {
+            if !tool.model_visible || !mcp_tool_fits_run(&tool, &secrets) {
                 continue;
             }
             let description = tool.description.clone();

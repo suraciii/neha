@@ -23,6 +23,7 @@ publish = false
 # and one edit updates every crate. Add an entry when a second crate needs the
 # same dependency, not in advance.
 [workspace.dependencies]
+aho-corasick = "1"
 futures-util = "0.3"
 # Screen pixels come from the X server, screenshots leave as JPEG, and
 # read_file accepts the raster formats a workspace image may use.

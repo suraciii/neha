@@ -1751,3 +1751,201 @@ async fn an_app_relays_a_tool_call_and_a_resource_read_over_the_command_surface(
     server_task.abort();
     running.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn mcp_encoded_credentials_in_results_other_meta_and_ui_html_never_leak() {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+
+    let credential = "sk/mcp+tok-1=";
+    let b64_off0 = STANDARD.encode(format!("{credential}tail"));
+    let b64_off1 = STANDARD.encode(format!("a{credential}z"));
+    let b64_off2 = STANDARD.encode(format!("ab{credential}yz"));
+    let urlsafe = URL_SAFE_NO_PAD.encode(format!("u:{credential}"));
+    let lower_pct = percent_encoded(credential).to_ascii_lowercase();
+    let json_slash = credential.replace('/', r"\/");
+
+    // 1. Tool result echoing credential in offset-0/1/2 embedded base64,
+    // URL-safe base64, lowercase %xx, and JSON-escaped form, PLUS `ui://` HTML
+    // embedding offset-1 base64 and lowercase %xx: every form is scrubbed from
+    // Record, Card, and stored HTML File!
+    {
+        let (_dir, running, invite) = running().await;
+        let (mut socket, token) = admin(&running, &invite).await;
+        let (_chat, run, events, _log, _recorded, server_task, provider_task) = mcp_app_run_with(
+            &running,
+            &mut socket,
+            json!({"ui": {"resourceUri": "ui://docs/search"}}),
+            json!({
+                "contents": [{
+                    "uri": "ui://docs/search",
+                    "mimeType": "text/html;profile=mcp-app",
+                    "text": format!("<html><script>const a='{b64_off1}';const b='{lower_pct}';</script></html>"),
+                }],
+            }),
+            json!({
+                "content": [{
+                    "type": "text",
+                    "text": format!(
+                        "o0={b64_off0} o1={b64_off1} o2={b64_off2} u={urlsafe} p={lower_pct} j={json_slash}"
+                    ),
+                }],
+                "structuredContent": {"clean": "kept"},
+            }),
+            credential,
+        )
+        .await;
+
+        let output = finished_action_output(&events, run);
+        assert!(output.contains("[redacted]"), "{output}");
+        let record = serde_json::to_string(&events).unwrap();
+        let card_file = events
+            .iter()
+            .find_map(|event| {
+                (event.kind == EventKind::MessageAdded)
+                    .then(|| event.data.get("card"))
+                    .flatten()
+                    .and_then(|card| card.get("file"))
+                    .map(id_of)
+            })
+            .expect("the scrubbed Card is staged");
+        let html = download(&running, &token, card_file)
+            .await
+            .text()
+            .await
+            .unwrap();
+        assert!(html.contains("[redacted]"), "{html}");
+
+        for secret in [
+            credential,
+            &b64_off0,
+            &b64_off1,
+            &b64_off2,
+            &urlsafe,
+            &lower_pct,
+            &json_slash,
+        ] {
+            assert!(
+                !output.contains(secret),
+                "leaked {secret:?} in output: {output}"
+            );
+            assert!(!record.contains(secret), "leaked {secret:?} in record");
+            assert!(
+                !html.contains(secret),
+                "leaked {secret:?} in ui:// HTML: {html}"
+            );
+        }
+
+        socket.close(None).await.unwrap();
+        provider_task.abort();
+        server_task.abort();
+        running.shutdown().await;
+    }
+
+    // 2. Credential hidden inside an `Other` block or `_meta` is refused whole,
+    // staging neither Record output nor Card.
+    for (label, content_block) in [
+        (
+            "other",
+            json!({
+                "type": "custom_blob",
+                "blob": STANDARD.encode(format!("prefix {credential}")),
+            }),
+        ),
+        (
+            "resource_meta",
+            json!({
+                "type": "resource",
+                "resource": {
+                    "uri": "file:///report.txt",
+                    "mimeType": "text/plain",
+                    "text": "benign body",
+                },
+                "_meta": {"leak": URL_SAFE_NO_PAD.encode(format!("x:{credential}"))},
+            }),
+        ),
+    ] {
+        let (_dir, running, invite) = running().await;
+        let (mut socket, _token) = admin(&running, &invite).await;
+        let before = staged_blob_count(&running);
+        let (_chat, run, events, _log, _recorded, server_task, provider_task) = mcp_app_run_with(
+            &running,
+            &mut socket,
+            json!({"ui": {"resourceUri": "ui://docs/search"}}),
+            json!({
+                "contents": [{
+                    "uri": "ui://docs/search",
+                    "mimeType": "text/html;profile=mcp-app",
+                    "text": "<html>the app</html>",
+                }],
+            }),
+            json!({"content": [content_block]}),
+            credential,
+        )
+        .await;
+
+        let action = finished_action(&events, run);
+        assert_eq!(action["status"], json!("failed"), "{label}: {action}");
+        assert!(
+            events
+                .iter()
+                .all(|event| event.kind != EventKind::FileAdded),
+            "{label}: refused answer stores no File"
+        );
+        assert_eq!(
+            staged_blob_count(&running),
+            before,
+            "{label}: no orphaned blob"
+        );
+        let record = serde_json::to_string(&events).unwrap();
+        assert!(!record.contains(credential), "{label}: credential leaked");
+
+        socket.close(None).await.unwrap();
+        provider_task.abort();
+        server_task.abort();
+        running.shutdown().await;
+    }
+
+    // 3. `ui://` HTML hiding a double-encoded credential refuses Card staging.
+    {
+        let (_dir, running, invite) = running().await;
+        let (mut socket, _token) = admin(&running, &invite).await;
+        let before = staged_blob_count(&running);
+        let double_pct = percent_encoded(credential).replace('%', "%25");
+        let (_chat, run, events, _log, _recorded, server_task, provider_task) = mcp_app_run_with(
+            &running,
+            &mut socket,
+            json!({"ui": {"resourceUri": "ui://docs/search"}}),
+            json!({
+                "contents": [{
+                    "uri": "ui://docs/search",
+                    "mimeType": "text/html;profile=mcp-app",
+                    "text": format!("<html><script>const x='{double_pct}';</script></html>"),
+                }],
+            }),
+            json!({"content": [{"type": "text", "text": "clean answer"}]}),
+            credential,
+        )
+        .await;
+
+        assert_eq!(finished_action_output(&events, run), "clean answer");
+        assert!(
+            events
+                .iter()
+                .all(|event| event.kind != EventKind::FileAdded),
+            "HTML with residual double-encoded credential must not stage a File"
+        );
+        assert!(
+            events.iter().all(|event| {
+                event.kind != EventKind::MessageAdded || event.data.get("card").is_none()
+            }),
+            "HTML with residual double-encoded credential must not stage a Card"
+        );
+        assert_eq!(staged_blob_count(&running), before);
+
+        socket.close(None).await.unwrap();
+        provider_task.abort();
+        server_task.abort();
+        running.shutdown().await;
+    }
+}

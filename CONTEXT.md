@@ -42,6 +42,7 @@ Each row reads from the downstream context to the one it depends on. Partners de
 | Vault | Space / Record, Identity | Depends: storage and the master key; the owner's Account |
 | Model access | Space / Record, Control Plane | Depends: the Space holds Space and Personal Providers, usage ledgers, and Member quotas; the Control Plane holds Deployment Providers, Space credits, and the Deployment usage ledger |
 | Plugin | Space / Record, Vault | Depends: Plugin installation writes Events; MCP credentials live in the Vault |
+| Plugin | Messaging | Partners: an MCP tool stages an `app` Card on a Message; the host relays Card calls and attaches `app_context` to the next Message |
 | Client, CLI | Identity | Holds a User's Session; a Bot's shell holds a Run token |
 | Client | Messaging | Depends: the Chat view |
 | Client | Plugin | Depends: the Plugins view reads Plugins, MCP servers, and Skills |

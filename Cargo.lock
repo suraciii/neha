@@ -2578,6 +2578,7 @@ name = "neha-space"
 version = "2026.12.1"
 dependencies = [
  "aes-gcm",
+ "aho-corasick",
  "argon2",
  "axum",
  "base64 0.23.1",

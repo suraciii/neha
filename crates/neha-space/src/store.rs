@@ -671,6 +671,10 @@ pub(crate) trait RecordBackend: ReadBackend + Send + Sync {
         ciphertext: Vec<u8>,
     ) -> BoxFuture<'_, Result<(), StoreError>>;
     fn secret<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<Option<Vec<u8>>, StoreError>>;
+    fn secrets_for<'a>(
+        &'a self,
+        names: &'a [String],
+    ) -> BoxFuture<'a, Result<HashMap<String, Vec<u8>>, StoreError>>;
     fn master_key<'a>(
         &'a self,
         space_scope: &'a str,
@@ -1566,6 +1570,17 @@ impl Store {
     /// Returns the stored ciphertext for one auxiliary secret.
     pub(crate) async fn secret(&self, name: &str) -> Result<Option<Vec<u8>>, StoreError> {
         self.backend.secret(name).await
+    }
+
+    /// Returns the stored ciphertexts for a batch of auxiliary secret names.
+    pub(crate) async fn secrets_for(
+        &self,
+        names: &[String],
+    ) -> Result<HashMap<String, Vec<u8>>, StoreError> {
+        if names.is_empty() {
+            return Ok(HashMap::new());
+        }
+        self.backend.secrets_for(names).await
     }
 
     /// Returns the KEK-sealed master key, when this Space already has one.

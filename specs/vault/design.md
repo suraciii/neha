@@ -10,7 +10,7 @@ Owned by vault. The Vault depends on [Space](../space/design.md#secrets) for the
 
 1. A value is sealed under the Space's master key and stored as ciphertext; the record holds an entry's metadata alone.
 2. A value reaches a Bot only through an action's environment, under a variable derived from the entry's name.
-3. Every result the Space records is scrubbed of every value the action carried.
+3. Every result, Card, and interactive app context the Space records is scrubbed of every Vault value, Run token, and MCP credential in scope.
 4. A value the Space cannot read is left out of the action's environment and records no use; an MCP call that cannot read one fails before the server is called.
 5. An entry's name never changes and is unique among the entries of its User.
 
@@ -48,7 +48,11 @@ An MCP call stays strict: when a Vault entry it selects cannot be read, the call
 
 ## Scrub
 
-The Space scrubs every result it records. It replaces each form with `[redacted]`: the plain value always, and the base64 and percent-encoded forms when the value is at least 6 bytes. The run token is redacted first, and the Vault values after it.
+The Space scrubs every recorded result, Card, `ui://` document, error, and `app_context` entry in one pass through one Vault-owned secret set. It covers Vault values, the Run token, MCP credentials, and Provider keys in scope.
+
+Each matched span becomes `[redacted]`: the plain value always, and encoded forms when the value is at least 6 bytes. Encoded forms cover standard and URL-safe base64 across all three byte-alignment phases, case-insensitive percent-encoding, and JSON-escaped spellings.
+
+Opaque binary payloads and unredactable encodings are refused before recording. An `app_context` entry that still carries a secret or outgrows its bound after scrubbing is dropped so the User's Message still sends.
 
 ## Events
 

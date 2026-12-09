@@ -314,18 +314,20 @@ fn picture_for_action(run: &RunView, action: Id) -> Option<String> {
         .and_then(|view| view.image.clone())
 }
 
-/// Returns the binding of the request's Bot run token.
+/// Returns the binding of the request's Bot run token along with the raw
+/// bearer token string so write endpoints can scrub it from recorded content.
 async fn bot_bearer(
     server: &Arc<SpaceServer>,
     headers: &HeaderMap,
-) -> Result<crate::state::BotToken, ApiError> {
-    let token = bearer(headers).ok_or_else(|| {
+) -> Result<(crate::state::BotToken, String), ApiError> {
+    let raw = bearer(headers).ok_or_else(|| {
         ApiError::new(
             StatusCode::UNAUTHORIZED,
             ErrorCode::Unauthorized,
             "a Bot run token is required",
         )
     })?;
+    let raw_owned = raw.to_owned();
     let token = {
         let state = server
             .state
@@ -335,7 +337,7 @@ async fn bot_bearer(
             .runtime
             .lock()
             .map_err(|_| ApiError::internal("runtime state lock"))?;
-        runtime.bot_token(&state, token).ok_or_else(|| {
+        runtime.bot_token(&state, raw).ok_or_else(|| {
             ApiError::new(
                 StatusCode::UNAUTHORIZED,
                 ErrorCode::Unauthorized,
@@ -350,7 +352,79 @@ async fn bot_bearer(
             "the Bot run token is not valid",
         ));
     }
-    Ok(token)
+    Ok((token, raw_owned))
+}
+
+/// Builds a [`crate::vault::SecretSet`] covering the Bot's `NEHA_BOT_TOKEN`
+/// and the Run's accessible or Computer-delivered Vault `secret` values of at
+/// least `MIN_SCRUB_BYTES`.
+async fn bot_write_scrubber(
+    server: &SpaceServer,
+    token: &crate::state::BotToken,
+    raw_token: &str,
+) -> crate::vault::SecretSet {
+    let mut builder = crate::vault::SecretSet::builder();
+    builder.add_secret(raw_token);
+
+    let vault_refs: Vec<(Id, Id, Option<Id>)> = match server.state.read() {
+        Ok(state) => {
+            let mut seen = std::collections::HashSet::new();
+            let mut refs = Vec::new();
+            for entry in state.usable_vault_entries(token.acting, token.bot) {
+                if entry.kind == neha::vault::VaultKind::Secret && seen.insert(entry.entry) {
+                    refs.push((entry.entry, entry.owner, entry.sealed));
+                }
+            }
+            if let Some(computer) = state.bots.get(&token.bot).map(|bot| bot.computer) {
+                for entry_id in state.vault_uses_on(computer) {
+                    if let Some(entry) = state.vault_entry(entry_id)
+                        && entry.owner == token.acting
+                        && entry.kind == neha::vault::VaultKind::Secret
+                        && seen.insert(entry.entry)
+                    {
+                        refs.push((entry.entry, entry.owner, entry.sealed));
+                    }
+                }
+            }
+            refs
+        }
+        Err(_) => Vec::new(),
+    };
+
+    if !vault_refs.is_empty() {
+        let ids: Vec<Id> = vault_refs.iter().map(|(id, _, _)| *id).collect();
+        if let Ok(rows) = server.store.record().vault_values_for(&ids).await {
+            for (entry, owner, sealed) in vault_refs {
+                if let Ok(value) = crate::vault::open_stored_vault_value(
+                    &server.secrets,
+                    entry,
+                    owner,
+                    sealed,
+                    &rows,
+                ) && value.len() >= neha::vault::MIN_SCRUB_BYTES
+                {
+                    builder.add_secret(&value);
+                }
+            }
+        }
+    }
+
+    builder.build()
+}
+
+/// Scrubs text submitted over a `NEHA_BOT_TOKEN`-authenticated write endpoint,
+/// refusing content that still hides an unredactable secret.
+fn scrub_bot_write_text(
+    scrubber: &crate::vault::SecretSet,
+    text: &str,
+) -> Result<String, ApiError> {
+    let scrubbed = scrubber.scrub_text(text);
+    if scrubber.contains_unredacted_in_text(&scrubbed) {
+        return Err(ApiError::invalid_argument(
+            "the content carried a secret that cannot be recorded",
+        ));
+    }
+    Ok(scrubbed)
 }
 
 /// Refuses a write a Subagent's token must never make.
@@ -388,8 +462,10 @@ pub(super) async fn bot_message(
     headers: HeaderMap,
     Json(request): Json<BotMessageRequest>,
 ) -> Result<Json<Value>, ApiError> {
-    let token = bot_bearer(&server, &headers).await?;
+    let (token, raw_token) = bot_bearer(&server, &headers).await?;
     refuse_subagent_write(&token)?;
+    let scrubber = bot_write_scrubber(&server, &token, &raw_token).await;
+    let text = scrub_bot_write_text(&scrubber, &request.text)?;
     let chat = request.chat.unwrap_or(token.chat);
     let outcome = if let Some(to) = request.to {
         let file = request.file.map(|file| file.to_string());
@@ -400,7 +476,7 @@ pub(super) async fn bot_message(
                     token.run.as_uuid().as_bytes(),
                     chat.as_uuid().as_bytes(),
                     to.as_uuid().as_bytes(),
-                    request.text.as_bytes(),
+                    text.as_bytes(),
                     file.as_deref().unwrap_or("").as_bytes(),
                 ],
             )
@@ -417,7 +493,7 @@ pub(super) async fn bot_message(
                 token: &token,
                 chat,
                 to,
-                text: request.text,
+                text,
                 file: request.file,
             },
             command,
@@ -443,7 +519,7 @@ pub(super) async fn bot_message(
             &server.runtime,
             &token,
             chat,
-            request.text,
+            text,
             request.file,
         )
         .await?
@@ -463,7 +539,7 @@ pub(super) async fn bot_file_upload(
     query: Result<Query<UploadQuery>, QueryRejection>,
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Json<Value>, ApiError> {
-    let token = bot_bearer(&server, &headers).await?;
+    let (token, _) = bot_bearer(&server, &headers).await?;
     refuse_subagent_write(&token)?;
     let Query(query) = query
         .map_err(|_| ApiError::invalid_argument("the upload needs a name and a media_type"))?;
@@ -531,7 +607,7 @@ pub(super) async fn bot_file_download(
     headers: HeaderMap,
     PathParams(id): PathParams<String>,
 ) -> Result<Response, ApiError> {
-    let token = bot_bearer(&server, &headers).await?;
+    let (token, _) = bot_bearer(&server, &headers).await?;
     let id = id
         .parse()
         .map_err(|_| ApiError::not_found("no such File"))?;
@@ -606,11 +682,20 @@ pub(super) async fn bot_page_create(
     query: Result<Query<PageSaveQuery>, QueryRejection>,
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Json<Value>, ApiError> {
-    let token = bot_bearer(&server, &headers).await?;
+    let (token, raw_token) = bot_bearer(&server, &headers).await?;
     refuse_subagent_write(&token)?;
     let Query(query) =
         query.map_err(|_| ApiError::invalid_argument("a Page needs a command and a title"))?;
     let bytes = page_body(body)?;
+    let scrubber = bot_write_scrubber(&server, &token, &raw_token).await;
+    let title = query
+        .title
+        .map(|title| scrub_bot_write_text(&scrubber, &title))
+        .transpose()?;
+    let bytes = match std::str::from_utf8(&bytes) {
+        Ok(html) => scrub_bot_write_text(&scrubber, html)?.into_bytes(),
+        Err(_) => bytes,
+    };
     let _library = server.library.lock().await;
     let _admit = server.runs.admit(token.bot).await;
     let outcome = commands::bot_page_save(
@@ -621,7 +706,7 @@ pub(super) async fn bot_page_create(
         &token,
         commands::PageSave {
             page: None,
-            title: query.title,
+            title,
             bytes,
             command: query.command,
         },
@@ -640,7 +725,7 @@ pub(super) async fn bot_page_save(
     query: Result<Query<PageSaveQuery>, QueryRejection>,
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Json<Value>, ApiError> {
-    let token = bot_bearer(&server, &headers).await?;
+    let (token, raw_token) = bot_bearer(&server, &headers).await?;
     refuse_subagent_write(&token)?;
     let page = page
         .parse()
@@ -648,6 +733,15 @@ pub(super) async fn bot_page_save(
     let Query(query) =
         query.map_err(|_| ApiError::invalid_argument("a Page save needs a command"))?;
     let bytes = page_body(body)?;
+    let scrubber = bot_write_scrubber(&server, &token, &raw_token).await;
+    let title = query
+        .title
+        .map(|title| scrub_bot_write_text(&scrubber, &title))
+        .transpose()?;
+    let bytes = match std::str::from_utf8(&bytes) {
+        Ok(html) => scrub_bot_write_text(&scrubber, html)?.into_bytes(),
+        Err(_) => bytes,
+    };
     let _library = server.library.lock().await;
     let outcome = commands::bot_page_save(
         &server.store,
@@ -657,7 +751,7 @@ pub(super) async fn bot_page_save(
         &token,
         commands::PageSave {
             page: Some(page),
-            title: query.title,
+            title,
             bytes,
             command: query.command,
         },
