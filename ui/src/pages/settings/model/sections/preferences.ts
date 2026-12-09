@@ -14,14 +14,18 @@ export interface PreferencesSectionDeps {
 export function createPreferencesSection(deps: PreferencesSectionDeps) {
   const { commands, patch, state } = deps;
 
-  // Reads how this User's Messages behave while a Run works. The section
-  // reads it when it opens, so the rest of the dialog never waits for it.
-  async function refreshSendingPreference(): Promise<void> {
-    try {
-      await deps.readInFlightMode();
-    } catch {
-      // A failed read keeps the value the page already shows.
-    }
+  // Reads both preferences when the section opens. A failed read surfaces
+  // through the dialog banner so the reader can reopen and retry instead of
+  // trusting a default the server never confirmed.
+  async function refreshPreferences(): Promise<void> {
+    const [sending, approvals] = await Promise.allSettled([
+      deps.readInFlightMode(),
+      deps.readApprovalMode(),
+    ]);
+    const failed = [sending, approvals].find(
+      (result): result is PromiseRejectedResult => result.status === "rejected",
+    );
+    if (failed) patch({ manageError: failed.reason });
   }
 
   async function setInFlightMode(mode: InFlightMode): Promise<boolean> {
@@ -92,7 +96,7 @@ export function createPreferencesSection(deps: PreferencesSectionDeps) {
   }
 
   return {
-    refreshSendingPreference,
+    refreshPreferences,
     setInFlightMode,
     setApprovalMode,
     setStandingWorkPaused,

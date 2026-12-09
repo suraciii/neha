@@ -1159,7 +1159,7 @@ export function createSettings(deps: SettingsDeps) {
   createEffect(
     () => deps.open() && (deps.section() === null || deps.section() === "preferences"),
     (shown) => {
-      if (shown) void preferences.refreshSendingPreference();
+      if (shown) void preferences.refreshPreferences();
     },
   );
 
@@ -1290,7 +1290,7 @@ export function createSettings(deps: SettingsDeps) {
     refreshSpaceQuota,
     setSpaceQuotaDefault,
     setSpaceQuotaMember,
-    refreshSendingPreference: preferences.refreshSendingPreference,
+    refreshPreferences: preferences.refreshPreferences,
     setInFlightMode: preferences.setInFlightMode,
     setApprovalMode: preferences.setApprovalMode,
     startAuthenticator: session.startAuthenticator,

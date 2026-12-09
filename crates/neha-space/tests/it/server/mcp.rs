@@ -1,6 +1,84 @@
 //! MCP server calls, credential scrubbing, and server rules.
 
 use super::*;
+use neha::record::ApprovalMode;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn never_ask_skips_an_mcp_write_but_keeps_an_ask_rule() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (url, log, server_task) =
+        fake_mcp_server(|_call| json!({"content": [{"type": "text", "text": "the answer"}]})).await;
+    let server = add_mcp_server(&mut socket, "docs", &url, Some("token-1")).await;
+    let (base, provider_task) = scripted_provider(vec![
+        tool("mcp__docs__search", json!({"query": "hi"})),
+        text("done"),
+        tool("mcp__docs__search", json!({"query": "again"})),
+        text("second done"),
+    ])
+    .await;
+    let created = command(&mut socket, Id::new(), add_bot("Scout", None)).await;
+    let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
+    let chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
+    command(&mut socket, Id::new(), provider_add(base)).await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotMcpEnable { bot, server },
+    )
+    .await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::PreferenceApprovalModeSet {
+            approval_mode: ApprovalMode::NeverAsk,
+        },
+    )
+    .await;
+
+    // A write tool without an Ask rule runs without a card.
+    let first = run_of(&submit(&mut socket, chat, "search", None).await);
+    assert_eq!(wait_run(&mut socket, first).await["status"], "succeeded");
+    assert!(
+        requested_approvals(&running, first).await.is_empty(),
+        "never-ask mode skips the MCP write card"
+    );
+
+    // The User's Ask rule still asks on the next call.
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::RuleAdd {
+            bot,
+            effect: neha::record::RuleEffect::Ask,
+            tool: "search".to_owned(),
+            command_prefix: None,
+            path_prefix: None,
+            skill: None,
+            script: None,
+            server: Some("docs".to_owned()),
+        },
+    )
+    .await;
+    let second = run_of(&submit(&mut socket, chat, "search again", None).await);
+    wait_status(&mut socket, second, "waiting").await;
+    let approval = approval_for_run(&mut socket, second).await;
+    assert_eq!(approval["reason"], "rule");
+    decide_approval(&mut socket, id_of(&approval["approval"]), false, false).await;
+    assert_eq!(wait_run(&mut socket, second).await["status"], "succeeded");
+    let calls = log
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|message| message["method"] == "tools/call")
+        .count();
+    assert_eq!(calls, 1, "the denied second call never reached the server");
+
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    server_task.abort();
+    running.shutdown().await;
+}
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_bot_calls_an_mcp_tool_after_one_answer() {

@@ -3331,6 +3331,7 @@ mod tests {
             neha::surface::QUESTION_CAPABILITY,
             neha::surface::NOTIFICATION_MUTE_CAPABILITY,
             neha::surface::IN_FLIGHT_MODE_CAPABILITY,
+            neha::surface::APPROVAL_MODE_CAPABILITY,
             neha::surface::PRIMARY_BOT_CAPABILITY,
             neha::surface::EXPIRY_CAPABILITY,
             neha::surface::STANDING_WORK_CAPABILITY,

@@ -79,9 +79,16 @@ export default function PreferencesSection(props: {
     setError(saved ? null : "settings.sending.error");
   }
 
-  async function chooseApprovalMode(mode: ApprovalMode) {
+  async function chooseApprovalMode(mode: ApprovalMode, group: Element | null) {
     const saved = await props.onApprovalMode(mode);
     setApprovalError(saved ? null : "settings.approvals.error");
+    if (!saved && group) {
+      // The browser already moved the native radio. Put the group back on the
+      // mode the server confirmed, so a refused write cannot look applied.
+      for (const input of group.querySelectorAll<HTMLInputElement>('input[name="approval_mode"]')) {
+        input.checked = input.value === props.approvalMode;
+      }
+    }
   }
 
   return (
@@ -215,7 +222,12 @@ export default function PreferencesSection(props: {
                     value={choice.value}
                     checked={props.approvalMode === choice.value}
                     disabled={props.busy}
-                    onChange={() => void chooseApprovalMode(choice.value)}
+                    onChange={(event) =>
+                      void chooseApprovalMode(
+                        choice.value,
+                        event.currentTarget.closest('[role="radiogroup"]'),
+                      )
+                    }
                   />
                 </label>
               )}
