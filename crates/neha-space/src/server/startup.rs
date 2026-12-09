@@ -2236,12 +2236,41 @@ async fn recover_interrupted(
         match plan {
             Ok(plan) => {
                 if let Some((reason, instruction)) = resume {
-                    let draft = crate::screens::run_resumed_draft(&run, reason, instruction);
+                    let mut drafts = Vec::new();
+                    if let Some(task) = crate::commands::task_state_draft_for_run(
+                        store,
+                        state,
+                        crate::commands::BoardRun {
+                            bot: run.bot,
+                            run: run.id,
+                            acting: run.acting,
+                        },
+                        neha::record::TaskState::Claimed,
+                    )
+                    .await?
+                    {
+                        drafts.push(task);
+                    }
+                    drafts.push(crate::screens::run_resumed_draft(&run, reason, instruction));
+                    record_startup_events(store, state, format!("run.resume:{}", run.id), drafts)
+                        .await?;
+                } else if let Some(task) = crate::commands::task_state_draft_for_run(
+                    store,
+                    state,
+                    crate::commands::BoardRun {
+                        bot: run.bot,
+                        run: run.id,
+                        acting: run.acting,
+                    },
+                    neha::record::TaskState::Claimed,
+                )
+                .await?
+                {
                     record_startup_events(
                         store,
                         state,
-                        format!("run.resume:{}", run.id),
-                        vec![draft],
+                        format!("task.unblock:{}", run.id),
+                        vec![task],
                     )
                     .await?;
                 }
@@ -2319,9 +2348,25 @@ async fn fail_interrupted(
     let text = format!("I could not continue after the interruption: {reason}.");
     let error = format!("the Space stopped before the run finished: {reason}");
     let usage = known_usage(state, run.id);
-    let drafts = vec![
+    let mut drafts = vec![
         MessageDraft::bot_reply(run.bot, run.acting, run.chat, message, text.clone(), run.id)
             .into_draft(),
+    ];
+    if let Some(task) = crate::commands::task_state_draft_for_run(
+        store,
+        state,
+        crate::commands::BoardRun {
+            bot: run.bot,
+            run: run.id,
+            acting: run.acting,
+        },
+        neha::record::TaskState::Failed,
+    )
+    .await?
+    {
+        drafts.push(task);
+    }
+    drafts.push(
         EventDraft::new(
             EventKind::RunFinished,
             Author::Bot(run.bot),
@@ -2334,7 +2379,7 @@ async fn fail_interrupted(
             }),
         )
         .acting(run.acting),
-    ];
+    );
     let mut request = AppendRequest::new(Id::new(), format!("recover:{}", run.id), drafts);
     if let Some((command, confirmation)) = crate::commands::maybe_settle_legacy_command(
         run.settles_command,

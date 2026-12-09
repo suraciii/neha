@@ -199,7 +199,7 @@ A Cluster Hosted Deployment runs its Control Plane and partitioned single-writer
 | Plugin | [product](../specs/plugin/product.md) | [design](../specs/plugin/design.md) |
 | Model | [product](../specs/model/product.md) | [design](../specs/model/design.md) |
 | CLI | [product](../specs/cli/product.md) | [design](../specs/cli/design.md) |
-| Board | [product](../specs/board/product.md) | |
+| Board | [product](../specs/board/product.md) | [design](../specs/board/design.md) |
 | Library | [product](../specs/library/product.md) | |
 | Messaging | [product](../specs/messaging/product.md): [chat](../specs/messaging/chat/product.md), [group](../specs/messaging/group/product.md), [message](../specs/messaging/message/product.md), [notification](../specs/messaging/notification/product.md), [search](../specs/messaging/search/product.md) | |
 | Client | [product](../specs/client/product.md) | [design](../specs/client/design.md), [design system](../specs/client/design-system.md) |

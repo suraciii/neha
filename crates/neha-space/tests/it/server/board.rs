@@ -1,0 +1,698 @@
+//! Board Task blocking semantics and atomic `neha.task.state_changed` writes
+//! through the real Space server, WebSocket command surface, and Hosted worker.
+
+use std::time::Duration;
+
+use neha::record::{Event, EventKind, GroupPrincipal, GroupRole};
+use neha::surface::{CommandCall, GroupCreate};
+use serde_json::{Value, json};
+
+use super::*;
+
+async fn create_group_with_bot(socket: &mut Socket, bot: Id, users: Vec<Id>) -> Id {
+    let created = command(
+        socket,
+        Id::new(),
+        CommandCall::GroupCreate(GroupCreate {
+            name: "Board Ops".to_owned(),
+            users,
+            bots: vec![bot],
+            public: false,
+        }),
+    )
+    .await;
+    id_of(&created["group"])
+}
+
+async fn create_assigned_task(socket: &mut Socket, group: Id, bot: Id, text: &str) -> (Id, Id, Id) {
+    let created = command(
+        socket,
+        Id::new(),
+        CommandCall::TaskCreate {
+            group,
+            text: text.to_owned(),
+            assignee: Some(bot),
+            tags: Vec::new(),
+            needs: Vec::new(),
+        },
+    )
+    .await;
+    let task = id_of(&created["task"]);
+    let root_message = id_of(&created["message"]);
+    let shown = command(socket, Id::new(), CommandCall::TaskShow { task }).await;
+    let run = id_of(&shown["active_run"]);
+    (task, root_message, run)
+}
+
+async fn task_show(socket: &mut Socket, task: Id) -> Value {
+    command(socket, Id::new(), CommandCall::TaskShow { task }).await
+}
+
+async fn task_state_events(running: &Running, task: Id) -> Vec<Event> {
+    live_record(running)
+        .await
+        .into_iter()
+        .filter(|event| {
+            event.kind == EventKind::TaskStateChanged && event.data["task"] == json!(task)
+        })
+        .collect()
+}
+
+fn task_states(events: &[Event]) -> Vec<&str> {
+    events
+        .iter()
+        .filter_map(|event| event.data["state"].as_str())
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn board_task_passive_take_control_keeps_task_claimed_and_completes() {
+    let (_dir, running, invite, tokens, supervisor_task) = worker_running().await;
+    let (mut socket, owner) = admin(&running, &invite).await;
+    let (base, provider_task) = scripted_provider(vec![
+        tool("screenshot", json!({})),
+        text("setup done"),
+        tool("screenshot", json!({})),
+        tool("screenshot", json!({})),
+        text("task complete"),
+    ])
+    .await;
+    let (bot, chat, mut device) = worker_bot(&mut socket, &running, &tokens, base, true).await;
+
+    // Allow first screen use once so the Board Task hits passive control directly.
+    let setup = run_of(&submit(&mut socket, chat, "prepare screen", None).await);
+    let approval = approval_for_run(&mut socket, setup).await;
+    decide_approval(&mut socket, id_of(&approval["approval"]), true, true).await;
+    answer_screen_picture(&mut device).await;
+    assert_eq!(wait_run(&mut socket, setup).await["status"], "succeeded");
+
+    let group = create_group_with_bot(&mut socket, bot, Vec::new()).await;
+
+    // Proactively claim the Screen before the Board Task Run starts its screen action.
+    let mut viewer = open_viewer(&running, bot, &owner).await;
+    next_screen_open(&mut device).await;
+    claim(&mut viewer).await;
+    match next_control_mode(&mut device).await {
+        HostFrame::ControlMode { controlled, .. } => assert!(controlled),
+        other => panic!("expected control mode claimed, got {other:?}"),
+    }
+    expect_control_state(&mut viewer, true).await;
+
+    let (task, _root, run) = create_assigned_task(&mut socket, group, bot, "capture screen").await;
+    let waiting = wait_status(&mut socket, run, "waiting").await;
+    assert_eq!(waiting["waiting"]["reason"], "control");
+    assert!(waiting["waiting"]["answer"].is_null());
+
+    // Passive Take control must NOT move the Board Task to blocked.
+    let shown = task_show(&mut socket, task).await;
+    assert_eq!(shown["state"], "claimed");
+    assert_eq!(shown["active_run"], json!(run));
+    let before_release = task_state_events(&running, task).await;
+    assert_eq!(task_states(&before_release), vec!["claimed"]);
+
+    // I'm done resumes the Run without emitting a spurious TaskStateChanged.
+    release(&mut viewer).await;
+    expect_control_state(&mut viewer, false).await;
+    match next_control_mode(&mut device).await {
+        HostFrame::ControlMode { controlled, .. } => assert!(!controlled),
+        other => panic!("expected control mode released, got {other:?}"),
+    }
+    answer_screen_picture(&mut device).await;
+    assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
+
+    let completed = task_show(&mut socket, task).await;
+    assert_eq!(completed["state"], "completed");
+    assert!(completed["active_run"].is_null());
+    let events = task_state_events(&running, task).await;
+    assert_eq!(
+        task_states(&events),
+        vec!["claimed", "completed"],
+        "passive Take control never transitions a Task through blocked: {events:?}"
+    );
+    let resumed = run_events(&running, run, EventKind::RunResumed).await;
+    assert_eq!(resumed.len(), 1);
+    assert_eq!(resumed[0].data["reason"], "control");
+
+    viewer.close(None).await.ok();
+    finish_worker(&mut socket, device, provider_task, supervisor_task, running).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn board_task_control_request_take_control_and_done_transitions_and_completes() {
+    let (_dir, running, invite, tokens, supervisor_task) = worker_running().await;
+    let (mut socket, owner) = admin(&running, &invite).await;
+    let (base, provider_task) = scripted_provider(vec![
+        tool(
+            "request_takeover",
+            json!({"reason": "Sign in to the dashboard, then tell me."}),
+        ),
+        text("all done"),
+    ])
+    .await;
+    let (bot, _chat, mut device) = worker_bot(&mut socket, &running, &tokens, base, true).await;
+    let group = create_group_with_bot(&mut socket, bot, Vec::new()).await;
+
+    let (task, _root, run) = create_assigned_task(&mut socket, group, bot, "sign in flow").await;
+    let waiting = wait_status(&mut socket, run, "waiting").await;
+    assert_eq!(waiting["waiting"]["reason"], "takeover");
+    let request = id_of(&waiting["waiting"]["request"]);
+
+    // Control request Card moves Task Claimed -> Blocked in the same transaction as RunWaiting.
+    let blocked_task = task_show(&mut socket, task).await;
+    assert_eq!(blocked_task["state"], "blocked");
+    assert_eq!(blocked_task["active_run"], json!(run));
+    let waits = run_events(&running, run, EventKind::RunWaiting).await;
+    let state_events = task_state_events(&running, task).await;
+    assert_eq!(task_states(&state_events), vec!["claimed", "blocked"]);
+    assert_eq!(
+        state_events[1].command, waits[0].command,
+        "TaskStateChanged(Blocked) commits with RunWaiting(Takeover)"
+    );
+    assert_eq!(blocked_task["changed_seq"], json!(state_events[1].seq));
+
+    // Take control keeps the Task blocked, including once the viewer claims the Screen.
+    let mut viewer = open_viewer(&running, bot, &owner).await;
+    next_screen_open(&mut device).await;
+    let accepted = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::TakeoverDecide {
+            run,
+            request,
+            take_control: true,
+        },
+    )
+    .await;
+    assert_eq!(accepted["status"], "taking_control");
+    assert_eq!(task_show(&mut socket, task).await["state"], "blocked");
+
+    claim(&mut viewer).await;
+    match next_control_mode(&mut device).await {
+        HostFrame::ControlMode { controlled, .. } => assert!(controlled),
+        other => panic!("expected control claimed, got {other:?}"),
+    }
+    expect_control_state(&mut viewer, true).await;
+    assert_eq!(task_show(&mut socket, task).await["state"], "blocked");
+    assert_eq!(
+        task_states(&task_state_events(&running, task).await),
+        vec!["claimed", "blocked"]
+    );
+
+    // I'm done moves Blocked -> Claimed in the same transaction as RunResumed(TakeoverAccepted),
+    // and the Run finishes cleanly with Completed.
+    release(&mut viewer).await;
+    expect_control_state(&mut viewer, false).await;
+    match next_control_mode(&mut device).await {
+        HostFrame::ControlMode { controlled, .. } => assert!(!controlled),
+        other => panic!("expected control released, got {other:?}"),
+    }
+    assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
+
+    let final_task = task_show(&mut socket, task).await;
+    assert_eq!(final_task["state"], "completed");
+    assert!(final_task["active_run"].is_null());
+
+    let resumed = run_events(&running, run, EventKind::RunResumed).await;
+    assert_eq!(resumed.len(), 1);
+    assert_eq!(resumed[0].data["reason"], "takeover_accepted");
+    let state_events = task_state_events(&running, task).await;
+    assert_eq!(
+        task_states(&state_events),
+        vec!["claimed", "blocked", "claimed", "completed"]
+    );
+    assert_eq!(
+        state_events[2].command, resumed[0].command,
+        "TaskStateChanged(Claimed) commits with RunResumed(TakeoverAccepted)"
+    );
+
+    viewer.close(None).await.ok();
+    finish_worker(&mut socket, device, provider_task, supervisor_task, running).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn board_task_control_request_not_now_withdrawal_and_restart_recovery_unblock_task() {
+    let dir = tempfile::tempdir().unwrap();
+    let (supervisor, tokens, supervisor_task) = worker_supervisor().await;
+    let running = start_with_worker_config(
+        test_home(dir.path()),
+        0,
+        Some(neha_space::workers::WorkerConfig::for_test(
+            supervisor.clone(),
+            "supervisor-secret",
+            false,
+            Duration::from_secs(3600),
+        )),
+    )
+    .await
+    .unwrap();
+    let (mut socket, owner) = admin(&running, "").await;
+    let (base, provider_task) = scripted_provider(vec![
+        tool("request_takeover", json!({"reason": "Step one sign-in."})),
+        tool("request_takeover", json!({"reason": "Step two sign-in."})),
+        tool("request_takeover", json!({"reason": "Step three sign-in."})),
+        text("recovered and completed"),
+    ])
+    .await;
+    let (bot, _chat, mut device) = worker_bot(&mut socket, &running, &tokens, base, true).await;
+    let shown_bot = command(&mut socket, Id::new(), CommandCall::BotShow { bot }).await;
+    let computer = id_of(&shown_bot["computer"]["id"]);
+    let group = create_group_with_bot(&mut socket, bot, Vec::new()).await;
+
+    let (task, _root, run) =
+        create_assigned_task(&mut socket, group, bot, "three-step control").await;
+
+    // 1. Not now transitions Blocked -> Claimed atomically with RunResumed(TakeoverDeclined).
+    let waiting = wait_status(&mut socket, run, "waiting").await;
+    let first_request = id_of(&waiting["waiting"]["request"]);
+    assert_eq!(task_show(&mut socket, task).await["state"], "blocked");
+    let declined = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::TakeoverDecide {
+            run,
+            request: first_request,
+            take_control: false,
+        },
+    )
+    .await;
+    assert_eq!(declined["status"], "declined");
+
+    // 2. Accepting Take control without claiming, then releasing ("I'm done"), withdraws and
+    // transitions Blocked -> Claimed atomically with RunResumed(TakeoverDeclined).
+    let second_request = loop {
+        let shown = wait_status(&mut socket, run, "waiting").await;
+        let candidate = id_of(&shown["waiting"]["request"]);
+        if candidate != first_request {
+            break candidate;
+        }
+        tokio::task::yield_now().await;
+    };
+    assert_eq!(task_show(&mut socket, task).await["state"], "blocked");
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::TakeoverDecide {
+            run,
+            request: second_request,
+            take_control: true,
+        },
+    )
+    .await;
+    assert_eq!(task_show(&mut socket, task).await["state"], "blocked");
+    let withdrawn = command(&mut socket, Id::new(), CommandCall::ControlRelease { bot }).await;
+    assert_eq!(withdrawn["action"], "withdrawn");
+
+    // 3. Accepting Take control, claiming the Screen, and restarting the Space recovers the Run
+    // and moves Blocked -> Claimed atomically with RunResumed(TakeoverAccepted), then completes.
+    let third_request = loop {
+        let shown = wait_status(&mut socket, run, "waiting").await;
+        let candidate = id_of(&shown["waiting"]["request"]);
+        if candidate != first_request && candidate != second_request {
+            break candidate;
+        }
+        tokio::task::yield_now().await;
+    };
+    assert_eq!(task_show(&mut socket, task).await["state"], "blocked");
+    let mut viewer = open_viewer(&running, bot, &owner).await;
+    next_screen_open(&mut device).await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::TakeoverDecide {
+            run,
+            request: third_request,
+            take_control: true,
+        },
+    )
+    .await;
+    claim(&mut viewer).await;
+    match next_control_mode(&mut device).await {
+        HostFrame::ControlMode { controlled, .. } => assert!(controlled),
+        other => panic!("expected control claimed before restart, got {other:?}"),
+    }
+    expect_control_state(&mut viewer, true).await;
+    assert_eq!(task_show(&mut socket, task).await["state"], "blocked");
+
+    let root = running.server_home();
+    viewer.close(None).await.ok();
+    tokens.lock().unwrap().clear();
+    socket.close(None).await.unwrap();
+    device.close(None).await.ok();
+    running.shutdown().await;
+
+    let restarted = start_with_worker_config(
+        test_home(&root),
+        0,
+        Some(neha_space::workers::WorkerConfig::for_test(
+            supervisor,
+            "supervisor-secret",
+            false,
+            Duration::from_secs(3600),
+        )),
+    )
+    .await
+    .unwrap();
+    let mut socket = open_socket(&restarted, &owner).await;
+    let device = connect_worker(&restarted, &tokens, computer).await;
+    assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
+
+    let final_task = task_show(&mut socket, task).await;
+    assert_eq!(final_task["state"], "completed");
+    assert!(final_task["active_run"].is_null());
+
+    let resumed = run_events(&restarted, run, EventKind::RunResumed).await;
+    assert_eq!(resumed.len(), 3);
+    assert_eq!(resumed[0].data["reason"], "takeover_declined");
+    assert_eq!(resumed[1].data["reason"], "takeover_declined");
+    assert_eq!(resumed[2].data["reason"], "takeover_accepted");
+
+    let state_events = task_state_events(&restarted, task).await;
+    assert_eq!(
+        task_states(&state_events),
+        vec![
+            "claimed",
+            "blocked",
+            "claimed",
+            "blocked",
+            "claimed",
+            "blocked",
+            "claimed",
+            "completed",
+        ]
+    );
+    assert_eq!(state_events[2].command, resumed[0].command);
+    assert_eq!(state_events[4].command, resumed[1].command);
+    assert_eq!(state_events[6].command, resumed[2].command);
+
+    finish_worker(
+        &mut socket,
+        device,
+        provider_task,
+        supervisor_task,
+        restarted,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn board_task_question_answered_by_group_message_unblocks_task() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _owner) = admin(&running, &invite).await;
+    let (base, provider_task) = scripted_provider(vec![
+        tool(
+            "ask_user",
+            json!({
+                "text": "Which target environment?",
+                "options": ["Staging", "Production"],
+            }),
+        ),
+        text("Deploying to Staging."),
+    ])
+    .await;
+    let (bot, _chat, _computer) = tool_bot(&mut socket, base).await;
+    let group = create_group_with_bot(&mut socket, bot, Vec::new()).await;
+
+    let (task, root_message, run) =
+        create_assigned_task(&mut socket, group, bot, "deploy build").await;
+    wait_status(&mut socket, run, "waiting").await;
+
+    let blocked = task_show(&mut socket, task).await;
+    assert_eq!(blocked["state"], "blocked");
+    let blocked_seq: Seq = serde_json::from_value(blocked["changed_seq"].clone()).unwrap();
+    let requested = run_events(&running, run, EventKind::QuestionRequested).await;
+    assert_eq!(requested.len(), 1);
+    assert!(
+        requested[0].data["expires_at"].is_null(),
+        "Board Task Questions have no 30-minute unattended expiry"
+    );
+
+    // Answer the Question by sending a regular Group Thread Message (dispatch/send.rs).
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::MessageSend(MessageSend {
+            chat: group,
+            text: "Use Staging".to_owned(),
+            file: None,
+            reply_to: Some(root_message),
+            cwd: None,
+            cwd_writable: None,
+            mentions: Vec::new(),
+            all_bots: false,
+            in_flight_mode: None,
+            app_context: Vec::new(),
+        }),
+    )
+    .await;
+
+    assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
+    let completed = task_show(&mut socket, task).await;
+    assert_eq!(completed["state"], "completed");
+
+    let decided = run_events(&running, run, EventKind::QuestionDecided).await;
+    assert_eq!(decided.len(), 1);
+    let state_events = task_state_events(&running, task).await;
+    assert_eq!(
+        task_states(&state_events),
+        vec!["claimed", "blocked", "claimed", "completed"]
+    );
+    assert_eq!(
+        state_events[2].command, decided[0].command,
+        "TaskStateChanged(Claimed) commits in the same transaction as QuestionDecided via MessageSend"
+    );
+    assert!(state_events[2].seq > blocked_seq);
+
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn board_task_credential_request_blocks_saves_and_declines() {
+    let (_dir, running, invite) = running().await;
+    let (mut owner_socket, _owner_token) = admin(&running, &invite).await;
+    let member_joined = join(&running, &invite, "member", "pw").await;
+    let member_id = id_of(&member_joined["account"]["id"]);
+    let member_token = member_joined["token"].as_str().unwrap().to_owned();
+    let mut member_socket = open_socket(&running, &member_token).await;
+
+    let (base, provider_task) = scripted_provider(vec![
+        tool(
+            "request_credential",
+            json!({
+                "label": "Deploy token",
+                "purpose": "Push the package",
+                "kind": "secret",
+                "name": "deploy-token",
+            }),
+        ),
+        text("published"),
+        tool(
+            "request_credential",
+            json!({
+                "label": "Signing key",
+                "purpose": "Sign the artifact",
+                "kind": "secret",
+                "name": "signing-key",
+            }),
+        ),
+    ])
+    .await;
+    let (bot, _chat, _computer) = tool_bot(&mut owner_socket, base).await;
+    let group = create_group_with_bot(&mut owner_socket, bot, vec![member_id]).await;
+    command(
+        &mut owner_socket,
+        Id::new(),
+        CommandCall::GroupGrantSet {
+            group,
+            principal: GroupPrincipal::User { id: member_id },
+            role: GroupRole::Post,
+        },
+    )
+    .await;
+
+    // Task 1: VaultRequested -> Blocked; non-owner Group writer is forbidden; VaultSaved -> Claimed -> Completed.
+    let (task_save, _root, run_save) =
+        create_assigned_task(&mut owner_socket, group, bot, "publish package").await;
+    let waiting = wait_status(&mut owner_socket, run_save, "waiting").await;
+    let save_request = id_of(&waiting["vault_request"]);
+
+    assert_eq!(
+        task_show(&mut owner_socket, task_save).await["state"],
+        "blocked"
+    );
+    let vault_reqs = run_events(&running, run_save, EventKind::VaultRequested).await;
+    assert_eq!(vault_reqs.len(), 1);
+    assert!(
+        vault_reqs[0].data["expires_at"].is_null(),
+        "Board Task Credential requests have no 30-minute unattended expiry"
+    );
+    let save_events = task_state_events(&running, task_save).await;
+    assert_eq!(task_states(&save_events), vec!["claimed", "blocked"]);
+    assert_eq!(save_events[1].command, vault_reqs[0].command);
+
+    // Another Group member with Post cannot save or decline the Acting User's Credential request.
+    let forbidden_save = try_command(
+        &mut member_socket,
+        Id::new(),
+        CommandCall::VaultSubmit {
+            request: save_request,
+            value: "not-allowed".to_owned().into(),
+        },
+    )
+    .await
+    .expect_err("only the Acting User may save a Credential request");
+    assert_eq!(forbidden_save.0, ErrorCode::Forbidden);
+    let forbidden_decline = try_command(
+        &mut member_socket,
+        Id::new(),
+        CommandCall::VaultDecline {
+            request: save_request,
+        },
+    )
+    .await
+    .expect_err("only the Acting User may decline a Credential request");
+    assert_eq!(forbidden_decline.0, ErrorCode::Forbidden);
+
+    command(
+        &mut owner_socket,
+        Id::new(),
+        CommandCall::VaultSubmit {
+            request: save_request,
+            value: "tok-secret-123".to_owned().into(),
+        },
+    )
+    .await;
+    assert_eq!(
+        wait_run(&mut owner_socket, run_save).await["status"],
+        "succeeded"
+    );
+    assert_eq!(
+        task_show(&mut owner_socket, task_save).await["state"],
+        "completed"
+    );
+    let saved_events = live_record(&running)
+        .await
+        .into_iter()
+        .filter(|event| {
+            event.kind == EventKind::VaultSaved && event.data["request"] == json!(save_request)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(saved_events.len(), 1);
+    let save_state_events = task_state_events(&running, task_save).await;
+    assert_eq!(
+        task_states(&save_state_events),
+        vec!["claimed", "blocked", "claimed", "completed"]
+    );
+    assert_eq!(save_state_events[2].command, saved_events[0].command);
+
+    // Task 2: VaultRequested -> Blocked; VaultDeclined -> Failed atomically with RunFinished(Failed).
+    let (task_decline, _root, run_decline) =
+        create_assigned_task(&mut owner_socket, group, bot, "sign artifact").await;
+    let waiting = wait_status(&mut owner_socket, run_decline, "waiting").await;
+    let decline_request = id_of(&waiting["vault_request"]);
+    assert_eq!(
+        task_show(&mut owner_socket, task_decline).await["state"],
+        "blocked"
+    );
+
+    command(
+        &mut owner_socket,
+        Id::new(),
+        CommandCall::VaultDecline {
+            request: decline_request,
+        },
+    )
+    .await;
+    assert_eq!(
+        wait_run(&mut owner_socket, run_decline).await["status"],
+        "failed"
+    );
+    let failed_task = task_show(&mut owner_socket, task_decline).await;
+    assert_eq!(failed_task["state"], "failed");
+    assert!(failed_task["active_run"].is_null());
+
+    let declined_events = run_events(&running, run_decline, EventKind::VaultDeclined).await;
+    let finished_events = run_events(&running, run_decline, EventKind::RunFinished).await;
+    let decline_state_events = task_state_events(&running, task_decline).await;
+    assert_eq!(
+        task_states(&decline_state_events),
+        vec!["claimed", "blocked", "failed"]
+    );
+    assert_eq!(decline_state_events[2].command, declined_events[0].command);
+    assert_eq!(decline_state_events[2].command, finished_events[0].command);
+
+    member_socket.close(None).await.unwrap();
+    owner_socket.close(None).await.unwrap();
+    provider_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn board_task_space_management_approval_blocks_and_resolves() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _owner) = admin(&running, &invite).await;
+    let (base, provider_task) = scripted_provider(vec![
+        tool("space_create_bot", json!({"name": "Created By Task"})),
+        text("created the bot"),
+    ])
+    .await;
+    let (bot, _chat, _computer) = tool_bot(&mut socket, base).await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotUpdate(BotUpdate {
+            picture: None,
+            bot,
+            name: None,
+            full_access: None,
+            full_access_consent: None,
+            grants: None,
+            grant_add: None,
+            grant_remove: None,
+            model: None,
+            thinking: None,
+            reset_model: false,
+            reset_thinking: false,
+            response_mode: None,
+            manage_bots: Some(true),
+            instructions: None,
+            clear_instructions: false,
+        }),
+    )
+    .await;
+    let group = create_group_with_bot(&mut socket, bot, Vec::new()).await;
+
+    let (task, _root, run) = create_assigned_task(&mut socket, group, bot, "create a bot").await;
+    let approval = approval_for_run(&mut socket, run).await;
+    assert_eq!(approval["reason"], "space_management");
+    assert!(
+        approval["expires_at"].is_null(),
+        "Board Task Space management Approvals have no 30-minute unattended expiry"
+    );
+
+    assert_eq!(task_show(&mut socket, task).await["state"], "blocked");
+    let requested = run_events(&running, run, EventKind::ApprovalRequested).await;
+    let state_events = task_state_events(&running, task).await;
+    assert_eq!(task_states(&state_events), vec!["claimed", "blocked"]);
+    assert_eq!(
+        state_events[1].command, requested[0].command,
+        "TaskStateChanged(Blocked) commits with SpaceManagement ApprovalRequested"
+    );
+
+    decide_approval(&mut socket, id_of(&approval["approval"]), true, false).await;
+    assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
+    assert_eq!(task_show(&mut socket, task).await["state"], "completed");
+
+    let decided = run_events(&running, run, EventKind::ApprovalDecided).await;
+    let state_events = task_state_events(&running, task).await;
+    assert_eq!(
+        task_states(&state_events),
+        vec!["claimed", "blocked", "claimed", "completed"]
+    );
+    assert_eq!(state_events[2].command, decided[0].command);
+
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    running.shutdown().await;
+}

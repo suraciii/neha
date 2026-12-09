@@ -146,30 +146,22 @@ impl RunLog<'_> {
     }
 
     /// The Task event that follows a Run into or out of a person's wait.
-    fn task_wait_draft(&self, target: neha::record::TaskState) -> Option<EventDraft> {
-        let state = self.state.read().ok()?;
-        let task = state
-            .tasks
-            .values()
-            .find(|task| task.active_run == Some(self.run))?;
-        let bound = matches!(
+    async fn task_wait_draft(
+        &self,
+        target: neha::record::TaskState,
+    ) -> Result<Option<EventDraft>, LoopError> {
+        crate::commands::task_state_draft_for_run(
+            self.store,
+            self.state,
+            crate::commands::BoardRun {
+                bot: self.bot,
+                run: self.run,
+                acting: self.acting,
+            },
             target,
-            neha::record::TaskState::Claimed | neha::record::TaskState::Blocked
-        );
-        Some(
-            EventDraft::new(
-                EventKind::TaskStateChanged,
-                Author::Bot(self.bot),
-                json!({
-                    "task": task.task,
-                    "state": target,
-                    "run": bound.then_some(self.run),
-                    "bot": bound.then_some(self.bot),
-                    "by": task.owner,
-                }),
-            )
-            .acting(self.acting),
         )
+        .await
+        .map_err(|error| LoopError::Record(error.to_string()))
     }
 
     /// Returns the budget that stops this Run before its next Provider attempt
@@ -785,6 +777,7 @@ async fn approve_mcp(
     if let Some(task) = recorder
         .log
         .task_wait_draft(neha::record::TaskState::Blocked)
+        .await?
     {
         drafts.insert(0, task);
     }
@@ -1199,7 +1192,11 @@ impl Recorder for RunRecorder<'_> {
                 });
                 add_approval_skips(&mut data, skipped, handoff);
                 let mut drafts = vec![self.log.bot_draft(EventKind::ApprovalRequested, data)];
-                if let Some(task) = self.log.task_wait_draft(neha::record::TaskState::Blocked) {
+                if let Some(task) = self
+                    .log
+                    .task_wait_draft(neha::record::TaskState::Blocked)
+                    .await?
+                {
                     drafts.insert(0, task);
                 }
                 self.log.append(drafts).await?;
@@ -1425,6 +1422,13 @@ impl Recorder for RunRecorder<'_> {
             // positions; the wait records them with the served result.
             if !skipped.is_empty() {
                 data["skipped"] = json!(skipped);
+            }
+            if let Some(task) = self
+                .log
+                .task_wait_draft(neha::record::TaskState::Blocked)
+                .await?
+            {
+                drafts.push(task);
             }
             drafts.push(
                 EventDraft::new(EventKind::RunWaiting, Author::Bot(self.log.bot), data)
@@ -1725,7 +1729,11 @@ impl Recorder for RunRecorder<'_> {
             .into_draft(),
             self.log.bot_draft(EventKind::QuestionRequested, data),
         ];
-        if let Some(task) = self.log.task_wait_draft(neha::record::TaskState::Blocked) {
+        if let Some(task) = self
+            .log
+            .task_wait_draft(neha::record::TaskState::Blocked)
+            .await?
+        {
             drafts.insert(0, task);
         }
         self.log.append(drafts).await?;
@@ -2066,9 +2074,15 @@ impl RunRecorder<'_> {
             "expires_at": self.log.expires_at()?,
         });
         add_approval_skips(&mut data, skipped, handoff);
-        self.log
-            .append(vec![self.log.bot_draft(EventKind::ApprovalRequested, data)])
-            .await?;
+        let mut drafts = vec![self.log.bot_draft(EventKind::ApprovalRequested, data)];
+        if let Some(task) = self
+            .log
+            .task_wait_draft(neha::record::TaskState::Blocked)
+            .await?
+        {
+            drafts.insert(0, task);
+        }
+        self.log.append(drafts).await?;
         Ok(neha_loop::Authorization::Wait(
             neha_loop::Dispatched::default(),
         ))
@@ -2243,27 +2257,33 @@ impl RunRecorder<'_> {
         let request = Id::new();
         // The request names the call it answers and the entry it replaces; the
         // projection records the run as waiting for the User.
-        self.log
-            .append(vec![self.log.bot_draft(
-                EventKind::VaultRequested,
-                json!({
-                    "request": request,
-                    "run": self.log.run,
-                    "chat": self.log.chat,
-                    "bot": self.log.bot,
-                    "acting": self.log.acting,
-                    "step": step,
-                    "index": index,
-                    "call": call.call,
-                    "kind": kind,
-                    "name": name,
-                    "label": label,
-                    "purpose": purpose,
-                    "replace": replaced,
-                    "expires_at": self.log.expires_at()?,
-                }),
-            )])
-            .await?;
+        let mut drafts = vec![self.log.bot_draft(
+            EventKind::VaultRequested,
+            json!({
+                "request": request,
+                "run": self.log.run,
+                "chat": self.log.chat,
+                "bot": self.log.bot,
+                "acting": self.log.acting,
+                "step": step,
+                "index": index,
+                "call": call.call,
+                "kind": kind,
+                "name": name,
+                "label": label,
+                "purpose": purpose,
+                "replace": replaced,
+                "expires_at": self.log.expires_at()?,
+            }),
+        )];
+        if let Some(task) = self
+            .log
+            .task_wait_draft(neha::record::TaskState::Blocked)
+            .await?
+        {
+            drafts.insert(0, task);
+        }
+        self.log.append(drafts).await?;
 
         Ok(None)
     }

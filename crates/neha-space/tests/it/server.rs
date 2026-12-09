@@ -10,6 +10,7 @@ mod approval_records;
 mod approvals;
 mod auxiliary;
 mod billing;
+mod board;
 mod bots;
 mod command_replay;
 mod compaction;

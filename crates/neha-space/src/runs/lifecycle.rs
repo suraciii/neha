@@ -566,20 +566,20 @@ pub async fn fail_queued_run(
         }),
     )
     .acting(run.acting);
-    let mut drafts = match (&reply, &text) {
-        (Some(reply), Some(text)) => vec![
+    let mut drafts = Vec::new();
+    if let (Some(reply), Some(text)) = (&reply, &text) {
+        drafts.push(
             MessageDraft::bot_reply(run.bot, run.acting, run.chat, *reply, text.clone(), run.id)
                 .into_draft(),
-            finished,
-        ],
-        _ => vec![finished],
-    };
+        );
+    }
     if let Some(task) =
         crate::commands::task_transition_for_run(store, state, run, neha::record::TaskState::Failed)
             .await?
     {
-        drafts.insert(1, task);
+        drafts.push(task);
     }
+    drafts.push(finished);
     let result = json!({
         "run": run.id,
         "message": run.message,
@@ -620,24 +620,37 @@ pub async fn fail_denied_run(
         if !run_is_active(state, run.id)? {
             return Ok(Vec::new());
         }
-        let draft = EventDraft::new(
-            EventKind::RunFinished,
-            Author::Bot(run.bot),
-            json!({
-                "run": run.id,
-                "status": RunStatus::Failed,
-                "reply": null,
-                "usage": neha::usage::Usage::default(),
-                "error": error,
-            }),
+        let mut drafts = Vec::new();
+        if let Some(task) = crate::commands::task_transition_for_run(
+            store,
+            state,
+            run,
+            neha::record::TaskState::Failed,
         )
-        .acting(run.acting);
+        .await?
+        {
+            drafts.push(task);
+        }
+        drafts.push(
+            EventDraft::new(
+                EventKind::RunFinished,
+                Author::Bot(run.bot),
+                json!({
+                    "run": run.id,
+                    "status": RunStatus::Failed,
+                    "reply": null,
+                    "usage": neha::usage::Usage::default(),
+                    "error": error,
+                }),
+            )
+            .acting(run.acting),
+        );
         let appended = append(
             store,
             state,
             Id::new(),
             format!("quiet.denied:{}", run.id),
-            vec![draft],
+            drafts,
             None,
             None,
         )
@@ -734,6 +747,12 @@ pub(crate) async fn fail_run_locked(
             )
             .into_draft(),
         );
+    }
+    if let Some(task) =
+        crate::commands::task_transition_for_run(store, state, run, neha::record::TaskState::Failed)
+            .await?
+    {
+        drafts.push(task);
     }
     drafts.push(
         EventDraft::new(

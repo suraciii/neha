@@ -178,6 +178,16 @@ pub(crate) async fn takeover_decide(
             MessageDraft::user_reply(account.id, view.chat, message, text.to_owned(), run)
                 .into_draft(),
         );
+        if let Some(task) = crate::commands::task_transition_for_run(
+            context.store,
+            context.state,
+            &view,
+            neha::record::TaskState::Claimed,
+        )
+        .await?
+        {
+            drafts.push(task);
+        }
         drafts.push(
             EventDraft::new(
                 EventKind::RunWaiting,
@@ -372,8 +382,14 @@ pub(crate) async fn control_release(
         )
         .await;
     };
-    let resumed =
-        crate::screens::control_resume_drafts(context.state, change.computer(), change.bot());
+    let resumed = crate::screens::control_resume_drafts(
+        context.store,
+        context.state,
+        change.computer(),
+        change.bot(),
+    )
+    .await
+    .map_err(store_error)?;
     // The release reads the waits its screen held, then records them: the
     // screen's guard stays held across both, so another resume path cannot
     // record a second resume for the same wait in between.
@@ -491,9 +507,21 @@ async fn release_unclaimed_takeover(
         "message": message,
         "text": text,
     });
-    let drafts = vec![
+    let mut drafts = vec![
         MessageDraft::user_reply(account.id, run.chat, message, text.to_owned(), run.id)
             .into_draft(),
+    ];
+    if let Some(task) = crate::commands::task_transition_for_run(
+        context.store,
+        context.state,
+        &run,
+        neha::record::TaskState::Claimed,
+    )
+    .await?
+    {
+        drafts.push(task);
+    }
+    drafts.push(
         EventDraft::new(
             EventKind::RunWaiting,
             Author::User(account.id),
@@ -506,12 +534,12 @@ async fn release_unclaimed_takeover(
             }),
         )
         .acting(account.id),
-        crate::screens::run_resumed_draft(
-            &run,
-            neha::record::RunResumeReason::TakeoverDeclined,
-            crate::state::TAKEOVER_DECLINED_NOTE,
-        ),
-    ];
+    );
+    drafts.push(crate::screens::run_resumed_draft(
+        &run,
+        neha::record::RunResumeReason::TakeoverDeclined,
+        crate::state::TAKEOVER_DECLINED_NOTE,
+    ));
     let appended = append(
         context.store,
         context.state,

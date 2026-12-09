@@ -748,9 +748,14 @@ where
     if bot_wait {
         state.insert_run_decision(data.run, data.decision);
     }
-    let waiting =
-        optional(state.run(&data.run))?.is_some_and(|run| run.status == RunStatus::Waiting);
-    super::board::apply_run_waiting(state, data.run, waiting);
+    // Passive Take control pauses the Run without blocking its Board Task;
+    // Control request Cards and their answers project Task state for replay of
+    // historical records written before explicit `neha.task.state_changed`.
+    if data.reason == RunWaitReason::Takeover || data.answer.is_some() {
+        let waiting =
+            optional(state.run(&data.run))?.is_some_and(|run| run.status == RunStatus::Waiting);
+        super::board::apply_run_waiting(state, data.run, waiting);
+    }
     state.follow_run(data.run)?;
     Ok(())
 }
@@ -810,6 +815,7 @@ where
         // control notice. The worker and the Space therefore judge
         // every action against the same number.
     }
+    super::board::apply_run_waiting(state, data.run, false);
     state.follow_run(data.run)?;
     Ok(())
 }

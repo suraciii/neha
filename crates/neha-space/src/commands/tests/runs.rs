@@ -6987,3 +6987,178 @@ mod read_details {
         assert_eq!(shown["subagents"][0]["title"], json!("Audit logs"));
     }
 }
+
+#[tokio::test]
+async fn fail_run_locked_transitions_bound_board_task_to_failed() {
+    let (space, owner, bot, _chat, _parent) = vault_recorder_space().await;
+    let group = Id::new();
+    space
+        .record(
+            Id::new(),
+            "board-task-fail-group",
+            vec![
+                EventDraft::new(
+                    EventKind::GroupCreated,
+                    Author::User(owner),
+                    json!({
+                        "group": group,
+                        "owner": owner,
+                        "name": "Ops",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::GroupGrantSet,
+                    Author::User(owner),
+                    json!({
+                        "group": group,
+                        "principal": {"kind": "bot", "id": bot},
+                        "role": "post",
+                    }),
+                ),
+            ],
+            json!({}),
+        )
+        .await;
+
+    for start_blocked in [false, true] {
+        let root = Id::new();
+        let task_id = Id::new();
+        let run_id = Id::new();
+        let run_command = Id::new();
+        let mut setup = vec![
+            EventDraft::new(
+                EventKind::MessageAdded,
+                Author::User(owner),
+                json!({
+                    "message": root,
+                    "chat": group,
+                    "text": "task root",
+                    "mentions": [],
+                    "all_bots": false,
+                }),
+            ),
+            EventDraft::new(
+                EventKind::TaskCreated,
+                Author::User(owner),
+                json!({
+                    "task": task_id,
+                    "group": group,
+                    "root_message": root,
+                    "owner": owner,
+                    "state": "ready",
+                    "tags": [],
+                    "needs": [],
+                }),
+            ),
+            EventDraft::new(
+                EventKind::TaskStateChanged,
+                Author::Bot(bot),
+                json!({
+                    "task": task_id,
+                    "state": "claimed",
+                    "run": run_id,
+                    "bot": bot,
+                    "by": owner,
+                }),
+            )
+            .acting(owner),
+            EventDraft::new(
+                EventKind::RunQueued,
+                Author::Bot(bot),
+                json!({
+                    "run": run_id,
+                    "chat": group,
+                    "bot": bot,
+                    "command": run_command,
+                    "message": root,
+                    "settles_command": false,
+                    "origin": "board_task",
+                }),
+            )
+            .acting(owner),
+            EventDraft::new(
+                EventKind::RunStarted,
+                Author::Bot(bot),
+                json!({
+                    "run": run_id,
+                    "chat": group,
+                    "bot": bot,
+                    "command": run_command,
+                    "message": root,
+                }),
+            )
+            .acting(owner),
+        ];
+        if start_blocked {
+            setup.push(
+                EventDraft::new(
+                    EventKind::TaskStateChanged,
+                    Author::Bot(bot),
+                    json!({
+                        "task": task_id,
+                        "state": "blocked",
+                        "run": run_id,
+                        "bot": bot,
+                        "by": owner,
+                    }),
+                )
+                .acting(owner),
+            );
+        }
+        space
+            .record(
+                Id::new(),
+                &format!("board-task-fail-setup-{start_blocked}"),
+                setup,
+                json!({}),
+            )
+            .await;
+        let run_view = space.state.read().unwrap().runs[&run_id].clone();
+
+        let _gate = space.runs.gate(bot).await;
+        let events = crate::runs::fail_run_locked(
+            &space.store,
+            &space.state,
+            &run_view,
+            "I could not continue my run.",
+            "the Run's pump stopped",
+        )
+        .await
+        .unwrap();
+
+        let task_idx = events
+            .iter()
+            .position(|event| event.kind == EventKind::TaskStateChanged)
+            .expect("fail_run_locked emits TaskStateChanged for a bound Board Task");
+        let finished_idx = events
+            .iter()
+            .position(|event| event.kind == EventKind::RunFinished)
+            .expect("fail_run_locked emits RunFinished");
+        assert!(
+            task_idx < finished_idx,
+            "TaskStateChanged commits before RunFinished in the same append"
+        );
+        assert_eq!(events[task_idx].command, events[finished_idx].command);
+        assert_eq!(events[task_idx].data["task"], json!(task_id));
+        assert_eq!(events[task_idx].data["state"], json!("failed"));
+        assert!(events[task_idx].data["run"].is_null());
+
+        {
+            let state = space.state.read().unwrap();
+            let task = &state.tasks[&task_id];
+            assert_eq!(task.state, neha::record::TaskState::Failed);
+            assert!(task.active_run.is_none());
+            assert_eq!(task.changed_seq, events[task_idx].seq);
+        }
+
+        assert_eq!(
+            space
+                .store
+                .reader()
+                .active_task_for_run(run_id)
+                .await
+                .unwrap(),
+            None
+        );
+    }
+}

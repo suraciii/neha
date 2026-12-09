@@ -431,13 +431,32 @@ pub(crate) async fn record_standing_aside(
     if !skipped.is_empty() {
         data["skipped"] = json!(skipped);
     }
-    let draft = EventDraft::new(EventKind::RunWaiting, Author::Bot(pending.bot.id), data)
-        .acting(pending.acting);
+    let mut drafts = Vec::new();
+    if matches!(reason, Yield::Takeover { .. })
+        && let Some(task) = crate::commands::task_state_draft_for_run(
+            store,
+            state,
+            crate::commands::BoardRun {
+                bot: pending.bot.id,
+                run: pending.run,
+                acting: pending.acting,
+            },
+            neha::record::TaskState::Blocked,
+        )
+        .await
+        .map_err(store_error)?
+    {
+        drafts.push(task);
+    }
+    drafts.push(
+        EventDraft::new(EventKind::RunWaiting, Author::Bot(pending.bot.id), data)
+            .acting(pending.acting),
+    );
     store
         .append(AppendRequest::new(
             Id::new(),
             format!("run.wait:{}", pending.run),
-            vec![draft],
+            drafts,
         ))
         .await
         .map_err(store_error)?;
