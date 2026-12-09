@@ -162,10 +162,12 @@ pub(crate) async fn approval_decide(
         };
         if let Some(run) = run
             && let Some(task) = crate::commands::task_transition_for_run(
+                context.store,
                 context.state,
                 &run,
                 neha::record::TaskState::Claimed,
             )
+            .await?
         {
             drafts.insert(0, task);
         }
@@ -175,7 +177,7 @@ pub(crate) async fn approval_decide(
         // A denied action ends its run now, in the same transaction as the
         // decision: another run may hold the Bot, and a subscriber must see
         // the decision, the Bot's explanation, and the final state in order.
-        let denial = denial_plan(context, &view)?;
+        let denial = denial_plan(context, &view).await?;
         drafts.extend(denial.drafts);
         for (key, value) in denial.result {
             result[key] = value;
@@ -639,7 +641,10 @@ struct DenialPlan {
 /// Plans a denied action: its Run ends now, in the same transaction as the
 /// decision, so another run may hold the Bot and a subscriber sees the
 /// decision, the Bot's explanation, and the final state in order.
-fn denial_plan(context: &CommandContext<'_>, view: &ApprovalView) -> Result<DenialPlan, ApiError> {
+async fn denial_plan(
+    context: &CommandContext<'_>,
+    view: &ApprovalView,
+) -> Result<DenialPlan, ApiError> {
     let run = {
         let state = context
             .state
@@ -654,10 +659,13 @@ fn denial_plan(context: &CommandContext<'_>, view: &ApprovalView) -> Result<Deni
     let error = text;
     let mut drafts = Vec::new();
     if let Some(task) = crate::commands::task_transition_for_run(
+        context.store,
         context.state,
         &run,
         neha::record::TaskState::Failed,
-    ) {
+    )
+    .await?
+    {
         drafts.push(task);
     }
     drafts.push(

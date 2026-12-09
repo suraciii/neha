@@ -259,9 +259,22 @@ async fn the_task_ready_index_is_fresh_expanded_and_legacy_guarded() {
 async fn the_runtime_run_indexes_are_fresh_expanded_and_legacy_guarded() {
     let mut connection = connection().await;
     migrate(&mut connection).await.unwrap();
-    for (index, predicate) in [
-        ("proj_runs_active_bot", "SUBAGENT IS NULL"),
-        ("proj_runs_pending_delivery", "DELIVERED = 0"),
+    for (index, expected_columns, predicate) in [
+        (
+            "proj_runs_active_bot",
+            &["bot_id", "seq"][..],
+            "SUBAGENT IS NULL",
+        ),
+        (
+            "proj_runs_pending_delivery",
+            &["bot_id", "seq"][..],
+            "DELIVERED = 0",
+        ),
+        (
+            "proj_runs_active_subagent",
+            &["bot_id", "subagent", "seq"][..],
+            "SUBAGENT IS NOT NULL",
+        ),
     ] {
         let definition: String =
             sqlx::query_scalar("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?")
@@ -275,7 +288,7 @@ async fn the_runtime_run_indexes_are_fresh_expanded_and_legacy_guarded() {
         .fetch_all(&mut connection)
         .await
         .unwrap();
-        assert_eq!(columns, ["bot_id", "seq"], "a fresh schema has {index}");
+        assert_eq!(columns, expected_columns, "a fresh schema has {index}");
         assert!(
             definition.to_ascii_uppercase().contains(predicate),
             "{index} keeps its partial predicate: {definition}"
@@ -283,7 +296,11 @@ async fn the_runtime_run_indexes_are_fresh_expanded_and_legacy_guarded() {
     }
 
     // An expanded current schema repairs a dropped index idempotently.
-    for index in ["proj_runs_active_bot", "proj_runs_pending_delivery"] {
+    for index in [
+        "proj_runs_active_bot",
+        "proj_runs_pending_delivery",
+        "proj_runs_active_subagent",
+    ] {
         sqlx::query(sqlx::AssertSqlSafe(format!("DROP INDEX {index}")))
             .execute(&mut connection)
             .await
@@ -291,7 +308,11 @@ async fn the_runtime_run_indexes_are_fresh_expanded_and_legacy_guarded() {
     }
     migrate(&mut connection).await.unwrap();
     migrate(&mut connection).await.unwrap();
-    for index in ["proj_runs_active_bot", "proj_runs_pending_delivery"] {
+    for index in [
+        "proj_runs_active_bot",
+        "proj_runs_pending_delivery",
+        "proj_runs_active_subagent",
+    ] {
         let count: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = ?",
         )
@@ -309,7 +330,11 @@ async fn the_runtime_run_indexes_are_fresh_expanded_and_legacy_guarded() {
         .unwrap();
     migrate(&mut connection).await.unwrap();
     migrate(&mut connection).await.unwrap();
-    for index in ["proj_runs_active_bot", "proj_runs_pending_delivery"] {
+    for index in [
+        "proj_runs_active_bot",
+        "proj_runs_pending_delivery",
+        "proj_runs_active_subagent",
+    ] {
         let count: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = ?",
         )
@@ -855,6 +880,10 @@ async fn opening_a_version_thirty_seven_database_adds_expanded_run_columns() {
         .execute(&mut connection)
         .await
         .unwrap();
+    sqlx::query("DROP INDEX IF EXISTS proj_runs_active_subagent")
+        .execute(&mut connection)
+        .await
+        .unwrap();
     for column in [
         "standing_manual",
         "standing_generation",
@@ -901,6 +930,7 @@ async fn opening_a_version_thirty_seven_database_adds_expanded_run_columns() {
         "proj_runs_subagent_thread",
         "proj_runs_active_bot",
         "proj_runs_pending_delivery",
+        "proj_runs_active_subagent",
     ] {
         let definition: Option<String> =
             sqlx::query_scalar("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?")

@@ -575,7 +575,8 @@ pub async fn fail_queued_run(
         _ => vec![finished],
     };
     if let Some(task) =
-        crate::commands::task_transition_for_run(state, run, neha::record::TaskState::Failed)
+        crate::commands::task_transition_for_run(store, state, run, neha::record::TaskState::Failed)
+            .await?
     {
         drafts.insert(1, task);
     }

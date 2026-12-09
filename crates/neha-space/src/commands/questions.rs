@@ -162,10 +162,13 @@ pub(super) async fn question_decide(
         .acting(account.id),
     ];
     if let Some(task) = crate::commands::task_transition_for_run(
+        context.store,
         context.state,
         &run,
         neha::record::TaskState::Claimed,
-    ) {
+    )
+    .await?
+    {
         drafts.insert(0, task);
     }
     if let QuestionDecision::Answered { text, .. } = &decision {

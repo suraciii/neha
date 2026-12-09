@@ -5072,6 +5072,416 @@ async fn a_delivery_follows_the_anchor_message_thread_recorded_after_its_run() {
 }
 
 #[tokio::test]
+async fn queue_budget_and_task_reads_match_hot_state_parity() {
+    let (space, owner, bot, chat, parent) = vault_recorder_space().await;
+    let (group, root, repeated_msg) = (Id::new(), Id::new(), Id::new());
+    let (queued_1, queued_2, waiting_run, delivery_1, delivery_2) =
+        (Id::new(), Id::new(), Id::new(), Id::new(), Id::new());
+    let (subagent_a, subagent_b) = (Id::new(), Id::new());
+    let (sub_a_running, sub_a_queued, sub_b_queued) = (Id::new(), Id::new(), Id::new());
+    let task_id = Id::new();
+
+    // Seed a Group, Thread, repeated-ID human/bot cursor pair, Runs across
+    // Main and Subagent lanes, and a Board Task bound to `parent`.
+    space
+        .record(
+            Id::new(),
+            "queue-budget-parity",
+            vec![
+                EventDraft::new(
+                    EventKind::GroupCreated,
+                    Author::User(owner),
+                    json!({
+                        "group": group,
+                        "owner": owner,
+                        "name": "Parity",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::GroupGrantSet,
+                    Author::User(owner),
+                    json!({
+                        "group": group,
+                        "principal": {"kind": "bot", "id": bot},
+                        "role": "post",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({
+                        "message": root,
+                        "chat": group,
+                        "text": "thread root",
+                    }),
+                ),
+                // Delivery recorded BEFORE the later human cursor.
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({
+                        "run": delivery_1,
+                        "chat": group,
+                        "bot": bot,
+                        "command": delivery_1,
+                        "message": root,
+                        "settles_command": false,
+                        "origin": "subagent_delivery",
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunFinished,
+                    Author::Bot(bot),
+                    json!({"run": delivery_1, "status": "succeeded"}),
+                )
+                .acting(owner),
+                // User cursor at repeated_msg, followed by a Bot write of the
+                // SAME Message ID: budget must still reset on the User cursor.
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({
+                        "message": repeated_msg,
+                        "chat": group,
+                        "text": "human turn",
+                        "reply_to": root,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::Bot(bot),
+                    json!({
+                        "message": repeated_msg,
+                        "chat": group,
+                        "text": "bot rewrite with same id",
+                        "reply_to": root,
+                    }),
+                )
+                .acting(owner),
+                // Delivery recorded AFTER the human cursor (counts = 1).
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({
+                        "run": delivery_2,
+                        "chat": group,
+                        "bot": bot,
+                        "command": delivery_2,
+                        "message": root,
+                        "settles_command": false,
+                        "origin": "subagent_delivery",
+                    }),
+                )
+                .acting(owner),
+                // Queued & Waiting main Runs for queue_place and lane_runs.
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({
+                        "run": waiting_run,
+                        "chat": chat,
+                        "bot": bot,
+                        "command": waiting_run,
+                        "message": root,
+                        "settles_command": false,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({
+                        "run": waiting_run,
+                        "chat": chat,
+                        "bot": bot,
+                        "command": waiting_run,
+                        "message": root,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunWaiting,
+                    Author::Bot(bot),
+                    json!({"run": waiting_run, "reason": "control"}),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({
+                        "run": queued_1,
+                        "chat": chat,
+                        "bot": bot,
+                        "command": queued_1,
+                        "message": root,
+                        "settles_command": false,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({
+                        "run": queued_2,
+                        "chat": chat,
+                        "bot": bot,
+                        "command": queued_2,
+                        "message": root,
+                        "settles_command": false,
+                    }),
+                )
+                .acting(owner),
+                // Subagent lanes.
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({
+                        "run": sub_a_running,
+                        "chat": chat,
+                        "bot": bot,
+                        "command": sub_a_running,
+                        "message": root,
+                        "settles_command": false,
+                        "origin": "subagent",
+                        "subagent": subagent_a,
+                        "subagent_title": "A",
+                        "subagent_parent": parent,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({
+                        "run": sub_a_running,
+                        "chat": chat,
+                        "bot": bot,
+                        "command": sub_a_running,
+                        "message": root,
+                        "subagent": subagent_a,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({
+                        "run": sub_a_queued,
+                        "chat": chat,
+                        "bot": bot,
+                        "command": sub_a_queued,
+                        "message": root,
+                        "settles_command": false,
+                        "origin": "subagent",
+                        "subagent": subagent_a,
+                        "subagent_title": "A",
+                        "subagent_parent": parent,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({
+                        "run": sub_b_queued,
+                        "chat": chat,
+                        "bot": bot,
+                        "command": sub_b_queued,
+                        "message": root,
+                        "settles_command": false,
+                        "origin": "subagent",
+                        "subagent": subagent_b,
+                        "subagent_title": "B",
+                        "subagent_parent": parent,
+                    }),
+                )
+                .acting(owner),
+                // Board Task claimed by `parent`.
+                EventDraft::new(
+                    EventKind::TaskCreated,
+                    Author::User(owner),
+                    json!({
+                        "task": task_id,
+                        "group": group,
+                        "root_message": root,
+                        "owner": owner,
+                        "state": "ready",
+                        "tags": [],
+                        "needs": [],
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::TaskStateChanged,
+                    Author::Bot(bot),
+                    json!({
+                        "task": task_id,
+                        "state": "claimed",
+                        "run": parent,
+                        "bot": bot,
+                        "by": owner,
+                    }),
+                )
+                .acting(owner),
+            ],
+            json!({}),
+        )
+        .await;
+
+    let reader = space.store.reader();
+    let main_lane = reader
+        .lane_runs(crate::store::read::LaneRunQuery {
+            bot,
+            subagent: None,
+        })
+        .await
+        .unwrap();
+    let sub_a_lane = reader
+        .lane_runs(crate::store::read::LaneRunQuery {
+            bot,
+            subagent: Some(subagent_a),
+        })
+        .await
+        .unwrap();
+    let active_subs = reader.active_subagent_runs(bot).await.unwrap();
+    let queued_2_seq = space.state.read().unwrap().runs.get(&queued_2).unwrap().seq;
+    let sql_place = reader
+        .queue_place(crate::store::read::QueuePlaceQuery {
+            bot,
+            before: queued_2_seq,
+        })
+        .await
+        .unwrap();
+    let sql_delivery = reader
+        .delivery_context(crate::store::read::DeliveryContextQuery {
+            bot,
+            chat: group,
+            acting: owner,
+            thread: Some(root),
+            include_budget: true,
+        })
+        .await
+        .unwrap();
+    let parent_view = space
+        .state
+        .read()
+        .unwrap()
+        .runs
+        .get(&parent)
+        .unwrap()
+        .clone();
+    let sql_transition = crate::commands::task_transition_for_run(
+        &space.store,
+        &space.state,
+        &parent_view,
+        neha::record::TaskState::Blocked,
+    )
+    .await
+    .unwrap();
+    let sql_ready =
+        crate::commands::runs::task_ready_draft(&space.store, &space.state, &parent_view)
+            .await
+            .unwrap();
+
+    // Verify exact parity against Hot State scans.
+    let state = space.state.read().unwrap();
+    let hot_main_queued = state
+        .runs
+        .values()
+        .filter(|run| {
+            run.bot == bot
+                && run.subagent.is_none()
+                && run.status == neha::record::RunStatus::Queued
+        })
+        .min_by_key(|run| run.seq)
+        .map(|run| run.id);
+    assert_eq!(main_lane.queued, hot_main_queued);
+    assert_eq!(sub_a_lane.queued, Some(sub_a_queued));
+    assert_eq!(sub_a_lane.active_run, Some(sub_a_running));
+
+    let mut hot_active_subs: Vec<(Id, Id)> = state
+        .runs
+        .values()
+        .filter(|run| {
+            run.bot == bot
+                && run.subagent.is_some()
+                && matches!(
+                    run.status,
+                    neha::record::RunStatus::Queued
+                        | neha::record::RunStatus::Running
+                        | neha::record::RunStatus::Waiting
+                )
+        })
+        .map(|run| (run.id, run.subagent.unwrap()))
+        .collect();
+    hot_active_subs.sort_unstable();
+    let mut sql_active_subs: Vec<(Id, Id)> = active_subs
+        .into_iter()
+        .map(|entry| (entry.run, entry.subagent))
+        .collect();
+    sql_active_subs.sort_unstable();
+    assert_eq!(sql_active_subs, hot_active_subs);
+
+    let hot_place = u32::try_from(
+        state
+            .active_runs(bot)
+            .into_iter()
+            .filter(|run| run.seq < queued_2_seq)
+            .count()
+            + 1,
+    )
+    .unwrap();
+    assert_eq!(sql_place, hot_place);
+
+    let hot_last_user = state
+        .messages
+        .iter()
+        .filter(|msg| {
+            msg.chat == group
+                && msg.thread_id == Some(root)
+                && matches!(msg.author, Author::User(_))
+        })
+        .map(|msg| msg.seq)
+        .max()
+        .unwrap_or(neha::seq::Seq::ZERO);
+    let hot_deliveries = state
+        .runs
+        .values()
+        .filter(|run| {
+            run.origin == neha::record::RunOrigin::SubagentDelivery
+                && run.bot == bot
+                && run.chat == group
+                && run.acting == owner
+                && run.seq > hot_last_user
+                && state
+                    .message(run.message, run.chat)
+                    .and_then(|msg| msg.thread_id)
+                    == Some(root)
+        })
+        .count() as u64;
+    assert_eq!(sql_delivery.deliveries_since_user, hot_deliveries);
+    assert_eq!(sql_delivery.deliveries_since_user, 1);
+    assert!(sql_delivery.active_runs.contains(&delivery_2));
+
+    let hot_task = state
+        .tasks
+        .values()
+        .find(|task| task.active_run == Some(parent))
+        .map(|task| task.task);
+    assert_eq!(hot_task, Some(task_id));
+    assert_eq!(
+        sql_transition.unwrap().data["task"],
+        json!(task_id),
+        "task_transition_for_run matches Hot active_run lookup"
+    );
+    assert_eq!(
+        sql_ready.unwrap().data["task"],
+        json!(task_id),
+        "task_ready_draft matches Hot active_run lookup"
+    );
+}
+
+#[tokio::test]
 async fn stopping_a_waiting_subagent_releases_its_first_use_claim() {
     use neha_loop::Recorder as _;
 

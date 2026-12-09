@@ -37,10 +37,11 @@ use super::preload::{
     projection_snapshot, requested_pairs,
 };
 use super::read::{
-    ACTION_COLUMNS, ACTIVE_RUN_STATUSES, ActionImageRow, BotReplyQuery, CompletionTaskIds,
-    FILE_COLUMNS, FileSearch, FileSearchMatch, HandoffBudgetRequest, HistoryRequest,
-    HistorySearchRequest, HistorySnapshot, HistoryWindowRequest, MESSAGE_COLUMNS, MessageSearch,
-    NotificationRow, PAGE_COLUMNS, PendingDeliveryQuery, RUN_COLUMNS, ReadRequest, ReadResponse,
+    ACTION_COLUMNS, ACTIVE_RUN_STATUSES, ActionImageRow, ActiveSubagentRun, BotReplyQuery,
+    CompletionTaskIds, DeliveryContext, DeliveryContextQuery, FILE_COLUMNS, FileSearch,
+    FileSearchMatch, HandoffBudgetRequest, HistoryRequest, HistorySearchRequest, HistorySnapshot,
+    HistoryWindowRequest, LaneRunQuery, LaneRuns, MESSAGE_COLUMNS, MessageSearch, NotificationRow,
+    PAGE_COLUMNS, PendingDeliveryQuery, QueuePlaceQuery, RUN_COLUMNS, ReadRequest, ReadResponse,
     RunActionTool, RunIdentityRow, RunListQuery, RunReadRequest, RunReadRow, RunSnapshot,
     RunSnapshotBatch, RunUsageRow, StandingBaselineCandidateRow, StandingBaselineRequest,
     StandingHistoryRow, SubagentQuery, SubagentReadRow, TASK_COLUMNS, TERMINAL_RUN_STATUSES,
@@ -3403,6 +3404,21 @@ async fn read_projection(
                     .collect::<Result<Vec<_>, _>>()?,
             )
         }
+        ReadRequest::LaneRuns(query) => {
+            ReadResponse::LaneRuns(read_lane_runs(&mut transaction, query).await?)
+        }
+        ReadRequest::ActiveSubagentRuns { bot } => ReadResponse::ActiveSubagentRuns(
+            read_active_subagent_runs(&mut transaction, bot).await?,
+        ),
+        ReadRequest::DeliveryContext(query) => {
+            ReadResponse::DeliveryContext(read_delivery_context(&mut transaction, query).await?)
+        }
+        ReadRequest::QueuePlace(query) => {
+            ReadResponse::QueuePlace(read_queue_place(&mut transaction, query).await?)
+        }
+        ReadRequest::ActiveTaskForRun { run } => {
+            ReadResponse::ActiveTaskForRun(read_active_task_for_run(&mut transaction, run).await?)
+        }
         ReadRequest::CompletionTasks { run } => {
             let mut tasks = CompletionTaskIds::default();
             let active: Option<(String, String)> = sqlx::query_as(
@@ -3655,6 +3671,215 @@ async fn read_handoff_count(
         query = query.bind(thread.to_string());
     }
     total(query.fetch_one(&mut *connection).await?)
+}
+
+/// Reads one lane's earliest queued Run and whether the lane still works one.
+///
+/// A Main lane reads its queued Runs through `proj_runs_active_bot`; a
+/// Subagent lane reads both its earliest queued Run and any active
+/// (`running`/`waiting`) Run through `proj_runs_active_subagent` without
+/// scanning terminal Runs or sorting in a temporary B-tree.
+async fn read_lane_runs(
+    connection: &mut SqliteConnection,
+    query: LaneRunQuery,
+) -> Result<LaneRuns, StoreError> {
+    let (queued, active_run) = match query.subagent {
+        Some(subagent) => {
+            let queued_id: Option<String> = sqlx::query_scalar(
+                "SELECT run_id FROM proj_runs INDEXED BY proj_runs_active_subagent \
+                 WHERE bot_id = ? AND subagent = ? AND subagent IS NOT NULL \
+                   AND status IN ('queued', 'running', 'waiting') AND status = 'queued' \
+                 ORDER BY seq ASC LIMIT 1",
+            )
+            .bind(query.bot.to_string())
+            .bind(subagent.to_string())
+            .fetch_optional(&mut *connection)
+            .await?;
+            let active_id: Option<String> = sqlx::query_scalar(
+                "SELECT run_id FROM proj_runs INDEXED BY proj_runs_active_subagent \
+                 WHERE bot_id = ? AND subagent = ? AND subagent IS NOT NULL \
+                   AND status IN ('queued', 'running', 'waiting') \
+                   AND status IN ('running', 'waiting') \
+                 ORDER BY seq ASC LIMIT 1",
+            )
+            .bind(query.bot.to_string())
+            .bind(subagent.to_string())
+            .fetch_optional(&mut *connection)
+            .await?;
+            (parse_id(queued_id)?, parse_id(active_id)?)
+        }
+        None => {
+            let queued_id: Option<String> = sqlx::query_scalar(
+                "SELECT run_id FROM proj_runs INDEXED BY proj_runs_active_bot \
+                 WHERE bot_id = ? AND subagent IS NULL \
+                   AND status IN ('queued', 'running') AND status = 'queued' \
+                 ORDER BY seq ASC LIMIT 1",
+            )
+            .bind(query.bot.to_string())
+            .fetch_optional(&mut *connection)
+            .await?;
+            // A Main lane does not block its own queue on a working Run.
+            (parse_id(queued_id)?, None)
+        }
+    };
+    Ok(LaneRuns { queued, active_run })
+}
+
+/// Reads every active (`queued`, `running`, or `waiting`) Subagent Run of one
+/// Bot from `proj_runs_active_subagent`.
+async fn read_active_subagent_runs(
+    connection: &mut SqliteConnection,
+    bot: Id,
+) -> Result<Vec<ActiveSubagentRun>, StoreError> {
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT run_id, subagent FROM proj_runs INDEXED BY proj_runs_active_subagent \
+         WHERE bot_id = ? AND subagent IS NOT NULL \
+           AND status IN ('queued', 'running', 'waiting') \
+         ORDER BY seq ASC",
+    )
+    .bind(bot.to_string())
+    .fetch_all(&mut *connection)
+    .await?;
+    rows.into_iter()
+        .map(|(run, subagent)| {
+            Ok(ActiveSubagentRun {
+                run: required_id(run)?,
+                subagent: required_id(subagent)?,
+            })
+        })
+        .collect()
+}
+
+/// Reads the Runs and cursors one finished Subagent's delivery decides with.
+///
+/// Active main Runs in `(bot, chat, acting)` come from `proj_runs_active_bot`
+/// so the caller can point-read each ID on Hot. When requested, the delivery
+/// budget counts `subagent_delivery` Runs after the Thread's latest human
+/// cursor, resolving each anchor Message's earliest cursor in `chat` from
+/// `proj_message_cursors` (matching Hot `State::message` / `get_first`).
+async fn read_delivery_context(
+    connection: &mut SqliteConnection,
+    query: DeliveryContextQuery,
+) -> Result<DeliveryContext, StoreError> {
+    let run_ids: Vec<String> = sqlx::query_scalar(
+        "SELECT run_id FROM proj_runs INDEXED BY proj_runs_active_bot \
+         WHERE bot_id = ? AND subagent IS NULL \
+           AND status IN ('queued', 'running') \
+           AND chat_id = ? AND acting_id = ?",
+    )
+    .bind(query.bot.to_string())
+    .bind(query.chat.to_string())
+    .bind(query.acting.to_string())
+    .fetch_all(&mut *connection)
+    .await?;
+    let active_runs = run_ids
+        .into_iter()
+        .map(required_id)
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let deliveries_since_user = if query.include_budget {
+        let last_user: i64 = match query.thread {
+            Some(thread) => {
+                sqlx::query_scalar(
+                    "SELECT COALESCE(MAX(seq), 0) FROM proj_message_cursors \
+                     WHERE chat_id = ? AND thread_id = ? AND bot_id IS NULL",
+                )
+                .bind(query.chat.to_string())
+                .bind(thread.to_string())
+                .fetch_one(&mut *connection)
+                .await?
+            }
+            None => {
+                sqlx::query_scalar(
+                    "SELECT COALESCE(MAX(seq), 0) FROM proj_message_cursors \
+                     WHERE chat_id = ? AND thread_id IS NULL AND bot_id IS NULL",
+                )
+                .bind(query.chat.to_string())
+                .fetch_one(&mut *connection)
+                .await?
+            }
+        };
+        let deliveries: i64 = match query.thread {
+            Some(thread) => {
+                sqlx::query_scalar(
+                    "SELECT COUNT(*) FROM proj_runs AS r INDEXED BY proj_runs_chat_seq \
+                     WHERE r.chat_id = ? AND r.seq > ? \
+                       AND r.bot_id = ? AND r.acting_id = ? \
+                       AND r.origin = 'subagent_delivery' \
+                       AND (SELECT c.thread_id FROM proj_message_cursors AS c \
+                            WHERE c.chat_id = r.chat_id AND c.message_id = r.message_id \
+                            ORDER BY c.seq ASC LIMIT 1) = ?",
+                )
+                .bind(query.chat.to_string())
+                .bind(last_user)
+                .bind(query.bot.to_string())
+                .bind(query.acting.to_string())
+                .bind(thread.to_string())
+                .fetch_one(&mut *connection)
+                .await?
+            }
+            None => {
+                sqlx::query_scalar(
+                    "SELECT COUNT(*) FROM proj_runs AS r INDEXED BY proj_runs_chat_seq \
+                     WHERE r.chat_id = ? AND r.seq > ? \
+                       AND r.bot_id = ? AND r.acting_id = ? \
+                       AND r.origin = 'subagent_delivery' \
+                       AND (SELECT c.thread_id FROM proj_message_cursors AS c \
+                            WHERE c.chat_id = r.chat_id AND c.message_id = r.message_id \
+                            ORDER BY c.seq ASC LIMIT 1) IS NULL",
+                )
+                .bind(query.chat.to_string())
+                .bind(last_user)
+                .bind(query.bot.to_string())
+                .bind(query.acting.to_string())
+                .fetch_one(&mut *connection)
+                .await?
+            }
+        };
+        total(deliveries)?
+    } else {
+        0
+    };
+
+    Ok(DeliveryContext {
+        active_runs,
+        deliveries_since_user,
+    })
+}
+
+/// Reads the place a queued Run holds in its Bot's Main lane.
+async fn read_queue_place(
+    connection: &mut SqliteConnection,
+    query: QueuePlaceQuery,
+) -> Result<u32, StoreError> {
+    let active: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM proj_runs INDEXED BY proj_runs_active_bot \
+         WHERE bot_id = ? AND subagent IS NULL \
+           AND status IN ('queued', 'running') AND seq < ?",
+    )
+    .bind(query.bot.to_string())
+    .bind(query.before.as_i64())
+    .fetch_one(&mut *connection)
+    .await?;
+    active
+        .checked_add(1)
+        .and_then(|place| u32::try_from(place).ok())
+        .ok_or_else(|| StoreError::Corrupt("queue place is out of range".to_owned()))
+}
+
+/// Reads the Board Task currently bound to `run`, if any.
+async fn read_active_task_for_run(
+    connection: &mut SqliteConnection,
+    run: Id,
+) -> Result<Option<Id>, StoreError> {
+    let task: Option<String> = sqlx::query_scalar(
+        "SELECT task_id FROM proj_tasks INDEXED BY proj_tasks_active_run \
+         WHERE active_run_id = ? LIMIT 1",
+    )
+    .bind(run.to_string())
+    .fetch_optional(&mut *connection)
+    .await?;
+    parse_id(task)
 }
 
 async fn read_standing_history(
@@ -6414,13 +6639,17 @@ mod preload_tests {
 #[cfg(test)]
 mod runtime_read_tests {
     use neha::id::Id;
+    use neha::seq::Seq;
     use serde_json::json;
     use sqlx::Row as _;
     use sqlx::sqlite::SqlitePoolOptions;
 
     use super::{ReadRequest, read_projection};
     use crate::schema;
-    use crate::store::read::{CompletionTaskIds, PendingDeliveryQuery};
+    use crate::store::read::{
+        CompletionTaskIds, DeliveryContextQuery, LaneRunQuery, PendingDeliveryQuery,
+        QueuePlaceQuery,
+    };
 
     async fn pool() -> sqlx::SqlitePool {
         let pool = SqlitePoolOptions::new()
@@ -6494,6 +6723,47 @@ mod runtime_read_tests {
         .execute(pool)
         .await
         .unwrap();
+    }
+
+    async fn insert_cursor(
+        pool: &sqlx::SqlitePool,
+        chat: Id,
+        message: Id,
+        seq: i64,
+        thread: Option<Id>,
+        bot: Option<Id>,
+    ) {
+        sqlx::query(
+            "INSERT INTO proj_message_cursors \
+             (chat_id, message_id, seq, at, thread_id, bot_id, author, text) \
+             VALUES (?, ?, ?, 0, ?, ?, '{}', '')",
+        )
+        .bind(chat.to_string())
+        .bind(message.to_string())
+        .bind(seq)
+        .bind(thread.map(|thread| thread.to_string()))
+        .bind(bot.map(|bot| bot.to_string()))
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    /// Inserts a Run whose anchor Message has a cursor in `proj_message_cursors`.
+    async fn insert_anchored_run(
+        pool: &sqlx::SqlitePool,
+        thread: Option<Id>,
+        run: Id,
+        seed: RunSeed,
+    ) {
+        let message = Id::new();
+        insert_cursor(pool, seed.chat, message, seed.seq, thread, Some(seed.bot)).await;
+        insert_run(pool, run, &seed).await;
+        sqlx::query("UPDATE proj_runs SET message_id = ? WHERE run_id = ?")
+            .bind(message.to_string())
+            .bind(run.to_string())
+            .execute(pool)
+            .await
+            .unwrap();
     }
 
     async fn insert_task(
@@ -6778,6 +7048,481 @@ mod runtime_read_tests {
     }
 
     #[tokio::test]
+    async fn lane_runs_name_the_earliest_queued_run_and_a_working_subagent_lane() {
+        let pool = pool().await;
+        let (bot, other_bot) = (Id::new(), Id::new());
+        let (chat, acting) = (Id::new(), Id::new());
+        let (subagent, other_subagent) = (Id::new(), Id::new());
+        let (earliest, later, running) = (Id::new(), Id::new(), Id::new());
+        insert_run(
+            &pool,
+            running,
+            &RunSeed {
+                status: "running",
+                ..RunSeed::main(chat, None, bot, acting, 1)
+            },
+        )
+        .await;
+        insert_run(
+            &pool,
+            later,
+            &RunSeed {
+                status: "queued",
+                ..RunSeed::main(chat, None, bot, acting, 7)
+            },
+        )
+        .await;
+        insert_run(
+            &pool,
+            earliest,
+            &RunSeed {
+                status: "queued",
+                ..RunSeed::main(chat, None, bot, acting, 3)
+            },
+        )
+        .await;
+        // Another Bot's earlier Run and another Subagent's Run never enter
+        // this lane's answer.
+        insert_run(
+            &pool,
+            Id::new(),
+            &RunSeed {
+                status: "queued",
+                ..RunSeed::main(chat, None, other_bot, acting, 0)
+            },
+        )
+        .await;
+        let other_child = Id::new();
+        insert_run(
+            &pool,
+            other_child,
+            &RunSeed {
+                status: "queued",
+                ..RunSeed::child(chat, None, bot, acting, 5)
+            },
+        )
+        .await;
+        sqlx::query("UPDATE proj_runs SET subagent = ? WHERE run_id = ?")
+            .bind(other_subagent.to_string())
+            .bind(other_child.to_string())
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let main = read_projection(
+            &pool,
+            ReadRequest::LaneRuns(LaneRunQuery {
+                bot,
+                subagent: None,
+            }),
+        )
+        .await
+        .unwrap()
+        .lane_runs()
+        .unwrap();
+        assert_eq!(main.queued, Some(earliest));
+        assert!(
+            main.active_run.is_none(),
+            "a Main lane never blocks its own queue"
+        );
+
+        let other = read_projection(
+            &pool,
+            ReadRequest::LaneRuns(LaneRunQuery {
+                bot,
+                subagent: Some(other_subagent),
+            }),
+        )
+        .await
+        .unwrap()
+        .lane_runs()
+        .unwrap();
+        assert_eq!(other.queued, Some(other_child));
+        assert!(other.active_run.is_none());
+
+        // The lane's own earlier Run blocks a follow-up: the child never works
+        // two turns at once.
+        let blocked_child = Id::new();
+        insert_run(
+            &pool,
+            blocked_child,
+            &RunSeed {
+                status: "running",
+                ..RunSeed::child(chat, None, bot, acting, 9)
+            },
+        )
+        .await;
+        sqlx::query("UPDATE proj_runs SET subagent = ? WHERE run_id = ?")
+            .bind(subagent.to_string())
+            .bind(blocked_child.to_string())
+            .execute(&pool)
+            .await
+            .unwrap();
+        let blocked = read_projection(
+            &pool,
+            ReadRequest::LaneRuns(LaneRunQuery {
+                bot,
+                subagent: Some(subagent),
+            }),
+        )
+        .await
+        .unwrap()
+        .lane_runs()
+        .unwrap();
+        assert!(blocked.queued.is_none());
+        assert_eq!(blocked.active_run, Some(blocked_child));
+
+        let active_subagents = read_projection(&pool, ReadRequest::ActiveSubagentRuns { bot })
+            .await
+            .unwrap()
+            .active_subagent_runs()
+            .unwrap();
+        assert_eq!(
+            active_subagents
+                .iter()
+                .map(|entry| (entry.run, entry.subagent))
+                .collect::<Vec<_>>(),
+            vec![(other_child, other_subagent), (blocked_child, subagent)]
+        );
+        assert!(
+            read_projection(&pool, ReadRequest::ActiveSubagentRuns { bot: Id::new() },)
+                .await
+                .unwrap()
+                .active_subagent_runs()
+                .unwrap()
+                .is_empty()
+        );
+
+        let empty = read_projection(
+            &pool,
+            ReadRequest::LaneRuns(LaneRunQuery {
+                bot: Id::new(),
+                subagent: None,
+            }),
+        )
+        .await
+        .unwrap()
+        .lane_runs()
+        .unwrap();
+        assert!(empty.queued.is_none());
+        assert!(empty.active_run.is_none());
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn queue_place_counts_only_the_earlier_active_main_runs() {
+        let pool = pool().await;
+        let (bot, other_bot) = (Id::new(), Id::new());
+        let (chat, acting) = (Id::new(), Id::new());
+        for (status, seq) in [
+            ("running", 1),
+            ("waiting", 2),
+            ("queued", 4),
+            ("succeeded", 6),
+        ] {
+            insert_run(
+                &pool,
+                Id::new(),
+                &RunSeed {
+                    status,
+                    ..RunSeed::main(chat, None, bot, acting, seq)
+                },
+            )
+            .await;
+        }
+        insert_run(
+            &pool,
+            Id::new(),
+            &RunSeed::child(chat, None, bot, acting, 0),
+        )
+        .await;
+        insert_run(
+            &pool,
+            Id::new(),
+            &RunSeed::main(chat, None, other_bot, acting, 0),
+        )
+        .await;
+
+        let place = |bot: Id, before: i64| {
+            read_projection(
+                &pool,
+                ReadRequest::QueuePlace(QueuePlaceQuery {
+                    bot,
+                    before: Seq::from_i64(before).unwrap(),
+                }),
+            )
+        };
+        // A Running Run holds a place; a Waiting Run and a Subagent Run do not.
+        assert_eq!(place(bot, 5).await.unwrap().queue_place().unwrap(), 3);
+        assert_eq!(place(bot, 1).await.unwrap().queue_place().unwrap(), 1);
+        assert_eq!(place(Id::new(), 0).await.unwrap().queue_place().unwrap(), 1);
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn delivery_context_reads_the_thread_scope_and_the_cursor_budget() {
+        let pool = pool().await;
+        let (bot, other_bot) = (Id::new(), Id::new());
+        let (chat, other_chat) = (Id::new(), Id::new());
+        let (acting, other_acting) = (Id::new(), Id::new());
+        let (thread, other_thread) = (Id::new(), Id::new());
+        // The Thread's latest human cursor is 10; a repeated Message ID's Bot
+        // rewrite at 20 uses the SAME message_id and must not hide it.
+        let repeated_user_message = Id::new();
+        insert_cursor(&pool, chat, repeated_user_message, 10, Some(thread), None).await;
+        insert_cursor(
+            &pool,
+            chat,
+            repeated_user_message,
+            20,
+            Some(thread),
+            Some(bot),
+        )
+        .await;
+
+        // Active main Runs in `(bot, chat, acting)` are returned for Hot
+        // point-read verification; another acting User or Bot is excluded.
+        let working_in_thread = Id::new();
+        let working_other_thread = Id::new();
+        let working_other_acting = Id::new();
+        insert_anchored_run(
+            &pool,
+            Some(thread),
+            working_in_thread,
+            RunSeed {
+                status: "running",
+                ..RunSeed::main(chat, Some(thread), bot, acting, 9)
+            },
+        )
+        .await;
+        insert_anchored_run(
+            &pool,
+            Some(other_thread),
+            working_other_thread,
+            RunSeed {
+                status: "running",
+                ..RunSeed::main(chat, Some(other_thread), bot, acting, 13)
+            },
+        )
+        .await;
+        insert_anchored_run(
+            &pool,
+            Some(thread),
+            working_other_acting,
+            RunSeed {
+                status: "running",
+                ..RunSeed::main(chat, Some(thread), bot, other_acting, 9)
+            },
+        )
+        .await;
+
+        // Deliveries after the User cursor count toward the budget: 12, 15,
+        // and the queued 18. The delivery at 8 precedes the User Message, the
+        // other Bot's delivery never counts, and the other Thread's delivery
+        // belongs to a different scope.
+        for (seq, status) in [(8, "succeeded"), (12, "succeeded"), (15, "succeeded")] {
+            insert_anchored_run(
+                &pool,
+                Some(thread),
+                Id::new(),
+                RunSeed {
+                    origin: "subagent_delivery",
+                    status,
+                    ..RunSeed::main(chat, Some(thread), bot, acting, seq)
+                },
+            )
+            .await;
+        }
+        // A repeated anchor Message ID rewritten in another Chat or Thread
+        // keeps its earliest cursor's Thread (`thread`) in `chat`, matching
+        // Hot `State::message` (`get_first`).
+        let queued_delivery = Id::new();
+        let repeated_anchor = Id::new();
+        insert_cursor(&pool, chat, repeated_anchor, 17, Some(thread), Some(bot)).await;
+        insert_cursor(
+            &pool,
+            chat,
+            repeated_anchor,
+            21,
+            Some(other_thread),
+            Some(bot),
+        )
+        .await;
+        insert_cursor(
+            &pool,
+            other_chat,
+            repeated_anchor,
+            22,
+            Some(other_thread),
+            Some(bot),
+        )
+        .await;
+        insert_run(
+            &pool,
+            queued_delivery,
+            &RunSeed {
+                origin: "subagent_delivery",
+                status: "queued",
+                ..RunSeed::main(chat, Some(thread), bot, acting, 18)
+            },
+        )
+        .await;
+        sqlx::query("UPDATE proj_runs SET message_id = ? WHERE run_id = ?")
+            .bind(repeated_anchor.to_string())
+            .bind(queued_delivery.to_string())
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        insert_anchored_run(
+            &pool,
+            Some(thread),
+            Id::new(),
+            RunSeed {
+                origin: "subagent_delivery",
+                ..RunSeed::main(chat, Some(thread), other_bot, acting, 30)
+            },
+        )
+        .await;
+        insert_anchored_run(
+            &pool,
+            Some(other_thread),
+            Id::new(),
+            RunSeed {
+                origin: "subagent_delivery",
+                ..RunSeed::main(chat, Some(other_thread), bot, acting, 30)
+            },
+        )
+        .await;
+        let queued_user = Id::new();
+        insert_anchored_run(
+            &pool,
+            Some(thread),
+            queued_user,
+            RunSeed {
+                origin: "user",
+                status: "queued",
+                ..RunSeed::main(chat, Some(thread), bot, acting, 19)
+            },
+        )
+        .await;
+        // A delivery whose anchor Message has no Thread (or no cursor row at
+        // all) belongs to the private Chat line, matching Hot `State::message`.
+        insert_anchored_run(
+            &pool,
+            None,
+            Id::new(),
+            RunSeed {
+                origin: "subagent_delivery",
+                ..RunSeed::main(chat, None, bot, acting, 25)
+            },
+        )
+        .await;
+        insert_run(
+            &pool,
+            Id::new(),
+            &RunSeed {
+                origin: "subagent_delivery",
+                ..RunSeed::main(chat, None, bot, acting, 26)
+            },
+        )
+        .await;
+
+        let context = |thread: Option<Id>, include_budget: bool| {
+            read_projection(
+                &pool,
+                ReadRequest::DeliveryContext(DeliveryContextQuery {
+                    bot,
+                    chat,
+                    acting,
+                    thread,
+                    include_budget,
+                }),
+            )
+        };
+        let pre_lock = context(Some(thread), false)
+            .await
+            .unwrap()
+            .delivery_context()
+            .unwrap();
+        assert_eq!(pre_lock.deliveries_since_user, 0);
+        let mut active = pre_lock.active_runs.clone();
+        active.sort_unstable();
+        let mut expected_active = vec![
+            working_in_thread,
+            working_other_thread,
+            queued_delivery,
+            queued_user,
+        ];
+        expected_active.sort_unstable();
+        assert_eq!(active, expected_active);
+
+        let in_thread = context(Some(thread), true)
+            .await
+            .unwrap()
+            .delivery_context()
+            .unwrap();
+        assert_eq!(
+            in_thread.deliveries_since_user, 3,
+            "deliveries at 12, 15, and repeated-anchor 18 count after User cursor at 10; \
+             a missing-anchor delivery does not enter a Thread"
+        );
+        let private = context(None, true)
+            .await
+            .unwrap()
+            .delivery_context()
+            .unwrap();
+        assert_eq!(
+            private.deliveries_since_user, 2,
+            "both the NULL-thread delivery (25) and missing-anchor delivery (26) count on private line"
+        );
+        let other = read_projection(
+            &pool,
+            ReadRequest::DeliveryContext(DeliveryContextQuery {
+                bot,
+                chat,
+                acting: other_acting,
+                thread: Some(thread),
+                include_budget: true,
+            }),
+        )
+        .await
+        .unwrap()
+        .delivery_context()
+        .unwrap();
+        assert_eq!(other.active_runs, [working_other_acting]);
+        assert_eq!(other.deliveries_since_user, 0);
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn active_task_for_run_returns_only_the_bound_task() {
+        let pool = pool().await;
+        let (run, other_run, group) = (Id::new(), Id::new(), Id::new());
+        let (task, other_task) = (Id::new(), Id::new());
+        insert_task(&pool, task, group, "claimed", Some(run), &[], 1).await;
+        insert_task(&pool, other_task, group, "ready", None, &[], 2).await;
+
+        assert_eq!(
+            read_projection(&pool, ReadRequest::ActiveTaskForRun { run })
+                .await
+                .unwrap()
+                .active_task_for_run()
+                .unwrap(),
+            Some(task)
+        );
+        assert_eq!(
+            read_projection(&pool, ReadRequest::ActiveTaskForRun { run: other_run })
+                .await
+                .unwrap()
+                .active_task_for_run()
+                .unwrap(),
+            None
+        );
+        pool.close().await;
+    }
+
+    #[tokio::test]
     async fn completion_tasks_name_the_active_task_and_the_dependents_it_readies() {
         let pool = pool().await;
         let (run, group, other_group) = (Id::new(), Id::new(), Id::new());
@@ -6870,6 +7615,16 @@ mod runtime_read_tests {
         let (chat, bot, acting) = (Id::new(), Id::new(), Id::new());
         let expected = Id::new();
         insert_run(&pool, expected, &RunSeed::child(chat, None, bot, acting, 1)).await;
+        let queued_main = Id::new();
+        insert_run(
+            &pool,
+            queued_main,
+            &RunSeed {
+                status: "queued",
+                ..RunSeed::main(chat, None, bot, acting, 2)
+            },
+        )
+        .await;
         let pending = Id::new();
         insert_question(&pool, pending, chat, false, false, false, 200000).await;
         sqlx::query(
@@ -6896,6 +7651,54 @@ mod runtime_read_tests {
         .execute(&pool)
         .await
         .unwrap();
+        // Another Bot's long queue and this Bot's own 100k terminal Runs in
+        // the same Chat must not slow lane, queue, task, or delivery reads.
+        sqlx::query(
+            "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 100000) \
+             INSERT INTO proj_runs (\
+                 run_id, chat_id, bot_id, acting_id, command_id, message_id, origin, quiet, \
+                 status, seq, usage_seq, cwd_writable, usage_uncached_input, usage_cache_read, \
+                 usage_cache_write, usage_output, usage_reasoning, steps_json, actions_json, \
+                 plan_json, subagent, delivered\
+             ) SELECT 'same-bot-hist-' || x, ?, ?, ?, \
+                      'noise-command', 'noise-message', 'user', 0, 'succeeded', x + 100, 0, \
+                      0, 0, 0, 0, 0, 0, '[]', '[]', '[]', NULL, 0 FROM n",
+        )
+        .bind(chat.to_string())
+        .bind(bot.to_string())
+        .bind(acting.to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
+        let active_subagent = Id::new();
+        let queued_subagent_run = Id::new();
+        insert_run(
+            &pool,
+            queued_subagent_run,
+            &RunSeed {
+                status: "queued",
+                ..RunSeed::child(chat, None, bot, acting, 4)
+            },
+        )
+        .await;
+        sqlx::query("UPDATE proj_runs SET subagent = ? WHERE run_id = ?")
+            .bind(active_subagent.to_string())
+            .bind(queued_subagent_run.to_string())
+            .execute(&pool)
+            .await
+            .unwrap();
+        let bound_task = Id::new();
+        insert_task(
+            &pool,
+            bound_task,
+            chat,
+            "claimed",
+            Some(queued_main),
+            &[],
+            300000,
+        )
+        .await;
+        insert_cursor(&pool, chat, Id::new(), 250000, None, None).await;
 
         let deliveries = read_projection(
             &pool,
@@ -6920,7 +7723,8 @@ mod runtime_read_tests {
                 .unwrap()
                 .active_run_count()
                 .unwrap(),
-            0
+            1,
+            "the queued Run is the only active place under 100k finished noise"
         );
         assert!(
             read_projection(&pool, ReadRequest::CompletionTasks { run: Id::new() },)
@@ -6940,6 +7744,82 @@ mod runtime_read_tests {
             [pending],
             "a Chat's decided Questions do not outnumber its one pending"
         );
+        let lane = read_projection(
+            &pool,
+            ReadRequest::LaneRuns(LaneRunQuery {
+                bot,
+                subagent: None,
+            }),
+        )
+        .await
+        .unwrap()
+        .lane_runs()
+        .unwrap();
+        assert_eq!(lane.queued, Some(queued_main));
+        assert!(lane.active_run.is_none());
+        let sub_lane = read_projection(
+            &pool,
+            ReadRequest::LaneRuns(LaneRunQuery {
+                bot,
+                subagent: Some(active_subagent),
+            }),
+        )
+        .await
+        .unwrap()
+        .lane_runs()
+        .unwrap();
+        assert_eq!(sub_lane.queued, Some(queued_subagent_run));
+        assert!(sub_lane.active_run.is_none());
+        let active_subs = read_projection(&pool, ReadRequest::ActiveSubagentRuns { bot })
+            .await
+            .unwrap()
+            .active_subagent_runs()
+            .unwrap();
+        assert_eq!(
+            active_subs
+                .iter()
+                .map(|entry| (entry.run, entry.subagent))
+                .collect::<Vec<_>>(),
+            vec![(queued_subagent_run, active_subagent)]
+        );
+        assert_eq!(
+            read_projection(&pool, ReadRequest::ActiveTaskForRun { run: queued_main })
+                .await
+                .unwrap()
+                .active_task_for_run()
+                .unwrap(),
+            Some(bound_task)
+        );
+        assert_eq!(
+            read_projection(
+                &pool,
+                ReadRequest::QueuePlace(QueuePlaceQuery {
+                    bot,
+                    before: Seq::from_i64(3).unwrap(),
+                }),
+            )
+            .await
+            .unwrap()
+            .queue_place()
+            .unwrap(),
+            2
+        );
+        let context = read_projection(
+            &pool,
+            ReadRequest::DeliveryContext(DeliveryContextQuery {
+                bot,
+                chat,
+                acting,
+                thread: None,
+                include_budget: true,
+            }),
+        )
+        .await
+        .unwrap()
+        .delivery_context()
+        .unwrap();
+        assert_eq!(context.active_runs, [queued_main]);
+        assert_eq!(context.deliveries_since_user, 0);
         pool.close().await;
     }
 
@@ -6951,7 +7831,7 @@ mod runtime_read_tests {
             sqlx::query(sqlx::AssertSqlSafe(sql))
                 .fetch_all(&mut *connection)
                 .await
-                .unwrap()
+                .unwrap_or_else(|error| panic!("{sql}: {error}"))
                 .iter()
                 .map(|row| row.get::<String, _>("detail"))
                 .collect::<Vec<_>>()
@@ -7004,5 +7884,101 @@ mod runtime_read_tests {
         )
         .await;
         assert!(questions.contains("proj_questions_pending"), "{questions}");
+        let lane = plan(
+            &mut connection,
+            "EXPLAIN QUERY PLAN SELECT run_id FROM proj_runs \
+             INDEXED BY proj_runs_active_bot \
+             WHERE bot_id = 'bot' AND subagent IS NULL \
+               AND status IN ('queued', 'running') AND status = 'queued' \
+             ORDER BY seq ASC LIMIT 1",
+        )
+        .await;
+        assert!(lane.contains("proj_runs_active_bot"), "{lane}");
+        assert!(!lane.contains("TEMP B-TREE"), "{lane}");
+        let subagent_lane = plan(
+            &mut connection,
+            "EXPLAIN QUERY PLAN SELECT run_id FROM proj_runs \
+             INDEXED BY proj_runs_active_subagent \
+             WHERE bot_id = 'bot' AND subagent = 'subagent' AND subagent IS NOT NULL \
+               AND status IN ('queued', 'running', 'waiting') AND status = 'queued' \
+             ORDER BY seq ASC LIMIT 1",
+        )
+        .await;
+        assert!(
+            subagent_lane.contains("proj_runs_active_subagent"),
+            "{subagent_lane}"
+        );
+        assert!(!subagent_lane.contains("TEMP B-TREE"), "{subagent_lane}");
+        let subagent_active = plan(
+            &mut connection,
+            "EXPLAIN QUERY PLAN SELECT run_id, subagent FROM proj_runs \
+             INDEXED BY proj_runs_active_subagent \
+             WHERE bot_id = 'bot' AND subagent IS NOT NULL \
+               AND status IN ('queued', 'running', 'waiting') ORDER BY seq ASC",
+        )
+        .await;
+        assert!(
+            subagent_active.contains("proj_runs_active_subagent"),
+            "{subagent_active}"
+        );
+        let delivery_active = plan(
+            &mut connection,
+            "EXPLAIN QUERY PLAN SELECT run_id FROM proj_runs \
+             INDEXED BY proj_runs_active_bot \
+             WHERE bot_id = 'bot' AND subagent IS NULL \
+               AND status IN ('queued', 'running') \
+               AND chat_id = 'chat' AND acting_id = 'acting'",
+        )
+        .await;
+        assert!(
+            delivery_active.contains("proj_runs_active_bot"),
+            "{delivery_active}"
+        );
+        let cursor_max = plan(
+            &mut connection,
+            "EXPLAIN QUERY PLAN SELECT COALESCE(MAX(seq), 0) FROM proj_message_cursors \
+             WHERE chat_id = 'chat' AND thread_id = 'thread' AND bot_id IS NULL",
+        )
+        .await;
+        assert!(
+            cursor_max.contains("proj_message_cursors_chat_thread_seq"),
+            "{cursor_max}"
+        );
+        let delivery_budget = plan(
+            &mut connection,
+            "EXPLAIN QUERY PLAN SELECT COUNT(*) FROM proj_runs AS r \
+             INDEXED BY proj_runs_chat_seq \
+             WHERE r.chat_id = 'chat' AND r.seq > 10 \
+               AND r.bot_id = 'bot' AND r.acting_id = 'acting' \
+               AND r.origin = 'subagent_delivery' \
+               AND (SELECT c.thread_id FROM proj_message_cursors AS c \
+                    WHERE c.chat_id = r.chat_id AND c.message_id = r.message_id \
+                    ORDER BY c.seq ASC LIMIT 1) = 'thread'",
+        )
+        .await;
+        assert!(
+            delivery_budget.contains("proj_runs_chat_seq"),
+            "{delivery_budget}"
+        );
+        let place = plan(
+            &mut connection,
+            "EXPLAIN QUERY PLAN SELECT COUNT(*) FROM proj_runs \
+             INDEXED BY proj_runs_active_bot \
+             WHERE bot_id = 'bot' AND subagent IS NULL \
+               AND status IN ('queued', 'running') AND seq < 5",
+        )
+        .await;
+        assert!(place.contains("proj_runs_active_bot"), "{place}");
+        let active_task = plan(
+            &mut connection,
+            "EXPLAIN QUERY PLAN SELECT task_id FROM proj_tasks \
+             INDEXED BY proj_tasks_active_run \
+             WHERE active_run_id = 'run' LIMIT 1",
+        )
+        .await;
+        assert!(
+            active_task.contains("proj_tasks_active_run"),
+            "{active_task}"
+        );
     }
 }

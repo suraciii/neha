@@ -390,6 +390,52 @@ impl super::StoreReader {
             .pending_deliveries()
     }
 
+    /// Reads one execution lane's earliest queued Run and working state.
+    pub(crate) async fn lane_runs(&self, query: LaneRunQuery) -> Result<LaneRuns, StoreError> {
+        self.backend
+            .projection_read(ReadRequest::LaneRuns(query))
+            .await?
+            .lane_runs()
+    }
+
+    /// Reads the active Subagent Runs of one Bot from the partial Subagent index.
+    pub(crate) async fn active_subagent_runs(
+        &self,
+        bot: Id,
+    ) -> Result<Vec<ActiveSubagentRun>, StoreError> {
+        self.backend
+            .projection_read(ReadRequest::ActiveSubagentRuns { bot })
+            .await?
+            .active_subagent_runs()
+    }
+
+    /// Reads the Runs and cursors one finished Subagent's delivery decides with.
+    pub(crate) async fn delivery_context(
+        &self,
+        query: DeliveryContextQuery,
+    ) -> Result<DeliveryContext, StoreError> {
+        self.backend
+            .projection_read(ReadRequest::DeliveryContext(query))
+            .await?
+            .delivery_context()
+    }
+
+    /// Reads the place a queued Run holds in its Bot's queue.
+    pub(crate) async fn queue_place(&self, query: QueuePlaceQuery) -> Result<u32, StoreError> {
+        self.backend
+            .projection_read(ReadRequest::QueuePlace(query))
+            .await?
+            .queue_place()
+    }
+
+    /// Reads the Board Task currently bound to `run`, if any.
+    pub(crate) async fn active_task_for_run(&self, run: Id) -> Result<Option<Id>, StoreError> {
+        self.backend
+            .projection_read(ReadRequest::ActiveTaskForRun { run })
+            .await?
+            .active_task_for_run()
+    }
+
     /// Reads the Task identifiers a finishing Run owns and readies.
     pub(crate) async fn completion_task_ids(
         &self,
@@ -607,6 +653,76 @@ pub(crate) struct CompletionTaskIds {
     pub(crate) dependents: Vec<Id>,
 }
 
+/// The lane one pump pass reads.
+///
+/// A Main lane holds the Bot's own Runs; a Subagent lane holds the Runs of one
+/// Subagent. The pump reads the lane's earliest queued Run and whether the
+/// lane still works one, so a long-lived Space never scans every Hot Run.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct LaneRunQuery {
+    pub(crate) bot: Id,
+    /// The Subagent whose lane this is; `None` is the Bot's Main lane.
+    pub(crate) subagent: Option<Id>,
+}
+
+/// The projected Runs of one execution lane.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct LaneRuns {
+    /// The lane's earliest queued Run ID, in the record's order.
+    pub(crate) queued: Option<Id>,
+    /// One Run currently running or waiting in this Subagent lane.
+    ///
+    /// A Subagent never works two turns at once, so its follow-up waits for
+    /// this Run to end. The caller point-reads it from Hot to confirm its
+    /// live state. A Main lane keeps working while its pump has no work.
+    pub(crate) active_run: Option<Id>,
+}
+
+/// One active (`queued`, `running`, or `waiting`) Subagent Run of a Bot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ActiveSubagentRun {
+    pub(crate) run: Id,
+    pub(crate) subagent: Id,
+}
+
+/// The Thread scope one delivery decision reads.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct DeliveryContextQuery {
+    pub(crate) bot: Id,
+    pub(crate) chat: Id,
+    pub(crate) acting: Id,
+    /// The anchor Message's current Thread, absent for a private Chat line.
+    pub(crate) thread: Option<Id>,
+    /// Whether to count automatic deliveries since the Thread's latest human
+    /// cursor. Skipped on the pre-lock check that only tests whether a delivery
+    /// Run is needed.
+    pub(crate) include_budget: bool,
+}
+
+/// The Runs and cursors a finished Subagent's delivery decides with.
+///
+/// The projection narrows the active main Runs in `(bot, chat, acting)` via
+/// `proj_runs_active_bot`; the caller point-reads each ID on Hot to check its
+/// live status, origin, and anchor Message Thread. When requested, the cursor
+/// log bounds automatic wake-ups since the Thread's latest human cursor.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct DeliveryContext {
+    /// Active (`queued` or `running`) main Runs of `(bot, chat, acting)`.
+    pub(crate) active_runs: Vec<Id>,
+    /// The automatic deliveries recorded after the Thread's latest human
+    /// cursor, read from the append-only cursor log when `include_budget` was
+    /// requested (zero otherwise).
+    pub(crate) deliveries_since_user: u64,
+}
+
+/// The Bot's place in its queue for one Run the caller already holds.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct QueuePlaceQuery {
+    pub(crate) bot: Id,
+    /// The Run's enqueue cursor: only earlier active Runs hold a place.
+    pub(crate) before: Seq,
+}
+
 /// The projection rows one batch of push notifications needs.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct PushNotificationRequest {
@@ -755,6 +871,15 @@ pub(crate) enum ReadRequest {
     StandingBaseline(StandingBaselineRequest),
     PushNotifications(PushNotificationRequest),
     PendingDeliveries(PendingDeliveryQuery),
+    LaneRuns(LaneRunQuery),
+    ActiveSubagentRuns {
+        bot: Id,
+    },
+    DeliveryContext(DeliveryContextQuery),
+    QueuePlace(QueuePlaceQuery),
+    ActiveTaskForRun {
+        run: Id,
+    },
     CompletionTasks {
         run: Id,
     },
@@ -809,6 +934,11 @@ pub(crate) enum ReadResponse {
     StandingBaseline(Option<neha_computer::ShellOutput>),
     PushNotifications(PushNotifications),
     PendingDeliveries(Vec<RunView>),
+    LaneRuns(LaneRuns),
+    ActiveSubagentRuns(Vec<ActiveSubagentRun>),
+    DeliveryContext(DeliveryContext),
+    QueuePlace(u32),
+    ActiveTaskForRun(Option<Id>),
     CompletionTasks(CompletionTaskIds),
     PendingQuestionIds(Vec<Id>),
     ActiveRunCount(u64),
@@ -1004,6 +1134,41 @@ impl ReadResponse {
         match self {
             Self::PendingDeliveries(runs) => Ok(runs),
             _ => Err(Self::wrong_response("pending deliveries")),
+        }
+    }
+
+    pub(crate) fn lane_runs(self) -> Result<LaneRuns, StoreError> {
+        match self {
+            Self::LaneRuns(lane) => Ok(lane),
+            _ => Err(Self::wrong_response("lane Runs")),
+        }
+    }
+
+    pub(crate) fn active_subagent_runs(self) -> Result<Vec<ActiveSubagentRun>, StoreError> {
+        match self {
+            Self::ActiveSubagentRuns(runs) => Ok(runs),
+            _ => Err(Self::wrong_response("active Subagent Runs")),
+        }
+    }
+
+    pub(crate) fn delivery_context(self) -> Result<DeliveryContext, StoreError> {
+        match self {
+            Self::DeliveryContext(context) => Ok(context),
+            _ => Err(Self::wrong_response("delivery context")),
+        }
+    }
+
+    pub(crate) fn queue_place(self) -> Result<u32, StoreError> {
+        match self {
+            Self::QueuePlace(place) => Ok(place),
+            _ => Err(Self::wrong_response("queue place")),
+        }
+    }
+
+    pub(crate) fn active_task_for_run(self) -> Result<Option<Id>, StoreError> {
+        match self {
+            Self::ActiveTaskForRun(task) => Ok(task),
+            _ => Err(Self::wrong_response("active Task for Run")),
         }
     }
 

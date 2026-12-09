@@ -1739,9 +1739,29 @@ async fn board_readers_contract(fixture: &Fixture) {
             .clone(),
     )
     .unwrap();
-    let active = fixture
-        .running()
-        .queue_run_for_test(base.bot, base.chat, base.owner.account.id);
+    // The Board scheduler reads the projection's active-Run count, so the
+    // active Run must be recorded where a real one is: through the append.
+    let active = Id::new();
+    fixture
+        .append(
+            vec![
+                draft(
+                    EventKind::RunQueued,
+                    Author::Bot(base.bot),
+                    json!({
+                        "run": active,
+                        "chat": base.chat,
+                        "bot": base.bot,
+                        "command": active,
+                        "message": base.message,
+                        "settles_command": false,
+                    }),
+                )
+                .acting(base.owner.account.id),
+            ],
+            None,
+        )
+        .await;
     fixture
         .command_ok(
             &base.owner,
@@ -1783,7 +1803,25 @@ async fn board_readers_contract(fixture: &Fixture) {
     assert!(by_board.iter().any(|task| task["task"] == json!(completed)));
     assert!(by_board.iter().any(|task| task["task"] == json!(canceled)));
 
-    fixture.running().finish_run_for_test(active);
+    fixture
+        .append(
+            vec![
+                draft(
+                    EventKind::RunFinished,
+                    Author::Bot(base.bot),
+                    json!({
+                        "run": active,
+                        "status": "cancelled",
+                        "reply": null,
+                        "usage": null,
+                        "error": null,
+                    }),
+                )
+                .acting(base.owner.account.id),
+            ],
+            None,
+        )
+        .await;
     let context = fixture.running().command_context();
     let queued = crate::commands::schedule_group(
         context.store,
@@ -3701,18 +3739,48 @@ async fn run_contract(fixture: &Fixture) {
     assert_eq!(timed_header["finished_at"], json!("1970-01-01T00:00:03.5Z"));
     assert_eq!(timed_header["duration_ms"], json!(2500));
 
-    let first = fixture
-        .running()
-        .queue_run_for_test(base.bot, base.chat, base.owner.account.id);
-    let second = fixture
-        .running()
-        .queue_run_for_test(base.bot, base.chat, base.owner.account.id);
+    // The queued place comes from the projection, so both Runs are recorded
+    // where a real queued Run lives; the Hot-only fields still prove that an
+    // active Run's complete body wins over its projected header.
+    let (first, second) = (Id::new(), Id::new());
+    fixture
+        .append(
+            vec![
+                draft(
+                    EventKind::RunQueued,
+                    Author::Bot(base.bot),
+                    json!({
+                        "run": first,
+                        "chat": base.chat,
+                        "bot": base.bot,
+                        "command": Id::new(),
+                        "message": base.message,
+                        "settles_command": false,
+                    }),
+                )
+                .acting(base.owner.account.id),
+                draft(
+                    EventKind::RunQueued,
+                    Author::Bot(base.bot),
+                    json!({
+                        "run": second,
+                        "chat": base.chat,
+                        "bot": base.bot,
+                        "command": Id::new(),
+                        "message": base.message,
+                        "settles_command": false,
+                    }),
+                )
+                .acting(base.owner.account.id),
+            ],
+            None,
+        )
+        .await;
     let active_image = blob(fixture, b"active image").await;
     let active_action = Id::new();
     {
         let mut state = fixture.running().test_fields().state.write().unwrap();
         let first = state.runs.get_mut(&first).unwrap();
-        first.seq = Seq::from_i64(100).unwrap();
         first.cwd = Some("/hot/workspace".to_owned());
         first.once_grant = Some("/hot/grant".to_owned());
         first.actions.push(ActionView {
@@ -3733,9 +3801,11 @@ async fn run_contract(fixture: &Fixture) {
             error: None,
             image: Some(active_image),
         });
-        state.runs.get_mut(&second).unwrap().seq = Seq::from_i64(101).unwrap();
     }
-    assert!(fixture.reader().run_by_id(first).await.unwrap().is_none());
+    assert!(
+        fixture.reader().run_by_id(first).await.unwrap().is_none(),
+        "a queued Run is not part of the terminal Run read"
+    );
     let first_shown = fixture
         .command_ok(&base.owner, CommandCall::RunShow { run: first })
         .await;

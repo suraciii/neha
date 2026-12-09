@@ -175,16 +175,29 @@ pub(in crate::commands) async fn run_trace(
     let mut cost_ids: Vec<Id> = children.iter().map(|child| child.run().id).collect();
     cost_ids.push(root.run().id);
     let run_costs = context.store.run_costs(&cost_ids).await.unwrap_or_default();
-    let plan = read_state(context.state, |state| {
-        trace_plan(
-            state,
-            &root,
-            &children,
-            &active_metadata,
-            &run_costs,
-            arguments,
+    let position = if root.run().status == RunStatus::Queued {
+        Some(
+            context
+                .store
+                .reader()
+                .queue_place(crate::store::read::QueuePlaceQuery {
+                    bot: root.run().bot,
+                    before: root.run().seq,
+                })
+                .await
+                .map_err(store_error)?,
         )
-    })?;
+    } else {
+        None
+    };
+    let plan = trace_plan(
+        &root,
+        &children,
+        &active_metadata,
+        &run_costs,
+        position,
+        arguments,
+    )?;
     let summaries = context
         .store
         .reasoning_summaries(plan.run.id, &plan.page_steps)
@@ -601,11 +614,11 @@ struct TracePlan {
 }
 
 fn trace_plan(
-    state: &State,
     root: &ResolvedRun,
     children: &[ResolvedRun],
     active_metadata: &HashMap<Id, StoredRunMetadata>,
     run_costs: &HashMap<Id, crate::billing::RunCostTotals>,
+    position: Option<u32>,
     arguments: RunTrace,
 ) -> Result<TracePlan, ApiError> {
     let limit = page_limit(arguments.limit, MAX_TRACE_PAGE)?;
@@ -664,14 +677,6 @@ fn trace_plan(
             )
         })
         .collect();
-    let position = (run.status == RunStatus::Queued).then(|| {
-        let ahead = state
-            .active_runs(run.bot)
-            .into_iter()
-            .filter(|other| other.seq < run.seq)
-            .count();
-        u32::try_from(ahead + 1).unwrap_or(u32::MAX)
-    });
     Ok(TracePlan {
         arguments,
         run: run.clone(),

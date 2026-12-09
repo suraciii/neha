@@ -234,7 +234,7 @@ pub(super) async fn run_stop(
                 .active
                 .as_ref()
                 .ok_or_else(|| ApiError::invalid_argument("the run is no longer active"))?;
-            let (drafts, confirmation) = stop_end_events(context, active)?;
+            let (drafts, confirmation) = stop_end_events(context, active).await?;
             let appended = append(
                 context.store,
                 context.state,
@@ -371,11 +371,12 @@ async fn stop_target(
 ///
 /// The caller holds the Bot's gate from this read through the append that
 /// records these drafts, so the Run's own loop cannot write between them.
-pub(crate) fn stop_end_events(
+pub(crate) async fn stop_end_events(
     context: &CommandContext<'_>,
     run: &crate::state::RunView,
 ) -> Result<(Vec<EventDraft>, Value), ApiError> {
-    stop_end_events_with_task(context, run, true)
+    let task = task_ready_draft(context.store, context.state, run).await?;
+    stop_end_events_with_task(context, run, task)
 }
 
 /// Stops a Run without writing its Task transition; the caller writes one.
@@ -383,13 +384,13 @@ pub(crate) fn stop_end_events_without_task(
     context: &CommandContext<'_>,
     run: &crate::state::RunView,
 ) -> Result<(Vec<EventDraft>, Value), ApiError> {
-    stop_end_events_with_task(context, run, false)
+    stop_end_events_with_task(context, run, None)
 }
 
 fn stop_end_events_with_task(
     context: &CommandContext<'_>,
     run: &crate::state::RunView,
-    add_ready: bool,
+    ready_task: Option<EventDraft>,
 ) -> Result<(Vec<EventDraft>, Value), ApiError> {
     let usage = known_usage(context.state, run.id);
     let mut drafts = {
@@ -426,7 +427,7 @@ fn stop_end_events_with_task(
             })
             .unwrap_or_default()
     };
-    if add_ready && let Some(task) = task_ready_draft(context.state, run)? {
+    if let Some(task) = ready_task {
         drafts.push(task);
     }
     drafts.push(
@@ -458,15 +459,27 @@ fn stop_end_events_with_task(
 }
 
 /// The Task event that returns a stopped Run's Task to ready.
-pub(crate) fn task_ready_draft(
+///
+/// The projection narrows by `proj_tasks_active_run`; Hot stays the authority
+/// for the Task's current binding and owner.
+pub(crate) async fn task_ready_draft(
+    store: &crate::store::ProjectedStore,
     state: crate::state::StateRef<'_>,
     run: &crate::state::RunView,
 ) -> Result<Option<EventDraft>, ApiError> {
+    let Some(task_id) = store
+        .reader()
+        .active_task_for_run(run.id)
+        .await
+        .map_err(store_error)?
+    else {
+        return Ok(None);
+    };
     let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
     Ok(state
         .tasks
-        .values()
-        .find(|task| task.active_run == Some(run.id))
+        .get(&task_id)
+        .filter(|task| task.active_run == Some(run.id))
         .map(|task| {
             EventDraft::new(
                 EventKind::TaskStateChanged,
@@ -552,21 +565,35 @@ pub(super) async fn run_show(
     let projected = context.store.run_snapshot(run).await.map_err(store_error)?;
     #[cfg(any(test, feature = "test-support"))]
     read_pause::reached(read_pause::Point::Show, run).await;
-    let (selected, position) = {
+    let selected = {
         let state = context
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        let selected = choose_run(
+        choose_run(
             projected.as_ref().map(|snapshot| &snapshot.run),
             state.runs.get(&run),
         )
         .filter(|selected| selected.acting == account.id)
         .cloned()
-        .ok_or_else(|| ApiError::not_found("no such run"))?;
-        let position =
-            (selected.status == RunStatus::Queued).then(|| queue_position(&state, &selected));
-        (selected, position)
+        .ok_or_else(|| ApiError::not_found("no such run"))?
+    };
+    // Only a queued Run holds a place; the projection counts the earlier
+    // active Runs of its Bot without scanning Hot.
+    let position = if selected.status == RunStatus::Queued {
+        Some(
+            context
+                .store
+                .reader()
+                .queue_place(crate::store::read::QueuePlaceQuery {
+                    bot: selected.bot,
+                    before: selected.seq,
+                })
+                .await
+                .map_err(store_error)?,
+        )
+    } else {
+        None
     };
     Ok(run_outcome(show_run_value(&selected, position)?))
 }
@@ -580,21 +607,12 @@ fn run_outcome(result: Value) -> Outcome {
     }
 }
 
-fn show_run_value(run: &RunView, position: Option<usize>) -> Result<Value, ApiError> {
+fn show_run_value(run: &RunView, position: Option<u32>) -> Result<Value, ApiError> {
     let mut value = bounded_run(run)?;
     if let Some(position) = position {
         value["position"] = json!(position);
     }
     Ok(value)
-}
-
-fn queue_position(state: &crate::state::State, run: &RunView) -> usize {
-    state
-        .active_runs(run.bot)
-        .into_iter()
-        .filter(|other| other.seq < run.seq)
-        .count()
-        + 1
 }
 
 #[cfg(test)]

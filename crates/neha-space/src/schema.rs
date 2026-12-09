@@ -642,6 +642,9 @@ pub(crate) const V38_ACTIVE_BOT_INDEX: &str = "CREATE INDEX IF NOT EXISTS proj_r
 /// Supports one Bot's finished, unread Subagent deliveries.
 pub(crate) const V38_PENDING_DELIVERY_INDEX: &str = "CREATE INDEX IF NOT EXISTS proj_runs_pending_delivery ON proj_runs(bot_id, seq) WHERE subagent IS NOT NULL AND delivered = 0 AND status IN ('succeeded', 'failed', 'cancelled')";
 
+/// Supports one Bot's active Subagent lanes without scanning terminal Runs.
+pub(crate) const V38_ACTIVE_SUBAGENT_INDEX: &str = "CREATE INDEX IF NOT EXISTS proj_runs_active_subagent ON proj_runs(bot_id, subagent, seq) WHERE subagent IS NOT NULL AND status IN ('queued', 'running', 'waiting')";
+
 /// Additive columns applied to an already expanded schema 37 database.
 const V37_RUN_COLUMN_STATEMENTS: [&str; 6] = [
     "ALTER TABLE proj_runs ADD COLUMN subagent TEXT",
@@ -961,6 +964,9 @@ async fn ensure_v37_columns(connection: &mut SqliteConnection) -> Result<(), Sch
             .execute(&mut *connection)
             .await?;
         sqlx::query(V38_PENDING_DELIVERY_INDEX)
+            .execute(&mut *connection)
+            .await?;
+        sqlx::query(V38_ACTIVE_SUBAGENT_INDEX)
             .execute(&mut *connection)
             .await?;
     }
