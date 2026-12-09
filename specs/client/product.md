@@ -576,7 +576,7 @@ Raw HTML is shown as text, an image shows its alt text, and remote resources are
 
 A link opens only an `https:` address, or an `http:` address on `localhost` or `127.0.0.1`, following the Card link policy. The shell opens an accepted address outside the Space in a new context. Other schemes, relative addresses, and URLs carrying credentials are not links.
 
-A Bot Message keeps the bubble width in the conversation table. A code block or table scrolls inside that width; it does not widen the Message. Markdown is not rendered in Search results, roster previews, or notification bodies: those keep the Message's source text.
+A Bot Message keeps the bubble width in the conversation table. A code block or table scrolls inside that width; it does not widen the Message. Markdown is not rendered in Search results or notification bodies, which keep the Message's source text; roster previews strip Markdown syntax into a single plain-text line without altering the record.
 
 Every User who reads the Chat sees a marker where a compacted part ends, and it says that earlier Messages were compacted. The marker starts collapsed and shows no summary; choosing it expands the summary that stands in for that part, and choosing it again closes the summary.
 
@@ -668,9 +668,11 @@ A failed Run leaves a Bot Message that states the failure. The Chat keeps the Me
 
 ### The Computer panel
 
-On a viewport 1280 CSS pixels or wider, a Chat shows its Bot's Computer in a third column beside the roster and the conversation. The panel states the Computer's name, kind, online state, sharing, and its Workspace when the Space knows one.
+On a viewport 1280 CSS pixels or wider, a Chat shows its Bot's Computer in a collapsible third column beside the roster and the conversation. The panel states the Computer's name, kind, online state, sharing, and its Workspace when the Space knows one.
 
-The panel states the Chat's current work: its state, the Run's step and tool or the Plan's progress, and the Bot the work belongs to.
+The User hides the panel with its Close control and restores it from the Chat header's panel control.
+
+The panel states the Chat's current work: its state, and the Run's step and tool or the Plan's progress. The panel belongs to the Chat's Bot; the Chat header beside it names that Bot.
 
 The panel places the screen status beneath its header and the Computer's details below it. The panel reserves a preview frame for a Computer that offers a screen; choosing the preview frame opens the Screen, and the preview collapses while the Screen is open.
 

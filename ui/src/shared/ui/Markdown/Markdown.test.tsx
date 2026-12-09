@@ -214,7 +214,7 @@ echo hi
     expect(paragraphs[0]?.matches(".md-li > .md-p:last-child")).toBe(false);
     expect(paragraphs[1]?.matches(".md-li > .md-p:last-child")).toBe(true);
 
-    expect(style(rule(".md-p"), "margin")).toBe("0 0 10px");
+    expect(style(rule(".md-p"), "margin")).toBe("0 0 11px");
     expect(style(rule(".md-li > .md-p:last-child"), "margin-bottom")).toBe("0");
   });
 

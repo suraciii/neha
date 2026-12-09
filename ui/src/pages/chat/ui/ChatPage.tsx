@@ -187,6 +187,7 @@ export default function ChatPage(props: ChatPageProps) {
   // row as active.
   const [groupRecent, setGroupRecent] = createSignal<SubagentListItem[]>([]);
   const [groupRevision, setGroupRevision] = createSignal(0);
+  const [computerPanelOpen, setComputerPanelOpen] = createSignal(true);
   let groupGeneration = 0;
   let groupIdentity: string | undefined;
   createEffect(
@@ -576,6 +577,26 @@ export default function ChatPage(props: ChatPageProps) {
                   setScreenOpen(!screenOpen());
                   setTakeoverClaim(false);
                 }}
+                computerPanelOpen={isWide() && computerPanelOpen()}
+                onComputerPanelToggle={
+                  isWide() && bot() !== null && openChat()?.bot_usable !== false && group() === null
+                    ? () => {
+                        const next = !computerPanelOpen();
+                        setComputerPanelOpen(next);
+                        queueMicrotask(() => {
+                          if (next) {
+                            document.querySelector<HTMLButtonElement>(".computer__close")?.focus();
+                          } else {
+                            document
+                              .querySelector<HTMLButtonElement>(
+                                ".chat-pane:not(.chat-pane--retiring) .chat__panel-toggle",
+                              )
+                              ?.focus();
+                          }
+                        });
+                      }
+                    : undefined
+                }
                 onBack={() => {
                   if (!retiring()) closeChat();
                 }}
@@ -600,7 +621,8 @@ export default function ChatPage(props: ChatPageProps) {
           chatSurface() &&
           chat.activeBot !== null &&
           chat.activeChat?.bot_usable !== false &&
-          isWide()
+          isWide() &&
+          computerPanelOpen()
         }
       >
         <ComputerPanel
@@ -612,11 +634,21 @@ export default function ChatPage(props: ChatPageProps) {
           background={chat.activeChat?.background}
           localComputerId={localComputerId()}
           status={chatStatus()}
-          activity={activity()}
+          activity={shownActivity() ?? (chatStatus() === "waiting" ? activity() : null)}
           screenOpen={!leavingChat() && screenOpen()}
           onWatch={() => {
             setScreenOpen(true);
             setTakeoverClaim(false);
+          }}
+          onClose={() => {
+            setComputerPanelOpen(false);
+            queueMicrotask(() => {
+              document
+                .querySelector<HTMLButtonElement>(
+                  ".chat-pane:not(.chat-pane--retiring) .chat__panel-toggle",
+                )
+                ?.focus();
+            });
           }}
         />
       </Show>

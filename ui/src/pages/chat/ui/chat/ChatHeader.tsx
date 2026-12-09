@@ -47,6 +47,9 @@ type ChatHeaderProps = Pick<
   | "canStop"
   | "stopping"
   | "screenOpen"
+  | "computerPanelOpen"
+  | "onComputerPanelToggle"
+  | "retiring"
   | "onStop"
   | "onScreenToggle"
   | "onBack"
@@ -419,6 +422,25 @@ export default function ChatHeader(props: ChatHeaderProps) {
       };
     },
   );
+  const groupViews: readonly GroupView[] = ["stream", "threads", "board", "canvas"];
+  let groupTabList: HTMLDivElement | undefined;
+  function onGroupTabKey(event: KeyboardEvent, index: number) {
+    let next = -1;
+    if (event.key === "ArrowRight") next = (index + 1) % groupViews.length;
+    if (event.key === "ArrowLeft") next = (index - 1 + groupViews.length) % groupViews.length;
+    if (event.key === "Home") next = 0;
+    if (event.key === "End") next = groupViews.length - 1;
+    if (next < 0) return;
+    event.preventDefault();
+    const target = groupViews[next];
+    if (target) props.onGroupView(target);
+    const tabs = groupTabList?.querySelectorAll<HTMLButtonElement>('[role="tab"]');
+    tabs?.[next]?.focus();
+  }
+  const tabId = (view: GroupView) => (props.retiring ? undefined : `group-view-${view}`);
+  const panelIdFor = (view: GroupView) =>
+    props.retiring || props.groupView !== view ? undefined : `group-${view}-panel`;
+
   const available = () => props.chat?.bot_usable !== false;
   // The Space's projection of the Chat's Run state. A failed Run keeps its own
   // terminal pill, so it never reads as work in progress here.
@@ -477,18 +499,22 @@ export default function ChatHeader(props: ChatHeaderProps) {
             <Show
               when={available() && props.bot}
               fallback={
-                <>
-                  <BotAvatar
-                    name={status.title()}
-                    size="sm"
-                    shape={props.chat?.bot_picture?.shape}
-                    colour={props.chat?.bot_picture?.colour}
-                    value={props.chat?.bot_picture?.value ?? undefined}
-                  />
+                <div class="chat__name--static">
+                  <span class="chat__avatar">
+                    <BotAvatar
+                      name={status.title()}
+                      size="sm"
+                      shape={props.chat?.bot_picture?.shape}
+                      colour={props.chat?.bot_picture?.colour}
+                      value={props.chat?.bot_picture?.value ?? undefined}
+                    />
+                  </span>
                   <div class="chat__titles">
-                    <h1>{status.title()}</h1>
+                    <h1>
+                      <span class="chat__name-static-text">{status.title()}</span>
+                    </h1>
                   </div>
-                </>
+                </div>
               }
             >
               {(bot) => (
@@ -552,47 +578,60 @@ export default function ChatHeader(props: ChatHeaderProps) {
         />
       </Show>
       <Show when={props.group}>
-        <div class="chat__group-view" role="tablist" aria-label={t("group.view.label")}>
+        <div
+          class="chat__group-view"
+          role="tablist"
+          aria-label={t("group.view.label")}
+          ref={groupTabList}
+        >
           <button
-            id="group-view-stream"
+            id={tabId("stream")}
             class="chat__group-view-button"
             type="button"
             role="tab"
+            tabindex={props.groupView === "stream" ? 0 : -1}
             aria-selected={props.groupView === "stream" ? "true" : "false"}
-            aria-controls="group-stream-panel"
+            aria-controls={panelIdFor("stream")}
+            onKeyDown={(event) => onGroupTabKey(event, 0)}
             onClick={() => props.onGroupView("stream")}
           >
             {t("group.view.stream")}
           </button>
           <button
-            id="group-view-threads"
+            id={tabId("threads")}
             class="chat__group-view-button"
             type="button"
             role="tab"
+            tabindex={props.groupView === "threads" ? 0 : -1}
             aria-selected={props.groupView === "threads" ? "true" : "false"}
-            aria-controls="group-threads-panel"
+            aria-controls={panelIdFor("threads")}
+            onKeyDown={(event) => onGroupTabKey(event, 1)}
             onClick={() => props.onGroupView("threads")}
           >
             {t("group.view.threads")}
           </button>
           <button
-            id="group-view-board"
+            id={tabId("board")}
             class="chat__group-view-button"
             type="button"
             role="tab"
+            tabindex={props.groupView === "board" ? 0 : -1}
             aria-selected={props.groupView === "board" ? "true" : "false"}
-            aria-controls="group-board-panel"
+            aria-controls={panelIdFor("board")}
+            onKeyDown={(event) => onGroupTabKey(event, 2)}
             onClick={() => props.onGroupView("board")}
           >
             {t("group.view.board")}
           </button>
           <button
-            id="group-view-canvas"
+            id={tabId("canvas")}
             class="chat__group-view-button"
             type="button"
             role="tab"
+            tabindex={props.groupView === "canvas" ? 0 : -1}
             aria-selected={props.groupView === "canvas" ? "true" : "false"}
-            aria-controls="group-canvas-panel"
+            aria-controls={panelIdFor("canvas")}
+            onKeyDown={(event) => onGroupTabKey(event, 3)}
             onClick={() => props.onGroupView("canvas")}
           >
             {t("group.view.canvas")}
@@ -701,11 +740,24 @@ export default function ChatHeader(props: ChatHeaderProps) {
           class={props.screenOpen ? "chat__screen chat__screen--open" : "chat__screen"}
           type="button"
           onClick={props.onScreenToggle}
+          aria-pressed={props.screenOpen ? "true" : "false"}
           aria-label={screenAria()}
           title={screenAria()}
         >
           <Icon name="monitor" size="sm" />
           <span class="chat__screen-long">{screenLabel()}</span>
+        </button>
+      </Show>
+      <Show when={available() && props.onComputerPanelToggle && !props.computerPanelOpen}>
+        <button
+          class="chat__panel-toggle"
+          type="button"
+          onClick={() => props.onComputerPanelToggle?.()}
+          aria-label={t("computer.panel.open")}
+          title={t("computer.panel.open")}
+          aria-expanded="false"
+        >
+          <Icon name="columns" size="sm" />
         </button>
       </Show>
       <Show when={available() && state().tone === "running"}>

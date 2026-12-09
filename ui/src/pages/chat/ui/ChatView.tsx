@@ -787,10 +787,12 @@ export default function ChatView(props: ChatViewProps) {
         >
           <div class="banner banner--error banner--inchat" role="alert">
             <Icon name="alert" size="sm" />
-            {props.error ??
-              (props.readFailed ? t("roster.readFailed") : null) ??
-              groupNotifications.errorText() ??
-              tasksError()}
+            <span class="banner__text">
+              {props.error ??
+                (props.readFailed ? t("roster.readFailed") : null) ??
+                groupNotifications.errorText() ??
+                tasksError()}
+            </span>
             <Show when={props.readFailed && props.onRetryWorkspace}>
               <button class="banner__retry" type="button" onClick={props.onRetryWorkspace}>
                 {t("boot.retry")}
@@ -828,9 +830,9 @@ export default function ChatView(props: ChatViewProps) {
                 <Show when={props.group} fallback={<div class="chat__view">{streamContent()}</div>}>
                   <div
                     class="chat__view"
-                    id="group-stream-panel"
+                    id={props.retiring ? undefined : "group-stream-panel"}
                     role="tabpanel"
-                    aria-labelledby="group-view-stream"
+                    aria-labelledby={props.retiring ? undefined : "group-view-stream"}
                   >
                     {streamContent()}
                   </div>
@@ -840,9 +842,9 @@ export default function ChatView(props: ChatViewProps) {
               {(group) => (
                 <div
                   class="chat__view"
-                  id="group-board-panel"
+                  id={props.retiring ? undefined : "group-board-panel"}
                   role="tabpanel"
-                  aria-labelledby="group-view-board"
+                  aria-labelledby={props.retiring ? undefined : "group-view-board"}
                 >
                   <GroupBoard
                     group={group()}
@@ -875,9 +877,9 @@ export default function ChatView(props: ChatViewProps) {
           {(group) => (
             <div
               class="chat__view"
-              id="group-threads-panel"
+              id={props.retiring ? undefined : "group-threads-panel"}
               role="tabpanel"
-              aria-label={t("group.view.threads")}
+              aria-labelledby={props.retiring ? undefined : "group-view-threads"}
             >
               <GroupThreads
                 group={group()}
@@ -914,9 +916,9 @@ export default function ChatView(props: ChatViewProps) {
         {(group) => (
           <div
             class="chat__canvas-panel"
-            id="group-canvas-panel"
+            id={props.retiring ? undefined : "group-canvas-panel"}
             role="tabpanel"
-            aria-labelledby="group-view-canvas"
+            aria-labelledby={props.retiring ? undefined : "group-view-canvas"}
           >
             <GroupCanvas
               group={group()}

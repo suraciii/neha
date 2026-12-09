@@ -1,7 +1,7 @@
 import { createSignal, For, onCleanup, onSettled, Show } from "solid-js";
 import type { Account, Bot, ChatStatus, Group, PlanProgress, Preview, User } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import { timeOfDay } from "@/shared/lib/format";
+import { plainPreview, timeOfDay } from "@/shared/lib/format";
 import Avatar from "@/shared/ui/Avatar";
 import BotAvatar from "@/shared/ui/BotAvatar";
 import DialogShell from "@/shared/ui/DialogShell";
@@ -60,7 +60,7 @@ export function GroupRow(props: GroupRowProps) {
   const preview = () => {
     const recorded = props.preview;
     if (recorded && "text" in recorded) {
-      if (recorded.text) return recorded.text;
+      if (recorded.text) return plainPreview(recorded.text);
       if (recorded.card) return t("roster.app");
       if (recorded.file) return t("roster.file");
       return t("group.empty.preview");

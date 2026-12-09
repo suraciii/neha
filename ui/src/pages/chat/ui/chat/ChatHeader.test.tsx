@@ -389,7 +389,10 @@ describe("ChatHeader Group Canvas tab", () => {
     const plain = header({ group: group() });
     const tab = element<HTMLButtonElement>(plain.container, "#group-view-canvas");
     expect(tab.getAttribute("role")).toBe("tab");
-    expect(tab.getAttribute("aria-controls")).toBe("group-canvas-panel");
+    // Only the selected tab points at a mounted panel; an inactive tab keeps
+    // its roving tabindex instead of a dangling id.
+    expect(tab.getAttribute("aria-controls")).toBeNull();
+    expect(tab.getAttribute("tabindex")).toBe("-1");
     expect(tab.getAttribute("aria-selected")).toBe("false");
     expect(tab.textContent).toBe("Canvas");
     expect(tab.querySelector(".chat__group-view-dot")).toBeNull();
@@ -422,7 +425,33 @@ describe("ChatHeader Group Canvas tab", () => {
     });
     const chosen = element<HTMLButtonElement>(selected.container, "#group-view-canvas");
     expect(chosen.getAttribute("aria-selected")).toBe("true");
+    expect(chosen.getAttribute("aria-controls")).toBe("group-canvas-panel");
+    expect(chosen.getAttribute("tabindex")).toBe("0");
     flush(() => fireEvent.click(chosen));
     expect(selected.onGroupView).toHaveBeenCalledWith("canvas");
+  });
+
+  it("roves the four tabs with the arrow keys, Home, and End", () => {
+    const view = header({ group: group(), groupView: "stream" });
+    const stream = element<HTMLButtonElement>(view.container, "#group-view-stream");
+    stream.focus();
+
+    fireEvent.keyDown(stream, { key: "ArrowRight" });
+    expect(view.onGroupView).toHaveBeenLastCalledWith("threads");
+    expect(document.activeElement).toBe(element(view.container, "#group-view-threads"));
+
+    fireEvent.keyDown(document.activeElement as HTMLElement, { key: "End" });
+    expect(view.onGroupView).toHaveBeenLastCalledWith("canvas");
+    expect(document.activeElement).toBe(element(view.container, "#group-view-canvas"));
+
+    fireEvent.keyDown(document.activeElement as HTMLElement, { key: "ArrowRight" });
+    expect(view.onGroupView).toHaveBeenLastCalledWith("stream");
+
+    fireEvent.keyDown(document.activeElement as HTMLElement, { key: "ArrowLeft" });
+    expect(view.onGroupView).toHaveBeenLastCalledWith("canvas");
+
+    fireEvent.keyDown(document.activeElement as HTMLElement, { key: "Home" });
+    expect(view.onGroupView).toHaveBeenLastCalledWith("stream");
+    expect(document.activeElement).toBe(element(view.container, "#group-view-stream"));
   });
 });

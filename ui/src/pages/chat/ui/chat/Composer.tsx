@@ -60,7 +60,18 @@ export default function Composer(props: ComposerProps) {
   const notice = () => (props.group || status.queueLabel() ? null : status.sendNotice());
 
   return (
-    <form class="composer" onSubmit={(event) => void composer.send(event)}>
+    <form
+      ref={composer.setForm}
+      class={`composer${composer.dragging() ? " composer--dragging" : ""}`}
+      onSubmit={(event) => void composer.send(event)}
+      onDragOver={(event) => {
+        if (canPost()) composer.onDragOver(event);
+      }}
+      onDragLeave={composer.onDragLeave}
+      onDrop={(event) => {
+        if (canPost()) composer.onDrop(event);
+      }}
+    >
       <Show when={composer.reply()}>
         {(message) => (
           <div class="composer__reply">
@@ -172,19 +183,49 @@ export default function Composer(props: ComposerProps) {
             draws them; the wide composer keeps the same one pill, so the
             wrapper generates no box there. */}
         <div class="composer__field">
-          <textarea
-            ref={composer.setComposer}
-            class="composer__input"
-            name="message"
-            rows={1}
-            placeholder={fieldLabel()}
-            aria-label={fieldLabel()}
-            value={props.draft}
-            disabled={(!props.bot && !props.group) || !canPost()}
-            aria-describedby={composer.hintId}
-            onInput={(event) => composer.edit(event.currentTarget.value)}
-            onKeyDown={composer.onKeyDown}
-          />
+          <Show
+            when={props.group}
+            fallback={
+              <textarea
+                ref={composer.setComposer}
+                class="composer__input"
+                name="message"
+                rows={1}
+                placeholder={fieldLabel()}
+                aria-label={fieldLabel()}
+                value={props.draft}
+                disabled={!props.bot || !canPost()}
+                aria-describedby={composer.hintId}
+                onInput={(event) => composer.edit(event.currentTarget.value)}
+                onKeyDown={composer.onKeyDown}
+                onPaste={(event) => {
+                  if (canPost()) composer.onPaste(event);
+                }}
+              />
+            }
+          >
+            <textarea
+              ref={composer.setComposer}
+              class="composer__input"
+              name="message"
+              rows={1}
+              placeholder={fieldLabel()}
+              aria-label={fieldLabel()}
+              value={props.draft}
+              disabled={!canPost()}
+              aria-describedby={composer.hintId}
+              role="combobox"
+              aria-autocomplete="list"
+              aria-expanded={composer.mentionOpen() ? "true" : "false"}
+              aria-controls={composer.mentionOpen() ? composer.mentionId : undefined}
+              aria-activedescendant={composer.activeMentionOptionId()}
+              onInput={(event) => composer.edit(event.currentTarget.value)}
+              onKeyDown={composer.onKeyDown}
+              onPaste={(event) => {
+                if (canPost()) composer.onPaste(event);
+              }}
+            />
+          </Show>
           {/* The hint is for assistive tech only: the pill shows the field
               and its two controls, as the reference does. */}
           <span class="composer__hint" id={composer.hintId}>
@@ -248,7 +289,7 @@ export default function Composer(props: ComposerProps) {
             role="option"
             tabindex={-1}
             aria-selected={
-              composer.mentionActive() === composer.mentionMatches().length ? "true" : "false"
+              composer.mentionActive() >= composer.mentionMatches().length ? "true" : "false"
             }
             onClick={composer.chooseAllBots}
           >

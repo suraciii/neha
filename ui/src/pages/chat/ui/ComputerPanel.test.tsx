@@ -372,6 +372,34 @@ describe("ComputerPanel Subagents", () => {
       ),
     );
   });
+  it("hides stale step and plan progress when the Chat is idle", () => {
+    const commands = { command: vi.fn(async () => ({ subagents: [] })) } as unknown as Commands;
+    const panel = render(() => (
+      <ComputerPanel
+        bot={bot}
+        computer={{ ...computer, kind: "hosted", screen: true, asleep: true }}
+        accountId="u1"
+        commands={commands}
+        conversationId="h1"
+        localComputerId={null}
+        status="idle"
+        activity={{
+          run: "r-old",
+          step: 25,
+          actions: [],
+          plan: [{ title: "Old step", state: "done" }],
+          files: [],
+          error: null,
+          usage: null,
+        }}
+        onWatch={vi.fn()}
+      />
+    ));
+    expect(panel.container.querySelector(".computer__state")?.textContent).toBe("Not running");
+    expect(panel.container.querySelector(".computer__now")).toBeNull();
+    expect(panel.container.querySelector(".computer__progress")).toBeNull();
+  });
+
   it("offers no Stop to a reader without Subagent stop authority", async () => {
     const panel = view({}, null, bot, {
       background: [{ subagent: "s1", title: "Research", status: "running", run: "sub1" }],

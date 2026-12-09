@@ -154,8 +154,11 @@ describe("the Group header with an open Thread", () => {
 
 describe("the opt-in Run details entries", () => {
   it("reveals a reply entry with opacity only and keeps its phone target", () => {
+    const actions = rule(view, ".chat__bot-actions");
+    expect(declaration(actions, "position")).toBe("absolute");
+    expect(declaration(actions, "opacity")).toBe("0");
+    expect(declaration(actions, "pointer-events")).toBe("none");
     const entry = rule(view, ".chat__run-entry");
-    expect(declaration(entry, "position")).toBe("absolute");
     expect(declaration(entry, "opacity")).toBe("0");
     expect(declaration(entry, "pointer-events")).toBe("none");
     const shown = ruleWith(view, ".chat__turn:hover .chat__run-entry", "opacity");
@@ -188,10 +191,10 @@ describe("the opt-in Run details entries", () => {
 describe("the Chat conversation surface", () => {
   it("draws every turn as one bubble with no tail and no per-Message border", () => {
     const bubble = rule(view, ".chat__bubble");
-    expect(declaration(bubble, "max-width")).toBe("79%");
-    expect(declaration(bubble, "padding")).toBe("10px 14px");
+    expect(declaration(bubble, "max-width")).toBe("82%");
+    expect(declaration(bubble, "padding")).toBe("12px 16px");
     expect(declaration(bubble, "border-radius")).toBe("var(--r-bubble)");
-    expect(declaration(bubble, "background")).toBe("var(--sunken)");
+    expect(declaration(bubble, "background")).toBe("var(--accent-wash)");
     expect(body(bubble)).not.toMatch(/(?:^|;)\s*border:/);
     // The User's end is ink, which turns over into a light bubble in the dark
     // theme; both bubbles keep the same corner and padding.
@@ -213,19 +216,19 @@ describe("the Chat conversation surface", () => {
     expect(declaration(table, "border-radius")).toBe("10px");
     expect(declaration(rule(markdown, ".md-inline-code"), "font")).toContain("13px");
     // Markdown never widens the Message: the bubble's shared measure remains.
-    expect(declaration(rule(view, ".chat__bubble"), "max-width")).toBe("79%");
+    expect(declaration(rule(view, ".chat__bubble"), "max-width")).toBe("82%");
   });
 
   it("keeps the reading column and the reference's bubble share", () => {
     expect(declaration(rule(view, ".chat"), "--chat-read")).toBe("720px");
     const row = ruleWith(view, ".chat-row", "width");
     expect(declaration(row, "width")).toBe("min(100%, var(--chat-read))");
-    // The reference's 300px bubble in a 380px column is about 79% of the
-    // reading column.
+    // Grok Bot's airy bubble takes ~82% of the reading column so long Markdown
+    // replies breathe without spanning edge to edge.
     const bubble = declaration(rule(view, ".chat__bubble"), "max-width");
     const share = Number.parseInt(bubble, 10);
-    expect(share).toBeGreaterThanOrEqual(77);
-    expect(share).toBeLessThanOrEqual(81);
+    expect(share).toBeGreaterThanOrEqual(79);
+    expect(share).toBeLessThanOrEqual(84);
     // A phone widens the bubble against the narrow column; the spec states it.
     expect(declaration(media(view, "(max-width: 560px)", ".chat__bubble"), "max-width")).toBe(
       "86%",
@@ -245,7 +248,9 @@ describe("the Chat conversation surface", () => {
     const chat = rule(view, ".chat");
     expect(declaration(chat, "--chat-read")).toBe("720px");
     expect(declaration(chat, "--chat-gutter")).toBe("24px");
-    expect(declaration(rule(view, ".chat__stream"), "padding")).toBe("22px var(--chat-gutter) 8px");
+    expect(declaration(rule(view, ".chat__stream"), "padding")).toBe(
+      "22px var(--chat-gutter) 16px",
+    );
     expect(declaration(rule(view, ".composer"), "width")).toBe(
       "min(calc(100% - 2 * var(--chat-gutter)), var(--chat-read))",
     );
@@ -380,7 +385,8 @@ describe("the Chat conversation surface", () => {
 
   it("draws the composer as one pill with a circular ink send control", () => {
     const pill = rule(view, ".composer__pill");
-    expect(declaration(pill, "border-radius")).toBe("999px");
+    expect(declaration(pill, "border-radius")).toBe("25px");
+    expect(declaration(pill, "align-items")).toBe("flex-end");
     expect(declaration(pill, "border")).toBe("1px solid var(--control-line)");
     expect(declaration(pill, "background")).toBe("var(--raised)");
     // The field grows inside the pill instead of adding rows to a card.

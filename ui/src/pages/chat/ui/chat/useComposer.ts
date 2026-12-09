@@ -17,13 +17,18 @@ export function createComposer(
   sendMessage: ComposerProps["onSend"] = props.onSend,
 ) {
   const [attachment, setAttachment] = createSignal<File | null>(null);
+  const [dragging, setDragging] = createSignal(false);
   const [mentionOpen, setMentionOpen] = createSignal(false);
   const [mentionQuery, setMentionQuery] = createSignal("");
   const [mentions, setMentions] = createSignal<string[]>([]);
   const [allBots, setAllBots] = createSignal(false);
   const [reply, setReply] = createSignal<Message | null>(null);
+  let form: HTMLFormElement | undefined;
   let composer: HTMLTextAreaElement | undefined;
   let picker: HTMLInputElement | undefined;
+  const setForm = (element: HTMLFormElement | undefined) => {
+    form = element;
+  };
   const setComposer = (element: HTMLTextAreaElement | undefined) => {
     composer = element;
   };
@@ -48,8 +53,24 @@ export function createComposer(
       if (!leaving) return;
       setVisit((count) => count + 1);
       setAttachment(null);
+      setDragging(false);
       setMentionOpen(false);
       setReply(null);
+    },
+  );
+
+  // Close the Group mention listbox when clicking outside the composer.
+  createEffect(
+    () => mentionOpen(),
+    (open) => {
+      if (!open) return;
+      const onPointerDown = (event: PointerEvent) => {
+        if (form !== undefined && !form.contains(event.target as Node)) {
+          setMentionOpen(false);
+        }
+      };
+      document.addEventListener("pointerdown", onPointerDown, true);
+      return () => document.removeEventListener("pointerdown", onPointerDown, true);
     },
   );
 
@@ -212,15 +233,57 @@ export function createComposer(
     input.value = "";
   }
 
+  function onPaste(event: ClipboardEvent) {
+    if ((!props.bot && !props.group) || props.submitting) return;
+    const files = event.clipboardData?.files;
+    const pasted = files && files.length > 0 ? files[0] : null;
+    if (!pasted) return;
+    event.preventDefault();
+    setAttachment(pasted);
+  }
+
+  function onDragOver(event: DragEvent) {
+    if ((!props.bot && !props.group) || props.submitting) return;
+    if (!event.dataTransfer?.types.includes("Files")) return;
+    event.preventDefault();
+    setDragging(true);
+  }
+
+  function onDragLeave(event: DragEvent) {
+    if (
+      form !== undefined &&
+      event.relatedTarget instanceof Node &&
+      form.contains(event.relatedTarget)
+    ) {
+      return;
+    }
+    setDragging(false);
+  }
+
+  function onDrop(event: DragEvent) {
+    setDragging(false);
+    if ((!props.bot && !props.group) || props.submitting) return;
+    const dropped = event.dataTransfer?.files?.[0];
+    if (!dropped) return;
+    event.preventDefault();
+    setAttachment(dropped);
+  }
+
   // The field's hint is visually hidden, so the field names it: a stable id per
   // mounted ChatView keeps the two tied together across a read.
   const hintId = createUniqueId();
   const mentionId = createUniqueId();
   const [mentionActive, setMentionActive] = createSignal(0);
+  const activeMentionOptionId = () => {
+    if (!mentionOpen()) return undefined;
+    const index = mentionActive();
+    return index < mentionMatches().length ? `${mentionId}-${index}` : `${mentionId}-all`;
+  };
 
   return {
     attachment,
     setAttachment,
+    dragging,
     mentionOpen,
     setMentionOpen,
     mentionQuery,
@@ -229,6 +292,7 @@ export function createComposer(
     allBots,
     reply,
     setReply,
+    setForm,
     setComposer,
     setPicker,
     mentionMatches,
@@ -242,10 +306,15 @@ export function createComposer(
     send,
     onKeyDown,
     pick,
+    onPaste,
+    onDragOver,
+    onDragLeave,
+    onDrop,
     hintId,
     mentionId,
     mentionActive,
     setMentionActive,
+    activeMentionOptionId,
   };
 }
 

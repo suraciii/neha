@@ -416,6 +416,7 @@ const en = {
   "roster.settings": "Settings",
   "roster.signOut": "Sign out",
   "roster.plugins": "Plugins",
+  "roster.workspaceNav": "Workspace navigation",
   "roster.empty.title": "No Bots yet",
   "roster.empty.text": "A Bot appears here once one is created.",
 
@@ -728,6 +729,9 @@ const en = {
   "chat.file.download": "Download {name}",
   "chat.file.view": "View image {name}",
   "chat.file.close": "Close image",
+  "chat.message.copy": "Copy message",
+  "chat.message.copied": "Message copied",
+  "chat.message.copyFailed": "Copy failed",
   "chat.card.title": "Interactive card",
   "chat.card.loading": "Loading card…",
   "chat.card.failed": "This card could not be shown.",
@@ -1284,6 +1288,12 @@ const en = {
   // the conversation. Its frame states the Computer's screen capability and
   // the platform permissions the connected machine reports.
   "computer.panel.title": "Computer",
+  "computer.panel.close": "Hide Computer panel",
+  "computer.panel.open": "Show Computer panel",
+  "computer.panel.wakeAction": "Open to wake",
+  "computer.panel.openAction": "Open screen",
+  "computer.panel.workspace.copy": "Copy Workspace path",
+  "computer.panel.workspace.copied": "Workspace path copied",
   "computer.panel.localScreen": "This Computer reports a local screen.",
   "computer.panel.localScreenHere": "This computer's screen stays on this device.",
   "computer.panel.localScreenNote": "Screen viewing is read-only.",
@@ -3016,6 +3026,7 @@ const zh: Record<MessageKey, string> = {
   "roster.settings": "设置",
   "roster.signOut": "退出登录",
   "roster.plugins": "插件",
+  "roster.workspaceNav": "工作区",
   "roster.empty.title": "还没有 Bot",
   "roster.empty.text": "创建 Bot 后，它会出现在这里。",
 
@@ -3322,6 +3333,9 @@ const zh: Record<MessageKey, string> = {
   "chat.file.download": "下载 {name}",
   "chat.file.view": "查看图片 {name}",
   "chat.file.close": "关闭图片",
+  "chat.message.copy": "复制消息",
+  "chat.message.copied": "已复制消息",
+  "chat.message.copyFailed": "复制失败",
   "chat.card.title": "应用窗口",
   "chat.card.loading": "正在加载应用…",
   "chat.card.failed": "无法加载这个应用。",
@@ -3868,6 +3882,12 @@ const zh: Record<MessageKey, string> = {
   // the conversation. Its frame states the Computer's screen capability and
   // the platform permissions the connected machine reports.
   "computer.panel.title": "计算机",
+  "computer.panel.close": "收起计算机面板",
+  "computer.panel.open": "展开计算机面板",
+  "computer.panel.wakeAction": "打开屏幕唤醒",
+  "computer.panel.openAction": "打开屏幕",
+  "computer.panel.workspace.copy": "复制 Workspace 路径",
+  "computer.panel.workspace.copied": "已复制 Workspace 路径",
   "computer.panel.localScreen": "这台计算机有本机屏幕。",
   "computer.panel.localScreenHere": "这台计算机的屏幕只留在这台设备上。",
   "computer.panel.localScreenNote": "屏幕观看为只读。",

@@ -1,10 +1,20 @@
 @layer primitives {
   .md-p {
-    margin: 0 0 10px;
+    margin: 0 0 11px;
+  }
+
+  /* A bold lead-in paragraph directly before a list binds closer to its list
+     items than to the previous block, matching Grok Bot's scannable rhythm. */
+  .md-p:has(+ .md-list) {
+    margin-bottom: 6px;
+  }
+
+  .md-list + .md-p {
+    margin-top: 14px;
   }
 
   .md-heading {
-    margin: 14px 0 6px;
+    margin: 16px 0 6px;
     font-weight: 600;
     line-height: 1.3;
     letter-spacing: -0.01em;
@@ -27,8 +37,8 @@
   }
 
   .md-list {
-    margin: 0 0 10px;
-    padding-left: 1.25em;
+    margin: 0 0 11px;
+    padding-left: 1.35em;
   }
 
   .md-list .md-list {
@@ -36,7 +46,7 @@
   }
 
   .md-li {
-    margin: 2px 0;
+    margin: 4px 0;
   }
 
   .md-li > .md-p:last-child {
@@ -80,9 +90,8 @@
 
   .md-inline-code {
     padding: 1px 5px;
-    border: 1px solid var(--line);
-    border-radius: 6px;
-    background: var(--raised);
+    border-radius: 5px;
+    background: var(--ink-hover-soft);
     font: 13px / 1.35 var(--font-mono);
     overflow-wrap: anywhere;
   }

@@ -83,8 +83,8 @@ describe("the Chat's Computer panel", () => {
     const panel = element(view, ".computer");
     expect(panel.getAttribute("aria-labelledby")).toBe("computer-panel-title");
     expect(element(view, "#computer-panel-title").textContent).toBe("Computer");
-    // The panel belongs to the Chat's Bot and says so.
-    expect(element(view, ".computer__bot-name").textContent).toBe("Scout");
+    // The panel offers a collapse control in its header without repeating the Bot name.
+    expect(view.container.querySelector(".computer__close")).toBeTruthy();
 
     // The facts sit under one quiet section label, as the reference's list does.
     expect(view.getByText("Details")).toBeTruthy();
@@ -100,14 +100,73 @@ describe("the Chat's Computer panel", () => {
     const screen = element(view, ".computer__screen");
     expect(screen.textContent).toContain("The local screen is unavailable.");
     expect(view.container.querySelector(".computer__note")).toBeNull();
-    // No control stands in the panel, and nothing pretends to show a screen. A
-    // fake control or preview would have to carry a role or a tab stop to be
-    // reachable, so those count too.
+    // No fake control or preview stands inside the screen placeholder.
+    expect(screen.matches("button, a, [role='button'], [tabindex]")).toBe(false);
     expect(
-      panel.querySelectorAll("button, a, input, textarea, select, [role='button'], [tabindex]")
+      screen.querySelectorAll("button, a, input, textarea, select, [role='button'], [tabindex]")
         .length,
     ).toBe(0);
     expect(panel.querySelectorAll("iframe, video, canvas, img, [role='img']").length).toBe(0);
+  });
+
+  it("collapses from its close control and reopens from the Chat header with focus transfer", async () => {
+    desktop();
+    const view = await openChat();
+    expect(view.container.querySelector(".computer")).toBeTruthy();
+    expect(view.container.querySelector(".chat__panel-toggle")).toBeNull();
+
+    flush(() => fireEvent.click(element(view, ".computer__close")));
+    expect(view.container.querySelector(".computer")).toBeNull();
+    const reopen = element<HTMLButtonElement>(view, ".chat__panel-toggle");
+    expect(reopen.getAttribute("aria-expanded")).toBe("false");
+    await waitFor(() => expect(document.activeElement).toBe(reopen));
+
+    flush(() => fireEvent.click(reopen));
+    expect(view.container.querySelector(".computer")).toBeTruthy();
+    await waitFor(() => expect(document.activeElement).toBe(element(view, ".computer__close")));
+  });
+
+  it("keeps plan progress visible in the Computer panel while waiting on an approval", async () => {
+    workingChat();
+    desktop();
+    const view = await openChat();
+    record("neha.run.started", { chat: "h1", run: "r1", bot: "b1", command: "c1", message: "m1" });
+    record("neha.run.planned", { run: "r1", step: 1, call: "call1", entries: plan(4, 2) });
+    await waitFor(() => expect(element(view, ".computer__count").textContent).toBe("2 / 4"));
+
+    space.statuses.h1 = "waiting";
+    space.approvals.push({
+      approval: "a1",
+      run: "r1",
+      bot: "b1",
+      chat: "h1",
+      action: "act1",
+      step: 1,
+      tool: "shell",
+      summary: "Run check",
+      reason: "first_use_local",
+      rule: null,
+      path_style: "posix",
+    });
+    record("neha.approval.requested", {
+      approval: "a1",
+      run: "r1",
+      bot: "b1",
+      chat: "h1",
+      acting: "u1",
+      action: "act1",
+      step: 1,
+      call: "c1",
+      tool: "shell",
+      arguments: { command: "echo ok" },
+      summary: "Run check",
+      reason: "first_use_local",
+      rule: null,
+      cautions: [],
+    });
+    await waitFor(() => expect(stateText(view)).toBe("Waiting on you"));
+    expect(element(view, ".computer__count").textContent).toBe("2 / 4");
+    await drain();
   });
 
   it("shows a Hosted Computer and hides a Workspace the Space does not name", async () => {
@@ -430,7 +489,6 @@ describe("the Chat's Computer panel", () => {
     expect(view.getByText("详情")).toBeTruthy();
     expect(element(view, ".computer__work-title").textContent).toBe("正在做的事");
     expect(stateText(view)).toBe("没有在运行");
-    // Product terms stay in English in both locales.
-    expect(view.container.querySelector(".computer__bot-name")?.textContent).toBe("Scout");
+    expect(fact(view, "Workspace")).toBe("/w");
   });
 });

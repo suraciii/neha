@@ -144,7 +144,7 @@ One roster and one main area frame every signed-in surface. Bot details, Page vi
 
 The Settings dialog covers the client, because it is the one surface a User MUST answer or close. It is a full-screen sheet on a narrow viewport.
 
-At 1280 CSS pixels and wider, the Chat adds the Computer panel beside the conversation. A Computer with a screen gets a clickable 16:10 preview frame that opens the Screen and collapses while the Screen is open. A Computer without a screen gets a compact status row above its details.
+At 1280 CSS pixels and wider, the Chat adds the collapsible Computer panel beside the conversation. A Computer with a screen gets a clickable horizontal preview card with a 16:10 screen thumbnail that opens the Screen and collapses while the Screen is open. A Computer without a screen gets a compact status row above its details.
 
 The panel keeps the shell's surface, border, and type, and it scrolls on its own; below the breakpoint it is absent and the conversation keeps the main area.
 
@@ -203,7 +203,7 @@ First-run Provider setup remains inside the signed-in shell's 720px reading colu
 | Authenticator setup | QR code, selectable secret, Copy control, one-time note, six-digit confirmation | Ready, working, failed | [AccountAuthenticator.tsx](../../ui/src/pages/settings/ui/AccountAuthenticator.tsx) |
 | Preferences section | Language, Appearance, Sending, and Run details in one section; each choice keeps the standard row and control pattern | Ready, working, error | [PreferencesSection.tsx](../../ui/src/pages/settings/ui/settings/PreferencesSection.tsx) |
 | Appearance section | Each theme occupies one row with an icon, its name, and a radio button at the far edge. Only System carries a one-line explanation | System, Light, Dark | [SettingsDialog.tsx](../../ui/src/pages/settings/ui/SettingsDialog.tsx) |
-| Chat header | One quiet 52px line: Bot picture and name, 28px bar pills (state, Subagent, Stop, Attention), and a 32px icon screen toggle | Working, waiting, failed, screen open | [ChatView.tsx](../../ui/src/pages/chat/ui/ChatView.tsx) |
+| Chat header | One quiet 52px line: Bot picture and name, 28px bar pills (state, Subagent, Stop, Attention), a 32px icon screen toggle, and a 32px panel toggle while the wide Computer panel is collapsed | Working, waiting, failed, screen open, Computer panel collapsed | [ChatView.tsx](../../ui/src/pages/chat/ui/ChatView.tsx) |
 | Attention pill | Solid ink button with inverse ink text and no border, waiting label, compact icon; stays solid ink when collapsed to a phone circle | Waiting | [ChatView.tsx](../../ui/src/pages/chat/ui/ChatView.tsx) |
 | Chat empty | Bot picture, heading, prompt chips | No Messages | [ChatView.tsx](../../ui/src/pages/chat/ui/ChatView.tsx) |
 | Bot picture | Neha's own d20: a front-facing d20 icon with a central triangular face and a faceted surround, an engraved cream numeral, and one of eleven die colours. The create dialog and the Info tab roll a result from 1 through 20 and offer Roll again; a persisted result wins, and a new create with no picture gets one from the Space. Only a historical picture without a result derives one from the name. Identity surfaces are still; the create preview moves. A corner dot marks a wait, an unread answer, or a block | Idle, working, waiting, blocked, thinking, done, unread | [BotAvatar.tsx](../../ui/src/shared/ui/BotAvatar/BotAvatar.tsx) |
@@ -216,7 +216,7 @@ First-run Provider setup remains inside the signed-in shell's 720px reading colu
 | Time group | Centred time above a span of Messages; a five-minute lull or the day's first span opens one, and the day's label carries that span's time | First span of a day, later span | [ChatView.tsx](../../ui/src/pages/chat/ui/ChatView.tsx) |
 | Activity | Card shell, Bot picture, 14px medium title, state, plan progress or step, tools | Working, failed, stopped, expanded | [ActivityCard.tsx](../../ui/src/pages/chat/ui/ActivityCard.tsx) |
 | Run details | Overlay over the mounted Chat or Bot panel; 56px Details head with Back and title, quiet metadata, and a 720px reading column of hairline-separated reasoning and merged tool-call rows; phone uses the standard sheet | Loading, ready, empty, failed; earlier and later pages; phone sheet | [RunDetailsView.tsx](../../ui/src/pages/chat/ui/RunDetailsView.tsx) |
-| Computer panel | Compact head, screen frame, centred caption, quiet section labels, hairline rows, current work | Loading, idle, working, waiting, failed | [ComputerPanel.tsx](../../ui/src/pages/chat/ui/ComputerPanel.tsx) |
+| Computer panel | 52px head with a Close, horizontal screen card with a 16:10 thumbnail, start-aligned caption, current work above the sections, quiet section labels, hairline rows, and a one-line Workspace path beside its Copy control | Loading, idle, working, waiting, failed; collapsed, copied, copy failed | [ComputerPanel.tsx](../../ui/src/pages/chat/ui/ComputerPanel.tsx) |
 | Search | Query field, Bot or Group narrowing, File and time narrowings, quiet kind headings, hairline result rows | Loading, empty, no match, failed; full-screen sheet on a narrow viewport | [SearchDialog.tsx](../../ui/src/pages/search/ui/SearchDialog.tsx) |
 | Boards | One 960px list measure for empty, loading, Board, and All Tasks states; a Board list beside its detail on wide screens and a labelled selector on a phone | Loading, empty, populated, attaching, deleting, failed | [BoardsPage.tsx](../../ui/src/pages/boards/ui/BoardsPage.tsx) |
 | Spaces home | Header with **Admin** for Operators, **Join a Space**, and **Make a Space** (while quota has room) folding inline cards above the list and opening automatically when empty; Open with Rename and Delete in an ellipsis menu; a non-Owner keeps Leave apart, and a disabled Space keeps its disabled state | Active, disabled, Owner, Admin, Member, busy; quota room, quota full, no quota; join ready, refused | [SpacesHome.tsx](../../ui/src/pages/hosting/ui/SpacesHome.tsx) |
@@ -350,16 +350,16 @@ The reference's conversation values the client applies:
 
 | Part | Value |
 | --- | --- |
-| Bubble | 18px corner; 10px 14px padding; at most 79% of the reading column, 84% from 561 to 900px, and 86% at 560px and narrower; no tail and no per-Message border |
+| Bubble | 18px corner; 12px 16px padding; `--accent-wash` fill for Bot turns and `--ink` for User turns; at most 82% of the reading column, 84% from 561 to 900px, and 86% at 560px and narrower; no tail and no per-Message border |
 | Reading column | 720px at most, centred with growing side gutters. On a wide viewport the header, stream, and composer share its edges |
 | Turn spacing | 4px between consecutive turns by one author, about 16px where the author changes; a day or time label opens its span above them |
 | Turn actions | One quiet bar floating over the empty end of a Group turn's author line without covering short bubbles: Reply, and Create task and Promote task on an unclaimed root; it turns opacity only, so a pointer never moves a Message; a phone places it cleanly below the Message bubble with 40px targets |
-| Chat header | One quiet 52px line: 26px Bot picture, name at the body step, 28px bar pills (state, Subagent, Stop, and solid-ink Attention), and a 32px icon-only screen toggle at the right; no rule separates it from the stream |
+| Chat header | One quiet 52px line with a soft bottom fade: 26px Bot picture, name at the body step, 28px bar pills (state, Subagent, Stop, and solid-ink Attention), a 32px icon-only screen toggle, and a panel toggle when the wide Computer panel is collapsed; no rule separates it from the stream |
 | Time group | Centred, 13px, in the quiet time role (`--ink-time`, `#767676` light / `#9a9a9a` dark); a five-minute lull or the day's first span opens one, and the day's label carries that span's time |
-| Composer | Full-round pill, 50px tall, 1px `--control-line`; 36px ink send circle; at a 560px viewport and narrower the `+` sits inside the same 48px pill, with a 40px hit area around a 38px visible send circle and 16px text, and its placeholder asks the Bot (`Ask {name}`); a Group puts its `@` mention control inside the pill too |
+| Composer | Rounded capsule (`25px` corner, 50px tall on one line and bottom-aligned when multi-line), 1px `--control-line`; 36px ink send circle; supports clipboard paste and file drag-and-drop; at a 560px viewport and narrower the `+` sits inside the same 48px pill, with a 40px hit area around a 38px visible send circle and 16px text, and its placeholder asks the Bot (`Ask {name}`); a Group puts its `@` mention control inside the pill too |
 | In-chat card | Raised surface, 1px `--line`, 14px corner; 14px semibold titles on the Approval and Credential cards, 14px medium on the activity title. A Question Card takes the Bot bubble's measure, omits its heading when Question text is empty, and pads multi-line option buttons at least 8px 12px; Approval and Credential cards take the reading column |
 | Task card | The in-chat card shell at the reading column's width; its label column starts at 64px and grows to the label's text |
-| File card | 10px corner; preview, name, size, and download stay inside the Message bubble, with no answers |
+| File card | 10px corner; preview on a `--sidebar` well, name, size, and download; a file-only Message omits the bubble's grey padding so the card stands at its own width |
 
 ### Message Markdown
 
@@ -376,12 +376,12 @@ The reference's panel, dialog, and card values the client applies:
 
 | Part | Value |
 | --- | --- |
-| Computer panel | 320px beside the Chat; white surface; 1px `--line` column border; 10px inner rhythm |
-| Panel head | One 32px line: 13px medium tertiary title and a 13px medium Bot name beside its picture |
-| Screen frame | A clickable 16:10 box for a Computer with a screen that opens the Screen and collapses while the Screen is open. The compact status row uses the same sunken ground |
+| Computer panel | 320px collapsible panel beside the Chat; white surface; 1px `--line` column border; 16px section rhythm; Current work sits above Details, and long Workspace paths truncate to one line with a copy control |
+| Panel head | One 52px line aligned with the Chat header: 13px medium tertiary title and a 32px Close control |
+| Screen frame | A clickable horizontal Computer card with a 3:1 `--control-line` border and a 16:10 thumbnail for a Computer with a screen that opens the Screen and collapses while the Screen is open. The compact status row uses the sunken ground |
 | Screen card | The inline card on the reading column: the picture fills a frame of at most 60vh or 520px, and a 36px foot holds the gesture hint, Fit, zoom out, zoom in, and Full screen |
 | Screen room | One full-viewport surface over the Chat: a safe-area head with a 44px Back circle, then the picture between the head and a safe-area foot with 44px Fit and zoom controls |
-| Screen caption | Centred under the frame, 13px `--ink-4` |
+| Screen caption | Start-aligned under the frame with balanced wrapping, 13px `--ink-4` |
 | Panel section label | 13px medium `--ink-4` |
 | Panel row | 8px vertical padding; hairline rules; 13px label in `--ink-4` and 13px value in `--ink-2` |
 | Details head | 56px line: 32px Back, 42px picture, single-line truncating 16px semibold name, 13px sub line, and non-shrinking right actions |
