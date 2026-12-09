@@ -451,10 +451,24 @@ async fn resolve_run_model(
         } else {
             let space_default = {
                 let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
-                state.default_model().cloned().map(|model| {
-                    let provider = state.providers.get(&model.provider).cloned();
-                    (model, provider)
-                })
+                state
+                    .default_model()
+                    .filter(|model| {
+                        model
+                            .overrides
+                            .as_ref()
+                            .and_then(|overrides| overrides.enabled)
+                            != Some(false)
+                            && state
+                                .providers
+                                .get(&model.provider)
+                                .is_none_or(|provider| provider.enabled != Some(false))
+                    })
+                    .cloned()
+                    .map(|model| {
+                        let provider = state.providers.get(&model.provider).cloned();
+                        (model, provider)
+                    })
             };
             if let Some((model, provider)) = space_default {
                 let provider = provider.ok_or_else(|| {

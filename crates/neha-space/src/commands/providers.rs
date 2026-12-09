@@ -97,7 +97,17 @@ pub(crate) fn effective_space_default_model_id(
     {
         return Some(dep_default);
     }
-    if let Some(space_default) = state.default_model() {
+    if let Some(space_default) = state.default_model()
+        && space_default
+            .overrides
+            .as_ref()
+            .and_then(|overrides| overrides.enabled)
+            != Some(false)
+        && state
+            .providers
+            .get(&space_default.provider)
+            .is_none_or(|provider| provider.enabled != Some(false))
+    {
         return Some(space_default.id);
     }
     deployment.and_then(|catalog| {

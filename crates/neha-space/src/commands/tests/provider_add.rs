@@ -167,9 +167,10 @@ async fn provider_and_quota_commands_commit_and_roll_back_atomically() {
         space.secrets.provider_key(provider).await.unwrap(),
         "sk-initial"
     );
-    assert!(added.result["default_model"].is_null());
+    assert_eq!(added.result["default_model"], "atlas");
     let policy = space.store.quota_policy().await.unwrap();
-    assert_eq!(policy.default_deployment_model, Some(dep_model));
+    // Without a Deployment catalog the stale policy names nothing usable.
+    assert_eq!(policy.default_deployment_model, None);
     assert_eq!(policy.default_monthly_limit_micro_usd, Some(500_000));
 
     // 2. `provider_update`: rollback leaves old key intact, AND overwriting a corrupt secret self-heals!

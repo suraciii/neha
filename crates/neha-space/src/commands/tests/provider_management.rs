@@ -12,13 +12,13 @@ use neha::surface::{
 };
 
 use super::super::{
-    model_default, model_list, model_set, provider_add, provider_edit, provider_list,
-    provider_refresh,
+    effective_space_default_model_id, model_default, model_list, model_set, provider_add,
+    provider_edit, provider_list, provider_refresh,
 };
 use super::test_support::*;
 use crate::billing::StoredQuotaPolicy;
 use crate::identity::Account;
-use crate::server::ApiError;
+use crate::server::{ApiError, DeploymentModelCatalog};
 use crate::state::{ModelView, ProviderView, State};
 use crate::store::Projection as _;
 
@@ -590,7 +590,7 @@ async fn a_provider_add_cannot_declare_a_paused_default() {
 }
 
 #[tokio::test]
-async fn connecting_a_provider_keeps_a_deployment_default() {
+async fn connecting_a_provider_ignores_an_unresolvable_deployment_default() {
     let space = TestSpace::open().await;
     let (admin, _member) = seed_accounts(&space).await;
     let deployment_default = Id::new();
@@ -629,9 +629,12 @@ async fn connecting_a_provider_keeps_a_deployment_default() {
     )
     .await
     .unwrap();
-    assert!(outcome.result["default_model"].is_null());
+    // The policy names a Deployment Model this Space cannot resolve: no
+    // effective default exists, so the new Provider's default is recorded and
+    // the stale policy is cleared with it.
+    assert_eq!(outcome.result["default_model"], "fast");
     let policy = space.store.quota_policy().await.unwrap();
-    assert_eq!(policy.default_deployment_model, Some(deployment_default));
+    assert_eq!(policy.default_deployment_model, None);
 }
 
 #[tokio::test]
@@ -762,4 +765,83 @@ async fn pausing_a_discovered_model_needs_no_endpoint() {
             .and_then(|overrides| overrides.enabled),
         Some(false)
     );
+}
+
+#[tokio::test]
+async fn the_effective_default_skips_a_paused_local_and_a_withdrawn_deployment_choice() {
+    let space = TestSpace::open().await;
+    let (admin, _member) = seed_accounts(&space).await;
+    let (provider, models) = add_provider(
+        &space,
+        &admin,
+        "provider-add:effective-default",
+        "http://127.0.0.1:9/v1",
+        &["fast"],
+    )
+    .await;
+    let local = models[0];
+    let recommended = Id::new();
+    let deployment_provider = Id::new();
+    let mut recommended_model = model_of(&space, local);
+    recommended_model.id = recommended;
+    recommended_model.provider = deployment_provider;
+    recommended_model.scope = neha::usage::ProviderScope::Deployment;
+    recommended_model.is_default = false;
+    recommended_model.overrides = None;
+    let catalog = DeploymentModelCatalog {
+        providers: Vec::new(),
+        models: vec![recommended_model],
+        default_model_id: Some(recommended),
+        funded: true,
+        ever_funded: true,
+    };
+    let withdrawn = StoredQuotaPolicy {
+        default_monthly_limit_micro_usd: None,
+        default_deployment_model: Some(Id::new()),
+        updated_at: 1,
+        updated_by: Some(admin.id),
+    };
+    let effective = |policy: &StoredQuotaPolicy, catalog: Option<&DeploymentModelCatalog>| {
+        effective_space_default_model_id(&space.state.read().unwrap(), policy, catalog)
+    };
+    // The local default wins while it can run.
+    assert_eq!(effective(&withdrawn, Some(&catalog)), Some(local));
+
+    // Its Provider is paused: the funded recommendation gets its chance.
+    space
+        .state
+        .write()
+        .unwrap()
+        .providers
+        .get_mut(&provider)
+        .unwrap()
+        .enabled = Some(false);
+    assert_eq!(effective(&withdrawn, Some(&catalog)), Some(recommended));
+
+    // Neither a paused local Model nor an unfunded recommendation is usable.
+    space
+        .state
+        .write()
+        .unwrap()
+        .providers
+        .get_mut(&provider)
+        .unwrap()
+        .enabled = None;
+    space
+        .state
+        .write()
+        .unwrap()
+        .models
+        .get_mut(&local)
+        .unwrap()
+        .overrides = Some(ModelOverrides {
+        enabled: Some(false),
+        ..ModelOverrides::default()
+    });
+    assert_eq!(effective(&withdrawn, Some(&catalog)), Some(recommended));
+    let unfunded = DeploymentModelCatalog {
+        funded: false,
+        ..catalog
+    };
+    assert_eq!(effective(&withdrawn, Some(&unfunded)), None);
 }

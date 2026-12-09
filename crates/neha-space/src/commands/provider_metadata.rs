@@ -801,12 +801,14 @@ async fn record_provider(
     // exists: the Admin chooses a new default from the Model list instead.
     // A Deployment default counts even before the first Space Provider.
     let policy = context.store.quota_policy().await.map_err(store_error)?;
-    let has_default = policy.default_deployment_model.is_some()
-        || context
-            .state
-            .read()
-            .map(|state| state.default_model().is_some())
-            .unwrap_or(false);
+    let deployment = load_deployment_catalog(context.delegated_models()).await;
+    let has_default = context
+        .state
+        .read()
+        .map(|state| {
+            effective_space_default_model_id(&state, &policy, deployment.as_ref()).is_some()
+        })
+        .unwrap_or(false);
     let entries: Vec<(ModelView, Value)> = plan
         .models
         .iter()
