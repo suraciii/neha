@@ -855,8 +855,10 @@ async fn approve_mcp(
                                 && rule.effect == RuleEffect::Ask
                         })
                 });
-                if !stale {
-                    allowed = true;
+                allowed = !stale;
+                if stale {
+                    review_card = !would_ask;
+                    review_reason = decision.reason().map(str::to_owned);
                 }
             } else if would_ask {
                 // The card still asks; the reviewer's sentence says why.
@@ -1250,9 +1252,8 @@ impl Recorder for RunRecorder<'_> {
         }
         // Standing Work is a record operation authorized at its entry point.
         if neha_loop::tools::is_standing_work(&call.tool) {
-            // A Run that read untrusted text reviews a standing write before
-            // it can plant work the User did not ask for. A listing changes
-            // nothing and reads no review.
+            // A Run that read untrusted text asks before it can plant work the
+            // User did not ask for. A listing changes nothing and asks nobody.
             if call.tool != neha_loop::tools::STANDING_WORK_LIST
                 && let Some(refusal) = self.tainted_refusal(call, &call.tool, None).await?
             {
@@ -1262,6 +1263,7 @@ impl Recorder for RunRecorder<'_> {
                 neha_loop::Dispatched::default(),
             ));
         }
+        // A memory write is a durable instruction. A tainted Run asks first.
         // Asking the User to take control asks nobody's permission: it is
         // already a request to the User, and no lasting rule covers it.
         if call.server.is_none() && neha_loop::tools::is_takeover(&call.tool) {

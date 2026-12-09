@@ -91,6 +91,11 @@ pub(crate) async fn approval_decide(
             .map_err(|_| ApiError::internal("state lock"))?;
         state.computers.get(&view.computer).map(|view| view.owner)
     };
+    if lasting && view.reason == ApprovalReason::Review {
+        return Err(ApiError::invalid_argument(
+            "an Auto review card only allows this one time",
+        ));
+    }
     check_answer_shape(&view, account.id, computer_owner, allow, lasting)?;
 
     // The read of the Bot's grants and the events this answer writes must not
