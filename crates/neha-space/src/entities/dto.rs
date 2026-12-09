@@ -317,6 +317,8 @@ copy_dto!(ProviderDto, ProviderView {
     discovery_mode: Option<neha::surface::ProviderDiscoveryMode> = "Default::default",
     owner: Option<Id> = "Default::default",
     scope: neha::usage::ProviderScope = "Default::default",
+    name: Option<String> = "Default::default",
+    enabled: Option<bool> = "Default::default",
 });
 
 copy_dto!(ModelDto, ModelView {

@@ -320,7 +320,7 @@ limit?: number | null, } } | { "name": "provider_add", "args": ProviderAdd } | {
 /**
  * The Provider to refresh.
  */
-provider: string, } } | { "name": "provider_update", "args": ProviderUpdate } | { "name": "provider_remove", "args": { 
+provider: string, } } | { "name": "provider_update", "args": ProviderUpdate } | { "name": "provider_edit", "args": ProviderEdit } | { "name": "provider_remove", "args": { 
 /**
  * The Provider to remove.
  */
@@ -1432,7 +1432,7 @@ pricing?: string, };
 /**
  * The fields one Model reset may clear.
  */
-export type ModelOverrideField = "context_limit" | "max_output" | "reads_images" | "tools" | "thinking" | "pricing";
+export type ModelOverrideField = "context_limit" | "max_output" | "reads_images" | "tools" | "thinking" | "pricing" | "enabled";
 
 /**
  * One Model's sparse override of the values it otherwise inherits.
@@ -1465,7 +1465,11 @@ thinking?: ThinkingOverride | null,
 /**
  * The Model's per-million-token pricing override in micro-USD.
  */
-pricing?: ModelPricing | null, };
+pricing?: ModelPricing | null, 
+/**
+ * Whether the Model is offered to readers.
+ */
+enabled?: boolean | null, };
 
 /**
  * The parameters of `model_set`.
@@ -1911,6 +1915,38 @@ personal?: boolean, };
  * How a Provider learns its Model list.
  */
 export type ProviderDiscoveryMode = "catalog" | "discover" | "named";
+
+/**
+ * The parameters of `provider_edit`.
+ *
+ * Every absent field stays as it was. An empty name or metadata vendor
+ * clears it.
+ */
+export type ProviderEdit = { 
+/**
+ * The Provider to change.
+ */
+provider: string, 
+/**
+ * A friendly name; empty clears it.
+ */
+name?: string | null, 
+/**
+ * Whether the Provider is enabled.
+ */
+enabled?: boolean | null, 
+/**
+ * The base address.
+ */
+base_url?: string | null, 
+/**
+ * The protocol it speaks.
+ */
+protocol?: ProviderProtocol | null, 
+/**
+ * A catalog vendor whose metadata its Models inherit; empty clears it.
+ */
+metadata_vendor?: string | null, };
 
 /**
  * The parameters of `provider_preview`.

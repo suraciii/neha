@@ -227,8 +227,7 @@ fn a_provider_whose_default_cannot_think_leaves_the_bot_to_its_next_request() {
     );
     let bot = first_word(&field(&created, "Created Bot "));
 
-    // The second Provider's only Model cannot think; it becomes the default
-    // while the Bot keeps `high`.
+    // Connecting another Provider leaves the Space's default where it was.
     run(
         &home,
         &credential,
@@ -249,7 +248,21 @@ fn a_provider_whose_default_cannot_think_leaves_the_bot_to_its_next_request() {
         .expect("plain is listed");
     let after = defaults(&listed);
     assert_eq!(after.len(), 1, "{listed}");
-    assert!(after[0].starts_with(&plain), "the default moved:\n{listed}");
+    assert!(
+        after[0].starts_with(&thinker),
+        "connecting moved the default:\n{listed}"
+    );
+
+    // Choosing the Model that cannot think as the default leaves the Bot's
+    // own `high` in place, so its next request is refused.
+    run(&home, &credential, &["model", "default", "plain"]);
+    let listed = run(&home, &credential, &["model", "list"]);
+    let after = defaults(&listed);
+    assert_eq!(after.len(), 1, "{listed}");
+    assert!(
+        after[0].starts_with(&plain),
+        "the default did not move:\n{listed}"
+    );
 
     // The Bot keeps its level, and its next message is refused.
     let shown = run(&home, &credential, &["bot", "show", &bot]);
@@ -322,8 +335,9 @@ fn a_named_provider_refresh_keeps_its_models_and_the_bots_choice() {
     );
     let bot = first_word(&field(&created, "Created Bot "));
 
-    // Another Provider's non-thinking Model becomes the Space default, so the
-    // Bot no longer inherits it but would after its own Model retired.
+    // Another Provider is added, then its non-thinking Model is made the
+    // default, so the Bot no longer inherits it but would after its own Model
+    // retired.
     run(
         &home,
         &credential,
@@ -343,6 +357,7 @@ fn a_named_provider_refresh_keeps_its_models_and_the_bots_choice() {
             .map(ToOwned::to_owned)
             .collect()
     };
+    run(&home, &credential, &["model", "default", "plain"]);
     let listed = run(&home, &credential, &["model", "list"]);
     let plain = listed
         .lines()

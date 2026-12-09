@@ -99,6 +99,7 @@ function defaults(overrides: Partial<ModelSectionProps> = {}): ModelSectionProps
     onNote: () => {},
     onConnect: async () => true,
     onProvider: async () => true,
+    onProviderEdit: async () => true,
     onRefresh: async () => true,
     onReplaceKey: async () => true,
     onRemove: async () => true,
@@ -339,6 +340,73 @@ describe("connected Providers", () => {
     flush();
     expect(within(card).getByText("GPT-4o")).toBeTruthy();
     expect(within(card).getByText("o3")).toBeTruthy();
+  });
+
+  it("pauses a Provider from its actions", async () => {
+    const onProviderEdit = vi.fn(async () => true);
+    const view = renderSection({ onProviderEdit });
+    const card = view.container.querySelector<HTMLElement>(".provider-card");
+    if (!card) throw new Error("no Provider card");
+    fireEvent.click(within(card).getByRole("button", { name: "Provider actions" }));
+    flush();
+    fireEvent.click(within(document.body).getByRole("menuitem", { name: "Pause" }));
+    await waitFor(() => expect(onProviderEdit).toHaveBeenCalledWith("p1", { enabled: false }));
+  });
+
+  it("renames a Provider from its actions", async () => {
+    const onProviderEdit = vi.fn(async () => true);
+    const view = renderSection({ onProviderEdit });
+    const card = view.container.querySelector<HTMLElement>(".provider-card");
+    if (!card) throw new Error("no Provider card");
+    fireEvent.click(within(card).getByRole("button", { name: "Provider actions" }));
+    flush();
+    fireEvent.click(within(document.body).getByRole("menuitem", { name: "Rename Provider" }));
+    flush();
+    const input = card.querySelector<HTMLInputElement>('input[name="provider_name"]');
+    if (!input) throw new Error("no name field");
+    flush(() => fireEvent.input(input, { target: { value: "Production OpenAI" } }));
+    flush(() => fireEvent.click(within(card).getByRole("button", { name: "Save" })));
+    await waitFor(() =>
+      expect(onProviderEdit).toHaveBeenCalledWith("p1", { name: "Production OpenAI" }),
+    );
+  });
+
+  it("states a paused Provider without dropping its Models", () => {
+    const paused = providers.map((provider) =>
+      provider.id === "p1" ? { ...provider, enabled: false } : provider,
+    );
+    const view = renderSection({ providers: paused });
+    expect(view.container.textContent).toContain("Paused");
+    const card = view.container.querySelector<HTMLElement>(".provider-card.is-paused");
+    expect(card).not.toBeNull();
+  });
+
+  it("pauses a Model from its row but not the default Model", async () => {
+    const onSet = vi.fn(async () => true);
+    const view = renderSection({ onSet });
+    const card = view.container.querySelector<HTMLElement>(".provider-card");
+    if (!card) throw new Error("no Provider card");
+    fireEvent.click(within(card).getByRole("button", { name: /Models/ }));
+    flush();
+    const pause = within(card).getByRole("checkbox", { name: "Pause o3" });
+    flush(() => fireEvent.click(pause));
+    await waitFor(() => expect(onSet).toHaveBeenCalledWith("m3", { enabled: false }));
+    const defaultToggle = within(card).getByRole("checkbox", { name: "Pause GPT-4o" });
+    expect((defaultToggle as HTMLInputElement).disabled).toBe(true);
+  });
+
+  it("filters disabled Models out of the list", () => {
+    const withDisabled = models.map((entry) =>
+      entry.id === "m3" ? { ...entry, overrides: { enabled: false } } : entry,
+    );
+    const view = renderSection({ models: withDisabled });
+    const card = view.container.querySelector<HTMLElement>(".provider-card");
+    if (!card) throw new Error("no Provider card");
+    fireEvent.click(within(card).getByRole("button", { name: /Models/ }));
+    flush();
+    expect(within(card).getByText("o3")).toBeTruthy();
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Enabled" })));
+    expect(within(card).queryByText("o3")).toBeNull();
   });
 
   it("keeps the Provider open when a write replaces its record", () => {

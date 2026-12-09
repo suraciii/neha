@@ -7,6 +7,7 @@ mod oauth;
 mod page;
 mod plugins;
 mod provider_add;
+mod provider_management;
 mod readers;
 mod runs;
 mod skill;

@@ -491,6 +491,21 @@ async fn resolve_run_model(
         }
     };
 
+    if provider.enabled == Some(false) {
+        return Err(ApiError::invalid_argument(
+            "the Bot's Provider is disabled; enable it or choose another Model",
+        ));
+    }
+    if model
+        .overrides
+        .as_ref()
+        .and_then(|overrides| overrides.enabled)
+        == Some(false)
+    {
+        return Err(ApiError::invalid_argument(
+            "the Bot's Model is disabled; choose another Model",
+        ));
+    }
     if !model.tools {
         return Err(ApiError::invalid_argument(
             "the Bot's Model cannot call tools",
@@ -951,6 +966,8 @@ mod tests {
                 discovery_mode: None,
                 owner: None,
                 scope: neha::usage::ProviderScope::Space,
+                name: None,
+                enabled: None,
             },
             api_key: String::new(),
             thinking: None,
@@ -982,5 +999,111 @@ mod tests {
                 i64::try_from(run_limit.min(standing_limit) * 1_000_000).unwrap()
             );
         }
+    }
+
+    /// Builds one Space Provider and its single Model for preflight checks.
+    fn provider_and_model(enabled: bool) -> (Id, Id, ProviderView, ModelView) {
+        let provider = Id::new();
+        let model = Id::new();
+        let provider_view: ProviderView = serde_json::from_value(json!({
+            "id": provider,
+            "protocol": "chat_completions",
+            "base_url": "http://127.0.0.1:9/v1",
+            "enabled": enabled,
+        }))
+        .unwrap();
+        let model_view: ModelView = serde_json::from_value(json!({
+            "id": model,
+            "provider": provider,
+            "name": "atlas",
+            "context_limit": 128_000,
+            "max_output": 8_192,
+            "reads_images": false,
+            "thinks": false,
+            "tools": true,
+            "is_default": true,
+        }))
+        .unwrap();
+        (provider, model, provider_view, model_view)
+    }
+
+    fn bot_on_model(owner: Id, model: Id) -> BotView {
+        serde_json::from_value(json!({
+            "id": Id::new(),
+            "owner": owner,
+            "name": "Scout",
+            "computer": Id::new(),
+            "chat": Id::new(),
+            "model": model,
+        }))
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_disabled_provider_or_model_is_refused_before_the_run_starts() {
+        use neha::surface::ModelOverrides;
+
+        let directory = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::open(directory.path()).unwrap();
+        let secrets = Secrets::for_test(&home).await.unwrap();
+        let owner = Id::new();
+        let (provider, model, provider_view, model_view) = provider_and_model(true);
+        secrets
+            .store_provider_key(provider, "sk-test")
+            .await
+            .unwrap();
+        let mut state = crate::state::State::default();
+        state.providers.insert(provider, provider_view);
+        state.models.insert(model, model_view);
+        let state = std::sync::RwLock::new(state);
+        let bot = bot_on_model(owner, model);
+
+        // The fixture resolves while both are enabled.
+        let (resolved, resolved_provider, key, _) = resolve_run_model(
+            None, &state, &secrets, None, &bot, owner, false, false, true, None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(resolved.id, model);
+        assert_eq!(resolved_provider.id, provider);
+        assert_eq!(key, "sk-test");
+
+        state
+            .write()
+            .unwrap()
+            .providers
+            .get_mut(&provider)
+            .unwrap()
+            .enabled = Some(false);
+        let error = resolve_run_model(
+            None, &state, &secrets, None, &bot, owner, false, false, true, None,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code(), neha::error::ErrorCode::InvalidArgument);
+        assert!(
+            error.message().contains("Provider is disabled"),
+            "the refusal names the disabled Provider: {error}"
+        );
+
+        // Re-enable the Provider and disable the Model instead.
+        {
+            let mut state = state.write().unwrap();
+            state.providers.get_mut(&provider).unwrap().enabled = None;
+            state.models.get_mut(&model).unwrap().overrides = Some(ModelOverrides {
+                enabled: Some(false),
+                ..ModelOverrides::default()
+            });
+        }
+        let error = resolve_run_model(
+            None, &state, &secrets, None, &bot, owner, false, false, true, None,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code(), neha::error::ErrorCode::InvalidArgument);
+        assert!(
+            error.message().contains("Model is disabled"),
+            "the refusal names the disabled Model: {error}"
+        );
     }
 }

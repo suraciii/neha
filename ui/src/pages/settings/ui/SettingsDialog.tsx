@@ -252,6 +252,17 @@ export interface SettingsDialogActions {
   onProvider: (input: CustomProviderInput) => Promise<boolean>;
   /** From createSettings().refreshProviderModels. */
   onRefresh: (provider: string) => Promise<boolean>;
+  /** From createSettings().editProvider. */
+  onProviderEdit?: (
+    provider: string,
+    changes: {
+      name?: string;
+      enabled?: boolean;
+      base_url?: string;
+      protocol?: ProviderProtocol;
+      metadata_vendor?: string;
+    },
+  ) => Promise<boolean>;
   /** From createSettings().replaceProviderKey. */
   onReplaceKey: (provider: string, apiKey: string) => Promise<boolean>;
   /** From createSettings().removeProvider. */
@@ -621,6 +632,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                   onProvider={props.actions.onProvider}
                   onRefresh={props.actions.onRefresh}
                   onReplaceKey={props.actions.onReplaceKey}
+                  onEdit={props.actions.onProviderEdit ?? (async () => false)}
                   onRemove={props.actions.onRemove}
                   onSet={props.actions.onSet}
                   onReset={props.actions.onResetModel}
@@ -643,6 +655,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                     busy={props.state.busy}
                     onConnect={props.actions.onConnect}
                     onProvider={props.actions.onProvider}
+                    onProviderEdit={props.actions.onProviderEdit}
                     onRefresh={props.actions.onRefresh}
                     onRefreshCatalog={props.actions.onRefreshCatalog}
                     onRefreshProviders={props.actions.onRefreshProviders}

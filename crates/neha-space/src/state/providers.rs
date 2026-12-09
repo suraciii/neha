@@ -158,6 +158,8 @@ pub(super) fn apply_added<S: StateAccess>(
             discovery_mode,
             owner: data.owner,
             scope,
+            name: None,
+            enabled: None,
         },
     );
     if data.owner.is_none() && data.default_model.is_some() {
@@ -183,6 +185,36 @@ pub(super) fn apply_added<S: StateAccess>(
         let view = recorded_model(model, data.provider, scope, protocol, default_id, source);
         state.insert_model(view.id, view);
     }
+    Ok(())
+}
+
+/// Applies a Provider's own fields. Every absent field stays as it was; an
+/// empty name or metadata vendor clears the value.
+pub(super) fn apply_updated<S: StateAccess>(
+    state: &mut S,
+    data: neha::record::ProviderUpdated,
+) -> Result<(), String> {
+    let Some(mut provider) = state.provider(&data.provider).cloned() else {
+        return Err("no such Provider".to_owned());
+    };
+    if let Some(name) = data.name {
+        provider.name = Some(name).filter(|name| !name.is_empty());
+    }
+    if let Some(enabled) = data.enabled {
+        // The absent shape is the enabled shape: a paused Provider alone
+        // carries `false`, so an untouched list keeps its old wire shape.
+        provider.enabled = (!enabled).then_some(false);
+    }
+    if let Some(base_url) = data.base_url {
+        provider.base_url = base_url;
+    }
+    if let Some(protocol) = data.protocol {
+        provider.protocol = protocol;
+    }
+    if let Some(metadata_vendor) = data.metadata_vendor {
+        provider.metadata_vendor = Some(metadata_vendor).filter(|vendor| !vendor.is_empty());
+    }
+    state.insert_provider(data.provider, provider);
     Ok(())
 }
 

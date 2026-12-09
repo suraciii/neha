@@ -1100,8 +1100,8 @@ async fn a_provider_write_waits_for_the_bot_selection_lock() {
     );
     drop(decisions);
 
-    // The add then records: its non-thinking Model becomes the default while
-    // Scout keeps `high`. The mismatch surfaces at the next request, not here.
+    // The add then records: the existing default stays where it was, and
+    // Scout keeps `high`.
     let (_, added) = added.await.unwrap().expect("the Provider add succeeds");
     assert_eq!(added["models"][0]["name"], json!("plain"));
     let models = command(&mut socket, Id::new(), CommandCall::ModelList).await;
@@ -1111,7 +1111,11 @@ async fn a_provider_write_waits_for_the_bot_selection_lock() {
         .iter()
         .find(|model| model["is_default"] == json!(true))
         .unwrap();
-    assert_eq!(default["name"], json!("plain"), "the default moved");
+    assert_eq!(
+        default["name"],
+        json!("thinker"),
+        "connecting moved the default"
+    );
 
     bot_socket.close(None).await.unwrap();
     socket.close(None).await.unwrap();
@@ -1180,7 +1184,14 @@ async fn a_provider_add_leaves_a_stranded_bot_to_its_next_request() {
         discover: false,
         personal: false,
     });
-    command(&mut socket, Id::new(), plain).await;
+    let added = command(&mut socket, Id::new(), plain).await;
+    let plain_id: Id = serde_json::from_value(added["models"][0]["id"].clone()).unwrap();
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ModelDefault { model: plain_id },
+    )
+    .await;
     let models = command(&mut socket, Id::new(), CommandCall::ModelList).await;
     let default = models
         .as_array()
@@ -1542,13 +1553,20 @@ async fn a_provider_discovers_and_refreshes_its_models() {
 
     // Refreshing a Provider that is not the Space default must not take
     // the default away from the Provider that holds it.
-    command(
+    let added = command(
         &mut socket,
         Id::new(),
         provider_add_models(
             format!("http://{addr}/v1"),
             vec![model_spec("other", false, true, Vec::new())],
         ),
+    )
+    .await;
+    let other: Id = serde_json::from_value(added["models"][0]["id"].clone()).unwrap();
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ModelDefault { model: other },
     )
     .await;
     command(

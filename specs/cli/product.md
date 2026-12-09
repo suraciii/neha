@@ -179,6 +179,10 @@ The preview writes nothing, enters no `command_log`, and neither saves nor logs 
 
 A Model whose name is unchanged keeps its identity and overrides. A removed Model is retired.
 
+`neha provider enable <provider>` and `neha provider disable <provider>` resume or pause a Provider. A paused Provider keeps its Models and key, and a Run that would use one fails with that reason. The Provider holding the Space default Model cannot be paused.
+
+`neha provider edit <provider> [--name <name>] [--base-url <url>] [--protocol <protocol>] [--metadata-vendor <vendor>]` changes only the fields it names. An empty `--name` or `--metadata-vendor` clears it.
+
 `neha provider list` prints each Provider's identifier, vendor, protocol, and address.
 
 `neha provider remove <provider>` removes the Provider, its Models, and its saved key. A Bot that chose one of its Models keeps that choice and fails on its next Run with the reason.
@@ -206,6 +210,8 @@ An ambiguous name is refused with the candidate Model identifiers. A name no Mod
 Only an Admin sets the default, and every Bot without its own Model uses it.
 
 Every Model command that accepts `<name-or-id>` uses the same exact-name resolution and ambiguity errors.
+
+`neha model enable <name-or-id>` and `neha model disable <name-or-id>` resume or pause a Model. A paused Model leaves Settings pickers, and a Run that would use it fails with that reason. The default Model cannot be paused.
 
 `neha model set <name-or-id>` changes only the fields it names:
 

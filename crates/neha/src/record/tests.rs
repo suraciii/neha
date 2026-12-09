@@ -1097,6 +1097,51 @@ fn an_old_model_data_is_still_tool_capable() {
 }
 
 #[test]
+fn a_provider_update_decodes_its_fields_and_is_an_authority_event() {
+    let provider = Id::new();
+    let owner = Id::new();
+    let value = serde_json::json!({
+        "provider": provider,
+        "owner": owner,
+        "name": "Atlas",
+        "enabled": false,
+        "base_url": "http://127.0.0.1:9000/v2",
+        "protocol": "openai_responses",
+        "metadata_vendor": "openai",
+    });
+    let EventData::ProviderUpdated(update) = EventKind::ProviderUpdated.decode(&value).unwrap()
+    else {
+        panic!("the event decodes as ProviderUpdated");
+    };
+    assert_eq!(update.provider, provider);
+    assert_eq!(update.owner, Some(owner));
+    assert_eq!(update.name.as_deref(), Some("Atlas"));
+    assert_eq!(update.enabled, Some(false));
+    assert_eq!(update.base_url.as_deref(), Some("http://127.0.0.1:9000/v2"));
+    assert_eq!(update.protocol.as_deref(), Some("openai_responses"));
+    assert_eq!(update.metadata_vendor.as_deref(), Some("openai"));
+
+    // Each field is optional: an update may name only what changed.
+    let EventData::ProviderUpdated(minimal) = EventKind::ProviderUpdated
+        .decode(&serde_json::json!({"provider": provider}))
+        .unwrap()
+    else {
+        panic!("the minimal event decodes as ProviderUpdated");
+    };
+    assert_eq!(minimal.owner, None);
+    assert_eq!(minimal.name, None);
+    assert_eq!(minimal.enabled, None);
+
+    // The kind is part of the published vocabulary and decides authority.
+    assert_eq!(EventKind::ProviderUpdated.as_str(), "neha.provider.updated");
+    assert_eq!(EventKind::ProviderUpdated.class(), EventClass::Authority);
+
+    let mut with_unknown = value;
+    with_unknown["invented"] = serde_json::json!(true);
+    assert!(EventKind::ProviderUpdated.decode(&with_unknown).is_err());
+}
+
+#[test]
 fn an_unknown_kind_is_rejected() {
     assert!("neha.future.thing".parse::<EventKind>().is_err());
 }

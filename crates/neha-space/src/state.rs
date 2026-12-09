@@ -118,6 +118,12 @@ pub struct ProviderView {
     /// A catalog vendor whose metadata its custom Models inherit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metadata_vendor: Option<String>,
+    /// The friendly name an Admin gave it, when one is set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Whether the Provider is paused. Absent means enabled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
     /// How it learned its Models.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub discovery_mode: Option<neha::surface::ProviderDiscoveryMode>,
@@ -2567,6 +2573,7 @@ pub(crate) fn apply_event<S: StateAccess>(state: &mut S, event: &Event) -> Resul
             }
             EventData::UserTransferred(data) => users::apply_transferred(state, event, data)?,
             EventData::ProviderAdded(data) => providers::apply_added(state, data)?,
+            EventData::ProviderUpdated(data) => providers::apply_updated(state, data)?,
             EventData::ProviderKeyReplaced(data) => providers::apply_key_replaced(state, data)?,
             EventData::BotCreated(data) => bots::apply_created(state, event, data)?,
             EventData::BotMoved(data) => bots::apply_moved(state, data)?,

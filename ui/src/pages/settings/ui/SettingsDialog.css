@@ -479,6 +479,55 @@
     background: var(--success);
   }
 
+  .provider-card__state.is-paused .dot {
+    background: var(--ink-4);
+  }
+
+  .provider-card.is-paused .provider-card__name {
+    color: var(--ink-3);
+  }
+
+  /* The section is a grid; without a shrinkable track a long Model name or
+     Provider address sizes the whole column to its max-content width. */
+  .settings-models {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .model-filter {
+    display: flex;
+    gap: 6px;
+    margin: 0;
+    padding: 0;
+    border: 0;
+  }
+
+  .model-row.is-disabled .model-row__text {
+    opacity: 0.55;
+  }
+
+  .model-row__enable {
+    display: inline-flex;
+    min-height: 32px;
+    align-items: center;
+    gap: 6px;
+    padding: 0 6px;
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    cursor: pointer;
+  }
+
+  .model-row__enable input {
+    width: 16px;
+    height: 16px;
+    margin: 0;
+    accent-color: var(--accent);
+    cursor: inherit;
+  }
+
+  .model-row__enable input:disabled {
+    cursor: not-allowed;
+  }
+
   .provider-card__actions {
     display: flex;
     flex: none;
@@ -1395,6 +1444,32 @@
   }
 
   @media (max-width: 560px) {
+    /* The row keeps the switch's name for assistive technology only; the
+       visible label would crowd the actions on a phone. */
+    .model-row__enable span {
+      display: none;
+    }
+
+    /* Model actions move to their own line so the default action and the
+       gear stay inside the card. The Provider's wordy expand action becomes
+       its chevron alone, with the same accessible name. */
+    .model-row {
+      flex-wrap: wrap;
+    }
+
+    .model-row__text {
+      flex-basis: 100%;
+    }
+
+    .model-row__actions {
+      width: 100%;
+      justify-content: flex-start;
+    }
+
+    .provider-card__expand span {
+      display: none;
+    }
+
     /* A Provider card on a phone keeps its name on one line and lets the
        actions take the room they need, rather than wrapping the address. */
     .provider-card__head {

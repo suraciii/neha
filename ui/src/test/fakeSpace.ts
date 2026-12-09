@@ -4753,6 +4753,7 @@ export class FakeCommands {
           | "model_reset"
           | "model_set"
           | "provider_preview"
+          | "provider_edit"
           | "control_release"
           | "vault_set"
           | "subagent_show"

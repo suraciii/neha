@@ -39,6 +39,10 @@ export default function PersonalModelsSection(props: {
   onProvider: (input: CustomProviderInput) => Promise<boolean>;
   onRefresh: (provider: string) => Promise<boolean>;
   onReplaceKey: (provider: string, apiKey: string) => Promise<boolean>;
+  onEdit: (
+    provider: string,
+    changes: { enabled?: boolean; name?: string; base_url?: string; protocol?: ProviderProtocol },
+  ) => Promise<boolean>;
   onRemove: (provider: string) => Promise<boolean>;
   onSet: (model: string, overrides: ModelOverrides) => Promise<boolean>;
   onReset: (model: string, fields: ModelOverrideField[]) => Promise<boolean>;
@@ -140,6 +144,7 @@ export default function PersonalModelsSection(props: {
                   onRemove={remove}
                   onRefresh={refresh}
                   onReplaceKey={props.onReplaceKey}
+                  onEdit={props.onEdit}
                   onSet={props.onSet}
                   onReset={props.onReset}
                 />

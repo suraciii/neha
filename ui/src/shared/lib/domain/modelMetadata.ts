@@ -46,7 +46,10 @@ export function modelFieldSource(
   vendor: string | null | undefined,
   field: ModelOverrideField,
 ): FieldSource {
-  const recorded = model.field_sources?.[field];
+  if (field === "enabled") {
+    return model.overrides?.enabled === false ? "custom" : "fallback";
+  }
+  const recorded = model.field_sources?.[field as keyof typeof model.field_sources];
   if (recorded === "legacy") return "custom";
   if (
     recorded === "catalog" ||

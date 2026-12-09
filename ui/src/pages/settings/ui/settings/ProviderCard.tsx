@@ -5,22 +5,22 @@ import type {
   ModelOverrideField,
   ModelOverrides,
   Provider,
+  ProviderProtocol,
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import { providerDisplayName } from "@/shared/lib/modelPresentation";
+import { providerDisplayName, providerEnabled } from "@/shared/lib/modelPresentation";
 import ActionMenu from "@/shared/ui/ActionMenu";
 import Icon from "@/shared/ui/Icon";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import ProviderMark from "@/shared/ui/ProviderMark";
 import ModelRow from "./ModelRow";
 
-// A Provider's state in the connected list. PR-1 has no pause control yet, so a
-// connected Provider states the one status it has.
-function ProviderStatus() {
+// A Provider's state in the connected list: available, or paused by an Admin.
+function ProviderStatus(props: { enabled: boolean }) {
   return (
-    <span class="provider-card__state">
+    <span class={props.enabled ? "provider-card__state" : "provider-card__state is-paused"}>
       <span class="dot" aria-hidden="true" />
-      {t("settings.providers.configured")}
+      {props.enabled ? t("settings.providers.configured") : t("settings.providers.paused")}
     </span>
   );
 }
@@ -40,6 +40,10 @@ export default function ProviderCard(props: {
   onRemove: (provider: string) => Promise<unknown>;
   onRefresh: (provider: string) => Promise<unknown>;
   onReplaceKey: (provider: string, apiKey: string) => Promise<boolean>;
+  onEdit: (
+    provider: string,
+    changes: { enabled?: boolean; name?: string; base_url?: string; protocol?: ProviderProtocol },
+  ) => Promise<boolean>;
   onSet: (model: string, overrides: ModelOverrides) => Promise<boolean>;
   onReset: (model: string, fields: ModelOverrideField[]) => Promise<boolean>;
   onDefault?: (model: string) => Promise<boolean>;
@@ -51,10 +55,14 @@ export default function ProviderCard(props: {
   // A disabled Personal Provider may still be removed, but not edited or
   // refreshed until an Admin allows Personal Providers again.
   maintain?: boolean;
+  // The number of Models the Provider holds, before the reader's filter.
+  total?: number;
 }) {
   const [query, setQuery] = createSignal("");
   const [replacing, setReplacing] = createSignal(false);
   const [replacement, setReplacement] = createSignal("");
+  const [renaming, setRenaming] = createSignal(false);
+  const [rename, setRename] = createSignal("");
   // A key draft belongs to the permission that opened it. When the Space stops
   // allowing Personal Provider maintenance, the draft goes with the form.
   createEffect(
@@ -63,10 +71,14 @@ export default function ProviderCard(props: {
       if (maintain === false) {
         setReplacing(false);
         setReplacement("");
+        setRenaming(false);
+        setRename("");
       }
     },
   );
   const name = () => providerDisplayName(props.provider, props.vendors);
+  const enabled = () => providerEnabled(props.provider);
+  const total = () => props.total ?? props.models.length;
   const models = () => props.models;
   const shown = () => {
     const needle = query().trim().toLowerCase();
@@ -78,6 +90,15 @@ export default function ProviderCard(props: {
     );
   };
 
+  async function renameProvider() {
+    const next = rename().trim();
+    if (props.busy || next === "") return;
+    if (await props.onEdit(props.provider.id, { name: next })) {
+      setRenaming(false);
+      setRename("");
+    }
+  }
+
   async function replaceKey() {
     if (props.busy || replacement().trim() === "") return;
     if (await props.onReplaceKey(props.provider.id, replacement().trim())) {
@@ -87,15 +108,19 @@ export default function ProviderCard(props: {
   }
 
   return (
-    <article class={props.open ? "provider-card is-open" : "provider-card"}>
+    <article
+      class={["provider-card", props.open ? "is-open" : "", enabled() ? "" : "is-paused"]
+        .filter(Boolean)
+        .join(" ")}
+    >
       <header class="provider-card__head">
         <ProviderMark name={name()} />
         <div class="provider-card__identity">
           <h3 class="provider-card__name">{name()}</h3>
           <p class="provider-card__meta">
-            <ProviderStatus />
+            <ProviderStatus enabled={enabled()} />
             <span aria-hidden="true">·</span>
-            <span>{t("settings.models.providerModels", { count: models().length })}</span>
+            <span>{t("settings.models.providerModels", { count: total() })}</span>
           </p>
         </div>
         <div class="provider-card__actions">
@@ -104,12 +129,17 @@ export default function ProviderCard(props: {
             fallback={
               <>
                 <button
-                  class="row-action"
+                  class="row-action provider-card__expand"
                   type="button"
                   aria-expanded={props.open ? "true" : "false"}
+                  aria-label={
+                    props.open ? t("settings.models.collapse") : t("settings.models.group")
+                  }
                   onClick={() => props.onToggle(!props.open)}
                 >
-                  {props.open ? t("settings.models.collapse") : t("settings.models.group")}
+                  <span>
+                    {props.open ? t("settings.models.collapse") : t("settings.models.group")}
+                  </span>
                   <Icon name={props.open ? "chevron-up" : "chevron-down"} size="sm" />
                 </button>
                 <Show when={props.admin}>
@@ -130,6 +160,16 @@ export default function ProviderCard(props: {
                               },
                             },
                             {
+                              label: t("settings.providers.rename"),
+                              icon: "edit" as const,
+                              disabled: props.busy,
+                              onSelect: () => {
+                                props.onToggle(true);
+                                setRename(props.provider.name ?? "");
+                                setRenaming(true);
+                              },
+                            },
+                            {
                               label: t("settings.providers.replace"),
                               icon: "key" as const,
                               disabled: props.busy,
@@ -137,6 +177,15 @@ export default function ProviderCard(props: {
                                 props.onToggle(true);
                                 setReplacing(true);
                               },
+                            },
+                            {
+                              label: enabled()
+                                ? t("settings.providers.pause")
+                                : t("settings.providers.enable"),
+                              icon: enabled() ? ("pause" as const) : ("play" as const),
+                              disabled: props.busy,
+                              onSelect: () =>
+                                void props.onEdit(props.provider.id, { enabled: !enabled() }),
                             },
                           ]),
                       {
@@ -171,6 +220,44 @@ export default function ProviderCard(props: {
 
       <Show when={props.open}>
         <div class="provider-card__body">
+          <Show when={renaming() && props.maintain !== false}>
+            <form
+              class="provider-replace"
+              onSubmit={(event) => {
+                event.preventDefault();
+                void renameProvider();
+              }}
+            >
+              <input
+                class="input"
+                name="provider_name"
+                type="text"
+                autocomplete="off"
+                aria-label={t("settings.providers.rename.label")}
+                placeholder={t("settings.providers.rename.placeholder")}
+                value={rename()}
+                onInput={(event) => setRename(event.currentTarget.value)}
+              />
+              <button
+                class="btn btn--quiet"
+                type="button"
+                onClick={() => {
+                  setRenaming(false);
+                  setRename("");
+                }}
+              >
+                {t("common.cancel")}
+              </button>
+              <button
+                class="btn btn--primary"
+                type="submit"
+                disabled={props.busy || rename().trim() === ""}
+              >
+                {props.busy ? t("common.working") : t("common.save")}
+              </button>
+            </form>
+          </Show>
+
           <Show when={replacing() && props.maintain !== false}>
             <form
               class="provider-replace"

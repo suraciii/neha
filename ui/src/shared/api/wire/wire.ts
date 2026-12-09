@@ -280,7 +280,11 @@ export type {
   VaultUpdate,
 };
 
-export type Provider = Omit<ProviderView, "scope"> & { scope?: ProviderScope };
+export type Provider = Omit<ProviderView, "scope" | "enabled"> & {
+  scope?: ProviderScope;
+  // Records and fixtures written before the enabled field read as enabled.
+  enabled?: boolean;
+};
 export type Model = Omit<ModelView, "scope"> & { scope?: ProviderScope };
 export type BotUsage = Omit<
   WireBotUsage,

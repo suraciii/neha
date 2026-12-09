@@ -202,8 +202,8 @@ use provider_metadata::{
     provider_preview, provider_refresh,
 };
 use providers::{
-    catalog_list, catalog_refresh, catalog_status, model_default, model_list, provider_list,
-    provider_remove, provider_update,
+    catalog_list, catalog_refresh, catalog_status, model_default, model_list, provider_edit,
+    provider_list, provider_remove, provider_update,
 };
 use questions::question_decide;
 #[cfg(any(test, feature = "test-support"))]
@@ -586,6 +586,9 @@ pub async fn execute(
         }
         CommandCall::ProviderUpdate(arguments) => {
             provider_update(context, account, command_id, fingerprint, arguments).await
+        }
+        CommandCall::ProviderEdit(arguments) => {
+            provider_edit(context, account, command_id, fingerprint, arguments).await
         }
         CommandCall::ProviderRemove { provider } => {
             provider_remove(context, account, command_id, fingerprint, provider).await

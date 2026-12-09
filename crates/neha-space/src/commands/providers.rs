@@ -10,7 +10,8 @@ use std::sync::Arc;
 use neha::id::Id;
 use neha::record::{Author, EventDraft, EventKind};
 use neha::surface::{
-    ProviderProtocol, ProviderUpdate, Thinking, ThinkingApi, ThinkingLevel, ThinkingOption,
+    ProviderEdit, ProviderProtocol, ProviderUpdate, Thinking, ThinkingApi, ThinkingLevel,
+    ThinkingOption,
 };
 use serde_json::{Value, json};
 
@@ -21,9 +22,12 @@ use crate::store::{AppendRequest, CommandRecord, QuotaPolicyWrite};
 
 use super::provider_metadata::{ensure_event_fits, recorded_model_view};
 use super::{
-    CommandContext, Outcome, append_request, append_with_secrets, ensure_primary_bot, existing,
-    existing_outcome, json_error, recorded_outcome, store_error,
+    CommandContext, Outcome, append, append_request, append_with_secrets, ensure_primary_bot,
+    existing, existing_outcome, json_error, recorded_outcome, store_error,
 };
+
+/// The longest Provider name an Admin may set, in UTF-8 bytes.
+const MAX_PROVIDER_NAME_BYTES: usize = 80;
 
 /// Checks whether `account` may modify `provider` (`owner` for Personal, Admin for Space).
 ///
@@ -356,6 +360,119 @@ pub(super) async fn provider_update(
         return recorded_outcome(context.store, command_id).await;
     }
 
+    Ok(Outcome {
+        committed: appended.events.last().map(|event| event.seq),
+        result,
+        queued: Vec::new(),
+        events: appended.events,
+    })
+}
+
+/// Changes a Provider's own fields. The key has its own command, so an edit
+/// never spends or rewrites it.
+pub(super) async fn provider_edit(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: String,
+    arguments: ProviderEdit,
+) -> Result<Outcome, ApiError> {
+    if let Some(record) = existing(context.store, command_id, &fingerprint).await? {
+        check_provider_replay_access(&record, account)?;
+        return existing_outcome(context.store, command_id, record).await;
+    }
+    let _provider_write = context.provider_writes.lock().await;
+    if let Some(record) = existing(context.store, command_id, &fingerprint).await? {
+        check_provider_replay_access(&record, account)?;
+        return existing_outcome(context.store, command_id, record).await;
+    }
+    if arguments.name.is_none()
+        && arguments.enabled.is_none()
+        && arguments.base_url.is_none()
+        && arguments.protocol.is_none()
+        && arguments.metadata_vendor.is_none()
+    {
+        return Err(ApiError::invalid_argument(
+            "a Provider edit changes no field",
+        ));
+    }
+    let owner = {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let provider = state
+            .providers
+            .get(&arguments.provider)
+            .ok_or_else(|| ApiError::not_found("no such Provider"))?;
+        require_provider_write_access(&state, provider, account, "changes a Provider", false)?;
+        if arguments.enabled == Some(false)
+            && state
+                .default_model()
+                .is_some_and(|model| model.provider == arguments.provider)
+        {
+            return Err(ApiError::invalid_argument(
+                "the Provider that holds the Space's default Model cannot be disabled; choose another default first",
+            ));
+        }
+        provider.owner
+    };
+    if let Some(name) = &arguments.name
+        && name.len() > MAX_PROVIDER_NAME_BYTES
+    {
+        return Err(ApiError::invalid_argument("a Provider name is too long"));
+    }
+    if let Some(base_url) = &arguments.base_url {
+        let base_url = base_url.trim();
+        if base_url.is_empty()
+            || base_url.split_whitespace().count() != 1
+            || !(base_url.starts_with("http://") || base_url.starts_with("https://"))
+        {
+            return Err(ApiError::invalid_argument(
+                "a Provider address must be one http or https URL",
+            ));
+        }
+    }
+    let mut data = json!({"provider": arguments.provider});
+    if let Some(name) = &arguments.name {
+        data["name"] = json!(name.trim());
+    }
+    if let Some(enabled) = arguments.enabled {
+        data["enabled"] = json!(enabled);
+    }
+    if let Some(base_url) = &arguments.base_url {
+        data["base_url"] = json!(base_url.trim());
+    }
+    if let Some(protocol) = arguments.protocol {
+        data["protocol"] = serde_json::to_value(protocol).unwrap_or(Value::Null);
+    }
+    if let Some(metadata_vendor) = &arguments.metadata_vendor {
+        data["metadata_vendor"] = json!(metadata_vendor.trim());
+    }
+    if let Some(owner) = owner {
+        data["owner"] = json!(owner);
+    }
+    ensure_event_fits(&data)?;
+    let mut result = data.clone();
+    result["scope"] = json!(if owner.is_some() { "personal" } else { "space" });
+    let _commit = context.provider_commit.lock().await;
+    let appended = append(
+        context.store,
+        context.state,
+        command_id,
+        fingerprint,
+        vec![EventDraft::new(
+            EventKind::ProviderUpdated,
+            Author::User(account.id),
+            data,
+        )],
+        Some(result.clone()),
+        None,
+    )
+    .await?;
+    if appended.existing {
+        return recorded_outcome(context.store, command_id).await;
+    }
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),
         result,

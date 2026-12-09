@@ -725,6 +725,7 @@ fn legacy_overrides(model: &ModelSpec, protocol: ProviderProtocol) -> ModelOverr
         tools: Some(model.tools),
         thinking,
         pricing: None,
+        enabled: None,
     }
 }
 
@@ -786,6 +787,13 @@ async fn record_provider(
     } else {
         ProviderScope::Space
     };
+    // Connecting a Provider never replaces a Space default that already
+    // exists: the Admin chooses a new default from the Model list instead.
+    let has_default = context
+        .state
+        .read()
+        .map(|state| state.default_model().is_some())
+        .unwrap_or(false);
     let entries: Vec<(ModelView, Value)> = plan
         .models
         .iter()
@@ -794,7 +802,7 @@ async fn record_provider(
             (view.clone(), recorded_model_view(&view))
         })
         .collect();
-    let (default_model, default_model_name, thinking) = if owner.is_some() {
+    let (default_model, default_model_name, thinking) = if owner.is_some() || has_default {
         (Value::Null, None, None)
     } else {
         let default_index = plan
@@ -1319,13 +1327,19 @@ fn merge_overrides(base: &ModelOverrides, patch: &ModelOverrides) -> ModelOverri
         tools: patch.tools.or(base.tools),
         thinking: patch.thinking.clone().or_else(|| base.thinking.clone()),
         pricing: patch.pricing.clone().or_else(|| base.pricing.clone()),
+        enabled: patch.enabled.or(base.enabled),
     }
 }
 
 fn clear_overrides(base: &ModelOverrides, fields: &[ModelOverrideField]) -> ModelOverrides {
     let mut next = base.clone();
     if fields.is_empty() {
-        return ModelOverrides::default();
+        // Restoring a Model's inherited fields does not undo a pause: the row
+        // switch owns that state, and the reset names only resolved fields.
+        return ModelOverrides {
+            enabled: base.enabled,
+            ..ModelOverrides::default()
+        };
     }
     for field in fields {
         match field {
@@ -1335,6 +1349,7 @@ fn clear_overrides(base: &ModelOverrides, fields: &[ModelOverrideField]) -> Mode
             ModelOverrideField::Tools => next.tools = None,
             ModelOverrideField::Thinking => next.thinking = None,
             ModelOverrideField::Pricing => next.pricing = None,
+            ModelOverrideField::Enabled => next.enabled = None,
         }
     }
     next
@@ -1411,6 +1426,7 @@ fn reset_legacy_fields(
                     .to_owned(),
                 );
             }
+            ModelOverrideField::Enabled => {}
         }
     }
 }
@@ -1541,6 +1557,11 @@ async fn edit_model(
             Edit::Set(patch) => merge_overrides(&base, patch),
             Edit::Reset(fields) => clear_overrides(&base, fields),
         };
+        if overrides.enabled == Some(false) && selected.is_default {
+            return Err(ApiError::invalid_argument(
+                "the Space's default Model cannot be disabled; choose another default first",
+            ));
+        }
         let mut resolved = resolve_edit(
             &selected,
             &provider_view,

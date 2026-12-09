@@ -80,6 +80,9 @@ event_kinds! {
         ProviderAdded => "neha.provider.added",
         /// The Admin refreshed a Provider's Models or chose their default.
         ProviderModelsUpdated => "neha.provider.models_updated",
+        /// The Admin changed a Provider's name, address, protocol, metadata
+        /// vendor, or enabled state.
+        ProviderUpdated => "neha.provider.updated",
         /// The Admin replaced a Provider's API key.
         ProviderKeyReplaced => "neha.provider.key_replaced",
         /// The Admin removed a Provider and its Models.

@@ -17,9 +17,10 @@ import type {
   ThinkingLevel,
 } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
-import { providerDisplayName } from "@/shared/lib/modelPresentation";
+import { modelEnabled, providerDisplayName, providerEnabled } from "@/shared/lib/modelPresentation";
 import { formatMicroUsd } from "@/shared/lib/usage";
 import Button from "@/shared/ui/Button";
+import FilterChip from "@/shared/ui/FilterChip";
 import Icon from "@/shared/ui/Icon";
 import ModelCaps from "@/shared/ui/ModelCaps";
 import Popover from "@/shared/ui/Popover";
@@ -75,6 +76,16 @@ export interface ModelSectionProps {
   onProvider: (input: CustomProviderInput) => Promise<boolean>;
   onRefresh: (provider: string) => Promise<boolean>;
   onReplaceKey: (provider: string, apiKey: string) => Promise<boolean>;
+  onProviderEdit?: (
+    provider: string,
+    changes: {
+      enabled?: boolean;
+      name?: string;
+      base_url?: string;
+      protocol?: ProviderProtocol;
+      metadata_vendor?: string;
+    },
+  ) => Promise<boolean>;
   onRemove: (provider: string) => Promise<boolean>;
   onDefault: (model: string) => Promise<boolean>;
   onSet: (model: string, overrides: ModelOverrides) => Promise<boolean>;
@@ -93,6 +104,8 @@ export interface ModelSectionProps {
 
 export default function ModelSection(props: ModelSectionProps) {
   const { armedRemove, setArmedRemove } = props.state;
+  const [onlyEnabled, setOnlyEnabled] = createSignal(false);
+  const editProvider = props.onProviderEdit ?? (async () => false);
   // Where a new Provider comes from: null shows the quick grid, "catalog" and
   // "custom" open the shared form with that choice already made.
   const [adding, setAdding] = createSignal<"catalog" | "custom" | null>(null);
@@ -183,12 +196,14 @@ export default function ModelSection(props: ModelSectionProps) {
     return spaceProviders()
       .concat(deploymentProviders())
       .flatMap((provider) => {
+        if (!providerEnabled(provider)) return [];
         const name = providerDisplayName(provider, props.vendors);
         const models = modelsOf(provider.id).filter(
           (model) =>
-            model.name.trim().toLowerCase().includes(needle) ||
-            (model.display_name ?? "").trim().toLowerCase().includes(needle) ||
-            name.trim().toLowerCase().includes(needle),
+            modelEnabled(model) &&
+            (model.name.trim().toLowerCase().includes(needle) ||
+              (model.display_name ?? "").trim().toLowerCase().includes(needle) ||
+              name.trim().toLowerCase().includes(needle)),
         );
         return models.length === 0 ? [] : [{ name, models, vendor: provider.vendor }];
       });
@@ -439,7 +454,7 @@ export default function ModelSection(props: ModelSectionProps) {
                             name="default_model"
                             value={model.id}
                             checked={model.is_default}
-                            disabled={!model.tools || props.busy}
+                            disabled={!model.tools || !modelEnabled(model) || props.busy}
                             onChange={() => void makeDefault(model.id)}
                             onKeyDown={radioKeyDown}
                           />
@@ -530,12 +545,25 @@ export default function ModelSection(props: ModelSectionProps) {
       </div>
 
       <Show when={spaceProviders().length > 0}>
+        <fieldset class="model-filter" aria-label={t("settings.models.filter")}>
+          <FilterChip active={!onlyEnabled()} onClick={() => setOnlyEnabled(false)}>
+            {t("settings.models.filter.all")}
+          </FilterChip>
+          <FilterChip active={onlyEnabled()} onClick={() => setOnlyEnabled(true)}>
+            {t("settings.models.filter.enabled")}
+          </FilterChip>
+        </fieldset>
         <div class="provider-cards">
           <For each={spaceProviders()}>
             {(provider) => (
               <ProviderCard
                 provider={provider}
-                models={modelsOf(provider.id)}
+                models={
+                  onlyEnabled()
+                    ? modelsOf(provider.id).filter((model) => modelEnabled(model))
+                    : modelsOf(provider.id)
+                }
+                total={modelsOf(provider.id).length}
                 vendors={props.vendors}
                 admin={props.admin}
                 busy={props.busy}
@@ -547,6 +575,7 @@ export default function ModelSection(props: ModelSectionProps) {
                 onRemove={remove}
                 onRefresh={refresh}
                 onReplaceKey={props.onReplaceKey}
+                onEdit={editProvider}
                 onSet={props.onSet}
                 onReset={props.onReset}
                 onDefault={props.onDefault}

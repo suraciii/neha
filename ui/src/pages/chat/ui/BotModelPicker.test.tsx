@@ -47,6 +47,7 @@ function model(
     images?: boolean;
     pricing?: Model["pricing"];
     scope?: Model["scope"];
+    enabled?: boolean;
   } = {},
 ): Model {
   return {
@@ -66,6 +67,7 @@ function model(
     thinking_levels: [],
     is_default: options.isDefault ?? false,
     pricing: options.pricing,
+    overrides: options.enabled === false ? { enabled: false } : undefined,
   };
 }
 
@@ -100,6 +102,8 @@ function renderPicker(
     variant?: "row" | "pill";
     onModel?: (model: string) => void;
     onThinking?: (thinking: string) => void;
+    models?: Model[];
+    providers?: Provider[];
   } = {},
 ) {
   const [modelId, setModelId] = createSignal(options.model ?? "");
@@ -112,8 +116,8 @@ function renderPicker(
     });
   const view = render(() => (
     <BotModelPicker
-      models={models}
-      providers={providers}
+      models={options.models ?? models}
+      providers={options.providers ?? providers}
       vendors={vendors}
       privateBot={options.privateBot}
       model={modelId()}
@@ -174,6 +178,18 @@ describe("BotModelPicker", () => {
     flush();
     expect(names()).toContain("Claude Sonnet 4");
     expect(names()).not.toContain("Local Model");
+  });
+
+  it("leaves paused Models and Providers out of the list", () => {
+    const paused = [...models, model("paused", "paused-model", "p1", { enabled: false })];
+    const off = providers.map((provider) =>
+      provider.id === "p2" ? { ...provider, enabled: false } : provider,
+    );
+    renderPicker({ models: paused, providers: off });
+    const surface = open();
+    expect(surface.textContent).toContain("Claude Sonnet 4");
+    expect(surface.textContent).not.toContain("paused-model");
+    expect(surface.textContent).not.toContain("Gateway Fast");
   });
 
   it("saves a Model at once and keeps the chooser open for its level", () => {

@@ -500,6 +500,28 @@ export function createSettings(deps: SettingsDeps) {
     }
   }
 
+  async function editProvider(
+    provider: string,
+    changes: {
+      name?: string;
+      enabled?: boolean;
+      base_url?: string;
+      protocol?: ProviderProtocol;
+      metadata_vendor?: string;
+    },
+  ): Promise<boolean> {
+    patch({ managing: true, manageError: null });
+    try {
+      await commands.command("provider_edit", { provider, ...changes });
+      await refreshProviders();
+      patch({ managing: false });
+      return true;
+    } catch (reason) {
+      patch({ manageError: reason, managing: false });
+      return false;
+    }
+  }
+
   async function replaceProviderKey(provider: string, apiKey: string): Promise<boolean> {
     patch({ managing: true, manageError: null });
     try {
@@ -1292,6 +1314,7 @@ export function createSettings(deps: SettingsDeps) {
     revokeComputer,
     connectVendor,
     connectProvider,
+    editProvider,
     replaceProviderKey,
     removeProvider,
     refreshProviderModels,

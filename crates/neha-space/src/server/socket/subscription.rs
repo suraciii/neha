@@ -657,6 +657,19 @@ pub(crate) fn project_event(
             }
         }
     }
+    if !capabilities.contains(neha::surface::PROVIDER_MANAGEMENT_CAPABILITY)
+        && matches!(
+            kind,
+            EventKind::ProviderAdded | EventKind::ProviderModelsUpdated
+        )
+        && let Some(models) = data.get_mut("models").and_then(Value::as_array_mut)
+    {
+        for model in models {
+            if let Some(overrides) = model.get_mut("overrides").and_then(Value::as_object_mut) {
+                overrides.remove("enabled");
+            }
+        }
+    }
     if !capabilities.contains(MODEL_METADATA_FIELDS_CAPABILITY)
         && matches!(
             kind,
@@ -2415,6 +2428,7 @@ fn kind_default_visibility(
         // Space Providers are every Member's; Personal Providers belong to
         // their owner alone (never broadcast to other Members or Admins).
         EventKind::ProviderAdded
+        | EventKind::ProviderUpdated
         | EventKind::ProviderModelsUpdated
         | EventKind::ProviderKeyReplaced
         | EventKind::ProviderRemoved => event.data.get("owner").is_none_or(Value::is_null),
@@ -2949,6 +2963,105 @@ mod tests {
         assert!(!visible_to(account, &personal, &view()));
     }
 
+    #[test]
+    fn provider_management_follows_the_readers_capability() {
+        let admin = Id::new();
+        let member = Id::new();
+        let provider = Id::new();
+        let model = Id::new();
+        // A client that predates Provider management still knows the Model
+        // metadata fields, so the `overrides` object reaches it.
+        let baseline: HashSet<String> = [
+            MODEL_METADATA_CAPABILITY.to_owned(),
+            MODEL_METADATA_FIELDS_CAPABILITY.to_owned(),
+        ]
+        .into_iter()
+        .collect();
+        let capable: HashSet<String> = baseline
+            .iter()
+            .cloned()
+            .chain([neha::surface::PROVIDER_MANAGEMENT_CAPABILITY.to_owned()])
+            .collect();
+
+        let models = json!([{
+            "id": model,
+            "name": "atlas",
+            "context_limit": 128_000,
+            "max_output": 8_192,
+            "reads_images": false,
+            "thinks": false,
+            "tools": true,
+            "thinking_levels": [],
+            "overrides": {"enabled": false, "context_limit": 4_096},
+        }]);
+        for kind in [EventKind::ProviderAdded, EventKind::ProviderModelsUpdated] {
+            let mut data = json!({
+                "provider": provider,
+                "protocol": "chat_completions",
+                "base_url": "http://127.0.0.1:9/v1",
+                "models": models.clone(),
+                "default_model": model,
+            });
+            if kind == EventKind::ProviderModelsUpdated {
+                data.as_object_mut().unwrap().remove("protocol");
+                data.as_object_mut().unwrap().remove("base_url");
+            }
+            let projected =
+                project_event(event(kind, Author::User(admin), data.clone()), &baseline);
+            let overrides = &projected.data["models"][0]["overrides"];
+            assert!(
+                overrides.get("enabled").is_none(),
+                "{kind:?} hides the enabled override from a reader without the capability"
+            );
+            assert_eq!(
+                overrides["context_limit"],
+                json!(4_096),
+                "{kind:?} keeps the other overrides"
+            );
+
+            let projected = project_event(event(kind, Author::User(admin), data), &capable);
+            assert_eq!(
+                projected.data["models"][0]["overrides"]["enabled"],
+                json!(false),
+                "{kind:?} delivers the enabled override to a capable reader"
+            );
+        }
+
+        // A Space Provider edit is every member's, and only a reader that
+        // named the capability receives it.
+        let space = event(
+            EventKind::ProviderUpdated,
+            Author::User(admin),
+            json!({"provider": provider, "name": "Atlas", "enabled": false}),
+        );
+        assert!(!admits(&baseline, EventKind::ProviderUpdated));
+        assert!(admits(&capable, EventKind::ProviderUpdated));
+        let view = view();
+        assert!(
+            event_for_account(member, space.clone(), &view, &baseline).is_none(),
+            "an older reader never receives a Provider edit"
+        );
+        let delivered = event_for_account(member, space, &view, &capable)
+            .expect("every member reads a Space Provider edit");
+        assert_eq!(delivered.data["name"], json!("Atlas"));
+        assert_eq!(delivered.data["enabled"], json!(false));
+
+        // A Personal Provider edit stays with its owner.
+        let personal = event(
+            EventKind::ProviderUpdated,
+            Author::User(admin),
+            json!({"provider": provider, "owner": admin, "enabled": false}),
+        );
+        assert!(
+            event_for_account(member, personal.clone(), &view, &capable).is_none(),
+            "another member never learns a Personal Provider edit"
+        );
+        assert!(
+            event_for_account(admin, personal, &view, &capable).is_some(),
+            "the owner reads their Personal Provider edit"
+        );
+    }
+
     struct Fixture {
         state: State,
         owner: Id,
@@ -3215,6 +3328,7 @@ mod tests {
             EventKind::SpaceQuotasUpdated,
             EventKind::ProviderAdded,
             EventKind::ProviderModelsUpdated,
+            EventKind::ProviderUpdated,
             EventKind::ProviderKeyReplaced,
             EventKind::ProviderRemoved,
             EventKind::BotCreated,
