@@ -1148,6 +1148,7 @@ impl SpaceServer {
             standing: Arc::clone(&self.standing),
             plane: Arc::clone(&self.plane),
             closed: Arc::clone(&self.closed),
+            worker: self.worker_runtime.clone(),
         }
     }
 

@@ -137,6 +137,29 @@ struct StartGates {
     second_created: Arc<tokio::sync::Notify>,
     reset_post_received: Arc<tokio::sync::Notify>,
     release_reset_post: Arc<tokio::sync::Notify>,
+    /// A start holds here before answering, keeping one Supervisor call in
+    /// flight while another event is served.
+    release_start: Arc<tokio::sync::Notify>,
+    start_blocks: Arc<std::sync::atomic::AtomicBool>,
+    /// How many starts the Supervisor answered.
+    starts_answered: Arc<std::sync::atomic::AtomicUsize>,
+    /// A stop waits here before answering, to keep one Supervisor call in
+    /// flight while the manager reconciles the other Computers.
+    release_stop: Arc<tokio::sync::Notify>,
+    stop_blocks: Arc<std::sync::atomic::AtomicBool>,
+    stop_fails: Arc<std::sync::atomic::AtomicBool>,
+    /// How many stops the Supervisor answered.
+    stops_answered: Arc<std::sync::atomic::AtomicUsize>,
+    /// Computers whose create is refused, so a pass always retries it and the
+    /// test can see that a reconcile pass ran.
+    creates_failing: Arc<Mutex<std::collections::HashSet<String>>>,
+    /// A delete waits here before answering, keeping one Supervisor call in
+    /// flight while a manager pass queues behind the lifecycle lock.
+    release_delete: Arc<tokio::sync::Notify>,
+    delete_blocks: Arc<std::sync::atomic::AtomicBool>,
+    /// A released start answers with an error, so its outcome clears the
+    /// Worker's provisioning and the follow-up pass is observable.
+    start_fails: Arc<std::sync::atomic::AtomicBool>,
 }
 
 async fn fake_supervisor_with(
@@ -196,10 +219,22 @@ async fn fake_supervisor_with_reset(
         second_created: Arc::new(tokio::sync::Notify::new()),
         reset_post_received: Arc::new(tokio::sync::Notify::new()),
         release_reset_post: Arc::new(tokio::sync::Notify::new()),
+        release_start: Arc::new(tokio::sync::Notify::new()),
+        start_blocks: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        starts_answered: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        release_stop: Arc::new(tokio::sync::Notify::new()),
+        stop_blocks: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        stop_fails: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        stops_answered: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        creates_failing: Arc::new(Mutex::new(std::collections::HashSet::new())),
+        release_delete: Arc::new(tokio::sync::Notify::new()),
+        delete_blocks: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        start_fails: Arc::new(std::sync::atomic::AtomicBool::new(false)),
     };
     let gates_for_create = gates.clone();
     let gates_for_action = gates.clone();
     let gates_for_reset_post = gates.clone();
+    let gates_for_delete = gates.clone();
     let app = Router::new()
         .route(
             "/v1/workers",
@@ -209,6 +244,7 @@ async fn fake_supervisor_with_reset(
                     let creates = Arc::clone(&creates_for_create);
                     let gates = gates_for_create.clone();
                     async move {
+                        let computer = body["computer"].as_str().unwrap_or_default().to_owned();
                         recorded.lock().unwrap().push(Call {
                             path: "/v1/workers".to_owned(),
                             authorization: headers
@@ -233,7 +269,14 @@ async fn fake_supervisor_with_reset(
                         if create == 1 {
                             gates.second_created.notify_one();
                         }
-                        Json(json!({"container": "fake-worker"}))
+                        if gates.creates_failing.lock().unwrap().contains(&computer) {
+                            return (
+                                axum::http::StatusCode::BAD_GATEWAY,
+                                Json(json!({"error": "create refused"})),
+                            )
+                                .into_response();
+                        }
+                        Json(json!({"container": "fake-worker"})).into_response()
                     }
                 },
             ),
@@ -251,6 +294,19 @@ async fn fake_supervisor_with_reset(
                     let starts = Arc::clone(&starts_for_action);
                     let gates = gates_for_action.clone();
                     async move {
+                        // A stop records what the Supervisor had answered when
+                        // it arrived, so a test can check that a command stop
+                        // waited for an in-flight start.
+                        let query = if action == "stop" {
+                            format!(
+                                "start_answered={}",
+                                gates
+                                    .starts_answered
+                                    .load(std::sync::atomic::Ordering::SeqCst)
+                            )
+                        } else {
+                            uri.query().unwrap_or_default().to_owned()
+                        };
                         recorded.lock().unwrap().push(Call {
                             path: format!("/v1/workers/{computer}/{action}"),
                             authorization: headers
@@ -263,7 +319,7 @@ async fn fake_supervisor_with_reset(
                                 .and_then(|value| value.to_str().ok())
                                 .unwrap_or_default()
                                 .to_owned(),
-                            query: uri.query().unwrap_or_default().to_owned(),
+                            query,
                             body: None,
                         });
                         if action == "start"
@@ -273,6 +329,28 @@ async fn fake_supervisor_with_reset(
                             gates.first_start_received.notify_one();
                             gates.release_first_start.notified().await;
                             return axum::http::StatusCode::BAD_GATEWAY;
+                        }
+                        if action == "start" {
+                            if gates.start_blocks.load(std::sync::atomic::Ordering::SeqCst) {
+                                gates.release_start.notified().await;
+                            }
+                            gates
+                                .starts_answered
+                                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                            if gates.start_fails.load(std::sync::atomic::Ordering::SeqCst) {
+                                return axum::http::StatusCode::BAD_GATEWAY;
+                            }
+                        }
+                        if action == "stop" {
+                            if gates.stop_blocks.load(std::sync::atomic::Ordering::SeqCst) {
+                                gates.release_stop.notified().await;
+                            }
+                            gates
+                                .stops_answered
+                                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                            if gates.stop_fails.load(std::sync::atomic::Ordering::SeqCst) {
+                                return axum::http::StatusCode::BAD_GATEWAY;
+                            }
                         }
                         axum::http::StatusCode::NO_CONTENT
                     }
@@ -287,6 +365,7 @@ async fn fake_supervisor_with_reset(
                       headers: axum::http::HeaderMap| {
                     let recorded = Arc::clone(&deleted);
                     let delete_conflict = Arc::clone(&delete_conflict_for_delete);
+                    let gates = gates_for_delete.clone();
                     async move {
                         if reset_state == "invalid-then-complete-delete-conflict"
                             && !delete_conflict.swap(true, std::sync::atomic::Ordering::SeqCst)
@@ -308,6 +387,12 @@ async fn fake_supervisor_with_reset(
                             query: uri.query().unwrap_or_default().to_owned(),
                             body: None,
                         });
+                        if gates
+                            .delete_blocks
+                            .load(std::sync::atomic::Ordering::SeqCst)
+                        {
+                            gates.release_delete.notified().await;
+                        }
                         axum::http::StatusCode::NO_CONTENT
                     }
                 },
@@ -1436,23 +1521,27 @@ async fn the_manager_wakes_a_queued_run_after_reset_recovery() {
     .await;
     let run: Id = serde_json::from_value(sent["targets"][0]["run"].clone()).unwrap();
     assert_eq!(sent["targets"][0]["kind"], "queued");
-    assert!(
-        tokio::time::timeout(Duration::from_millis(150), next_device_frame(&mut device))
-            .await
-            .is_err(),
-        "the Run must not reach the Worker while reset is unresolved"
-    );
     let deadline = Instant::now() + Duration::from_secs(5);
-    while running.is_resetting_for_test(computer) {
-        assert!(
-            Instant::now() < deadline,
-            "the manager did not recover reset"
-        );
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    let frame = tokio::time::timeout(Duration::from_secs(5), next_device_frame(&mut device))
-        .await
-        .expect("the recovered reset wakes the queued Run");
+    // The Run may reach the Worker only once the reset mark is gone: the
+    // manager clears it before the wake that dispatches the Run. Check that
+    // order at the moment the frame arrives, rather than assuming the reset
+    // takes longer than a fixed sleep to settle.
+    let frame = loop {
+        match tokio::time::timeout(Duration::from_millis(20), next_device_frame(&mut device)).await
+        {
+            Ok(frame) => {
+                assert!(
+                    !running.is_resetting_for_test(computer),
+                    "the Run reached the Worker while its reset was unresolved"
+                );
+                break frame;
+            }
+            Err(_) => assert!(
+                Instant::now() < deadline,
+                "the recovered reset did not wake the queued Run"
+            ),
+        }
+    };
     assert!(matches!(
         frame,
         neha_computer::channel::HostFrame::Action { .. }
@@ -2340,6 +2429,994 @@ async fn an_idle_worker_stops_without_work() {
         0,
         "a stopped worker is not running"
     );
+
+    running.shutdown().await;
+}
+
+// ---- Event-driven scheduling ----
+
+/// A Hosted Computer view for a test that inserts one straight into the
+/// projection, as a record written by another process would replay.
+fn hosted_view(computer: Id, owner: Id, name: &str) -> neha_space::ComputerView {
+    neha_space::ComputerView {
+        id: computer,
+        owner,
+        kind: "hosted".to_owned(),
+        online: false,
+        workspace: format!("workspaces/{computer}"),
+        name: name.to_owned(),
+        sharing: neha::record::ComputerSharing::Shared,
+        space: false,
+        screen: false,
+        supports_local_viewing: false,
+        supports_local_control: false,
+        screen_viewers: None,
+        app_control: false,
+        permissions: vec![],
+        asleep: true,
+        starting: false,
+        supports_grants: true,
+        supports_full_access: true,
+        supports_cwd: true,
+        path_style: Default::default(),
+        sandboxed: None,
+    }
+}
+
+/// Signs the test Admin in and returns the account its Computers belong to.
+async fn owner_account(running: &neha_space::Running) -> Id {
+    let session = neha_space::test_support::server::sign_in(running, "Ada").await;
+    serde_json::from_value(session["account"]["id"].clone()).unwrap()
+}
+
+/// Returns the Space's worker manager, so a test can cause demand directly.
+fn worker_manager(running: &neha_space::Running) -> Arc<neha_space::workers::WorkerRuntime> {
+    let server = neha_space::test_support::server::server_for_test(running);
+    neha_space::test_support::server::worker_runtime(&server).expect("the Space runs workers")
+}
+
+/// Inserts one Hosted Computer into the projection the manager reads.
+fn insert_hosted_computer(running: &neha_space::Running, view: neha_space::ComputerView) {
+    running
+        .test_fields()
+        .state
+        .write()
+        .unwrap()
+        .computers
+        .insert(view.id, view);
+}
+
+/// The create calls the fake Supervisor recorded for one Computer.
+fn creates_for(calls: &Arc<Mutex<Vec<Call>>>, computer: Id) -> usize {
+    calls
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|call| {
+            call.path == "/v1/workers"
+                && call
+                    .body
+                    .as_ref()
+                    .is_some_and(|body| body["computer"] == json!(computer))
+        })
+        .count()
+}
+
+/// The calls the fake Supervisor recorded for one Computer's action.
+fn actions_for(calls: &Arc<Mutex<Vec<Call>>>, computer: Id, action: &str) -> usize {
+    let path = format!("/v1/workers/{computer}/{action}");
+    calls
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|call| call.path == path)
+        .count()
+}
+
+/// Waits for one Computer's create call and returns it.
+async fn wait_for_create(calls: &Arc<Mutex<Vec<Call>>>, computer: Id) -> Call {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Some(call) = calls.lock().unwrap().iter().find(|call| {
+            call.path == "/v1/workers"
+                && call
+                    .body
+                    .as_ref()
+                    .is_some_and(|body| body["computer"] == json!(computer))
+        }) {
+            return call.clone();
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the Space never asked its Supervisor to create {computer}"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// Waits until the fake Supervisor recorded `count` calls for one action.
+async fn wait_for_actions(calls: &Arc<Mutex<Vec<Call>>>, computer: Id, action: &str, count: usize) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while actions_for(calls, computer, action) < count {
+        assert!(
+            Instant::now() < deadline,
+            "the Space never asked its Supervisor to {action} {computer} {count} times"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// The delete calls the fake Supervisor recorded for one Computer.
+fn deletes_for(calls: &Arc<Mutex<Vec<Call>>>, computer: Id) -> usize {
+    let path = format!("/v1/workers/{computer}");
+    calls
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|call| call.path == path)
+        .count()
+}
+
+/// Waits until the fake Supervisor recorded `count` creates for one Computer.
+async fn wait_for_creates(calls: &Arc<Mutex<Vec<Call>>>, computer: Id, count: usize) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while creates_for(calls, computer) < count {
+        assert!(
+            Instant::now() < deadline,
+            "the Space never created {computer} {count} times"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// Waits until the fake Supervisor recorded `count` deletes for one Computer.
+async fn wait_for_deletes(calls: &Arc<Mutex<Vec<Call>>>, computer: Id, count: usize) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while deletes_for(calls, computer) < count {
+        assert!(
+            Instant::now() < deadline,
+            "the Space never deleted {computer} {count} times"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// Waits until the manager records one Worker phase.
+async fn wait_for_phase(
+    worker: &neha_space::workers::WorkerRuntime,
+    computer: Id,
+    phase: neha_space::workers::WorkerPhase,
+) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while worker.phase(computer) != phase {
+        assert!(
+            Instant::now() < deadline,
+            "the Worker stayed {:?} instead of {phase:?}",
+            worker.phase(computer)
+        );
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+}
+
+/// Releases every Supervisor call a test kept in flight.
+fn release_gated_calls(gates: &StartGates) {
+    gates
+        .stop_blocks
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    gates
+        .start_blocks
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    gates
+        .delete_blocks
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    // Wake the handlers already waiting, and keep one permit for a handler
+    // that read the gate just before it was cleared.
+    gates.release_stop.notify_waiters();
+    gates.release_stop.notify_one();
+    gates.release_start.notify_waiters();
+    gates.release_start.notify_one();
+    gates.release_delete.notify_waiters();
+    gates.release_delete.notify_one();
+}
+
+/// A Wake that arrives while another Computer's Supervisor call is in flight
+/// must not wait behind it: the manager serves events, not a fixed round.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_slow_request_does_not_delay_a_later_wake() {
+    let dir = tempfile::tempdir().unwrap();
+    let (supervisor, calls, _supervisor_task, gates) = fake_supervisor_with(false).await;
+    gates
+        .stop_blocks
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let running = start_with_worker_config(
+        worker_home(&dir),
+        0,
+        Some(WorkerConfig::for_test(
+            supervisor,
+            "supervisor-secret",
+            false,
+            Duration::ZERO,
+        )),
+    )
+    .await
+    .unwrap();
+    let owner = owner_account(&running).await;
+    let worker = worker_manager(&running);
+    let slow = Id::new();
+    insert_hosted_computer(&running, hosted_view(slow, owner, "Slow"));
+    worker.notify_demand();
+
+    // The idle Computer's stop reaches the Supervisor and stays in flight.
+    wait_for_actions(&calls, slow, "stop", 1).await;
+    assert_eq!(
+        gates
+            .stops_answered
+            .load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "the Supervisor answered the stop before the test released it"
+    );
+
+    // Only now does another Computer's Wake arrive. It must be served while
+    // the first Computer's Supervisor call is still held.
+    let woken = Id::new();
+    insert_hosted_computer(&running, hosted_view(woken, owner, "Woken"));
+    worker.wake(woken).await.unwrap();
+    wait_for_create(&calls, woken).await;
+    wait_for_actions(&calls, woken, "start", 1).await;
+    assert_eq!(
+        gates
+            .stops_answered
+            .load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "the Wake was served only after the slow Supervisor call finished"
+    );
+
+    release_gated_calls(&gates);
+    running.shutdown().await;
+}
+
+/// A running Worker whose channel is already up is healthy: consecutive ticks
+/// must not call `start` on it again.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_online_worker_is_not_started_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let (supervisor, calls, _supervisor_task, _gates) = fake_supervisor_with(false).await;
+    let running = start_with_worker_config(
+        worker_home(&dir),
+        0,
+        Some(WorkerConfig::for_test(
+            supervisor,
+            "supervisor-secret",
+            false,
+            Duration::from_secs(3600),
+        )),
+    )
+    .await
+    .unwrap();
+    let owner = owner_account(&running).await;
+    let worker = worker_manager(&running);
+    let computer = Id::new();
+    insert_hosted_computer(&running, hosted_view(computer, owner, "Healthy"));
+    worker.wake(computer).await.unwrap();
+    let created = wait_for_create(&calls, computer).await;
+    let token = created.body.as_ref().unwrap()["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut device = connect_worker_channel(&running, &token, computer).await;
+    wait_for_phase(&worker, computer, neha_space::workers::WorkerPhase::Awake).await;
+    let starts = actions_for(&calls, computer, "start");
+    assert_eq!(starts, 1, "the Worker was started once");
+
+    // A dropped and reconnected channel is two more ticks. The Worker is
+    // running but offline for a moment, then online again; neither tick may
+    // ask the Supervisor to start it.
+    device.close(None).await.ok();
+    wait_for_phase(
+        &worker,
+        computer,
+        neha_space::workers::WorkerPhase::Starting,
+    )
+    .await;
+    let mut device = connect_worker_channel(&running, &token, computer).await;
+    wait_for_phase(&worker, computer, neha_space::workers::WorkerPhase::Awake).await;
+    assert_eq!(
+        actions_for(&calls, computer, "start"),
+        starts,
+        "a healthy online Worker was started again"
+    );
+    assert_eq!(
+        creates_for(&calls, computer),
+        1,
+        "a healthy online Worker was created again"
+    );
+
+    device.close(None).await.ok();
+    running.shutdown().await;
+}
+
+/// A connected channel is demand the manager must read even while another
+/// Computer's Supervisor call is in flight.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_connected_channel_reaches_the_manager_while_a_request_is_in_flight() {
+    let dir = tempfile::tempdir().unwrap();
+    let (supervisor, calls, _supervisor_task, gates) = fake_supervisor_with(false).await;
+    gates
+        .stop_blocks
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let running = start_with_worker_config(
+        worker_home(&dir),
+        0,
+        Some(WorkerConfig::for_test(
+            supervisor,
+            "supervisor-secret",
+            false,
+            Duration::ZERO,
+        )),
+    )
+    .await
+    .unwrap();
+    let owner = owner_account(&running).await;
+    let worker = worker_manager(&running);
+    let slow = Id::new();
+    let online = Id::new();
+    // The online Computer is held before it is visible, so it is started and
+    // then kept running; the other one is idle and stops at once.
+    worker.hold(online);
+    {
+        let mut state = running.test_fields().state.write().unwrap();
+        state
+            .computers
+            .insert(slow, hosted_view(slow, owner, "Slow"));
+        state
+            .computers
+            .insert(online, hosted_view(online, owner, "Online"));
+    }
+    worker.notify_demand();
+
+    // The idle Computer's stop is held in flight; the online Computer is
+    // created and started despite it.
+    wait_for_actions(&calls, slow, "stop", 1).await;
+    let created = wait_for_create(&calls, online).await;
+    let token = created.body.as_ref().unwrap()["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    wait_for_actions(&calls, online, "start", 1).await;
+    wait_for_phase(&worker, online, neha_space::workers::WorkerPhase::Starting).await;
+    let starts = actions_for(&calls, online, "start");
+
+    // Its channel connects while the slow stop is still held: the manager must
+    // read the change and mark the running Worker awake, without starting it
+    // again.
+    let mut device = connect_worker_channel(&running, &token, online).await;
+    wait_for_phase(&worker, online, neha_space::workers::WorkerPhase::Awake).await;
+    assert_eq!(
+        actions_for(&calls, online, "start"),
+        starts,
+        "a healthy online Worker was started again"
+    );
+    assert_eq!(
+        gates
+            .stops_answered
+            .load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "the channel change was served only after the slow Supervisor call finished"
+    );
+
+    release_gated_calls(&gates);
+    device.close(None).await.ok();
+    running.shutdown().await;
+}
+
+/// A Wake that lands while the manager's idle stop is in flight survives the
+/// stop and restarts the Worker on the next pass.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_wake_during_an_idle_stop_restarts_the_worker() {
+    let dir = tempfile::tempdir().unwrap();
+    let (supervisor, calls, _supervisor_task, gates) = fake_supervisor_with(false).await;
+    gates
+        .stop_blocks
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let running = start_with_worker_config(
+        worker_home(&dir),
+        0,
+        Some(WorkerConfig::for_test(
+            supervisor,
+            "supervisor-secret",
+            false,
+            Duration::ZERO,
+        )),
+    )
+    .await
+    .unwrap();
+    let owner = owner_account(&running).await;
+    let worker = worker_manager(&running);
+    let computer = Id::new();
+    insert_hosted_computer(&running, hosted_view(computer, owner, "Racy"));
+    worker.wake(computer).await.unwrap();
+    wait_for_create(&calls, computer).await;
+    wait_for_actions(&calls, computer, "start", 1).await;
+
+    // The Worker goes idle and its stop reaches the Supervisor, which holds
+    // the answer. A Wake lands while that stop is in flight.
+    worker.clear_hold(computer);
+    worker.notify_demand();
+    wait_for_actions(&calls, computer, "stop", 1).await;
+    worker.wake(computer).await.unwrap();
+    assert!(worker.held(computer), "the Wake did not take the hold");
+
+    // The idle stop does not end the hold it raced, so the next pass starts
+    // the Worker again.
+    release_gated_calls(&gates);
+    wait_for_actions(&calls, computer, "start", 2).await;
+    assert!(worker.held(computer), "the restart lost the Wake's hold");
+
+    running.shutdown().await;
+}
+
+/// A command that stops one Computer waits for the manager's in-flight start
+/// of that same Computer instead of interleaving two Supervisor calls.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_command_stop_waits_for_an_in_flight_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let (supervisor, calls, _supervisor_task, gates) = fake_supervisor_with(false).await;
+    gates
+        .start_blocks
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let running = start_with_worker_config(
+        worker_home(&dir),
+        0,
+        Some(WorkerConfig::for_test(
+            supervisor,
+            "supervisor-secret",
+            false,
+            Duration::from_secs(3600),
+        )),
+    )
+    .await
+    .unwrap();
+    let session = neha_space::test_support::server::sign_in(&running, "Ada").await;
+    let token = session["token"].as_str().unwrap().to_owned();
+    let owner: Id = serde_json::from_value(session["account"]["id"].clone()).unwrap();
+    let worker = worker_manager(&running);
+    let computer = Id::new();
+    insert_hosted_computer(&running, hosted_view(computer, owner, "Busy"));
+    worker.wake(computer).await.unwrap();
+    // The manager's start reaches the Supervisor and is held there, so the
+    // manager holds this Computer's lifecycle lock.
+    wait_for_actions(&calls, computer, "start", 1).await;
+    assert_eq!(
+        gates
+            .starts_answered
+            .load(std::sync::atomic::Ordering::SeqCst),
+        0
+    );
+
+    let mut admin = open_socket(&running.url(), &token).await;
+    let mut controller = open_socket(&running.url(), &token).await;
+    let stopping = tokio::spawn(async move {
+        command(&mut controller, CommandCall::ComputerStop { computer }).await
+    });
+    // A different command confirms the stop is queued: the Space is serving
+    // requests while the stop waits behind the lifecycle lock.
+    let _ = command(&mut admin, CommandCall::ComputerList).await;
+    assert_eq!(
+        actions_for(&calls, computer, "stop"),
+        0,
+        "the command stop raced the in-flight start"
+    );
+
+    release_gated_calls(&gates);
+    let stopped = stopping.await.expect("the stop command ends");
+    assert_eq!(stopped["computer"]["id"], json!(computer));
+    assert!(
+        !worker.held(computer),
+        "an explicit stop must end the manual hold"
+    );
+    {
+        let calls = calls.lock().unwrap();
+        let start = calls
+            .iter()
+            .position(|call| call.path == format!("/v1/workers/{computer}/start"))
+            .expect("the start was recorded");
+        let stop = calls
+            .iter()
+            .position(|call| call.path == format!("/v1/workers/{computer}/stop"))
+            .expect("the stop was recorded");
+        assert!(
+            start < stop,
+            "the stop reached the Supervisor before the start finished"
+        );
+        assert_eq!(
+            calls[stop].query, "start_answered=1",
+            "the stop did not wait for the in-flight start"
+        );
+    }
+
+    running.shutdown().await;
+}
+
+/// A failed idle stop must not count as a stop: the Worker stays provisioned
+/// and the next tick retries the stop instead of creating a second container
+/// the Supervisor never asked for.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_idle_stop_keeps_the_worker_provisioned() {
+    let dir = tempfile::tempdir().unwrap();
+    let (supervisor, calls, _supervisor_task, gates) = fake_supervisor_with(false).await;
+    gates
+        .stop_fails
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let running = start_with_worker_config(
+        worker_home(&dir),
+        0,
+        Some(WorkerConfig::for_test(
+            supervisor,
+            "supervisor-secret",
+            false,
+            Duration::ZERO,
+        )),
+    )
+    .await
+    .unwrap();
+    let owner = owner_account(&running).await;
+    let worker = worker_manager(&running);
+    let computer = Id::new();
+    insert_hosted_computer(&running, hosted_view(computer, owner, "Stuck"));
+    worker.notify_demand();
+    wait_for_create(&calls, computer).await;
+    // The idle tick tries to stop the Worker and is refused. The next tick
+    // retries the stop; a create between the two would repeat the failed
+    // container and race the Supervisor's own state.
+    wait_for_actions(&calls, computer, "stop", 2).await;
+    assert_eq!(
+        creates_for(&calls, computer),
+        1,
+        "a failed stop made the manager create the Worker again"
+    );
+    assert_eq!(
+        actions_for(&calls, computer, "start"),
+        0,
+        "an idle Worker was started"
+    );
+    running.shutdown().await;
+}
+
+/// A manager task that queued behind a deletion must not create the Worker
+/// again from the snapshot it took before the deletion committed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deleted_computer_is_not_recreated_by_a_queued_manager_task() {
+    let dir = tempfile::tempdir().unwrap();
+    let (supervisor, calls, _supervisor_task, gates) = fake_supervisor_with(false).await;
+    gates
+        .delete_blocks
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let running = start_with_worker_config(
+        worker_home(&dir),
+        0,
+        Some(WorkerConfig::for_test(
+            supervisor,
+            "supervisor-secret",
+            false,
+            Duration::ZERO,
+        )),
+    )
+    .await
+    .unwrap();
+    let session = neha_space::test_support::server::sign_in(&running, "Ada").await;
+    let token = session["token"].as_str().unwrap().to_owned();
+    let owner: Id = serde_json::from_value(session["account"]["id"].clone()).unwrap();
+    let worker = worker_manager(&running);
+
+    // A Computer whose create the Supervisor refuses is an observable probe:
+    // every reconcile pass that reaches it retries the create.
+    let probe = Id::new();
+    gates
+        .creates_failing
+        .lock()
+        .unwrap()
+        .insert(probe.to_string());
+    insert_hosted_computer(&running, hosted_view(probe, owner, "Probe"));
+    worker.notify_demand();
+    wait_for_creates(&calls, probe, 1).await;
+
+    // The doomed Computer was never provisioned: its create is refused too, so
+    // a stale snapshot can only try to create it, never see it running.
+    let doomed = Id::new();
+    gates
+        .creates_failing
+        .lock()
+        .unwrap()
+        .insert(doomed.to_string());
+    insert_hosted_computer(&running, hosted_view(doomed, owner, "Doomed"));
+
+    // The deletion reaches the Supervisor and holds the doomed Computer's
+    // lifecycle lock while it waits there.
+    let mut deleter = open_socket(&running.url(), &token).await;
+    let deleting = tokio::spawn(async move {
+        try_command(
+            &mut deleter,
+            CommandCall::ComputerDelete { computer: doomed },
+        )
+        .await
+    });
+    wait_for_deletes(&calls, doomed, 1).await;
+
+    // Two demand passes: the first queues the doomed Computer's lifecycle task
+    // behind the deletion's lock; the second sees it in flight and records the
+    // follow-up it is owed.
+    let probes = creates_for(&calls, probe);
+    worker.notify_demand();
+    wait_for_creates(&calls, probe, probes + 1).await;
+    let probes = creates_for(&calls, probe);
+    worker.notify_demand();
+    wait_for_creates(&calls, probe, probes + 1).await;
+
+    // Release the deletion: it commits while its lifecycle lock is still held.
+    release_gated_calls(&gates);
+    let deleted = deleting
+        .await
+        .expect("the delete task ends")
+        .expect("the deletion succeeds");
+    assert_eq!(deleted["computer"], json!(doomed));
+    assert!(
+        !running
+            .test_fields()
+            .state
+            .read()
+            .unwrap()
+            .computers
+            .contains_key(&doomed),
+        "the deletion did not commit"
+    );
+
+    // The queued task acquires the lock after the deletion; taking the lock
+    // here queues behind it, so its calls are already made or impossible.
+    let queued = worker.lock_lifecycle_for_test(doomed).await;
+    drop(queued);
+    // A queued task cannot be observed directly, so allow one short window for
+    // a wrongly re-created Worker to reach the fake Supervisor.
+    tokio::time::sleep(Duration::from_millis(250)).await;
+
+    {
+        let calls = calls.lock().unwrap();
+        let deleted_at = calls
+            .iter()
+            .position(|call| call.path == format!("/v1/workers/{doomed}"))
+            .expect("the delete was recorded");
+        for call in &calls[deleted_at + 1..] {
+            let recreated = call.path == format!("/v1/workers/{doomed}")
+                || call.path.starts_with(&format!("/v1/workers/{doomed}/"))
+                || (call.path == "/v1/workers"
+                    && call
+                        .body
+                        .as_ref()
+                        .is_some_and(|body| body["computer"] == json!(doomed)));
+            assert!(
+                !recreated,
+                "the deleted Computer's Worker was recreated: {call:?}"
+            );
+        }
+    }
+
+    running.shutdown().await;
+}
+
+/// Demand that appears after the manager's pass snapshot keeps the Worker up:
+/// the idle decision re-reads live demand immediately before stopping it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_viewer_that_appears_before_the_idle_stop_keeps_the_worker_up() {
+    let dir = tempfile::tempdir().unwrap();
+    let (supervisor, calls, _supervisor_task, gates) = fake_supervisor_with(false).await;
+    let running = start_with_worker_config(
+        worker_home(&dir),
+        0,
+        Some(WorkerConfig::for_test(
+            supervisor,
+            "supervisor-secret",
+            false,
+            Duration::ZERO,
+        )),
+    )
+    .await
+    .unwrap();
+    let session = neha_space::test_support::server::sign_in(&running, "Ada").await;
+    let token = session["token"].as_str().unwrap().to_owned();
+    let owner: Id = serde_json::from_value(session["account"]["id"].clone()).unwrap();
+    let worker = worker_manager(&running);
+
+    // A probe Computer makes the pass visible: its create is refused, so every
+    // pass that reaches it retries and records a call.
+    let probe = Id::new();
+    gates
+        .creates_failing
+        .lock()
+        .unwrap()
+        .insert(probe.to_string());
+    let computer = Id::new();
+    {
+        let mut state = running.test_fields().state.write().unwrap();
+        state
+            .computers
+            .insert(probe, hosted_view(probe, owner, "Probe"));
+        state
+            .computers
+            .insert(computer, hosted_view(computer, owner, "Idle"));
+    }
+    let mut admin = open_socket(&running.url(), &token).await;
+    let bot = command(
+        &mut admin,
+        CommandCall::BotCreate(BotCreate {
+            name: "Scout".to_owned(),
+            computer: Some(BotComputer::Id(computer)),
+            thinking: None,
+            model: None,
+            picture: None,
+            instructions: None,
+        }),
+    )
+    .await;
+    let bot: Id = serde_json::from_value(bot["bot"]["id"].clone()).unwrap();
+
+    // Hold the lifecycle lock so the pass below snapshots the Computer before
+    // the viewer exists; the probe proves that pass ran.
+    let held = worker.lock_lifecycle_for_test(computer).await;
+    let probes = creates_for(&calls, probe);
+    worker.notify_demand();
+    wait_for_creates(&calls, probe, probes + 1).await;
+
+    // The viewer appears after the snapshot, while the task waits on the lock.
+    let mut viewer = open_viewer(&running, bot, &token).await;
+    wait_for_watcher(&running).await;
+    drop(held);
+
+    // The task creates the Worker and then re-reads demand: the viewer means
+    // it must not stop it. Waiting for the create, then taking the lock, runs
+    // after the decision the task makes under that lock.
+    wait_for_creates(&calls, computer, 1).await;
+    let done = worker.lock_lifecycle_for_test(computer).await;
+    drop(done);
+    assert_eq!(
+        actions_for(&calls, computer, "stop"),
+        0,
+        "the idle stop ignored a viewer that appeared after its snapshot"
+    );
+
+    viewer.close(None).await.ok();
+    running.shutdown().await;
+}
+
+/// An owner Stop that waits behind a manager operation must re-check the
+/// Desktop's eligibility, so a viewer that appears while it waits refuses it.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_owner_stop_is_refused_when_a_viewer_appears_while_it_waits() {
+    let dir = tempfile::tempdir().unwrap();
+    let (supervisor, calls, _supervisor_task, gates) = fake_supervisor_with(false).await;
+    gates
+        .start_blocks
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let running = start_with_worker_config(
+        worker_home(&dir),
+        0,
+        Some(WorkerConfig::for_test(
+            supervisor,
+            "supervisor-secret",
+            false,
+            Duration::from_secs(3600),
+        )),
+    )
+    .await
+    .unwrap();
+    let session = neha_space::test_support::server::sign_in(&running, "Ada").await;
+    let token = session["token"].as_str().unwrap().to_owned();
+    let worker = worker_manager(&running);
+    let mut admin = open_socket(&running.url(), &token).await;
+    let created = command(
+        &mut admin,
+        CommandCall::ComputerCreate(neha::surface::ComputerCreate {
+            name: "Busy".to_owned(),
+            sharing: neha::record::ComputerSharing::Shared,
+        }),
+    )
+    .await;
+    let computer: Id = serde_json::from_value(created["id"].clone()).unwrap();
+    let bot = command(
+        &mut admin,
+        CommandCall::BotCreate(BotCreate {
+            name: "Scout".to_owned(),
+            computer: Some(BotComputer::Id(computer)),
+            thinking: None,
+            model: None,
+            picture: None,
+            instructions: None,
+        }),
+    )
+    .await;
+    let bot: Id = serde_json::from_value(bot["bot"]["id"].clone()).unwrap();
+
+    // The manager's start is in flight, so the Stop queues behind the
+    // Computer's lifecycle lock.
+    worker.wake(computer).await.unwrap();
+    wait_for_actions(&calls, computer, "start", 1).await;
+    let mut stopper = open_socket(&running.url(), &token).await;
+    let stopping = tokio::spawn(async move {
+        try_command(&mut stopper, CommandCall::ComputerStop { computer }).await
+    });
+    // Let the Stop reach the lifecycle lock before the viewer exists: without
+    // the re-check it would pass eligibility and then stop a watched Desktop.
+    tokio::task::yield_now().await;
+
+    // A viewer appears while the Stop waits.
+    let mut viewer = open_viewer(&running, bot, &token).await;
+    wait_for_watcher(&running).await;
+
+    release_gated_calls(&gates);
+    let refused = stopping
+        .await
+        .expect("the stop task ends")
+        .expect_err("a watched Desktop cannot sleep");
+    assert_eq!(refused, ErrorCode::InvalidArgument);
+    assert_eq!(
+        actions_for(&calls, computer, "stop"),
+        0,
+        "the refused Stop reached the Supervisor"
+    );
+
+    viewer.close(None).await.ok();
+    running.shutdown().await;
+}
+
+/// A Wake that arrives while the Computer's first start is in flight is served
+/// as soon as that task ends, so the second create and start follow it without
+/// another trigger.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_wake_during_an_in_flight_start_is_served_without_another_trigger() {
+    let dir = tempfile::tempdir().unwrap();
+    let (supervisor, calls, _supervisor_task, gates) = fake_supervisor_with(false).await;
+    gates
+        .start_blocks
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    gates
+        .start_fails
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let running = start_with_worker_config(
+        worker_home(&dir),
+        0,
+        Some(WorkerConfig::for_test(
+            supervisor,
+            "supervisor-secret",
+            false,
+            Duration::from_secs(3600),
+        )),
+    )
+    .await
+    .unwrap();
+    let owner = owner_account(&running).await;
+    let worker = worker_manager(&running);
+    let computer = Id::new();
+    insert_hosted_computer(&running, hosted_view(computer, owner, "Raced"));
+    worker.wake(computer).await.unwrap();
+    // The first start reaches the Supervisor and is held there, then refused.
+    wait_for_actions(&calls, computer, "start", 1).await;
+
+    // The Wake arrives while that start is in flight, so the pass it triggers
+    // cannot act yet.
+    worker.wake(computer).await.unwrap();
+    // Releasing the refused start lets the owed pass create and start it.
+    release_gated_calls(&gates);
+    wait_for_creates(&calls, computer, 2).await;
+    wait_for_actions(&calls, computer, "start", 2).await;
+
+    {
+        let calls = calls.lock().unwrap();
+        let first_start = calls
+            .iter()
+            .position(|call| call.path == format!("/v1/workers/{computer}/start"))
+            .expect("the first start was recorded");
+        let second_create = calls
+            .iter()
+            .enumerate()
+            .filter(|(_, call)| {
+                call.path == "/v1/workers"
+                    && call
+                        .body
+                        .as_ref()
+                        .is_some_and(|body| body["computer"] == json!(computer))
+            })
+            .nth(1)
+            .map(|(index, _)| index)
+            .expect("the owed pass created the Worker again");
+        assert!(
+            second_create > first_start,
+            "the owed pass ran before the in-flight start ended"
+        );
+    }
+
+    running.shutdown().await;
+}
+
+/// One demand event that arrives while two Computers are in flight must not
+/// keep scheduling them after the demand is gone: an owed pass belongs to its
+/// Computer, so one completion can never re-mark another.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_single_demand_event_does_not_keep_two_in_flight_computers_churning() {
+    let dir = tempfile::tempdir().unwrap();
+    let (supervisor, calls, _supervisor_task, gates) = fake_supervisor_with(false).await;
+    gates
+        .start_blocks
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    gates
+        .start_fails
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let running = start_with_worker_config(
+        worker_home(&dir),
+        0,
+        Some(WorkerConfig::for_test(
+            supervisor,
+            "supervisor-secret",
+            false,
+            Duration::from_secs(3600),
+        )),
+    )
+    .await
+    .unwrap();
+    let owner = owner_account(&running).await;
+    let worker = worker_manager(&running);
+    let (first, second, probe) = (Id::new(), Id::new(), Id::new());
+    // The probe Computer shows that a reconcile pass ran: its create is always
+    // refused, so every pass that reaches it retries and records a call.
+    gates
+        .creates_failing
+        .lock()
+        .unwrap()
+        .insert(probe.to_string());
+    {
+        let mut state = running.test_fields().state.write().unwrap();
+        state
+            .computers
+            .insert(first, hosted_view(first, owner, "First"));
+        state
+            .computers
+            .insert(second, hosted_view(second, owner, "Second"));
+        state
+            .computers
+            .insert(probe, hosted_view(probe, owner, "Probe"));
+    }
+    // Both Computers are demand-driven, and both of their starts are held in
+    // flight at the same time.
+    worker.wake(first).await.unwrap();
+    worker.wake(second).await.unwrap();
+    wait_for_actions(&calls, first, "start", 1).await;
+    wait_for_actions(&calls, second, "start", 1).await;
+
+    // One demand event arrives while both tasks are in flight. The probe's
+    // create shows the event's pass ran before the starts are released.
+    let probes = creates_for(&calls, probe);
+    worker.notify_demand();
+    wait_for_creates(&calls, probe, probes + 1).await;
+
+    // Release the starts: both are refused, and each Computer is owed the pass
+    // the demand event could not serve.
+    //
+    // A completion must run only its own Computer's owed pass. If it ran a
+    // global pass instead, that pass would reach the probe and every other
+    // idle Computer, and the two completions could keep scheduling each other.
+    let probes_before = creates_for(&calls, probe);
+    release_gated_calls(&gates);
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let probes_after = creates_for(&calls, probe);
+    assert!(
+        probes_after - probes_before <= 2,
+        "completions kept scheduling global passes: probe calls {} -> {}",
+        probes_before,
+        probes_after
+    );
+
+    // The owed pass for each Computer still runs.
+    wait_for_creates(&calls, first, 2).await;
+    wait_for_creates(&calls, second, 2).await;
+    wait_for_actions(&calls, first, "start", 2).await;
+    wait_for_actions(&calls, second, "start", 2).await;
 
     running.shutdown().await;
 }

@@ -127,6 +127,8 @@ async fn a_stop_ends_active_screens_before_the_home_opens() {
         .send(Message::Binary(vec![1, 2, 3].into()))
         .await
         .unwrap();
+    // The worker-backed watch announces the desktop start before the picture.
+    assert_eq!(next_viewer_phase(&mut viewer).await, "starting_desktop");
     assert_eq!(
         viewer.next().await.unwrap().unwrap(),
         Message::Binary(vec![1, 2, 3].into())

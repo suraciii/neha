@@ -135,6 +135,13 @@ pub(super) async fn screen(
                 let viewer = server
                     .screens
                     .open_scoped(computer, bot, account_id, is_local);
+                // A watch is demand for the Desktop it shows: the worker
+                // manager wakes a sleeping Computer without waiting out its
+                // idle reconcile interval. A Local Computer runs no worker, so
+                // its watch asks no worker to wake.
+                if !is_local && let Some(workers) = &server.worker_runtime {
+                    workers.notify_demand();
+                }
                 drop(_assignment);
                 serve_viewer(server, bot, viewer, socket, session.clone(), is_local).await;
                 // The stop waits for this handler to end before it returns.
@@ -184,6 +191,20 @@ async fn serve_viewer(
     }
     #[cfg(any(test, feature = "test-support"))]
     pause_attach(bot).await;
+    // A page can name the wait before the picture: a watch on a sleeping
+    // worker is waking that worker, not yet starting its desktop.
+    let worker_backed = !is_local && server.links.hosted_workers();
+    if worker_backed
+        && !server.links.online(computer)
+        && write_viewer(&mut sink, Message::Text(screen_phase("waking").into()))
+            .await
+            .is_err()
+    {
+        // A viewer that stopped reading ends its watch like any other failed
+        // write; the session must not wait for a screen nobody sees.
+        end_session(&server, &session).await;
+        return;
+    }
     let link = match wait_for_link(
         &server,
         computer,
@@ -265,6 +286,24 @@ async fn serve_viewer(
             end_session(&server, &session).await;
             return;
         }
+    }
+    // The channel is up and the Computer was asked for this screen: the wait
+    // from here is the desktop and browser starting. The frame is written
+    // after the assignment lock is dropped, so a viewer that stopped reading
+    // cannot hold a Bot's move behind it.
+    if worker_backed
+        && write_viewer(
+            &mut sink,
+            Message::Text(screen_phase("starting_desktop").into()),
+        )
+        .await
+        .is_err()
+    {
+        end_session(&server, &session).await;
+        link.notify(HostFrame::ScreenClose {
+            session: session.clone(),
+        });
+        return;
     }
     let read_only = is_local && !link.supports_local_control();
     let local_viewer = is_local.then(|| server.links.local_viewer(&link));
@@ -801,12 +840,19 @@ async fn wait_for_link(
     login: &crate::identity::Session,
     revocations: &mut broadcast::Receiver<Id>,
 ) -> LinkWait {
-    let started = std::time::Instant::now();
+    // Subscribe before the first look: a channel that comes up between the
+    // check and the wait would otherwise leave the viewer waiting for an
+    // event that already happened.
+    let mut link_changes = server.links.changes();
+    // A stop ends a watch that has not seen its Computer yet. Without this,
+    // an offline viewer would hold the Space through the whole attach limit.
+    let mut stopping = server.subscribe_stopping();
+    let deadline = tokio::time::Instant::now() + limit;
     loop {
         if let Some(link) = server.links.link(computer) {
             return LinkWait::Linked(link);
         }
-        if server.is_closed() || started.elapsed() > limit || *cancelled.borrow() {
+        if server.is_closed() || *cancelled.borrow() || tokio::time::Instant::now() >= deadline {
             return LinkWait::Unavailable;
         }
         tokio::select! {
@@ -819,7 +865,11 @@ async fn wait_for_link(
                     return LinkWait::Removed;
                 }
             }
-            () = tokio::time::sleep(std::time::Duration::from_millis(250)) => {}
+            // A channel change re-checks at once; the link is looked up by
+            // Computer, so a change for another Computer costs one cheap read.
+            _ = link_changes.recv() => {}
+            _ = stopping.recv() => return LinkWait::Unavailable,
+            () = tokio::time::sleep_until(deadline) => return LinkWait::Unavailable,
         }
     }
 }
@@ -857,4 +907,13 @@ async fn refuse_viewer(
         None => serde_json::json!({ "error": reason }).to_string(),
     };
     let _ = write_viewer(sink, Message::Text(text.into())).await;
+}
+
+/// One startup stage a worker-backed viewer can be told while it waits.
+///
+/// The frame is additive: a page that does not know it ignores it, and an
+/// older Space sends none, so the wait is explained without changing the
+/// screen protocol.
+fn screen_phase(phase: &str) -> String {
+    serde_json::json!({ "type": "phase", "phase": phase }).to_string()
 }

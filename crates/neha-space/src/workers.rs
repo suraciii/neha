@@ -78,6 +78,20 @@ const DEFAULT_RESET_LOST_WINDOW: Duration = Duration::from_secs(30);
 const RESET_POLL_BASE: Duration = Duration::from_millis(50);
 const RESET_POLL_MAX: Duration = Duration::from_millis(500);
 
+/// How long the manager waits with no event before it reconciles idle state.
+///
+/// Demand and Computer channel changes wake it sooner; this is the floor that
+/// still retries a failed idle stop and re-reads the clock without an event.
+const RECONCILE_INTERVAL: Duration = Duration::from_secs(1);
+
+/// The least time between `start` retries for a running Worker whose channel
+/// is not up yet.
+///
+/// A Worker connects a fraction of a second after its container starts, so a
+/// per-tick retry would spam the Supervisor during that window; two seconds
+/// still heals a container that died outside this manager.
+const START_RETRY_BACKOFF: Duration = Duration::from_secs(2);
+
 impl WorkerConfig {
     /// Reads the deployment's worker settings, when it has any.
     ///
@@ -742,6 +756,13 @@ pub struct WorkerRuntime {
     /// Computers whose Worker stopped and must be compared with the current
     /// image and resources before it starts again.
     reconcile: Mutex<HashSet<Id>>,
+    /// Wakes the manager as soon as demand appears instead of waiting out its
+    /// idle reconcile interval.
+    demand: tokio::sync::Notify,
+    /// One async lock per Computer, held across the whole Supervisor
+    /// lifecycle operation the manager or a command drives, so the two never
+    /// interleave create, start, stop, delete, or reset for one Computer.
+    lifecycle: Mutex<HashMap<Id, Arc<tokio::sync::Mutex<()>>>>,
 }
 
 impl WorkerRuntime {
@@ -764,7 +785,47 @@ impl WorkerRuntime {
             phases: Mutex::new(HashMap::new()),
             held_until: Mutex::new(HashMap::new()),
             reconcile: Mutex::new(HashSet::new()),
+            demand: tokio::sync::Notify::new(),
+            lifecycle: Mutex::new(HashMap::new()),
         }))
+    }
+
+    /// Tells the manager that a Hosted Computer has new demand.
+    ///
+    /// A permit is kept while the manager is busy, so a notification that
+    /// arrives before the manager waits is not lost.
+    pub fn notify_demand(&self) {
+        self.demand.notify_one();
+    }
+
+    /// Waits for the next demand notification. Only the manager loop calls it.
+    pub(crate) async fn wait_demand(&self) {
+        self.demand.notified().await;
+    }
+
+    /// Acquires the lifecycle lock for one Computer.
+    ///
+    /// The manager holds it for a whole reconcile task; a command that drives
+    /// the same Computer's Supervisor lifecycle waits for that operation
+    /// instead of racing it. The lock lives in the runtime, not on the method
+    /// that talks to the Supervisor, so the manager can take it once and call
+    /// several operations under it.
+    pub(crate) async fn lock_lifecycle(&self, computer: Id) -> tokio::sync::OwnedMutexGuard<()> {
+        let lock = {
+            let mut lifecycle = self
+                .lifecycle
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            Arc::clone(lifecycle.entry(computer).or_default())
+        };
+        lock.lock_owned().await
+    }
+
+    /// Acquires the lifecycle lock for one Computer, for a test that observes
+    /// the ordering between a manager operation and a command.
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn lock_lifecycle_for_test(&self, computer: Id) -> tokio::sync::OwnedMutexGuard<()> {
+        self.lock_lifecycle(computer).await
     }
 
     /// Returns the shared pool for hosting structure tests.
@@ -858,12 +919,24 @@ impl WorkerRuntime {
     pub async fn wake(&self, computer: Id) -> Result<(), String> {
         self.hold(computer);
         self.set_phase(computer, WorkerPhase::Starting);
+        self.notify_demand();
         Ok(())
     }
 
     /// Stops a Desktop and ends any manual hold.
     pub async fn stop(&self, computer: Id) -> Result<(), String> {
         self.clear_hold(computer);
+        self.stop_worker(computer).await
+    }
+
+    /// Sends one stop to the Supervisor and records what this Space saw.
+    ///
+    /// It deliberately does not touch a manual hold: a Wake can land between
+    /// the manager's snapshot and this call, and the hold it took must survive
+    /// so the next pass starts the Worker again. Only an explicit stop — a
+    /// User's, an Admin's, or a departure — ends the hold, and it goes through
+    /// [`Self::stop`].
+    async fn stop_worker(&self, computer: Id) -> Result<(), String> {
         self.client.stop(computer, self.epoch()).await?;
         self.set_phase(computer, WorkerPhase::Asleep);
         // Every stop goes through here, each for a container that may predate
@@ -1136,160 +1209,621 @@ async fn supervisor_response_failure(operation: &str, response: reqwest::Respons
 pub fn spawn(server: Arc<SpaceServer>, runtime: Arc<WorkerRuntime>) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let config = runtime.config.clone();
-        let mut provisioned: HashSet<Id> = HashSet::new();
-        let mut running: HashSet<Id> = HashSet::new();
-        let mut last_active: HashMap<Id, Instant> = HashMap::new();
-        let mut stopped: HashSet<Id> = HashSet::new();
-        let mut warned: HashSet<Id> = HashSet::new();
+        let mut state = ManagerState::default();
 
         // This process has seen no worker yet: every Hosted Computer starts
         // the projection's life asleep until the manager starts it.
         for (computer, _) in snapshot(&server).0 {
             runtime.set_phase(computer, WorkerPhase::Asleep);
         }
-        while !server.is_closed() {
-            let mut resetting: Vec<Id> = server
-                .runtime
-                .lock()
-                .map(|runtime| runtime.resetting_computers.iter().copied().collect())
-                .unwrap_or_default();
-            resetting.extend(runtime.tracked_reset_computers());
-            resetting.sort_unstable();
-            resetting.dedup();
-            for computer in resetting {
-                if server.is_closed() {
-                    return;
-                }
-                runtime.reconcile_reset(&server, computer).await;
+        // Subscribe before the loop: an event that arrives between a pass and
+        // the wait would otherwise leave the manager waiting for its interval.
+        let mut link_changes = server.links.changes();
+        let mut stopping = server.subscribe_stopping();
+        // The reconcile deadline is its own clock: an event or a completion
+        // must not push it back, or a busy Space would never retry an idle
+        // stop or re-read the clock without a trigger.
+        let mut reconcile = tokio::time::interval_at(
+            tokio::time::Instant::now() + RECONCILE_INTERVAL,
+            RECONCILE_INTERVAL,
+        );
+        reconcile.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        // A task stays in flight until the loop applies its outcome, so a pass
+        // never reads state older than a decision that already ran.
+        let mut tasks: tokio::task::JoinSet<ManagerTask> = tokio::task::JoinSet::new();
+        // The first pass provisions every Computer the Space already knows.
+        let mut pass = Some(PassTrigger::Initial);
+        loop {
+            if server.is_closed() {
+                drain(&mut tasks).await;
+                return;
             }
-            let (computers, active) = snapshot(&server);
-            for (computer, workspace) in computers {
-                if server.is_closed() {
+            if let Some(trigger) = pass.take() {
+                let manager = ManagerSpawn {
+                    server: &server,
+                    runtime: &runtime,
+                    config: &config,
+                };
+                state.spawn_pass(&manager, &mut tasks, trigger == PassTrigger::Event);
+            }
+            // There is no barrier between passes: a Supervisor call for one
+            // Desktop may still be running while another pass serves a later
+            // Wake or channel change.
+            let follow_up = tokio::select! {
+                _ = runtime.wait_demand() => {
+                    pass = Some(PassTrigger::Event);
+                    None
+                }
+                // Any Computer channel change re-runs the decisions that read
+                // it, and a receiver that fell behind re-checks immediately.
+                _ = link_changes.recv() => {
+                    pass = Some(PassTrigger::Event);
+                    None
+                }
+                _ = reconcile.tick() => {
+                    pass = Some(PassTrigger::Interval);
+                    None
+                }
+                // The Space stopped: no pass may start new Supervisor work.
+                _ = stopping.recv() => {
+                    drain(&mut tasks).await;
                     return;
                 }
-                let mut created_now = false;
-                if !provisioned.contains(&computer) {
-                    match token_for(&server, computer).await {
-                        Ok(token) => {
-                            if server.is_closed() {
-                                return;
-                            }
-                            match supervised(
-                                computer,
-                                "create",
-                                runtime.create(computer, &workspace, &token),
-                            )
-                            .await
-                            {
-                                Ok(()) => {
-                                    provisioned.insert(computer);
-                                    created_now = true;
-                                }
-                                Err(error) => warn_once(&mut warned, computer, &error),
-                            }
+                joined = tasks.join_next_with_id(), if !tasks.is_empty() => {
+                    match joined {
+                        Some(Ok((task, ManagerTask::Computer(outcome)))) => {
+                            let owed = state.finish_task(task);
+                            state.apply(&server, &runtime, outcome);
+                            owed
                         }
-                        Err(error) => warn_once(&mut warned, computer, &error),
-                    }
-                }
-                if server.is_closed() {
-                    return;
-                }
-                if !provisioned.contains(&computer) {
-                    continue;
-                }
-                let now = Instant::now();
-                if config.always_on || active.contains(&computer) || runtime.held(computer) {
-                    last_active.insert(computer, now);
-                    stopped.remove(&computer);
-                    // A worker that slept may predate the current image or
-                    // resources. Reconcile before the wake: the Supervisor
-                    // reuses a matching container and replaces a stopped one
-                    // on the same Workspace, so a rebuilt image reaches this
-                    // Computer without touching its files.
-                    // A stop can come from the manager, a User, or an Admin;
-                    // `stop` marks the Computer either way. The mark survives
-                    // a Wake that sets the phase to starting, so the next
-                    // start always compares the container with the current
-                    // image and resources.
-                    let pending = runtime.reconcile_pending(computer);
-                    if !created_now && (pending || !running.contains(&computer)) {
-                        match token_for(&server, computer).await {
-                            Ok(token) => {
-                                if server.is_closed() {
-                                    return;
-                                }
-                                if let Err(error) = supervised(
-                                    computer,
-                                    "ensure",
-                                    runtime.create(computer, &workspace, &token),
-                                )
-                                .await
-                                {
-                                    runtime.set_phase(computer, WorkerPhase::Asleep);
-                                    warn_once(&mut warned, computer, &error);
-                                    continue;
-                                }
-                                if server.is_closed() {
-                                    return;
-                                }
-                                runtime.reconciled(computer);
-                            }
-                            Err(error) => {
-                                runtime.set_phase(computer, WorkerPhase::Asleep);
-                                warn_once(&mut warned, computer, &error);
-                                continue;
-                            }
-                        }
-                    }
-                    match supervised(computer, "start", runtime.start(computer)).await {
-                        _ if server.is_closed() => return,
-                        Ok(()) => {
-                            running.insert(computer);
-                            runtime.set_phase(
-                                computer,
-                                if server.links.online(computer) {
-                                    WorkerPhase::Awake
-                                } else {
-                                    WorkerPhase::Starting
-                                },
+                        Some(Ok((task, ManagerTask::Reset))) => state.finish_task(task),
+                        // A task that panicked leaves no decision to apply; the
+                        // next trigger reads the Computer again instead of
+                        // trusting a partial outcome.
+                        Some(Err(error)) => {
+                            let owed = state.finish_task(error.id());
+                            tracing::warn!(
+                                target: "neha::worker",
+                                event = "worker.tick.failed",
+                                "a worker reconcile task ended without an outcome"
                             );
+                            owed
                         }
-                        Err(error) => {
-                            runtime.set_phase(computer, WorkerPhase::Asleep);
-                            // The container may have been removed outside this
-                            // manager. Forget the provisioning so the next tick
-                            // asks the Supervisor to create it again.
-                            provisioned.remove(&computer);
-                            running.remove(&computer);
-                            stopped.remove(&computer);
-                            warn_once(&mut warned, computer, &error);
-                        }
-                    }
-                } else {
-                    let since = *last_active.entry(computer).or_insert(now);
-                    if !stopped.contains(&computer) && now.duration_since(since) >= config.idle {
-                        match supervised(computer, "stop", runtime.stop(computer)).await {
-                            _ if server.is_closed() => return,
-                            Ok(()) => {
-                                stopped.insert(computer);
-                                running.remove(&computer);
-                            }
-                            Err(error) => {
-                                provisioned.remove(&computer);
-                                running.remove(&computer);
-                                stopped.remove(&computer);
-                                warn_once(&mut warned, computer, &error);
-                            }
-                        }
+                        None => None,
                     }
                 }
+            };
+            // Demand that arrived while its Computer was in flight gets a pass
+            // for exactly that Computer as soon as its task ends. This must not
+            // be a global pass: one completion would then re-mark another
+            // in-flight Computer, and two completions could keep scheduling
+            // each other after all external demand is gone.
+            if let Some(computer) = follow_up {
+                let manager = ManagerSpawn {
+                    server: &server,
+                    runtime: &runtime,
+                    config: &config,
+                };
+                state.spawn_follow_up(&manager, &mut tasks, computer);
             }
-            server
-                .workers_running
-                .store(running.len() as u64, std::sync::atomic::Ordering::Relaxed);
-            tokio::time::sleep(Duration::from_secs(1)).await;
         }
     })
+}
+
+/// Aborts and drains every in-flight task before the manager returns.
+async fn drain(tasks: &mut tokio::task::JoinSet<ManagerTask>) {
+    tasks.abort_all();
+    while tasks.join_next().await.is_some() {}
+}
+
+/// One in-flight manager task's result.
+enum ManagerTask {
+    /// A Computer's lifecycle decision.
+    Computer(ComputerTickOutcome),
+    /// A reset reconciliation, whose effects and logs are its own.
+    Reset,
+}
+
+/// What asked the manager for a reconcile pass.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PassTrigger {
+    /// The first pass after the Space starts.
+    Initial,
+    /// Demand or a channel change. A pass with this trigger that cannot serve
+    /// an in-flight Computer owes it a follow-up pass.
+    Event,
+    /// The independent reconcile deadline.
+    Interval,
+}
+
+/// The Space handles one Computer's manager task needs.
+struct ManagerSpawn<'a> {
+    server: &'a Arc<SpaceServer>,
+    runtime: &'a Arc<WorkerRuntime>,
+    config: &'a WorkerConfig,
+}
+
+/// The manager's per-Space state, changed only by the manager loop.
+#[derive(Default)]
+struct ManagerState {
+    provisioned: HashSet<Id>,
+    running: HashSet<Id>,
+    stopped: HashSet<Id>,
+    last_active: HashMap<Id, Instant>,
+    /// When the manager last asked the Supervisor to start each Worker, so a
+    /// Worker that is still connecting is not asked to start every pass.
+    last_start: HashMap<Id, Instant>,
+    warned: HashSet<Id>,
+    /// Computers with a manager task in flight: one task per Computer.
+    in_flight: HashSet<Id>,
+    /// The Computer each in-flight task is deciding, so a panic or a drained
+    /// task still releases it.
+    task_computers: HashMap<tokio::task::Id, Id>,
+    /// Computers a demand-triggered pass could not serve because a task was
+    /// still in flight; their completion runs the pass they were owed.
+    pending_pass: HashSet<Id>,
+}
+
+impl ManagerState {
+    /// Spawns one task per Computer (and per pending reset) not in flight.
+    ///
+    /// A pass is not a barrier: tasks from earlier passes may still run, and
+    /// this pass skips their Computers, so one Computer never has two manager
+    /// operations at once.
+    fn spawn_pass(
+        &mut self,
+        manager: &ManagerSpawn<'_>,
+        tasks: &mut tokio::task::JoinSet<ManagerTask>,
+        event: bool,
+    ) {
+        let resetting = resetting_computers(manager.server, manager.runtime);
+        let (computers, active) = snapshot(manager.server);
+        // A reset owns the Computer's lifecycle decision until it completes,
+        // and reconcile_reset wakes demand when it does, so a debt recorded
+        // for a now-resetting Computer must not schedule another pass against
+        // the reset. Debt for a Computer the record no longer holds is gone.
+        for computer in &resetting {
+            self.pending_pass.remove(computer);
+        }
+        self.pending_pass
+            .retain(|computer| computers.iter().any(|(id, _)| id == computer));
+        for computer in resetting.iter().copied() {
+            if self.in_flight.contains(&computer) {
+                continue;
+            }
+            let server = Arc::clone(manager.server);
+            let runtime = Arc::clone(manager.runtime);
+            let handle = tasks.spawn(async move {
+                let _lifecycle = runtime.lock_lifecycle(computer).await;
+                // A reset may have been requested before this Computer was
+                // deleted; nothing is left to reconcile then.
+                if computer_exists(&server, computer) {
+                    runtime.reconcile_reset(&server, computer).await;
+                }
+                ManagerTask::Reset
+            });
+            self.claim_task(computer, handle.id());
+        }
+        for (computer, workspace) in computers {
+            if resetting.contains(&computer) {
+                continue;
+            }
+            let _ = self.spawn_computer(manager, tasks, computer, workspace, &active, event);
+        }
+    }
+
+    /// Spawns one Computer's lifecycle task from the manager's current state.
+    ///
+    /// Returns false when the Computer is already in flight; an event pass then
+    /// records the follow-up pass it is owed.
+    fn spawn_computer(
+        &mut self,
+        manager: &ManagerSpawn<'_>,
+        tasks: &mut tokio::task::JoinSet<ManagerTask>,
+        computer: Id,
+        workspace: String,
+        active: &HashSet<Id>,
+        event: bool,
+    ) -> bool {
+        if !self.begin_computer(computer, event) {
+            return false;
+        }
+        let now = Instant::now();
+        let tick = ComputerTick {
+            computer,
+            workspace,
+            provisioned: self.provisioned.contains(&computer),
+            running: self.running.contains(&computer),
+            stopped: self.stopped.contains(&computer),
+            last_active: self.last_active.get(&computer).copied().unwrap_or(now),
+            reconcile_pending: manager.runtime.reconcile_pending(computer),
+            held: manager.runtime.held(computer),
+            active: active.contains(&computer),
+            last_start: self.last_start.get(&computer).copied(),
+            now,
+            always_on: manager.config.always_on,
+            idle: manager.config.idle,
+        };
+        let server = Arc::clone(manager.server);
+        let runtime = Arc::clone(manager.runtime);
+        let handle = tasks.spawn(async move {
+            // The whole decision runs under the Computer's lifecycle lock, so a
+            // command that changes the same Computer waits for it.
+            let _lifecycle = runtime.lock_lifecycle(computer).await;
+            // The lock may have been queued behind a deletion, so this
+            // snapshot can describe a Computer the record no longer has. Never
+            // create a Worker for it.
+            if !computer_exists(&server, computer) {
+                return ManagerTask::Computer(ComputerTickOutcome::gone(computer));
+            }
+            ManagerTask::Computer(run_computer_tick(server, runtime, tick).await)
+        });
+        self.claim_task(computer, handle.id());
+        true
+    }
+
+    /// Spawns the one follow-up pass a Computer was owed when its task ended.
+    ///
+    /// The spawn is targeted at that Computer. A completion must never run a
+    /// global pass: that pass would re-mark another in-flight Computer, and two
+    /// completions could keep scheduling each other after all external demand
+    /// is gone.
+    fn spawn_follow_up(
+        &mut self,
+        manager: &ManagerSpawn<'_>,
+        tasks: &mut tokio::task::JoinSet<ManagerTask>,
+        computer: Id,
+    ) {
+        if self.in_flight.contains(&computer) {
+            // The in-flight task stays authoritative; keep the debt so its own
+            // completion runs the follow-up.
+            self.pending_pass.insert(computer);
+            return;
+        }
+        if resetting_computers(manager.server, manager.runtime).contains(&computer) {
+            // A reset owns the Computer, and it wakes demand when it ends.
+            return;
+        }
+        let (computers, active) = snapshot(manager.server);
+        let Some((_, workspace)) = computers.iter().find(|(id, _)| *id == computer).cloned() else {
+            // The record no longer holds it: forget the stale state.
+            self.forget(computer);
+            manager
+                .server
+                .workers_running
+                .store(self.running.len() as u64, Ordering::Relaxed);
+            return;
+        };
+        let _ = self.spawn_computer(manager, tasks, computer, workspace, &active, false);
+    }
+
+    /// Records one spawned task as in flight for its Computer.
+    fn claim_task(&mut self, computer: Id, task: tokio::task::Id) {
+        self.in_flight.insert(computer);
+        self.task_computers.insert(task, computer);
+    }
+
+    /// Claims a Computer for a lifecycle task.
+    ///
+    /// Returns false when a task is still in flight; an event-triggered pass
+    /// then records that the Computer is owed a follow-up pass.
+    fn begin_computer(&mut self, computer: Id, event: bool) -> bool {
+        if self.in_flight.contains(&computer) {
+            if event {
+                self.pending_pass.insert(computer);
+            }
+            return false;
+        }
+        self.pending_pass.remove(&computer);
+        self.in_flight.insert(computer);
+        true
+    }
+
+    /// Releases the Computer a finished task decided.
+    ///
+    /// Returns the Computer when demand arrived while its task was in flight, so
+    /// the caller spawns exactly that Computer's follow-up pass.
+    fn finish_task(&mut self, task: tokio::task::Id) -> Option<Id> {
+        let computer = self.task_computers.remove(&task)?;
+        self.release_computer(computer)
+    }
+
+    /// Releases one Computer and reports it when it was owed a follow-up pass.
+    fn release_computer(&mut self, computer: Id) -> Option<Id> {
+        self.in_flight.remove(&computer);
+        self.pending_pass.remove(&computer).then_some(computer)
+    }
+
+    /// Forgets every decision the manager holds for a Computer.
+    fn forget(&mut self, computer: Id) {
+        self.provisioned.remove(&computer);
+        self.running.remove(&computer);
+        self.stopped.remove(&computer);
+        self.last_active.remove(&computer);
+        self.last_start.remove(&computer);
+        self.warned.remove(&computer);
+        self.pending_pass.remove(&computer);
+    }
+
+    /// Applies one Computer task's decision to the manager's state.
+    fn apply(
+        &mut self,
+        server: &SpaceServer,
+        runtime: &WorkerRuntime,
+        outcome: ComputerTickOutcome,
+    ) {
+        let computer = outcome.computer;
+        if outcome.gone {
+            // The record no longer holds the Computer: forget everything this
+            // manager knew about it.
+            self.forget(computer);
+            server
+                .workers_running
+                .store(self.running.len() as u64, Ordering::Relaxed);
+            return;
+        }
+        if outcome.provisioned {
+            self.provisioned.insert(computer);
+        } else {
+            self.provisioned.remove(&computer);
+        }
+        if outcome.running {
+            self.running.insert(computer);
+        } else {
+            self.running.remove(&computer);
+        }
+        if outcome.stopped {
+            self.stopped.insert(computer);
+        } else {
+            self.stopped.remove(&computer);
+        }
+        self.last_active.insert(computer, outcome.last_active);
+        if let Some(attempt) = outcome.start_attempted {
+            self.last_start.insert(computer, attempt);
+        }
+        if let Some(phase) = outcome.phase {
+            runtime.set_phase(computer, phase);
+        }
+        if let Some(error) = outcome.error {
+            warn_once(&mut self.warned, computer, &error);
+        }
+        server
+            .workers_running
+            .store(self.running.len() as u64, Ordering::Relaxed);
+    }
+}
+
+/// One Computer's manager state when a reconcile tick starts.
+struct ComputerTick {
+    computer: Id,
+    workspace: String,
+    provisioned: bool,
+    running: bool,
+    stopped: bool,
+    last_active: Instant,
+    reconcile_pending: bool,
+    held: bool,
+    active: bool,
+    last_start: Option<Instant>,
+    now: Instant,
+    always_on: bool,
+    idle: Duration,
+}
+
+/// What one Computer's reconcile tick decided, applied by the manager loop.
+struct ComputerTickOutcome {
+    computer: Id,
+    provisioned: bool,
+    running: bool,
+    stopped: bool,
+    last_active: Instant,
+    /// The phase this tick observed, when it changes what the manager holds.
+    phase: Option<WorkerPhase>,
+    /// When this tick asked the Supervisor to start the Worker.
+    start_attempted: Option<Instant>,
+    /// A failure to warn about once for this Computer.
+    error: Option<String>,
+    /// The record no longer holds this Computer, so its manager state is
+    /// pruned and no Supervisor call was made.
+    gone: bool,
+}
+
+impl ComputerTickOutcome {
+    /// The outcome for a Computer a command deleted while this task waited.
+    fn gone(computer: Id) -> Self {
+        Self {
+            computer,
+            provisioned: false,
+            running: false,
+            stopped: false,
+            last_active: Instant::now(),
+            phase: None,
+            start_attempted: None,
+            error: None,
+            gone: true,
+        }
+    }
+}
+
+/// Decides one Computer's create, ensure, start, or idle stop for one tick.
+///
+/// The task owns a snapshot of the manager's state, so concurrent tasks never
+/// touch one another's decisions; the manager applies each outcome when it
+/// arrives. The caller holds the Computer's lifecycle lock for the whole task.
+async fn run_computer_tick(
+    server: Arc<SpaceServer>,
+    runtime: Arc<WorkerRuntime>,
+    tick: ComputerTick,
+) -> ComputerTickOutcome {
+    let ComputerTick {
+        computer,
+        workspace,
+        mut provisioned,
+        mut running,
+        mut stopped,
+        mut last_active,
+        reconcile_pending,
+        held,
+        active,
+        last_start,
+        now,
+        always_on,
+        idle,
+    } = tick;
+    let mut created_now = false;
+    let mut phase = None;
+    let mut start_attempted = None;
+    let mut error = None;
+
+    if !provisioned {
+        match token_for(&server, computer).await {
+            Ok(token) => {
+                match supervised(
+                    computer,
+                    "create",
+                    runtime.create(computer, &workspace, &token),
+                )
+                .await
+                {
+                    Ok(()) => {
+                        provisioned = true;
+                        created_now = true;
+                    }
+                    Err(failure) => error = Some(failure),
+                }
+            }
+            Err(failure) => error = Some(failure),
+        }
+        if !provisioned {
+            return ComputerTickOutcome {
+                computer,
+                provisioned,
+                running,
+                stopped,
+                last_active,
+                phase,
+                start_attempted,
+                error,
+                gone: false,
+            };
+        }
+    }
+
+    if always_on || active || held {
+        // Work, a watched screen, or a User's wake keeps the Desktop up.
+        last_active = now;
+        stopped = false;
+        // A worker that slept may predate the current image or resources.
+        // Reconcile before the wake: the Supervisor reuses a matching
+        // container and replaces a stopped one on the same Workspace, so a
+        // rebuilt image reaches this Computer without touching its files.
+        // A stop can come from the manager, a User, or an Admin; `stop` marks
+        // the Computer either way. The mark survives a Wake that sets the
+        // phase to starting, so the next start always compares the container
+        // with the current image and resources.
+        let mut ensured = true;
+        if !created_now && (reconcile_pending || !running) {
+            match token_for(&server, computer).await {
+                Ok(token) => {
+                    match supervised(
+                        computer,
+                        "ensure",
+                        runtime.create(computer, &workspace, &token),
+                    )
+                    .await
+                    {
+                        Ok(()) => runtime.reconciled(computer),
+                        Err(failure) => {
+                            error = Some(failure);
+                            ensured = false;
+                        }
+                    }
+                }
+                Err(failure) => {
+                    error = Some(failure);
+                    ensured = false;
+                }
+            }
+        }
+        if !ensured {
+            phase = Some(WorkerPhase::Asleep);
+        } else {
+            let online = server.links.online(computer);
+            if running && online {
+                // A healthy Worker receives no Supervisor request at all: one
+                // online channel is the only evidence a running container
+                // needs. The phase still follows the channel every tick.
+                phase = Some(WorkerPhase::Awake);
+            } else if !running
+                || last_start
+                    .is_none_or(|attempt| now.duration_since(attempt) >= START_RETRY_BACKOFF)
+            {
+                // A first start, a recovery after a failed start, or a
+                // container that died outside this manager is healed here. A
+                // Worker that is still connecting is not asked every tick.
+                start_attempted = Some(now);
+                match supervised(computer, "start", runtime.start(computer)).await {
+                    Ok(()) => {
+                        running = true;
+                        phase = Some(if server.links.online(computer) {
+                            WorkerPhase::Awake
+                        } else {
+                            WorkerPhase::Starting
+                        });
+                    }
+                    Err(failure) => {
+                        phase = Some(WorkerPhase::Asleep);
+                        // The container may have been removed outside this
+                        // manager. Forget the provisioning so the next tick
+                        // asks the Supervisor to create it again.
+                        provisioned = false;
+                        running = false;
+                        stopped = false;
+                        error = Some(failure);
+                    }
+                }
+            } else {
+                phase = Some(WorkerPhase::Starting);
+            }
+        }
+    } else if !stopped && now.duration_since(last_active) >= idle {
+        // Demand may have appeared after this pass read it: a Wake, a viewer,
+        // a held screen, or queued work. Stopping would take the Desktop away
+        // from it, so re-read the live demand immediately before the stop.
+        if demanded(&server, &runtime, computer) {
+            last_active = now;
+        } else {
+            // The idle path must not end a manual hold: a Wake that lands
+            // while this Supervisor call is in flight still has to wake the
+            // Worker on the next pass. Explicit stops go through `stop`.
+            match supervised(computer, "stop", runtime.stop_worker(computer)).await {
+                Ok(()) => {
+                    stopped = true;
+                    running = false;
+                }
+                Err(failure) => {
+                    // A failed stop leaves the container in place. Removing
+                    // the provisioning would make the next tick ask for a
+                    // create while the Supervisor still has that container,
+                    // and the create/409 avalanche is worse than retrying the
+                    // stop: the next tick still finds it idle and tries again.
+                    error = Some(failure);
+                }
+            }
+        }
+    }
+
+    ComputerTickOutcome {
+        computer,
+        provisioned,
+        running,
+        stopped,
+        last_active,
+        phase,
+        start_attempted,
+        error,
+        gone: false,
+    }
 }
 
 /// Returns the Hosted Computers and the Computers with active work.
@@ -1363,6 +1897,46 @@ fn active_computers(state: &crate::state::State, screens: &crate::screens::Scree
         .collect::<HashSet<Id>>();
 
     runs.union(&watched).copied().chain(held).collect()
+}
+
+/// Whether the record still holds this Computer.
+///
+/// A manager task captures its snapshot before it waits for the Computer's
+/// lifecycle lock, so a deletion can commit while it is queued. It reads this
+/// after acquiring the lock and never creates a Worker for a gone Computer.
+fn computer_exists(server: &SpaceServer, computer: Id) -> bool {
+    server
+        .state
+        .read()
+        .map_or(true, |state| state.computers.contains_key(&computer))
+}
+
+/// The Computers whose reset reconciliation owns their lifecycle.
+fn resetting_computers(server: &SpaceServer, runtime: &WorkerRuntime) -> Vec<Id> {
+    let mut resetting: Vec<Id> = server
+        .runtime
+        .lock()
+        .map(|runtime| runtime.resetting_computers.iter().copied().collect())
+        .unwrap_or_default();
+    resetting.extend(runtime.tracked_reset_computers());
+    resetting.sort_unstable();
+    resetting.dedup();
+    resetting
+}
+
+/// Whether this Computer has live demand that must keep its Worker up.
+///
+/// The manager reads it again immediately before an idle stop: a Run, a
+/// watcher, a held screen, or a Wake can appear after the pass's snapshot.
+/// An unreadable state is not evidence of idleness, so it keeps the Worker.
+fn demanded(server: &SpaceServer, runtime: &WorkerRuntime, computer: Id) -> bool {
+    if runtime.held(computer) {
+        return true;
+    }
+    let Ok(state) = server.state.read() else {
+        return true;
+    };
+    active_computers(&state, &server.screens).contains(&computer)
 }
 
 /// Reads or creates the one Computer token a worker keeps.
@@ -1446,9 +2020,9 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::{
-        ResetError, ResetPoll, ResetPostOutcome, ResetStatusError, ResetTracking, SupervisorClient,
-        WorkerConfig, WorkerPhase, WorkerRuntime, active_computers, build_http_client, snapshot,
-        stop_space_workers, workspace_path,
+        ManagerState, ResetError, ResetPoll, ResetPostOutcome, ResetStatusError, ResetTracking,
+        SupervisorClient, WorkerConfig, WorkerPhase, WorkerRuntime, active_computers,
+        build_http_client, snapshot, stop_space_workers, workspace_path,
     };
     use crate::screens::Screens;
     use crate::state::SharedRuntime;
@@ -1551,6 +2125,98 @@ mod tests {
         runtime.stop(Id::new()).await.unwrap();
 
         assert_eq!(epochs.lock().unwrap()[0], "42");
+    }
+
+    #[tokio::test]
+    async fn an_idle_stop_keeps_a_manual_hold_but_an_explicit_stop_ends_it() {
+        let app = Router::new().route(
+            "/v1/workers/{computer}/stop",
+            post(|| async { axum::http::StatusCode::NO_CONTENT }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(axum::serve(listener, app).into_future());
+        let config = WorkerConfig::for_test(
+            format!("http://{address}"),
+            "secret",
+            false,
+            Duration::from_secs(1),
+        );
+        let runtime = WorkerRuntime::new(config).unwrap();
+        let computer = Id::new();
+
+        // The manager's idle stop must not erase a Wake that raced it: the
+        // next pass has to see the hold and start the Worker again.
+        runtime.hold(computer);
+        runtime.stop_worker(computer).await.unwrap();
+        assert!(runtime.held(computer), "an idle stop ended a manual hold");
+        assert!(
+            runtime.reconcile_pending(computer),
+            "a stop marks the Worker for reconciliation"
+        );
+
+        // An explicit stop (a User's, an Admin's, or a departure) ends it.
+        runtime.stop(computer).await.unwrap();
+        assert!(!runtime.held(computer), "an explicit stop kept the hold");
+    }
+
+    #[test]
+    fn an_event_pass_that_skips_an_in_flight_computer_owes_one_follow_up() {
+        let computer = Id::new();
+        let mut state = ManagerState::default();
+        state.in_flight.insert(computer);
+
+        // The independent interval deadline only skips the Computer: the next
+        // deadline re-evaluates it, so no follow-up is owed.
+        assert!(!state.begin_computer(computer, false));
+        assert!(state.pending_pass.is_empty());
+
+        // Demand that arrives while a task is in flight is owed a pass.
+        assert!(!state.begin_computer(computer, true));
+        assert!(state.pending_pass.contains(&computer));
+
+        // The task's completion reports the follow-up exactly once.
+        assert_eq!(state.release_computer(computer), Some(computer));
+        assert_eq!(
+            state.release_computer(computer),
+            None,
+            "a completion without new demand ran an extra pass"
+        );
+
+        // The follow-up pass spawns the task and clears the debt.
+        assert!(state.begin_computer(computer, true));
+        assert!(state.pending_pass.is_empty());
+        assert!(state.in_flight.contains(&computer));
+    }
+
+    #[test]
+    fn completing_one_computer_does_not_re_mark_another() {
+        let (first, second) = (Id::new(), Id::new());
+        let mut state = ManagerState::default();
+        state.in_flight.insert(first);
+        state.in_flight.insert(second);
+
+        // One demand pass cannot serve either Computer, so each owes its own
+        // follow-up.
+        assert!(!state.begin_computer(first, true));
+        assert!(!state.begin_computer(second, true));
+        assert_eq!(state.pending_pass.len(), 2);
+
+        // Completing the first reports only the first; the second's debt is
+        // untouched, so one completion can never reschedule the other.
+        assert_eq!(state.release_computer(first), Some(first));
+        assert!(!state.pending_pass.contains(&first));
+        assert!(state.pending_pass.contains(&second));
+        assert!(!state.in_flight.contains(&first));
+        assert!(state.in_flight.contains(&second));
+
+        // Completing the second clears the last debt. Completions never create
+        // new debt, so a settled manager stays settled.
+        assert_eq!(state.release_computer(second), Some(second));
+        assert!(state.pending_pass.is_empty());
+        assert_eq!(state.release_computer(first), None);
+        assert_eq!(state.release_computer(second), None);
+        assert!(state.pending_pass.is_empty());
     }
 
     #[test]
