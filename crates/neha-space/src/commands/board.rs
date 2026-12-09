@@ -117,33 +117,44 @@ async fn tasks_for_group(
 }
 
 /// The Task event that follows a Run into or out of a wait.
-pub(crate) fn task_transition_for_run(
+///
+/// The projection narrows by `proj_tasks_active_run`; Hot stays the authority
+/// for the Task's current binding and owner.
+pub(crate) async fn task_transition_for_run(
+    store: &crate::store::ProjectedStore,
     state: crate::state::StateRef<'_>,
     run: &crate::state::RunView,
     target: TaskState,
-) -> Option<EventDraft> {
-    let state = state.read().ok()?;
-    let task = state
+) -> Result<Option<EventDraft>, ApiError> {
+    let Some(task_id) = store
+        .reader()
+        .active_task_for_run(run.id)
+        .await
+        .map_err(store_error)?
+    else {
+        return Ok(None);
+    };
+    let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
+    let Some(task) = state
         .tasks
-        .values()
-        .find(|task| task.active_run == Some(run.id))?;
+        .get(&task_id)
+        .filter(|task| task.active_run == Some(run.id))
+    else {
+        return Ok(None);
+    };
     let bound = matches!(target, TaskState::Claimed | TaskState::Blocked);
-    Some(
-        EventDraft::new(
-            EventKind::TaskStateChanged,
-            Author::Bot(run.bot),
-            serde_json::to_value(TaskStateChanged {
-                task: task.task,
-                state: target,
-                run: bound.then_some(run.id),
-                bot: bound.then_some(run.bot),
-                by: task.owner,
-                reason: None,
-            })
-            .ok()?,
-        )
-        .acting(run.acting),
-    )
+    let data = serde_json::to_value(TaskStateChanged {
+        task: task.task,
+        state: target,
+        run: bound.then_some(run.id),
+        bot: bound.then_some(run.bot),
+        by: task.owner,
+        reason: None,
+    })
+    .map_err(json_error)?;
+    Ok(Some(
+        EventDraft::new(EventKind::TaskStateChanged, Author::Bot(run.bot), data).acting(run.acting),
+    ))
 }
 
 /// The capabilities a bot-side Board write needs from the Run it works.
@@ -1310,7 +1321,7 @@ async fn schedule_group_locked(
         .map_err(store_error)?;
     let mut candidates = ready_tasks.into_iter().map(Some).collect::<Vec<_>>();
     loop {
-        let (index, task_id, bot) = {
+        let (index, task_id, bots) = {
             let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
             let group_view = state
                 .groups
@@ -1344,13 +1355,13 @@ async fn schedule_group_locked(
                 };
                 bots.sort_unstable();
                 bots.dedup();
-                if let Some(bot) = bots.into_iter().find(|bot| {
+                bots.retain(|bot| {
                     state
                         .bot_role(group, *bot)
                         .is_some_and(|role| role.includes(neha::record::GroupRole::Post))
-                        && state.active_runs(*bot).is_empty()
-                }) {
-                    candidate = Some((index, task.task, bot));
+                });
+                if !bots.is_empty() {
+                    candidate = Some((index, task.task, bots));
                     break;
                 }
             }
@@ -1359,27 +1370,57 @@ async fn schedule_group_locked(
                 None => break,
             }
         };
+        // The projection counts a Bot's active Runs without scanning Hot.
+        // The Run pump records every new Run under the same admit lock, so the
+        // count this pass confirms after taking the lock is the one the claim
+        // joins.
+        let mut idle = None;
+        for bot in bots {
+            let active = store
+                .reader()
+                .active_run_count(bot)
+                .await
+                .map_err(store_error)?;
+            if active == 0 {
+                idle = Some(bot);
+                break;
+            }
+        }
+        let Some(bot) = idle else {
+            // Every eligible Bot works another Run; try the next ready Task
+            // and let a later pass claim this one.
+            candidates[index] = None;
+            continue;
+        };
         let task = candidates[index]
             .take()
             .ok_or_else(|| ApiError::internal("the Board candidate disappeared"))?;
         let _admit = runs.admit(bot).await;
+        let active = store
+            .reader()
+            .active_run_count(bot)
+            .await
+            .map_err(store_error)?;
         {
             let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
-            if !state.tasks.contains_key(&task_id)
+            if !state
+                .tasks
+                .get(&task_id)
+                .is_some_and(|task| task.state == TaskState::Ready && task.active_run.is_none())
                 || !state
                     .bot_role(group, bot)
                     .is_some_and(|role| role.includes(neha::record::GroupRole::Post))
-                || !state.active_runs(bot).is_empty()
+                || active != 0
             {
                 continue;
             }
         }
         let run = Id::new();
         let command = Id::new();
-        let position = {
-            let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
-            crate::run::admission::queue_position(&state, bot)?
-        };
+        let position = active
+            .checked_add(1)
+            .and_then(|position| u32::try_from(position).ok())
+            .ok_or_else(|| ApiError::internal("too many runs are active"))?;
         let result = json!({
             "task": task_id,
             "run": run,

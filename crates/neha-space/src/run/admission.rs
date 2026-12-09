@@ -13,17 +13,6 @@ use neha::record::{Author, EventDraft, EventKind};
 use serde_json::json;
 
 use crate::server::ApiError;
-use crate::state::State;
-
-/// The place a new Run takes in its Bot's queue.
-///
-/// Every Running and Queued Run holds a place. Waiting Runs hold none.
-pub(crate) fn queue_position(state: &State, bot: Id) -> Result<u32, ApiError> {
-    u32::try_from(state.active_runs(bot).len())
-        .ok()
-        .and_then(|active| active.checked_add(1))
-        .ok_or_else(|| ApiError::internal("too many runs are active"))
-}
 
 /// The Run a Message queued, as the record names it.
 pub(crate) struct NewRun {
@@ -118,94 +107,7 @@ pub(crate) fn working_directory(
 
 #[cfg(test)]
 mod tests {
-    use neha::seq::Seq;
-
     use super::*;
-    use crate::state::{RunStatus, RunView};
-
-    fn add_run(
-        state: &mut State,
-        bot: Id,
-        chat: Id,
-        acting: Id,
-        status: RunStatus,
-        seq: i64,
-    ) -> Id {
-        let id = Id::new();
-        state.runs.insert(
-            id,
-            RunView {
-                result: None,
-                delivered: false,
-                subagent: None,
-                subagent_title: None,
-                subagent_parent: None,
-                input: None,
-                id,
-                chat,
-                bot,
-                acting,
-                command: Id::new(),
-                settles_command: false,
-                allow_silent: false,
-                origin: neha::record::RunOrigin::User,
-                standing_work: None,
-                quiet: false,
-                standing_command: None,
-                standing_interval: None,
-                standing_generation: None,
-                standing_scheduled_at: None,
-                standing_manual: false,
-                standing_instruction: None,
-                session_time_zone: None,
-                budget_deadline: None,
-                message: Id::new(),
-                thread_id: None,
-                seq: Seq::from_i64(seq).unwrap(),
-                started: None,
-                started_at: None,
-                finished_at: None,
-                status,
-                reply: None,
-                usage: None,
-                usage_seq: Seq::ZERO,
-                error: None,
-                approval: None,
-                vault_request: None,
-                question: None,
-                cwd: None,
-                cwd_writable: false,
-                once_grant: None,
-                computer: None,
-                access: None,
-                steps: Vec::new(),
-                actions: Vec::new(),
-                plan: Vec::new(),
-                waiting: None,
-            },
-        );
-
-        id
-    }
-
-    #[test]
-    fn a_running_run_keeps_its_place_in_the_count() {
-        let (bot, chat, acting) = (Id::new(), Id::new(), Id::new());
-        let mut state = State::default();
-        add_run(&mut state, bot, chat, acting, RunStatus::Running, 1);
-        add_run(&mut state, bot, chat, acting, RunStatus::Queued, 2);
-        assert_eq!(queue_position(&state, bot).unwrap(), 3);
-    }
-
-    #[test]
-    fn a_waiting_run_never_held_a_place() {
-        let (bot, chat, acting) = (Id::new(), Id::new(), Id::new());
-        let mut state = State::default();
-        add_run(&mut state, bot, chat, acting, RunStatus::Waiting, 1);
-        add_run(&mut state, bot, chat, acting, RunStatus::Queued, 2);
-        // The Waiting Run holds no place, so the queued one behind it is one.
-        assert_eq!(queue_position(&state, bot).unwrap(), 2);
-    }
 
     #[test]
     fn a_working_directory_folds_separators_and_refuses_a_climb() {

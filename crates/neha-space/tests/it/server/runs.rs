@@ -2681,73 +2681,120 @@ async fn a_resumed_run_rebuilds_the_history_it_first_saw() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_waiting_subagent_lane_sleeps_and_retires() {
-    use neha::record::RunStatus;
+async fn a_subagent_lane_with_unstartable_work_parks_and_retires() {
+    use neha::record::{Author, EventDraft, EventKind};
 
     let (_directory, running, _invite) = running().await;
-    let bot = Id::new();
-    let chat = Id::new();
-    let acting = Id::new();
+    let home = running.test_fields().home;
+    let (owner, computer, bot, chat, message) =
+        (Id::new(), Id::new(), Id::new(), Id::new(), Id::new());
     let subagent = Id::new();
     let child = Id::new();
-    let view: neha_space::RunView = serde_json::from_value(serde_json::json!({
-        "id": child,
-        "chat": chat,
-        "bot": bot,
-        "acting": acting,
-        "command": child,
-        "message": Id::new(),
-        "seq": "1",
-        "status": RunStatus::Waiting,
-        "reply": null,
-        "usage": null,
-        "error": null,
-        "approval": null,
-        "vault_request": null,
-        "question": null,
-        "cwd": null,
-        "cwd_writable": false,
-        "once_grant": null,
-        "steps": [],
-        "actions": [],
-        "plan": [],
-        "subagent": subagent,
-        "subagent_title": "Research",
-        "input": "Find X",
-    }))
-    .unwrap();
-    running
-        .test_fields()
-        .state
-        .write()
-        .unwrap()
-        .runs
-        .insert(child, view);
+    let server = neha_space::test_support::server::server_for_test(&running);
+    // The lane reads and the retire check both come from the projection, so
+    // the Run is recorded where a real one is. Its local Computer has no live
+    // channel, so the queued child cannot start and the lane must park.
+    neha_space::test_support::server::append_for_test(
+        &server,
+        neha_space::AppendRequest::new(
+            Id::new(),
+            "test:subagent-lane".to_owned(),
+            vec![
+                EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(owner),
+                    json!({"display_name": "Ada", "is_admin": true}),
+                ),
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(owner),
+                    json!({
+                        "computer": computer,
+                        "owner": owner,
+                        "kind": "local",
+                        "workspace": home.workspace_dir(computer).to_string_lossy(),
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(owner),
+                    json!({
+                        "bot": bot,
+                        "owner": owner,
+                        "name": "Scout",
+                        "computer": computer,
+                        "chat": chat,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::ChatCreated,
+                    Author::User(owner),
+                    json!({"chat": chat, "owner": owner, "bot": bot}),
+                ),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({"message": message, "chat": chat, "text": "first request"}),
+                ),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({
+                        "run": child,
+                        "chat": chat,
+                        "bot": bot,
+                        "command": child,
+                        "message": message,
+                        "settles_command": false,
+                        "origin": "subagent",
+                        "subagent": subagent,
+                        "subagent_title": "Research",
+                        "subagent_parent": Id::new(),
+                        "input": "Find X",
+                    }),
+                )
+                .acting(owner),
+            ],
+        ),
+    )
+    .await
+    .expect("the queued Subagent Run is recorded");
     running.reset_child_iterations_for_test();
     running.enqueue_subagent_for_test(bot, subagent);
-    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
     let first = running.child_iterations_for_test();
-    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
     let second = running.child_iterations_for_test();
     assert_eq!(
         first, second,
-        "a Waiting child lane parks instead of waking itself"
+        "a lane whose queued child cannot start parks instead of waking itself"
     );
+    assert_eq!(running.subagent_lanes_for_test(), 1);
 
-    running
-        .test_fields()
-        .state
-        .write()
-        .unwrap()
-        .runs
-        .remove(&child);
+    neha_space::test_support::server::append_for_test(
+        &server,
+        neha_space::AppendRequest::new(
+            Id::new(),
+            "test:subagent-lane:end".to_owned(),
+            vec![
+                EventDraft::new(
+                    EventKind::RunFinished,
+                    Author::Bot(bot),
+                    json!({"run": child, "status": "cancelled"}),
+                )
+                .acting(owner),
+            ],
+        ),
+    )
+    .await
+    .expect("the queued Subagent Run is stopped");
     running.enqueue_subagent_for_test(bot, subagent);
-    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+    tokio::time::timeout(Duration::from_secs(2), async {
         loop {
             if running.subagent_lanes_for_test() == 0 {
                 return;
             }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
     .await

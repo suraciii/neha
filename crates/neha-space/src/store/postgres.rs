@@ -42,16 +42,17 @@ use super::preload::{
     projection_snapshot, requested_pairs,
 };
 use super::read::{
-    ACTIVE_RUN_STATUSES, ActionImageRow, BotReplyQuery, CompletionTaskIds, FILE_COLUMNS,
-    FileSearch, FileSearchMatch, HandoffBudgetRequest, HistoryRequest, HistorySearchRequest,
-    HistorySnapshot, HistoryWindowRequest, MessageSearch, NotificationRow, PG_ACTION_COLUMNS,
-    PG_MESSAGE_COLUMNS, PG_PAGE_COLUMNS, PG_RUN_COLUMNS, PG_THREAD_COLUMNS, PendingDeliveryQuery,
-    ReadRequest, ReadResponse, RunActionTool, RunIdentityRow, RunListQuery, RunReadRequest,
-    RunReadRow, RunSnapshot, RunSnapshotBatch, RunUsageRow, StandingBaselineCandidateRow,
-    StandingBaselineRequest, StandingHistoryRow, SubagentQuery, SubagentReadRow, TASK_COLUMNS,
-    TERMINAL_RUN_STATUSES, ThreadActivity, ThreadActivityRequest, bot_usages, optional_id,
-    ordered_events, read_limit, search_like_pattern, sorted_unique_ids,
-    standing_baseline_from_rows, total,
+    ACTIVE_RUN_STATUSES, ActionImageRow, ActiveSubagentRun, BotReplyQuery, CompletionTaskIds,
+    DeliveryContext, DeliveryContextQuery, FILE_COLUMNS, FileSearch, FileSearchMatch,
+    HandoffBudgetRequest, HistoryRequest, HistorySearchRequest, HistorySnapshot,
+    HistoryWindowRequest, LaneRunQuery, LaneRuns, MessageSearch, NotificationRow,
+    PG_ACTION_COLUMNS, PG_MESSAGE_COLUMNS, PG_PAGE_COLUMNS, PG_RUN_COLUMNS, PG_THREAD_COLUMNS,
+    PendingDeliveryQuery, QueuePlaceQuery, ReadRequest, ReadResponse, RunActionTool,
+    RunIdentityRow, RunListQuery, RunReadRequest, RunReadRow, RunSnapshot, RunSnapshotBatch,
+    RunUsageRow, StandingBaselineCandidateRow, StandingBaselineRequest, StandingHistoryRow,
+    SubagentQuery, SubagentReadRow, TASK_COLUMNS, TERMINAL_RUN_STATUSES, ThreadActivity,
+    ThreadActivityRequest, bot_usages, optional_id, ordered_events, read_limit,
+    search_like_pattern, sorted_unique_ids, standing_baseline_from_rows, total,
 };
 use super::{
     AppendPlanner, AppendRequest, AppendResult, ApprovalRouting, CommandRecord, EventPage,
@@ -3392,6 +3393,21 @@ async fn read_projection_snapshot(
                     .collect::<Result<Vec<_>, _>>()?,
             )
         }
+        ReadRequest::LaneRuns(query) => {
+            ReadResponse::LaneRuns(read_lane_runs(space_id, &mut transaction, query).await?)
+        }
+        ReadRequest::ActiveSubagentRuns { bot } => ReadResponse::ActiveSubagentRuns(
+            read_active_subagent_runs(space_id, &mut transaction, bot).await?,
+        ),
+        ReadRequest::DeliveryContext(query) => ReadResponse::DeliveryContext(
+            read_delivery_context(space_id, &mut transaction, query).await?,
+        ),
+        ReadRequest::QueuePlace(query) => {
+            ReadResponse::QueuePlace(read_queue_place(space_id, &mut transaction, query).await?)
+        }
+        ReadRequest::ActiveTaskForRun { run } => ReadResponse::ActiveTaskForRun(
+            read_active_task_for_run(space_id, &mut transaction, run).await?,
+        ),
         ReadRequest::CompletionTasks { run } => {
             let mut tasks = CompletionTaskIds::default();
             let active: Option<(String, String)> = space_raw_query_as(
@@ -3607,6 +3623,237 @@ async fn read_handoff_count(
         query = query.bind(bind);
     }
     total(query.fetch_one(&mut *connection).await?)
+}
+
+/// Reads one lane's earliest queued Run and whether the lane still works one.
+async fn read_lane_runs(
+    space_id: Id,
+    connection: &mut PgConnection,
+    query: LaneRunQuery,
+) -> Result<LaneRuns, StoreError> {
+    let (queued, active_run) = match query.subagent {
+        Some(subagent) => {
+            let subagent_id = subagent.to_string();
+            let queued_id: Option<String> = space_raw_query_scalar(
+                space_id,
+                "SELECT run_id FROM proj_runs \
+                 WHERE space_id = $1 AND bot_id = $2 AND subagent = $3 \
+                   AND subagent IS NOT NULL \
+                   AND status IN ('queued', 'running', 'waiting') AND status = 'queued' \
+                 ORDER BY seq ASC LIMIT 1",
+            )
+            .bind(*space_id.as_uuid())
+            .bind(query.bot.to_string())
+            .bind(subagent_id.clone())
+            .fetch_optional(&mut *connection)
+            .await?;
+            let active_id: Option<String> = space_raw_query_scalar(
+                space_id,
+                "SELECT run_id FROM proj_runs \
+                 WHERE space_id = $1 AND bot_id = $2 AND subagent = $3 \
+                   AND subagent IS NOT NULL \
+                   AND status IN ('queued', 'running', 'waiting') \
+                   AND status IN ('running', 'waiting') \
+                 ORDER BY seq ASC LIMIT 1",
+            )
+            .bind(*space_id.as_uuid())
+            .bind(query.bot.to_string())
+            .bind(subagent_id)
+            .fetch_optional(&mut *connection)
+            .await?;
+            (parse_id(queued_id)?, parse_id(active_id)?)
+        }
+        None => {
+            let queued_id: Option<String> = space_raw_query_scalar(
+                space_id,
+                "SELECT run_id FROM proj_runs \
+                 WHERE space_id = $1 AND bot_id = $2 AND subagent IS NULL \
+                   AND status IN ('queued', 'running') AND status = 'queued' \
+                 ORDER BY seq ASC LIMIT 1",
+            )
+            .bind(*space_id.as_uuid())
+            .bind(query.bot.to_string())
+            .fetch_optional(&mut *connection)
+            .await?;
+            (parse_id(queued_id)?, None)
+        }
+    };
+    Ok(LaneRuns { queued, active_run })
+}
+
+/// Reads every active (`queued`, `running`, or `waiting`) Subagent Run of one
+/// Bot from `proj_runs_active_subagent`.
+async fn read_active_subagent_runs(
+    space_id: Id,
+    connection: &mut PgConnection,
+    bot: Id,
+) -> Result<Vec<ActiveSubagentRun>, StoreError> {
+    let rows: Vec<(String, String)> = space_raw_query_as(
+        space_id,
+        "SELECT run_id, subagent FROM proj_runs \
+         WHERE space_id = $1 AND bot_id = $2 AND subagent IS NOT NULL \
+           AND status IN ('queued', 'running', 'waiting') \
+         ORDER BY seq ASC",
+    )
+    .bind(*space_id.as_uuid())
+    .bind(bot.to_string())
+    .fetch_all(&mut *connection)
+    .await?;
+    rows.into_iter()
+        .map(|(run, subagent)| {
+            Ok(ActiveSubagentRun {
+                run: required_id(run)?,
+                subagent: required_id(subagent)?,
+            })
+        })
+        .collect()
+}
+
+/// Reads the Runs and cursors one finished Subagent's delivery decides with.
+async fn read_delivery_context(
+    space_id: Id,
+    connection: &mut PgConnection,
+    query: DeliveryContextQuery,
+) -> Result<DeliveryContext, StoreError> {
+    let run_ids: Vec<String> = space_raw_query_scalar(
+        space_id,
+        "SELECT run_id FROM proj_runs \
+         WHERE space_id = $1 AND bot_id = $2 AND subagent IS NULL \
+           AND status IN ('queued', 'running') \
+           AND chat_id = $3 AND acting_id = $4",
+    )
+    .bind(*space_id.as_uuid())
+    .bind(query.bot.to_string())
+    .bind(query.chat.to_string())
+    .bind(query.acting.to_string())
+    .fetch_all(&mut *connection)
+    .await?;
+    let active_runs = run_ids
+        .into_iter()
+        .map(required_id)
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let deliveries_since_user = if query.include_budget {
+        let last_user: i64 = match query.thread {
+            Some(thread) => {
+                space_raw_query_scalar(
+                    space_id,
+                    "SELECT COALESCE(MAX(seq), 0) FROM proj_message_cursors \
+                     WHERE space_id = $1 AND chat_id = $2 \
+                       AND thread_id = $3 AND bot_id IS NULL",
+                )
+                .bind(*space_id.as_uuid())
+                .bind(query.chat.to_string())
+                .bind(thread.to_string())
+                .fetch_one(&mut *connection)
+                .await?
+            }
+            None => {
+                space_raw_query_scalar(
+                    space_id,
+                    "SELECT COALESCE(MAX(seq), 0) FROM proj_message_cursors \
+                     WHERE space_id = $1 AND chat_id = $2 \
+                       AND thread_id IS NULL AND bot_id IS NULL",
+                )
+                .bind(*space_id.as_uuid())
+                .bind(query.chat.to_string())
+                .fetch_one(&mut *connection)
+                .await?
+            }
+        };
+        let deliveries: i64 = match query.thread {
+            Some(thread) => {
+                space_raw_query_scalar(
+                    space_id,
+                    "SELECT COUNT(*) FROM proj_runs AS r \
+                     WHERE r.space_id = $1 AND r.chat_id = $2 AND r.seq > $3 \
+                       AND r.bot_id = $4 AND r.acting_id = $5 \
+                       AND r.origin = 'subagent_delivery' \
+                       AND (SELECT c.thread_id FROM proj_message_cursors AS c \
+                            WHERE c.space_id = r.space_id AND c.chat_id = r.chat_id \
+                              AND c.message_id = r.message_id \
+                            ORDER BY c.seq ASC LIMIT 1) = $6",
+                )
+                .bind(*space_id.as_uuid())
+                .bind(query.chat.to_string())
+                .bind(last_user)
+                .bind(query.bot.to_string())
+                .bind(query.acting.to_string())
+                .bind(thread.to_string())
+                .fetch_one(&mut *connection)
+                .await?
+            }
+            None => {
+                space_raw_query_scalar(
+                    space_id,
+                    "SELECT COUNT(*) FROM proj_runs AS r \
+                     WHERE r.space_id = $1 AND r.chat_id = $2 AND r.seq > $3 \
+                       AND r.bot_id = $4 AND r.acting_id = $5 \
+                       AND r.origin = 'subagent_delivery' \
+                       AND (SELECT c.thread_id FROM proj_message_cursors AS c \
+                            WHERE c.space_id = r.space_id AND c.chat_id = r.chat_id \
+                              AND c.message_id = r.message_id \
+                            ORDER BY c.seq ASC LIMIT 1) IS NULL",
+                )
+                .bind(*space_id.as_uuid())
+                .bind(query.chat.to_string())
+                .bind(last_user)
+                .bind(query.bot.to_string())
+                .bind(query.acting.to_string())
+                .fetch_one(&mut *connection)
+                .await?
+            }
+        };
+        total(deliveries)?
+    } else {
+        0
+    };
+
+    Ok(DeliveryContext {
+        active_runs,
+        deliveries_since_user,
+    })
+}
+
+/// Reads the place a queued Run holds in its Bot's Main lane.
+async fn read_queue_place(
+    space_id: Id,
+    connection: &mut PgConnection,
+    query: QueuePlaceQuery,
+) -> Result<u32, StoreError> {
+    let active: i64 = space_raw_query_scalar(
+        space_id,
+        "SELECT COUNT(*) FROM proj_runs \
+         WHERE space_id = $1 AND bot_id = $2 AND subagent IS NULL \
+           AND status IN ('queued', 'running') AND seq < $3",
+    )
+    .bind(*space_id.as_uuid())
+    .bind(query.bot.to_string())
+    .bind(query.before.as_i64())
+    .fetch_one(&mut *connection)
+    .await?;
+    active
+        .checked_add(1)
+        .and_then(|place| u32::try_from(place).ok())
+        .ok_or_else(|| StoreError::Corrupt("queue place is out of range".to_owned()))
+}
+
+/// Reads the Board Task currently bound to `run`, if any.
+async fn read_active_task_for_run(
+    space_id: Id,
+    connection: &mut PgConnection,
+    run: Id,
+) -> Result<Option<Id>, StoreError> {
+    let task: Option<String> = space_raw_query_scalar(
+        space_id,
+        "SELECT task_id FROM proj_tasks \
+         WHERE space_id = $1 AND active_run_id = $2 LIMIT 1",
+    )
+    .bind(*space_id.as_uuid())
+    .bind(run.to_string())
+    .fetch_optional(&mut *connection)
+    .await?;
+    parse_id(task)
 }
 
 async fn read_standing_history(
@@ -5670,6 +5917,10 @@ mod tests {
             .execute(&admin)
             .await
             .unwrap();
+        sqlx::query("DROP INDEX proj_runs_active_subagent")
+            .execute(&admin)
+            .await
+            .unwrap();
         crate::postgres::initialize(&admin).await.unwrap();
         let after: i64 = sqlx::query_scalar("SELECT version FROM neha_schema")
             .fetch_one(&admin)
@@ -5704,6 +5955,7 @@ mod tests {
         for (index, predicate) in [
             ("proj_runs_active_bot", "subagent IS NULL"),
             ("proj_runs_pending_delivery", "delivered = 0"),
+            ("proj_runs_active_subagent", "subagent IS NOT NULL"),
         ] {
             let definition: String = sqlx::query_scalar(
                 "SELECT indexdef FROM pg_indexes \
@@ -8046,9 +8298,13 @@ mod runtime_read_tests {
 
     use sqlx::{Acquire as _, PgPool, Row as _};
 
+    use neha::seq::Seq;
+
     use super::read_projection_snapshot;
     use crate::postgres::{space_raw_query, test_pool};
-    use crate::store::read::{PendingDeliveryQuery, ReadRequest};
+    use crate::store::read::{
+        DeliveryContextQuery, LaneRunQuery, PendingDeliveryQuery, QueuePlaceQuery, ReadRequest,
+    };
 
     #[allow(clippy::too_many_arguments)]
     async fn insert_run(
@@ -8344,6 +8600,424 @@ mod runtime_read_tests {
             plan.join("\n").contains("proj_questions_pending"),
             "{plan:?}"
         );
+        transaction.rollback().await.unwrap();
+        drop(connection);
+
+        pool.close().await;
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn insert_scope_run(
+        pool: &PgPool,
+        space: Id,
+        run: Id,
+        chat: Id,
+        bot: Id,
+        acting: Id,
+        origin: &str,
+        status: &str,
+        message: Id,
+        seq: i64,
+    ) {
+        space_raw_query(
+            space,
+            "INSERT INTO proj_runs (\
+                 space_id, run_id, chat_id, bot_id, acting_id, command_id, message_id, \
+                 origin, quiet, status, seq, usage_seq, cwd_writable, usage_uncached_input, \
+                 usage_cache_read, usage_cache_write, usage_output, usage_reasoning, \
+                 steps_json, actions_json, plan_json, delivered\
+             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 0, $9, $10, 0, 0, 0, 0, 0, 0, 0, \
+                       '[]', '[]', '[]', 0)",
+        )
+        .bind(*space.as_uuid())
+        .bind(run.to_string())
+        .bind(chat.to_string())
+        .bind(bot.to_string())
+        .bind(acting.to_string())
+        .bind(Id::new().to_string())
+        .bind(message.to_string())
+        .bind(origin)
+        .bind(status)
+        .bind(seq)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn insert_scope_cursor(
+        pool: &PgPool,
+        space: Id,
+        chat: Id,
+        message: Id,
+        seq: i64,
+        thread: Option<Id>,
+        bot: Option<Id>,
+    ) {
+        space_raw_query(
+            space,
+            "INSERT INTO proj_message_cursors \
+             (space_id, chat_id, message_id, seq, at, thread_id, bot_id, author, text) \
+             VALUES ($1, $2, $3, $4, 0, $5, $6, '{}', '')",
+        )
+        .bind(*space.as_uuid())
+        .bind(chat.to_string())
+        .bind(message.to_string())
+        .bind(seq)
+        .bind(thread.map(|thread| thread.to_string()))
+        .bind(bot.map(|bot| bot.to_string()))
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_queue_reads_are_space_scoped() {
+        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+            return;
+        };
+        let (pool, _schema) = test_pool(&url).await.unwrap();
+        let (space, other_space) = (Id::new(), Id::new());
+        let (chat, bot, acting, thread, other_thread) =
+            (Id::new(), Id::new(), Id::new(), Id::new(), Id::new());
+        let (queued, earlier, running, delivery_after, delivery_before) =
+            (Id::new(), Id::new(), Id::new(), Id::new(), Id::new());
+        // Repeated Message ID: User cursor at seq 10, Bot rewrite of the SAME
+        // ID at seq 20 must not hide the human cursor at 10.
+        let repeated_user_msg = Id::new();
+        insert_scope_cursor(
+            &pool,
+            space,
+            chat,
+            repeated_user_msg,
+            10,
+            Some(thread),
+            None,
+        )
+        .await;
+        insert_scope_cursor(
+            &pool,
+            space,
+            chat,
+            repeated_user_msg,
+            20,
+            Some(thread),
+            Some(bot),
+        )
+        .await;
+        for (run, origin, status, seq) in [
+            (running, "user", "running", 5),
+            (delivery_before, "subagent_delivery", "succeeded", 8),
+            (earlier, "user", "queued", 10),
+            (queued, "user", "queued", 20),
+            (delivery_after, "subagent_delivery", "queued", 25),
+        ] {
+            let message = Id::new();
+            insert_scope_cursor(&pool, space, chat, message, seq, Some(thread), Some(bot)).await;
+            insert_scope_run(
+                &pool, space, run, chat, bot, acting, origin, status, message, seq,
+            )
+            .await;
+        }
+        // A Subagent lane with both an active running Run and a queued follow-up.
+        let subagent = Id::new();
+        let (sub_running, sub_queued) = (Id::new(), Id::new());
+        for (run, status, seq) in [(sub_running, "running", 12), (sub_queued, "queued", 14)] {
+            insert_scope_run(
+                &pool,
+                space,
+                run,
+                chat,
+                bot,
+                acting,
+                "subagent",
+                status,
+                Id::new(),
+                seq,
+            )
+            .await;
+            space_raw_query(
+                space,
+                "UPDATE proj_runs SET subagent = $2 WHERE space_id = $1 AND run_id = $3",
+            )
+            .bind(*space.as_uuid())
+            .bind(subagent.to_string())
+            .bind(run.to_string())
+            .execute(&*pool)
+            .await
+            .unwrap();
+        }
+        // A Board Task bound to `running`.
+        let task = Id::new();
+        insert_task(&pool, space, task, chat, "claimed", Some(running), &[]).await;
+
+        // A whole foreign Space holds an earlier queued Run, a delivery, a
+        // Subagent Run, and a Task bound to the same Run ID.
+        let (foreign_queued, foreign_delivery) = (Id::new(), Id::new());
+        for (run, origin, seq) in [
+            (foreign_queued, "user", 0),
+            (foreign_delivery, "subagent_delivery", 30),
+        ] {
+            let message = Id::new();
+            insert_scope_cursor(
+                &pool,
+                other_space,
+                chat,
+                message,
+                seq,
+                Some(thread),
+                Some(bot),
+            )
+            .await;
+            insert_scope_run(
+                &pool,
+                other_space,
+                run,
+                chat,
+                bot,
+                acting,
+                origin,
+                "queued",
+                message,
+                seq,
+            )
+            .await;
+        }
+        insert_task(
+            &pool,
+            other_space,
+            Id::new(),
+            chat,
+            "claimed",
+            Some(queued),
+            &[],
+        )
+        .await;
+
+        let lane = read_projection_snapshot(
+            &pool,
+            space,
+            ReadRequest::LaneRuns(LaneRunQuery {
+                bot,
+                subagent: None,
+            }),
+        )
+        .await
+        .unwrap()
+        .lane_runs()
+        .unwrap();
+        assert_eq!(lane.queued, Some(earlier));
+        assert!(lane.active_run.is_none());
+
+        let sub_lane = read_projection_snapshot(
+            &pool,
+            space,
+            ReadRequest::LaneRuns(LaneRunQuery {
+                bot,
+                subagent: Some(subagent),
+            }),
+        )
+        .await
+        .unwrap()
+        .lane_runs()
+        .unwrap();
+        assert_eq!(sub_lane.queued, Some(sub_queued));
+        assert_eq!(sub_lane.active_run, Some(sub_running));
+
+        let active_subs =
+            read_projection_snapshot(&pool, space, ReadRequest::ActiveSubagentRuns { bot })
+                .await
+                .unwrap()
+                .active_subagent_runs()
+                .unwrap();
+        assert_eq!(
+            active_subs
+                .iter()
+                .map(|entry| (entry.run, entry.subagent))
+                .collect::<Vec<_>>(),
+            vec![(sub_running, subagent), (sub_queued, subagent)]
+        );
+        assert!(
+            read_projection_snapshot(&pool, other_space, ReadRequest::ActiveSubagentRuns { bot })
+                .await
+                .unwrap()
+                .active_subagent_runs()
+                .unwrap()
+                .is_empty()
+        );
+
+        let place = read_projection_snapshot(
+            &pool,
+            space,
+            ReadRequest::QueuePlace(QueuePlaceQuery {
+                bot,
+                before: Seq::from_i64(20).unwrap(),
+            }),
+        )
+        .await
+        .unwrap()
+        .queue_place()
+        .unwrap();
+        assert_eq!(
+            place, 3,
+            "running(5) and earlier queued(10) precede seq 20; foreign(0) is invisible"
+        );
+
+        assert_eq!(
+            read_projection_snapshot(&pool, space, ReadRequest::ActiveTaskForRun { run: running })
+                .await
+                .unwrap()
+                .active_task_for_run()
+                .unwrap(),
+            Some(task)
+        );
+        assert_eq!(
+            read_projection_snapshot(&pool, space, ReadRequest::ActiveTaskForRun { run: queued })
+                .await
+                .unwrap()
+                .active_task_for_run()
+                .unwrap(),
+            None,
+            "foreign Space Task bound to `queued` is invisible"
+        );
+
+        let context = read_projection_snapshot(
+            &pool,
+            space,
+            ReadRequest::DeliveryContext(DeliveryContextQuery {
+                bot,
+                chat,
+                acting,
+                thread: Some(thread),
+                include_budget: true,
+            }),
+        )
+        .await
+        .unwrap()
+        .delivery_context()
+        .unwrap();
+        let mut active = context.active_runs.clone();
+        active.sort_unstable();
+        let mut expected_active = vec![running, earlier, queued, delivery_after];
+        expected_active.sort_unstable();
+        assert_eq!(active, expected_active);
+        assert_eq!(
+            context.deliveries_since_user, 1,
+            "only this Space's delivery at 25 after User cursor at 10 counts"
+        );
+        let other_thread_ctx = read_projection_snapshot(
+            &pool,
+            space,
+            ReadRequest::DeliveryContext(DeliveryContextQuery {
+                bot,
+                chat,
+                acting,
+                thread: Some(other_thread),
+                include_budget: true,
+            }),
+        )
+        .await
+        .unwrap()
+        .delivery_context()
+        .unwrap();
+        assert_eq!(other_thread_ctx.deliveries_since_user, 0);
+        // Private-line delivery with missing anchor cursor counts only for
+        // `thread: None`.
+        insert_scope_run(
+            &pool,
+            space,
+            Id::new(),
+            chat,
+            bot,
+            acting,
+            "subagent_delivery",
+            "succeeded",
+            Id::new(),
+            28,
+        )
+        .await;
+        let private_ctx = read_projection_snapshot(
+            &pool,
+            space,
+            ReadRequest::DeliveryContext(DeliveryContextQuery {
+                bot,
+                chat,
+                acting,
+                thread: None,
+                include_budget: true,
+            }),
+        )
+        .await
+        .unwrap()
+        .delivery_context()
+        .unwrap();
+        assert_eq!(private_ctx.deliveries_since_user, 1);
+
+        // Verify the non-partial runtime indexes exist with their expected keys
+        // in `pg_indexes` (under the non-owner runtime role, `ANALYZE` is a
+        // no-op so PG may break ties between unanalyzed `space_id`-leading
+        // non-partial indexes by OID), and prove every partial / cursor index
+        // is chosen by `EXPLAIN`.
+        for (index, columns) in [
+            ("proj_tasks_active_run", "(space_id, active_run_id)"),
+            ("proj_runs_chat_seq", "(space_id, chat_id, seq DESC)"),
+        ] {
+            let def: String = sqlx::query_scalar(
+                "SELECT indexdef FROM pg_indexes \
+                 WHERE schemaname = current_schema() AND indexname = $1",
+            )
+            .bind(index)
+            .fetch_one(&*pool)
+            .await
+            .unwrap();
+            assert!(def.contains(columns), "expected {columns} in {def}");
+        }
+
+        let mut connection = pool.acquire().await.unwrap();
+        let mut transaction = connection.begin().await.unwrap();
+        sqlx::query("SET LOCAL enable_seqscan = off")
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+        for (sql, expected_index) in [
+            (
+                "EXPLAIN (FORMAT TEXT) SELECT run_id FROM proj_runs \
+                 WHERE space_id = $1 AND bot_id = $2 AND subagent = $3 \
+                   AND subagent IS NOT NULL \
+                   AND status IN ('queued', 'running', 'waiting') AND status = 'queued' \
+                 ORDER BY seq ASC LIMIT 1",
+                "proj_runs_active_subagent",
+            ),
+            (
+                "EXPLAIN (FORMAT TEXT) SELECT COUNT(*) FROM proj_runs \
+                 WHERE space_id = $1 AND bot_id = $2 AND subagent IS NULL \
+                   AND status IN ('queued', 'running') AND seq < 20",
+                "proj_runs_active_bot",
+            ),
+            (
+                "EXPLAIN (FORMAT TEXT) SELECT COALESCE(MAX(seq), 0) FROM proj_message_cursors \
+                 WHERE space_id = $1 AND chat_id = $2 AND thread_id = $3 AND bot_id IS NULL",
+                "proj_message_cursors_chat_thread_seq",
+            ),
+        ] {
+            let mut query = space_raw_query(space, sql)
+                .bind(*space.as_uuid())
+                .bind(bot.to_string());
+            if sql.contains("$3") {
+                query = query.bind(thread.to_string());
+            }
+            let plan: Vec<String> = query
+                .fetch_all(&mut *transaction)
+                .await
+                .unwrap()
+                .iter()
+                .map(|row| row.get::<String, _>("QUERY PLAN"))
+                .collect();
+            assert!(
+                plan.join("\n").contains(expected_index),
+                "expected {expected_index} in plan for `{sql}`: {plan:?}"
+            );
+        }
         transaction.rollback().await.unwrap();
         drop(connection);
 

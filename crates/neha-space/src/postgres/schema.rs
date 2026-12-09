@@ -214,6 +214,8 @@ const V38_ACTIVE_BOT_INDEX: &str = "CREATE INDEX IF NOT EXISTS proj_runs_active_
 
 const V38_PENDING_DELIVERY_INDEX: &str = "CREATE INDEX IF NOT EXISTS proj_runs_pending_delivery ON proj_runs(space_id, bot_id, seq) WHERE subagent IS NOT NULL AND delivered = 0 AND status IN ('succeeded', 'failed', 'cancelled')";
 
+const V38_ACTIVE_SUBAGENT_INDEX: &str = "CREATE INDEX IF NOT EXISTS proj_runs_active_subagent ON proj_runs(space_id, bot_id, subagent, seq) WHERE subagent IS NOT NULL AND status IN ('queued', 'running', 'waiting')";
+
 const V37_EVENT_INDEX: &str =
     "CREATE INDEX IF NOT EXISTS events_kind_seq ON events(space_id, kind, seq)";
 
@@ -338,6 +340,7 @@ static FRESH_BASELINE_SQL: LazyLock<String> = LazyLock::new(|| {
         V38_STANDING_BASELINE_INDEX,
         V38_ACTIVE_BOT_INDEX,
         V38_PENDING_DELIVERY_INDEX,
+        V38_ACTIVE_SUBAGENT_INDEX,
     ] {
         push(statement);
     }
@@ -829,6 +832,9 @@ pub(super) async fn ensure_v38_schema(connection: &mut PgConnection) -> Result<(
             .execute(&mut *connection)
             .await?;
         sqlx::query(V38_PENDING_DELIVERY_INDEX)
+            .execute(&mut *connection)
+            .await?;
+        sqlx::query(V38_ACTIVE_SUBAGENT_INDEX)
             .execute(&mut *connection)
             .await?;
     }

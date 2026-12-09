@@ -909,7 +909,7 @@ pub(crate) async fn bot_handoff_message(
         outcome.queued = vec![to];
         return Ok(outcome);
     }
-    let (message, target_run, handoff, position, thread) = {
+    let (message, target_run, handoff, thread) = {
         let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
         let run = state
             .runs
@@ -962,10 +962,6 @@ pub(crate) async fn bot_handoff_message(
                 ApiError::invalid_argument("a request has at most thirty-two handoffs")
             })?;
         path.push(to);
-        let position = u32::try_from(state.active_runs(to).len())
-            .ok()
-            .and_then(|active| active.checked_add(1))
-            .ok_or_else(|| ApiError::internal("too many Runs are active"))?;
         let message = Id::new();
         let target_run = Id::new();
         let handoff = neha::record::Handoff {
@@ -974,8 +970,16 @@ pub(crate) async fn bot_handoff_message(
             path,
             command,
         };
-        (message, target_run, handoff, position, thread)
+        (message, target_run, handoff, thread)
     };
+    let position = store
+        .reader()
+        .active_run_count(to)
+        .await
+        .map_err(store_error)?
+        .checked_add(1)
+        .and_then(|position| u32::try_from(position).ok())
+        .ok_or_else(|| ApiError::internal("too many Runs are active"))?;
     // The append-only cursor projection records every recorded Message cursor,
     // so the budget counts a repeated ID exactly once per record write without
     // scanning the resident Hot history.

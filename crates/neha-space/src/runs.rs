@@ -113,7 +113,9 @@ use crate::screens::Screens;
 use crate::secrets::Secrets;
 use crate::server::ApiError;
 use crate::state::{RunStatus, RunView};
-use crate::store::read::PendingDeliveryQuery;
+use crate::store::read::{
+    DeliveryContext, DeliveryContextQuery, LaneRunQuery, LaneRuns, PendingDeliveryQuery,
+};
 use crate::store::{AppendRequest, ProjectedStore};
 
 /// How long a queued Run waits before retrying a failed start query.
@@ -207,6 +209,9 @@ pub struct RunQueue {
     bots: Mutex<HashMap<Id, Pump>>,
     /// The pump of each active Subagent lane, by Bot and Subagent.
     subagents: Mutex<HashMap<(Id, Id), Pump>>,
+    /// Short-lived projection lookups that spawn/wake active Subagent lanes.
+    /// Tracked so `stop()`/`shutdown()` cancel and join them cleanly.
+    wake_tasks: Mutex<Vec<JoinHandle<()>>>,
     /// The Local Computer first-use claims in flight, by Bot, Acting User, and
     /// Computer. The owner is the Run that holds the card; a second Lane waits
     /// instead of showing a duplicate card.
@@ -282,6 +287,14 @@ impl Lane {
             Self::Subagent(subagent) => run.subagent == Some(subagent),
         }
     }
+
+    /// The Subagent this lane belongs to, or `None` for the Main lane.
+    fn subagent(self) -> Option<Id> {
+        match self {
+            Self::Main => None,
+            Self::Subagent(subagent) => Some(subagent),
+        }
+    }
 }
 
 impl RunQueue {
@@ -293,6 +306,7 @@ impl RunQueue {
         Self {
             bots: Mutex::new(HashMap::new()),
             subagents: Mutex::new(HashMap::new()),
+            wake_tasks: Mutex::new(Vec::new()),
             first_use: Mutex::new(HashMap::new()),
             first_use_token: std::sync::atomic::AtomicU64::new(0),
             stop,
@@ -581,39 +595,68 @@ impl RunQueue {
 
     /// Retires a Subagent lane that has drained, removing its pump and Task.
     ///
-    /// The state and the pump entry are checked under the subagents lock, so a
-    /// Run queued between the check and the removal either keeps the entry or
-    /// starts a fresh pump after it. Returns whether the lane is gone.
-    fn retire_subagent_lane(
+    /// The lane's pass read the projection before it decided there was no
+    /// work. A Run may still be recorded between that read and this removal;
+    /// the pump is removed first and the projection is read again, and work
+    /// that appeared starts a fresh pump instead of losing the wake that only
+    /// this lane could consume. Returns whether the lane is gone.
+    async fn retire_subagent_lane(
         &self,
         deps: &RunDeps,
         bot: Id,
         subagent: Id,
         wake: &Arc<Notify>,
+        lane: &LaneRuns,
     ) -> bool {
-        let mut subagents = self.subagents.lock().expect("subagent queue lock");
-        let Some(pump) = subagents.get(&(bot, subagent)) else {
-            return true;
-        };
-        if !Arc::ptr_eq(&pump.wake, wake) {
+        let hot_has_work = deps.state.read().ok().is_some_and(|state| {
+            let queued_live = lane.queued.is_some_and(|id| {
+                state.runs.get(&id).is_some_and(|run| {
+                    run.bot == bot
+                        && run.subagent == Some(subagent)
+                        && run.status == RunStatus::Queued
+                })
+            });
+            let active_live = lane.active_run.is_some_and(|id| {
+                state.runs.get(&id).is_some_and(|run| {
+                    run.bot == bot
+                        && run.subagent == Some(subagent)
+                        && matches!(run.status, RunStatus::Running | RunStatus::Waiting)
+                })
+            });
+            queued_live || active_live
+        });
+        if hot_has_work {
             return false;
         }
-        let has_work = match deps.state.read() {
-            Ok(state) => state.runs.values().any(|run| {
-                run.bot == bot
-                    && run.subagent == Some(subagent)
-                    && matches!(
-                        run.status,
-                        RunStatus::Queued | RunStatus::Running | RunStatus::Waiting
-                    )
-            }),
-            Err(_) => return false,
-        };
-        if has_work {
-            return false;
+        {
+            let mut subagents = self.subagents.lock().expect("subagent queue lock");
+            let Some(pump) = subagents.get(&(bot, subagent)) else {
+                return true;
+            };
+            if !Arc::ptr_eq(&pump.wake, wake) {
+                return false;
+            }
+            subagents.remove(&(bot, subagent));
         }
-        subagents.remove(&(bot, subagent));
-        true
+        let read = deps
+            .store
+            .reader()
+            .lane_runs(LaneRunQuery {
+                bot,
+                subagent: Some(subagent),
+            })
+            .await;
+        match read {
+            Ok(lane) if lane.queued.is_none() && lane.active_run.is_none() => true,
+            _ => {
+                // Work appeared after this pass read the lane, or the read
+                // failed. Start the lane again so the Run keeps a pump; a
+                // shutdown refuses the start and leaves the record for the
+                // next Space start.
+                self.enqueue_subagent_deps(deps, bot, subagent);
+                true
+            }
+        }
     }
 
     /// Returns whether a Bot's admit lock is held, for lock-order tests.
@@ -633,32 +676,7 @@ impl RunQueue {
     /// ended after a store failure, is healed by the next wake or start.
     pub(crate) fn enqueue_deps(&self, deps: &RunDeps, bot: Id) {
         self.wake_main(deps, bot);
-        // A queued Subagent Run needs its own lane: the main pump would not
-        // see it while the parent Conversation stays busy.
-        let subagents: Vec<Id> = {
-            let Ok(state) = deps.state.read() else {
-                return;
-            };
-            let mut subagents: Vec<Id> = state
-                .runs
-                .values()
-                .filter(|run| {
-                    run.bot == bot
-                        && run.subagent.is_some()
-                        && matches!(
-                            run.status,
-                            RunStatus::Queued | RunStatus::Running | RunStatus::Waiting
-                        )
-                })
-                .filter_map(|run| run.subagent)
-                .collect();
-            subagents.sort_unstable();
-            subagents.dedup();
-            subagents
-        };
-        for subagent in subagents {
-            self.enqueue_subagent_deps(deps, bot, subagent);
-        }
+        self.wake_subagents_from_projection(deps, bot, None, false);
     }
 
     /// Wakes only the Bot's main pump.
@@ -695,41 +713,99 @@ impl RunQueue {
     /// Wakes the Subagent lanes that hold queued work, optionally excepting
     /// the lane that just released a concurrency slot.
     pub(crate) fn wake_queued_subagents(&self, deps: &RunDeps, bot: Id, except: Option<Id>) {
-        let subagents: Vec<Id> = {
-            let Ok(state) = deps.state.read() else {
+        self.wake_subagents_from_projection(deps, bot, except, true);
+    }
+
+    /// Wakes active Subagent lanes of `bot` using the partial Subagent index,
+    /// without scanning every Hot Run.
+    ///
+    /// A short background task queries `proj_runs_active_subagent` and verifies
+    /// each candidate against Hot so only lanes matching `queued_only` are
+    /// started or woken.
+    fn wake_subagents_from_projection(
+        &self,
+        deps: &RunDeps,
+        bot: Id,
+        except: Option<Id>,
+        queued_only: bool,
+    ) {
+        let mut tasks = self.wake_tasks.lock().expect("wake tasks lock");
+        tasks.retain(|handle| !handle.is_finished());
+        if *self.stop.borrow() || deps.is_closed() {
+            return;
+        }
+        let deps = deps.clone();
+        tasks.push(tokio::spawn(async move {
+            if *deps.runs.stop.borrow() || deps.is_closed() {
                 return;
+            }
+            let candidates = match deps.store.reader().active_subagent_runs(bot).await {
+                Ok(rows) => rows,
+                Err(error) => {
+                    if *deps.runs.stop.borrow() || deps.is_closed() {
+                        return;
+                    }
+                    crate::metrics::install().store_error("active_subagent_runs");
+                    tracing::warn!(
+                        target: "neha::store",
+                        event = "store.fail",
+                        operation = "active_subagent_runs",
+                        bot_id = %bot,
+                        error_message = scrub_error(&error.to_string()).as_str(),
+                        "cannot read active Subagent lanes"
+                    );
+                    return;
+                }
             };
-            let mut subagents: Vec<Id> = state
-                .runs
-                .values()
-                .filter(|run| {
-                    run.bot == bot && run.status == RunStatus::Queued && run.subagent.is_some()
-                })
-                .filter_map(|run| run.subagent)
-                .collect();
+            if *deps.runs.stop.borrow() || deps.is_closed() || candidates.is_empty() {
+                return;
+            }
+            let mut subagents = {
+                let Ok(state) = deps.state.read() else {
+                    return;
+                };
+                candidates
+                    .into_iter()
+                    .filter(|entry| Some(entry.subagent) != except)
+                    .filter(|entry| {
+                        state.runs.get(&entry.run).is_some_and(|run| {
+                            run.bot == bot
+                                && run.subagent == Some(entry.subagent)
+                                && if queued_only {
+                                    run.status == RunStatus::Queued
+                                } else {
+                                    matches!(
+                                        run.status,
+                                        RunStatus::Queued | RunStatus::Running | RunStatus::Waiting
+                                    )
+                                }
+                        })
+                    })
+                    .map(|entry| entry.subagent)
+                    .collect::<Vec<_>>()
+            };
             subagents.sort_unstable();
             subagents.dedup();
-            subagents
-        };
-        for subagent in subagents {
-            if Some(subagent) == except {
-                continue;
+            for subagent in subagents {
+                deps.runs.enqueue_subagent_deps(&deps, bot, subagent);
             }
-            self.enqueue_subagent_deps(deps, bot, subagent);
-        }
+        }));
     }
 
     /// Wakes one Subagent lane, starting its pump when it is not running.
     fn enqueue_subagent_deps(&self, deps: &RunDeps, bot: Id, subagent: Id) {
-        if *self.stop.borrow() || deps.is_closed() {
-            return;
-        }
         let (admit, gate) = {
             let mut bots = self.bots.lock().expect("run queue lock");
+            if *self.stop.borrow() || deps.is_closed() {
+                return;
+            }
             let pump = bots.entry(bot).or_insert_with(Pump::new);
             (Arc::clone(&pump.admit), Arc::clone(&pump.gate))
         };
         let mut subagents = self.subagents.lock().expect("subagent queue lock");
+        if *self.stop.borrow() || deps.is_closed() {
+            return;
+        }
         let pump = subagents
             .entry((bot, subagent))
             .or_insert_with(|| Pump::with_locks(admit, gate));
@@ -806,6 +882,8 @@ impl RunQueue {
                 bots.drain().filter_map(|(_, pump)| pump.worker).collect();
             let mut subagents = self.subagents.lock().expect("subagent queue lock");
             workers.extend(subagents.drain().filter_map(|(_, pump)| pump.worker));
+            let mut wake_tasks = self.wake_tasks.lock().expect("wake tasks lock");
+            workers.extend(wake_tasks.drain(..));
             workers
         };
         for worker in workers {
@@ -832,6 +910,10 @@ impl RunQueue {
                 worker.abort();
             }
         }
+        let wake_tasks = self.wake_tasks.lock().expect("wake tasks lock");
+        for task in wake_tasks.iter() {
+            task.abort();
+        }
     }
 
     /// Joins existing pumps without sending another stop, for fatal-path tests.
@@ -845,6 +927,8 @@ impl RunQueue {
                 .collect();
             let mut subagents = self.subagents.lock().expect("subagent queue lock");
             workers.extend(subagents.values_mut().filter_map(|pump| pump.worker.take()));
+            let mut wake_tasks = self.wake_tasks.lock().expect("wake tasks lock");
+            workers.extend(wake_tasks.drain(..));
             workers
         };
         for worker in workers {
@@ -1131,6 +1215,7 @@ fn next_work(
     runtime: &crate::state::runtime::RuntimeEphemeralState,
     bot: Id,
     lane: Lane,
+    lane_runs: &LaneRuns,
 ) -> Option<Work> {
     if let Some(run) = next_resumable(state, links, runtime, bot, lane) {
         return Some(Work::Resume(run));
@@ -1138,7 +1223,7 @@ fn next_work(
     if let Some(run) = state.denied_run_in(bot, |run| lane.holds(run)) {
         return Some(Work::Deny(run.clone()));
     }
-    next_queued(state, runtime, bot, links, lane).map(Work::Queued)
+    next_queued(state, runtime, bot, links, lane, lane_runs).map(Work::Queued)
 }
 
 /// Why a Run cannot work in the directory it names, or `None` when it can.
@@ -1211,6 +1296,7 @@ async fn work(
         // A wake stands for the whole backlog: keep working while the record
         // holds work of this Bot. A waiting run does not hold the pump: it is
         // skipped until the acting User answers.
+        let mut stale_projection_retries = 0u8;
         loop {
             if deps.is_closed() || *stop.borrow() {
                 return;
@@ -1237,15 +1323,66 @@ async fn work(
             // one started after it uses the new one. The lock is released before
             // any wait and before the run itself, so commands and the run never
             // block each other.
+            let lane_runs = match deps
+                .store
+                .reader()
+                .lane_runs(LaneRunQuery {
+                    bot,
+                    subagent: lane.subagent(),
+                })
+                .await
+            {
+                Ok(lane) => lane,
+                Err(error) => {
+                    crate::metrics::install().store_error("lane_runs");
+                    tracing::warn!(
+                        target: "neha::store",
+                        event = "store.fail",
+                        operation = "lane_runs",
+                        bot_id = %bot,
+                        error_message = scrub_error(&error.to_string()).as_str(),
+                        "cannot read a lane's queued Runs"
+                    );
+                    // The record decides which Run starts; parking keeps this
+                    // pass from inventing work Hot no longer holds. The next
+                    // wake retries, and a store failure closes the Space.
+                    break;
+                }
+            };
             let admit = deps.runs.admit(bot).await;
             let work = deps.state.read().ok().and_then(|state| {
                 let runtime = deps.runtime.lock().ok()?;
-                next_work(&state, &deps.links, &runtime, bot, lane)
+                next_work(&state, &deps.links, &runtime, bot, lane, &lane_runs)
             });
             let Some(work) = work else {
+                let stale_lane = deps.state.read().ok().is_some_and(|state| {
+                    let stale_queued = lane_runs.queued.is_some_and(|projected| {
+                        state
+                            .runs
+                            .get(&projected)
+                            .is_none_or(|run| run.status != RunStatus::Queued)
+                    });
+                    let stale_active = lane_runs.active_run.is_some_and(|active_id| {
+                        state.runs.get(&active_id).is_none_or(|run| {
+                            !matches!(run.status, RunStatus::Running | RunStatus::Waiting)
+                        })
+                    });
+                    stale_queued || stale_active
+                });
                 drop(admit);
+                if stale_lane && stale_projection_retries < 4 {
+                    // The projected queued or active Run changed state
+                    // concurrently (e.g. cancelled); re-read so a later queued
+                    // Run is not stranded and an empty Subagent lane retires.
+                    stale_projection_retries += 1;
+                    continue;
+                }
                 if let Lane::Subagent(subagent) = lane {
-                    if deps.runs.retire_subagent_lane(&deps, bot, subagent, &wake) {
+                    if deps
+                        .runs
+                        .retire_subagent_lane(&deps, bot, subagent, &wake, &lane_runs)
+                        .await
+                    {
                         return;
                     }
                     // The lane still has work it cannot start (waiting, at the
@@ -1269,6 +1406,7 @@ async fn work(
                 }
                 break;
             };
+            stale_projection_retries = 0;
             match work {
                 Work::Deny(run) => {
                     drop(admit);
@@ -1536,17 +1674,34 @@ async fn work(
                         }
                     }
                     if lane != Lane::Main {
+                        let candidates = match deps.store.reader().active_subagent_runs(bot).await {
+                            Ok(rows) => rows,
+                            Err(error) => {
+                                crate::metrics::install().store_error("active_subagent_runs");
+                                tracing::warn!(
+                                    target: "neha::store",
+                                    event = "store.fail",
+                                    operation = "active_subagent_runs",
+                                    bot_id = %bot,
+                                    error_message = scrub_error(&error.to_string()).as_str(),
+                                    "cannot read active Subagent Runs for concurrency check"
+                                );
+                                drop(admit);
+                                break;
+                            }
+                        };
                         let at_limit = if let Ok(state) = deps.state.read() {
-                            let active = state
-                                .runs
-                                .values()
-                                .filter(|run| {
-                                    run.bot == bot
-                                        && run.subagent.is_some()
-                                        && matches!(
-                                            run.status,
-                                            RunStatus::Running | RunStatus::Waiting
-                                        )
+                            let active = candidates
+                                .iter()
+                                .filter(|entry| {
+                                    state.runs.get(&entry.run).is_some_and(|run| {
+                                        run.bot == bot
+                                            && run.subagent == Some(entry.subagent)
+                                            && matches!(
+                                                run.status,
+                                                RunStatus::Running | RunStatus::Waiting
+                                            )
+                                    })
                                 })
                                 .count();
                             active >= deps.standing.limits.max_concurrent_subagents as usize
@@ -2057,30 +2212,37 @@ fn computer_online(
 /// A real Computer that is offline holds the queue: the run keeps its place in
 /// the record and its pump waits for the channel, so a later run never
 /// overtakes it. A waiting run is not queued and never holds the pump.
+///
+/// The projection names the lane's earliest queued Run; Hot stays the authority
+/// for its current fields, so a projection that races a commit can only make
+/// this pass skip work that the next wake heals.
 fn next_queued(
     state: &crate::state::State,
     runtime: &crate::state::runtime::RuntimeEphemeralState,
     bot: Id,
     links: &crate::computer_link::ComputerLinks,
     lane: Lane,
+    lane_runs: &LaneRuns,
 ) -> Option<RunView> {
     if let Lane::Subagent(subagent) = lane
-        && state.runs.values().any(|run| {
-            run.bot == bot
-                && run.subagent == Some(subagent)
-                && matches!(run.status, RunStatus::Running | RunStatus::Waiting)
+        && lane_runs.active_run.is_some_and(|active_id| {
+            state.runs.get(&active_id).is_some_and(|run| {
+                run.bot == bot
+                    && run.subagent == Some(subagent)
+                    && matches!(run.status, RunStatus::Running | RunStatus::Waiting)
+            })
         })
     {
         // The follow-up waits for its own Subagent's earlier Run to end; the
         // child never works two turns at once.
         return None;
     }
-    let run = state
-        .runs
-        .values()
-        .filter(|run| run.bot == bot && run.status == RunStatus::Queued && lane.holds(run))
-        .min_by_key(|run| run.seq)?
-        .clone();
+    let projected = lane_runs.queued?;
+    let run = state.runs.get(&projected)?;
+    if run.bot != bot || run.status != RunStatus::Queued || !lane.holds(run) {
+        return None;
+    }
+    let run = run.clone();
     let computer = state.bots.get(&bot).map(|bot| bot.computer)?;
     if runtime.is_resetting(computer) {
         return None;
@@ -2191,29 +2353,37 @@ async fn enqueue_delivery(deps: &RunDeps, bot: Id, child: &RunView) -> Result<()
     // lanes waiting on that slot before any early return below.
     deps.runs.wake_queued_subagents(deps, bot, child.subagent);
     let needs = {
+        let context = delivery_context(deps, bot, child, false).await?;
         let state = deps
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        delivery_needed(&state, bot, child)
+        delivery_needed(&state, bot, child, &context.active_runs)
     };
     if !needs {
         return Ok(());
     }
     let _admit = deps.runs.admit(bot).await;
     let _gate = deps.runs.gate(bot).await;
-    let needs = {
+    let current = {
         let state = deps
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        let Some(current) = state.runs.get(&child.id) else {
-            return Ok(());
-        };
-        delivery_needed(&state, bot, current)
-            && !delivery_budget_exhausted(&state, deps, bot, current)
+        state.runs.get(&child.id).cloned()
     };
-    if !needs {
+    let Some(current) = current else {
+        return Ok(());
+    };
+    let context = delivery_context(deps, bot, &current, true).await?;
+    let still_needed = {
+        let state = deps
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        delivery_needed(&state, bot, &current, &context.active_runs)
+    };
+    if !still_needed || delivery_budget_exhausted(&context, deps) {
         return Ok(());
     }
     let run = Id::new();
@@ -2261,8 +2431,48 @@ async fn enqueue_delivery(deps: &RunDeps, bot: Id, child: &RunView) -> Result<()
     Ok(())
 }
 
+/// Reads the Runs and cursors one delivery decision needs from the projection.
+///
+/// The caller re-reads the child from Hot before it asks, and the anchor
+/// Message's current row decides the Thread, so a Run queued before its
+/// Message existed still follows the Thread that Message joined later.
+async fn delivery_context(
+    deps: &RunDeps,
+    bot: Id,
+    child: &RunView,
+    include_budget: bool,
+) -> Result<DeliveryContext, ApiError> {
+    let thread = {
+        let state = deps
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        message_thread(&state, child.message, child.chat)
+    };
+    deps.store
+        .reader()
+        .delivery_context(DeliveryContextQuery {
+            bot,
+            chat: child.chat,
+            acting: child.acting,
+            thread,
+            include_budget,
+        })
+        .await
+        .map_err(crate::commit::store_error)
+}
+
 /// Whether a delivery Run should wake the parent for this finished Subagent.
-fn delivery_needed(state: &crate::state::State, bot: Id, child: &RunView) -> bool {
+///
+/// The projection narrows `active_runs` to `(bot, chat, acting)` active main
+/// Runs; Hot stays the authority for each candidate's live status, origin, and
+/// anchor Message Thread.
+fn delivery_needed(
+    state: &crate::state::State,
+    bot: Id,
+    child: &RunView,
+    active_runs: &[Id],
+) -> bool {
     if child.delivered {
         return false;
     }
@@ -2271,31 +2481,37 @@ fn delivery_needed(state: &crate::state::State, bot: Id, child: &RunView) -> boo
         return false;
     }
     let thread = message_thread(state, child.message, child.chat);
-    let working = state.runs.values().any(|run| {
-        run.bot == bot
-            && run.chat == child.chat
-            && run.acting == child.acting
-            && run.subagent.is_none()
-            && run.status == RunStatus::Running
-            && message_thread(state, run.message, run.chat) == thread
+    let working = active_runs.iter().any(|id| {
+        state.runs.get(id).is_some_and(|run| {
+            run.bot == bot
+                && run.chat == child.chat
+                && run.acting == child.acting
+                && run.subagent.is_none()
+                && run.status == RunStatus::Running
+                && message_thread(state, run.message, run.chat) == thread
+        })
     });
-    let queued = state.runs.values().any(|run| {
-        run.origin == RunOrigin::SubagentDelivery
-            && run.bot == bot
-            && run.chat == child.chat
-            && run.acting == child.acting
-            && matches!(run.status, RunStatus::Queued | RunStatus::Running)
-            && message_thread(state, run.message, run.chat) == thread
+    let queued = active_runs.iter().any(|id| {
+        state.runs.get(id).is_some_and(|run| {
+            run.origin == RunOrigin::SubagentDelivery
+                && run.bot == bot
+                && run.chat == child.chat
+                && run.acting == child.acting
+                && matches!(run.status, RunStatus::Queued | RunStatus::Running)
+                && message_thread(state, run.message, run.chat) == thread
+        })
     });
     // A User Run already queued behind the parent reads the finished child
     // when it starts; a separate delivery Run would only duplicate it.
-    let user_queued = state.runs.values().any(|run| {
-        run.origin == RunOrigin::User
-            && run.bot == bot
-            && run.chat == child.chat
-            && run.acting == child.acting
-            && run.status == RunStatus::Queued
-            && message_thread(state, run.message, run.chat) == thread
+    let user_queued = active_runs.iter().any(|id| {
+        state.runs.get(id).is_some_and(|run| {
+            run.origin == RunOrigin::User
+                && run.bot == bot
+                && run.chat == child.chat
+                && run.acting == child.acting
+                && run.status == RunStatus::Queued
+                && message_thread(state, run.message, run.chat) == thread
+        })
     });
     !working && !queued && !user_queued
 }
@@ -2307,37 +2523,12 @@ fn message_thread(state: &crate::state::State, message: Id, chat: Id) -> Option<
 
 /// Whether this Conversation has used its automatic wake-ups since the last
 /// User Message.
-fn delivery_budget_exhausted(
-    state: &crate::state::State,
-    deps: &RunDeps,
-    bot: Id,
-    child: &RunView,
-) -> bool {
-    let thread = message_thread(state, child.message, child.chat);
-    let last_user = state
-        .messages
-        .iter()
-        .filter(|message| {
-            message.chat == child.chat
-                && message.thread_id == thread
-                && matches!(message.author, Author::User(_))
-        })
-        .map(|message| message.seq)
-        .max()
-        .unwrap_or(neha::seq::Seq::ZERO);
-    let used = state
-        .runs
-        .values()
-        .filter(|run| {
-            run.origin == RunOrigin::SubagentDelivery
-                && run.bot == bot
-                && run.chat == child.chat
-                && run.acting == child.acting
-                && run.seq > last_user
-                && message_thread(state, run.message, run.chat) == thread
-        })
-        .count();
-    used >= deps.standing.limits.max_subagent_deliveries as usize
+///
+/// The budget counts the delivery Runs recorded after the Thread's latest
+/// human cursor. The cursor log keeps a repeated Message ID's earlier writes,
+/// so a later rewrite cannot hide the User Message the budget resets on.
+fn delivery_budget_exhausted(context: &DeliveryContext, deps: &RunDeps) -> bool {
+    context.deliveries_since_user >= u64::from(deps.standing.limits.max_subagent_deliveries)
 }
 
 /// Resumes the runs whose wait for control ended because their screen was
@@ -2661,15 +2852,21 @@ mod tests {
         state.runs.insert(child.id, child.clone());
         state.runs.insert(user.id, user.clone());
         assert!(
-            !super::delivery_needed(&state, bot, &child),
+            !super::delivery_needed(&state, bot, &child, &[user.id]),
             "a queued User Run reads the child when it starts"
         );
         user.status = RunStatus::Cancelled;
-        state.runs.insert(user.id, user);
+        state.runs.insert(user.id, user.clone());
         assert!(
-            super::delivery_needed(&state, bot, &child),
+            super::delivery_needed(&state, bot, &child, &[user.id]),
             "a cancelled queued Run must not suppress the fallback delivery"
         );
+        let mut delivered = child.clone();
+        delivered.delivered = true;
+        assert!(!super::delivery_needed(&state, bot, &delivered, &[]));
+        let mut cancelled = child;
+        cancelled.status = RunStatus::Cancelled;
+        assert!(!super::delivery_needed(&state, bot, &cancelled, &[]));
     }
     #[tokio::test]
     async fn an_old_guard_does_not_release_a_new_claim() {
