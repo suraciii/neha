@@ -180,6 +180,7 @@ function answer(name: string): unknown {
         your_spaces_url: null,
         welcome_bot: true,
         standing_work_paused: false,
+        default_thinking: "low",
       };
     case "session_list":
       return [];
@@ -454,6 +455,14 @@ describe("Settings read state", () => {
     await settings.refreshProviders();
     expect(state.providersStatus).toBe("ready");
     expect(setProvidersModels).toHaveBeenCalledWith([], []);
+  });
+
+  it("reads the default thinking level with the Provider list", async () => {
+    const { settings, state } = harness();
+    await settings.refreshProviders();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(state.defaultThinking).toBe("low");
   });
 
   it("preserves inventory across failure and ignores an older successful answer", async () => {

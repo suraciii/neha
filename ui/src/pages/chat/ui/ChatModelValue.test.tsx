@@ -1,0 +1,316 @@
+import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
+import { createSignal, flush } from "solid-js";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Account, Bot, CatalogVendor, Model, Provider } from "@/shared/api";
+import { setLocale } from "@/shared/i18n";
+import { forgetShortcutLayers } from "@/shared/lib/shortcuts";
+import ChatModelValue from "./ChatModelValue";
+
+const vendors: CatalogVendor[] = [];
+const providers: Provider[] = [
+  {
+    id: "p1",
+    protocol: "openai_responses",
+    base_url: "https://api.openai.com/v1",
+    vendor: "openai",
+  },
+];
+
+function model(id: string, name: string, options: { isDefault?: boolean } = {}): Model {
+  return {
+    id,
+    name,
+    provider: "p1",
+    context_limit: 128_000,
+    max_output: 8_192,
+    reads_images: false,
+    thinks: false,
+    tools: true,
+    thinking: null,
+    thinking_levels: [],
+    is_default: options.isDefault ?? false,
+  };
+}
+
+const models = [
+  model("m1", "GPT-5"),
+  model("m2", "GPT-4o", { isDefault: true }),
+  model("m3", "o3"),
+];
+
+function bot(owner: string): Bot {
+  return {
+    id: "b1",
+    owner,
+    name: "Scout",
+    access: { kind: "owner_only" },
+    model: "m1",
+    thinking: "medium",
+  } as unknown as Bot;
+}
+
+function account(id: string): Account {
+  return { id, display_name: "Ada", is_admin: true, role: "owner" };
+}
+
+beforeEach(() => setLocale("en-US"));
+afterEach(() => {
+  cleanup();
+  forgetShortcutLayers();
+});
+
+describe("the Chat's Model value", () => {
+  it("shows the Model and level and saves a choice in place", async () => {
+    const onModel = vi.fn(async () => true);
+    const view = render(() => (
+      <ChatModelValue
+        account={account("u1")}
+        bot={bot("u1")}
+        models={models}
+        providers={providers}
+        vendors={vendors}
+        busy={false}
+        onModel={onModel}
+      />
+    ));
+    await waitFor(() => expect(view.container.textContent).toContain("GPT-5 · Medium"));
+
+    flush(() => fireEvent.click(view.getByRole("button", { name: /Model GPT-5/ })));
+    const picker = document.querySelector<HTMLElement>(".bot-model__picker");
+    if (!picker) throw new Error("picker did not open");
+    const row = [...picker.querySelectorAll<HTMLLabelElement>(".bot-model__row")].find(
+      (entry) => entry.querySelector(".bot-model__name")?.textContent === "GPT-4o",
+    );
+    if (!row) throw new Error("no GPT-4o row");
+    flush(() => fireEvent.click(row.querySelector('input[type="radio"]') as HTMLInputElement));
+    await waitFor(() => expect(onModel).toHaveBeenCalledWith("m2", null));
+    // The value answers before the record's event lands.
+    await waitFor(() => expect(view.container.textContent).toContain("GPT-4o"));
+  });
+
+  it("does not apply the Space default level to a fixed Model", () => {
+    const fixed = { ...bot("u1"), thinking: null } as Bot;
+    const view = render(() => (
+      <ChatModelValue
+        account={account("u1")}
+        bot={fixed}
+        models={models}
+        providers={providers}
+        vendors={vendors}
+        defaultThinking="high"
+        busy={false}
+        onModel={async () => true}
+      />
+    ));
+    expect(view.container.textContent).toContain("GPT-5");
+    expect(view.container.textContent).not.toContain("High");
+  });
+
+  it("resolves the Space preference against a fixed thinking Model", () => {
+    const thinkingModel: Model = {
+      ...model("m4", "Claude Thinking"),
+      thinks: true,
+      thinking: {
+        levels: [
+          { level: "off", api: null },
+          { level: "low", api: "low" },
+          { level: "medium", api: "medium" },
+        ],
+      },
+    };
+    const fixed = { ...bot("u1"), model: "m4", thinking: null } as Bot;
+    const view = render(() => (
+      <ChatModelValue
+        account={account("u1")}
+        bot={fixed}
+        models={[...models, thinkingModel]}
+        providers={providers}
+        vendors={vendors}
+        defaultThinkingPreference="high"
+        busy={false}
+        onModel={async () => true}
+      />
+    ));
+    expect(view.container.textContent).toContain("Claude Thinking · Medium");
+  });
+
+  it("shows the record's value when another writer wins the race", async () => {
+    const [current, setCurrent] = createSignal(bot("u1"));
+    const onModel = vi.fn(() => new Promise<boolean>(() => {}));
+    const view = render(() => (
+      <ChatModelValue
+        account={account("u1")}
+        bot={current()}
+        models={models}
+        providers={providers}
+        vendors={vendors}
+        busy={false}
+        onModel={onModel}
+      />
+    ));
+    flush(() => fireEvent.click(view.getByRole("button", { name: /Model GPT-5/ })));
+    const picker = document.querySelector<HTMLElement>(".bot-model__picker");
+    if (!picker) throw new Error("picker did not open");
+    const row = [...picker.querySelectorAll<HTMLLabelElement>(".bot-model__row")].find(
+      (entry) => entry.querySelector(".bot-model__name")?.textContent === "GPT-4o",
+    );
+    if (!row) throw new Error("no GPT-4o row");
+    flush(() => fireEvent.click(row.querySelector('input[type="radio"]') as HTMLInputElement));
+    await waitFor(() => expect(onModel).toHaveBeenCalled());
+
+    // Another client writes o3 before this write answers.
+    setCurrent({ ...bot("u1"), model: "m3", thinking: null } as Bot);
+    flush();
+    expect(view.container.textContent).toContain("o3");
+    expect(view.container.textContent).not.toContain("GPT-4o");
+  });
+
+  it("keeps the latest of two writes whose reads follow each command", async () => {
+    const [current, setCurrent] = createSignal(bot("u1"));
+    const onModel = vi.fn(async (model: string | null, thinking: string | null) => {
+      // The page reads the Bot back before it answers the composer.
+      setCurrent({ ...bot("u1"), model, thinking } as Bot);
+      return true;
+    });
+    const view = render(() => (
+      <ChatModelValue
+        account={account("u1")}
+        bot={current()}
+        models={models}
+        providers={providers}
+        vendors={vendors}
+        busy={false}
+        onModel={onModel}
+      />
+    ));
+    const picker = () => {
+      const surface = document.querySelector<HTMLElement>(".bot-model__picker");
+      if (!surface) throw new Error("picker did not open");
+      return surface;
+    };
+    const row = (name: string) => {
+      const found = [...picker().querySelectorAll<HTMLLabelElement>(".bot-model__row")].find(
+        (entry) => entry.querySelector(".bot-model__name")?.textContent === name,
+      );
+      if (!found) throw new Error(`no ${name} row`);
+      return found;
+    };
+    const choose = async (name: string, count: number) => {
+      flush(() =>
+        fireEvent.click(row(name).querySelector('input[type="radio"]') as HTMLInputElement),
+      );
+      await waitFor(() => expect(onModel).toHaveBeenCalledTimes(count));
+      flush();
+    };
+
+    flush(() => fireEvent.click(view.getByRole("button", { name: /Model GPT-5/ })));
+    await choose("GPT-4o", 1);
+    await choose("o3", 2);
+    expect(view.container.textContent).toContain("o3");
+  });
+
+  it("accepts the record when another writer changed it before the read-back", async () => {
+    const view = render(() => (
+      <ChatModelValue
+        account={account("u1")}
+        bot={bot("u1")}
+        models={models}
+        providers={providers}
+        vendors={vendors}
+        busy={false}
+        // The command was accepted, but the page's read found A again because
+        // another client switched it back first.
+        onModel={async () => true}
+      />
+    ));
+    flush(() => fireEvent.click(view.getByRole("button", { name: /Model GPT-5/ })));
+    const picker = document.querySelector<HTMLElement>(".bot-model__picker");
+    if (!picker) throw new Error("picker did not open");
+    const row = [...picker.querySelectorAll<HTMLLabelElement>(".bot-model__row")].find(
+      (entry) => entry.querySelector(".bot-model__name")?.textContent === "GPT-4o",
+    );
+    if (!row) throw new Error("no GPT-4o row");
+    flush(() => fireEvent.click(row.querySelector('input[type="radio"]') as HTMLInputElement));
+    await waitFor(() => expect(view.container.textContent).toContain("GPT-5"));
+    expect(view.container.textContent).not.toContain("GPT-4o");
+  });
+
+  it("names the level a following Bot runs at", () => {
+    const following = { ...bot("u1"), model: null, thinking: null } as Bot;
+    const view = render(() => (
+      <ChatModelValue
+        account={account("u1")}
+        bot={following}
+        models={models}
+        providers={providers}
+        vendors={vendors}
+        defaultThinking="low"
+        busy={false}
+        onModel={async () => true}
+      />
+    ));
+    expect(view.container.textContent).toContain("Follow default · GPT-4o · Low");
+  });
+
+  it("puts the Bot's value back when the Space refuses the choice", async () => {
+    const onModel = vi.fn(async () => false);
+    const view = render(() => (
+      <ChatModelValue
+        account={account("u1")}
+        bot={bot("u1")}
+        models={models}
+        providers={providers}
+        vendors={vendors}
+        busy={false}
+        onModel={onModel}
+      />
+    ));
+    flush(() => fireEvent.click(view.getByRole("button", { name: /Model GPT-5/ })));
+    const picker = document.querySelector<HTMLElement>(".bot-model__picker");
+    if (!picker) throw new Error("picker did not open");
+    const row = [...picker.querySelectorAll<HTMLLabelElement>(".bot-model__row")].find(
+      (entry) => entry.querySelector(".bot-model__name")?.textContent === "GPT-4o",
+    );
+    if (!row) throw new Error("no GPT-4o row");
+    flush(() => fireEvent.click(row.querySelector('input[type="radio"]') as HTMLInputElement));
+    await waitFor(() => expect(view.getByRole("alert").textContent).toContain("did not save"));
+    expect(view.container.textContent).toContain("GPT-5 · Medium");
+  });
+
+  it("names the default level in a shared Bot's value too", () => {
+    const following = { ...bot("u1"), model: null, thinking: null } as Bot;
+    const view = render(() => (
+      <ChatModelValue
+        account={account("u2")}
+        bot={following}
+        models={models}
+        providers={providers}
+        vendors={vendors}
+        defaultThinking="low"
+        busy={false}
+        onModel={async () => false}
+      />
+    ));
+    const value = view.container.querySelector(".chat-model__value--readonly");
+    expect(value?.textContent).toBe("Follow default · GPT-4o · Low");
+  });
+
+  it("shows a shared Bot's value without a control that would refuse the write", () => {
+    const view = render(() => (
+      <ChatModelValue
+        account={account("u2")}
+        bot={bot("u1")}
+        models={models}
+        providers={providers}
+        vendors={vendors}
+        busy={false}
+        onModel={async () => false}
+      />
+    ));
+    const value = view.container.querySelector(".chat-model__value--readonly");
+    if (!value) throw new Error("no read-only value");
+    expect(value.textContent).toContain("GPT-5 · Medium");
+    expect(value.getAttribute("title")).toBe("Only the Bot owner can change its Model.");
+    expect(view.queryByRole("button")).toBeNull();
+  });
+});

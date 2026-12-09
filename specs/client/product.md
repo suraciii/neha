@@ -838,7 +838,15 @@ The owner chooses the Bot's Model and thinking level in Info, and clears each ba
 
 When the Bot follows the Space's default thinking level, Info shows the level the Space resolved, such as `Space default · runs at Low`. If the Model no longer accepts that level, the panel names the nearest available level and leaves the Bot's choice unchanged.
 
-The Model picker lists connected Models grouped by source when more than one source exists: Deployment hosted Models (with remaining Space credit), Space Providers, and the owner's Personal Providers (private Bots only). A row marks a Model that cannot read images, is deprecated, or has metadata unavailable. A Model that cannot call tools remains visible and cannot be chosen.
+The Chat shows the Model the open Bot works with as a quiet capsule under its composer, with the thinking level it runs at.
+
+The Bot's owner opens the same chooser there and changes the Model or level without leaving the Chat. A reader who does not own the Bot sees the value without a control and a note that only the owner changes it. A Group shows no capsule, because its Messages name more than one Bot.
+
+The Model picker lists connected Models grouped by source when more than one source exists: Deployment hosted Models (with remaining Space credit), Space Providers, and the owner's Personal Providers (private Bots only).
+
+Each row shows the abilities the Model has — its context window, image reading, tool calling, thinking, and rate — and marks a deprecated Model or a Personal Model this Bot MUST NOT use.
+
+A Model whose capabilities are conservative defaults carries a quiet info mark. A Model that cannot call tools remains visible and cannot be chosen.
 
 Without one of its own, the Bot uses the Space's default, which an Admin sets in Settings. [Model](../model/product.md#choosing) covers the choice.
 
@@ -1160,33 +1168,65 @@ The Space Owner sets the default monthly Member limit and overrides any User. An
 
 ### Models
 
-The Models section states the Space's default Model and lists the Providers the Space connected. A Provider's row opens in place into its editor: the stored API key, the Models it offers, the action that asks it for them again, and Remove.
+The Models section opens with one **Space default Model** card: the value, its abilities, and the thinking level the Space runs at, with the hosted credit when a Deployment funds the Space. The value is a real trigger that opens the Default Model picker.
+
+A Space with no default says so and asks an Admin to choose one. Every Bot without a Model of its own uses this one.
+
+Below it, **Connected** lists each Space Provider as a card: a monogram, the Provider's name, its state, and how many Models it offers. A card opens in place into its Models.
+
+Its quiet menu keeps Refresh Models, Replace key, and Remove. Remove asks first, and its confirmation says that the Provider's Models and saved key go with it and that Bots using them fail their next request.
+
+Each Model row shows its display name, its identifier when that differs from the name, and one compact capability line: context window, image support, tool calling, thinking levels, and rate. The name carries the default marker, and a deprecated Model says so.
+
+The row's gear opens the Model configuration dialog, and a Model that can call tools offers **Set as default** in place.
+
+The Model configuration dialog edits one Model on one screen: context limit and max output with common presets, image and tool support, thinking levels, and pricing (`input`, `output`, and cache rates). Every field starts at its resolved value and says when the Admin already stated it.
+
+**Save changes** sends one sparse `model_set` with the fields the Admin changed; a field returned to its inherited value is cleared with `model_reset`. **Restore defaults** clears every override. Opening the dialog writes nothing, and a change applies only to that Model.
+
+Thinking uses the same sparse override model. **Inherit** clears the override, **Off** sends `ThinkingOverride::Disabled`, and **Custom levels** sends `ThinkingOverride::Mapping`.
+
+Off sends no reasoning control, and a mapping MUST offer at least one level other than Off. An empty value on an offered level sends no reasoning control for that level.
+
+The default Model's tools switch stays disabled and explains that the default Model MUST call tools; the Space refuses a write that would turn it off.
+
+When the Space has Deployment hosted Models, the section lists them above Space Providers with their read-only prices and the remaining Deployment credit. A Deployment Model is read-only in Settings; only the Operator changes it.
+
+**Quick add a Provider** shows the catalog's connectable Providers as a searchable grid of cards, each with its name and Model count, beside one **Custom endpoint** card. A search names the rest of the directory.
+
+Choosing a catalog vendor opens the shared connection card with that vendor already chosen; Custom endpoint opens it in custom mode. [First run](#first-run) shares the same connection card.
 
 **Add Provider** and [First run](#first-run) share one connection card with **Built-in catalog** and **Custom endpoint** modes. Built-in catalog is the default when it offers a connectable vendor; Custom endpoint remains available in either case.
 
-Choosing a catalog vendor reads `catalog_show` and shows a read-only preview before connection. The preview states the Model count, default Model, display names, context and output limits, image and tool support, thinking levels, and deprecated status. It sends no API key, makes no network request to the vendor, and writes nothing.
+Catalog mode leads with the connectable vendors as cards and a search field. Once a vendor is chosen, one summary line carries that vendor and **Change Provider**.
 
-Catalog mode takes a vendor and an API key, with address, protocol, and thinking overrides under Advanced. The empty thinking choice reads `Medium (default)` and states that the Space runs at Medium when no level is chosen.
+Choosing a catalog vendor reads `catalog_show` and shows a folded, read-only summary before connection: the Model count and default Model, with the full list of display names, limits, capabilities, thinking levels, and deprecated status behind **View Models**.
 
-Custom mode uses `provider_add` and requires an address, a protocol, an API key, and either a Model name or a discovery selection. Its optional **Metadata vendor** selector names the catalog vendor whose models.dev metadata the Models inherit. Only that selector enables catalog inheritance; the client never sniffs the URL to choose metadata.
+It sends no API key, makes no network request to the vendor, and writes nothing.
 
-When the address matches a catalog vendor's official address, the form says so and offers an explicit choice of that metadata vendor. The form does not select it without the Admin's action.
+Catalog mode takes a vendor and an API key, with address, protocol, and thinking overrides under Advanced. The empty thinking choice reads `Medium (default)`; the Space then runs at Medium.
 
-**Fetch available models** calls `provider_preview` with `discover: true`, the entered key, and the selected metadata vendor. The picker lists each discovered Model's identifier, display name, resolved limits, capabilities, and source. The Admin chooses which Models to connect; confirmation sends `provider_add` with `discover: true` and `selected_models` containing only those names.
+Custom mode uses `provider_add` and requires an address, a protocol, an API key, and either a Model name or a discovery selection. Its optional **Metadata vendor** selector sits under Advanced and names the catalog vendor whose models.dev metadata the Models inherit.
 
-The manual Model path remains available. It sends a sparse declaration; Advanced limits become overrides only after the Admin changes them. The named Model becomes the Space's default Model.
+Only that selector enables catalog inheritance; the client never sniffs the URL to choose metadata.
 
-Switching modes clears the API key, and a saved API key is never displayed again.
+When the address matches a catalog vendor's official address, Advanced says so and offers an explicit choice of that metadata vendor. The form does not select it without the Admin's action.
 
-When the Space has Deployment hosted Models, the Models section lists them above Space Providers with their read-only prices and the Space's remaining Deployment credit.
+**Fetch available models** calls `provider_preview` with `discover: true`, the entered key, and the selected metadata vendor. The picker lists each discovered Model's identifier, display name, resolved limits, capabilities, and source.
+
+The Admin narrows the list with search, selects all or none, and chooses which Models to connect. The submit action then reads **Connect the N selected Models** and sends `provider_add` with `discover: true` and only those names; there is no second confirmation step.
+
+The manual Model path remains available behind **Enter Model IDs manually**; it accepts one or more identifiers separated by commas or line breaks. It sends sparse declarations; Advanced limits become overrides only after the Admin changes them.
+
+The first named Model becomes the Space's default Model.
+
+A failed connection keeps every entered value, including the API key, so the Admin can correct it. A successful connection spends the key, and a saved key is never displayed again. Switching modes or vendors clears the key.
 
 The Models section notes that Personal and Space costs are estimated from Catalog or configured rates, and links to [Usage, billing, and quotas](../../docs/usage.md).
 
-Remove asks first, and its confirmation says that the Provider's Models and saved key go with it and that Bots using them fail their next request. [Model](../model/product.md#providers) covers connecting one.
+A Space with no Provider shows that empty state with the quick-add grid and the action that connects one.
 
-A Space with no Provider shows that empty state with the action that connects one. A Space with no default Model says so and asks an Admin to choose one.
-
-The Models section also shows the Catalog's state: the snapshot or the cache in use, its age, and whether it is stale. [Model](../model/product.md#catalog) covers the Catalog.
+The Models section shows the Catalog as one quiet line at its foot: the snapshot or cache in use, its freshness, its age, and how many vendors it names. Opening the line shows the source, fetch and check times, and the vendor and Model counts. [Model](../model/product.md#catalog) covers the Catalog.
 
 An Admin refreshes the Catalog there. After a successful refresh, the section updates that state and the Catalog's connectable Provider choices to match the refreshed Catalog.
 
@@ -1199,22 +1239,6 @@ When no Model or Provider matches, the picker names the query and stays open.
 Opening the picker moves focus to its search field. Up and Down move the active Model, and Enter chooses it and saves the new default.
 
 Closing the picker returns focus to the Default Model control. Escape closes the picker before it closes the Settings dialog. [Model](../model/product.md#choosing) covers the default and what a Bot inherits.
-
-Each Model row starts collapsed and shows its display name when that differs from its identifier. It also shows its source, default marker, deprecated mark, and `metadata unavailable` mark when any of its fields uses the conservative fallback.
-
-Every Model, including a catalog Model, expands into a read-only resolved view that an Admin can edit. The editor shows context limit, max output, image support, tools, thinking, and pricing (`input`, `output`, and advanced cache rates). Each field states its resolved value and source: catalog, endpoint, fallback, or custom.
-
-**Override** opens one field and sends `model_set` with only that field changed. **Reset** sends `model_reset` with that field and restores the value and source it inherits.
-
-**Restore defaults** clears every override. Expanding the editor writes nothing.
-
-Thinking uses the same sparse override model. `Disabled` sends `ThinkingOverride::Disabled`; a custom mapping sends `ThinkingOverride::Mapping`.
-
-Off sends no reasoning control, and a mapping MUST offer at least one level other than Off. An empty value on an offered level sends no reasoning control for that level.
-
-The default Model's tools switch stays disabled and explains that the default Model MUST call tools. The Space refuses a write that would turn it off.
-
-Each Provider shows its own empty state when it offers no Models.
 
 ### Members
 

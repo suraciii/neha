@@ -1,10 +1,20 @@
-import { createEffect, createMemo, createSignal, onSettled, Show, untrack } from "solid-js";
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  onCleanup,
+  onSettled,
+  Show,
+  untrack,
+} from "solid-js";
 import type {
   BoardView,
   Message,
   ProviderScope,
   QuotaStatusResult,
+  SpaceSettings,
   TaskView,
+  ThinkingLevel,
   ThreadSummary,
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
@@ -24,6 +34,7 @@ import {
   writeGroupView,
 } from "../model/groupView";
 import { createNotificationMuteToggle } from "../model/notifications";
+import ChatModelValue from "./ChatModelValue";
 import { COMPUTER_PANEL_MEDIA } from "./ComputerPanel";
 import ChatHeader from "./chat/ChatHeader";
 import ChatOverlays from "./chat/ChatOverlays";
@@ -444,6 +455,42 @@ export default function ChatView(props: ChatViewProps) {
         });
     },
   );
+
+  // The Space resolves the level a following Bot runs at. The composer's
+  // Model value names it, so the reader sees the level without opening the
+  // Bot panel. A failed read leaves the level out rather than guessing.
+  const [spaceDefault, setSpaceDefault] = createSignal<{
+    thinking: ThinkingLevel | null;
+    preference: ThinkingLevel | null;
+  }>({ thinking: null, preference: null });
+  let thinkingRequest = 0;
+  createEffect(
+    () => props.models?.find((model) => model.is_default)?.id ?? "",
+    () => {
+      const request = ++thinkingRequest;
+      // A new default Model makes the previous answer stale before the read
+      // starts; leaving it in place would name the wrong level meanwhile.
+      setSpaceDefault({ thinking: null, preference: null });
+      if (typeof props.commands?.command !== "function") return;
+      void Promise.resolve(props.commands.command<SpaceSettings>("space_settings"))
+        .then((answer) => {
+          if (request === thinkingRequest) {
+            setSpaceDefault({
+              thinking: answer?.default_thinking ?? null,
+              preference: answer?.default_thinking_preference ?? null,
+            });
+          }
+        })
+        .catch(() => {
+          if (request === thinkingRequest) {
+            setSpaceDefault({ thinking: null, preference: null });
+          }
+        });
+    },
+  );
+  onCleanup(() => {
+    thinkingRequest += 1;
+  });
 
   const activeModelScope = createMemo<ProviderScope | null>(() => {
     const bot = props.bot;
@@ -902,7 +949,40 @@ export default function ChatView(props: ChatViewProps) {
           <Show
             when={unavailable()}
             fallback={
-              <Composer {...props} identity={identity} status={status} composer={composer} />
+              <Composer
+                {...props}
+                identity={identity}
+                status={status}
+                composer={composer}
+                modelControl={
+                  !props.group &&
+                  props.bot &&
+                  props.models &&
+                  props.models.length > 0 &&
+                  props.onBotModel ? (
+                    <ChatModelValue
+                      account={props.account}
+                      bot={props.bot}
+                      models={props.models}
+                      providers={props.providers ?? []}
+                      vendors={props.vendors ?? []}
+                      privateBot={
+                        props.bot.access.kind === "owner_only" &&
+                        !(props.groups ?? []).some((group) =>
+                          group.members.some(
+                            (member) =>
+                              member.member.kind === "bot" && member.member.id === props.bot?.id,
+                          ),
+                        )
+                      }
+                      defaultThinking={spaceDefault().thinking}
+                      defaultThinkingPreference={spaceDefault().preference}
+                      busy={props.submitting}
+                      onModel={props.onBotModel}
+                    />
+                  ) : undefined
+                }
+              />
             }
           >
             <p class="chat__unavailable" role="status">

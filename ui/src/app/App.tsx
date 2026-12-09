@@ -47,14 +47,18 @@ import {
   type ApprovalMode,
   api,
   type Bot,
+  type CatalogPreview,
   Commands,
   type Computer,
   computerOffersScreen,
   type DeploymentConfig,
   deploymentFromSpaceSettings,
   type InFlightMode,
+  type ProviderPreviewResult,
+  type ProviderProtocol,
   type SpaceSettings,
   type TaskView,
+  type ThinkingLevel,
 } from "@/shared/api";
 import {
   fragmentToken,
@@ -470,6 +474,8 @@ export default function App() {
     pageEvents,
     fileEvents,
     panes,
+    botsGeneration,
+    refreshBots,
     refreshComputers,
     refreshVault,
     saveMemory,
@@ -816,6 +822,85 @@ export default function App() {
     history.pushState({}, "", "/");
     setPendingDeviceCode(undefined);
     void enterWorkspace();
+  }
+
+  // A Chat's composer changes its Bot's Model in place. The record's event
+  // replaces the page's Bot, so the write names only what changed; an absent
+  // Model or level stays untouched and an explicit reset is a field of its own.
+  async function saveChatBotModel(
+    bot: string,
+    model: string | null,
+    thinking: ThinkingLevel | null,
+  ): Promise<boolean> {
+    // The write states the pair the reader chose. Diffing here would compare
+    // against a roster that may still show the value before an earlier write,
+    // so a quick A → B → A would look unchanged and leave B in the record.
+    const patch: Record<string, unknown> = model === null ? { reset_model: true } : { model };
+    if (thinking === null) patch.reset_thinking = true;
+    else patch.thinking = thinking;
+    updateSettings({ managing: true, manageError: null });
+    try {
+      await commands.command("bot_update", { bot, ...patch });
+      // Any roster published from here on is newer than this write. If our own
+      // read fails, the accepted pair is only shown while no newer snapshot
+      // answered.
+      const generationAfterWrite = botsGeneration();
+      // Read the Bot back before answering: the composer then shows the
+      // record's own value, and a later choice starts from it instead of the
+      // optimistic pair still waiting for an event. A failed read still has
+      // the accepted write, so the page shows the pair it just sent.
+      const refreshed = await refreshBots({ retireMissing: false });
+      if (!refreshed) {
+        const active = chatState.activeBot;
+        if (active !== null && active.id === bot && botsGeneration() === generationAfterWrite) {
+          const written = { ...active, model, thinking };
+          updateChat({
+            activeBot: written,
+            bots: chatState.bots.map((known) => (known.id === bot ? written : known)),
+          });
+        }
+      }
+      updateSettings({ managing: false });
+      return true;
+    } catch (reason) {
+      updateSettings({ managing: false, manageError: reason });
+      return false;
+    }
+  }
+
+  // First run previews inherit the same read-only answers Settings uses: a
+  // catalog vendor's Models and an endpoint's discovery. Neither writes.
+  async function previewCatalog(
+    vendor: string,
+    protocol: ProviderProtocol | null,
+  ): Promise<CatalogPreview | null> {
+    try {
+      return await commands.command<CatalogPreview>("catalog_show", {
+        vendor,
+        ...(protocol === null ? {} : { protocol }),
+      });
+    } catch {
+      return null;
+    }
+  }
+
+  async function previewProvider(input: {
+    baseUrl: string;
+    apiKey: string;
+    protocol: ProviderProtocol;
+    metadataVendor: string | null;
+  }): Promise<ProviderPreviewResult | null> {
+    try {
+      return await commands.command<ProviderPreviewResult>("provider_preview", {
+        base_url: input.baseUrl,
+        api_key: input.apiKey,
+        protocol: input.protocol,
+        discover: true,
+        ...(input.metadataVendor === null ? {} : { metadata_vendor: input.metadataVendor }),
+      });
+    } catch {
+      return null;
+    }
   }
 
   async function openDeviceSessions(): Promise<void> {
@@ -1191,6 +1276,7 @@ export default function App() {
                                 computers={chatState.computers}
                                 models={shellState.models}
                                 providers={shellState.providers}
+                                vendors={vendors()}
                                 rules={chatState.rules}
                                 memories={chatState.memories}
                                 users={chatState.pageUsers}
@@ -1269,6 +1355,9 @@ export default function App() {
                               inFlightMode={settingsState.inFlightMode}
                               users={chatState.users}
                               models={shellState.models}
+                              providers={shellState.providers}
+                              vendors={vendors()}
+                              groups={chatState.groups}
                               commands={commands}
                               pageEvents={pageEvents()}
                               taskEvents={taskEvents()}
@@ -1333,9 +1422,12 @@ export default function App() {
                                   onRetryWorkspace={() => void retryWorkspace()}
                                   onConnectVendor={(input) => connectVendor(input)}
                                   onProvider={(input) => connectProvider(input)}
+                                  onPreviewCatalog={previewCatalog}
+                                  onPreviewProvider={previewProvider}
                                 />
                               }
                               sendMessage={sendMessage}
+                              onBotModel={saveChatBotModel}
                               changeGroupMember={changeGroupMember}
                               changeGroupGrant={changeGroupGrant}
                               changeGroupSubscription={changeGroupSubscription}

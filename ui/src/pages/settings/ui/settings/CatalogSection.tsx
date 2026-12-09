@@ -18,24 +18,24 @@ function stamp(seconds: number | null | undefined): string {
   return dayLabel(new Date(seconds * 1_000).toISOString(), locale());
 }
 
-// Where the in-use catalog came from. A built-in snapshot answers its own word;
-// otherwise the cache's source URL stands as the record states it.
+function countLabel(value: number | undefined): string {
+  return typeof value === "number" && Number.isFinite(value) ? String(value) : NOT_STATED;
+}
+
+// How many Providers or Models the in-use catalog names.
 function sourceLabel(catalog: CatalogStatus): string {
   if (catalog.builtin === true) return t("settings.catalog.builtin");
   return typeof catalog.source === "string" && catalog.source !== "" ? catalog.source : NOT_STATED;
 }
 
-// How many Providers or Models the in-use catalog names.
-function countLabel(value: number): string {
-  return typeof value === "number" && Number.isFinite(value) ? String(value) : NOT_STATED;
-}
-
-// Whether a newer catalog is due, when the record states it.
 function freshnessLabel(stale: boolean | undefined): string | null {
   if (typeof stale !== "boolean") return null;
   return stale ? t("settings.catalog.stale") : t("settings.catalog.fresh");
 }
 
+// The catalog supports the Model list, so its details stay folded behind one
+// quiet line at the foot of the section. The line already states freshness and
+// size; opening it reveals where the snapshot came from.
 export default function CatalogSection(props: {
   catalog: CatalogStatus | null;
   status: SettingsReadStatus;
@@ -45,9 +45,22 @@ export default function CatalogSection(props: {
   onRefresh: () => Promise<void>;
   onNote: (note: MessageKey | null) => void;
 }) {
-  // The catalog supports the Model list, so its details stay folded until the
-  // User asks for them. The summary keeps the current freshness in view.
   const [open, setOpen] = createSignal(false);
+
+  const summary = () => {
+    const catalog = props.catalog;
+    if (!catalog) return t("common.loading");
+    const state = freshnessLabel(catalog.stale) ?? NOT_STATED;
+    const fetched = stamp(catalog.fetched_at);
+    const withDate =
+      fetched === NOT_STATED || fetched === t("settings.catalog.never")
+        ? state
+        : `${state} · ${fetched}`;
+    return t("settings.models.catalog.summary", {
+      state: withDate,
+      count: countLabel(catalog.provider_count),
+    });
+  };
 
   async function refresh() {
     if (props.busy) return;
@@ -56,26 +69,28 @@ export default function CatalogSection(props: {
   }
 
   return (
-    <div class="provider-group">
-      <div class="provider-line">
-        <h3 class="provider-line__name">
+    <div class="model-catalog">
+      <div class="model-catalog__line">
+        <button
+          class="model-catalog__toggle"
+          type="button"
+          aria-expanded={open() ? "true" : "false"}
+          aria-controls="model-catalog"
+          onClick={() => setOpen(!open())}
+        >
+          <Icon name={open() ? "chevron-up" : "chevron-down"} size="sm" />
+          <span class="model-catalog__title">{t("settings.catalog.title")}</span>
+          <span class="model-catalog__summary">{summary()}</span>
+        </button>
+        <Show when={props.admin}>
           <button
             class="row-action"
             type="button"
-            aria-expanded={open() ? "true" : "false"}
-            aria-controls="model-catalog"
-            onClick={() => setOpen(!open())}
+            disabled={props.busy}
+            onClick={() => void refresh()}
           >
-            <Icon name={open() ? "chevron-up" : "chevron-down"} size="sm" />
-            {t("settings.catalog.title")}
+            {props.busy ? t("common.working") : t("settings.catalog.refresh")}
           </button>
-        </h3>
-        <Show when={!open() && props.catalog}>
-          {(catalog) => (
-            <Show when={freshnessLabel(catalog().stale)}>
-              {(state) => <span class="provider-line__state">{state()}</span>}
-            </Show>
-          )}
         </Show>
       </div>
       <Show when={open()}>
@@ -148,19 +163,6 @@ export default function CatalogSection(props: {
           </Show>
           <Show when={props.catalog?.builtin}>
             <p class="panel__note">{t("settings.catalog.kept")}</p>
-          </Show>
-          <Show when={props.admin}>
-            <div class="bot-section__foot">
-              <button
-                class="btn btn--quiet"
-                type="button"
-                disabled={props.busy}
-                onClick={() => void refresh()}
-              >
-                <Icon name="repeat" size="sm" />
-                {props.busy ? t("common.working") : t("settings.catalog.refresh")}
-              </button>
-            </div>
           </Show>
         </div>
       </Show>

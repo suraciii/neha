@@ -1,0 +1,26 @@
+@layer primitives {
+  /* A Provider's monogram: a sunken square with the two letters a reader learns
+     to recognize. It is decoration, so it carries no name of its own. */
+  .provider-mark {
+    display: inline-grid;
+    place-items: center;
+    flex: none;
+    border-radius: var(--r-sm);
+    background: var(--sunken);
+    color: var(--ink-2);
+    font-weight: 600;
+    letter-spacing: 0.02em;
+  }
+
+  .provider-mark--md {
+    width: 32px;
+    height: 32px;
+    font-size: var(--text-sm);
+  }
+
+  .provider-mark--sm {
+    width: 24px;
+    height: 24px;
+    font-size: var(--text-sm);
+  }
+}

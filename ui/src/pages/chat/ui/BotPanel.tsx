@@ -15,6 +15,7 @@ import type {
   Bot,
   BotAccess,
   BotPicture,
+  CatalogVendor,
   ChatStatus,
   Commands,
   Computer,
@@ -82,6 +83,8 @@ interface BotPanelProps {
   models: Model[];
   // The Providers those Models belong to, so the Model chooser groups by them.
   providers: Provider[];
+  // The catalog vendors, so each group carries the name Readers know.
+  vendors?: CatalogVendor[];
   rules: Rule[];
   // The entries the Bot keeps, and the room each kind has left.
   memories: MemoryList;
@@ -927,6 +930,7 @@ export default function BotPanel(props: BotPanelProps) {
                         <BotModelPicker
                           models={props.models}
                           providers={props.providers}
+                          vendors={props.vendors}
                           privateBot={bot().access.kind === "owner_only" && !props.inGroup}
                           model={draft().model}
                           modelName={props.bot?.model_name ?? undefined}

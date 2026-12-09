@@ -12,21 +12,13 @@ import type {
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import Icon from "@/shared/ui/Icon";
-import InlineConfirm from "@/shared/ui/InlineConfirm";
 import ProviderConnectForm, { type CustomProviderInput } from "@/shared/ui/ProviderConnectForm";
 import type { SettingsReadStatus } from "../../model/store";
-import { ModelLine } from "../ModelSection";
+import ProviderCard from "./ProviderCard";
 
-function providerName(provider: Provider, vendors: CatalogVendor[]): string {
-  const known = vendors.find((vendor) => vendor.id === provider.vendor);
-  if (known) return known.name;
-  try {
-    return new URL(provider.base_url).host;
-  } catch {
-    return provider.base_url;
-  }
-}
-
+// The Personal Models section: the Providers this User connected for their own
+// private Bots. It uses the same Provider card as the Space list, so a reader
+// learns one layout; a Personal Model has no Space default action.
 export default function PersonalModelsSection(props: {
   shown: boolean;
   providers: Provider[];
@@ -61,11 +53,9 @@ export default function PersonalModelsSection(props: {
     metadataVendor: string | null;
   }) => Promise<ProviderPreviewResult | null>;
 }) {
-  const [open, setOpen] = createSignal<string | null>(null);
   const [adding, setAdding] = createSignal(false);
   const [armedRemove, setArmedRemove] = createSignal<string | null>(null);
-  const [replacing, setReplacing] = createSignal<string | null>(null);
-  const [replacement, setReplacement] = createSignal("");
+  const [openProvider, setOpenProvider] = createSignal<string | null>(null);
   const [note, setNote] = createSignal<string | null>(null);
 
   const personalProviders = createMemo(() =>
@@ -80,30 +70,24 @@ export default function PersonalModelsSection(props: {
     if (await props.onRefresh(providerId)) setNote(t("settings.providers.refreshed"));
   }
 
-  async function replaceKey(providerId: string) {
-    if (props.busy || replacement().trim() === "") return;
-    setNote(null);
-    if (await props.onReplaceKey(providerId, replacement().trim())) {
-      setReplacing(null);
-      setReplacement("");
-      setNote(t("settings.providers.keySaved"));
-    }
-  }
-
   async function remove(providerId: string) {
     if (props.busy) return;
     setNote(null);
     if (await props.onRemove(providerId)) {
       setArmedRemove(null);
-      setOpen(null);
       setNote(t("settings.providers.removed"));
     }
   }
 
   return (
     <Show when={props.shown}>
-      <section class="settings-section settings-models">
-        <h2 class="settings-section__title">{t("settings.section.personal-models")}</h2>
+      <section
+        class="settings-section settings-models"
+        aria-label={t("settings.section.personal-models")}
+      >
+        <div class="model-head">
+          <h2 class="settings-section__title">{t("settings.section.personal-models")}</h2>
+        </div>
         <p class="settings-section__meta">{t("settings.personalModels.hint")}</p>
 
         <Show when={!props.allowPersonalProviders}>
@@ -122,6 +106,7 @@ export default function PersonalModelsSection(props: {
             <button
               class="btn btn--quiet"
               type="button"
+              disabled={props.busy || props.providersStatus === "loading"}
               onClick={() => void props.onRefreshProviders()}
             >
               {t("common.retry")}
@@ -137,145 +122,27 @@ export default function PersonalModelsSection(props: {
             </Show>
           }
         >
-          <div class="rows">
+          <div class="provider-cards">
             <For each={personalProviders()}>
               {(provider) => (
-                <Show
-                  when={open() === provider.id}
-                  fallback={
-                    <div class="row">
-                      <span class="provider-line__name">
-                        {providerName(provider, props.vendors)}
-                      </span>
-                      <Show when={armedRemove() !== provider.id}>
-                        <button
-                          class="row-action"
-                          type="button"
-                          aria-expanded="false"
-                          onClick={() => {
-                            setNote(null);
-                            setOpen(provider.id);
-                          }}
-                        >
-                          {t("settings.models.edit")}
-                        </button>
-                      </Show>
-                      <InlineConfirm
-                        armed={armedRemove() === provider.id}
-                        label={t("settings.providers.remove")}
-                        confirmLabel={t("settings.providers.remove.confirm")}
-                        hint={t("settings.providers.remove.hint")}
-                        disabled={props.busy}
-                        actionClass="row-action row-action--danger"
-                        onArm={() => setArmedRemove(provider.id)}
-                        onCancel={() => setArmedRemove(null)}
-                        onConfirm={() => remove(provider.id)}
-                      />
-                    </div>
-                  }
-                >
-                  <div class="provider-open">
-                    <div class="provider-line">
-                      <span class="provider-line__name">
-                        {providerName(provider, props.vendors)}
-                      </span>
-                      <button
-                        class="row-action"
-                        type="button"
-                        aria-expanded="true"
-                        onClick={() => setOpen(null)}
-                      >
-                        {t("settings.models.collapse")}
-                      </button>
-                    </div>
-                    <div class="provider-group">
-                      <span class="provider-key">
-                        <span class="provider-key__label">{t("setup.apiKey")}</span>
-                        <span class="key-state">
-                          <span class="dot" />
-                          {t("settings.providers.configured")}
-                        </span>
-                        <Show when={replacing() !== provider.id}>
-                          <button
-                            class="row-action"
-                            type="button"
-                            disabled={props.busy}
-                            onClick={() => {
-                              setNote(null);
-                              setReplacement("");
-                              setReplacing(provider.id);
-                            }}
-                          >
-                            {t("settings.providers.replace")}
-                          </button>
-                        </Show>
-                      </span>
-                      <Show when={replacing() === provider.id}>
-                        <form
-                          class="provider-replace"
-                          onSubmit={(event) => {
-                            event.preventDefault();
-                            void replaceKey(provider.id);
-                          }}
-                        >
-                          <input
-                            class="input"
-                            name="replace_personal_api_key"
-                            type="password"
-                            autocomplete="off"
-                            aria-label={t("settings.providers.replace.label")}
-                            value={replacement()}
-                            onInput={(event) => setReplacement(event.currentTarget.value)}
-                          />
-                          <button
-                            class="btn btn--quiet"
-                            type="button"
-                            onClick={() => {
-                              setReplacing(null);
-                              setReplacement("");
-                            }}
-                          >
-                            {t("common.cancel")}
-                          </button>
-                          <button
-                            class="btn btn--primary"
-                            type="submit"
-                            disabled={props.busy || replacement().trim() === ""}
-                          >
-                            {props.busy ? t("common.working") : t("common.save")}
-                          </button>
-                        </form>
-                      </Show>
-
-                      <div class="provider-models__head">
-                        <span class="provider-group__title">{t("settings.models.group")}</span>
-                        <button
-                          class="row-action"
-                          type="button"
-                          disabled={props.busy}
-                          onClick={() => void refresh(provider.id)}
-                        >
-                          {props.busy ? t("common.working") : t("settings.providers.refresh")}
-                        </button>
-                      </div>
-
-                      <For each={modelsOf(provider.id)}>
-                        {(model) => (
-                          <ModelLine
-                            model={model}
-                            vendors={props.vendors}
-                            admin
-                            vendor={provider.vendor}
-                            protocol={provider.protocol}
-                            busy={props.busy}
-                            onSet={props.onSet}
-                            onReset={props.onReset}
-                          />
-                        )}
-                      </For>
-                    </div>
-                  </div>
-                </Show>
+                <ProviderCard
+                  provider={provider}
+                  models={modelsOf(provider.id)}
+                  vendors={props.vendors}
+                  admin
+                  busy={props.busy}
+                  open={openProvider() === provider.id}
+                  onToggle={(open) => setOpenProvider(open ? provider.id : null)}
+                  maintain={props.allowPersonalProviders}
+                  armedRemove={armedRemove()}
+                  onArmRemove={(id: string) => setArmedRemove(id)}
+                  onCancelRemove={() => setArmedRemove(null)}
+                  onRemove={remove}
+                  onRefresh={refresh}
+                  onReplaceKey={props.onReplaceKey}
+                  onSet={props.onSet}
+                  onReset={props.onReset}
+                />
               )}
             </For>
           </div>
@@ -290,7 +157,6 @@ export default function PersonalModelsSection(props: {
                 type="button"
                 onClick={() => {
                   setNote(null);
-                  setOpen(null);
                   setAdding(true);
                 }}
               >

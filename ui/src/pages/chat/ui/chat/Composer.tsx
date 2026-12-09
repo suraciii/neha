@@ -1,3 +1,4 @@
+import type { JSX } from "@solidjs/web";
 import { For, Show } from "solid-js";
 import { formatBytes } from "@/shared/api";
 import { t } from "@/shared/i18n";
@@ -18,6 +19,9 @@ type ComposerProps = Pick<
   status: ChatStatusView;
   composer: ComposerController;
   placeholder?: string;
+  // A Chat's Model value sits under the composer's pill, beside the field it
+  // affects. A Group has no single Bot and passes nothing.
+  modelControl?: JSX.Element;
 };
 
 // The Chat's one Message composer: draft field, File attachment, Group mention
@@ -241,6 +245,9 @@ export default function Composer(props: ComposerProps) {
           </button>
         </div>
       </div>
+      <Show when={props.modelControl}>
+        <div class="composer__meta">{props.modelControl}</div>
+      </Show>
       <Show when={props.group && composer.mentionOpen()}>
         <div
           class="mention"

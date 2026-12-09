@@ -241,6 +241,9 @@ export function createSettings(deps: SettingsDeps) {
         spaceSettingsLoaded: true,
         policiesStatus: "ready",
       });
+      // The level belongs to the default Model, so it is read against the
+      // Model list rather than from this policy answer alone.
+      void refreshDefaultThinking();
       return true;
     } catch {
       if (request !== policiesRequest) return false;
@@ -431,10 +434,31 @@ export function createSettings(deps: SettingsDeps) {
       if (request !== providersRequest) return;
       setProvidersModels(providers, models);
       patch({ providersStatus: "ready" });
+      // The default thinking resolves against the default Model this read may
+      // have changed, so the summary card's level is read with it.
+      void refreshDefaultThinking();
     } catch {
       if (request !== providersRequest) return;
       // A failed read keeps the lists the page already shows.
       patch({ providersStatus: "error" });
+    }
+  }
+
+  // The level a Bot that follows the Space default runs at. A default Model
+  // change or a Provider refresh can move it; a failed read keeps the last
+  // answer and never makes the Model section look broken.
+  let defaultThinkingRequest = 0;
+  async function refreshDefaultThinking(): Promise<void> {
+    const request = ++defaultThinkingRequest;
+    try {
+      const space = await commands.command<SpaceSettings>("space_settings");
+      if (request !== defaultThinkingRequest) return;
+      patch({ defaultThinking: space.default_thinking ?? null });
+    } catch {
+      if (request !== defaultThinkingRequest) return;
+      // A level that cannot be read is left out rather than shown stale: the
+      // summary still names the Model.
+      patch({ defaultThinking: null });
     }
   }
 

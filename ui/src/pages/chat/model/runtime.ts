@@ -408,6 +408,9 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // How many Page changes the record reported. A Page Card and an open Page
   // viewer re-read the Page they show when this moves, so another client's
   // save, rename, sharing change, or deletion reaches them without polling.
+  // Every published Bot list snapshot moves this. A write can tell whether a
+  // newer roster read answered while its own read failed.
+  const [botsGeneration, setBotsGeneration] = createSignal(0);
   const [pageEvents, setPageEvents] = createSignal(0);
   // How many Files the record reported. A Bot's Library re-reads when this
   // moves, so a File the Bot delivers while the Library is open appears
@@ -4417,23 +4420,31 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
 
   // Reads the Bot and Chat lists again, so a rename, move, or sharing change
   // shows in the roster and in the Chat already open.
-  async function refreshBots(options: { retireMissing?: boolean } = {}) {
+  async function refreshBots(options: { retireMissing?: boolean } = {}): Promise<boolean> {
     try {
       const [botRead, chatRead] = await Promise.allSettled([
         commands.command<Bot[]>("bot_list"),
         commands.command<Chat[]>("chat_list"),
       ]);
-      if (botRead.status === "rejected") return;
+      if (botRead.status === "rejected") return false;
       const bots = botRead.value;
       const chats = chatRead.status === "fulfilled" ? chatRead.value : null;
       const listed = orderBots(bots);
       const page = chatState.pageBot;
       const refreshedPage =
         page === null ? null : (listed.find((bot) => bot.id === page.id) ?? page);
+      // The open Chat reads its Bot from activeBot, which this read also keeps
+      // current: another client's Model change, or this client's own write,
+      // must reach the composer rather than waiting for a reload.
+      const active = chatState.activeBot;
+      const refreshedActive =
+        active === null ? null : (listed.find((bot) => bot.id === active.id) ?? active);
       updateChat({
         bots: listed,
+        ...(refreshedActive === active ? {} : { activeBot: refreshedActive }),
         ...(refreshedPage === page ? {} : { pageBot: refreshedPage }),
       });
+      setBotsGeneration((count) => count + 1);
       const reading = chatState.activeChat;
       const refreshedReading = chats === null ? undefined : publishChatList(chats);
       if (refreshedReading?.bot_usable === false) {
@@ -4470,8 +4481,10 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         const computer = chatState.computers.find((known) => known.id === moved.computer) ?? null;
         if (computer !== null) updateChat({ activeComputer: computer });
       }
+      return true;
     } catch {
       // A failed read keeps the list the page already shows.
+      return false;
     }
   }
 
@@ -4989,6 +5002,8 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     pageEvents,
     fileEvents,
     panes: paneHandoff.panes,
+    botsGeneration,
+    refreshBots,
     refreshComputers,
     refreshVault,
     saveMemory: botPage.saveMemory,
