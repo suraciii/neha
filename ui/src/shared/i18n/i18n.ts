@@ -1690,7 +1690,7 @@ const en = {
   "settings.spaceUsage.credit.remaining": "{remaining} remaining",
   "settings.spaceUsage.credit.detail": "{spent} spent of {granted} granted",
   "settings.spaceUsage.unpricedWarning":
-    "{count} Space Model(s) have no pricing configured and will not count toward Member quotas.",
+    "{count} runnable Space Model(s) have no pricing configured and are blocked for Members with a monthly spending limit until priced or marked Free ($0).",
   "settings.spaceUsage.openModels": "Configure pricing in Models",
   "settings.spaceUsage.defaultLimit.title": "Default monthly Member limit",
   "settings.spaceUsage.defaultLimit.hint":
@@ -4205,7 +4205,8 @@ const zh: Record<MessageKey, string> = {
   "settings.spaceUsage.credit.title": "托管额度",
   "settings.spaceUsage.credit.remaining": "可用 {remaining}",
   "settings.spaceUsage.credit.detail": "已用 {spent} / 总计 {granted}",
-  "settings.spaceUsage.unpricedWarning": "有 {count} 个 Space 模型未配置价格，无法计入成员限额。",
+  "settings.spaceUsage.unpricedWarning":
+    "有 {count} 个可用 Space 模型未配置价格；在设置价格或标记为无费用（$0）前，有月度限额的成员将无法使用这些模型。",
   "settings.spaceUsage.openModels": "去模型页面配置价格",
   "settings.spaceUsage.defaultLimit.title": "成员默认月度限额",
   "settings.spaceUsage.defaultLimit.hint":

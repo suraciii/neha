@@ -207,7 +207,7 @@ fn schedule_every(seconds: u64) -> Value {
     json!({"kind": "schedule", "every_seconds": seconds})
 }
 
-async fn answer_shell(
+pub(super) async fn answer_shell(
     device: &mut Socket,
     exit_code: i32,
     stdout: &str,
@@ -546,7 +546,8 @@ async fn an_admin_global_pause_records_skipped_and_resumes_from_now() {
         assert!(matches!(
             state.standing_history(work, 20)[0].outcome,
             StandingOutcome::Skipped {
-                reason: neha::record::StandingSkipReason::Paused
+                reason: neha::record::StandingSkipReason::Paused,
+                ..
             }
         ));
         assert_eq!(
@@ -1528,7 +1529,8 @@ async fn pausing_during_a_changed_check_skips_the_handoff_and_keeps_the_baseline
     assert!(matches!(
         fixture.state().standing_history(work, 20)[0].outcome,
         StandingOutcome::Skipped {
-            reason: neha::record::StandingSkipReason::Paused
+            reason: neha::record::StandingSkipReason::Paused,
+            ..
         }
     ));
     assert_eq!(fixture.state().standing_work[&work].fingerprint, baseline);
@@ -2497,7 +2499,8 @@ async fn an_online_busy_bot_keeps_its_queued_standing_work_run() {
                         matches!(
                             firing.outcome,
                             StandingOutcome::Skipped {
-                                reason: neha::record::StandingSkipReason::Active
+                                reason: neha::record::StandingSkipReason::Active,
+                                ..
                             }
                         )
                     })
@@ -2614,7 +2617,8 @@ async fn a_busy_in_process_hosted_bot_keeps_its_queued_standing_work_run() {
                         matches!(
                             firing.outcome,
                             StandingOutcome::Skipped {
-                                reason: neha::record::StandingSkipReason::Active
+                                reason: neha::record::StandingSkipReason::Active,
+                                ..
                             }
                         )
                     })

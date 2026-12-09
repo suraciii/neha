@@ -6,14 +6,15 @@ use std::time::Duration;
 
 use neha::error::ErrorCode;
 use neha::id::Id;
-use neha::record::BotAccess;
+use neha::record::{BotAccess, StandingOutcome, StandingSkipReason, TaskState};
 use neha::surface::{
-    BotCreate, BotSharing, CommandCall, GroupCreate, MemberQuotaMode, ModelDeclaration,
-    ModelOverrides, ModelSet, ProviderAdd, ProviderProtocol, SpaceQuotaDefaultSet,
-    SpaceQuotaMemberSet, UsagePeriod, UsageQueryScope, UsageSummaryRequest,
+    BotCreate, BotSharing, BotUpdate, CommandCall, GroupCreate, MemberQuotaMode, ModelDeclaration,
+    ModelOverrides, ModelSet, ProviderAdd, ProviderProtocol, ProviderUpdate,
+    STANDING_WORK_CAPABILITY, SpaceQuotaDefaultSet, SpaceQuotaMemberSet, UsagePeriod,
+    UsageQueryScope, UsageSummaryRequest,
 };
 use neha::usage::{ModelPricing, ProviderScope};
-use neha_space::test_support::expiry::ManualClock;
+use neha_space::test_support::expiry::{Clock as _, ManualClock};
 use neha_space::test_support::server::start_with_clock;
 use serde_json::{Value, json};
 
@@ -276,7 +277,8 @@ async fn personal_provider_is_isolated_private_only_and_bypasses_space_quotas() 
     assert_eq!(space_summary["personal_cost_micro_usd"], json!(0));
     assert!(space_summary["by_model"].as_array().unwrap().is_empty());
 
-    // Owner disabling allow_personal_providers prevents adding new Personal Providers.
+    // Owner disabling allow_personal_providers prevents adding, updating,
+    // refreshing, or editing Personal Providers while still allowing removal.
     command(
         &mut owner_ws,
         Id::new(),
@@ -300,6 +302,35 @@ async fn personal_provider_is_isolated_private_only_and_bypasses_space_quotas() 
     .await
     .unwrap_err();
     assert_eq!(code, ErrorCode::Forbidden);
+    for blocked_call in [
+        CommandCall::ProviderUpdate(ProviderUpdate {
+            provider: personal_provider_id,
+            api_key: "sk-updated-secret".to_owned(),
+        }),
+        CommandCall::ProviderRefresh {
+            provider: personal_provider_id,
+        },
+        CommandCall::ModelSet(ModelSet {
+            model: personal_model_id,
+            overrides: ModelOverrides {
+                max_output: Some(2_048),
+                ..ModelOverrides::default()
+            },
+        }),
+        CommandCall::ModelReset {
+            model: personal_model_id,
+            fields: Vec::new(),
+        },
+        CommandCall::ModelThinkingSet {
+            model: personal_model_id,
+            levels: None,
+        },
+    ] {
+        let (code, _) = try_command(&mut member_ws, Id::new(), blocked_call)
+            .await
+            .unwrap_err();
+        assert_eq!(code, ErrorCode::Forbidden);
+    }
 
     // Owner cannot remove Member's Personal Provider.
     let (code, _) = try_command(
@@ -312,6 +343,16 @@ async fn personal_provider_is_isolated_private_only_and_bypasses_space_quotas() 
     .await
     .unwrap_err();
     assert!(matches!(code, ErrorCode::Forbidden | ErrorCode::NotFound));
+
+    // Member can still remove their own Personal Provider while disabled.
+    command(
+        &mut member_ws,
+        Id::new(),
+        CommandCall::ProviderRemove {
+            provider: personal_provider_id,
+        },
+    )
+    .await;
 
     let _ = member_ws.close(None).await;
     let _ = owner_ws.close(None).await;
@@ -521,8 +562,9 @@ async fn member_monthly_quota_enforces_mid_run_roles_and_utc_month_rollover() {
     );
 
     // Sharing the Bot selectively with SpaceAdmin (excluding Owner) makes it visible to
-    // SpaceAdmin in Space-wide usage while keeping it hidden from Owner.
-    command(
+    // SpaceAdmin in Space-wide usage while keeping it hidden from Owner, and preserves
+    // caller-scoped BotUsage costs on the BotSharing and BotUpdate responses.
+    let shared_resp = command(
         &mut member_ws,
         Id::new(),
         CommandCall::BotSharing(neha::surface::BotSharing {
@@ -533,6 +575,20 @@ async fn member_monthly_quota_enforces_mid_run_roles_and_utc_month_rollover() {
         }),
     )
     .await;
+    assert_eq!(shared_resp["usage"]["total_cost_micro_usd"], json!(20_000));
+    let updated_resp = command(
+        &mut member_ws,
+        Id::new(),
+        CommandCall::BotUpdate(
+            serde_json::from_value::<BotUpdate>(json!({
+                "bot": member_bot_id,
+                "name": "Scout Renamed"
+            }))
+            .unwrap(),
+        ),
+    )
+    .await;
+    assert_eq!(updated_resp["usage"]["total_cost_micro_usd"], json!(20_000));
     let owner_selected_usage = command(
         &mut owner_ws,
         Id::new(),
@@ -624,5 +680,514 @@ async fn member_monthly_quota_enforces_mid_run_roles_and_utc_month_rollover() {
     let _ = admin_ws.close(None).await;
     let _ = owner_ws.close(None).await;
     provider_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn unpriced_space_model_blocked_under_finite_limit_and_board_task_does_not_retry() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(ManualClock::default());
+    let running = start_with_clock(test_home(dir.path()), 0, clock.clone())
+        .await
+        .unwrap();
+    let invite = String::new();
+    let (mut owner_ws, _owner_token) = admin(&running, &invite).await;
+
+    let (base_url, provider_task, _gates, recorded) = gated_provider(vec![
+        ScriptedReply::TextWithUsage {
+            text: "unlimited works".to_owned(),
+            prompt: 200,
+            completion: 100,
+        },
+        ScriptedReply::TextWithUsage {
+            text: "free works".to_owned(),
+            prompt: 200,
+            completion: 100,
+        },
+    ])
+    .await;
+
+    // Owner connects an UNPRICED runnable Space Model plus an unpriced non-tool model.
+    let added = command(
+        &mut owner_ws,
+        Id::new(),
+        CommandCall::ProviderAdd(ProviderAdd {
+            declarations: vec![
+                ModelDeclaration {
+                    name: "unpriced-runnable".to_owned(),
+                    overrides: ModelOverrides {
+                        context_limit: Some(128_000),
+                        max_output: Some(4_096),
+                        reads_images: Some(false),
+                        tools: Some(true),
+                        thinking: None,
+                        pricing: None,
+                    },
+                },
+                ModelDeclaration {
+                    name: "unpriced-no-tools".to_owned(),
+                    overrides: ModelOverrides {
+                        context_limit: Some(128_000),
+                        max_output: Some(4_096),
+                        reads_images: Some(false),
+                        tools: Some(false),
+                        thinking: None,
+                        pricing: None,
+                    },
+                },
+            ],
+            metadata_vendor: None,
+            protocol: ProviderProtocol::ChatCompletions,
+            base_url,
+            api_key: "sk-test-secret".to_owned(),
+            models: Vec::new(),
+            default_model: Some("unpriced-runnable".to_owned()),
+            thinking: None,
+            vendor: None,
+            discover: false,
+            selected_models: Vec::new(),
+            personal: false,
+        }),
+    )
+    .await;
+    let model_id = find_model_id(&added["models"], "unpriced-runnable");
+
+    // Space quota view warns ONLY about runnable unpriced models (tools == true).
+    let quota_view = command(&mut owner_ws, Id::new(), CommandCall::SpaceQuotaGet).await;
+    let hints = quota_view["unpriced_space_models"].as_array().unwrap();
+    assert_eq!(hints.len(), 1);
+    assert_eq!(hints[0]["model_name"], json!("unpriced-runnable"));
+
+    let (_member_id, member_token) = add_joined_member(&running, "Member").await;
+    let mut member_ws = open_socket_with(&running, &member_token, &["model_pricing"]).await;
+    let (member_bot_id, chat_id, _computer) = hosted_bot(&mut member_ws).await;
+
+    // 1. Default limit is unlimited -> unpriced Space Model runs normally.
+    let run1 = run_of(&submit(&mut member_ws, chat_id, "hi unlimited", None).await);
+    assert_eq!(wait_run(&mut member_ws, run1).await["status"], "succeeded");
+    assert_eq!(recorded.lock().unwrap().len(), 1);
+
+    // 2. Owner enforces a finite $20/month default limit -> unpriced Space Model is blocked!
+    command(
+        &mut owner_ws,
+        Id::new(),
+        CommandCall::SpaceQuotaDefaultSet(SpaceQuotaDefaultSet {
+            monthly_limit_micro_usd: Some(20_000_000),
+        }),
+    )
+    .await;
+    let run2 = run_of(&submit(&mut member_ws, chat_id, "blocked unpriced", None).await);
+    let finished2 = wait_run(&mut member_ws, run2).await;
+    assert_eq!(finished2["status"], "failed");
+    let err2 = finished2["error"].as_str().unwrap_or_default();
+    assert!(
+        err2.contains("unpriced-runnable") && err2.contains("Free ($0)"),
+        "expected UnpricedModelBlocked detail, got: {err2}"
+    );
+    assert_eq!(
+        recorded.lock().unwrap().len(),
+        1,
+        "provider must not be called when unpriced Space Model is blocked"
+    );
+
+    // 3. Board Task fails without auto-retrying when blocked by UnpricedModelBlocked.
+    let group = command(
+        &mut member_ws,
+        Id::new(),
+        CommandCall::GroupCreate(GroupCreate {
+            name: "Board Group".to_owned(),
+            users: Vec::new(),
+            bots: vec![member_bot_id],
+            public: false,
+        }),
+    )
+    .await;
+    let group_id: Id = serde_json::from_value(group["group"].clone()).unwrap();
+    let board = command(
+        &mut member_ws,
+        Id::new(),
+        CommandCall::BoardCreate {
+            name: "Work".to_owned(),
+            claimants: vec![member_bot_id],
+            tags: Vec::new(),
+        },
+    )
+    .await;
+    let board_id: Id = serde_json::from_value(board["board"].clone()).unwrap();
+    command(
+        &mut member_ws,
+        Id::new(),
+        CommandCall::GroupBoardSet {
+            group: group_id,
+            board: Some(board_id),
+        },
+    )
+    .await;
+    let created_task = command(
+        &mut member_ws,
+        Id::new(),
+        CommandCall::TaskCreate {
+            group: group_id,
+            text: "Blocked task".to_owned(),
+            assignee: None,
+            tags: Vec::new(),
+            needs: Vec::new(),
+        },
+    )
+    .await;
+    let task_id: Id = serde_json::from_value(created_task["task"].clone()).unwrap();
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let failed = running
+                .test_fields()
+                .state
+                .read()
+                .unwrap()
+                .tasks
+                .get(&task_id)
+                .is_some_and(|task| task.state == TaskState::Failed);
+            if failed {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("Board Task transitions to Failed");
+    // Confirm the Board Task did not auto-retry (only 1 run created for it and 0 new provider hits).
+    let board_runs = running
+        .test_fields()
+        .state
+        .read()
+        .unwrap()
+        .runs
+        .values()
+        .filter(|run| run.origin == neha::record::RunOrigin::BoardTask)
+        .count();
+    assert_eq!(
+        board_runs, 1,
+        "Board Task must not auto-retry on quota refusal"
+    );
+    assert_eq!(recorded.lock().unwrap().len(), 1);
+
+    // 4. Owner marks the Model explicitly Free ($0) -> Member's Chat Run succeeds!
+    command(
+        &mut owner_ws,
+        Id::new(),
+        CommandCall::ModelSet(ModelSet {
+            model: model_id,
+            overrides: ModelOverrides {
+                pricing: Some(ModelPricing::free()),
+                ..ModelOverrides::default()
+            },
+        }),
+    )
+    .await;
+    let run3 = run_of(&submit(&mut member_ws, chat_id, "hi free", None).await);
+    assert_eq!(wait_run(&mut member_ws, run3).await["status"], "succeeded");
+    assert_eq!(recorded.lock().unwrap().len(), 2);
+
+    let _ = member_ws.close(None).await;
+    let _ = owner_ws.close(None).await;
+    provider_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn automation_quota_refusal_detail_and_quiet_watcher_exemption() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(ManualClock::default());
+    let running = start_with_clock(test_home(dir.path()), 0, clock.clone())
+        .await
+        .unwrap();
+    let invite = String::new();
+    let (mut local, recorded, _gates) = local_bot_recording_gated(
+        &running,
+        &invite,
+        vec![
+            ScriptedReply::Tool {
+                name: "standing_work_create".to_owned(),
+                arguments: json!({
+                    "name": "scheduled report",
+                    "when": {"kind": "schedule", "every_seconds": 300},
+                    "prompt": "Generate report"
+                }),
+            },
+            ScriptedReply::Text("scheduled created".to_owned()),
+            ScriptedReply::Tool {
+                name: "standing_work_create".to_owned(),
+                arguments: json!({
+                    "name": "file watcher",
+                    "when": {"kind": "watch", "command": "cat status.txt", "every_seconds": 300},
+                    "prompt": "Report change"
+                }),
+            },
+            ScriptedReply::Text("watcher created".to_owned()),
+        ],
+    )
+    .await;
+
+    // Set pricing on the default Space Model so the refusal is MemberLimitExceeded (not Unpriced).
+    let models = command(&mut local.socket, Id::new(), CommandCall::ModelList).await;
+    let model_id: Id = serde_json::from_value(models[0]["id"].clone()).unwrap();
+    command(
+        &mut local.socket,
+        Id::new(),
+        CommandCall::ModelSet(ModelSet {
+            model: model_id,
+            overrides: ModelOverrides {
+                pricing: Some(ModelPricing {
+                    input: 1_000_000,
+                    output: 2_000_000,
+                    ..ModelPricing::free()
+                }),
+                ..ModelOverrides::default()
+            },
+        }),
+    )
+    .await;
+
+    // Create both a Schedule Automation and a Watcher Automation while quota is unlimited.
+    let run_s = run_of(&submit(&mut local.socket, local.chat, "add schedule", None).await);
+    assert_eq!(
+        wait_run(&mut local.socket, run_s).await["status"],
+        "succeeded"
+    );
+    let run_w = run_of(&submit(&mut local.socket, local.chat, "add watcher", None).await);
+    assert_eq!(
+        wait_run(&mut local.socket, run_w).await["status"],
+        "succeeded"
+    );
+    let requests_before = recorded.lock().unwrap().len();
+
+    let mut standing_ws =
+        open_socket_with(&running, &local.token, &[STANDING_WORK_CAPABILITY]).await;
+    let works = command(
+        &mut standing_ws,
+        Id::new(),
+        CommandCall::StandingWorkList { bot: local.bot },
+    )
+    .await;
+    let sched_work: Id = serde_json::from_value(
+        works
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|w| w["name"] == json!("scheduled report"))
+            .unwrap()["work"]
+            .clone(),
+    )
+    .unwrap();
+    let watch_work: Id = serde_json::from_value(
+        works
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|w| w["name"] == json!("file watcher"))
+            .unwrap()["work"]
+            .clone(),
+    )
+    .unwrap();
+
+    // Exhaust Member quota by setting Space default monthly limit to $0.00.
+    command(
+        &mut local.socket,
+        Id::new(),
+        CommandCall::SpaceQuotaDefaultSet(SpaceQuotaDefaultSet {
+            monthly_limit_micro_usd: Some(0),
+        }),
+    )
+    .await;
+
+    // 1. Trigger Scheduled Automation -> skipped with QuotaExceeded AND structured detail
+    //    naming both the triggered limit ($0.00) and the UTC reset date!
+    let expected_reset = clock.now().utc_next_month_start().date();
+    let sched_res = command(
+        &mut standing_ws,
+        Id::new(),
+        CommandCall::StandingWorkRun { work: sched_work },
+    )
+    .await;
+    let sched_outcome: StandingOutcome =
+        serde_json::from_value(sched_res["outcome"].clone()).unwrap();
+    match sched_outcome {
+        StandingOutcome::Skipped {
+            reason: StandingSkipReason::QuotaExceeded,
+            detail: Some(detail),
+        } => {
+            assert!(
+                detail.contains("$0.00") && detail.contains(&expected_reset),
+                "expected limit and UTC reset date in detail, got: {detail}"
+            );
+        }
+        other => panic!("expected QuotaExceeded skip with detail, got {other:?}"),
+    }
+
+    // 2. Quiet Watcher check #1 (baseline) MUST still execute its shell command even
+    //    while quota is exhausted, and record Checked (0 model calls)!
+    let watch_run1 = command(
+        &mut standing_ws,
+        Id::new(),
+        CommandCall::StandingWorkRun { work: watch_work },
+    )
+    .await;
+    assert_eq!(watch_run1["status"], json!("checking"));
+    let check1: Id = serde_json::from_value(watch_run1["run"].clone()).unwrap();
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let approval = running
+                .test_fields()
+                .state
+                .read()
+                .unwrap()
+                .approvals
+                .iter()
+                .find(|a| a.run == check1)
+                .map(|a| a.approval);
+            if let Some(approval) = approval {
+                decide_approval(&mut local.socket, approval, true, false).await;
+                break;
+            }
+            if running
+                .test_fields()
+                .state
+                .read()
+                .unwrap()
+                .runs
+                .get(&check1)
+                .is_some_and(|r| !r.actions.is_empty())
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("check1 approval or action");
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        standing_work::answer_shell(&mut local.device, 0, "v1", ""),
+    )
+    .await
+    .expect("quiet check1 reaches computer");
+    tokio::time::timeout(Duration::from_secs(15), async {
+        while !running
+            .test_fields()
+            .state
+            .read()
+            .unwrap()
+            .standing_firings
+            .get(&watch_work)
+            .is_some_and(|h| !h.is_empty())
+        {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("baseline firing recorded");
+    assert!(matches!(
+        running
+            .test_fields()
+            .state
+            .read()
+            .unwrap()
+            .standing_history(watch_work, 20)[0]
+            .outcome,
+        StandingOutcome::Checked { .. }
+    ));
+
+    // 3. Quiet Watcher check #2 sees CHANGED output ("v2") -> NOW complete_check enforces
+    //    quota before starting a Model Run and skips with QuotaExceeded + detail!
+    clock.advance(Duration::from_secs(60));
+    let watch_run2 = command(
+        &mut standing_ws,
+        Id::new(),
+        CommandCall::StandingWorkRun { work: watch_work },
+    )
+    .await;
+    assert_eq!(watch_run2["status"], json!("checking"));
+    let check2: Id = serde_json::from_value(watch_run2["run"].clone()).unwrap();
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let approval = running
+                .test_fields()
+                .state
+                .read()
+                .unwrap()
+                .approvals
+                .iter()
+                .find(|a| a.run == check2)
+                .map(|a| a.approval);
+            if let Some(approval) = approval {
+                decide_approval(&mut local.socket, approval, true, false).await;
+                break;
+            }
+            if running
+                .test_fields()
+                .state
+                .read()
+                .unwrap()
+                .runs
+                .get(&check2)
+                .is_some_and(|r| !r.actions.is_empty())
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("check2 approval or action");
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        standing_work::answer_shell(&mut local.device, 0, "v2", ""),
+    )
+    .await
+    .expect("quiet check2 reaches computer");
+    tokio::time::timeout(Duration::from_secs(15), async {
+        while !running
+            .test_fields()
+            .state
+            .read()
+            .unwrap()
+            .standing_firings
+            .get(&watch_work)
+            .is_some_and(|h| h.len() == 2)
+        {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("changed firing recorded");
+    let latest = running
+        .test_fields()
+        .state
+        .read()
+        .unwrap()
+        .standing_history(watch_work, 20)[0]
+        .outcome
+        .clone();
+    match latest {
+        StandingOutcome::Skipped {
+            reason: StandingSkipReason::QuotaExceeded,
+            detail: Some(detail),
+        } => {
+            assert!(
+                detail.contains("$0.00") && detail.contains(&expected_reset),
+                "expected limit and UTC reset date on changed Watcher skip, got: {detail}"
+            );
+        }
+        other => panic!("expected QuotaExceeded skip on changed Watcher, got {other:?}"),
+    }
+    assert_eq!(
+        recorded.lock().unwrap().len(),
+        requests_before,
+        "quiet Watcher checks and quota-skipped handoff must make zero Model calls"
+    );
+
+    let _ = standing_ws.close(None).await;
+    let _ = local.device.close(None).await;
+    let _ = local.socket.close(None).await;
+    local.provider_task.abort();
     running.shutdown().await;
 }

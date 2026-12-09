@@ -2025,6 +2025,122 @@ async fn history_window_reads_around_after_before_and_the_cutoff<F: ContractFixt
     );
 }
 
+async fn unsynced_deployment_spend_tracks_only_unsynced_deployment_rows<F: ContractFixture>() {
+    let fixture = F::open().await;
+    let user = Id::new();
+    let provider = Id::new();
+    let now = Timestamp::now();
+    let row = |id: Id, scope, cost, synced| crate::billing::UsageRecordRow {
+        id,
+        idempotency_key: format!("contract:{id}"),
+        created_at: now.as_microseconds(),
+        month_key: now.utc_month_key(),
+        day_key: now.date(),
+        acting_user_id: user,
+        bot_id: None,
+        bot_name: None,
+        run_id: None,
+        call_kind: neha::usage::UsageCallKind::Chat,
+        provider_scope: scope,
+        provider_id: provider,
+        provider_name: "Hosted".to_owned(),
+        model_name: "hosted-pro".to_owned(),
+        usage: neha::usage::Usage {
+            uncached_input: 1_000,
+            output: 500,
+            ..neha::usage::Usage::default()
+        },
+        cost_micro_usd: cost,
+        cache_savings_micro_usd: 0,
+        pricing_status: neha::usage::PricingStatus::Priced,
+        deployment_synced: synced,
+    };
+
+    assert_eq!(
+        fixture
+            .store
+            .unsynced_deployment_spend_micro_usd()
+            .await
+            .unwrap(),
+        0
+    );
+    let dep_unsynced_1 = Id::new();
+    let dep_unsynced_2 = Id::new();
+    let dep_synced = Id::new();
+    let space_unsynced = Id::new();
+    let personal_unsynced = Id::new();
+    for entry in [
+        row(
+            dep_unsynced_1,
+            neha::usage::ProviderScope::Deployment,
+            120_000,
+            false,
+        ),
+        row(
+            dep_unsynced_2,
+            neha::usage::ProviderScope::Deployment,
+            80_000,
+            false,
+        ),
+        row(
+            dep_synced,
+            neha::usage::ProviderScope::Deployment,
+            500_000,
+            true,
+        ),
+        row(
+            space_unsynced,
+            neha::usage::ProviderScope::Space,
+            300_000,
+            false,
+        ),
+        row(
+            personal_unsynced,
+            neha::usage::ProviderScope::Personal,
+            400_000,
+            false,
+        ),
+    ] {
+        fixture.store.record_usage(&entry).await.unwrap();
+    }
+    assert_eq!(
+        fixture
+            .store
+            .unsynced_deployment_spend_micro_usd()
+            .await
+            .unwrap(),
+        200_000
+    );
+
+    fixture
+        .store
+        .mark_deployment_usage_synced(dep_unsynced_1)
+        .await
+        .unwrap();
+    assert_eq!(
+        fixture
+            .store
+            .unsynced_deployment_spend_micro_usd()
+            .await
+            .unwrap(),
+        80_000
+    );
+
+    fixture
+        .store
+        .mark_deployment_usage_synced(dep_unsynced_2)
+        .await
+        .unwrap();
+    assert_eq!(
+        fixture
+            .store
+            .unsynced_deployment_spend_micro_usd()
+            .await
+            .unwrap(),
+        0
+    );
+}
+
 macro_rules! contract_tests {
     ($module:ident, $fixture:ty) => {
         mod $module {
@@ -2195,6 +2311,16 @@ macro_rules! contract_tests {
                     return;
                 }
                 super::history_thread_activity_stops_at_the_cutoff::<$fixture>().await;
+            }
+
+            #[tokio::test]
+            async fn unsynced_deployment_spend_tracks_only_unsynced_deployment_rows() {
+                if let Some(reason) = skip_reason() {
+                    eprintln!("skipping PostgreSQL contract: {reason}");
+                    return;
+                }
+                super::unsynced_deployment_spend_tracks_only_unsynced_deployment_rows::<$fixture>()
+                    .await;
             }
         }
     };

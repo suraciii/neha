@@ -175,9 +175,11 @@ The Space Owner MAY set a default UTC calendar-month spending limit covering all
 
 Personal Models NEVER consume Space Member quotas or Deployment credits.
 
-Neha checks quotas before a Run starts and before every subsequent Model step. A refusal names the triggered limit and reset time without auto-retrying Board Tasks.
+Neha checks quotas before a Run starts and before every subsequent Model step, including retries. A refusal names the triggered limit and reset time without auto-retrying Board Tasks. A quiet Watcher shell check makes no Model call and bypasses Model quotas until its command output or exit code changes and starts a Model Run.
 
-When a Space enforces Member quotas while unpriced Space Models exist, Space Settings MUST warn Admins and link to price configuration.
+When the Acting User has a finite monthly spending limit (`$0` or greater), Neha MUST refuse calls to an unpriced Space Model (`pricing` is `None`) until an Admin sets its price or marks it Free (`$0`). Members with an `unlimited` limit MAY use unpriced Space Models normally.
+
+When a Space enforces Member quotas while runnable unpriced Space Models exist, Space Settings MUST warn Admins that those Models are blocked for Members with a monthly limit and link to price configuration.
 
 ### Deployment credit balances
 

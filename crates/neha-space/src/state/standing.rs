@@ -261,17 +261,21 @@ where
     {
         return Err("a Standing Work occurrence fires once".to_owned());
     }
-    let throttled = data.outcome
-        == StandingOutcome::Skipped {
+    let throttled = matches!(
+        data.outcome,
+        StandingOutcome::Skipped {
             reason: StandingSkipReason::Throttled,
-        };
+            ..
+        }
+    );
     let preserve_due = throttled
         || matches!(
             data.outcome,
             StandingOutcome::Skipped {
                 reason: StandingSkipReason::Paused
                     | StandingSkipReason::BotUnavailable
-                    | StandingSkipReason::QuotaExceeded
+                    | StandingSkipReason::QuotaExceeded,
+                ..
             }
         );
     let one_time =

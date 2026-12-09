@@ -228,37 +228,19 @@ pub(crate) async fn start_run(
     Ok(true)
 }
 
-/// Rebuilds the work of a run that was still waiting when the Space stopped.
-///
-/// The Chat, the Provider, or its key may be gone; the caller records the run
-/// as failed then, so a restored queue never keeps a run that cannot start.
-pub async fn resume_pending(
-    state: crate::state::StateRef<'_>,
-    secrets: &Secrets,
-    run: &RunView,
-) -> Result<PendingRun, ApiError> {
-    resume_pending_with_billing(
-        None,
-        state,
-        secrets,
-        None,
-        neha::time::Timestamp::now(),
-        run,
-    )
-    .await
-}
-
 /// Rebuilds a queued or resumed Run with full Personal/Space/Deployment Model
 /// resolution and pre-flight quota enforcement.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn resume_pending_with_billing(
     store: Option<&crate::store::Store>,
     state: crate::state::StateRef<'_>,
     secrets: &Secrets,
     deployment: Option<(Id, &std::sync::Arc<dyn crate::server::DelegatedModels>)>,
+    reservations: Option<&std::sync::Arc<crate::billing::QuotaReservations>>,
     now: neha::time::Timestamp,
     run: &RunView,
 ) -> Result<PendingRun, ApiError> {
-    let (bot, chat, is_group, allow_personal, default_thinking) = {
+    let (bot, chat, is_group, bot_in_group, allow_personal, default_thinking) = {
         let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
         let allow_personal = state.allow_personal_providers();
         let default_thinking = state.default_thinking;
@@ -268,10 +250,12 @@ pub(crate) async fn resume_pending_with_billing(
                 .get(&chat.bot)
                 .cloned()
                 .ok_or_else(|| ApiError::internal("the Chat has no Bot"))?;
+            let bot_in_group = state.bot_in_any_group(bot.id);
             (
                 bot,
                 crate::state::ConversationView::Chat(chat.clone()),
                 false,
+                bot_in_group,
                 allow_personal,
                 default_thinking,
             )
@@ -289,10 +273,12 @@ pub(crate) async fn resume_pending_with_billing(
                 .get(&run.chat)
                 .cloned()
                 .ok_or_else(|| ApiError::not_found("no such Group"))?;
+            let bot_in_group = state.bot_in_any_group(bot.id);
             (
                 bot,
                 crate::state::ConversationView::Group(group),
                 true,
+                bot_in_group,
                 allow_personal,
                 default_thinking,
             )
@@ -307,13 +293,15 @@ pub(crate) async fn resume_pending_with_billing(
         &bot,
         run.acting,
         is_group,
+        bot_in_group,
         allow_personal,
         default_thinking,
     )
     .await?;
 
     // Quiet Watcher shell checks make no Model call; non-quiet Runs must pass
-    // Member monthly quota and Space Deployment credit checks before starting.
+    // Member monthly quota, unpriced-Model, and Space Deployment credit checks
+    // before starting.
     if !run.quiet
         && let Some(store) = store
     {
@@ -321,15 +309,19 @@ pub(crate) async fn resume_pending_with_billing(
             Some((space_id, delegated)) => (Some(space_id), Some(delegated)),
             None => (None, None),
         };
-        if let Err(refusal) = crate::billing::check_quota_allowed(
-            store,
-            delegated,
-            space_id,
-            provider.scope,
-            run.acting,
-            now,
-        )
-        .await
+        if let Err(refusal) =
+            crate::billing::check_quota_allowed(crate::billing::QuotaCheckContext {
+                store,
+                delegated_models: delegated,
+                space_id,
+                reservations,
+                scope: provider.scope,
+                model_name: &model.name,
+                model_priced: model.pricing.is_some(),
+                acting_user: run.acting,
+                now,
+            })
+            .await
         {
             return Err(ApiError::invalid_argument(refusal.message()));
         }
@@ -380,6 +372,7 @@ async fn resolve_run_model(
     bot: &BotView,
     acting: Id,
     is_group: bool,
+    bot_in_group: bool,
     allow_personal: bool,
     default_thinking: Option<ThinkingLevel>,
 ) -> Result<(ModelView, ProviderView, String, Option<ThinkingLevel>), ApiError> {
@@ -411,7 +404,7 @@ async fn resolve_run_model(
                         "this Bot uses a Personal Model that is only usable by its owner",
                     ));
                 }
-                if bot.access != neha::record::BotAccess::OwnerOnly || is_group {
+                if bot.access != neha::record::BotAccess::OwnerOnly || is_group || bot_in_group {
                     return Err(ApiError::invalid_argument(
                         "a Personal Model can only run on a private Bot outside Groups; switch this Bot to a Space or Deployment Model",
                     ));

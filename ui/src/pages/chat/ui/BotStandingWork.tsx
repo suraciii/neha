@@ -101,6 +101,8 @@ function runResult(firing: StandingWorkFireView): string | null {
 
 function StandingFiring(props: { firing: StandingWorkFireView; timeZone: string }) {
   const outcome = () => outcomeOf(props.firing);
+  const skipDetail = () =>
+    props.firing.outcome.kind === "skipped" ? props.firing.outcome.detail || null : null;
   const result = () => runResult(props.firing);
   const hasResult = () => props.firing.run_status !== undefined && props.firing.run_status !== null;
   return (
@@ -113,6 +115,13 @@ function StandingFiring(props: { firing: StandingWorkFireView; timeZone: string 
           {standingAbsolute(props.firing.fired_at, props.timeZone, locale())}
         </time>
       </div>
+      <Show when={skipDetail()}>
+        {(detail) => (
+          <p class="standing-work__error" role="alert">
+            {detail()}
+          </p>
+        )}
+      </Show>
       <Show when={hasResult()}>
         <Show when={result()}>{(label) => <p class="standing-work__run-result">{label()}</p>}</Show>
         <Show when={props.firing.run_error}>

@@ -783,6 +783,7 @@ pub(crate) trait RecordBackend: ReadBackend + Send + Sync {
     fn set_member_quota(&self, quota: StoredMemberQuota) -> BoxFuture<'_, Result<(), StoreError>>;
     fn delete_member_quota(&self, user: Id) -> BoxFuture<'_, Result<(), StoreError>>;
     fn unsynced_deployment_usage(&self) -> BoxFuture<'_, Result<Vec<UsageRecordRow>, StoreError>>;
+    fn unsynced_deployment_spend_micro_usd(&self) -> BoxFuture<'_, Result<u64, StoreError>>;
     fn mark_deployment_usage_synced(&self, id: Id) -> BoxFuture<'_, Result<(), StoreError>>;
     fn claim_command(
         &self,
@@ -1800,6 +1801,11 @@ impl Store {
     /// Lists Deployment ledger rows whose Control Plane debit has not yet confirmed.
     pub async fn unsynced_deployment_usage(&self) -> Result<Vec<UsageRecordRow>, StoreError> {
         self.backend.unsynced_deployment_usage().await
+    }
+
+    /// Sums local Deployment ledger costs whose Control Plane debit has not yet confirmed.
+    pub async fn unsynced_deployment_spend_micro_usd(&self) -> Result<u64, StoreError> {
+        self.backend.unsynced_deployment_spend_micro_usd().await
     }
 
     /// Marks one Deployment ledger row synced after the Control Plane confirms its debit.

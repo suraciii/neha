@@ -425,7 +425,8 @@ async fn disabling_an_account_stops_its_queued_run_before_sessions_return() {
     assert!(matches!(
         fired,
         crate::standing::FireResult::Fired(neha::record::StandingOutcome::Skipped {
-            reason: neha::record::StandingSkipReason::AccountDisabled
+            reason: neha::record::StandingSkipReason::AccountDisabled,
+            ..
         })
     ));
     assert_eq!(

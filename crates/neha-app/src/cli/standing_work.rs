@@ -296,6 +296,14 @@ fn write_standing_firing(out: &mut impl Write, view: &Value, firing: &Value) -> 
         line.push_str(&format!("  status {status}"));
     }
     writeln!(out, "{line}")?;
+    if kind == "skipped"
+        && let Some(detail) = outcome
+            .get("detail")
+            .and_then(Value::as_str)
+            .filter(|detail| !detail.is_empty())
+    {
+        writeln!(out, "      detail {}", escape_text(detail))?;
+    }
     if check.is_some() {
         writeln!(out, "      a check found a change")?;
     }
@@ -455,7 +463,9 @@ pub(super) fn standing_skip_reason_text(reason: &str) -> Result<&'static str> {
         "paused" => Ok("the Standing Work is paused"),
         "stale" => Ok("the missed Firing is more than 24 hours old"),
         "throttled" => Ok("the Space's concurrency or hourly limit is reached"),
+        "account_disabled" => Ok("the creator's Account is disabled"),
         "bot_unavailable" => Ok("the creator can no longer use the Bot"),
+        "quota_exceeded" => Ok("the monthly quota or Space credit limit is reached"),
         _ => bail!("the Standing Work skip reason {reason:?} is unknown"),
     }
 }
@@ -472,10 +482,17 @@ fn standing_outcome_text(outcome: &Value) -> Result<String> {
             })
         }
         "checked" => Ok(format!("checked run {}", id_of(outcome, "run")?)),
-        "skipped" => Ok(format!(
-            "skipped: {}",
-            standing_skip_reason_text(text_of(outcome, "reason")?)?
-        )),
+        "skipped" => {
+            let base = standing_skip_reason_text(text_of(outcome, "reason")?)?;
+            match outcome
+                .get("detail")
+                .and_then(Value::as_str)
+                .filter(|detail| !detail.is_empty())
+            {
+                Some(detail) => Ok(format!("skipped: {base} ({})", escape_text(detail))),
+                None => Ok(format!("skipped: {base}")),
+            }
+        }
         kind => bail!("the Standing Work outcome {kind:?} is unknown"),
     }
 }

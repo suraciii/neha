@@ -123,9 +123,7 @@ pub(crate) use crate::runs::known_usage;
 pub(crate) use crate::runs::maybe_settle_legacy_command;
 #[cfg(test)]
 use crate::runs::{Compactor, PromptParts};
-pub use crate::runs::{
-    ContinuePlan, PendingRun, RecoveryPlan, fail_denied_run, fail_queued_run, resume_pending,
-};
+pub use crate::runs::{ContinuePlan, PendingRun, RecoveryPlan, fail_denied_run, fail_queued_run};
 #[cfg(test)]
 use crate::runs::{
     REPLAYED_MEMORY_RESULT, a_write_can_be_verified, append_replay, is_memory_call, is_plan_call,
@@ -451,14 +449,16 @@ pub struct CommandContext<'a> {
     /// Deployment hosted Models and Space credit accounting, when this Space
     /// runs under a Control Plane that hosts Models.
     pub(crate) models: Option<&'a Arc<dyn crate::server::DelegatedModels>>,
+    /// Per-Space in-memory tracker for active in-flight Model call reservations.
+    pub(crate) quota_reservations: &'a Arc<crate::billing::QuotaReservations>,
 }
 
-impl CommandContext<'_> {
+impl<'a> CommandContext<'a> {
     /// Returns the parsed Space identifier and Deployment Models seam, when
     /// this Space runs under a Control Plane that hosts Models.
     pub(crate) fn delegated_models(
         &self,
-    ) -> Option<(Id, &Arc<dyn crate::server::DelegatedModels>)> {
+    ) -> Option<(Id, &'a Arc<dyn crate::server::DelegatedModels>)> {
         let models = self.models?;
         let space_id = self.space_id.parse::<Id>().ok()?;
         Some((space_id, models))

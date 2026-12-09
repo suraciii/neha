@@ -144,6 +144,222 @@ fn clear_space_unsynced(space_id: Id) {
     set.remove(&space_id);
 }
 
+/// Conservative token estimate for one upstream Model attempt, used to compute
+/// an in-flight quota reservation before calling the Provider.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CallEstimate {
+    /// Conservative input token count estimated from the request payload.
+    pub estimated_input_tokens: u64,
+    /// Maximum output tokens the request permits the Model to generate.
+    pub max_output_tokens: u32,
+}
+
+/// Fallback token counts used to estimate a reservation when a caller supplies
+/// no request context.
+const FALLBACK_ESTIMATE_INPUT_TOKENS: u64 = 4_000;
+const FALLBACK_ESTIMATE_OUTPUT_TOKENS: u64 = 4_096;
+
+/// Estimates a conservative micro-USD reservation for one upstream Model attempt.
+///
+/// Explicit Free (`$0`) Models reserve `0`. Unpriced Models reserve `0` (they
+/// are refused up front under finite Member limits and cannot be published as
+/// Deployment Models). Non-free priced Models always reserve at least `1`
+/// micro-USD so concurrent calls against a tiny balance cannot bypass gating.
+#[must_use]
+pub fn estimate_call_reservation_micro_usd(
+    pricing: Option<&ModelPricing>,
+    estimate: CallEstimate,
+) -> u64 {
+    let Some(rates) = pricing else {
+        return 0;
+    };
+    if rates.is_free() {
+        return 0;
+    }
+    let input = if estimate.estimated_input_tokens == 0 {
+        FALLBACK_ESTIMATE_INPUT_TOKENS
+    } else {
+        estimate.estimated_input_tokens
+    };
+    let output = if estimate.max_output_tokens == 0 {
+        FALLBACK_ESTIMATE_OUTPUT_TOKENS
+    } else {
+        u64::from(estimate.max_output_tokens)
+    };
+    let cost = rates
+        .calculate(Usage {
+            uncached_input: input,
+            output,
+            ..Usage::default()
+        })
+        .cost_micro_usd;
+    cost.max(1)
+}
+
+#[derive(Debug, Default)]
+struct ReservationState {
+    deployment_reserved: u64,
+    deployment_active: usize,
+    members: HashMap<Id, (u64, usize)>,
+}
+
+/// Per-Space in-memory tracker for active in-flight Model call reservations.
+///
+/// Because each Space has one authoritative single-writer runtime process,
+/// tracking active reservations in memory closes concurrent over-spend across
+/// Subagents, Automations, parallel Bots, and concurrent Members without
+/// adding database lock contention or schema changes.
+///
+/// Admission rule: when `remaining > 0` and no call is currently in-flight for
+/// that scope, the first call is always admitted (so a small remaining balance
+/// can still send a short message). Concurrent 2nd/Nth calls are refused once
+/// `remaining.saturating_sub(reserved) == 0`.
+#[derive(Debug, Default)]
+pub struct QuotaReservations {
+    inner: Mutex<ReservationState>,
+}
+
+/// RAII guard holding one in-flight quota reservation until the Model attempt
+/// finishes and settles (or drops on error/cancellation).
+#[derive(Debug)]
+pub struct ReservationGuard {
+    tracker: Arc<QuotaReservations>,
+    deployment_amount: Option<u64>,
+    member: Option<(Id, u64)>,
+}
+
+impl Drop for ReservationGuard {
+    fn drop(&mut self) {
+        let mut state = self
+            .tracker
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(amount) = self.deployment_amount.take() {
+            state.deployment_reserved = state.deployment_reserved.saturating_sub(amount);
+            state.deployment_active = state.deployment_active.saturating_sub(1);
+        }
+        if let Some((user_id, amount)) = self.member.take()
+            && let Some(entry) = state.members.get_mut(&user_id)
+        {
+            entry.0 = entry.0.saturating_sub(amount);
+            entry.1 = entry.1.saturating_sub(1);
+            if entry.1 == 0 {
+                state.members.remove(&user_id);
+            }
+        }
+    }
+}
+
+/// Snapshot of Deployment credit remaining budget passed to `QuotaReservations`.
+#[derive(Clone, Copy)]
+struct DeploymentBudget {
+    granted_micro_usd: u64,
+    effective_spent_micro_usd: u64,
+    effective_remaining_micro_usd: u64,
+}
+
+/// Snapshot of a Member's monthly quota remaining budget passed to `QuotaReservations`.
+#[derive(Clone, Copy)]
+struct MemberBudget {
+    user_id: Id,
+    limit_micro_usd: u64,
+    spent_micro_usd: u64,
+    remaining_micro_usd: u64,
+    resets_at: Timestamp,
+}
+
+impl QuotaReservations {
+    /// Atomically checks active reservations against `deployment` and `member`
+    /// budgets and, when `reserve_micro_usd` is `Some`, acquires an RAII
+    /// [`ReservationGuard`] covering both scopes.
+    fn check_or_reserve(
+        self: &Arc<Self>,
+        deployment: Option<DeploymentBudget>,
+        member: Option<MemberBudget>,
+        reserve_micro_usd: Option<u64>,
+    ) -> Result<Option<ReservationGuard>, QuotaRefusal> {
+        let mut state = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(dep) = deployment
+            && state.deployment_active > 0
+            && dep
+                .effective_remaining_micro_usd
+                .saturating_sub(state.deployment_reserved)
+                == 0
+        {
+            return Err(QuotaRefusal::SpaceCreditExhausted {
+                granted_micro_usd: dep.granted_micro_usd,
+                spent_micro_usd: dep
+                    .effective_spent_micro_usd
+                    .saturating_add(state.deployment_reserved)
+                    .min(dep.granted_micro_usd),
+            });
+        }
+        if let Some(mem) = member {
+            let (reserved, active) = state.members.get(&mem.user_id).copied().unwrap_or((0, 0));
+            if active > 0 && mem.remaining_micro_usd.saturating_sub(reserved) == 0 {
+                return Err(QuotaRefusal::MemberLimitExceeded {
+                    spent_micro_usd: mem
+                        .spent_micro_usd
+                        .saturating_add(reserved)
+                        .min(mem.limit_micro_usd),
+                    limit_micro_usd: mem.limit_micro_usd,
+                    resets_at: mem.resets_at,
+                });
+            }
+        }
+        let Some(amount) = reserve_micro_usd else {
+            return Ok(None);
+        };
+        if deployment.is_none() && member.is_none() {
+            return Ok(None);
+        }
+        let deployment_amount = if deployment.is_some() {
+            state.deployment_reserved = state.deployment_reserved.saturating_add(amount);
+            state.deployment_active = state.deployment_active.saturating_add(1);
+            Some(amount)
+        } else {
+            None
+        };
+        let member_entry = if let Some(mem) = member {
+            let entry = state.members.entry(mem.user_id).or_default();
+            entry.0 = entry.0.saturating_add(amount);
+            entry.1 = entry.1.saturating_add(1);
+            Some((mem.user_id, amount))
+        } else {
+            None
+        };
+        Ok(Some(ReservationGuard {
+            tracker: Arc::clone(self),
+            deployment_amount,
+            member: member_entry,
+        }))
+    }
+
+    /// Returns `(deployment_reserved, deployment_active)` for tests.
+    #[cfg(test)]
+    fn deployment_snapshot(&self) -> (u64, usize) {
+        let state = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        (state.deployment_reserved, state.deployment_active)
+    }
+
+    /// Returns `(member_reserved, member_active)` for tests.
+    #[cfg(test)]
+    fn member_snapshot(&self, user_id: Id) -> (u64, usize) {
+        let state = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.members.get(&user_id).copied().unwrap_or((0, 0))
+    }
+}
+
 /// Why a quota check refused a Model call.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum QuotaRefusal {
@@ -156,6 +372,12 @@ pub enum QuotaRefusal {
         /// Next UTC monthly reset timestamp.
         resets_at: Timestamp,
     },
+    /// The Space enforces a finite monthly Member limit, and this Space Model
+    /// has no pricing configured (`None` rather than explicit `$0` Free).
+    UnpricedModelBlocked {
+        /// API name of the unpriced Space Model.
+        model_name: String,
+    },
     /// The Space's Deployment hosted credit balance is exhausted.
     SpaceCreditExhausted {
         /// Total granted credit.
@@ -167,7 +389,7 @@ pub enum QuotaRefusal {
     SpaceCreditSuspended,
     /// The Operator globally paused Deployment hosted Models.
     DeploymentPaused,
-    /// The Space store could not be read to verify quotas (fail-closed).
+    /// The Space or Control Plane store could not be read to verify quotas (fail-closed).
     StoreUnavailable,
 }
 
@@ -185,6 +407,9 @@ impl QuotaRefusal {
                 format_micro_usd(*spent_micro_usd),
                 format_micro_usd(*limit_micro_usd),
                 resets_at.date(),
+            ),
+            Self::UnpricedModelBlocked { model_name } => format!(
+                "this Space enforces monthly spending limits, and Model \"{model_name}\" has no configured price; ask a Space Admin to set its price or mark it Free ($0) in Settings -> Models"
             ),
             Self::SpaceCreditExhausted {
                 granted_micro_usd,
@@ -337,31 +562,110 @@ pub fn build_credit_summary(
     }
 }
 
-/// Checks whether a Model call for `(scope, acting_user)` is permitted right now.
-pub async fn check_quota_allowed(
-    store: &Store,
-    delegated_models: Option<&Arc<dyn DelegatedModels>>,
-    space_id: Option<Id>,
-    scope: ProviderScope,
-    acting_user: Id,
-    now: Timestamp,
-) -> Result<(), QuotaRefusal> {
-    if scope == ProviderScope::Personal {
-        return Ok(());
+/// Inputs required to evaluate Space Member quotas, Deployment credits,
+/// unpriced Space Model blocking, and active in-flight reservations.
+pub struct QuotaCheckContext<'a> {
+    /// Local Space store.
+    pub store: &'a Store,
+    /// Control Plane Deployment Models seam, when hosted.
+    pub delegated_models: Option<&'a Arc<dyn DelegatedModels>>,
+    /// Space identifier for Control Plane Deployment credit lookups.
+    pub space_id: Option<Id>,
+    /// Per-Space in-flight reservation tracker, when enforced.
+    pub reservations: Option<&'a Arc<QuotaReservations>>,
+    /// Ownership scope of the target Model.
+    pub scope: ProviderScope,
+    /// API name of the target Model, surfaced in unpriced-model refusals.
+    pub model_name: &'a str,
+    /// Whether the Model has configured pricing (`pricing.is_some()`, including explicit `$0`).
+    pub model_priced: bool,
+    /// Acting User attributed for the call.
+    pub acting_user: Id,
+    /// Evaluation timestamp for UTC calendar month resolution.
+    pub now: Timestamp,
+}
+
+/// Checks whether a Model call is permitted right now without acquiring a
+/// reservation guard (used by pre-flight gates before entering the Model loop).
+pub async fn check_quota_allowed(ctx: QuotaCheckContext<'_>) -> Result<(), QuotaRefusal> {
+    evaluate_quota(ctx, None).await.map(|_| ())
+}
+
+/// Checks whether a Model call is permitted right now and atomically acquires
+/// an RAII [`ReservationGuard`] when a reservation tracker is attached.
+pub async fn check_and_reserve_quota(
+    ctx: QuotaCheckContext<'_>,
+    reserve_micro_usd: u64,
+) -> Result<Option<ReservationGuard>, QuotaRefusal> {
+    evaluate_quota(ctx, Some(reserve_micro_usd)).await
+}
+
+async fn evaluate_quota(
+    ctx: QuotaCheckContext<'_>,
+    reserve_micro_usd: Option<u64>,
+) -> Result<Option<ReservationGuard>, QuotaRefusal> {
+    if ctx.scope == ProviderScope::Personal {
+        return Ok(None);
     }
-    if scope == ProviderScope::Deployment {
-        let Some((delegated, space_id)) = delegated_models.zip(space_id) else {
+    let mut deployment_budget = None;
+    if ctx.scope == ProviderScope::Deployment {
+        let Some((delegated, space_id)) = ctx.delegated_models.zip(ctx.space_id) else {
             return Err(QuotaRefusal::DeploymentPaused);
         };
+        let mut reconciled = false;
+        if has_space_unsynced(space_id) {
+            reconcile_unsynced_deployment_usage(ctx.store, delegated, space_id).await;
+            reconciled = true;
+        }
+        let mut unsynced = ctx
+            .store
+            .unsynced_deployment_spend_micro_usd()
+            .await
+            .map_err(|error| {
+                tracing::warn!(
+                    target: "neha::billing",
+                    event = "billing.unsynced_spend_read_failed",
+                    %space_id,
+                    error = %error,
+                    "failing closed because local unsynced Deployment spend could not be read"
+                );
+                QuotaRefusal::StoreUnavailable
+            })?;
+        if unsynced > 0 && !reconciled {
+            reconcile_unsynced_deployment_usage(ctx.store, delegated, space_id).await;
+            unsynced = ctx
+                .store
+                .unsynced_deployment_spend_micro_usd()
+                .await
+                .map_err(|error| {
+                    tracing::warn!(
+                        target: "neha::billing",
+                        event = "billing.unsynced_spend_read_failed",
+                        %space_id,
+                        error = %error,
+                        "failing closed because local unsynced Deployment spend could not be read"
+                    );
+                    QuotaRefusal::StoreUnavailable
+                })?;
+        }
         let credit = match delegated.space_credit(space_id).await {
             Ok(Some(credit)) => credit,
             Ok(None) => {
                 return Err(QuotaRefusal::SpaceCreditExhausted {
                     granted_micro_usd: 0,
-                    spent_micro_usd: 0,
+                    spent_micro_usd: unsynced,
                 });
             }
-            Err(_) => return Err(QuotaRefusal::DeploymentPaused),
+            Err(error) => {
+                tracing::warn!(
+                    target: "neha::billing",
+                    event = "billing.space_credit_check_failed",
+                    %space_id,
+                    error = %error,
+                    "failing closed because Control Plane Deployment credit could not be read"
+                );
+                return Err(QuotaRefusal::StoreUnavailable);
+            }
         };
         if credit.global_paused {
             return Err(QuotaRefusal::DeploymentPaused);
@@ -369,14 +673,21 @@ pub async fn check_quota_allowed(
         if credit.suspended {
             return Err(QuotaRefusal::SpaceCreditSuspended);
         }
-        if credit.remaining_micro_usd == 0 {
+        let effective_spent = credit.spent_micro_usd.saturating_add(unsynced);
+        let effective_remaining = credit.remaining_micro_usd.saturating_sub(unsynced);
+        if effective_remaining == 0 {
             return Err(QuotaRefusal::SpaceCreditExhausted {
                 granted_micro_usd: credit.granted_micro_usd,
-                spent_micro_usd: credit.spent_micro_usd,
+                spent_micro_usd: effective_spent,
             });
         }
+        deployment_budget = Some(DeploymentBudget {
+            granted_micro_usd: credit.granted_micro_usd,
+            effective_spent_micro_usd: effective_spent,
+            effective_remaining_micro_usd: effective_remaining,
+        });
     }
-    let policy = store.quota_policy().await.map_err(|error| {
+    let policy = ctx.store.quota_policy().await.map_err(|error| {
         tracing::warn!(
             target: "neha::billing",
             event = "billing.quota_policy_read_failed",
@@ -385,7 +696,8 @@ pub async fn check_quota_allowed(
         );
         QuotaRefusal::StoreUnavailable
     })?;
-    let override_row = store
+    let override_row = ctx
+        .store
         .member_quotas()
         .await
         .map_err(|error| {
@@ -398,10 +710,11 @@ pub async fn check_quota_allowed(
             QuotaRefusal::StoreUnavailable
         })?
         .into_iter()
-        .find(|row| row.user_id == acting_user);
-    let month = now.utc_month_key();
-    let spent = store
-        .member_month_space_spend(acting_user, &month)
+        .find(|row| row.user_id == ctx.acting_user);
+    let month = ctx.now.utc_month_key();
+    let spent = ctx
+        .store
+        .member_month_space_spend(ctx.acting_user, &month)
         .await
         .map_err(|error| {
             tracing::warn!(
@@ -412,7 +725,12 @@ pub async fn check_quota_allowed(
             );
             QuotaRefusal::StoreUnavailable
         })?;
-    let status = resolve_member_quota_status(now, &policy, override_row.as_ref(), spent);
+    let status = resolve_member_quota_status(ctx.now, &policy, override_row.as_ref(), spent);
+    if ctx.scope == ProviderScope::Space && status.limit_micro_usd.is_some() && !ctx.model_priced {
+        return Err(QuotaRefusal::UnpricedModelBlocked {
+            model_name: ctx.model_name.to_owned(),
+        });
+    }
     if status.exhausted {
         return Err(QuotaRefusal::MemberLimitExceeded {
             spent_micro_usd: status.spent_micro_usd,
@@ -420,14 +738,27 @@ pub async fn check_quota_allowed(
             resets_at: status.resets_at,
         });
     }
-    Ok(())
+    let member_budget = status.limit_micro_usd.map(|limit| MemberBudget {
+        user_id: ctx.acting_user,
+        limit_micro_usd: limit,
+        spent_micro_usd: status.spent_micro_usd,
+        remaining_micro_usd: limit.saturating_sub(status.spent_micro_usd),
+        resets_at: status.resets_at,
+    });
+    if let Some(tracker) = ctx.reservations {
+        return tracker.check_or_reserve(deployment_budget, member_budget, reserve_micro_usd);
+    }
+    Ok(None)
 }
 
-/// Finds Space-owned Models that currently have no pricing configured.
+/// Finds runnable Space-owned Models (`tools == true`) that currently have no pricing configured.
 #[must_use]
 pub fn unpriced_space_models(state: &State) -> Vec<UnpricedModelHint> {
     let mut hints = Vec::new();
     for model in state.models.values() {
+        if !model.tools {
+            continue;
+        }
         let Some(provider) = state.providers.get(&model.provider) else {
             continue;
         };
@@ -815,18 +1146,26 @@ pub fn build_member_usage_rows(
     rows
 }
 
-/// Async metering seam plugged into `SpaceModel` and `Compactor` so every Model
-/// call runs one authoritative pre-call quota gate and post-call ledger write.
+/// Async metering seam plugged into `SpaceModel` and `Compactor` so every
+/// upstream Model attempt runs one authoritative pre-attempt quota gate, holds
+/// an in-flight reservation across the Provider request, and writes one
+/// immutable ledger row immediately after the attempt finishes.
 pub trait UsageMeter: Send + Sync {
     /// Provider scope of this metered Model.
     fn scope(&self) -> ProviderScope;
 
-    /// Verifies quotas before sending a Model request.
-    fn check_allowed(&self) -> BoxMeterFuture<'_, Result<(), String>>;
-
-    /// Persists one Model call's usage and cost immediately after the Provider answers.
-    fn record_call(
+    /// Verifies quotas before sending one Provider attempt and acquires an
+    /// optional RAII in-flight reservation guard that releases on drop.
+    fn begin_attempt(
         &self,
+        estimate: CallEstimate,
+    ) -> BoxMeterFuture<'_, Result<Option<ReservationGuard>, String>>;
+
+    /// Persists one upstream Model attempt's usage and cost immediately after
+    /// the Provider answers (or fails with reported tokens/cost).
+    fn record_attempt(
+        &self,
+        attempt: u32,
         usage: Usage,
         reported_cost_micro_usd: Option<u64>,
     ) -> BoxMeterFuture<'_, ()>;
@@ -838,6 +1177,7 @@ pub struct RunUsageMeter {
     clock: Arc<dyn crate::expiry::Clock>,
     delegated_models: Option<Arc<dyn DelegatedModels>>,
     space_id: Option<Id>,
+    reservations: Option<Arc<QuotaReservations>>,
     acting_user_id: Id,
     bot_id: Id,
     bot_name: String,
@@ -878,6 +1218,7 @@ impl RunUsageMeter {
             clock,
             delegated_models,
             space_id,
+            reservations: None,
             acting_user_id,
             bot_id,
             bot_name,
@@ -893,6 +1234,13 @@ impl RunUsageMeter {
         }
     }
 
+    /// Attaches the Space runtime's in-flight reservation tracker.
+    #[must_use]
+    pub fn with_reservations(mut self, reservations: Arc<QuotaReservations>) -> Self {
+        self.reservations = Some(reservations);
+        self
+    }
+
     /// Clones this meter with `UsageCallKind::Compaction` for silent compaction calls.
     #[must_use]
     pub fn for_compaction(&self) -> Arc<Self> {
@@ -901,6 +1249,7 @@ impl RunUsageMeter {
             clock: Arc::clone(&self.clock),
             delegated_models: self.delegated_models.clone(),
             space_id: self.space_id,
+            reservations: self.reservations.clone(),
             acting_user_id: self.acting_user_id,
             bot_id: self.bot_id,
             bot_name: self.bot_name.clone(),
@@ -922,23 +1271,34 @@ impl UsageMeter for RunUsageMeter {
         self.scope
     }
 
-    fn check_allowed(&self) -> BoxMeterFuture<'_, Result<(), String>> {
+    fn begin_attempt(
+        &self,
+        estimate: CallEstimate,
+    ) -> BoxMeterFuture<'_, Result<Option<ReservationGuard>, String>> {
         Box::pin(async move {
-            check_quota_allowed(
-                &self.store,
-                self.delegated_models.as_ref(),
-                self.space_id,
-                self.scope,
-                self.acting_user_id,
-                self.clock.now(),
+            let reserve = estimate_call_reservation_micro_usd(self.pricing.as_ref(), estimate);
+            check_and_reserve_quota(
+                QuotaCheckContext {
+                    store: &self.store,
+                    delegated_models: self.delegated_models.as_ref(),
+                    space_id: self.space_id,
+                    reservations: self.reservations.as_ref(),
+                    scope: self.scope,
+                    model_name: &self.model_name,
+                    model_priced: self.pricing.is_some(),
+                    acting_user: self.acting_user_id,
+                    now: self.clock.now(),
+                },
+                reserve,
             )
             .await
             .map_err(|refusal| refusal.message())
         })
     }
 
-    fn record_call(
+    fn record_attempt(
         &self,
+        attempt: u32,
         usage: Usage,
         reported_cost_micro_usd: Option<u64>,
     ) -> BoxMeterFuture<'_, ()> {
@@ -954,18 +1314,19 @@ impl UsageMeter for RunUsageMeter {
                 usage,
                 reported_cost_micro_usd,
             );
-            // Include a fresh per-call attempt UUID alongside run_id, call_kind,
-            // and sequence so resumed Runs (after Approval/Question/Credential/
-            // Screen takeover or crash recovery) and repeated mid-run compactions
-            // never collide, while retries/reconciliation of this same row still
-            // reuse this exact idempotency_key.
-            let attempt = Id::new();
+            // Include the retry attempt index and a fresh per-attempt UUID
+            // alongside run_id, call_kind, and sequence so every upstream
+            // attempt (including retries, resumed Runs, and mid-run
+            // compactions) persists its own immutable row without colliding,
+            // while Control Plane reconciliation reuses this exact key.
+            let attempt_id = Id::new();
             let idempotency_key = format!(
-                "{}:{}:{}:{}",
+                "{}:{}:{}:a{}:{}",
                 self.run_id,
                 self.call_kind.as_str(),
                 seq,
-                attempt
+                attempt,
+                attempt_id
             );
             let row_id = Id::new();
             let is_deployment = self.scope == ProviderScope::Deployment;
@@ -992,7 +1353,10 @@ impl UsageMeter for RunUsageMeter {
             };
             // Persist the Space ledger row FIRST so a crash or transient Control
             // Plane debit failure leaves an unsynced durable row that reconciles
-            // idempotently with the same idempotency_key.
+            // idempotently with the same idempotency_key. If local Space storage
+            // fails transiently, still debit the Control Plane so real upstream
+            // Operator spend is not lost while subsequent pre-flight checks fail
+            // closed until local storage recovers.
             let persisted = match self.store.record_usage(&row).await {
                 Ok(()) => true,
                 Err(error) => {
@@ -1000,8 +1364,9 @@ impl UsageMeter for RunUsageMeter {
                         target: "neha::billing",
                         event = "billing.usage_record_failed",
                         run_id = %self.run_id,
+                        attempt,
                         error = %error,
-                        "failed to persist usage ledger row"
+                        "failed to persist local Space usage ledger row"
                     );
                     false
                 }
@@ -1026,8 +1391,19 @@ impl UsageMeter for RunUsageMeter {
                 };
                 match delegated.record_debit(debit).await {
                     Ok(()) => {
-                        if persisted {
-                            let _ = self.store.mark_deployment_usage_synced(row_id).await;
+                        if persisted
+                            && let Err(error) =
+                                self.store.mark_deployment_usage_synced(row_id).await
+                        {
+                            mark_space_unsynced(space_id);
+                            tracing::warn!(
+                                target: "neha::billing",
+                                event = "billing.deployment_mark_synced_failed",
+                                %space_id,
+                                run_id = %self.run_id,
+                                error = %error,
+                                "Control Plane debit committed, but marking local row synced failed"
+                            );
                         }
                         if has_space_unsynced(space_id) {
                             reconcile_unsynced_deployment_usage(&self.store, delegated, space_id)
@@ -1041,6 +1417,7 @@ impl UsageMeter for RunUsageMeter {
                             event = "billing.deployment_debit_deferred",
                             %space_id,
                             run_id = %self.run_id,
+                            attempt,
                             error = %error,
                             "deferred Deployment credit debit; will reconcile idempotently"
                         );
@@ -1070,13 +1447,32 @@ pub async fn reconcile_unsynced_deployment_usage(
             return;
         }
     };
+    if rows.is_empty() {
+        clear_space_unsynced(space_id);
+        return;
+    }
+    let catalog_models: HashMap<(Id, String), Id> = delegated
+        .catalog(space_id)
+        .await
+        .ok()
+        .map(|catalog| {
+            catalog
+                .models
+                .into_iter()
+                .map(|model| ((model.provider, model.name), model.id))
+                .collect()
+        })
+        .unwrap_or_default();
     let mut all_synced = true;
     for row in rows {
+        let model_id = catalog_models
+            .get(&(row.provider_id, row.model_name.clone()))
+            .copied();
         let debit = crate::server::DeploymentUsageDebit {
             idempotency_key: format!("{space_id}:{}", row.idempotency_key),
             space_id,
             provider_id: row.provider_id,
-            model_id: None,
+            model_id,
             model_name: row.model_name,
             usage: row.usage,
             cost_micro_usd: row.cost_micro_usd,
@@ -1086,7 +1482,9 @@ pub async fn reconcile_unsynced_deployment_usage(
             day_key: row.day_key,
         };
         if delegated.record_debit(debit).await.is_ok() {
-            let _ = store.mark_deployment_usage_synced(row.id).await;
+            if store.mark_deployment_usage_synced(row.id).await.is_err() {
+                all_synced = false;
+            }
         } else {
             all_synced = false;
         }
@@ -1107,12 +1505,9 @@ pub async fn fill_bot_usage_costs(
     let Ok(rows) = store.usage_records(Some(acting_user), None, false).await else {
         return;
     };
-    let week_cutoff = now
-        .as_microseconds()
-        .saturating_sub(7 * 24 * 60 * 60 * 1_000_000);
-    let month_cutoff = now
-        .as_microseconds()
-        .saturating_sub(30 * 24 * 60 * 60 * 1_000_000);
+    let now_micros = now.as_microseconds();
+    let week_cutoff = now_micros.saturating_sub(7 * 24 * 60 * 60 * 1_000_000);
+    let month_cutoff = now_micros.saturating_sub(30 * 24 * 60 * 60 * 1_000_000);
     for row in rows {
         let Some(bot_id) = row.bot_id else {
             continue;
@@ -1127,15 +1522,15 @@ pub async fn fill_bot_usage_costs(
         entry.cache_savings_micro_usd = entry
             .cache_savings_micro_usd
             .saturating_add(row.cache_savings_micro_usd);
-        if row.created_at >= week_cutoff {
-            entry.last_7_days_cost_micro_usd = entry
-                .last_7_days_cost_micro_usd
-                .saturating_add(row.cost_micro_usd);
-        }
-        if row.created_at >= month_cutoff {
+        if row.created_at <= now_micros && row.created_at >= month_cutoff {
             entry.last_30_days_cost_micro_usd = entry
                 .last_30_days_cost_micro_usd
                 .saturating_add(row.cost_micro_usd);
+            if row.created_at >= week_cutoff {
+                entry.last_7_days_cost_micro_usd = entry
+                    .last_7_days_cost_micro_usd
+                    .saturating_add(row.cost_micro_usd);
+            }
         }
     }
 }
@@ -1279,12 +1674,12 @@ mod tests {
             "gpt-test".to_owned(),
             Some(pricing.clone()),
         );
-        meter_before_pause.record_call(call_usage, None).await;
+        meter_before_pause.record_attempt(0, call_usage, None).await;
         // Pre-run and mid-run compaction meters derived from the same Run must not collide.
         let compact_a = meter_before_pause.for_compaction();
         let compact_b = meter_before_pause.for_compaction();
-        compact_a.record_call(call_usage, None).await;
-        compact_b.record_call(call_usage, None).await;
+        compact_a.record_attempt(0, call_usage, None).await;
+        compact_b.record_attempt(0, call_usage, None).await;
 
         // Fresh meter created on Run resume (after Approval/Question/recovery) for the same run_id.
         let meter_after_resume = RunUsageMeter::new(
@@ -1304,7 +1699,7 @@ mod tests {
             "gpt-test".to_owned(),
             Some(pricing),
         );
-        meter_after_resume.record_call(call_usage, None).await;
+        meter_after_resume.record_attempt(0, call_usage, None).await;
 
         let rows = store
             .usage_records(Some(user_id), None, false)
@@ -1343,5 +1738,433 @@ mod tests {
 
         clear_space_unsynced(space_a);
         assert!(!has_space_unsynced(space_a));
+    }
+
+    struct StubDelegatedModels {
+        credit: Mutex<Result<Option<SpaceCreditSummary>, String>>,
+        debit_ok: Mutex<bool>,
+        catalog: Mutex<crate::server::DeploymentModelCatalog>,
+        recorded_debits: Mutex<Vec<crate::server::DeploymentUsageDebit>>,
+    }
+
+    impl DelegatedModels for StubDelegatedModels {
+        fn catalog(
+            &self,
+            _space_id: Id,
+        ) -> crate::server::BoxFuture<'_, Result<crate::server::DeploymentModelCatalog, String>>
+        {
+            let catalog = self.catalog.lock().unwrap().clone();
+            Box::pin(async move { Ok(catalog) })
+        }
+
+        fn resolve_runtime(
+            &self,
+            _space_id: Id,
+            _model_id: Id,
+        ) -> crate::server::BoxFuture<
+            '_,
+            Result<Option<crate::server::DeploymentModelRuntime>, String>,
+        > {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn space_credit(
+            &self,
+            _space_id: Id,
+        ) -> crate::server::BoxFuture<'_, Result<Option<SpaceCreditSummary>, String>> {
+            let result = self.credit.lock().unwrap().clone();
+            Box::pin(async move { result })
+        }
+
+        fn record_debit(
+            &self,
+            debit: crate::server::DeploymentUsageDebit,
+        ) -> crate::server::BoxFuture<'_, Result<(), String>> {
+            let ok = *self.debit_ok.lock().unwrap();
+            if ok {
+                self.recorded_debits.lock().unwrap().push(debit);
+                Box::pin(async { Ok(()) })
+            } else {
+                Box::pin(async { Err("host db unreachable".to_owned()) })
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn unsynced_deployment_spend_deducted_reconciles_model_id_and_separates_store_unavailable()
+     {
+        let dir = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::open(dir.path()).unwrap();
+        let store = Arc::new(crate::store::Store::open(&home).await.unwrap());
+        let space_id = Id::new();
+        let provider_id = Id::new();
+        let model_id = Id::new();
+        let user_id = Id::new();
+        let now = Timestamp::now();
+
+        let catalog = crate::server::DeploymentModelCatalog {
+            providers: Vec::new(),
+            models: vec![crate::state::ModelView {
+                id: model_id,
+                provider: provider_id,
+                name: "hosted-pro".to_owned(),
+                context_limit: 128_000,
+                max_output: 8_192,
+                reads_images: false,
+                thinks: false,
+                tools: true,
+                thinking: None,
+                thinking_levels: Vec::new(),
+                source: None,
+                overrides: None,
+                display_name: None,
+                status: None,
+                release_date: None,
+                metadata_unavailable: None,
+                field_sources: None,
+                pricing: Some(ModelPricing::free()),
+                scope: ProviderScope::Deployment,
+                is_default: true,
+            }],
+            default_model_id: Some(model_id),
+            funded: true,
+            ever_funded: true,
+        };
+        let stub = Arc::new(StubDelegatedModels {
+            credit: Mutex::new(Ok(Some(build_credit_summary(1_000_000, 0, false, false)))),
+            debit_ok: Mutex::new(false),
+            catalog: Mutex::new(catalog),
+            recorded_debits: Mutex::new(Vec::new()),
+        });
+        let delegated: Arc<dyn DelegatedModels> = stub.clone();
+
+        // Persist an unsynced $1.00 Deployment row locally (simulating a deferred Host debit).
+        let row_id = Id::new();
+        store
+            .record_usage(&UsageRecordRow {
+                id: row_id,
+                idempotency_key: format!("run:chat:1:a0:{row_id}"),
+                created_at: now.as_microseconds(),
+                month_key: now.utc_month_key(),
+                day_key: now.date(),
+                acting_user_id: user_id,
+                bot_id: None,
+                bot_name: None,
+                run_id: None,
+                call_kind: UsageCallKind::Chat,
+                provider_scope: ProviderScope::Deployment,
+                provider_id,
+                provider_name: "Hosted".to_owned(),
+                model_name: "hosted-pro".to_owned(),
+                usage: Usage {
+                    uncached_input: 500_000,
+                    ..Usage::default()
+                },
+                cost_micro_usd: 1_000_000,
+                cache_savings_micro_usd: 0,
+                pricing_status: PricingStatus::Priced,
+                deployment_synced: false,
+            })
+            .await
+            .unwrap();
+
+        // Even though Host DB still reports $1.00 remaining, check_quota_allowed subtracts
+        // the unsynced local $1.00 spend and refuses with SpaceCreditExhausted.
+        let refusal = check_quota_allowed(QuotaCheckContext {
+            store: store.as_ref(),
+            delegated_models: Some(&delegated),
+            space_id: Some(space_id),
+            reservations: None,
+            scope: ProviderScope::Deployment,
+            model_name: "hosted-pro",
+            model_priced: true,
+            acting_user: user_id,
+            now,
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(
+            refusal,
+            QuotaRefusal::SpaceCreditExhausted {
+                granted_micro_usd: 1_000_000,
+                spent_micro_usd: 1_000_000,
+            }
+        );
+
+        // Transient Control Plane credit read error maps to StoreUnavailable, NOT DeploymentPaused.
+        *stub.credit.lock().unwrap() = Err("postgres connection reset".to_owned());
+        let transient = check_quota_allowed(QuotaCheckContext {
+            store: store.as_ref(),
+            delegated_models: Some(&delegated),
+            space_id: Some(space_id),
+            reservations: None,
+            scope: ProviderScope::Deployment,
+            model_name: "hosted-pro",
+            model_priced: true,
+            acting_user: user_id,
+            now,
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(transient, QuotaRefusal::StoreUnavailable);
+
+        // Once Host DB recovers, reconciliation replays the debit with model_id resolved
+        // from the catalog and clears unsynced local spend to zero.
+        *stub.debit_ok.lock().unwrap() = true;
+        reconcile_unsynced_deployment_usage(store.as_ref(), &delegated, space_id).await;
+        assert_eq!(
+            store.unsynced_deployment_spend_micro_usd().await.unwrap(),
+            0
+        );
+        let debits = stub.recorded_debits.lock().unwrap();
+        assert_eq!(debits.len(), 1);
+        assert_eq!(debits[0].model_id, Some(model_id));
+    }
+
+    #[tokio::test]
+    async fn concurrent_quota_reservations_admit_one_block_second_and_release_on_drop() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::open(dir.path()).unwrap();
+        let store = Arc::new(crate::store::Store::open(&home).await.unwrap());
+        let reservations = Arc::new(QuotaReservations::default());
+        let user_id = Id::new();
+        let now = Timestamp::now();
+
+        // Member has $0.15 remaining; a single call estimates $0.20.
+        store
+            .set_quota_policy(&StoredQuotaPolicy {
+                default_monthly_limit_micro_usd: Some(150_000),
+                ..StoredQuotaPolicy::default()
+            })
+            .await
+            .unwrap();
+
+        let make_ctx = || QuotaCheckContext {
+            store: store.as_ref(),
+            delegated_models: None,
+            space_id: None,
+            reservations: Some(&reservations),
+            scope: ProviderScope::Space,
+            model_name: "priced-model",
+            model_priced: true,
+            acting_user: user_id,
+            now,
+        };
+
+        // Call 1: remaining > 0 and active == 0 -> admitted!
+        let guard1 = check_and_reserve_quota(make_ctx(), 200_000)
+            .await
+            .expect("first in-flight call must be admitted")
+            .expect("guard acquired");
+        assert_eq!(reservations.member_snapshot(user_id), (200_000, 1));
+
+        // Call 2 concurrently: reservation covers remaining -> refused!
+        let blocked = check_and_reserve_quota(make_ctx(), 200_000)
+            .await
+            .unwrap_err();
+        assert!(matches!(blocked, QuotaRefusal::MemberLimitExceeded { .. }));
+        // Preflight check also sees active reservation.
+        assert!(matches!(
+            check_quota_allowed(make_ctx()).await.unwrap_err(),
+            QuotaRefusal::MemberLimitExceeded { .. }
+        ));
+
+        // Drop guard1 -> reservation releases immediately and Call 3 is admitted!
+        drop(guard1);
+        assert_eq!(reservations.member_snapshot(user_id), (0, 0));
+        let guard3 = check_and_reserve_quota(make_ctx(), 200_000)
+            .await
+            .expect("admitted again after guard dropped");
+        drop(guard3);
+
+        // Same invariant holds for Deployment credit balance across concurrent Members.
+        let space_id = Id::new();
+        let stub = Arc::new(StubDelegatedModels {
+            credit: Mutex::new(Ok(Some(build_credit_summary(150_000, 0, false, false)))),
+            debit_ok: Mutex::new(true),
+            catalog: Mutex::new(crate::server::DeploymentModelCatalog::default()),
+            recorded_debits: Mutex::new(Vec::new()),
+        });
+        let delegated: Arc<dyn DelegatedModels> = stub;
+        store
+            .set_quota_policy(&StoredQuotaPolicy::default())
+            .await
+            .unwrap();
+        let dep_ctx = |uid| QuotaCheckContext {
+            store: store.as_ref(),
+            delegated_models: Some(&delegated),
+            space_id: Some(space_id),
+            reservations: Some(&reservations),
+            scope: ProviderScope::Deployment,
+            model_name: "hosted-pro",
+            model_priced: true,
+            acting_user: uid,
+            now,
+        };
+        let dep_guard1 = check_and_reserve_quota(dep_ctx(Id::new()), 200_000)
+            .await
+            .expect("first Deployment call admitted")
+            .expect("deployment guard");
+        assert_eq!(reservations.deployment_snapshot(), (200_000, 1));
+        let dep_blocked = check_and_reserve_quota(dep_ctx(Id::new()), 200_000)
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            dep_blocked,
+            QuotaRefusal::SpaceCreditExhausted { .. }
+        ));
+        drop(dep_guard1);
+        assert_eq!(reservations.deployment_snapshot(), (0, 0));
+    }
+
+    #[tokio::test]
+    async fn unpriced_space_model_rule_and_runnable_filter() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::open(dir.path()).unwrap();
+        let store = Arc::new(crate::store::Store::open(&home).await.unwrap());
+        let user_id = Id::new();
+        let now = Timestamp::now();
+
+        let check = |model_priced| {
+            check_quota_allowed(QuotaCheckContext {
+                store: store.as_ref(),
+                delegated_models: None,
+                space_id: None,
+                reservations: None,
+                scope: ProviderScope::Space,
+                model_name: "custom-llm",
+                model_priced,
+                acting_user: user_id,
+                now,
+            })
+        };
+
+        // No limit (unlimited) -> unpriced Space Model is allowed.
+        assert!(check(false).await.is_ok());
+
+        // Finite limit ($20) -> unpriced Space Model is refused with UnpricedModelBlocked.
+        store
+            .set_quota_policy(&StoredQuotaPolicy {
+                default_monthly_limit_micro_usd: Some(20_000_000),
+                ..StoredQuotaPolicy::default()
+            })
+            .await
+            .unwrap();
+        let refusal = check(false).await.unwrap_err();
+        assert_eq!(
+            refusal,
+            QuotaRefusal::UnpricedModelBlocked {
+                model_name: "custom-llm".to_owned()
+            }
+        );
+        assert!(refusal.message().contains("custom-llm"));
+        assert!(refusal.message().contains("Free ($0)"));
+
+        // Explicitly priced (including $0 Free) -> allowed under finite limit.
+        assert!(check(true).await.is_ok());
+
+        // Member explicitly marked Unlimited -> unpriced Space Model allowed again.
+        store
+            .set_member_quota(&StoredMemberQuota {
+                user_id,
+                mode: MemberQuotaMode::Unlimited,
+                monthly_limit_micro_usd: None,
+                updated_at: now.as_microseconds(),
+                updated_by: user_id,
+            })
+            .await
+            .unwrap();
+        assert!(check(false).await.is_ok());
+
+        // unpriced_space_models excludes non-tool (`tools == false`) and Personal models.
+        let mut state = State::default();
+        let space_provider = Id::new();
+        let personal_provider = Id::new();
+        state.providers.insert(
+            space_provider,
+            crate::state::ProviderView {
+                id: space_provider,
+                protocol: "chat_completions".to_owned(),
+                base_url: "https://api.example.com/v1".to_owned(),
+                vendor: Some("custom".to_owned()),
+                metadata_vendor: None,
+                discovery_mode: None,
+                owner: None,
+                scope: ProviderScope::Space,
+            },
+        );
+        state.providers.insert(
+            personal_provider,
+            crate::state::ProviderView {
+                id: personal_provider,
+                protocol: "chat_completions".to_owned(),
+                base_url: "https://personal.example.com/v1".to_owned(),
+                vendor: Some("personal".to_owned()),
+                metadata_vendor: None,
+                discovery_mode: None,
+                owner: Some(user_id),
+                scope: ProviderScope::Personal,
+            },
+        );
+        let mk_model = |id: Id, provider: Id, name: &str, tools: bool, scope: ProviderScope| {
+            crate::state::ModelView {
+                id,
+                provider,
+                name: name.to_owned(),
+                context_limit: 128_000,
+                max_output: 8_192,
+                reads_images: false,
+                thinks: false,
+                tools,
+                thinking: None,
+                thinking_levels: Vec::new(),
+                source: None,
+                overrides: None,
+                display_name: None,
+                status: None,
+                release_date: None,
+                metadata_unavailable: None,
+                field_sources: None,
+                pricing: None,
+                scope,
+                is_default: false,
+            }
+        };
+        let runnable = Id::new();
+        let text_only = Id::new();
+        let personal = Id::new();
+        state.models.insert(
+            runnable,
+            mk_model(
+                runnable,
+                space_provider,
+                "runnable-unpriced",
+                true,
+                ProviderScope::Space,
+            ),
+        );
+        state.models.insert(
+            text_only,
+            mk_model(
+                text_only,
+                space_provider,
+                "embed-no-tools",
+                false,
+                ProviderScope::Space,
+            ),
+        );
+        state.models.insert(
+            personal,
+            mk_model(
+                personal,
+                personal_provider,
+                "personal-unpriced",
+                true,
+                ProviderScope::Personal,
+            ),
+        );
+        let hints = unpriced_space_models(&state);
+        assert_eq!(hints.len(), 1);
+        assert_eq!(hints[0].model_id, runnable);
     }
 }

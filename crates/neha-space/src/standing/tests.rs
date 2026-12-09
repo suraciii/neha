@@ -309,6 +309,7 @@ async fn a_completed_one_time_update_is_refused_before_it_writes() {
         expiry: &expiry,
         control: &control,
         server: None,
+        quota: None,
     };
     let at =
         Timestamp::from_microseconds(expiry.clock().now().as_microseconds() + 300_000_000).unwrap();
@@ -393,6 +394,7 @@ async fn a_historical_pause_of_completed_work_still_replays() {
         expiry: &expiry,
         control: &control,
         server: None,
+        quota: None,
     };
     let base = vec![
         EventDraft::new(
@@ -514,6 +516,7 @@ async fn changing_a_paused_trigger_keeps_next_due_empty() {
         expiry: &expiry,
         control: &control,
         server: None,
+        quota: None,
     };
     let work = ops
         .create(
@@ -591,6 +594,7 @@ async fn admission_rechecks_pause_global_membership_overlap_and_quota() {
         expiry: &expiry,
         control: &control,
         server: None,
+        quota: None,
     };
     let work = ops
         .create(
@@ -610,7 +614,7 @@ async fn admission_rechecks_pause_global_membership_overlap_and_quota() {
         .await
         .unwrap();
     assert!(matches!(
-        ops.admission(&work, true, None).await.unwrap(),
+        ops.admission(&work, true, None, true).await.unwrap(),
         Admission::Ready
     ));
     state
@@ -621,8 +625,8 @@ async fn admission_rechecks_pause_global_membership_overlap_and_quota() {
         .unwrap()
         .paused = true;
     assert!(matches!(
-        ops.admission(&work, true, None).await.unwrap(),
-        Admission::Skip(StandingSkipReason::Paused)
+        ops.admission(&work, true, None, true).await.unwrap(),
+        Admission::Skip(StandingSkipReason::Paused, _)
     ));
     state
         .write()
@@ -633,29 +637,29 @@ async fn admission_rechecks_pause_global_membership_overlap_and_quota() {
         .paused = false;
     state.write().unwrap().standing_work_paused = true;
     assert!(matches!(
-        ops.admission(&work, true, None).await.unwrap(),
-        Admission::Skip(StandingSkipReason::Paused)
+        ops.admission(&work, true, None, true).await.unwrap(),
+        Admission::Skip(StandingSkipReason::Paused, _)
     ));
     state.write().unwrap().standing_work_paused = false;
     state.write().unwrap().chats.remove(&chat);
     assert!(matches!(
-        ops.admission(&work, true, None).await.unwrap(),
+        ops.admission(&work, true, None, true).await.unwrap(),
         Admission::PauseAndSkip
     ));
     state.write().unwrap().chats.insert(chat, chat_view);
     let active = run_view(work.work, bot, chat, user, RunStatus::Running);
     state.write().unwrap().runs.insert(active.id, active);
     assert!(matches!(
-        ops.admission(&work, true, None).await.unwrap(),
-        Admission::Skip(StandingSkipReason::Active)
+        ops.admission(&work, true, None, true).await.unwrap(),
+        Admission::Skip(StandingSkipReason::Active, _)
     ));
     state.write().unwrap().runs.clear();
     let now = expiry.clock().now();
     let admitted = Timestamp::from_microseconds(now.as_microseconds() - 1_000_000).unwrap();
     state.write().unwrap().standing_admissions = vec![(Id::new(), admitted); 60];
     assert!(matches!(
-        ops.admission(&work, true, None).await.unwrap(),
-        Admission::Skip(StandingSkipReason::Throttled)
+        ops.admission(&work, true, None, true).await.unwrap(),
+        Admission::Skip(StandingSkipReason::Throttled, _)
     ));
 }
 
@@ -711,6 +715,7 @@ async fn offline_replacement_reuses_the_occupied_concurrency_slot() {
             expiry: &expiry,
             control: &control,
             server: None,
+            quota: None,
         };
         let work = ops
             .create(
@@ -783,6 +788,7 @@ async fn the_fifty_item_limit_is_enforced_at_creation() {
         expiry: &expiry,
         control: &control,
         server: None,
+        quota: None,
     };
     for index in 0..50 {
         ops.create(
@@ -904,6 +910,7 @@ async fn concurrency_and_hourly_limits_skip_without_moving_the_due_time() {
         expiry: &expiry,
         control: &control,
         server: None,
+        quota: None,
     };
     let target = ops
         .create(
@@ -953,7 +960,8 @@ async fn concurrency_and_hourly_limits_skip_without_moving_the_due_time() {
     assert!(matches!(
         result,
         FireResult::Fired(StandingOutcome::Skipped {
-            reason: StandingSkipReason::Throttled
+            reason: StandingSkipReason::Throttled,
+            ..
         })
     ));
     assert_eq!(ops.view(target.work).unwrap().next_due, Some(due));
@@ -970,7 +978,8 @@ async fn concurrency_and_hourly_limits_skip_without_moving_the_due_time() {
     assert!(matches!(
         result,
         FireResult::Fired(StandingOutcome::Skipped {
-            reason: StandingSkipReason::Throttled
+            reason: StandingSkipReason::Throttled,
+            ..
         })
     ));
     assert_eq!(ops.view(target.work).unwrap().next_due, Some(due));
@@ -997,6 +1006,7 @@ async fn a_watcher_reserves_the_last_hourly_slot_before_it_runs() {
         expiry: &expiry,
         control: &control,
         server: None,
+        quota: None,
     };
     let mut work = Vec::new();
     for index in 0..2 {
@@ -1048,7 +1058,8 @@ async fn a_watcher_reserves_the_last_hourly_slot_before_it_runs() {
     assert!(matches!(
         second,
         FireResult::Fired(StandingOutcome::Skipped {
-            reason: StandingSkipReason::Throttled
+            reason: StandingSkipReason::Throttled,
+            ..
         })
     ));
     assert_eq!(
@@ -1084,6 +1095,7 @@ async fn a_changed_check_uses_the_sixtieth_slot_and_throttling_keeps_its_baselin
         expiry: &expiry,
         control: &control,
         server: None,
+        quota: None,
     };
     let work = ops
         .create(
@@ -1155,7 +1167,8 @@ async fn a_changed_check_uses_the_sixtieth_slot_and_throttling_keeps_its_baselin
                 matches!(
                     firing.outcome,
                     StandingOutcome::Skipped {
-                        reason: StandingSkipReason::Throttled
+                        reason: StandingSkipReason::Throttled,
+                        ..
                     }
                 )
             })
@@ -1315,6 +1328,7 @@ async fn complete_check_uses_projected_baseline_and_legacy_or_malformed_rows_fal
             expiry: &expiry,
             control: &control,
             server: None,
+            quota: None,
         };
         let work = ops
             .create(
@@ -1401,6 +1415,7 @@ async fn complete_check_does_not_let_an_older_complete_row_hide_a_newer_legacy_b
         expiry: &expiry,
         control: &control,
         server: None,
+        quota: None,
     };
     let work = ops
         .create(
@@ -1533,6 +1548,7 @@ async fn complete_check_propagates_projection_read_errors_without_writing() {
         expiry: &expiry,
         control: &control,
         server: None,
+        quota: None,
     };
 
     assert!(ops.complete_check(current.id).await.is_err());
@@ -1566,6 +1582,7 @@ async fn five_failed_started_runs_auto_pause_and_explain_once() {
         expiry: &expiry,
         control: &control,
         server: None,
+        quota: None,
     };
     let work = ops
         .create(
@@ -1728,6 +1745,7 @@ fn latest_only_catchup_skips_handled_occurrences_and_throttling_rearms() {
                 fired_at: first,
                 outcome: StandingOutcome::Skipped {
                     reason: StandingSkipReason::Throttled,
+                    detail: None,
                 },
                 run_status: None,
                 run_error: None,
@@ -1737,6 +1755,7 @@ fn latest_only_catchup_skips_handled_occurrences_and_throttling_rearms() {
                 fired_at: second,
                 outcome: StandingOutcome::Skipped {
                     reason: StandingSkipReason::Throttled,
+                    detail: None,
                 },
                 run_status: None,
                 run_error: None,

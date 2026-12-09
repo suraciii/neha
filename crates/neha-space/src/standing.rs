@@ -162,6 +162,16 @@ async fn check_handoff_pause(check: Id) {
     }
 }
 
+/// The billing and quota seams used when gating Standing Work runs.
+pub(crate) struct StandingQuota<'a> {
+    /// The projected store used for local usage and quota policy lookups.
+    pub store: &'a crate::store::ProjectedStore,
+    /// Deployment Models and credit accounting when hosted under a Control Plane.
+    pub delegated_models: Option<(Id, &'a Arc<dyn crate::server::DelegatedModels>)>,
+    /// Per-Space in-memory in-flight Model call reservations.
+    pub reservations: &'a Arc<crate::billing::QuotaReservations>,
+}
+
 /// The record seams Standing Work operations share.
 pub(crate) struct StandingOps<'a> {
     /// The append-only record.
@@ -180,6 +190,8 @@ pub(crate) struct StandingOps<'a> {
     pub control: &'a StandingControl,
     /// The Space whose delegated Account status gates Firing.
     pub server: Option<&'a SpaceServer>,
+    /// Billing and quota seam used during admission on both scheduled ticks and manual runs.
+    pub quota: Option<StandingQuota<'a>>,
 }
 
 impl<'a> StandingOps<'a> {
@@ -546,6 +558,7 @@ impl<'a> StandingOps<'a> {
                             scheduled_at,
                             manual,
                             StandingSkipReason::AccountDisabled,
+                            None,
                             command,
                             fingerprint.clone(),
                             result_user,
@@ -562,6 +575,7 @@ impl<'a> StandingOps<'a> {
                     scheduled_at,
                     manual,
                     StandingSkipReason::Stale,
+                    None,
                     command,
                     fingerprint.clone(),
                     result_user,
@@ -606,7 +620,8 @@ impl<'a> StandingOps<'a> {
         if let Some(run) = superseded {
             self.cancel_superseded(&run).await?;
         }
-        let admission = self.admission(&work, true, None).await?;
+        let check_quota = !matches!(work.trigger, StandingTrigger::Watch(_));
+        let admission = self.admission(&work, true, None, check_quota).await?;
         if !matches!(admission, Admission::Ready) {
             return self
                 .skip_admission(
@@ -698,12 +713,13 @@ impl<'a> StandingOps<'a> {
         scheduled_at: Timestamp,
         manual: bool,
         reason: StandingSkipReason,
+        detail: Option<String>,
         command: Id,
         fingerprint: String,
         result_user: Option<Id>,
     ) -> Result<FireResult, ApiError> {
         let work = self.view(work_id)?;
-        let outcome = StandingOutcome::Skipped { reason };
+        let outcome = StandingOutcome::Skipped { reason, detail };
         let result =
             result_user.map(|user| json!({"user": user, "work": work_id, "outcome": outcome}));
         self.append_with_result(
@@ -722,6 +738,7 @@ impl<'a> StandingOps<'a> {
         work: &StandingWorkView,
         check_active: bool,
         excluded: Option<Id>,
+        check_quota: bool,
     ) -> Result<Admission, ApiError> {
         let bot_model = {
             let state = self
@@ -734,101 +751,132 @@ impl<'a> StandingOps<'a> {
                     .get(&work.work)
                     .is_some_and(|current| current.paused)
             {
-                return Ok(Admission::Skip(StandingSkipReason::Paused));
+                return Ok(Admission::Skip(StandingSkipReason::Paused, None));
             }
             if let Some(chat) = state.owned_chat(work.conversation, work.creator)
                 && chat.bot == work.bot
                 && state.can_use_bot(work.bot, work.creator).is_none()
             {
-                return Ok(Admission::Skip(StandingSkipReason::BotUnavailable));
+                return Ok(Admission::Skip(StandingSkipReason::BotUnavailable, None));
             }
             if !state.can_act_in_conversation(work.conversation, work.bot, work.creator) {
                 return Ok(Admission::PauseAndSkip);
             }
             if check_active && !state.standing_active_runs(work.work).is_empty() {
-                return Ok(Admission::Skip(StandingSkipReason::Active));
+                return Ok(Admission::Skip(StandingSkipReason::Active, None));
             }
             if state.standing_active_count()
                 >= self.control.limits.standing_work_concurrent as usize
                 || state.standing_admitted_in_hour_excluding(self.expiry.clock().now(), excluded)
                     >= self.control.limits.standing_work_per_hour as usize
             {
-                return Ok(Admission::Skip(StandingSkipReason::Throttled));
+                return Ok(Admission::Skip(StandingSkipReason::Throttled, None));
             }
             let bot_model_id = state.bots.get(&work.bot).and_then(|bot| bot.model);
-            let local_scope = bot_model_id.and_then(|model_id| {
-                state
-                    .models
-                    .get(&model_id)
-                    .and_then(|model| state.providers.get(&model.provider))
-                    .map(|provider| provider.scope)
+            let local_model = bot_model_id.and_then(|model_id| {
+                let model = state.models.get(&model_id)?;
+                let provider = state.providers.get(&model.provider)?;
+                Some((provider.scope, model.name.clone(), model.pricing.is_some()))
             });
-            let has_space_default = state.default_model().is_some();
-            (bot_model_id, local_scope, has_space_default)
+            (bot_model_id, local_model)
         };
-        if let Some(server) = self.server {
-            let (bot_model_id, local_scope, _) = bot_model;
-            let has_delegated_models = server.plane.delegated_models().is_some();
-            let scope = if let Some(scope) = local_scope {
-                scope
-            } else if bot_model_id.is_some() {
-                if has_delegated_models {
-                    neha::usage::ProviderScope::Deployment
+        if check_quota && let Some(quota) = &self.quota {
+            let (bot_model_id, local_model) = bot_model;
+            let target: Option<(neha::usage::ProviderScope, String, bool)> =
+                if let Some(local) = local_model {
+                    Some(local)
+                } else if let Some(selected_id) = bot_model_id {
+                    let deployment =
+                        crate::commands::load_deployment_catalog(quota.delegated_models).await;
+                    deployment.as_ref().and_then(|catalog| {
+                        catalog
+                            .models
+                            .iter()
+                            .find(|model| model.id == selected_id)
+                            .map(|model| {
+                                (
+                                    neha::usage::ProviderScope::Deployment,
+                                    model.name.clone(),
+                                    model.pricing.is_some(),
+                                )
+                            })
+                    })
                 } else {
-                    neha::usage::ProviderScope::Space
-                }
-            } else {
-                let deployment =
-                    crate::commands::load_deployment_catalog(server.plane.delegated_models()).await;
-                let policy = server.store.quota_policy().await.unwrap_or_default();
-                let (effective_default, has_space_default) = {
-                    let state = self
-                        .state
-                        .read()
-                        .map_err(|_| ApiError::internal("state lock"))?;
-                    (
-                        crate::commands::effective_space_default_model_id(
+                    let deployment =
+                        crate::commands::load_deployment_catalog(quota.delegated_models).await;
+                    let policy = quota.store.quota_policy().await.unwrap_or_default();
+                    let (effective_default, local_default, has_space_default) = {
+                        let state = self
+                            .state
+                            .read()
+                            .map_err(|_| ApiError::internal("state lock"))?;
+                        let effective = crate::commands::effective_space_default_model_id(
                             &state,
                             &policy,
                             deployment.as_ref(),
-                        ),
-                        state.default_model().is_some(),
-                    )
+                        );
+                        let local = effective.and_then(|id| {
+                            let model = state.models.get(&id)?;
+                            let provider = state.providers.get(&model.provider)?;
+                            Some((provider.scope, model.name.clone(), model.pricing.is_some()))
+                        });
+                        (effective, local, state.default_model().is_some())
+                    };
+                    if let Some(local) = local_default {
+                        Some(local)
+                    } else if let Some(default_id) = effective_default
+                        && let Some(model) = deployment
+                            .as_ref()
+                            .and_then(|catalog| catalog.models.iter().find(|m| m.id == default_id))
+                    {
+                        Some((
+                            neha::usage::ProviderScope::Deployment,
+                            model.name.clone(),
+                            model.pricing.is_some(),
+                        ))
+                    } else if effective_default.is_none()
+                        && !has_space_default
+                        && let Some(catalog) = deployment.as_ref()
+                        && catalog.default_model_id.is_some()
+                        && catalog.ever_funded
+                    {
+                        let model = catalog
+                            .default_model_id
+                            .and_then(|id| catalog.models.iter().find(|m| m.id == id));
+                        Some((
+                            neha::usage::ProviderScope::Deployment,
+                            model.map_or_else(String::new, |m| m.name.clone()),
+                            model.is_none_or(|m| m.pricing.is_some()),
+                        ))
+                    } else {
+                        None
+                    }
                 };
-                if let Some(default_id) = effective_default
-                    && deployment.as_ref().is_some_and(|catalog| {
-                        catalog.models.iter().any(|model| model.id == default_id)
+            if let Some((scope, model_name, model_priced)) = target {
+                let (space_id, delegated) = match quota.delegated_models {
+                    Some((space_id, delegated)) => (Some(space_id), Some(delegated)),
+                    None => (None, None),
+                };
+                let record = quota.store.record();
+                if let Err(refusal) =
+                    crate::billing::check_quota_allowed(crate::billing::QuotaCheckContext {
+                        store: record.as_ref(),
+                        delegated_models: delegated,
+                        space_id,
+                        reservations: Some(quota.reservations),
+                        scope,
+                        model_name: &model_name,
+                        model_priced,
+                        acting_user: work.creator,
+                        now: self.expiry.clock().now(),
                     })
+                    .await
                 {
-                    neha::usage::ProviderScope::Deployment
-                } else if effective_default.is_none()
-                    && !has_space_default
-                    && deployment.as_ref().is_some_and(|catalog| {
-                        catalog.default_model_id.is_some() && catalog.ever_funded
-                    })
-                {
-                    neha::usage::ProviderScope::Deployment
-                } else {
-                    neha::usage::ProviderScope::Space
+                    return Ok(Admission::Skip(
+                        StandingSkipReason::QuotaExceeded,
+                        Some(refusal.message()),
+                    ));
                 }
-            };
-            let (space_id, delegated) = match server.plane.delegated_models() {
-                Some((space_id, delegated)) => (Some(space_id), Some(delegated)),
-                None => (None, None),
-            };
-            let record = server.store.record();
-            if crate::billing::check_quota_allowed(
-                record.as_ref(),
-                delegated,
-                space_id,
-                scope,
-                work.creator,
-                self.expiry.clock().now(),
-            )
-            .await
-            .is_err()
-            {
-                return Ok(Admission::Skip(StandingSkipReason::QuotaExceeded));
             }
         }
         Ok(Admission::Ready)
@@ -846,17 +894,17 @@ impl<'a> StandingOps<'a> {
         result_user: Option<Id>,
         admission: Admission,
     ) -> Result<FireResult, ApiError> {
-        let (reason, pause) = match admission {
+        let (reason, detail, pause) = match admission {
             Admission::Ready => {
                 return Ok(FireResult::Fired(
                     self.firing_outcome(work.work, scheduled_at)?,
                 ));
             }
-            Admission::Skip(reason) => (reason, false),
-            Admission::PauseAndSkip => (StandingSkipReason::Paused, true),
+            Admission::Skip(reason, detail) => (reason, detail, false),
+            Admission::PauseAndSkip => (StandingSkipReason::Paused, None, true),
         };
         if pause {
-            let outcome = StandingOutcome::Skipped { reason };
+            let outcome = StandingOutcome::Skipped { reason, detail };
             let drafts = vec![
                 EventDraft::new(
                     EventKind::StandingWorkUpdated,
@@ -877,6 +925,7 @@ impl<'a> StandingOps<'a> {
             scheduled_at,
             manual,
             reason,
+            detail,
             command,
             fingerprint,
             result_user,
@@ -1106,6 +1155,7 @@ impl<'a> StandingOps<'a> {
                         scheduled_at,
                         manual,
                         StandingSkipReason::AccountDisabled,
+                        None,
                         fire_command(work_id, scheduled_at),
                         format!("standing-fire:{work_id}:{scheduled_at}"),
                         None,
@@ -1170,7 +1220,7 @@ impl<'a> StandingOps<'a> {
             .await?;
             return Ok(());
         };
-        let admission = self.admission(&work, true, Some(check)).await?;
+        let admission = self.admission(&work, true, Some(check), true).await?;
         if !matches!(admission, Admission::Ready) {
             self.skip_admission(
                 &work,
@@ -1320,6 +1370,7 @@ impl<'a> StandingOps<'a> {
                     manual,
                     StandingOutcome::Skipped {
                         reason: StandingSkipReason::Stale,
+                        detail: None,
                     },
                 )?);
             }
@@ -1433,8 +1484,8 @@ pub(crate) enum FireResult {
 enum Admission {
     /// The occurrence may proceed.
     Ready,
-    /// The occurrence is skipped for the named reason.
-    Skip(StandingSkipReason),
+    /// The occurrence is skipped for the named reason and optional detail.
+    Skip(StandingSkipReason, Option<String>),
     /// Membership was revoked; persist a pause with the skipped firing.
     PauseAndSkip,
 }
@@ -1960,6 +2011,11 @@ impl SpaceServer {
             expiry: &self.expiry,
             control: &self.standing,
             server: Some(self),
+            quota: Some(StandingQuota {
+                store: &self.store,
+                delegated_models: self.plane.delegated_models(),
+                reservations: &self.plane.quota_reservations,
+            }),
         }
     }
 }

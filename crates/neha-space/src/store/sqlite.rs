@@ -4687,6 +4687,16 @@ impl SqliteStore {
         rows.into_iter().map(decode_sqlite_usage_row).collect()
     }
 
+    async fn unsynced_deployment_spend_micro_usd_inner(&self) -> Result<u64, StoreError> {
+        let total: i64 = sqlx::query_scalar(
+            "SELECT COALESCE(SUM(cost_micro_usd), 0) FROM usage_records \
+             WHERE provider_scope = 'deployment' AND deployment_synced = 0",
+        )
+        .fetch_one(&self.reader)
+        .await?;
+        Ok(u64::try_from(total.max(0)).unwrap_or(0))
+    }
+
     async fn mark_deployment_usage_synced_inner(&self, id: Id) -> Result<(), StoreError> {
         let (reply, answer) = oneshot::channel();
         self.writer
@@ -5114,6 +5124,9 @@ impl RecordBackend for SqliteStore {
         &self,
     ) -> BoxFuture<'_, Result<Vec<crate::billing::UsageRecordRow>, StoreError>> {
         Box::pin(self.unsynced_deployment_usage_inner())
+    }
+    fn unsynced_deployment_spend_micro_usd(&self) -> BoxFuture<'_, Result<u64, StoreError>> {
+        Box::pin(self.unsynced_deployment_spend_micro_usd_inner())
     }
     fn mark_deployment_usage_synced(&self, id: Id) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(self.mark_deployment_usage_synced_inner(id))

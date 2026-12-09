@@ -33,13 +33,23 @@ use super::{
     replay_owned, stop_end_events, store_error,
 };
 
-fn bot_in_any_group(state: &State, bot: Id) -> bool {
-    state.groups.values().any(|group| {
-        group
-            .members
-            .iter()
-            .any(|member| member.member == neha::record::GroupMemberRef::Bot { id: bot })
-    })
+/// Reads one Bot's retained token usage together with caller-scoped ledger costs.
+async fn bot_usage_for_caller(
+    context: &CommandContext<'_>,
+    acting_user: Id,
+    bot: Id,
+) -> Result<BotUsage, ApiError> {
+    let now = context.expiry.clock().now();
+    let usage = context
+        .store
+        .reader()
+        .bot_usage(bot, now)
+        .await
+        .map_err(store_error)?;
+    let mut map = std::collections::HashMap::from([(bot, usage)]);
+    crate::billing::fill_bot_usage_costs(context.store, acting_user, Some(bot), now, &mut map)
+        .await;
+    Ok(map.remove(&bot).unwrap_or_default())
 }
 
 fn bot_uses_personal_model(state: &State, bot: &BotView) -> bool {
@@ -794,12 +804,7 @@ pub(super) async fn bot_move(
     }
 
     let mut moved = bot_view;
-    moved.usage = context
-        .store
-        .reader()
-        .bot_usage(moved.id, context.expiry.clock().now())
-        .await
-        .map_err(store_error)?;
+    moved.usage = bot_usage_for_caller(context, account.id, moved.id).await?;
     moved.computer = computer;
     let result = json!({
         "bot": moved,
@@ -1151,12 +1156,7 @@ pub(super) async fn bot_sharing(
     let _decisions = context.approvals.lock().await;
     let _admit = context.runs.admit(arguments.bot).await;
     let _gate = context.runs.gate(arguments.bot).await;
-    let usage = context
-        .store
-        .reader()
-        .bot_usage(arguments.bot, context.expiry.clock().now())
-        .await
-        .map_err(store_error)?;
+    let usage = bot_usage_for_caller(context, account.id, arguments.bot).await?;
     let (result, access, changed) = {
         let state = context
             .state
@@ -1284,12 +1284,7 @@ pub(super) async fn bot_update(
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
-    let usage = context
-        .store
-        .reader()
-        .bot_usage(update.bot, context.expiry.clock().now())
-        .await
-        .map_err(store_error)?;
+    let usage = bot_usage_for_caller(context, account.id, update.bot).await?;
     let deployment = load_deployment_catalog(context.delegated_models()).await;
     let policy = context.store.quota_policy().await.unwrap_or_default();
     let plan = {
@@ -1707,7 +1702,7 @@ fn plan_update(
         bot.model_name = None;
         data["reset_model"] = json!(true);
     }
-    let bot_is_private = bot.access == BotAccess::OwnerOnly && !bot_in_any_group(state, bot.id);
+    let bot_is_private = bot.access == BotAccess::OwnerOnly && !state.bot_in_any_group(bot.id);
     let mut model = bot.model;
     if let Some(selected) = update.model {
         let view = resolve_selectable_model(
@@ -1851,16 +1846,7 @@ pub(super) async fn bot_show(
     account: &Account,
     bot: Id,
 ) -> Result<Outcome, ApiError> {
-    let now = context.expiry.clock().now();
-    let mut usage = context
-        .store
-        .reader()
-        .bot_usage(bot, now)
-        .await
-        .map_err(store_error)?;
-    let mut map = std::collections::HashMap::from([(bot, usage)]);
-    crate::billing::fill_bot_usage_costs(context.store, account.id, Some(bot), now, &mut map).await;
-    usage = map.remove(&bot).unwrap_or_default();
+    let usage = bot_usage_for_caller(context, account.id, bot).await?;
     read(context.state, |state| {
         let bot = state
             .can_use_bot(bot, account.id)

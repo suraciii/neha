@@ -965,6 +965,7 @@ impl SpaceServer {
                 directory,
                 space_id: space_id.clone(),
                 models,
+                quota_reservations: Arc::new(crate::billing::QuotaReservations::default()),
                 browser_host,
                 public_url,
             }),

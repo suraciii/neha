@@ -1634,6 +1634,7 @@ async fn member_departure_disposes_resources_and_replays_the_same_state(owner_re
             expiry: &server.expiry,
             control: &server.standing,
             server: None,
+            quota: None,
         }
         .create(
             Id::new(),

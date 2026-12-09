@@ -2388,7 +2388,12 @@ check?: string | null, } | { "kind": "skipped",
 /**
  * Why it did not start.
  */
-reason: StandingSkipReason, } | { "kind": "checked", 
+reason: StandingSkipReason, 
+/**
+ * Optional actionable explanation (such as which spending limit
+ * triggered and when it resets).
+ */
+detail?: string | null, } | { "kind": "checked", 
 /**
  * The quiet check run.
  */

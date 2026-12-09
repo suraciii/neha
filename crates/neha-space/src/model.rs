@@ -313,69 +313,7 @@ impl ModelClient {
     /// jittered exponential backoff, honoring `Retry-After` when it is in
     /// range. A rejected or oversized request is not retried.
     pub async fn chat(&self, request: ChatRequest<'_>) -> Result<ChatReply, ModelError> {
-        use tracing::Instrument as _;
-
-        let span = tracing::info_span!(
-            target: "neha::model",
-            "model.call",
-            "gen_ai.operation.name" = "chat",
-            "gen_ai.provider.name" = %request.provider,
-            "gen_ai.request.model" = %request.model,
-            otel.kind = "client",
-        );
-        let started = std::time::Instant::now();
-        let result = self
-            .chat_inner(&request, None)
-            .instrument(span.clone())
-            .await;
-        let elapsed = started.elapsed();
-        let duration_ms = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX);
-        let protocol = protocol_label(request.protocol);
-        let metrics = crate::metrics::install();
-        match &result {
-            Ok(reply) => {
-                metrics.model_call(protocol, "ok", elapsed.as_secs_f64());
-                metrics.tokens("uncached_input", reply.usage.uncached_input);
-                metrics.tokens("cache_read", reply.usage.cache_read);
-                metrics.tokens("cache_write", reply.usage.cache_write);
-                metrics.tokens("output", reply.usage.output);
-                metrics.tokens("reasoning", reply.usage.reasoning);
-            }
-            Err(error) => {
-                let kind = model_error_kind(error);
-                metrics.model_call(protocol, "failed", elapsed.as_secs_f64());
-                metrics.model_failure(kind);
-                if let Some(usage) = error.usage() {
-                    metrics.tokens("uncached_input", usage.uncached_input);
-                    metrics.tokens("cache_read", usage.cache_read);
-                    metrics.tokens("cache_write", usage.cache_write);
-                    metrics.tokens("output", usage.output);
-                    metrics.tokens("reasoning", usage.reasoning);
-                }
-            }
-        }
-        span.in_scope(|| match &result {
-            Ok(reply) => tracing::info!(
-                target: "neha::model",
-                event = "model.call",
-                outcome = "ok",
-                duration_ms,
-                input_tokens = reply.usage.uncached_input,
-                cache_read_tokens = reply.usage.cache_read,
-                output_tokens = reply.usage.output,
-                reasoning_tokens = reply.usage.reasoning,
-                "the Model answered"
-            ),
-            Err(error) => tracing::warn!(
-                target: "neha::model",
-                event = "model.call",
-                outcome = "failed",
-                error_kind = model_error_kind(error),
-                duration_ms,
-                "the Model call failed"
-            ),
-        });
-        result
+        self.chat_instrumented(request, None, None).await
     }
 
     /// Sends a request while checking a Run budget before every Provider attempt.
@@ -383,6 +321,27 @@ impl ModelClient {
         &self,
         request: ChatRequest<'_>,
         guard: &(dyn Fn() -> Result<(), String> + Send + Sync),
+    ) -> Result<ChatReply, ModelError> {
+        self.chat_instrumented(request, Some(guard), None).await
+    }
+
+    /// Sends a request while enforcing an optional Run budget guard and an
+    /// authoritative per-attempt usage meter (pre-attempt quota check +
+    /// in-flight reservation + immediate post-attempt ledger write).
+    pub(crate) async fn chat_with_controls(
+        &self,
+        request: ChatRequest<'_>,
+        guard: Option<&(dyn Fn() -> Result<(), String> + Send + Sync)>,
+        meter: Option<&dyn crate::billing::UsageMeter>,
+    ) -> Result<ChatReply, ModelError> {
+        self.chat_instrumented(request, guard, meter).await
+    }
+
+    async fn chat_instrumented(
+        &self,
+        request: ChatRequest<'_>,
+        guard: Option<&(dyn Fn() -> Result<(), String> + Send + Sync)>,
+        meter: Option<&dyn crate::billing::UsageMeter>,
     ) -> Result<ChatReply, ModelError> {
         use tracing::Instrument as _;
 
@@ -396,7 +355,7 @@ impl ModelClient {
         );
         let started = std::time::Instant::now();
         let result = self
-            .chat_inner(&request, Some(guard))
+            .chat_inner(&request, guard, meter)
             .instrument(span.clone())
             .await;
         let elapsed = started.elapsed();
@@ -443,6 +402,7 @@ impl ModelClient {
                 event = "model.call",
                 outcome = "failed",
                 error_kind = model_error_kind(error),
+                duration_ms,
                 "the Model call failed"
             ),
         });
@@ -453,9 +413,11 @@ impl ModelClient {
         &self,
         request: &ChatRequest<'_>,
         guard: Option<&(dyn Fn() -> Result<(), String> + Send + Sync)>,
+        meter: Option<&dyn crate::billing::UsageMeter>,
     ) -> Result<ChatReply, ModelError> {
         let mut attempt = 0_u32;
         let mut reported = Usage::default();
+        let estimate = estimate_request(request);
         loop {
             if let Some(guard) = guard
                 && let Err(message) = guard()
@@ -470,27 +432,63 @@ impl ModelClient {
                     }
                 });
             }
+            let reservation = if let Some(meter) = meter {
+                match meter.begin_attempt(estimate).await {
+                    Ok(reservation) => reservation,
+                    Err(detail) => {
+                        let error = ModelError::QuotaExceeded(detail);
+                        return Err(if reported == Usage::default() {
+                            error
+                        } else {
+                            ModelError::Retried {
+                                usage: reported,
+                                source: Box::new(error),
+                            }
+                        });
+                    }
+                }
+            } else {
+                None
+            };
             match self.attempt(request).await {
                 Ok(mut reply) => {
+                    if let Some(meter) = meter {
+                        meter
+                            .record_attempt(attempt, reply.usage, reply.reported_cost_micro_usd)
+                            .await;
+                    }
+                    drop(reservation);
                     reply.usage += reported;
                     return Ok(reply);
                 }
-                Err(error) if error.retryable() && attempt + 1 < self.policy.max_attempts => {
-                    crate::metrics::install()
-                        .model_retry(protocol_label(request.protocol), model_error_kind(&error));
-                    reported += error.usage().unwrap_or_default();
-                    let delay = error.retry_after().unwrap_or_else(|| self.backoff(attempt));
-                    tokio::time::sleep(delay.min(self.policy.max_delay)).await;
-                    attempt += 1;
-                }
                 Err(error) => {
-                    if reported == Usage::default() {
-                        return Err(error);
+                    let attempt_usage = error.usage().unwrap_or_default();
+                    let attempt_cost = error.reported_cost_micro_usd();
+                    if let Some(meter) = meter
+                        && (!attempt_usage.is_empty() || attempt_cost.unwrap_or(0) > 0)
+                    {
+                        meter
+                            .record_attempt(attempt, attempt_usage, attempt_cost)
+                            .await;
                     }
-                    return Err(ModelError::Retried {
-                        usage: reported + error.usage().unwrap_or_default(),
-                        source: Box::new(error),
-                    });
+                    drop(reservation);
+                    if error.retryable() && attempt + 1 < self.policy.max_attempts {
+                        crate::metrics::install().model_retry(
+                            protocol_label(request.protocol),
+                            model_error_kind(&error),
+                        );
+                        reported += attempt_usage;
+                        let delay = error.retry_after().unwrap_or_else(|| self.backoff(attempt));
+                        tokio::time::sleep(delay.min(self.policy.max_delay)).await;
+                        attempt += 1;
+                    } else if reported == Usage::default() {
+                        return Err(error);
+                    } else {
+                        return Err(ModelError::Retried {
+                            usage: reported + attempt_usage,
+                            source: Box::new(error),
+                        });
+                    }
                 }
             }
         }
@@ -525,6 +523,53 @@ impl ModelClient {
                 anthropic::anthropic_messages(self, request, &reasoning).await
             }
         }
+    }
+}
+
+/// Estimates a conservative input/output token bound from a `ChatRequest`
+/// without allocating serialized copies of tool JSON schemas.
+fn estimate_request(request: &ChatRequest<'_>) -> crate::billing::CallEstimate {
+    let mut chars: usize = 0;
+    for msg in &request.messages {
+        if let Some(content) = &msg.content {
+            chars = chars.saturating_add(content.len());
+        }
+        for call in &msg.tool_calls {
+            chars = chars
+                .saturating_add(call.name.len())
+                .saturating_add(call.arguments.len());
+        }
+        if msg.image.is_some() {
+            chars = chars.saturating_add(4_000);
+        }
+    }
+    for tool in &request.tools {
+        chars = chars
+            .saturating_add(tool.name.len())
+            .saturating_add(tool.description.len())
+            .saturating_add(json_char_len(&tool.parameters));
+    }
+    let estimated_input_tokens = u64::try_from(chars / 4).unwrap_or(u64::MAX).max(1);
+    crate::billing::CallEstimate {
+        estimated_input_tokens,
+        max_output_tokens: request.max_output,
+    }
+}
+
+fn json_char_len(value: &Value) -> usize {
+    match value {
+        Value::Null => 4,
+        Value::Bool(_) => 5,
+        Value::Number(_) => 8,
+        Value::String(s) => s.len().saturating_add(2),
+        Value::Array(items) => items
+            .iter()
+            .fold(2usize, |acc, item| acc.saturating_add(json_char_len(item))),
+        Value::Object(map) => map.iter().fold(2usize, |acc, (k, v)| {
+            acc.saturating_add(k.len())
+                .saturating_add(4)
+                .saturating_add(json_char_len(v))
+        }),
     }
 }
 
@@ -747,17 +792,18 @@ fn model_error_kind(error: &ModelError) -> &'static str {
         ModelError::ContextTooLarge => "context_too_large",
         ModelError::Server { .. } => "server",
         ModelError::Transport => "transport",
-        ModelError::Empty => "empty",
+        ModelError::Empty { .. } => "empty",
         ModelError::StreamEnded { .. } => "stream_ended",
         ModelError::Truncated { .. } => "truncated",
         ModelError::Filtered { .. } => "filtered",
         ModelError::ProviderStream { .. } => "provider_stream",
         ModelError::Retried { .. } => "retried",
-        ModelError::Protocol => "protocol",
+        ModelError::Protocol { .. } => "protocol",
         ModelError::Provider(_) => "provider",
         ModelError::Request(_) => "request",
         ModelError::Thinking(_) => "thinking",
         ModelError::BudgetExceeded(_) => "budget_exceeded",
+        ModelError::QuotaExceeded(_) => "quota_exceeded",
     }
 }
 
@@ -786,24 +832,35 @@ pub enum ModelError {
     Transport,
     /// The reply was empty.
     #[error("the Model returned an empty reply")]
-    Empty,
+    Empty {
+        /// The usage the Provider reported before returning an empty reply.
+        usage: Usage,
+        /// Exact call cost natively reported by the Provider, if any.
+        reported_cost_micro_usd: Option<u64>,
+    },
     /// The provider stream ended before it said the reply was complete.
     #[error("the Provider closed the stream before the reply was complete")]
     StreamEnded {
         /// The usage it reported before it ended.
         usage: Usage,
+        /// Exact call cost natively reported by the Provider, if any.
+        reported_cost_micro_usd: Option<u64>,
     },
     /// The provider cut the reply at its output limit.
     #[error("the Provider cut the reply at its output limit")]
     Truncated {
         /// The usage it reported.
         usage: Usage,
+        /// Exact call cost natively reported by the Provider, if any.
+        reported_cost_micro_usd: Option<u64>,
     },
     /// The provider filtered the reply.
     #[error("the Provider filtered the reply")]
     Filtered {
         /// The usage it reported.
         usage: Usage,
+        /// Exact call cost natively reported by the Provider, if any.
+        reported_cost_micro_usd: Option<u64>,
     },
     /// The Provider reported a failure inside the stream.
     #[error("the Provider reported an error: {message}")]
@@ -812,6 +869,8 @@ pub enum ModelError {
         message: String,
         /// The usage it reported before the failure.
         usage: Usage,
+        /// Exact call cost natively reported by the Provider, if any.
+        reported_cost_micro_usd: Option<u64>,
         /// Whether the Provider's error looks transient.
         retryable: bool,
     },
@@ -825,7 +884,12 @@ pub enum ModelError {
     },
     /// The Provider's stream did not fit the protocol.
     #[error("the Provider's reply did not fit the protocol")]
-    Protocol,
+    Protocol {
+        /// Any usage the Provider reported before the protocol mismatch.
+        usage: Usage,
+        /// Exact call cost natively reported by the Provider, if any.
+        reported_cost_micro_usd: Option<u64>,
+    },
     /// The Provider reported an error in the stream.
     #[error("the Provider reported an error: {0}")]
     Provider(String),
@@ -838,6 +902,9 @@ pub enum ModelError {
     /// The Run budget ended before this Provider attempt.
     #[error("{0}")]
     BudgetExceeded(String),
+    /// A Space Member quota, Deployment credit, or unpriced-Model gate refused this attempt.
+    #[error("{0}")]
+    QuotaExceeded(String),
 }
 
 impl ModelError {
@@ -849,7 +916,7 @@ impl ModelError {
             Self::RateLimited { .. }
                 | Self::Server { .. }
                 | Self::Transport
-                | Self::Empty
+                | Self::Empty { .. }
                 | Self::StreamEnded { .. }
                 | Self::ProviderStream {
                     retryable: true,
@@ -872,11 +939,46 @@ impl ModelError {
     #[must_use]
     pub fn usage(&self) -> Option<Usage> {
         match self {
-            Self::StreamEnded { usage }
-            | Self::Truncated { usage }
-            | Self::Filtered { usage }
+            Self::Empty { usage, .. }
+            | Self::StreamEnded { usage, .. }
+            | Self::Truncated { usage, .. }
+            | Self::Filtered { usage, .. }
             | Self::ProviderStream { usage, .. }
+            | Self::Protocol { usage, .. }
             | Self::Retried { usage, .. } => Some(*usage),
+            _ => None,
+        }
+    }
+
+    /// Returns any exact call cost natively reported by the Provider for a failed attempt.
+    #[must_use]
+    pub fn reported_cost_micro_usd(&self) -> Option<u64> {
+        match self {
+            Self::Empty {
+                reported_cost_micro_usd,
+                ..
+            }
+            | Self::StreamEnded {
+                reported_cost_micro_usd,
+                ..
+            }
+            | Self::Truncated {
+                reported_cost_micro_usd,
+                ..
+            }
+            | Self::Filtered {
+                reported_cost_micro_usd,
+                ..
+            }
+            | Self::ProviderStream {
+                reported_cost_micro_usd,
+                ..
+            }
+            | Self::Protocol {
+                reported_cost_micro_usd,
+                ..
+            } => *reported_cost_micro_usd,
+            Self::Retried { source, .. } => source.reported_cost_micro_usd(),
             _ => None,
         }
     }
@@ -892,11 +994,11 @@ impl ModelError {
         }
     }
 
-    /// Returns whether a Run budget stopped this call or one of its retries.
+    /// Returns whether a Run budget or quota gate stopped this call or one of its retries.
     #[must_use]
     pub fn is_budget_exceeded(&self) -> bool {
         match self {
-            Self::BudgetExceeded(_) => true,
+            Self::BudgetExceeded(_) | Self::QuotaExceeded(_) => true,
             Self::Retried { source, .. } => source.is_budget_exceeded(),
             _ => false,
         }
@@ -908,14 +1010,15 @@ impl ModelError {
         match self {
             Self::Unauthorized => ErrorCode::Unauthorized,
             Self::RateLimited { .. } => ErrorCode::RateLimited,
+            Self::QuotaExceeded(_) => ErrorCode::Quota,
             Self::Server { .. }
             | Self::Transport
             | Self::StreamEnded { .. }
             | Self::ProviderStream { .. } => ErrorCode::Unavailable,
             Self::Retried { source, .. } => source.code(),
             Self::ContextTooLarge
-            | Self::Empty
-            | Self::Protocol
+            | Self::Empty { .. }
+            | Self::Protocol { .. }
             | Self::Truncated { .. }
             | Self::Filtered { .. }
             | Self::Provider(_)

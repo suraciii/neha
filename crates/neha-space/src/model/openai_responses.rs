@@ -387,7 +387,10 @@ async fn read_responses_stream(
         if data == "[DONE]" {
             break;
         }
-        let value: Value = serde_json::from_str(data).map_err(|_| ModelError::Protocol)?;
+        let value: Value = serde_json::from_str(data).map_err(|_| ModelError::Protocol {
+            usage,
+            reported_cost_micro_usd,
+        })?;
         let kind = value
             .get("type")
             .and_then(Value::as_str)
@@ -419,11 +422,17 @@ async fn read_responses_stream(
             "response.completed" | "response.incomplete" => {
                 completed = true;
                 let Some(report) = value.get("response") else {
-                    return Err(ModelError::Protocol);
+                    return Err(ModelError::Protocol {
+                        usage,
+                        reported_cost_micro_usd,
+                    });
                 };
                 if let Some(reported) = report.get("usage") {
                     let parsed = serde_json::from_value::<ResponsesUsage>(reported.clone())
-                        .map_err(|_| ModelError::Protocol)?;
+                        .map_err(|_| ModelError::Protocol {
+                            usage,
+                            reported_cost_micro_usd,
+                        })?;
                     if let Some(cost) = parsed.cost.and_then(neha::usage::usd_f64_to_micro_usd) {
                         reported_cost_micro_usd = Some(cost);
                     }
@@ -446,15 +455,22 @@ async fn read_responses_stream(
                 if says_input_too_long(&value) {
                     return Err(ModelError::ContextTooLarge);
                 }
-                let usage = value
+                let (usage, reported_cost_micro_usd) = value
                     .pointer("/response/usage")
                     .and_then(|reported| {
                         serde_json::from_value::<ResponsesUsage>(reported.clone()).ok()
                     })
-                    .map_or(usage, ResponsesUsage::normalize);
+                    .map_or((usage, reported_cost_micro_usd), |parsed| {
+                        let cost = parsed
+                            .cost
+                            .and_then(neha::usage::usd_f64_to_micro_usd)
+                            .or(reported_cost_micro_usd);
+                        (parsed.normalize(), cost)
+                    });
                 return Err(ModelError::ProviderStream {
                     message,
                     usage,
+                    reported_cost_micro_usd,
                     retryable: responses_error_retryable(&value),
                 });
             }
@@ -464,20 +480,35 @@ async fn read_responses_stream(
 
     if let Some(reason) = incomplete {
         return Err(match reason.as_str() {
-            "max_output_tokens" => ModelError::Truncated { usage },
-            "content_filter" => ModelError::Filtered { usage },
-            _ => ModelError::Protocol,
+            "max_output_tokens" => ModelError::Truncated {
+                usage,
+                reported_cost_micro_usd,
+            },
+            "content_filter" => ModelError::Filtered {
+                usage,
+                reported_cost_micro_usd,
+            },
+            _ => ModelError::Protocol {
+                usage,
+                reported_cost_micro_usd,
+            },
         });
     }
     if !completed {
-        return Err(ModelError::StreamEnded { usage });
+        return Err(ModelError::StreamEnded {
+            usage,
+            reported_cost_micro_usd,
+        });
     }
 
     let output = output.unwrap_or(items);
     let tool_calls = responses_tool_calls(&output, &arguments);
     let reasoning = responses_reasoning(&output, usage.reasoning);
     if text.is_empty() && tool_calls.is_empty() && !request.allow_empty {
-        return Err(ModelError::Empty);
+        return Err(ModelError::Empty {
+            usage,
+            reported_cost_micro_usd,
+        });
     }
     let continuation = if tool_calls.is_empty() {
         None
