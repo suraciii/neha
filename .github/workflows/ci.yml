@@ -7,7 +7,8 @@ name: CI
 # Cluster chaos runs on PRs only when failover, schema rollout, hosting,
 # gateway, or toolchain paths change (or the `run-chaos` label is already
 # attached when opened/pushed/reopened), and on every Rust push to main.
-# Main also runs the macOS, Windows, and MSRV checks when platform code changed.
+# Main also runs the macOS and MSRV checks when platform code changed, and the
+# Windows check when platform or desktop code changed.
 # Packaging runs in nightly.yml.
 on:
   push:
@@ -666,11 +667,16 @@ jobs:
           "$dir/neha" --version
           sudo -u nobody /usr/bin/python3 "$dir/test_headless_watch.py" "$dir/neha"
 
-  # Windows-only code is checked after merge.
+  # Windows-only code is checked after merge. The desktop shell's Node suite
+  # runs here because Windows is the only platform whose process launcher
+  # differs, so a desktop change is exercised on Windows too; the Rust steps
+  # stay platform-conditional so a desktop-only merge does not rebuild them.
   windows:
     name: Windows check
     needs: preflight
-    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && needs.preflight.outputs.platform == 'true'
+    if: >-
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+      (needs.preflight.outputs.platform == 'true' || needs.preflight.outputs.desktop == 'true')
     runs-on: windows-latest
     timeout-minutes: 30
     env:
@@ -682,22 +688,48 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Install pnpm
+        if: needs.preflight.outputs.desktop == 'true'
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 11.21.0
+
+      - name: Install Node
+        if: needs.preflight.outputs.desktop == 'true'
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - name: Install the desktop shell's dependencies
+        if: needs.preflight.outputs.desktop == 'true'
+        run: pnpm --dir apps/desktop install --frozen-lockfile
+
+      - name: Test the desktop shell
+        if: needs.preflight.outputs.desktop == 'true'
+        run: pnpm --dir apps/desktop test
+
       - name: Restore Cargo cache
+        if: needs.preflight.outputs.platform == 'true'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: test-profile-v2
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Check the Rust workspace
+        if: needs.preflight.outputs.platform == 'true'
         run: cargo check --locked --workspace
 
       - name: Test the Windows runtime
+        if: needs.preflight.outputs.platform == 'true'
         run: cargo test --locked -p neha-computer --test it --all-features
 
       - name: Test Windows Local grant updates on the daemon channel
+        if: needs.preflight.outputs.platform == 'true'
         run: cargo test --locked -p neha-app --lib --all-features windows_screen_action_reconciles_grants_after_file_transfers
 
       - name: Probe and request a frame in noninteractive Session 0
+        if: needs.preflight.outputs.platform == 'true'
         shell: pwsh
         run: |
           cargo build --locked --bin neha
