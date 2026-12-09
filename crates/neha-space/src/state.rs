@@ -1831,11 +1831,11 @@ pub struct PageAcl {
 /// The billed Model calls of one Run, without counting a step summary twice.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub(crate) struct RunUsage {
-    total: Usage,
+    pub(crate) total: Usage,
     /// Steps whose billed Model reply is already counted.
-    replies: HashSet<u32>,
+    pub(crate) replies: HashSet<u32>,
     /// Older steps that have no recorded reply.
-    steps: HashSet<u32>,
+    pub(crate) steps: HashSet<u32>,
 }
 
 fn unrecorded_usage(total: Usage, recorded: Usage) -> Usage {
@@ -1932,6 +1932,23 @@ pub struct State {
     pub(crate) run_activity: HashMap<Id, Timestamp>,
     /// The usage each Run's recorded Model calls have billed.
     run_usage: HashMap<Id, RunUsage>,
+    /// Active Runs whose source Message was authored by a User (and whose
+    /// origin is not StandingWork / Subagent / SubagentDelivery), so request
+    /// expiry does not require Hot Message history.
+    #[serde(default)]
+    pub(crate) attended_runs: HashSet<Id>,
+    /// Active Runs that emitted a Handoff Message and may end silently without
+    /// scanning Hot Message history.
+    #[serde(default)]
+    pub(crate) handed_off_runs: HashSet<Id>,
+    /// Initiating Message `app_context` for active Runs that carry one, keyed
+    /// by Run id together with the source Message sequence.
+    #[serde(default)]
+    pub(crate) run_app_contexts: HashMap<Id, (Seq, Vec<neha::record::AppContextEntry>)>,
+    /// Steer Message `app_context` for active Runs, keyed by `(run, message)`
+    /// together with the steer Message sequence.
+    #[serde(default)]
+    pub(crate) run_steer_contexts: HashMap<(Id, Id), (Seq, Vec<neha::record::AppContextEntry>)>,
     /// The Messages that steered each Run, in record order. A Message a
     /// recorded reply consumed is read from that reply, not removed here, so
     /// a replay rebuilds the same input the Model read. `RunFinished` drops
@@ -2096,6 +2113,92 @@ pub struct State {
     /// The end of a moved screen's control belongs to the screen the Bot left,
     /// and the record writes the move before that end.
     screen_moved_from: HashMap<Id, Id>,
+}
+
+impl State {
+    /// Checks parity on private Hot-state fields between an entities-hydrated
+    /// `State` and a full event-replayed `State`.
+    pub(crate) fn verify_private_hot_parity(
+        &self,
+        replayed: &Self,
+        active_runs: &HashMap<Id, RunView>,
+    ) -> Result<(), String> {
+        macro_rules! check_eq {
+            ($label:expr, $left:expr, $right:expr) => {
+                if $left != $right {
+                    return Err(format!(
+                        "entities-hydrated Hot State disagrees with replayed State on {}",
+                        $label
+                    ));
+                }
+            };
+        }
+        let active_run_usage: HashMap<Id, RunUsage> = replayed
+            .run_usage
+            .iter()
+            .filter(|(id, _)| active_runs.contains_key(id))
+            .map(|(id, usage)| (*id, usage.clone()))
+            .collect();
+        check_eq!("run_usage", self.run_usage, active_run_usage);
+        check_eq!("removed_mcps", self.removed_mcps, replayed.removed_mcps);
+        check_eq!("vault_uses", self.vault_uses, replayed.vault_uses);
+        check_eq!(
+            "vault_last_uses",
+            self.vault_last_uses,
+            replayed.vault_last_uses
+        );
+        check_eq!(
+            "reply_seqs",
+            self.reply_seqs,
+            replayed
+                .reply_seqs
+                .iter()
+                .filter(|((run, _), _)| active_runs.contains_key(run))
+                .map(|(k, v)| (*k, *v))
+                .collect::<HashMap<_, _>>()
+        );
+        check_eq!(
+            "screen_generations",
+            self.screen_generations,
+            replayed.screen_generations
+        );
+        check_eq!(
+            "run_observations",
+            self.run_observations,
+            replayed
+                .run_observations
+                .iter()
+                .filter(|(run, _)| active_runs.contains_key(run))
+                .map(|(k, v)| (*k, *v))
+                .collect::<HashMap<_, _>>()
+        );
+        check_eq!(
+            "run_decisions",
+            self.run_decisions,
+            replayed
+                .run_decisions
+                .iter()
+                .filter(|(run, _)| active_runs.contains_key(run))
+                .map(|(k, v)| (*k, *v))
+                .collect::<HashMap<_, _>>()
+        );
+        check_eq!(
+            "observation_required",
+            self.observation_required,
+            replayed
+                .observation_required
+                .iter()
+                .copied()
+                .filter(|run| active_runs.contains_key(run))
+                .collect::<HashSet<_>>()
+        );
+        check_eq!(
+            "screen_moved_from",
+            self.screen_moved_from,
+            replayed.screen_moved_from
+        );
+        Ok(())
+    }
 }
 
 impl State {

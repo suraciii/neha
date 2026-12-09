@@ -911,7 +911,11 @@ impl Recorder for RunRecorder<'_> {
         for message in steer_ids {
             let text = if let Some(view) = projected.messages.get(&message) {
                 let mut text = projected.model_text(view);
-                if let Some(hot) = state.message(view.id, view.chat)
+                if let Some((seq, entries)) = state.run_steer_contexts.get(&(self.log.run, view.id))
+                    && *seq == view.seq
+                {
+                    text.push_str(&crate::state::app_context_prompt(entries));
+                } else if let Some(hot) = state.message(view.id, view.chat)
                     && hot.seq == view.seq
                 {
                     text.push_str(&crate::state::app_context_prompt(&hot.app_context));

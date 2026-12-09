@@ -369,6 +369,9 @@ impl State {
         ) {
             return false;
         }
+        if self.attended_runs.contains(&run.id) {
+            return true;
+        }
         self.message(run.message, run.chat)
             .is_some_and(|message| matches!(message.author, Author::User(_)))
     }

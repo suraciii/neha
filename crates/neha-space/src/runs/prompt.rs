@@ -605,7 +605,16 @@ pub(crate) fn snapshot_message_text(
     if !message_carries_run_context(snapshot, message) {
         return text;
     }
-    if let Some(hot) = state.message(message.id, message.chat)
+    if let Some((seq, entries)) = state.run_app_contexts.get(&snapshot.run)
+        && *seq == message.seq
+        && (message.run == Some(snapshot.run) || message.runs.contains(&snapshot.run))
+    {
+        text.push_str(&crate::state::app_context_prompt(entries));
+    } else if let Some((seq, entries)) = state.run_steer_contexts.get(&(snapshot.run, message.id))
+        && *seq == message.seq
+    {
+        text.push_str(&crate::state::app_context_prompt(entries));
+    } else if let Some(hot) = state.message(message.id, message.chat)
         && hot.seq == message.seq
     {
         text.push_str(&crate::state::app_context_prompt(&hot.app_context));

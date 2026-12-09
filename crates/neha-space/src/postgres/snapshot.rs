@@ -16,9 +16,10 @@ use crate::state::{AccessView, RunView, State};
 /// The in-process State layout version. A change invalidates old snapshots.
 ///
 /// Version 3 adds the event time to `MemoryView`. Version 4 adds the app
-/// context a Message carries, so an older process discards a snapshot instead
-/// of restoring one that silently lost it.
-pub const STATE_FORMAT_VERSION: i32 = 4;
+/// context a Message carries. Version 5 adds the active-run attendance,
+/// handoff, and app-context indexes so an upgraded process discards older
+/// snapshots instead of restoring them without those indexes.
+pub const STATE_FORMAT_VERSION: i32 = 5;
 
 #[derive(Serialize, Deserialize)]
 struct SnapshotDocument {

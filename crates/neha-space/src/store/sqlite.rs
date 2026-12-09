@@ -3494,6 +3494,9 @@ async fn read_projection(
         ReadRequest::StandingUnfiredChecks => ReadResponse::StandingUnfiredChecks(
             read_standing_unfired_checks(&mut transaction).await?,
         ),
+        ReadRequest::WakeupHydration(request) => ReadResponse::WakeupHydration(Box::new(
+            read_wakeup_hydration(&mut transaction, request).await?,
+        )),
         ReadRequest::CompletionTasks { run } => {
             let mut tasks = CompletionTaskIds::default();
             let active: Option<(String, String)> = sqlx::query_as(
@@ -4155,6 +4158,86 @@ async fn read_standing_unfired_checks(
     .fetch_all(&mut *connection)
     .await?;
     rows.into_iter().map(required_id).collect()
+}
+
+/// Reads the bounded projection inputs needed to rebuild `WakeupState` from an
+/// entities-hydrated Hot `State`.
+async fn read_wakeup_hydration(
+    connection: &mut SqliteConnection,
+    request: crate::store::read::WakeupHydrationRequest,
+) -> Result<crate::store::read::WakeupHydration, StoreError> {
+    let mut hydration = crate::store::read::WakeupHydration::default();
+    let work_ids = sorted_unique_ids(request.work_ids);
+    for chunk in work_ids.chunks(ROUTING_CHUNK) {
+        let placeholders = std::iter::repeat_n("?", chunk.len())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let mut query =
+            sqlx::query_as::<sqlx::Sqlite, (String, i64, String)>(sqlx::AssertSqlSafe(format!(
+                "SELECT work_id, scheduled_at, outcome_json FROM proj_standing_firings \
+                 WHERE work_id IN ({placeholders}) ORDER BY scheduled_at ASC"
+            )));
+        for work in chunk {
+            query = query.bind(work.to_string());
+        }
+        for (work_id, scheduled_at, outcome_json) in query.fetch_all(&mut *connection).await? {
+            let work = required_id(work_id)?;
+            let at = Timestamp::from_microseconds(scheduled_at)
+                .ok_or_else(|| corrupt("Standing Work firing scheduled_at is out of range"))?;
+            let outcome: neha::record::StandingOutcome = serde_json::from_str(&outcome_json)
+                .map_err(|error| {
+                    corrupt(format!("Standing Work outcome JSON is invalid: {error}"))
+                })?;
+            hydration
+                .standing_firings
+                .entry(work)
+                .or_default()
+                .push((at, outcome));
+        }
+    }
+
+    let quiet_rows: Vec<(String, String, String, String, i64)> = sqlx::query_as(
+        "SELECT run_id, standing_work_id, bot_id, chat_id, standing_scheduled_at \
+         FROM proj_runs INDEXED BY proj_runs_standing_quiet \
+         WHERE quiet = 1 \
+           AND standing_work_id IS NOT NULL \
+           AND standing_scheduled_at IS NOT NULL \
+         ORDER BY seq ASC",
+    )
+    .fetch_all(&mut *connection)
+    .await?;
+    for (run_id, work_id, bot_id, chat_id, scheduled_at) in quiet_rows {
+        let scheduled_at = Timestamp::from_microseconds(scheduled_at)
+            .ok_or_else(|| corrupt("Standing Work quiet run scheduled_at is out of range"))?;
+        hydration
+            .quiet_runs
+            .push(crate::store::read::WakeupQuietRun {
+                run: required_id(run_id)?,
+                work: required_id(work_id)?,
+                bot: required_id(bot_id)?,
+                chat: required_id(chat_id)?,
+                scheduled_at,
+            });
+    }
+
+    let revivable_ids = sorted_unique_ids(request.revivable_run_ids);
+    for chunk in revivable_ids.chunks(ROUTING_CHUNK) {
+        let placeholders = std::iter::repeat_n("?", chunk.len())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let mut query = sqlx::query_as::<sqlx::Sqlite, RunRow>(sqlx::AssertSqlSafe(format!(
+            "SELECT {RUN_COLUMNS} FROM proj_runs WHERE run_id IN ({placeholders})"
+        )));
+        for run in chunk {
+            query = query.bind(run.to_string());
+        }
+        for row in query.fetch_all(&mut *connection).await? {
+            let view = row.into_view()?;
+            hydration.revivable_terminal_runs.insert(view.id, view);
+        }
+    }
+
+    Ok(hydration)
 }
 
 async fn read_standing_history(

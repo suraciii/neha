@@ -422,14 +422,19 @@ pub(crate) trait StateAccess: StateCollections {
             return Ok(());
         }
         let (chat, seq, status) = (view.chat, view.seq, view.status);
+        let is_chat = self.chat(&chat).is_some();
+        let is_group = !is_chat && self.group(&chat).is_some();
+        if !is_chat && !is_group {
+            return Ok(());
+        }
         let runs = self.chat_runs_entry(chat);
         if clears_failure {
             runs.failed = false;
         }
         runs.follow(run, seq, status);
-        if self.chat(&chat).is_some() {
+        if is_chat {
             self.project_chat_view(chat)?;
-        } else if self.group(&chat).is_some() {
+        } else {
             self.project_group_view(chat);
         }
         Ok(())
@@ -509,6 +514,10 @@ pub(crate) trait StateAccess: StateCollections {
     fn release_finished_replay_state(&mut self, run: Id) {
         self.remove_reply(&run);
         self.remove_run_steer(&run);
+        self.remove_attended_run(&run);
+        self.remove_handed_off_run(&run);
+        self.remove_run_app_context(&run);
+        self.retain_run_steer_contexts(|(run_id, _), _| *run_id != run);
         self.retain_vault_answers(|(run_id, _, _), _| *run_id != run);
         self.retain_memory_answers(|(run_id, _, _), _| *run_id != run);
         self.retain_subagent_answers(|(run_id, _, _), _| *run_id != run);
@@ -561,6 +570,12 @@ pub(crate) trait StateAccess: StateCollections {
         for run in runs {
             self.remove_run_known(run);
             self.remove_run_usage(run);
+            self.remove_attended_run(run);
+            self.remove_handed_off_run(run);
+            self.remove_run_app_context(run);
+        }
+        if !runs.is_empty() {
+            self.retain_run_steer_contexts(|(run_id, _), _| !runs.contains(run_id));
         }
     }
 }
@@ -1239,6 +1254,12 @@ define_state_access! {
     map run_usage : RunUsageIndex, Id => RunUsage {
         get run_usage_ledger; entry run_usage_ledger_entry; remove remove_run_usage;
     };
+    map run_app_contexts : RunAppContexts, Id => (Seq, Vec<neha::record::AppContextEntry>) {
+        get run_app_context; insert insert_run_app_context; remove remove_run_app_context;
+    };
+    map run_steer_contexts : RunSteerContexts, (Id, Id) => (Seq, Vec<neha::record::AppContextEntry>) {
+        get run_steer_context; insert insert_run_steer_context; retain retain_run_steer_contexts;
+    };
     map run_activity : RunActivity, Id => Timestamp {
         get run_activity; insert insert_run_activity; remove remove_run_activity;
     };
@@ -1389,6 +1410,8 @@ define_state_access! {
     set handoff_runs : HandoffRuns, Id { contains handoff_run_contains; insert insert_handoff_run; remove remove_handoff_run; };
     set handoff_observed : HandoffObserved, Id { contains handoff_observed_contains; insert insert_handoff_observed; remove remove_handoff_observed; };
     set observation_required : ObservationRequired, Id { contains observation_required_contains; insert insert_observation_required; remove remove_observation_required; };
+    set attended_runs : AttendedRuns, Id { contains attended_run_contains; insert insert_attended_run; remove remove_attended_run; };
+    set handed_off_runs : HandedOffRuns, Id { contains handed_off_run_contains; insert insert_handed_off_run; remove remove_handed_off_run; };
     set vault_uses : VaultUses, (Id, Id) { insert insert_vault_use; };
     order user_order { push push_user_order; retain retain_user_order; };
     order computer_order { push push_computer_order; retain retain_computer_order; };

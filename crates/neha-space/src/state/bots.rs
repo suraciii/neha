@@ -292,6 +292,12 @@ where
         state.retain_runs(|_, run| run.bot != data.bot && !chats.contains(&run.chat));
         for run in &removed_runs {
             state.remove_run_usage(run);
+            state.remove_attended_run(run);
+            state.remove_handed_off_run(run);
+            state.remove_run_app_context(run);
+        }
+        if !removed_runs.is_empty() {
+            state.retain_run_steer_contexts(|(run_id, _), _| !removed_runs.contains(run_id));
         }
     }
     state.retain_approvals(|approval| approval.bot != data.bot);

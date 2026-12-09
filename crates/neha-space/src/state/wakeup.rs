@@ -214,6 +214,28 @@ struct PendingExpiry {
 impl WakeupState {
     /// Builds the cache from a fully replayed projection.
     pub(crate) fn from_state(state: &State) -> Result<Self, String> {
+        Self::from_state_with_hydration(state, None)
+    }
+
+    /// Builds the cache from an entities-hydrated Hot [`State`] and the bounded
+    /// projection rows for Standing Work firings, quiet check Runs, and
+    /// revivable terminal Runs.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn from_hot_and_projections(
+        state: &State,
+        hydration: &crate::store::read::WakeupHydration,
+    ) -> Result<Self, String> {
+        Self::from_state_with_hydration(state, Some(hydration))
+    }
+
+    fn from_state_with_hydration(
+        state: &State,
+        hydration: Option<&crate::store::read::WakeupHydration>,
+    ) -> Result<Self, String> {
+        let run_exists = |id: &Id| {
+            state.runs.contains_key(id)
+                || hydration.is_some_and(|h| h.revivable_terminal_runs.contains_key(id))
+        };
         let mut wakeup = Self {
             standing_work_paused: state.standing_work_paused,
             ..Self::default()
@@ -231,10 +253,7 @@ impl WakeupState {
             );
         }
         for approval in &state.approvals {
-            if approval.decided.is_none()
-                && !approval.expired
-                && state.runs.contains_key(&approval.run)
-            {
+            if approval.decided.is_none() && !approval.expired && run_exists(&approval.run) {
                 wakeup.revivable.insert(
                     RevivableKey::Approval(approval.approval),
                     RevivableRequest {
@@ -248,7 +267,7 @@ impl WakeupState {
             }
         }
         for request in state.vault_requests.values() {
-            if request.pending() && state.runs.contains_key(&request.run) {
+            if request.pending() && run_exists(&request.run) {
                 wakeup.revivable.insert(
                     RevivableKey::Credential(request.request),
                     RevivableRequest {
@@ -268,37 +287,44 @@ impl WakeupState {
             );
             let mut started_runs = BTreeSet::new();
             let mut occurrences = OccurrenceLog::default();
-            if let Some(history) = state.standing_firings.get(id) {
-                for firing in history {
-                    if one_time && let StandingOutcome::Started { run, .. } = firing.outcome {
+            let mut record_firing =
+                |scheduled_at: Timestamp, outcome: &StandingOutcome| -> Result<(), String> {
+                    if one_time && let StandingOutcome::Started { run, .. } = outcome {
                         if started_runs.len() >= MAX_STARTED_RUNS_PER_WORK
-                            && !started_runs.contains(&run)
+                            && !started_runs.contains(run)
                         {
                             return Err(
                                 "Standing Work started-run metadata exceeds its bounded capacity"
                                     .to_owned(),
                             );
                         }
-                        started_runs.insert(run);
+                        started_runs.insert(*run);
                     }
                     if !work.done {
                         let retain = work.next_due.is_none_or(|next_due| {
-                            firing.scheduled_at >= next_due
+                            scheduled_at >= next_due
                                 && occurrence_reachable(
                                     &work.trigger,
                                     &work.time_zone,
                                     next_due,
-                                    firing.scheduled_at,
+                                    scheduled_at,
                                 )
                         });
                         if retain {
-                            occurrences.insert(
-                                firing.scheduled_at,
-                                &work.trigger,
-                                &work.time_zone,
-                            )?;
+                            occurrences.insert(scheduled_at, &work.trigger, &work.time_zone)?;
                         }
                     }
+                    Ok(())
+                };
+            if let Some(hydration) = hydration {
+                if let Some(history) = hydration.standing_firings.get(id) {
+                    for (scheduled_at, outcome) in history {
+                        record_firing(*scheduled_at, outcome)?;
+                    }
+                }
+            } else if let Some(history) = state.standing_firings.get(id) {
+                for firing in history {
+                    record_firing(firing.scheduled_at, &firing.outcome)?;
                 }
             }
             wakeup.works.insert(
@@ -319,8 +345,26 @@ impl WakeupState {
                 wakeup.occurrences.insert(*id, occurrences);
             }
         }
-        for run in state.runs.values() {
-            if run.quiet
+        if let Some(hydration) = hydration {
+            for quiet in &hydration.quiet_runs {
+                if wakeup.works.contains_key(&quiet.work) {
+                    wakeup.record_occurrence(quiet.work, quiet.scheduled_at, None)?;
+                } else {
+                    wakeup.insert_orphan_quiet(
+                        quiet.work,
+                        OrphanQuiet {
+                            run: quiet.run,
+                            bot: quiet.bot,
+                            chat: quiet.chat,
+                            at: quiet.scheduled_at,
+                        },
+                    )?;
+                }
+            }
+        }
+        let mut insert_run = |run: &super::RunView| -> Result<(), String> {
+            if hydration.is_none()
+                && run.quiet
                 && let (Some(work), Some(at)) = (run.standing_work, run.standing_scheduled_at)
             {
                 if wakeup.works.contains_key(&work) {
@@ -347,7 +391,7 @@ impl WakeupState {
                 .filter_map(|(key, request)| (request.run == run.id).then_some(*key))
                 .collect::<BTreeSet<_>>();
             if !active && revivable.is_empty() {
-                continue;
+                return Ok(());
             }
             let run_id = run.id;
             let (vault_step, vault_call) = run
@@ -380,6 +424,17 @@ impl WakeupState {
                 wakeup.runs.insert(run_id, run);
             } else {
                 wakeup.terminal_runs.insert(run_id, run);
+            }
+            Ok(())
+        };
+        for run in state.runs.values() {
+            insert_run(run)?;
+        }
+        if let Some(hydration) = hydration {
+            for run in hydration.revivable_terminal_runs.values() {
+                if !state.runs.contains_key(&run.id) {
+                    insert_run(run)?;
+                }
             }
         }
         for (at, request) in crate::expiry::pending_expiries(state) {

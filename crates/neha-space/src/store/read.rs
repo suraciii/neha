@@ -306,6 +306,71 @@ impl HistorySnapshot {
     }
 }
 
+/// Bounded projection inputs needed to rebuild [`crate::state::WakeupState`]
+/// alongside an entities-hydrated Hot [`crate::state::State`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct WakeupHydrationRequest {
+    /// Standing Work IDs whose firing history may affect `WakeupState` (active
+    /// non-done works and one-time schedules).
+    pub(crate) work_ids: Vec<Id>,
+    /// Terminal Run IDs referenced by pending Approvals or Vault requests not
+    /// already present in active Hot `runs`.
+    pub(crate) revivable_run_ids: Vec<Id>,
+}
+
+impl WakeupHydrationRequest {
+    /// Computes the exact bounded projection reads needed to hydrate
+    /// `WakeupState` from a Hot-only `State`.
+    pub(crate) fn from_hot_state(state: &crate::state::State) -> Self {
+        let mut work_ids = Vec::new();
+        for (id, work) in &state.standing_work {
+            let one_time = matches!(
+                &work.trigger,
+                neha::record::StandingTrigger::Schedule(schedule) if schedule.at.is_some()
+            );
+            if !work.done || one_time {
+                work_ids.push(*id);
+            }
+        }
+        let mut revivable_run_ids = Vec::new();
+        for approval in &state.approvals {
+            if approval.decided.is_none()
+                && !approval.expired
+                && !state.runs.contains_key(&approval.run)
+            {
+                revivable_run_ids.push(approval.run);
+            }
+        }
+        for request in state.vault_requests.values() {
+            if request.pending() && !state.runs.contains_key(&request.run) {
+                revivable_run_ids.push(request.run);
+            }
+        }
+        Self {
+            work_ids: sorted_unique_ids(work_ids),
+            revivable_run_ids: sorted_unique_ids(revivable_run_ids),
+        }
+    }
+}
+
+/// One quiet Standing Work check Run needed to seed `WakeupState` occurrence
+/// logs and orphan-quiet tracking.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct WakeupQuietRun {
+    pub(crate) run: Id,
+    pub(crate) work: Id,
+    pub(crate) bot: Id,
+    pub(crate) chat: Id,
+    pub(crate) scheduled_at: Timestamp,
+}
+
+/// Bounded projection rows used by [`crate::state::WakeupState::from_hot_and_projections`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct WakeupHydration {
+    pub(crate) standing_firings: HashMap<Id, Vec<(Timestamp, neha::record::StandingOutcome)>>,
+    pub(crate) quiet_runs: Vec<WakeupQuietRun>,
+    pub(crate) revivable_terminal_runs: HashMap<Id, RunView>,
+}
 /// Point-read steer Messages and their Conversation-scoped File rows.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct SteerMessages {
@@ -528,6 +593,18 @@ impl super::StoreReader {
             .projection_read(ReadRequest::StandingUnfiredChecks)
             .await?
             .standing_unfired_checks()
+    }
+
+    /// Reads the bounded projection rows needed to rebuild `WakeupState` from
+    /// an entities-hydrated Hot `State`.
+    pub(crate) async fn wakeup_hydration(
+        &self,
+        request: WakeupHydrationRequest,
+    ) -> Result<WakeupHydration, StoreError> {
+        self.backend
+            .projection_read(ReadRequest::WakeupHydration(request))
+            .await?
+            .wakeup_hydration()
     }
 
     /// Reads the Task identifiers a finishing Run owns and readies.
@@ -991,6 +1068,7 @@ pub(crate) enum ReadRequest {
         until: Option<Timestamp>,
     },
     StandingUnfiredChecks,
+    WakeupHydration(WakeupHydrationRequest),
     CompletionTasks {
         run: Id,
     },
@@ -1055,6 +1133,7 @@ pub(crate) enum ReadResponse {
     StandingOccurrence(Box<StandingOccurrence>),
     StandingHandledOccurrences(std::collections::BTreeSet<Timestamp>),
     StandingUnfiredChecks(Vec<Id>),
+    WakeupHydration(Box<WakeupHydration>),
     CompletionTasks(CompletionTaskIds),
     PendingQuestionIds(Vec<Id>),
     ActiveRunCount(u64),
@@ -1322,6 +1401,13 @@ impl ReadResponse {
         match self {
             Self::StandingUnfiredChecks(runs) => Ok(runs),
             _ => Err(Self::wrong_response("unfired Standing Work checks")),
+        }
+    }
+
+    pub(crate) fn wakeup_hydration(self) -> Result<WakeupHydration, StoreError> {
+        match self {
+            Self::WakeupHydration(hydration) => Ok(*hydration),
+            _ => Err(Self::wrong_response("WakeupState hydration")),
         }
     }
 
