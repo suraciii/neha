@@ -3,6 +3,10 @@
 use super::*;
 
 /// Waits for the first child Run in the projection and returns it.
+///
+/// A scripted child can finish and leave Hot state before this poll sees it.
+/// The append-only record keeps the queue Event that names the child, and the
+/// projection keeps the Run for the later status wait.
 async fn wait_for_child(running: &Running, chat: Id) -> Id {
     for _ in 0..500 {
         {
@@ -13,6 +17,21 @@ async fn wait_for_child(running: &Running, chat: Id) -> Id {
                 .find(|run| run.chat == chat && run.subagent.is_some())
             {
                 return run.id;
+            }
+            if let Some(child) = state
+                .runs
+                .values()
+                .filter(|run| {
+                    run.chat == chat && run.origin == neha::record::RunOrigin::SubagentDelivery
+                })
+                .find_map(|run| {
+                    state
+                        .messages
+                        .get_first(run.message, chat)
+                        .and_then(|message| message.run)
+                })
+            {
+                return child;
             }
         }
         let mut replayed = neha_space::State::default();
@@ -30,6 +49,33 @@ async fn wait_for_child(running: &Running, chat: Id) -> Id {
             return run.id;
         }
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    let Ok(page) = running
+        .test_fields()
+        .store
+        .events_from(Seq::ZERO, 100_000)
+        .await
+    else {
+        panic!("no Subagent Run appeared");
+    };
+    for event in page.events {
+        if event.kind != neha::record::EventKind::RunQueued {
+            continue;
+        }
+        if event.data.get("subagent").is_none()
+            || event.data["chat"]
+                .as_str()
+                .and_then(|id| id.parse::<Id>().ok())
+                != Some(chat)
+        {
+            continue;
+        }
+        if let Some(run) = event.data["run"]
+            .as_str()
+            .and_then(|id| id.parse::<Id>().ok())
+        {
+            return run;
+        }
     }
     panic!("no Subagent Run appeared");
 }

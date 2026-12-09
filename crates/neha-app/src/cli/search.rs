@@ -107,6 +107,7 @@ fn search_heading(kind: &str) -> Result<&'static str> {
         "file" => Ok("Files"),
         "bot" => Ok("Bots"),
         "group" => Ok("Groups"),
+        "canvas" => Ok("Canvas"),
         other => bail!("the Space named an unknown result kind {other:?}"),
     }
 }
@@ -135,6 +136,7 @@ fn search_row(kind: &str, row: &Value) -> Result<String> {
         "file" => format!("  {title} (File {id})  {author} in Chat {place}  [{at}]"),
         "bot" => format!("  {title} (Bot {id})  Chat {place}  created {at}"),
         "group" => format!("  {title} (Group {id})  created {at}"),
+        "canvas" => format!("  {title} (Group {place})  {snippet}  [{at}]"),
         other => bail!("the Space named an unknown result kind {other:?}"),
     };
     if kind == "file" && !snippet.is_empty() {

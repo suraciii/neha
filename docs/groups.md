@@ -70,6 +70,21 @@ target/debug/neha group read "$GROUP_ID"
 target/debug/neha group read "$GROUP_ID" --thread "$THREAD_ID" --limit 20
 ```
 
+## Shared Canvas
+
+Every Group has one Canvas: a Markdown page for goals, specifications, repository links, and live notes. Open **Canvas** in the Group header to read it. Users with `Post` or `Manage` edit it, and every member reads the same document.
+
+The Canvas names its revision and last writer. A save always sends the revision you read; if another member saved first, the client asks you to reload instead of overwriting their text.
+
+From the CLI:
+
+```bash
+target/debug/neha group canvas read "$GROUP_ID"
+target/debug/neha group canvas write "$GROUP_ID" --file plan.md
+```
+
+`neha group canvas write` reads the current revision first unless `--expected-revision` names one. Bots in the Group read the Canvas on demand and can edit it with the same revision guard; a Subagent can read it but never edit it.
+
 The Group header shows the same state marks as a Chat. Waiting takes precedence over Working, Working over Unread, and Unread over idle. **Waiting for you** appears only for the User whose request waits; other members see whom the Group waits for.
 
 ## Address a Message

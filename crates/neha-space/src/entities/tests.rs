@@ -1608,6 +1608,8 @@ fn materializer_rejects_duplicate_ids_and_keeps_group_history() {
             deleted_bots: Vec::new(),
             board_id: None,
             background: None,
+            canvas: None,
+            canvas_present: None,
         },
     );
     base.tasks.insert(

@@ -272,7 +272,9 @@ pub(crate) fn plan_memory(
         MemoryCall::SearchHistory(_)
         | MemoryCall::ReadHistory(_)
         | MemoryCall::GroupRead(_)
-        | MemoryCall::GroupSearch(_) => {
+        | MemoryCall::GroupSearch(_)
+        | MemoryCall::CanvasRead
+        | MemoryCall::CanvasEdit(_) => {
             MemoryWrite::Nothing("the history tool reads the record directly".to_owned())
         }
     }

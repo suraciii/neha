@@ -2,17 +2,18 @@ use super::{
     APP_CARD_KIND, APP_CARD_PERMISSION_CLIPBOARD_WRITE, ActionFinished, ActionStatus, Author,
     BotAccess, BotAccessChanged, BotMoved, BotRenamed, BotUpdated, CardData, Compacted,
     ComputerKind, ComputerSharing, ComputerUpdated, EventData, EventDataError, EventDraft,
-    EventKind, FileAdded, FileError, Handoff, MAX_APP_CONTEXT_ENTRY_BYTES, MAX_CARD_CSP_BYTES,
-    MAX_CARD_PERMISSIONS, MAX_CARD_VALUE_BYTES, MAX_HANDOFF_HOPS, MAX_INSTRUCTIONS_BYTES,
-    MAX_PLAN_ENTRIES, MAX_PLAN_TITLE_BYTES, MAX_PLUGIN_SKIPPED_LINE_BYTES,
-    MAX_PLUGIN_SKIPPED_LINES, MAX_PLUGIN_SOURCE_IDENTITY_BYTES, MAX_RESUME_INSTRUCTION_BYTES,
-    MAX_TAKEOVER_TEXT_BYTES, MemoryAdded, MemoryAnswered, MemoryRemoved, MessageAdded,
-    PAGE_CARD_KIND, PlanEntry, PlanState, PluginInstalled, PluginReported, QUESTION_CARD_KIND,
-    QuestionDecided, QuestionDecision, QuestionInput, QuestionRequested, RunAccess, RunPlanned,
-    RunQueued, RunResumeReason, RunResumed, RunStep, RunWaitReason, RunWaiting, ScreenControl,
-    ScreenControlAction, SkillAdded, SkillFile, SkillLibrary, SkillScript, SkillUpdated,
-    SkippedCall, TASK_CARD_KIND, TakeoverAnswer, VaultAnswered, VaultDeclined, VaultRemoved,
-    VaultRequested, VaultSaved, VaultUpdated, VaultUsed,
+    EventKind, FileAdded, FileError, GroupCanvasSaved, Handoff, MAX_APP_CONTEXT_ENTRY_BYTES,
+    MAX_CARD_CSP_BYTES, MAX_CARD_PERMISSIONS, MAX_CARD_VALUE_BYTES, MAX_GROUP_CANVAS_BYTES,
+    MAX_HANDOFF_HOPS, MAX_INSTRUCTIONS_BYTES, MAX_PLAN_ENTRIES, MAX_PLAN_TITLE_BYTES,
+    MAX_PLUGIN_SKIPPED_LINE_BYTES, MAX_PLUGIN_SKIPPED_LINES, MAX_PLUGIN_SOURCE_IDENTITY_BYTES,
+    MAX_RESUME_INSTRUCTION_BYTES, MAX_TAKEOVER_TEXT_BYTES, MemoryAdded, MemoryAnswered,
+    MemoryRemoved, MessageAdded, PAGE_CARD_KIND, PlanEntry, PlanState, PluginInstalled,
+    PluginReported, QUESTION_CARD_KIND, QuestionDecided, QuestionDecision, QuestionInput,
+    QuestionRequested, RunAccess, RunPlanned, RunQueued, RunResumeReason, RunResumed, RunStep,
+    RunWaitReason, RunWaiting, ScreenControl, ScreenControlAction, SkillAdded, SkillFile,
+    SkillLibrary, SkillScript, SkillUpdated, SkippedCall, TASK_CARD_KIND, TakeoverAnswer,
+    VaultAnswered, VaultDeclined, VaultRemoved, VaultRequested, VaultSaved, VaultUpdated,
+    VaultUsed,
 };
 use crate::event::EventClass;
 use crate::file::MAX_FILE_BYTES;
@@ -177,6 +178,7 @@ fn wire_names_keep_their_bytes() {
         (EventKind::StandingWorkStopped, "neha.standing_work.stopped"),
         (EventKind::NotificationMuted, "neha.notification.muted"),
         (EventKind::UserPrimaryBotSet, "neha.user.primary_bot_set"),
+        (EventKind::GroupCanvasSaved, "neha.group.canvas_saved"),
     ] {
         assert_eq!(kind.as_str(), name);
         assert_eq!(name.parse::<EventKind>().unwrap(), kind);
@@ -3193,6 +3195,71 @@ fn question_events_round_trip_and_take_their_authors() {
         assert_eq!(
             crate::surface::event_capability(kind),
             Some(crate::surface::QUESTION_CAPABILITY)
+        );
+    }
+}
+
+#[test]
+fn a_canvas_save_is_an_authority_event_a_user_or_acting_bot_writes() {
+    let group = Id::new();
+    let payload = serde_json::json!({"group": group, "revision": 1, "content": "## Notes"});
+
+    assert_eq!(
+        EventKind::GroupCanvasSaved.as_str(),
+        "neha.group.canvas_saved"
+    );
+    assert_eq!(EventKind::GroupCanvasSaved.class(), EventClass::Authority);
+    let EventData::GroupCanvasSaved(data) = EventKind::GroupCanvasSaved.decode(&payload).unwrap()
+    else {
+        panic!("a Canvas save decodes to its data");
+    };
+    assert_eq!(
+        data,
+        GroupCanvasSaved {
+            group,
+            revision: 1,
+            content: "## Notes".to_owned(),
+        }
+    );
+
+    // A person's command writes the User alone; a Group Bot's tool writes the
+    // Bot on the acting User's behalf.
+    let user = Author::User(Id::new());
+    let bot = Author::Bot(Id::new());
+    assert!(
+        EventKind::GroupCanvasSaved
+            .validate_author(user, None)
+            .is_ok()
+    );
+    assert!(
+        EventKind::GroupCanvasSaved
+            .validate_author(bot, Some(Id::new()))
+            .is_ok()
+    );
+    assert!(
+        EventKind::GroupCanvasSaved
+            .validate_author(user, Some(Id::new()))
+            .is_err()
+    );
+    assert!(
+        EventKind::GroupCanvasSaved
+            .validate_author(bot, None)
+            .is_err()
+    );
+
+    for invalid in [
+        serde_json::json!({"group": group, "revision": 0, "content": "notes"}),
+        serde_json::json!({
+            "group": group,
+            "revision": 1,
+            "content": "x".repeat(MAX_GROUP_CANVAS_BYTES + 1),
+        }),
+        serde_json::json!({"group": group, "revision": 1, "content": "a\0b"}),
+        serde_json::json!({"group": group, "revision": 1, "content": "notes", "extra": 1}),
+    ] {
+        assert!(
+            EventKind::GroupCanvasSaved.decode(&invalid).is_err(),
+            "a record refuses {invalid}"
         );
     }
 }

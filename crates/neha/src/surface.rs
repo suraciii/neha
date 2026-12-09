@@ -21,7 +21,7 @@ use crate::usage::Usage;
 use crate::vault::{VaultBots, VaultKind};
 
 /// The protocol version this build speaks.
-pub const PROTOCOL_VERSION: u16 = 25;
+pub const PROTOCOL_VERSION: u16 = 26;
 
 /// The largest frame a client or the Space accepts.
 pub const MAX_FRAME_BYTES: usize = 1024 * 1024;
@@ -620,6 +620,19 @@ pub enum CommandCall {
         /// The Board, or none.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         board: Option<Id>,
+    },
+    /// Saves a Group's shared Markdown Canvas.
+    ///
+    /// `expected_revision` is the caller's optimistic lock: it names the
+    /// revision the caller read, `0` when no Canvas exists. A save that lost
+    /// the race is refused, so concurrent writers never overwrite each other.
+    GroupCanvasSave {
+        /// The Group.
+        group: Id,
+        /// The revision the caller read; `0` writes the first Canvas.
+        expected_revision: u64,
+        /// The whole Canvas, as Markdown; an empty string clears it.
+        content: String,
     },
     /// Opens the caller's Chat with a Bot, creating it on first open.
     ChatOpen {
@@ -2223,7 +2236,8 @@ pub struct MessageSendResult {
 pub struct Search {
     /// The words to look for.
     pub query: String,
-    /// Only this Chat's or Group's Messages and Files, when named.
+    /// Only this Chat's or Group's Messages and Files, or this Group's Canvas,
+    /// when named.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chat: Option<Id>,
     /// Only this Bot's Chat, and the Bot itself, when named.
@@ -2256,6 +2270,8 @@ pub enum SearchKind {
     Bot,
     /// A Group, matched by its name.
     Group,
+    /// A Group's Canvas, matched by its content.
+    Canvas,
 }
 
 /// One match, and the place to open it.

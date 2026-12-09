@@ -6,12 +6,12 @@
 
 use neha::id::Id;
 use neha::record::{
-    Author, Event, GroupBotSubscription, GroupBotSubscriptionSet, GroupCreated, GroupDeleted,
-    GroupGrantRevoked, GroupGrantSet, GroupMemberAdded, GroupMemberRef, GroupMemberRemoved,
-    GroupPrincipal, GroupRole,
+    Author, Event, GroupBotSubscription, GroupBotSubscriptionSet, GroupCanvasSaved, GroupCreated,
+    GroupDeleted, GroupGrantRevoked, GroupGrantSet, GroupMemberAdded, GroupMemberRef,
+    GroupMemberRemoved, GroupPrincipal, GroupRole,
 };
 
-use super::{ChatStatus, GroupMemberView, GroupView, State, StateAccess};
+use super::{CanvasView, ChatStatus, GroupMemberView, GroupView, State, StateAccess};
 
 impl State {
     /// Returns the role a User holds in a Group.
@@ -106,10 +106,49 @@ where
             deleted_bots: Vec::new(),
             board_id: None,
             background: None,
+            canvas: None,
+            canvas_present: None,
         },
     );
     state.create_group_threads(data.group);
     state.push_group_order(data.group);
+    Ok(())
+}
+
+/// Applies one `neha.group.canvas_saved` event.
+///
+/// The revision is the optimistic lock the writer supplied: each save must
+/// write exactly the revision after the one the projection holds. A record
+/// that breaks the order is refused rather than overwritten, so a concurrent
+/// save can never silently lose the other's content.
+pub(super) fn apply_canvas_saved<S>(
+    state: &mut S,
+    event: &Event,
+    data: GroupCanvasSaved,
+) -> Result<(), String>
+where
+    S: StateAccess,
+{
+    let group = state
+        .group_mut(&data.group)
+        .ok_or("a Canvas save names its Group")?;
+    let expected = group
+        .canvas
+        .as_ref()
+        .map_or(1, |canvas| canvas.revision + 1);
+    if data.revision != expected {
+        return Err(format!(
+            "a Canvas save names revision {expected}, not {}",
+            data.revision
+        ));
+    }
+    group.canvas = Some(CanvasView {
+        revision: data.revision,
+        content: data.content,
+        updated_at: event.at,
+        updated_by: event.author,
+    });
+
     Ok(())
 }
 

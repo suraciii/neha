@@ -73,7 +73,7 @@ A command is accepted when the Space holds it, committed when the record holds i
 
 ### Versions
 
-A caller MUST speak the Space's protocol version 25. The Space refuses another version and names both in its refusal, before it accepts a command. An older client receives the upgrade refusal rather than a JSON decoding error for a removed command.
+A caller MUST speak the Space's protocol version 26. The Space refuses another version and names both in its refusal, before it accepts a command. An older client receives the upgrade refusal rather than a JSON decoding error for a removed command.
 
 The Command surface carries none of these identity commands:
 

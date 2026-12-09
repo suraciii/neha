@@ -10,11 +10,21 @@ import type {
 import { t } from "@/shared/i18n";
 import { messageFor } from "@/shared/lib/errors";
 import { formatMicroUsd } from "@/shared/lib/usage";
+import { createMediaQuery } from "@/shared/lib/viewport";
 import GroupBoard from "@/shared/ui/GroupBoard";
+import GroupCanvas from "@/shared/ui/GroupCanvas";
 import Icon from "@/shared/ui/Icon";
 import TaskFormSheet, { type TaskFormResult } from "@/shared/ui/TaskFormSheet";
-import { type GroupView, readGroupView, writeGroupView } from "../model/groupView";
+import {
+  clearGroupViewRequest,
+  type GroupMainView,
+  type GroupView,
+  groupViewRequest,
+  readGroupView,
+  writeGroupView,
+} from "../model/groupView";
 import { createNotificationMuteToggle } from "../model/notifications";
+import { COMPUTER_PANEL_MEDIA } from "./ComputerPanel";
 import ChatHeader from "./chat/ChatHeader";
 import ChatOverlays from "./chat/ChatOverlays";
 import ChatScreen from "./chat/ChatScreen";
@@ -97,6 +107,9 @@ export default function ChatView(props: ChatViewProps) {
   const [membersOpen, setMembersOpen] = createSignal(false);
   const [groupAction, setGroupAction] = createSignal<GroupAction | null>(null);
   const [groupView, setGroupView] = createSignal<GroupView>("stream");
+  // The view the Canvas opened beside on a wide viewport, or the view Back
+  // returns to on a narrow one. Canvas itself never replaces this choice.
+  const [mainGroupView, setMainGroupView] = createSignal<GroupMainView>("stream");
   const [threadId, setThreadId] = createSignal<string | null>(null);
   const [summaries, setSummaries] = createSignal<ThreadSummary[]>([]);
   const [summariesLoading, setSummariesLoading] = createSignal(false);
@@ -116,6 +129,7 @@ export default function ChatView(props: ChatViewProps) {
   const [pinnedMessage, setPinnedMessage] = createSignal<string | null>(null);
   const [quotaStatus, setQuotaStatus] = createSignal<QuotaStatusResult | null>(null);
   const [dismissedQuotaKey, setDismissedQuotaKey] = createSignal<string | null>(null);
+  const canvasWide = createMediaQuery(COMPUTER_PANEL_MEDIA);
   let quotaGeneration = 0;
   let summaryGeneration = 0;
   let taskGeneration = 0;
@@ -304,13 +318,30 @@ export default function ChatView(props: ChatViewProps) {
   // the new object: only a different Group resets the view.
   let groupIdentity: string | null | undefined;
   createEffect(
-    () => [props.group?.id, props.conversationId, props.retiring === true] as const,
-    ([group, conversationId, retiring]) => {
+    () =>
+      [props.group?.id, props.conversationId, props.retiring === true, groupViewRequest()] as const,
+    ([group, conversationId, retiring, asked]) => {
       const known = groupIdentity;
       groupIdentity = group;
       const different = known !== group;
       if (different) {
-        setGroupView(group ? readGroupView(group) : "stream");
+        // A search result or another surface may have asked for a view by
+        // group and view directly. It wins over the stored preference and does
+        // not depend on that preference having reached localStorage.
+        const requested =
+          asked !== null && group !== undefined && asked.group === group ? asked.view : null;
+        const stored = requested ?? (group ? readGroupView(group) : "stream");
+        if (asked !== null) clearGroupViewRequest();
+        // Canvas is a view of its own, but a wide window still needs one of
+        // the three conversation views beside it; a stored Canvas opens over
+        // Stream until the reader picks another.
+        if (stored === "canvas") {
+          setMainGroupView("stream");
+          setGroupView("canvas");
+        } else {
+          setMainGroupView(stored);
+          setGroupView(stored);
+        }
         setPinnedMessage(null);
         setSummaries([]);
         setTasks([]);
@@ -348,6 +379,29 @@ export default function ChatView(props: ChatViewProps) {
       ] as const,
     ([group]) => {
       if (group) void loadThreads(group);
+    },
+  );
+
+  // A search result or another surface asks the open Group to show a view. The
+  // request lands here so the mounted Chat changes in place instead of waiting
+  // for the next mount to read the preference.
+  createEffect(
+    () => ({
+      asked: groupViewRequest(),
+      group: props.group?.id ?? null,
+      thread: untrack(() => threadId()),
+    }),
+    (asked) => {
+      if (asked.asked === null || asked.group === null || asked.asked.group !== asked.group) return;
+      clearGroupViewRequest();
+      if (asked.thread !== null) closeThread();
+      if (asked.asked.view === "canvas") {
+        // Keep the conversation view the reader already has beside the Canvas.
+        setGroupView("canvas");
+        return;
+      }
+      setMainGroupView(asked.asked.view);
+      setGroupView(asked.asked.view);
     },
   );
   createEffect(
@@ -557,6 +611,9 @@ export default function ChatView(props: ChatViewProps) {
   function openThread(thread: string) {
     if (threadId() === thread) return;
     if (currentOverlay !== null && currentOverlay.kind !== "thread") return;
+    // A Canvas occupies the wide right panel and the narrow whole surface; a
+    // Thread opened from the conversation takes that place instead.
+    if (groupView() === "canvas") chooseGroupView(mainGroupView());
     threadTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     if (currentOverlay?.kind === "thread") {
       currentOverlay = { kind: "thread", thread };
@@ -583,9 +640,16 @@ export default function ChatView(props: ChatViewProps) {
   function chooseGroupView(view: GroupView) {
     if (!props.group || view === groupView()) return;
     writeGroupView(props.group.id, view);
+    if (view !== "canvas") setMainGroupView(view);
     setGroupView(view);
     if (threadId() !== null) closeThread();
   }
+
+  // The conversation panel beside the Canvas on a wide viewport.
+  const shownGroupView = (): GroupMainView => {
+    const view = groupView();
+    return view === "canvas" ? mainGroupView() : view;
+  };
 
   function openGroupAction(action: GroupAction) {
     openOverlay({ kind: "group-action", action });
@@ -698,7 +762,7 @@ export default function ChatView(props: ChatViewProps) {
 
   return (
     <section
-      class={`chat${threadId() !== null ? " chat--thread" : ""}`}
+      class={`chat${threadId() !== null ? " chat--thread" : ""}${props.group && groupView() === "canvas" ? " chat--canvas" : ""}`}
       aria-label={
         props.group
           ? t("group.aria", { name: status.title() })
@@ -756,10 +820,10 @@ export default function ChatView(props: ChatViewProps) {
         </Show>
 
         <Show
-          when={props.group && groupView() === "threads" ? props.group : null}
+          when={props.group && shownGroupView() === "threads" ? props.group : null}
           fallback={
             <Show
-              when={props.group && groupView() === "board" ? props.group : null}
+              when={props.group && shownGroupView() === "board" ? props.group : null}
               fallback={
                 <Show when={props.group} fallback={<div class="chat__view">{streamContent()}</div>}>
                   <div
@@ -829,7 +893,7 @@ export default function ChatView(props: ChatViewProps) {
           )}
         </Show>
 
-        <Show when={groupView() !== "board"}>
+        <Show when={groupView() !== "board" && groupView() !== "canvas"}>
           <Show
             when={unavailable()}
             fallback={
@@ -842,6 +906,30 @@ export default function ChatView(props: ChatViewProps) {
           </Show>
         </Show>
       </div>
+
+      {/* The Canvas is the fourth Group view: a right panel beside the chosen
+          conversation view on a wide viewport, and the one surface below its
+          breakpoint, where its own head carries Back. */}
+      <Show when={props.group && groupView() === "canvas" ? props.group : null}>
+        {(group) => (
+          <div
+            class="chat__canvas-panel"
+            id="group-canvas-panel"
+            role="tabpanel"
+            aria-labelledby="group-view-canvas"
+          >
+            <GroupCanvas
+              group={group()}
+              account={props.account}
+              users={props.users}
+              bots={props.bots ?? []}
+              commands={props.commands}
+              wide={canvasWide()}
+              onClose={() => chooseGroupView(mainGroupView())}
+            />
+          </div>
+        )}
+      </Show>
 
       <Show when={openedThread()} keyed>
         {(thread) => (

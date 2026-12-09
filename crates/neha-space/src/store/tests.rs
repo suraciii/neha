@@ -312,6 +312,11 @@ fn draft(kind: EventKind) -> EventDraft {
             Author::User(user),
             serde_json::json!({"group": Id::new(), "board": null}),
         ),
+        EventKind::GroupCanvasSaved => EventDraft::new(
+            kind,
+            Author::User(user),
+            serde_json::json!({"group": Id::new(), "revision": 1, "content": "notes"}),
+        ),
         EventKind::TaskCreated => EventDraft::new(
             kind,
             Author::User(user),

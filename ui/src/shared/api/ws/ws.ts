@@ -149,6 +149,7 @@ const ARGUMENT_COMMAND_NAMES = [
   "board_delete",
   "board_show",
   "group_board_set",
+  "group_canvas_save",
   "file_list",
   "page_show",
   "page_library",

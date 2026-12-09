@@ -477,6 +477,8 @@ export function useView() {
     // the next test would find a fresh browser.
     flush(() => setTheme("system"));
     localStorage.removeItem(THEME_STORAGE_KEY);
+    // A test that stored a client preference starts the next test clean.
+    localStorage.clear();
     history.replaceState(null, "", "/");
     viewportListeners.clear();
     Object.defineProperty(window, "matchMedia", { writable: true, value: viewportQuery });

@@ -593,7 +593,7 @@ async fn group_search(
         return Ok(chat_group_refusal());
     }
     let live = live_seq(store).await?;
-    search_matches(
+    let answer = search_matches(
         store,
         state,
         scope,
@@ -608,7 +608,137 @@ async fn group_search(
             limit: call.limit,
         },
     )
-    .await
+    .await?;
+    // The Group's Canvas is part of the history a Bot may search: a hit is
+    // reported beside the Message matches, with the revision it read so the
+    // Bot can open or edit it without a second read.
+    let Some(canvas) = canvas_hit(state, scope, &call.terms) else {
+        return Ok(answer);
+    };
+    fit_canvas_hit(answer, canvas)
+}
+
+/// Adds one Canvas hit to a Group search answer within its byte budget.
+///
+/// The Message matches give way from the oldest end when the Canvas would
+/// push the whole document over one answer's budget, so the Canvas is never
+/// the reason a near-full search answers an error instead.
+fn fit_canvas_hit(answer: String, canvas: CanvasHit) -> Result<String, LoopError> {
+    let Ok(mut value) = serde_json::from_str::<serde_json::Value>(&answer) else {
+        // A refusal is not a document to enrich.
+        return Ok(answer);
+    };
+    let Some(object) = value.as_object_mut() else {
+        return Ok(answer);
+    };
+    object.insert(
+        "canvas".to_owned(),
+        serde_json::to_value(&canvas).map_err(|error| LoopError::Record(error.to_string()))?,
+    );
+    loop {
+        let text =
+            serde_json::to_string(&value).map_err(|error| LoopError::Record(error.to_string()))?;
+        if text.len() <= MAX_ANSWER_BYTES {
+            return Ok(text);
+        }
+        let Some(matches) = value
+            .get_mut("matches")
+            .and_then(serde_json::Value::as_array_mut)
+        else {
+            return Ok(text);
+        };
+        if matches.is_empty() {
+            return Ok(text);
+        }
+        matches.pop();
+        let next = matches.last().and_then(|entry| entry.get("seq")).cloned();
+        if let Some(object) = value.as_object_mut() {
+            object.insert("has_more".to_owned(), serde_json::Value::Bool(true));
+            object.insert(
+                "next_before_seq".to_owned(),
+                next.unwrap_or(serde_json::Value::Null),
+            );
+        }
+    }
+}
+
+/// One Canvas match beside a Group search's Message matches.
+#[derive(Serialize)]
+struct CanvasHit {
+    revision: u64,
+    updated_at: Timestamp,
+    updated_by: Author,
+    snippet: String,
+}
+
+/// Returns the Canvas hit for a Group search, when every word appears in it.
+fn canvas_hit(
+    state: crate::state::StateRef<'_>,
+    scope: &HistoryScope,
+    words: &[String],
+) -> Option<CanvasHit> {
+    let state = state.read().ok()?;
+    if access(&state, scope, None, true).is_err() {
+        return None;
+    }
+    let canvas = state.groups.get(&scope.chat)?.canvas.as_ref()?;
+    let terms: Vec<String> = words
+        .iter()
+        .map(|word| crate::search::fold_search_text(word))
+        .collect();
+    let folded = crate::search::fold_search_text(&canvas.content);
+    if !terms.iter().all(|term| folded.contains(term)) {
+        return None;
+    }
+    Some(CanvasHit {
+        revision: canvas.revision,
+        updated_at: canvas.updated_at,
+        updated_by: canvas.updated_by,
+        snippet: canvas_snippet(&canvas.content, &terms),
+    })
+}
+
+/// Returns one window of the Canvas around the first matched word.
+fn canvas_snippet(content: &str, terms: &[String]) -> String {
+    let (folded, offsets) = crate::search::fold_search_text_with_offsets(content);
+    let Some((at, len)) = terms
+        .iter()
+        .filter_map(|term| folded.find(term).map(|at| (at, term.len())))
+        .min_by_key(|(at, _)| *at)
+    else {
+        return preview(content, SNIPPET_CHARS);
+    };
+    let end_folded = at + len;
+    let first = offsets
+        .iter()
+        .enumerate()
+        .rev()
+        .find(|(_, byte)| **byte <= at)
+        .map_or(0, |(index, _)| index);
+    let last = offsets
+        .iter()
+        .enumerate()
+        .rev()
+        .find(|(_, byte)| **byte < end_folded)
+        .map_or(first, |(index, _)| index);
+    let characters: Vec<(usize, char)> = content.char_indices().collect();
+    let start = first.saturating_sub(SNIPPET_LEAD_CHARS);
+    let window = SNIPPET_CHARS.max(last + 1 - first + SNIPPET_LEAD_CHARS);
+    let end = (start + window).min(characters.len());
+    let start_byte = characters.get(start).map_or(0, |(byte, _)| *byte);
+    let end_byte = characters.get(end).map_or(content.len(), |(byte, _)| *byte);
+    let mut snippet = content[start_byte..end_byte]
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if start > 0 {
+        snippet.insert(0, '…');
+    }
+    if end < characters.len() {
+        snippet.push('…');
+    }
+
+    snippet
 }
 
 /// Reads the record's latest cursor, which a Group tool reads as it stands.
@@ -2361,6 +2491,118 @@ mod group_tests {
                 .unwrap()
                 .contains("release notes")
         );
+    }
+
+    #[tokio::test]
+    async fn a_group_search_reports_a_canvas_hit_until_access_closes() {
+        let space = group_space().await;
+        space
+            .projected
+            .append(crate::store::AppendRequest::new(
+                Id::new(),
+                "canvas".to_owned(),
+                vec![draft(
+                    EventKind::GroupCanvasSaved,
+                    Author::User(space.owner),
+                    json!({
+                        "group": space.group,
+                        "revision": 1,
+                        "content": "# Launch\n\nThe launch plan lives in the Canvas.",
+                    }),
+                )],
+            ))
+            .await
+            .unwrap();
+        let search = || {
+            MemoryCall::GroupSearch(GroupSearchCall {
+                terms: vec!["launch".to_owned()],
+                limit: 10,
+            })
+        };
+
+        let searched = ask(&space, search()).await;
+        assert_eq!(searched["canvas"]["revision"], 1);
+        assert_eq!(searched["canvas"]["updated_by"]["kind"], "user");
+        assert!(
+            searched["canvas"]["snippet"]
+                .as_str()
+                .unwrap()
+                .contains("launch")
+        );
+
+        space
+            .projected
+            .append(crate::store::AppendRequest::new(
+                Id::new(),
+                "revoke".to_owned(),
+                vec![draft(
+                    EventKind::GroupGrantRevoked,
+                    Author::User(space.owner),
+                    json!({
+                        "group": space.group,
+                        "principal": {"kind": "user", "id": space.member},
+                    }),
+                )],
+            ))
+            .await
+            .unwrap();
+        let refused = ask(&space, search()).await;
+        assert!(
+            refused.get("canvas").is_none(),
+            "a removed member reads no Canvas hit: {refused}"
+        );
+        assert!(
+            refused["text"]
+                .as_str()
+                .unwrap()
+                .contains("no longer read this Group")
+        );
+    }
+
+    #[test]
+    fn a_canvas_hit_keeps_the_group_search_answer_bounded() {
+        let matches: Vec<Value> = (0..8)
+            .map(|index| {
+                json!({
+                    "seq": index + 1,
+                    "message": Id::new(),
+                    "thread": Id::new(),
+                    "at": Timestamp::UNIX_EPOCH,
+                    "author_kind": "user",
+                    "author_name": "Ada",
+                    "snippet": "あ".repeat(1_500),
+                })
+            })
+            .collect();
+        let answer = json!({
+            "scope": "group",
+            "matches": matches,
+            "has_more": false,
+            "next_before_seq": null,
+        })
+        .to_string();
+        let canvas = CanvasHit {
+            revision: 3,
+            updated_at: Timestamp::UNIX_EPOCH,
+            updated_by: Author::User(Id::new()),
+            snippet: "あ".repeat(100),
+        };
+
+        let fitted = fit_canvas_hit(answer, canvas).unwrap();
+
+        assert!(
+            fitted.len() <= MAX_ANSWER_BYTES,
+            "the Canvas hit keeps the answer within its budget: {} bytes",
+            fitted.len()
+        );
+        let value: Value = serde_json::from_str(&fitted).unwrap();
+        assert_eq!(value["canvas"]["revision"], 3);
+        assert_eq!(value["has_more"], true);
+        assert!(
+            value["matches"].as_array().unwrap().len() < 8,
+            "the oldest matches give way"
+        );
+        assert!(value["next_before_seq"].is_number());
     }
 
     #[tokio::test]

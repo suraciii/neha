@@ -1185,6 +1185,8 @@ async fn a_group_question_notices_its_acting_member() {
             deleted_bots: Vec::new(),
             board_id: None,
             background: None,
+            canvas: None,
+            canvas_present: None,
         },
     );
     let (_directory, push) = push().await;
@@ -1400,6 +1402,8 @@ async fn group_audiences_follow_explicit_addresses_and_user_mentions() {
             deleted_bots: Vec::new(),
             board_id: None,
             background: None,
+            canvas: None,
+            canvas_present: None,
         },
     );
     let source = Id::new();
@@ -1700,6 +1704,8 @@ async fn projected_finish_keeps_its_thread_and_fails_closed_after_deletion() {
             deleted_bots: Vec::new(),
             board_id: None,
             background: None,
+            canvas: None,
+            canvas_present: None,
         },
     );
     let source_id = state.runs[&run].message;

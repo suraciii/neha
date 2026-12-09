@@ -19,6 +19,7 @@ import {
   openChat,
   openSettingsSurface,
   renderApp,
+  rosterRow,
   useView,
   type View,
 } from "@/test/view";
@@ -323,6 +324,178 @@ describe("the search surface", () => {
     expect(rows(view)[0]?.textContent).toContain("Scout (deleted)");
   });
 
+  it("names a Canvas result and opens it as the Group's Canvas view", async () => {
+    const group: Group = {
+      id: "g-canvas",
+      owner: "u1",
+      name: "Launch",
+      created: "2026-11-01T09:00:00.000Z",
+      members: [{ member: { kind: "user", id: "u1" } }],
+      status: "idle",
+      active_runs: [],
+      canvas: {
+        revision: 2,
+        content: "# Shared notes",
+        updated_at: "2026-11-02T09:00:00.000Z",
+        updated_by: { kind: "user", id: "u1" },
+      },
+    };
+    space.groups = [group];
+    space.searchAnswers.notes = {
+      groups: [
+        {
+          kind: "canvas",
+          more: false,
+          results: [
+            {
+              id: "g-canvas",
+              place: "g-canvas",
+              message: null,
+              title: "Launch",
+              snippet: "shared notes",
+              author: { kind: "user", id: "u1" },
+              acting: null,
+              at: "2026-11-02T09:00:00.000Z",
+            },
+          ],
+        },
+      ],
+    };
+    const view = await openChat();
+    await openSearch(view);
+    type(view, "notes");
+    await waitFor(() => expect(rows(view)).toHaveLength(1));
+    expect(headings(view)).toContain("Canvas");
+    const shown = rows(view)[0]?.textContent ?? "";
+    expect(shown).toContain("Launch");
+    expect(shown).toContain("in Launch");
+    expect(shown).toContain("Ada");
+    // The Canvas keeps its own mark rather than borrowing Messages' or Files'.
+    expect(rows(view)[0]?.querySelector("use")?.getAttribute("href")).toBe("/sprite.svg#i-book");
+
+    flush(() => fireEvent.click(rows(view)[0]!));
+    await waitFor(() => expect(view.container.querySelector(".group-canvas")).toBeTruthy());
+    expect(element(view, ".chat__name--group").textContent).toContain("Launch");
+    expect(view.container.querySelector(".search")).toBeNull();
+    // The result chooses the Group's Canvas view; the Chat reads the stored
+    // view as it mounts the Group.
+    expect(localStorage.getItem("neha.group_view.g-canvas")).toBe("canvas");
+    // The list entry carries no body: the panel reads it with group_show.
+    await waitFor(() =>
+      expect(view.container.querySelector(".group-canvas__read")?.textContent).toContain(
+        "Shared notes",
+      ),
+    );
+  });
+
+  it("opens the Canvas from a search result when storage refuses writes", async () => {
+    const original = Storage.prototype.setItem;
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (
+      this: Storage,
+      key: string,
+      value: string,
+    ) {
+      if (key.startsWith("neha.group_view.")) throw new Error("storage is full");
+      return original.call(this, key, value);
+    });
+    const group: Group = {
+      id: "g-canvas",
+      owner: "u1",
+      name: "Launch",
+      created: "2026-11-01T09:00:00.000Z",
+      members: [{ member: { kind: "user", id: "u1" } }],
+      status: "idle",
+      active_runs: [],
+      canvas: {
+        revision: 2,
+        content: "# Shared notes",
+        updated_at: "2026-11-02T09:00:00.000Z",
+        updated_by: { kind: "user", id: "u1" },
+      },
+    };
+    space.groups = [group];
+    space.searchAnswers.notes = {
+      groups: [
+        {
+          kind: "canvas",
+          more: false,
+          results: [
+            {
+              id: "g-canvas",
+              place: "g-canvas",
+              title: "Launch",
+              snippet: "shared notes",
+              author: { kind: "user", id: "u1" },
+              at: "2026-11-02T09:00:00.000Z",
+            },
+          ],
+        },
+      ],
+    };
+    const view = await openChat();
+    await openSearch(view);
+    type(view, "notes");
+    await waitFor(() => expect(rows(view)).toHaveLength(1));
+    flush(() => fireEvent.click(rows(view)[0]!));
+    // The in-memory request names the Group and view itself, so the Canvas
+    // opens even though the preference could not be stored.
+    await waitFor(() => expect(view.container.querySelector(".group-canvas")).toBeTruthy());
+    await waitFor(() =>
+      expect(view.container.querySelector(".group-canvas__read")?.textContent).toContain(
+        "Shared notes",
+      ),
+    );
+  });
+
+  it("opens the Canvas in place when the searched Group is already on screen", async () => {
+    const group: Group = {
+      id: "g-canvas",
+      owner: "u1",
+      name: "Launch",
+      created: "2026-11-01T09:00:00.000Z",
+      members: [{ member: { kind: "user", id: "u1" } }],
+      status: "idle",
+      active_runs: [],
+      canvas: {
+        revision: 2,
+        content: "# Shared notes",
+        updated_at: "2026-11-02T09:00:00.000Z",
+        updated_by: { kind: "user", id: "u1" },
+      },
+    };
+    space.groups = [group];
+    space.searchAnswers.notes = {
+      groups: [
+        {
+          kind: "canvas",
+          more: false,
+          results: [
+            {
+              id: "g-canvas",
+              place: "g-canvas",
+              title: "Launch",
+              snippet: "shared notes",
+              author: { kind: "user", id: "u1" },
+              at: "2026-11-02T09:00:00.000Z",
+            },
+          ],
+        },
+      ],
+    };
+    const view = await openChat();
+    flush(() => fireEvent.click(rosterRow(view, "Launch")));
+    await waitFor(() =>
+      expect(element(view, ".chat__name--group").textContent).toContain("Launch"),
+    );
+    expect(view.container.querySelector(".group-canvas")).toBeNull();
+
+    await openSearch(view);
+    type(view, "notes");
+    await waitFor(() => expect(rows(view)).toHaveLength(1));
+    flush(() => fireEvent.click(rows(view)[0]!));
+    await waitFor(() => expect(view.container.querySelector(".group-canvas")).toBeTruthy());
+  });
+
   it("keeps the query field at 16px on a narrow viewport, so iOS does not zoom", () => {
     // iOS zooms a focused field under 16px and leaves the page scrolled. The
     // stylesheet is where the rule lives, so the test reads the rule.
@@ -428,7 +601,7 @@ describe("the search surface", () => {
 
     const body = element(view, ".search__body");
     expect(body.querySelector(".search__hint")?.textContent).toBe(
-      "Messages · Files · Bots · Groups",
+      "Messages · Files · Bots · Groups · Canvas",
     );
     expect(rows(view)).toHaveLength(0);
 

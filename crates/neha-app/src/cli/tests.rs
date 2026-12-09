@@ -20,8 +20,8 @@ use super::{
 
 use super::board::{BoardCommand, TaskCommand};
 use super::chats::{
-    ChatCommand, GroupCommand, GroupGrantCommand, chat_list_row, chat_read_rows, group_read_rows,
-    group_thread_row, space_file_name,
+    ChatCommand, GroupCanvasCommand, GroupCommand, GroupGrantCommand, canvas_read_text,
+    chat_list_row, chat_read_rows, group_read_rows, group_thread_row, space_file_name,
 };
 
 use super::approvals::{
@@ -1622,6 +1622,16 @@ fn group_read_rows_name_a_page_deliverable() {
 }
 
 #[test]
+fn canvas_read_text_escapes_a_terminal_but_not_a_pipe() {
+    let content = "# Plan\n\tdeliver\u{7}";
+    assert_eq!(
+        canvas_read_text(content, true),
+        "# Plan\n\tdeliver\\u{0007}"
+    );
+    assert_eq!(canvas_read_text(content, false), content);
+}
+
+#[test]
 fn task_board_and_grant_commands_parse() {
     let group = Id::new();
     let bot = Id::new();
@@ -1739,6 +1749,76 @@ fn group_files_and_end_commands_parse() {
         };
         assert_eq!(shown, group);
     }
+}
+
+#[test]
+fn group_canvas_commands_parse_their_group_file_and_revision() {
+    let group = Id::new();
+    let command = parse(&["group", "canvas", "read", &group.to_string(), "--json"]);
+    let Top::Group {
+        command:
+            GroupCommand::Canvas {
+                command: GroupCanvasCommand::Read { group: shown, json },
+            },
+    } = command
+    else {
+        panic!("expected group canvas read");
+    };
+    assert_eq!(shown, group);
+    assert!(json);
+
+    let command = parse(&[
+        "group",
+        "canvas",
+        "write",
+        &group.to_string(),
+        "--file",
+        "canvas.md",
+        "--expected-revision",
+        "3",
+    ]);
+    let Top::Group {
+        command:
+            GroupCommand::Canvas {
+                command:
+                    GroupCanvasCommand::Write {
+                        group: shown,
+                        file,
+                        expected_revision,
+                    },
+            },
+    } = command
+    else {
+        panic!("expected group canvas write");
+    };
+    assert_eq!(shown, group);
+    assert_eq!(file, std::path::PathBuf::from("canvas.md"));
+    assert_eq!(expected_revision, Some(3));
+
+    let command = parse(&[
+        "group",
+        "canvas",
+        "write",
+        &group.to_string(),
+        "--file",
+        "canvas.md",
+    ]);
+    let Top::Group {
+        command:
+            GroupCommand::Canvas {
+                command:
+                    GroupCanvasCommand::Write {
+                        expected_revision, ..
+                    },
+            },
+    } = command
+    else {
+        panic!("expected group canvas write");
+    };
+    assert_eq!(
+        expected_revision, None,
+        "the write reads the current revision when none is named"
+    );
 }
 
 #[test]

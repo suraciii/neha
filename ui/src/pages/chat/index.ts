@@ -2,6 +2,7 @@
 
 export { DEFAULT_CARD_CSP, MAX_CARD_BYTES } from "./model/cards";
 export { computerLabel } from "./model/computer";
+export { requestGroupView } from "./model/groupView";
 export { liveRetained } from "./model/reads";
 export { ended } from "./model/runs";
 export { createChatRuntime } from "./model/runtime";

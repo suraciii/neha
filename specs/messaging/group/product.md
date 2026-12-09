@@ -44,6 +44,14 @@ A Bot in a Group MAY read the Group's other Threads and search its history throu
 
 A Group tool reads the latest record when it runs and never another Group. An answer enters the Bot's context as data, and losing `Read` ends access on the next call.
 
+## Canvas
+
+A Group has one Canvas: a Markdown document of at most 64 KiB for shared goals, specifications, links, and live notes. Every Group reader reads it, and the Group's Bots and Users with `Post` or `Manage` write it.
+
+Every write names the revision it read. A write whose revision is stale is refused with the current revision and last writer, and nothing is overwritten silently.
+
+A Subagent reads the Canvas and never edits it. Search covers its text, and an attached Board shares the Group's Canvas.
+
 ## Addressing
 
 A Message names its recipients by principal id. The client's picker sends resolved ids.

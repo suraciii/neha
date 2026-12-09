@@ -14,7 +14,7 @@ import { holdFocusIn } from "@/shared/lib/focusTrap";
 import { dayLabel, timeOfDay } from "@/shared/lib/format";
 import { openShortcutLayer } from "@/shared/lib/shortcuts";
 import BotAvatar from "@/shared/ui/BotAvatar";
-import Icon from "@/shared/ui/Icon";
+import Icon, { type IconName } from "@/shared/ui/Icon";
 import "./SearchDialog.css";
 
 // How long the surface waits after a keystroke before it asks the Space.
@@ -42,6 +42,7 @@ const KIND_LABELS: Record<SearchKind, MessageKey> = {
   file: "search.kind.file",
   bot: "search.kind.bot",
   group: "search.kind.group",
+  canvas: "search.kind.canvas",
 };
 
 // The Space may group a result under a kind this build does not label. The
@@ -204,7 +205,7 @@ export default function SearchDialog(props: SearchDialogProps) {
   // What one row says about where it is, who wrote it, and when.
   function meta(kind: SearchKind, result: SearchResult): string {
     const parts: string[] = [];
-    if (kind === "message" || kind === "file") {
+    if (kind === "message" || kind === "file" || kind === "canvas") {
       const place = placeName(result.place);
       if (place !== null) parts.push(t("search.result.in", { place }));
       const author = authorName(result.author);
@@ -229,6 +230,16 @@ export default function SearchDialog(props: SearchDialogProps) {
     // The kind arrives from the Space: a newer Space may name a kind this
     // build does not know, and the label falls back to the neutral word.
     return t(Object.hasOwn(KIND_LABELS, kind) ? KIND_LABELS[kind] : NEUTRAL_KIND);
+  }
+
+  function kindIcon(kind: SearchKind): IconName {
+    // Every labelled kind keeps its own mark; a kind this build does not know
+    // stays the neutral dot rather than borrowing another kind's icon.
+    if (kind === "file") return "file";
+    if (kind === "group") return "users";
+    if (kind === "canvas") return "book";
+    if (kind === "message" || kind === "bot") return "message";
+    return "dot";
   }
 
   function groupsWithMatches(): SearchResults["groups"] {
@@ -346,7 +357,7 @@ export default function SearchDialog(props: SearchDialogProps) {
           <Show when={!error() && !loading() && answer() === null && query().trim() === ""}>
             <p class="search__state search__state-text search__hint">
               {t("search.kind.message")} · {t("search.kind.file")} · {t("search.kind.bot")} ·{" "}
-              {t("search.kind.group")}
+              {t("search.kind.group")} · {t("search.kind.canvas")}
             </p>
           </Show>
           <Show when={error()}>
@@ -391,20 +402,7 @@ export default function SearchDialog(props: SearchDialogProps) {
                               <span class="search__row-head">
                                 <Show
                                   when={group.kind === "bot" ? result.title : null}
-                                  fallback={
-                                    <Icon
-                                      name={
-                                        group.kind === "file"
-                                          ? "file"
-                                          : group.kind === "group"
-                                            ? "users"
-                                            : group.kind === "message" || group.kind === "bot"
-                                              ? "message"
-                                              : "dot"
-                                      }
-                                      size="sm"
-                                    />
-                                  }
+                                  fallback={<Icon name={kindIcon(group.kind)} size="sm" />}
                                 >
                                   {(name) => {
                                     const known = () =>

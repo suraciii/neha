@@ -168,6 +168,34 @@ pub(super) enum GroupCommand {
         #[arg(long)]
         limit: Option<usize>,
     },
+    /// Read or write the Group's shared Markdown Canvas.
+    Canvas {
+        #[command(subcommand)]
+        command: GroupCanvasCommand,
+    },
+}
+
+#[derive(Subcommand)]
+pub(super) enum GroupCanvasCommand {
+    /// Print the Group's Canvas.
+    Read {
+        /// The Group identifier.
+        group: Id,
+        /// Print the Canvas as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Save a file as the Group's Canvas.
+    Write {
+        /// The Group identifier.
+        group: Id,
+        /// The Markdown file to save.
+        #[arg(long)]
+        file: std::path::PathBuf,
+        /// The revision you read; defaults to the current one.
+        #[arg(long)]
+        expected_revision: Option<u64>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1090,6 +1118,59 @@ pub(super) async fn group(command: GroupCommand) -> Result<()> {
                 }
             }
         }
+        GroupCommand::Canvas { command } => match command {
+            GroupCanvasCommand::Read { group, json } => {
+                let shown = client::command(&credential, CommandCall::GroupShow { group }).await?;
+                let canvas = &shown["canvas"];
+                if json {
+                    // An unsaved Canvas reads as the empty first revision the
+                    // write command expects.
+                    let canvas = if canvas.is_null() {
+                        serde_json::json!({"revision": 0, "content": ""})
+                    } else {
+                        canvas.clone()
+                    };
+                    println!("{}", serde_json::to_string(&canvas)?);
+                } else if let Some(content) = canvas["content"].as_str() {
+                    // A terminal escapes member-controlled Markdown; a pipe
+                    // receives the bytes unchanged so a User can save or
+                    // process the document. An empty Canvas prints nothing.
+                    print!(
+                        "{}",
+                        canvas_read_text(content, std::io::stdout().is_terminal())
+                    );
+                }
+            }
+            GroupCanvasCommand::Write {
+                group,
+                file,
+                expected_revision,
+            } => {
+                let content = std::fs::read_to_string(&file)
+                    .with_context(|| format!("cannot read {}", file.display()))?;
+                let expected_revision = match expected_revision {
+                    Some(revision) => revision,
+                    None => {
+                        let shown =
+                            client::command(&credential, CommandCall::GroupShow { group }).await?;
+                        shown["canvas"]["revision"].as_u64().unwrap_or(0)
+                    }
+                };
+                let result = client::command(
+                    &credential,
+                    CommandCall::GroupCanvasSave {
+                        group,
+                        expected_revision,
+                        content,
+                    },
+                )
+                .await?;
+                let revision = result["revision"]
+                    .as_u64()
+                    .context("no Canvas revision in the answer")?;
+                println!("Saved Canvas at revision {revision}.");
+            }
+        },
     }
 
     Ok(())
@@ -1178,6 +1259,30 @@ pub(super) fn chat_read_rows(result: &Value) -> Result<Vec<String>> {
 /// cannot change the terminal's state.
 pub(super) fn group_read_rows(result: &Value) -> Result<Vec<String>> {
     read_rows(result, true)
+}
+
+/// The text `neha group canvas read` prints for one Canvas.
+///
+/// A terminal escapes the control characters that could change its state but
+/// keeps Markdown's line breaks and tabs; a pipe receives the bytes unchanged
+/// so a User can save or process the document.
+pub(super) fn canvas_read_text(content: &str, terminal: bool) -> String {
+    if !terminal {
+        return content.to_owned();
+    }
+    let mut text = String::with_capacity(content.len());
+    for character in content.chars() {
+        match character {
+            '\n' | '\t' => text.push(character),
+            control if control.is_control() => {
+                use std::fmt::Write as _;
+                let _ = write!(text, "\\u{{{:04x}}}", control as u32);
+            }
+            other => text.push(other),
+        }
+    }
+
+    text
 }
 
 /// Formats one read answer, escaping the fields a User or a Bot wrote when the

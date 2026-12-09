@@ -979,6 +979,7 @@ pub(crate) async fn offered_tools(
             tool.name != neha_loop::tools::THREAD_REPLY
                 && !neha_loop::tools::is_task(&tool.name)
                 && !neha_loop::tools::GROUP_NAMES.contains(&tool.name.as_str())
+                && !neha_loop::tools::CANVAS_NAMES.contains(&tool.name.as_str())
         });
     }
     offered
@@ -1003,7 +1004,8 @@ pub(crate) fn offer_subagent_tools(
             | neha_loop::tools::REMEMBER
             | neha_loop::tools::FORGET
             | neha_loop::tools::REQUEST_CREDENTIAL
-            | neha_loop::tools::FORGET_CREDENTIAL => false,
+            | neha_loop::tools::FORGET_CREDENTIAL
+            | neha_loop::tools::CANVAS_EDIT => false,
             name => {
                 !neha_loop::tools::is_screen(name)
                     && !neha_loop::tools::is_standing_work(name)
@@ -1054,5 +1056,47 @@ impl RunMcpCapabilities for CommandMcp<'_> {
             acting,
             server,
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use neha::id::Id;
+
+    use super::{McpCatalog, OfferedTools, offer_subagent_tools};
+
+    /// The tools a full offer starts with: every built-in the loop declares.
+    fn offered() -> OfferedTools {
+        OfferedTools {
+            tools: neha_loop::tools::specs(),
+            skills: String::new(),
+            mcp: McpCatalog::default(),
+        }
+    }
+
+    fn names(offered: &OfferedTools) -> Vec<&str> {
+        offered
+            .tools
+            .iter()
+            .map(|tool| tool.name.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn a_subagent_reads_the_canvas_but_is_never_offered_the_edit() {
+        let mut tools = offered();
+        offer_subagent_tools(&mut tools, Some(Id::new()), neha::record::RunOrigin::User);
+
+        let names = names(&tools);
+        assert!(
+            names.contains(&neha_loop::tools::CANVAS_READ),
+            "a Subagent reads the Canvas"
+        );
+        assert!(
+            !names.contains(&neha_loop::tools::CANVAS_EDIT),
+            "a Subagent never edits the Canvas"
+        );
+        assert!(names.contains(&neha_loop::tools::GROUP_READ));
+        assert!(names.contains(&neha_loop::tools::GROUP_SEARCH));
     }
 }

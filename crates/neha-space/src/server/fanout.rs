@@ -466,6 +466,7 @@ pub(crate) fn candidate_accounts_with_routing(
         | EventKind::GroupBotSubscriptionSet
         | EventKind::GroupStateChanged
         | EventKind::GroupBoardSet
+        | EventKind::GroupCanvasSaved
         | EventKind::TaskCreated
         | EventKind::TaskUpdated
         | EventKind::TaskStateChanged

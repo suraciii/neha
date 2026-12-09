@@ -335,13 +335,19 @@ The New menu's **New Group** opens a sheet that asks for a name, User and Bot me
 
 A Group header names the Group and shows its view switch, member pictures, and state. Selecting the members control opens a sheet with User and Bot Grants, the `Everyone` role, and each Bot's subscription. The Group Owner and Users with `Manage` change Grants; a Bot's owner can remove its Bot.
 
-A Group has three views: `Stream`, `Threads`, and `Board`. The client remembers the selected view for each Group in this browser. The default is `Stream`, and the choice creates no Record.
+A Group has four views: `Stream`, `Threads`, `Board`, and `Canvas`. The client remembers the selected view for each Group in this browser. The default is `Stream`, and the choice creates no Record.
 
 In `Stream`, the composer starts a new Thread and its placeholder says `Start a new thread…`. Each Root card shows the latest Reply preview and a reply count such as `N replies`.
 
 On a viewport 1280 CSS pixels or wider, sending a top-level Message opens that Thread in the right panel and moves focus there. On a viewport 900 CSS pixels or narrower, a Thread opens as a single pushed surface with Back.
 
 `Threads` lists active Threads by latest activity and offers a new-Thread composer. `Board` shows the attached Board's Tasks by state. Every view opens the same `ThreadView`.
+
+`Canvas` shows the Group's shared Markdown document with its revision and last writer. Users with `Post` or `Manage`, and the Group's Bots, edit it; every reader reads it.
+
+On a viewport 1280 CSS pixels or wider the Canvas opens in the right panel beside the selected `Stream`, `Threads`, or `Board` view. On a narrower viewport it is one pushed surface with Back.
+
+A save uses the revision the reader saw. A conflict says the Canvas changed and offers a reload; the client never overwrites the newer text silently.
 
 The Group composer uses the Chat's pill and can attach a File. Its mention picker selects Users, Bots, or every explicitly added Bot and sends resolved principal ids. In a public Group, the User picker can name any User of the Space.
 

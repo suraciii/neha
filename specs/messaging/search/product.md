@@ -17,6 +17,7 @@ Owned by [messaging](../product.md). Search depends on [Message](../message/prod
 | File | Its name | The Message carrying it |
 | Bot | Its name, among the Bots the User can use | Its Chat with the User |
 | Group | Its name | The Group |
+| Canvas | Its text, in the Groups the User can read | The Group's Canvas |
 
 A User's own Chats and the Groups they can read are searched. Another User's Chats, deleted content, the Vault, and a Bot's memory are never searched.
 

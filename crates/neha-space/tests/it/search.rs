@@ -26,6 +26,8 @@ struct Seeded {
     eve: Account,
     scout: Id,
     scout_chat: Id,
+    /// Ada's private Group, whose Canvas carries the word "harbor".
+    group: Id,
 }
 
 async fn seeded() -> Seeded {
@@ -67,6 +69,7 @@ async fn seeded() -> Seeded {
     let eve_message = Id::new();
     let report = Id::new();
     let carrier = Id::new();
+    let group = Id::new();
     let drafts = vec![
         EventDraft::new(
             EventKind::UserJoined,
@@ -161,6 +164,20 @@ async fn seeded() -> Seeded {
                 "file": report,
             }),
         ),
+        EventDraft::new(
+            EventKind::GroupCreated,
+            Author::User(ada),
+            json!({"group": group, "owner": ada, "name": "Operations"}),
+        ),
+        EventDraft::new(
+            EventKind::GroupCanvasSaved,
+            Author::User(ada),
+            json!({
+                "group": group,
+                "revision": 1,
+                "content": "The harbor release review is on Friday.",
+            }),
+        ),
     ];
     running
         .append_for_test(AppendRequest::new(Id::new(), "search-seed", drafts))
@@ -174,6 +191,7 @@ async fn seeded() -> Seeded {
         eve: account(eve, "Eve", Role::Member),
         scout,
         scout_chat,
+        group,
     }
 }
 
@@ -368,6 +386,111 @@ async fn a_search_narrows_widens_and_refuses() {
     };
     let refused = search(&seeded, &seeded.ada, empty).await;
     assert!(refused.is_err(), "a search needs words to look for");
+
+    seeded.running.shutdown().await;
+    drop(seeded.directory);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_search_matches_a_readable_groups_canvas() {
+    let seeded = seeded().await;
+    let canvas_query = Search {
+        query: "harbor".to_owned(),
+        ..query()
+    };
+
+    // A member reads the words in the live document, newest first.
+    let answer = search(&seeded, &seeded.ada, canvas_query.clone())
+        .await
+        .unwrap();
+    let found = group(&answer, SearchKind::Canvas).expect("Ada's Group Canvas matches");
+    assert_eq!(found.results.len(), 1);
+    let row = &found.results[0];
+    assert_eq!((row.id, row.place), (seeded.group, Some(seeded.group)));
+    assert_eq!(row.title.as_deref(), Some("Operations"));
+    assert!(
+        row.snippet.as_deref().unwrap().contains("harbor"),
+        "{row:?}"
+    );
+    assert_eq!(row.author, Some(Author::User(seeded.ada.id)));
+    assert!(row.at.is_some());
+    assert!(row.message.is_none());
+
+    // Narrowing to the Group keeps its Canvas; narrowing elsewhere or to
+    // Files alone names no Canvas.
+    let scoped = Search {
+        chat: Some(seeded.group),
+        ..canvas_query.clone()
+    };
+    assert!(
+        group(
+            &search(&seeded, &seeded.ada, scoped).await.unwrap(),
+            SearchKind::Canvas
+        )
+        .is_some()
+    );
+    let elsewhere = Search {
+        chat: Some(seeded.scout_chat),
+        ..canvas_query.clone()
+    };
+    assert!(
+        group(
+            &search(&seeded, &seeded.ada, elsewhere).await.unwrap(),
+            SearchKind::Canvas
+        )
+        .is_none()
+    );
+    let files = Search {
+        file: true,
+        ..canvas_query.clone()
+    };
+    assert!(
+        group(
+            &search(&seeded, &seeded.ada, files).await.unwrap(),
+            SearchKind::Canvas
+        )
+        .is_none(),
+        "a File-only search names no Canvas"
+    );
+
+    // A non-member reads nothing.
+    assert!(
+        group(
+            &search(&seeded, &seeded.eve, canvas_query.clone())
+                .await
+                .unwrap(),
+            SearchKind::Canvas
+        )
+        .is_none(),
+        "another User's Group Canvas is never returned"
+    );
+
+    // A deleted Group takes its Canvas out of the search with it.
+    seeded
+        .running
+        .append_for_test(AppendRequest::new(
+            Id::new(),
+            "search-canvas-delete",
+            vec![EventDraft::new(
+                EventKind::GroupDeleted,
+                Author::User(seeded.ada.id),
+                json!({
+                    "group": seeded.group,
+                    "deleted_by": seeded.ada.id,
+                    "members": [seeded.ada.id],
+                }),
+            )],
+        ))
+        .await
+        .unwrap();
+    assert!(
+        group(
+            &search(&seeded, &seeded.ada, canvas_query).await.unwrap(),
+            SearchKind::Canvas
+        )
+        .is_none(),
+        "a deleted Group's Canvas is not searchable"
+    );
 
     seeded.running.shutdown().await;
     drop(seeded.directory);

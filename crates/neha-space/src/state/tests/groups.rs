@@ -204,3 +204,60 @@ fn revoking_a_user_grant_keeps_work_when_everyone_still_posts() {
     );
     assert!(state.standing_work[&work].next_due.is_some());
 }
+
+#[test]
+fn a_group_canvas_saves_in_order_and_old_groups_read_it_as_absent() {
+    let mut state = State::default();
+    let owner = Id::new();
+    a_user(&mut state, owner, 1);
+    let group = Id::new();
+    state
+        .apply(&event(
+            EventKind::GroupCreated,
+            Author::User(owner),
+            serde_json::json!({"group": group, "owner": owner, "name": "Team"}),
+            2,
+        ))
+        .unwrap();
+    assert_eq!(state.groups[&group].canvas, None);
+    // A Group written before the Canvas existed carries no field, and a
+    // reader of this version reads the same absence back.
+    let stored = serde_json::to_value(&state.groups[&group]).unwrap();
+    assert!(stored.get("canvas").is_none(), "{stored}");
+    let old: crate::state::GroupView = serde_json::from_value(stored).unwrap();
+    assert_eq!(old.canvas, None);
+
+    let save = |revision: u64, content: &str, seq: i64| {
+        event(
+            EventKind::GroupCanvasSaved,
+            Author::User(owner),
+            serde_json::json!({"group": group, "revision": revision, "content": content}),
+            seq,
+        )
+    };
+    state.apply(&save(1, "## Goals", 3)).unwrap();
+    let canvas = state.groups[&group].canvas.as_ref().unwrap();
+    assert_eq!(canvas.revision, 1);
+    assert_eq!(canvas.content, "## Goals");
+    assert_eq!(canvas.updated_by, Author::User(owner));
+    assert_eq!(canvas.updated_at, neha::time::Timestamp::UNIX_EPOCH);
+    let stored = serde_json::to_value(&state.groups[&group]).unwrap();
+    assert_eq!(stored["canvas"]["revision"], 1);
+    assert_eq!(stored["canvas"]["content"], "## Goals");
+
+    state.apply(&save(2, "## Goals\n\n- ship", 4)).unwrap();
+    assert_eq!(state.groups[&group].canvas.as_ref().unwrap().revision, 2);
+
+    // A save that is not the next revision would overwrite a concurrent
+    // writer, so the projection refuses it and keeps what it holds.
+    assert!(state.apply(&save(2, "stale", 5)).is_err());
+    assert!(state.apply(&save(4, "ahead", 6)).is_err());
+    let canvas = state.groups[&group].canvas.as_ref().unwrap();
+    assert_eq!(canvas.revision, 2);
+    assert_eq!(canvas.content, "## Goals\n\n- ship");
+
+    // Clearing is a save like any other: the empty Canvas keeps its revision.
+    state.apply(&save(3, "", 7)).unwrap();
+    let canvas = state.groups[&group].canvas.as_ref().unwrap();
+    assert_eq!((canvas.revision, canvas.content.as_str()), (3, ""));
+}

@@ -7,18 +7,20 @@ use crate::schema;
 /// The entity/projection writer manifest. Bump this whenever the entity kind
 /// catalog, DTO layout, or fifteen-table writer contract changes.
 ///
-/// Version 8 adds `ActiveRunDto::last_activity` and
-/// `QuestionDto::answer_app_context*` to the `space_entities` DTO layout so
+/// Version 9 adds `GroupDto.canvas` on top of version 8, which adds
+/// `ActiveRunDto::last_activity` and `QuestionDto::answer_app_context*` so an
 /// entities-only cold open restores active Run staleness clocks and Question
-/// answer app contexts identically to full replay. Upgraded Spaces holding
-/// version 7 or earlier rebuild projections once from seq0 before serving.
+/// answer app contexts identically to full replay. Version 7 removed
+/// `EntityKindName::RemovedMcp` (`removed_mcp`) from the entity kind catalog.
+/// Upgraded Spaces holding version 8 or earlier rebuild projections once from
+/// seq0 so every Group carries its Canvas before serving.
 ///
 /// The manifest is a writer contract, not a rollout phase: a Space starts with
-/// version 8 as soon as its schema 38 expansion includes every additive
+/// version 9 as soon as its schema 38 expansion includes every additive
 /// projection table. The v38 contract phase is separate and does not gate
-/// startup. An N-1 writer that meets version 8 refuses its own append and
+/// startup. An N-1 writer that meets version 9 refuses its own append and
 /// rebuilds from seq0, so a rolling restart after `--expand` is sufficient.
-pub(crate) const HOT_STATE_MANIFEST_VERSION: &str = "8";
+pub(crate) const HOT_STATE_MANIFEST_VERSION: &str = "9";
 
 /// The greatest authority schema version understood by the v37/1 writer.
 pub(crate) const MAX_AUTHORITY_KIND_VERSION: i64 = 36;

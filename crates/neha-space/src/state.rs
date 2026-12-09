@@ -800,6 +800,28 @@ pub struct GroupView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub background: Option<Vec<SubagentView>>,
+    /// The Group's shared Markdown Canvas, once one was saved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub canvas: Option<CanvasView>,
+    /// Whether a non-empty Canvas exists, for a list that carries no body.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub canvas_present: Option<bool>,
+}
+
+/// A Group's shared Markdown Canvas.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "state.ts")]
+pub struct CanvasView {
+    /// The revision the Canvas was saved as; it starts at 1.
+    pub revision: u64,
+    /// The Markdown content; an empty string is a cleared Canvas.
+    pub content: String,
+    /// When the save was recorded.
+    pub updated_at: Timestamp,
+    /// Who saved it.
+    pub updated_by: Author,
 }
 
 impl GroupView {
@@ -2544,6 +2566,7 @@ pub(crate) fn apply_event<S: StateAccess>(state: &mut S, event: &Event) -> Resul
             EventData::GroupDeleted(data) => groups::apply_deleted(state, event, data)?,
             EventData::GroupStateChanged(_) => {}
             EventData::GroupBoardSet(data) => board::apply_group_board_set(state, event, data)?,
+            EventData::GroupCanvasSaved(data) => groups::apply_canvas_saved(state, event, data)?,
             EventData::TaskCreated(data) => board::apply_created(state, event, data)?,
             EventData::TaskUpdated(data) => board::apply_updated(state, event, data)?,
             EventData::TaskStateChanged(data) => board::apply_state_changed(state, event, data)?,
