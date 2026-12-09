@@ -1341,7 +1341,15 @@ async fn seed_history<F: ContractFixture>() -> (ContractStores, HistoryContract)
     let owner = Id::new();
     let bot = Id::new();
     let group = Id::new();
-    let (one, two, three, four, five) = (Id::new(), Id::new(), Id::new(), Id::new(), Id::new());
+    let other_group = Id::new();
+    let (one, two, three, four, five, decoy) = (
+        Id::new(),
+        Id::new(),
+        Id::new(),
+        Id::new(),
+        Id::new(),
+        Id::new(),
+    );
     fixture
         .store
         .append(
@@ -1358,6 +1366,11 @@ async fn seed_history<F: ContractFixture>() -> (ContractStores, HistoryContract)
                         EventKind::GroupCreated,
                         Author::User(owner),
                         json!({"group": group, "owner": owner, "name": "History"}),
+                    ),
+                    EventDraft::new(
+                        EventKind::GroupCreated,
+                        Author::User(owner),
+                        json!({"group": other_group, "owner": owner, "name": "Other"}),
                     ),
                 ],
             )
@@ -1414,7 +1427,7 @@ async fn seed_history<F: ContractFixture>() -> (ContractStores, HistoryContract)
         EventDraft::new(
             EventKind::MessageAdded,
             Author::User(owner),
-            json!({"message": four, "chat": group, "text": "mocha instead"}),
+            json!({"message": four, "chat": group, "text": r#"mocha 100%_raw\path "quoted" 部署中"#}),
         ),
         history_at(40),
     )
@@ -1429,6 +1442,19 @@ async fn seed_history<F: ContractFixture>() -> (ContractStores, HistoryContract)
         )
         .acting(owner),
         history_at(50),
+    )
+    .await;
+    // Matching words in another Conversation must never leak into search,
+    // window, or Thread-activity queries on either backend.
+    let _other_message = append_history_message(
+        &fixture.store,
+        "history:message:other",
+        EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(owner),
+            json!({"message": decoy, "chat": other_group, "text": "Blue latte elsewhere"}),
+        ),
+        history_at(60),
     )
     .await;
     fixture.store.rebuild_projections().await.unwrap();
@@ -1447,7 +1473,7 @@ async fn seed_history<F: ContractFixture>() -> (ContractStores, HistoryContract)
     )
 }
 
-/// Returns one Group's Thread activity at one cursor, newest last.
+/// Returns one Group's Thread activity at one cursor (order unspecified).
 async fn group_activity(store: &Store, group: Id, max_seq: Seq) -> Vec<(Id, Seq, u32)> {
     store
         .reader()
@@ -1465,6 +1491,7 @@ async fn history_search_matches_a_file_name_on_its_carrier<F: ContractFixture>()
     let fixture = F::open().await;
     let owner = Id::new();
     let group = Id::new();
+    let other_group = Id::new();
     let file = Id::new();
     let one = Id::new();
     let two = Id::new();
@@ -1485,6 +1512,11 @@ async fn history_search_matches_a_file_name_on_its_carrier<F: ContractFixture>()
                         EventKind::GroupCreated,
                         Author::User(owner),
                         json!({"group": group, "owner": owner, "name": "Files"}),
+                    ),
+                    EventDraft::new(
+                        EventKind::GroupCreated,
+                        Author::User(owner),
+                        json!({"group": other_group, "owner": owner, "name": "OtherFiles"}),
                     ),
                 ],
             )
@@ -1548,6 +1580,31 @@ async fn history_search_matches_a_file_name_on_its_carrier<F: ContractFixture>()
         history_at(40),
     )
     .await;
+    // Reusing the same File id in another Conversation overwrites single-key
+    // `proj_files` but must leave `proj_file_scopes` intact for `group`.
+    fixture
+        .store
+        .append(
+            AppendRequest::new(
+                Id::new(),
+                "history:file:reused",
+                vec![EventDraft::new(
+                    EventKind::FileAdded,
+                    Author::User(owner),
+                    json!({
+                        "file": file,
+                        "chat": other_group,
+                        "name": "unrelated.txt",
+                        "media_type": "text/plain",
+                        "size": 12,
+                        "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+                    }),
+                )],
+            )
+            .with_at(history_at(45)),
+        )
+        .await
+        .unwrap();
     fixture.store.rebuild_projections().await.unwrap();
     let max = fixture.store.last_seq().await.unwrap();
 
@@ -1558,6 +1615,10 @@ async fn history_search_matches_a_file_name_on_its_carrier<F: ContractFixture>()
         search_history(&fixture.store, request).await,
         [message_three, message_two]
     );
+    // Cross-field splits (one word only in text, one only in filename) do not
+    // match on either backend.
+    let request = history_search(group, max, &["attachment", "notes"]);
+    assert!(search_history(&fixture.store, request).await.is_empty());
     // The carrier answers with its File so the Model can name it.
     let matches = fixture
         .store
@@ -1720,6 +1781,21 @@ async fn history_search_holds_every_word_author_time_and_cursor<F: ContractFixtu
         search_history(&fixture.store, request).await,
         [history.message_three, history.message_two]
     );
+    // LIKE wildcards, backslashes, quotes, and 3-char CJK trigrams match
+    // literally on both SQLite FTS5 and PostgreSQL.
+    let request = history_search(chat, max, &[r#"100%_raw\path"#, r#""quoted""#, "部署中"]);
+    assert_eq!(
+        search_history(&fixture.store, request).await,
+        [history.message_four]
+    );
+    // Unescaped `%` or `_` would match "blue" in message_one/two/five.
+    for literal in ["bl%e", "bl_e"] {
+        let request = history_search(chat, max, &[literal]);
+        assert!(
+            search_history(&fixture.store, request).await.is_empty(),
+            "literal wildcard {literal:?} must not match as a LIKE pattern"
+        );
+    }
 
     // One writer kind at a time.
     let mut request = history_search(chat, max, &["blue"]);

@@ -104,7 +104,7 @@ A Bot has two read-only tools for the Messages it can read:
 
 | Tool | What it does |
 | --- | --- |
-| `search_history` | Finds earlier Messages that hold every word of a query; a File's name counts too. It can narrow the search to one Group Thread, one author, a time range, or a Message cursor. With no query and no author, it lists the Group's recent Threads or the Chat's recent Messages. |
+| `search_history` | Finds earlier Messages that hold every word of a query; a File's name counts too. It can narrow the search to one Group Thread, one author, a time range, or a Message cursor. With no query, no Thread, and no author, it lists the Group's recent Threads or the Chat's recent Messages. |
 | `read_history` | Reads a window of Messages around, after, or before a cursor, in the Chat or in one Group Thread. With a tool call's id from this Run, it reads back that result's original text, and `offset` and `limit` read a byte range of it. |
 
 Both tools read the conversation the Run works in: in a Chat, that Chat; in a Group, every Thread of that Group. They never read another Chat or Group, the Vault, or another Bot's memory. Each call rechecks the Acting User's access, so a User removed from a Group reads nothing.

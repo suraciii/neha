@@ -3883,7 +3883,8 @@ async fn search_postgres_history(
             parameter += 1;
         }
         sql.push_str(
-            ") OR EXISTS (SELECT 1 FROM proj_files f \
+            ") OR (proj_messages.file_id IS NOT NULL \
+             AND EXISTS (SELECT 1 FROM proj_file_scopes f \
              WHERE f.space_id = proj_messages.space_id \
              AND f.chat_id = proj_messages.chat_id \
              AND f.file_id = proj_messages.file_id",
@@ -3892,7 +3893,7 @@ async fn search_postgres_history(
             sql.push_str(&format!(" AND f.name_folded LIKE ${parameter} ESCAPE '\\'"));
             parameter += 1;
         }
-        sql.push_str("))");
+        sql.push_str(")))");
     }
     if request.thread.is_some() {
         sql.push_str(&format!(" AND thread_id = ${parameter}"));
@@ -4028,35 +4029,37 @@ async fn read_postgres_history_window(
             .fetch_all(&mut *connection)
             .await?;
         before.reverse();
-        let mut sql = format!(
-            "SELECT {PG_MESSAGE_COLUMNS} FROM proj_messages \
-             WHERE space_id = $1 AND chat_id = $2"
-        );
-        let mut parameter = 3;
-        if request.thread.is_some() {
-            sql.push_str(&format!(" AND thread_id = ${parameter}"));
-            parameter += 1;
-        }
-        sql.push_str(&format!(" AND seq <= ${parameter}"));
-        parameter += 1;
-        sql.push_str(&format!(
-            " AND seq > ${parameter} ORDER BY seq ASC LIMIT ${}",
-            parameter + 1
-        ));
-        let mut query = space_raw_query_as::<MessageRow>(space_id, &sql)
-            .bind(*space_id.as_uuid())
-            .bind(request.chat.to_string());
-        if let Some(thread) = request.thread {
-            query = query.bind(thread.to_string());
-        }
-        let after = query
-            .bind(request.max_seq.as_i64())
-            .bind(around_seq.as_i64())
-            .bind(after_count)
-            .fetch_all(&mut *connection)
-            .await?;
         let mut rows = before;
-        rows.extend(after);
+        if after_count > 0 {
+            let mut sql = format!(
+                "SELECT {PG_MESSAGE_COLUMNS} FROM proj_messages \
+                 WHERE space_id = $1 AND chat_id = $2"
+            );
+            let mut parameter = 3;
+            if request.thread.is_some() {
+                sql.push_str(&format!(" AND thread_id = ${parameter}"));
+                parameter += 1;
+            }
+            sql.push_str(&format!(" AND seq <= ${parameter}"));
+            parameter += 1;
+            sql.push_str(&format!(
+                " AND seq > ${parameter} ORDER BY seq ASC LIMIT ${}",
+                parameter + 1
+            ));
+            let mut query = space_raw_query_as::<MessageRow>(space_id, &sql)
+                .bind(*space_id.as_uuid())
+                .bind(request.chat.to_string());
+            if let Some(thread) = request.thread {
+                query = query.bind(thread.to_string());
+            }
+            let after = query
+                .bind(request.max_seq.as_i64())
+                .bind(around_seq.as_i64())
+                .bind(after_count)
+                .fetch_all(&mut *connection)
+                .await?;
+            rows.extend(after);
+        }
         rows.sort_by_key(|row| row.seq);
         rows.truncate(request.limit);
         rows

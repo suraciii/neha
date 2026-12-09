@@ -21,11 +21,11 @@ use neha_loop::tools::{HistoryAuthor, MemoryCall, ReadHistoryCall, SearchHistory
 use serde::Serialize;
 
 use crate::runs::recovery::{RecordedToolNames, recorded_call_result};
-use crate::state::{FileView, MessageView, State};
+use crate::state::{MessageView, State};
 use crate::store::Store;
 use crate::store::read::{
-    HistoryAuthor as StoreAuthor, HistoryRequest, HistorySearchRequest, HistoryWindowRequest,
-    ThreadActivityRequest,
+    HistoryAuthor as StoreAuthor, HistorySearchRequest, HistoryWindowRequest,
+    ThreadActivityRequest, message_model_text,
 };
 
 /// The longest answer one history call records, in UTF-8 bytes.
@@ -182,6 +182,15 @@ fn access(state: &State, scope: &HistoryScope, thread: Option<Id>) -> Result<Thr
         }
         Ok(thread)
     } else {
+        // A one-to-one Chat must still exist and stay readable for this User
+        // and Bot. This also fails closed when a Group was deleted before the
+        // Run closed, because a deleted Group has neither Group nor Chat row.
+        if !state
+            .reads_chat(scope.chat, scope.acting)
+            .is_some_and(|chat| chat.bot == scope.bot)
+        {
+            return Err(chat_closed_refusal());
+        }
         if thread.is_some() {
             return Err(chat_thread_refusal());
         }
@@ -246,7 +255,7 @@ async fn search(
                 at: message.at,
                 author_kind: kind,
                 author_name: name,
-                snippet: snippet(&state, message, &call.terms, &terms, scope.chat),
+                snippet: snippet(&state, message, &terms, scope.chat),
                 file: message
                     .file
                     .and_then(|file| state.files.get_keyed(&(file, scope.chat)))
@@ -414,7 +423,7 @@ async fn read(
             call,
             offset,
             limit,
-        } => recorded_result_output(store, state, scope, mcp, call, *offset, *limit).await,
+        } => recorded_result_output(state, scope, mcp, call, *offset, *limit),
     }
 }
 
@@ -449,6 +458,9 @@ fn window_output(state: &State, scope: &HistoryScope, messages: Vec<MessageView>
         // The first Message is larger than a whole window: answer its opening
         // so the call still says something, and keep the document valid JSON.
         if let Some(partial) = fit_partial_entry(scope, &entry) {
+            if messages.len() > 1 {
+                next_after_seq = Some(partial.seq);
+            }
             entries.push(partial);
         }
         break;
@@ -476,38 +488,39 @@ fn window_output(state: &State, scope: &HistoryScope, messages: Vec<MessageView>
 
 /// Whether one window document with the entries still fits its budget.
 ///
-/// The check takes the longest shape the final answer can take: either value
-/// of `truncated` and either a number or `null` at each cursor, since `null`
-/// can be wider than a short cursor. A document that fits here fits whichever
-/// shape it finally takes.
+/// Serializes the longest shape the final answer can take: `truncated: false`
+/// (five bytes vs four for `true`) and whichever cursor representation is wider
+/// between a number and `null` (four bytes). A document that fits this worst
+/// case fits whichever final shape `window_output` emits.
 fn window_fits(
     scope: &HistoryScope,
     entries: &[HistoryMessageEntry],
     extra: Option<&HistoryMessageEntry>,
 ) -> bool {
     let messages: Vec<&HistoryMessageEntry> = entries.iter().chain(extra).collect();
-    let after = extra.or_else(|| entries.last()).map(|entry| entry.seq);
-    let before = entries.first().or(extra).map(|entry| entry.seq);
-    [false, true].iter().all(|truncated| {
-        [after, None].iter().all(|after_seq| {
-            [before, None].iter().all(|before_seq| {
-                serialize(&WindowOutput {
-                    scope: scope_name(scope.group),
-                    messages: messages.clone(),
-                    truncated: *truncated,
-                    next_after_seq: *after_seq,
-                    next_before_seq: *before_seq,
-                })
-                .is_ok_and(|answer| answer.len() <= MAX_WINDOW_BYTES)
-            })
-        })
+    let after = extra
+        .or_else(|| entries.last())
+        .map(|entry| entry.seq)
+        .filter(|seq| *seq >= 10_000);
+    let before = entries
+        .first()
+        .or(extra)
+        .map(|entry| entry.seq)
+        .filter(|seq| *seq >= 10_000);
+    serialize(&WindowOutput {
+        scope: scope_name(scope.group),
+        messages,
+        truncated: false,
+        next_after_seq: after,
+        next_before_seq: before,
     })
+    .is_ok_and(|answer| answer.len() <= MAX_WINDOW_BYTES)
 }
 
 /// The longest opening of one Message whose final window document fits.
 ///
-/// The budget uses the document the answer really becomes: `truncated: true`,
-/// no forward cursor, and this Message's cursor as the backward one.
+/// Uses `window_fits` so the opening stays within budget whether or not more
+/// Messages follow it (which determines whether `next_after_seq` is set).
 fn fit_partial_entry(
     scope: &HistoryScope,
     entry: &HistoryMessageEntry,
@@ -538,8 +551,7 @@ fn fit_partial_entry(
 }
 
 /// Reads one recorded tool result and slices it on character boundaries.
-async fn recorded_result_output(
-    store: &Store,
+fn recorded_result_output(
     state: crate::state::StateRef<'_>,
     scope: &HistoryScope,
     mcp: &dyn RecordedToolNames,
@@ -547,28 +559,11 @@ async fn recorded_result_output(
     offset: usize,
     limit: usize,
 ) -> Result<String, LoopError> {
-    let request = {
-        let state = state
-            .read()
-            .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
-        state
-            .runs
-            .get(&scope.run)
-            .map(|view| HistoryRequest::for_run(view, &state))
-    };
-    let Some(request) = request else {
-        return Ok(missing_result(call));
-    };
-    let snapshot = store
-        .reader()
-        .history_snapshot(request)
-        .await
-        .map_err(|error| LoopError::Record(format!("history snapshot: {error}")))?;
     let found = {
         let state = state
             .read()
             .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
-        recorded_call_result(&state, &snapshot, scope.run, mcp, call).map_err(LoopError::Record)?
+        recorded_call_result(&state, scope.run, mcp, call).map_err(LoopError::Record)?
     };
     let Some(result) = found else {
         return Ok(missing_result(call));
@@ -714,18 +709,12 @@ fn author_fields(state: &State, message: &MessageView) -> (&'static str, String)
 }
 
 /// Returns one Message's text around the first matched word.
-fn snippet(
-    state: &State,
-    message: &MessageView,
-    words: &[String],
-    terms: &[String],
-    chat: Id,
-) -> String {
+fn snippet(state: &State, message: &MessageView, terms: &[String], chat: Id) -> String {
     let file = message
         .file
         .and_then(|file| state.files.get_keyed(&(file, chat)));
-    let text = model_text(message, file);
-    if terms.is_empty() || words.is_empty() {
+    let text = message_model_text(message, file);
+    if terms.is_empty() {
         return preview(&text, SNIPPET_CHARS);
     }
     let Some((first, last)) = matched_characters(&text, terms) else {
@@ -763,13 +752,18 @@ fn matched_characters(text: &str, terms: &[String]) -> Option<(usize, usize)> {
         .filter_map(|term| folded.find(term).map(|at| (at, term.len())))
         .min_by_key(|(at, _)| *at)?;
     let end_folded = at + len;
-    let starts: Vec<(usize, usize)> = offsets
-        .into_iter()
+    let first = offsets
+        .iter()
         .enumerate()
-        .map(|(index, byte)| (byte, index))
-        .collect();
-    let first = starts.iter().rev().find(|(byte, _)| *byte <= at)?.1;
-    let last = starts.iter().rev().find(|(byte, _)| *byte < end_folded)?.1;
+        .rev()
+        .find(|(_, byte)| **byte <= at)?
+        .0;
+    let last = offsets
+        .iter()
+        .enumerate()
+        .rev()
+        .find(|(_, byte)| **byte < end_folded)?
+        .0;
 
     Some((first, last))
 }
@@ -783,22 +777,6 @@ fn preview(text: &str, characters: usize) -> String {
     }
 
     preview
-}
-
-/// Renders one Message as the Model reads it, with its File line.
-fn model_text(message: &MessageView, file: Option<&FileView>) -> String {
-    let Some(file) = file else {
-        return message.text.clone();
-    };
-    let line = format!(
-        "[File id={} name={:?} type={} size={}]",
-        file.id, file.name, file.media_type, file.size
-    );
-    if message.text.trim().is_empty() {
-        line
-    } else {
-        format!("{}\n\n{line}", message.text)
-    }
 }
 
 /// One entry of a window answer.
@@ -819,7 +797,7 @@ fn history_message(
         at: message.at,
         author_kind: kind,
         author_name: name,
-        text: model_text(message, file),
+        text: message_model_text(message, file),
     }
 }
 
@@ -990,6 +968,7 @@ mod tests {
         let parsed: serde_json::Value = serde_json::from_str(&answer).unwrap();
 
         assert_eq!(parsed["truncated"], true);
+        assert_eq!(parsed["next_after_seq"], serde_json::Value::Null);
         let messages = parsed["messages"].as_array().unwrap();
         assert!(
             !messages.is_empty(),
@@ -998,6 +977,15 @@ mod tests {
         );
         let text = messages[0]["text"].as_str().unwrap();
         assert!(text.chars().count() > 1_000);
+        assert!(answer.len() <= MAX_WINDOW_BYTES);
+
+        // When more Messages follow an oversized head, next_after_seq still
+        // points past it so the caller can advance.
+        let with_tail = vec![message(10, &"é".repeat(40_000)), message(11, "after")];
+        let answer = window_output(&State::default(), &scope(), with_tail);
+        let parsed: serde_json::Value = serde_json::from_str(&answer).unwrap();
+        assert_eq!(parsed["truncated"], true);
+        assert_eq!(parsed["next_after_seq"], 10);
         assert!(answer.len() <= MAX_WINDOW_BYTES);
     }
 
@@ -1073,36 +1061,77 @@ mod tests {
         let terms = ["budget".to_owned(), "friday".to_owned()];
 
         assert_eq!(
-            snippet(&state, &entry, &terms, &terms, Id::new()),
+            snippet(&state, &entry, &terms, Id::new()),
             "the quarterly Budget review is on Friday"
         );
         let long = message(
             1,
             &format!("{} budget {}", "é".repeat(200), "é".repeat(200)),
         );
-        let found = snippet(&state, &long, &terms, &terms, Id::new());
+        let found = snippet(&state, &long, &terms, Id::new());
         assert!(found.contains("budget"));
         assert!(found.starts_with('…') && found.ends_with('…'));
         assert!(found.chars().count() <= 202);
     }
 
+    fn chat_state(scope: &HistoryScope, owner: Id, access: neha::record::BotAccess) -> State {
+        let mut state = State::default();
+        let bot: crate::state::BotView = serde_json::from_value(serde_json::json!({
+            "id": scope.bot,
+            "owner": owner,
+            "name": "Scout",
+            "access": access,
+            "computer": Id::new(),
+            "chat": scope.chat,
+        }))
+        .unwrap();
+        let chat: crate::state::ChatView = serde_json::from_value(serde_json::json!({
+            "id": scope.chat,
+            "owner": scope.acting,
+            "bot": scope.bot,
+        }))
+        .unwrap();
+        state.bots.insert(scope.bot, bot);
+        state.chats.insert(scope.chat, chat);
+        state
+    }
+
     #[test]
-    fn a_group_membership_or_a_chat_thread_fails_closed() {
-        let state = State::default();
+    fn a_group_membership_or_a_chat_boundary_fails_closed() {
+        let empty = State::default();
         let mut group = scope();
         group.group = true;
         assert_eq!(
-            access(&state, &group, None).unwrap_err(),
+            access(&empty, &group, None).unwrap_err(),
             group_refusal(),
             "a Run whose User no longer reads the Group refuses its history"
         );
+        let chat = scope();
         assert_eq!(
-            access(&state, &scope(), Some(Id::new())).unwrap_err(),
+            access(&empty, &chat, None).unwrap_err(),
+            chat_closed_refusal(),
+            "a missing Chat or deleted Group fails closed"
+        );
+        assert!(!still_allowed(&empty, &chat));
+        assert!(!still_allowed(&empty, &group));
+
+        let open = chat_state(&chat, chat.acting, neha::record::BotAccess::OwnerOnly);
+        assert!(still_allowed(&open, &chat));
+        assert_eq!(
+            access(&open, &chat, Some(Id::new())).unwrap_err(),
             chat_thread_refusal(),
             "a one-to-one Chat holds no Threads"
         );
-        assert!(still_allowed(&state, &scope()));
-        assert!(!still_allowed(&state, &group));
+
+        let owner = Id::new();
+        let shared = chat_state(&chat, owner, neha::record::BotAccess::Everyone);
+        assert!(still_allowed(&shared, &chat));
+        let revoked = chat_state(&chat, owner, neha::record::BotAccess::OwnerOnly);
+        assert_eq!(
+            access(&revoked, &chat, None).unwrap_err(),
+            chat_closed_refusal(),
+            "revoking Bot sharing closes the non-owner Chat boundary"
+        );
     }
 
     #[tokio::test]
@@ -1125,6 +1154,124 @@ mod tests {
             .unwrap();
 
         assert_eq!(answer, group_refusal());
+        store.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_deleted_group_fails_closed_even_when_messages_remain_in_the_store() {
+        let directory = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::open(directory.path()).unwrap();
+        let store = crate::store::Store::open(&home).await.unwrap();
+        let owner = Id::new();
+        let computer = Id::new();
+        let bot = Id::new();
+        let group = Id::new();
+        let run = Id::new();
+        let message = Id::new();
+        let events = vec![
+            neha::record::EventDraft::new(
+                neha::record::EventKind::UserJoined,
+                Author::User(owner),
+                serde_json::json!({"display_name": "Ada", "is_admin": true}),
+            ),
+            neha::record::EventDraft::new(
+                neha::record::EventKind::ComputerCreated,
+                Author::User(owner),
+                serde_json::json!({
+                    "computer": computer,
+                    "owner": owner,
+                    "kind": "hosted",
+                    "workspace": "/tmp/harbor",
+                }),
+            ),
+            neha::record::EventDraft::new(
+                neha::record::EventKind::BotCreated,
+                Author::User(owner),
+                serde_json::json!({
+                    "bot": bot,
+                    "owner": owner,
+                    "name": "Scout",
+                    "computer": computer,
+                    "chat": Id::new(),
+                }),
+            ),
+            neha::record::EventDraft::new(
+                neha::record::EventKind::GroupCreated,
+                Author::User(owner),
+                serde_json::json!({"group": group, "owner": owner, "name": "Harbor"}),
+            ),
+            neha::record::EventDraft::new(
+                neha::record::EventKind::GroupMemberAdded,
+                Author::User(owner),
+                serde_json::json!({
+                    "group": group,
+                    "member": {"kind": "bot", "id": bot},
+                    "added_by": owner,
+                }),
+            ),
+            neha::record::EventDraft::new(
+                neha::record::EventKind::MessageAdded,
+                Author::User(owner),
+                serde_json::json!({
+                    "message": message,
+                    "chat": group,
+                    "text": "retained harbor secret",
+                }),
+            ),
+            neha::record::EventDraft::new(
+                neha::record::EventKind::RunQueued,
+                Author::Bot(bot),
+                serde_json::json!({
+                    "run": run,
+                    "chat": group,
+                    "bot": bot,
+                    "command": Id::new(),
+                    "message": message,
+                }),
+            )
+            .acting(owner),
+            neha::record::EventDraft::new(
+                neha::record::EventKind::GroupDeleted,
+                Author::User(owner),
+                serde_json::json!({
+                    "group": group,
+                    "deleted_by": owner,
+                    "members": [owner],
+                    "was_public": false,
+                }),
+            ),
+        ];
+        store
+            .append(crate::store::AppendRequest::new(
+                Id::new(),
+                "history:deleted-group",
+                events,
+            ))
+            .await
+            .unwrap();
+        let (rebuilt, _seq) = store.rebuild_projections().await.unwrap();
+        // `GroupDeleted` removes `state.groups[group]` while `proj_messages`
+        // and `state.runs[run]` remain: `HistoryScope::for_run` + `answer`
+        // must still fail closed rather than falling into the 1:1 Chat branch.
+        let scope = HistoryScope::for_run(&rebuilt, run).unwrap();
+        assert!(!scope.group);
+        let state = std::sync::RwLock::new(rebuilt);
+        let request = MemoryCall::SearchHistory(SearchHistoryCall {
+            terms: vec!["harbor".to_owned()],
+            thread: None,
+            author: None,
+            since: None,
+            until: None,
+            before_seq: None,
+            limit: 10,
+        });
+        let mcp = crate::runs::recorder::McpCatalog::build(Vec::new());
+
+        let reply = answer(&store, &state, &scope, &mcp, &request)
+            .await
+            .unwrap();
+        assert_eq!(reply, chat_closed_refusal());
+        assert!(!reply.contains("retained harbor secret"));
         store.close().await.unwrap();
     }
 
@@ -1238,7 +1385,7 @@ mod tests {
 
     #[test]
     fn a_message_text_carries_its_file_line() {
-        let file = FileView {
+        let file = crate::state::FileView {
             id: Id::new(),
             chat: Id::new(),
             name: "notes.md".to_owned(),
@@ -1251,7 +1398,7 @@ mod tests {
             seq: Seq::from_i64(2).unwrap(),
         };
         let message = message(1, "see the note");
-        let text = model_text(&message, Some(&file));
+        let text = message_model_text(&message, Some(&file));
         assert!(text.starts_with("see the note\n\n[File id="));
         assert!(text.contains("notes.md"));
     }

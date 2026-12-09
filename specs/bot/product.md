@@ -176,8 +176,8 @@ A Chat's history stays in that Chat. A Group's history stays in that Group, and 
 
 | Lookup | In a Group | In a Chat |
 | --- | --- | --- |
-| With search words or an author | Matching Messages from any Thread | Matching Messages of that Chat |
-| With no search words and no author | The Group's recent Threads, most recently active first | The Chat's recent Messages |
+| With search words, a Thread, or an author | Matching Messages from that Thread or any Thread | Matching Messages of that Chat |
+| With no search words, no Thread, and no author | The Group's recent Threads, most recently active first | The Chat's recent Messages |
 
 A Group call rechecks that the Acting User still reads the Group. After that User is removed, the call reads nothing and fails closed.
 

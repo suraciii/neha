@@ -114,14 +114,16 @@ impl Timestamp {
         if let Ok(instant) = text.parse::<jiff::Timestamp>() {
             return Some(Self::truncate(instant));
         }
-        let date = text.parse::<jiff::civil::Date>().ok()?;
+        let date = parse_calendar_date(text)?;
         let start = jiff::tz::TimeZone::UTC
             .to_timestamp(date.at(0, 0, 0, 0))
             .ok()
-            .map(Self)
-            .unwrap_or(Self::UNIX_EPOCH);
-
-        Some(if end { start.utc_day_end() } else { start })
+            .map(Self)?;
+        if end {
+            Self::from_microseconds(start.as_microseconds().checked_add(86_400_000_000 - 1)?)
+        } else {
+            Some(start)
+        }
     }
 
     fn truncate(value: jiff::Timestamp) -> Self {
@@ -129,6 +131,27 @@ impl Timestamp {
             .ok()
             .map_or(Self::UNIX_EPOCH, Self)
     }
+}
+
+/// Parses an exact `YYYY-MM-DD` UTC calendar date without accepting trailing
+/// time or time-zone text.
+fn parse_calendar_date(text: &str) -> Option<jiff::civil::Date> {
+    let bytes = text.as_bytes();
+    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+        return None;
+    }
+    if !bytes[..4]
+        .iter()
+        .chain(&bytes[5..7])
+        .chain(&bytes[8..10])
+        .all(u8::is_ascii_digit)
+    {
+        return None;
+    }
+    let year: i16 = text[..4].parse().ok()?;
+    let month: i8 = text[5..7].parse().ok()?;
+    let day: i8 = text[8..10].parse().ok()?;
+    jiff::civil::Date::new(year, month, day).ok()
 }
 
 /// Returns the next local wall-clock occurrence strictly after `after`.
@@ -284,5 +307,14 @@ mod tests {
         assert_eq!(day_end.date(), "2025-12-01");
         assert!(Timestamp::parse_history_bound("yesterday", false).is_none());
         assert!(Timestamp::parse_history_bound("2025-13-01", false).is_none());
+        // Naive timestamps without an offset must not silently collapse to a
+        // whole UTC day.
+        assert!(Timestamp::parse_history_bound("2025-12-01T14:00:00", false).is_none());
+        assert!(Timestamp::parse_history_bound("2025-12-01 14:00:00", true).is_none());
+        assert!(Timestamp::parse_history_bound("20251201", false).is_none());
+        // Dates outside the timestamp range fail instead of falling back to
+        // the Unix epoch.
+        assert!(Timestamp::parse_history_bound("9999-12-31", false).is_none());
+        assert!(Timestamp::parse_history_bound("9999-12-30", true).is_none());
     }
 }
