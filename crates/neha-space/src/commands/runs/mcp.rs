@@ -188,8 +188,6 @@ impl RedactingRuntime<'_> {
                             );
                         }
                     };
-                let error_secrets =
-                    self.mcp_error_secrets(Some(&server), credential.as_deref(), &selection.values);
                 let Some(url) = server.url.as_deref() else {
                     return ActionResult::failed("the MCP server is not connected");
                 };
@@ -206,6 +204,11 @@ impl RedactingRuntime<'_> {
                             server.name
                         ));
                     }
+                    let error_secrets = self.mcp_error_secrets(
+                        Some(&server),
+                        credential.as_deref(),
+                        &selection.values,
+                    );
                     return self.refused(
                         &error_secrets,
                         format!("the MCP server {:?} did not answer: {error}", server.name),
@@ -220,6 +223,11 @@ impl RedactingRuntime<'_> {
                         ));
                     }
                     Err(error) => {
+                        let error_secrets = self.mcp_error_secrets(
+                            Some(&server),
+                            credential.as_deref(),
+                            &selection.values,
+                        );
                         return self.refused(
                             &error_secrets,
                             format!(
@@ -275,8 +283,6 @@ impl RedactingRuntime<'_> {
                     }
                 };
                 let credential = spec.credential.clone();
-                let error_secrets =
-                    self.mcp_error_secrets(Some(&server), credential.as_deref(), &selection.values);
                 let call = deadline
                     .run(async {
                         let mut client = crate::stdio::StdioClient::start(spec)
@@ -298,6 +304,11 @@ impl RedactingRuntime<'_> {
                         McpCallClient::Stdio { client, deadline },
                     ),
                     Ok(Err(error)) => {
+                        let error_secrets = self.mcp_error_secrets(
+                            Some(&server),
+                            credential.as_deref(),
+                            &selection.values,
+                        );
                         return self.refused(
                             &error_secrets,
                             format!(

@@ -3449,12 +3449,13 @@ async fn run_token_encoded_forms_and_bot_page_saves_are_scrubbed() {
         &invite,
         vec![
             tool("shell", json!({"command": "echo run token forms"})),
+            tool("shell", json!({"command": "echo after corrupt"})),
             text("done"),
         ],
     )
     .await;
     let vault_secret = "vault/page+secret-42";
-    save_secret(
+    let page_entry = save_secret(
         &mut local.socket,
         "page-secret",
         "Page secret",
@@ -3537,6 +3538,52 @@ async fn run_token_encoded_forms_and_bot_page_saves_are_scrubbed() {
         "plain={bot_token} b64={token_b64} emb={token_embedded} url={token_urlsafe} vpct={vault_pct}"
     );
     reply_action(&mut local.device, id, ActionStatus::Succeeded, &output).await;
+
+    // On the second action, corrupt the already-delivered Vault entry and
+    // verify `bot_write_scrubber` fails closed (503) on Bot HTTP writes rather
+    // than silently writing unverified content.
+    let (id2, env2) = match next_host_frame(&mut local.device).await {
+        HostFrame::Action { id, env, .. } => (id, env),
+        other => panic!("expected second action, got {other:?}"),
+    };
+    let bot_token2 = env2
+        .iter()
+        .find(|(k, _)| k == "NEHA_BOT_TOKEN")
+        .map(|(_, v)| v.clone())
+        .expect("second action carries NEHA_BOT_TOKEN");
+    corrupt_named_generation(&running, page_entry).await;
+
+    let failed_page = reqwest::Client::new()
+        .post(format!("{}/api/bot/pages", running.url()))
+        .query(&[
+            ("command", Id::new().to_string()),
+            ("title", "Unverified".to_owned()),
+        ])
+        .bearer_auth(&bot_token2)
+        .body("<h1>hello</h1>")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        failed_page.status(),
+        reqwest::StatusCode::SERVICE_UNAVAILABLE,
+        "unreadable delivered Vault entry must fail closed on bot page create"
+    );
+
+    let failed_message = reqwest::Client::new()
+        .post(format!("{}/api/bot/messages", running.url()))
+        .bearer_auth(&bot_token2)
+        .json(&json!({"text": "unverified message"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        failed_message.status(),
+        reqwest::StatusCode::SERVICE_UNAVAILABLE,
+        "unreadable delivered Vault entry must fail closed on bot message post"
+    );
+
+    reply_action(&mut local.device, id2, ActionStatus::Succeeded, "done").await;
 
     let finished = wait_run(&mut local.socket, run).await;
     assert_eq!(finished["status"], "succeeded");

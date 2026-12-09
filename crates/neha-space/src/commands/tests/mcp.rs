@@ -4951,6 +4951,65 @@ fn declaration_carries_detects_encoded_credentials_and_connection_metadata() {
         ),
         &secrets
     ));
+
+    // One-byte secrets must never falsely match standard JSON schema keywords
+    // or English prose via base64 decoding in `declaration_carries` or `McpContent`.
+    let mut punct_builder = crate::vault::SecretSet::builder();
+    punct_builder.add_secret("+").add_secret("*");
+    let punct_secrets = punct_builder.build();
+    assert!(!crate::runs::declaration_carries(
+        &make(
+            "search",
+            "hello world",
+            None,
+            json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {"ok": {"type": "boolean"}},
+            })
+        ),
+        &punct_secrets
+    ));
+    let mut letter_builder = crate::vault::SecretSet::builder();
+    letter_builder
+        .add_secret("r")
+        .add_secret("+")
+        .add_secret("*");
+    let letter_secrets = letter_builder.build();
+    assert!(!crate::runs::declaration_carries(
+        &make(
+            "lookup",
+            "object boolean",
+            None,
+            json!({"type": "object", "items": {"type": "boolean"}})
+        ),
+        &letter_secrets
+    ));
+    for benign in [
+        "object",
+        "boolean",
+        "type",
+        "additionalProperties",
+        "hello world",
+    ] {
+        assert!(
+            !crate::mcp::McpContent::Text(benign.to_owned()).carries_credential(&letter_secrets),
+            "false positive on {benign:?} in McpContent::Text"
+        );
+    }
+
+    // `base64(percent_encode(secret))` is caught in `McpContent::Text` and `Audio`.
+    let full_hex: String = cred.bytes().map(|b| format!("%{b:02x}")).collect();
+    let wrapped_b64 = base64::engine::general_purpose::STANDARD.encode(&full_hex);
+    assert!(crate::mcp::McpContent::Text(wrapped_b64.clone()).carries_credential(&secrets));
+    assert!(
+        crate::mcp::McpContent::Audio {
+            data: wrapped_b64,
+            mime_type: Some("audio/mpeg".to_owned()),
+            raw: json!({"type": "audio"}),
+        }
+        .carries_credential(&secrets)
+    );
 }
 
 #[tokio::test]

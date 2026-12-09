@@ -286,7 +286,7 @@ impl McpContent {
             } => {
                 mime_type.as_deref().is_some_and(|mime_type| {
                     secrets.contains_in_text(mime_type) || secrets.contains_in_base64(mime_type)
-                }) || secrets.contains_in_base64(data)
+                }) || secrets.contains_in_wire_base64(data)
                     || secrets.contains_in_json_base64(raw)
             }
             Self::Resource {
@@ -305,7 +305,7 @@ impl McpContent {
                         .is_some_and(|text| secrets.contains_in_base64(text))
                     || blob
                         .as_deref()
-                        .is_some_and(|blob| secrets.contains_in_base64(blob))
+                        .is_some_and(|blob| secrets.contains_in_wire_base64(blob))
                     || secrets.contains_in_json_base64(raw)
             }
             Self::Other(value) => secrets.contains_in_json_base64(value),

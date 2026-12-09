@@ -37,4 +37,8 @@ impl ContractFixture for SqliteFixture {
             host,
         }
     }
+
+    async fn open_pair() -> (ContractStores, ContractStores) {
+        (Self::open().await, Self::open().await)
+    }
 }

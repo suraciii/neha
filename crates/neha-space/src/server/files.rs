@@ -358,58 +358,77 @@ async fn bot_bearer(
 /// Builds a [`crate::vault::SecretSet`] covering the Bot's `NEHA_BOT_TOKEN`
 /// and the Run's accessible or Computer-delivered Vault `secret` values of at
 /// least `MIN_SCRUB_BYTES`.
+///
+/// Fails closed if state cannot be locked, Vault values cannot be loaded, or
+/// a Vault entry already delivered to this Bot's Computer cannot be opened.
 async fn bot_write_scrubber(
     server: &SpaceServer,
     token: &crate::state::BotToken,
     raw_token: &str,
-) -> crate::vault::SecretSet {
+) -> Result<crate::vault::SecretSet, ApiError> {
     let mut builder = crate::vault::SecretSet::builder();
     builder.add_secret(raw_token);
 
-    let vault_refs: Vec<(Id, Id, Option<Id>)> = match server.state.read() {
-        Ok(state) => {
-            let mut seen = std::collections::HashSet::new();
-            let mut refs = Vec::new();
-            for entry in state.usable_vault_entries(token.acting, token.bot) {
-                if entry.kind == neha::vault::VaultKind::Secret && seen.insert(entry.entry) {
-                    refs.push((entry.entry, entry.owner, entry.sealed));
-                }
+    let vault_refs: Vec<(Id, Id, Option<Id>, bool)> = {
+        let state = server
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let delivered_ids: std::collections::HashSet<Id> = state
+            .bots
+            .get(&token.bot)
+            .map(|bot| state.vault_uses_on(bot.computer).into_iter().collect())
+            .unwrap_or_default();
+        let mut seen = std::collections::HashSet::new();
+        let mut refs = Vec::new();
+        for entry in state.usable_vault_entries(token.acting, token.bot) {
+            if entry.kind == neha::vault::VaultKind::Secret && seen.insert(entry.entry) {
+                let delivered = delivered_ids.contains(&entry.entry);
+                refs.push((entry.entry, entry.owner, entry.sealed, delivered));
             }
-            if let Some(computer) = state.bots.get(&token.bot).map(|bot| bot.computer) {
-                for entry_id in state.vault_uses_on(computer) {
-                    if let Some(entry) = state.vault_entry(entry_id)
-                        && entry.owner == token.acting
-                        && entry.kind == neha::vault::VaultKind::Secret
-                        && seen.insert(entry.entry)
-                    {
-                        refs.push((entry.entry, entry.owner, entry.sealed));
-                    }
-                }
-            }
-            refs
         }
-        Err(_) => Vec::new(),
+        for entry_id in delivered_ids {
+            if let Some(entry) = state.vault_entry(entry_id)
+                && entry.owner == token.acting
+                && entry.kind == neha::vault::VaultKind::Secret
+                && seen.insert(entry.entry)
+            {
+                refs.push((entry.entry, entry.owner, entry.sealed, true));
+            }
+        }
+        refs
     };
 
     if !vault_refs.is_empty() {
-        let ids: Vec<Id> = vault_refs.iter().map(|(id, _, _)| *id).collect();
-        if let Ok(rows) = server.store.record().vault_values_for(&ids).await {
-            for (entry, owner, sealed) in vault_refs {
-                if let Ok(value) = crate::vault::open_stored_vault_value(
-                    &server.secrets,
-                    entry,
-                    owner,
-                    sealed,
-                    &rows,
-                ) && value.len() >= neha::vault::MIN_SCRUB_BYTES
-                {
-                    builder.add_secret(&value);
+        let ids: Vec<Id> = vault_refs.iter().map(|(id, _, _, _)| *id).collect();
+        let rows = server
+            .store
+            .record()
+            .vault_values_for(&ids)
+            .await
+            .map_err(|_| ApiError::unavailable("cannot read Vault values for redaction"))?;
+        for (entry, owner, sealed, delivered) in vault_refs {
+            match crate::vault::open_stored_vault_value(
+                &server.secrets,
+                entry,
+                owner,
+                sealed,
+                &rows,
+            ) {
+                Ok(value) => {
+                    if value.len() >= neha::vault::MIN_SCRUB_BYTES {
+                        builder.add_secret(&value);
+                    }
                 }
+                Err(_) if delivered => {
+                    return Err(ApiError::unavailable("cannot verify Vault redaction"));
+                }
+                Err(_) => {}
             }
         }
     }
 
-    builder.build()
+    Ok(builder.build())
 }
 
 /// Scrubs text submitted over a `NEHA_BOT_TOKEN`-authenticated write endpoint,
@@ -464,7 +483,7 @@ pub(super) async fn bot_message(
 ) -> Result<Json<Value>, ApiError> {
     let (token, raw_token) = bot_bearer(&server, &headers).await?;
     refuse_subagent_write(&token)?;
-    let scrubber = bot_write_scrubber(&server, &token, &raw_token).await;
+    let scrubber = bot_write_scrubber(&server, &token, &raw_token).await?;
     let text = scrub_bot_write_text(&scrubber, &request.text)?;
     let chat = request.chat.unwrap_or(token.chat);
     let outcome = if let Some(to) = request.to {
@@ -687,7 +706,7 @@ pub(super) async fn bot_page_create(
     let Query(query) =
         query.map_err(|_| ApiError::invalid_argument("a Page needs a command and a title"))?;
     let bytes = page_body(body)?;
-    let scrubber = bot_write_scrubber(&server, &token, &raw_token).await;
+    let scrubber = bot_write_scrubber(&server, &token, &raw_token).await?;
     let title = query
         .title
         .map(|title| scrub_bot_write_text(&scrubber, &title))
@@ -733,7 +752,7 @@ pub(super) async fn bot_page_save(
     let Query(query) =
         query.map_err(|_| ApiError::invalid_argument("a Page save needs a command"))?;
     let bytes = page_body(body)?;
-    let scrubber = bot_write_scrubber(&server, &token, &raw_token).await;
+    let scrubber = bot_write_scrubber(&server, &token, &raw_token).await?;
     let title = query
         .title
         .map(|title| scrub_bot_write_text(&scrubber, &title))

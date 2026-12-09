@@ -89,6 +89,7 @@ impl SecretSetBuilder {
         let mut long_seen = HashSet::new();
         let mut long_patterns = Vec::new();
         let mut has_short = false;
+        let mut has_long_space = false;
 
         let mut push_text = |pattern: String, is_long: bool| {
             if pattern.is_empty() {
@@ -106,6 +107,8 @@ impl SecretSetBuilder {
             let is_long = value.len() >= MIN_SCRUB_BYTES;
             if !is_long {
                 has_short = true;
+            } else if value.contains(' ') {
+                has_long_space = true;
             }
             push_text(value.clone(), is_long);
 
@@ -129,6 +132,8 @@ impl SecretSetBuilder {
             let is_long = value.len() >= MIN_SCRUB_BYTES;
             if !is_long {
                 has_short = true;
+            } else if value.contains(' ') {
+                has_long_space = true;
             }
             push_text(value.clone(), is_long);
         }
@@ -142,11 +147,22 @@ impl SecretSetBuilder {
         } else {
             LongMatcher::Dedicated(build_ac(&long_patterns))
         };
+        let matches_redacted = text_ac
+            .as_ref()
+            .is_some_and(|ac| ac.is_match(REDACTED.as_bytes()));
+        let long_matches_redacted = match &long_matcher {
+            LongMatcher::None => false,
+            LongMatcher::ReuseText => matches_redacted,
+            LongMatcher::Dedicated(ac) => ac.is_match(REDACTED.as_bytes()),
+        };
 
         SecretSet {
             text_ac,
             percent_ac,
             long_matcher,
+            matches_redacted,
+            long_matches_redacted,
+            has_long_space,
         }
     }
 }
@@ -175,8 +191,16 @@ pub(crate) struct SecretSet {
     /// Matches uppercase `%XX` percent-encoded forms of long secrets against a
     /// same-length case-normalized copy of inputs containing lowercase `%xx`.
     percent_ac: Option<AhoCorasick>,
-    /// Automaton for percent-decoded residual checks (long secrets only).
+    /// Automaton for percent-decoded and text-base64 checks (long secrets only).
     long_matcher: LongMatcher,
+    /// Whether `text_ac` matches the literal `[redacted]` marker (e.g. a secret
+    /// like `"act"` or `"redacted"`).
+    matches_redacted: bool,
+    /// Whether `long_ac` matches the literal `[redacted]` marker.
+    long_matches_redacted: bool,
+    /// Whether any long entry (`>= MIN_SCRUB_BYTES`) contains an ASCII space,
+    /// enabling the `+`-as-space pass during percent-decoded checks.
+    has_long_space: bool,
 }
 
 impl Default for SecretSet {
@@ -192,6 +216,9 @@ impl SecretSet {
             text_ac: None,
             percent_ac: None,
             long_matcher: LongMatcher::None,
+            matches_redacted: false,
+            long_matches_redacted: false,
+            has_long_space: false,
         }
     }
 
@@ -295,7 +322,8 @@ impl SecretSet {
         false
     }
 
-    /// Returns whether raw bytes spell any secret or encoded form.
+    /// Returns whether raw bytes spell any secret, encoded form, or
+    /// percent-decoded long secret (such as `base64(percent_encode(secret))`).
     pub(crate) fn contains_in_bytes(&self, bytes: &[u8]) -> bool {
         let Some(text_ac) = &self.text_ac else {
             return false;
@@ -312,13 +340,55 @@ impl SecretSet {
         {
             return true;
         }
+        if let Some(long_ac) = self.long_ac()
+            && self.percent_decoded_matches(bytes, long_ac)
+        {
+            return true;
+        }
         false
     }
 
+    /// Returns whether raw bytes carry any secret of at least [`MIN_SCRUB_BYTES`]
+    /// bytes in plain, compiled encoded, case-insensitive `%xx`, or
+    /// percent-decoded form.
+    fn contains_long_in_bytes(&self, bytes: &[u8]) -> bool {
+        let Some(long_ac) = self.long_ac() else {
+            return false;
+        };
+        if bytes.is_empty() {
+            return false;
+        }
+        if long_ac.is_match(bytes) {
+            return true;
+        }
+        if let Some(percent_ac) = &self.percent_ac
+            && let Some(normalized) = normalize_percent_hex_bytes(bytes)
+            && percent_ac.is_match(&normalized)
+        {
+            return true;
+        }
+        self.percent_decoded_matches(bytes, long_ac)
+    }
+
     /// Returns whether `payload` decodes as standard or URL-safe base64
-    /// (ignoring ASCII whitespace and trailing `=` padding) to bytes carrying
-    /// any secret in this set.
+    /// (ignoring `\r`/`\n` line wraps and trailing `=` padding) to bytes
+    /// carrying any secret of at least [`MIN_SCRUB_BYTES`] bytes.
+    ///
+    /// Restricting decoded text/JSON checks to long secrets prevents ordinary
+    /// base64-shaped words (`"object"`, `"boolean"`, `"type"`) from tripping
+    /// on 1–5 byte secrets; explicit binary wire blobs (`Audio.data`,
+    /// `Resource.blob`) use [`Self::contains_in_wire_base64`].
     pub(crate) fn contains_in_base64(&self, payload: &str) -> bool {
+        if payload.is_empty() || self.long_ac().is_none() {
+            return false;
+        }
+        decode_base64_any(payload).is_some_and(|bytes| self.contains_long_in_bytes(&bytes))
+    }
+
+    /// Returns whether an explicit wire-base64 binary field (`Audio.data`,
+    /// `Resource.blob`) decodes to bytes carrying any secret in this set,
+    /// including short secrets under [`MIN_SCRUB_BYTES`].
+    pub(crate) fn contains_in_wire_base64(&self, payload: &str) -> bool {
         if payload.is_empty() || self.is_empty() {
             return false;
         }
@@ -363,17 +433,36 @@ impl SecretSet {
 
     /// Returns whether a post-scrub string still carries an unredacted secret.
     ///
-    /// Splits on `[redacted]` before checking text segments so a secret
-    /// spelled inside `[redacted]` itself (such as `"act"` or `"redacted"`)
-    /// never triggers a false positive on markers inserted by [`Self::scrub_text`],
-    /// while residual plain, base64, partial percent-encoded, or double-encoded
-    /// secrets outside markers are still caught.
+    /// When no secret in this set matches the literal `[redacted]` marker,
+    /// checks the unsplit string directly (catching secrets that themselves
+    /// contain `[redacted]`). Only when a secret matches `[redacted]` (such as
+    /// `"act"` or `"redacted"`) does it split on `[redacted]` to avoid false
+    /// positives on inserted markers, while still checking `long_ac` unsplit
+    /// whenever long secrets do not themselves match `[redacted]`.
     pub(crate) fn contains_unredacted_in_text(&self, scrubbed: &str) -> bool {
         if scrubbed.is_empty() || self.is_empty() {
             return false;
         }
+        if !self.matches_redacted {
+            return self.contains_in_text(scrubbed) || self.contains_in_base64(scrubbed);
+        }
         if self.contains_in_base64(scrubbed) {
             return true;
+        }
+        if !self.long_matches_redacted
+            && let Some(long_ac) = self.long_ac()
+        {
+            if long_ac.is_match(scrubbed.as_bytes())
+                || self.percent_decoded_matches(scrubbed.as_bytes(), long_ac)
+            {
+                return true;
+            }
+            if let Some(percent_ac) = &self.percent_ac
+                && let Cow::Owned(normalized) = normalize_percent_hex(scrubbed)
+                && percent_ac.is_match(normalized.as_bytes())
+            {
+                return true;
+            }
         }
         scrubbed.split(REDACTED).any(|segment| {
             !segment.is_empty()
@@ -430,7 +519,10 @@ impl SecretSet {
         if percent_decode_matches_mode(bytes, false, ac) {
             return true;
         }
-        if bytes.contains(&b'+') && percent_decode_matches_mode(bytes, true, ac) {
+        if self.has_long_space
+            && bytes.contains(&b'+')
+            && percent_decode_matches_mode(bytes, true, ac)
+        {
             return true;
         }
         false
@@ -601,9 +693,13 @@ fn hex_upper(nibble: u8) -> char {
     }
 }
 
-/// Returns JSON-escaped interior spellings when `value` contains `"`, `\`, or `/`.
+/// Returns JSON-escaped interior spellings when `value` contains control bytes,
+/// `"`, `\`, or `/`.
 fn json_escaped_forms(value: &str) -> Vec<String> {
-    if !value.contains(['"', '\\', '/']) {
+    if !value
+        .bytes()
+        .any(|b| b < 0x20 || matches!(b, b'"' | b'\\' | b'/'))
+    {
         return Vec::new();
     }
     let Ok(quoted) = serde_json::to_string(value) else {
@@ -742,28 +838,37 @@ fn hex_value(byte: u8) -> Option<u8> {
     }
 }
 
-/// Decodes standard or URL-safe base64 after stripping ASCII whitespace and
-/// trailing `=` padding. Rejects non-base64 inputs without allocating.
+/// Decodes standard or URL-safe base64 after stripping `\r`/`\n` line wraps
+/// and trailing `=` padding. Rejects spaces, tabs, mixed alphabets, and
+/// non-base64 inputs without allocating.
 fn decode_base64_any(payload: &str) -> Option<Vec<u8>> {
     let bytes = payload.as_bytes();
-    let mut has_whitespace = false;
+    let mut has_line_wrap = false;
+    let mut has_std_only = false;
+    let mut has_url_only = false;
     let mut non_ws_len = 0usize;
     for &byte in bytes {
-        if byte.is_ascii_whitespace() {
-            has_whitespace = true;
-        } else if byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/' | b'-' | b'_' | b'=') {
-            non_ws_len += 1;
-        } else {
-            return None;
+        match byte {
+            b'\r' | b'\n' => has_line_wrap = true,
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'=' => non_ws_len += 1,
+            b'+' | b'/' => {
+                has_std_only = true;
+                non_ws_len += 1;
+            }
+            b'-' | b'_' => {
+                has_url_only = true;
+                non_ws_len += 1;
+            }
+            _ => return None,
         }
     }
-    if non_ws_len == 0 {
+    if non_ws_len == 0 || (has_std_only && has_url_only) {
         return None;
     }
-    let cleaned: Cow<'_, str> = if has_whitespace {
+    let cleaned: Cow<'_, str> = if has_line_wrap {
         let mut stripped = String::with_capacity(non_ws_len);
         for &byte in bytes {
-            if !byte.is_ascii_whitespace() {
+            if !matches!(byte, b'\r' | b'\n') {
                 stripped.push(char::from(byte));
             }
         }
@@ -776,10 +881,11 @@ fn decode_base64_any(payload: &str) -> Option<Vec<u8>> {
     if trimmed.is_empty() || pad_count > 2 {
         return None;
     }
-    BASE64_STANDARD_NO_PAD
-        .decode(trimmed)
-        .or_else(|_| BASE64_URL_SAFE_NO_PAD.decode(trimmed))
-        .ok()
+    if has_url_only {
+        BASE64_URL_SAFE_NO_PAD.decode(trimmed).ok()
+    } else {
+        BASE64_STANDARD_NO_PAD.decode(trimmed).ok()
+    }
 }
 
 /// The distinct plain and encoded forms one slice of Vault values produces.
@@ -914,6 +1020,12 @@ mod tests {
         let slash_escaped = raw_json.replace('/', r"\/");
         let scrubbed_slash = set.scrub_text(&slash_escaped);
         assert_eq!(scrubbed_slash, r#"{"k":"[redacted]"}"#);
+
+        // Control characters such as `\t` are JSON-escaped too.
+        let tab_secret = "sk-tab\tsecret";
+        let tab_set = SecretSet::single(tab_secret);
+        let tab_json = serde_json::to_string(&json!({"k": tab_secret})).unwrap();
+        assert_eq!(tab_set.scrub_text(&tab_json), r#"{"k":"[redacted]"}"#);
     }
 
     #[test]
@@ -936,16 +1048,123 @@ mod tests {
             !set.contains_unredacted_in_text(&scrubbed),
             "inserted [redacted] markers must not trigger false positives"
         );
-        // Short secret `< MIN_SCRUB_BYTES` is NOT scrubbed in base64 prose,
-        // but IS detected if an entire payload is base64 decoding to it.
+        // Short secret `< MIN_SCRUB_BYTES` is NOT scrubbed in base64 prose and
+        // does not match free-text `contains_in_base64`, but IS caught in
+        // explicit binary wire-base64 fields (`Audio.data`, `Resource.blob`).
         let short_b64 = STANDARD.encode("act");
         assert_eq!(
             set.scrub_text(&format!("word {short_b64}")),
             format!("word {short_b64}")
         );
-        assert!(set.contains_in_base64(&short_b64));
+        assert!(!set.contains_in_base64(&short_b64));
+        assert!(set.contains_in_wire_base64(&short_b64));
         // Short secret does not false-positive on percent-decoding ordinary URLs.
         assert!(!set.contains_in_text("https://example.com/%61ct"));
+    }
+
+    #[test]
+    fn redacted_marker_inside_secret_is_not_blinded() {
+        let target = "tok-[redacted]-99";
+        let partial = "tok-[redacted]-%39%39";
+
+        // Alone: `matches_redacted == false`, checked unsplit.
+        let alone = SecretSet::single(target);
+        assert!(alone.contains_unredacted_in_text(partial));
+        assert_eq!(alone.scrub_text(&format!("k={target}")), "k=[redacted]");
+        assert!(!alone.contains_unredacted_in_text("k=[redacted]"));
+
+        // Alongside a short secret `"act"` that matches `[redacted]`:
+        // `long_matches_redacted == false`, so `long_ac` still checks unsplit.
+        let mut builder = SecretSet::builder();
+        builder.add_secret("act").add_secret(target);
+        let combined = builder.build();
+        assert!(combined.contains_unredacted_in_text(partial));
+        assert!(combined.contains_unredacted_in_text(target));
+        let clean = combined.scrub_text("ok act");
+        assert_eq!(clean, "ok [redacted]");
+        assert!(!combined.contains_unredacted_in_text(&clean));
+    }
+
+    #[test]
+    fn base64_wrapped_percent_encoded_secrets_are_detected_in_bytes_and_base64() {
+        let token = "4gp4FDdkkcjxhgZVwOKGh6Q6mO11PmZ-H7AcyOaHax0";
+        let secret = "sk/live+a b?c=1";
+        let mut builder = SecretSet::builder();
+        builder.add_secret(token).add_secret(secret);
+        let set = builder.build();
+
+        let full_hex_token: String = token.bytes().map(|b| format!("%{b:02x}")).collect();
+        let partial_secret = "url=sk/live+a%20b?c=1";
+        let form_plus_secret = "sk/live%2Ba+b?c=1";
+
+        for wrapped in [full_hex_token.as_str(), partial_secret, form_plus_secret] {
+            assert!(
+                set.contains_in_bytes(wrapped.as_bytes()),
+                "contains_in_bytes missed {wrapped}"
+            );
+            let b64 = STANDARD.encode(wrapped);
+            assert!(
+                set.contains_in_base64(&b64),
+                "contains_in_base64 missed base64({wrapped})"
+            );
+            assert!(
+                set.contains_in_wire_base64(&b64),
+                "contains_in_wire_base64 missed base64({wrapped})"
+            );
+        }
+    }
+
+    #[test]
+    fn short_secrets_do_not_false_positive_on_prose_or_schema_keywords_in_base64() {
+        let mut builder = SecretSet::builder();
+        builder.add_secret("r").add_secret("+").add_secret("*");
+        let set = builder.build();
+
+        // Ordinary JSON schema keywords and English prose must never falsely
+        // match 1-byte secrets through base64 decoding (e.g. `"type"` decodes
+        // to `[0xb7, 0x2a, 0x5e]` containing `'*'`, and `"helloworld"` decodes
+        // to bytes containing `'+'`).
+        for benign in [
+            "object",
+            "boolean",
+            "type",
+            "additionalProperties",
+            "hello world",
+        ] {
+            assert!(
+                !set.contains_in_base64(benign),
+                "false positive on {benign:?} in contains_in_base64"
+            );
+        }
+        // When `"r"` is not literally present in the string, post-scrub
+        // residual checks also stay clean (no base64 false positive).
+        let punct = {
+            let mut b = SecretSet::builder();
+            b.add_secret("+").add_secret("*");
+            b.build()
+        };
+        for benign in [
+            "object",
+            "boolean",
+            "type",
+            "additionalProperties",
+            "hello world",
+        ] {
+            assert!(
+                !punct.contains_unredacted_in_text(benign),
+                "false positive on {benign:?} in contains_unredacted_in_text"
+            );
+        }
+
+        // Spaces, tabs, and mixed standard/URL-safe alphabets are rejected by
+        // `decode_base64_any` without decoding.
+        let long_set = SecretSet::single("mcp-secret-token");
+        let b64 = STANDARD.encode("mcp-secret-token");
+        let spaced = format!("{} {}", &b64[..8], &b64[8..]);
+        let tabbed = format!("{}\t{}", &b64[..8], &b64[8..]);
+        assert!(!long_set.contains_in_base64(&spaced));
+        assert!(!long_set.contains_in_base64(&tabbed));
+        assert!(super::decode_base64_any("ab+c-d==").is_none());
     }
 
     #[test]

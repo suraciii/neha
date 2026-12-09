@@ -450,4 +450,34 @@ mod tests {
         assert!(!row.text.unwrap().contains(secret));
         assert!(!row.redacted);
     }
+
+    #[test]
+    fn short_secrets_do_not_withhold_ordinary_reasoning_prose() {
+        // `"helloworld"` base64-decodes to bytes containing `'+'`, and `"type"`
+        // decodes to bytes containing `'*'`; neither may withhold prose.
+        let punct = vec!["+".to_owned(), "*".to_owned()];
+        let scrubbed_punct = Scrubbed::new(None, &punct);
+        let row = reasoning_row_with(
+            ReasoningCapture {
+                text: Some("hello world".to_owned()),
+                redacted: false,
+            },
+            &scrubbed_punct,
+        );
+        assert_eq!(row.text.as_deref(), Some("hello world"));
+        assert_eq!(row.preview, "hello world");
+
+        // A 1-byte letter secret `"r"` scrubs literally without withholding
+        // via base64 false positives on the surrounding words.
+        let letter = vec!["r".to_owned(), "+".to_owned(), "*".to_owned()];
+        let scrubbed_letter = Scrubbed::new(None, &letter);
+        let row = reasoning_row_with(
+            ReasoningCapture {
+                text: Some("object boolean type".to_owned()),
+                redacted: false,
+            },
+            &scrubbed_letter,
+        );
+        assert_eq!(row.text.as_deref(), Some("object boolean type"));
+    }
 }
