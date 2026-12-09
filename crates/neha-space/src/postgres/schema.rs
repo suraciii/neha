@@ -952,7 +952,7 @@ async fn reset_stale_manifest_markers(
     .await?;
     let mut stale = Vec::new();
     if !file_scopes_present {
-        // Manifest 3 promised the File-scope table; manifests 4 through 12
+        // Manifest 3 promised the File-scope table; manifests 4 through 13
         // promise every additive projection, so none can certify a missing one.
         stale.push("'3'");
         stale.push("'4'");
@@ -964,10 +964,11 @@ async fn reset_stale_manifest_markers(
         stale.push("'10'");
         stale.push("'11'");
         stale.push("'12'");
+        stale.push("'13'");
     }
     if !message_cursors_present {
         for version in [
-            "'4'", "'5'", "'6'", "'7'", "'8'", "'9'", "'10'", "'11'", "'12'",
+            "'4'", "'5'", "'6'", "'7'", "'8'", "'9'", "'10'", "'11'", "'12'", "'13'",
         ] {
             if !stale.contains(&version) {
                 stale.push(version);

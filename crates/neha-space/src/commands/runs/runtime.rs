@@ -531,6 +531,38 @@ impl ReasoningRedactor for VaultReasoningRedactor<'_> {
             Ok(reasoning_row_with(capture, &scrubbed))
         })
     }
+
+    fn review_texts<'a>(
+        &'a self,
+        texts: Vec<String>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<Vec<String>>> + Send + 'a>> {
+        Box::pin(async move {
+            // Reviewing is never worth a partial scrub: when the Space cannot
+            // name every value the Computer holds, the caller asks the User.
+            let selection = selected_vault_values(
+                self.state,
+                self.store,
+                self.secrets,
+                &self.system_env,
+                self.acting,
+                self.bot,
+            )
+            .await
+            .ok()?;
+            let values = redaction_values(
+                self.state,
+                self.store,
+                self.secrets,
+                self.acting,
+                self.computer,
+                &selection,
+            )
+            .await?;
+            let scrubbed = Scrubbed::new(self.secret.as_deref(), &values);
+
+            Some(texts.into_iter().map(|text| scrubbed.text(&text)).collect())
+        })
+    }
 }
 
 impl RedactingRuntime<'_> {

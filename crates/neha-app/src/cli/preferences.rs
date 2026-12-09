@@ -21,8 +21,9 @@ pub(super) enum PreferenceCommand {
     },
     /// Choose how often your Bots ask before acting.
     ApprovalMode {
-        /// standard asks as the rules say; never-ask skips routine cards.
-        #[arg(value_parser = ["standard", "never-ask"])]
+        /// standard asks as the rules say; never-ask skips routine cards;
+        /// auto lets the Space's review Model judge a routine external write.
+        #[arg(value_parser = ["standard", "never-ask", "auto"])]
         mode: String,
     },
 }

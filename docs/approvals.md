@@ -212,7 +212,7 @@ At a terminal, `neha chat send` prints the waiting Question and these commands. 
 
 ## Choose how often Bots ask
 
-Settings → Personal → Preferences → Approvals offers two choices. **Standard** is the behavior this guide describes. **Minimal prompts** runs routine actions without asking: an MCP write you have not allowed, the first use of a Local Computer or its apps, and a Local skill's first script run.
+Settings → Personal → Preferences → Approvals offers three choices. **Standard** is the behavior this guide describes. **Minimal prompts** runs routine actions without asking: an MCP write you have not allowed, the first use of a Local Computer or its apps, and a Local skill's first script run. **Auto review** asks the Space's review Model to judge a routine external write, as [Auto review](#auto-review) describes.
 
 Minimal prompts never skips a folder grant or an Ask rule you set. Deleting a Bot, changing its instructions, changing Group permissions, and adding another person to a Group still ask. A Run nobody started always asks before it manages the Space.
 
@@ -223,10 +223,36 @@ target/debug/neha preference approval-mode never-ask
 target/debug/neha preference show
 ```
 
+## Auto review
+
+Auto review is optional. A Space Operator names one Space Model as the reviewer in the Space's `config.toml`:
+
+```toml
+[approvals]
+review_model = "gpt-5-mini"
+review_timeout = "10s"
+```
+
+`review_model` is a Model identifier or a Provider's Model name. `review_timeout` is a whole number of seconds from 1 through 30, and it defaults to 10. An unknown key, an empty Model name, or an out-of-range timeout refuses the start. Restart the Space after a change.
+
+You choose Auto review in Settings or with `neha preference approval-mode auto`. The review runs only where Standard would raise a card for a routine external write: an MCP write you have not allowed for good, and a Space management write in a Run you did not start. When the review allows it, the action runs and no card is written. When the review asks, the card appears with the reviewer's one-sentence reason. A timeout, a Provider error, or a malformed answer keeps the card.
+
+Auto review never allows a hard boundary: the first use of a Local Computer, app control on it, a folder grant, deleting a Bot, changing a Bot's instructions, changing a Group grant, or adding or removing a human in a Group. Those always wait for you.
+
+A Space with no `review_model`, or one whose Model or Provider key is unavailable, silently behaves as Standard: Auto review never refuses a Run because its reviewer is missing.
+
+### Tainted Runs
+
+A Run is tainted once it reads text it did not write: an MCP tool's answer, a shell command's output, a file read, a skill's script, a screen or app snapshot, or another person's Message in a Group. A tainted Run reviews its durable writes even when Standard would run them without asking: a memory write, a standing-work write, and an MCP call no lasting Allow covers.
+
+A review that does not allow a durable memory or Standing Work write raises a Review card. Allow runs that one write; Deny records the refusal as its result and the Run continues. A tainted Run's MCP call that Standard would run raises the same Review card instead of running.
+
+The reviewer sees only your original Message, the Bot's name and role, and the action's tool, server, and arguments. The arguments have credential-like values masked and Vault secrets removed, and they keep their beginning, end, and URLs when they are long. The reviewer never sees a tool result, a file, a webpage, or another person's Message.
+
+Reviewing needs a Model call, so it adds latency to the calls it judges. A Run that reads no untrusted text and has nothing to review makes no review call.
+
 ## Limits
 
-- A Model asking for approval on its own is not available.
 - The other actions that always ask, such as paying or filling a saved credential, are not available.
 - Cancelling an approval and undoing a decision are not available.
 - The Bot's details panel does not show approvals yet.
-- An independent reviewer of approvals is not available.

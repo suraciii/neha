@@ -61,6 +61,9 @@ pub enum ApprovalReason {
     FirstMcpCall,
     /// A Space management write asked for by a Bot acting for its owner.
     SpaceManagement,
+    /// Auto review asked about a call Standard would have run, because the
+    /// Run had read untrusted text first.
+    Review,
 }
 
 /// A caution the User reads before allowing an action.
@@ -327,6 +330,13 @@ pub struct ApprovalRequested {
     /// When an unattended run's request expires; absent for an attended run.
     #[serde(default)]
     pub expires_at: Option<Timestamp>,
+    /// The sentence Auto review gave for asking, when it raised the card.
+    ///
+    /// A card the reviewer did not judge has none. A record written before
+    /// Auto review existed reads as none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub review_reason: Option<String>,
 }
 
 /// The wire shape of `neha.approval.requested`.
@@ -420,6 +430,9 @@ pub(crate) struct ApprovalRequestedWire {
     /// The cautions this record wrote, in the version-12 vocabulary.
     #[serde(default)]
     pub cautions: Option<Vec<Caution>>,
+    /// The sentence Auto review gave for asking, when it raised the card.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_reason: Option<String>,
     /// The undoability a record written before version 12 stated.
     #[serde(default)]
     pub undoable: Option<LegacyUndoability>,
@@ -481,6 +494,7 @@ impl TryFrom<ApprovalRequestedWire> for ApprovalRequested {
             decision: wire.decision,
             expires_at: wire.expires_at,
             cautions,
+            review_reason: wire.review_reason,
         })
     }
 }

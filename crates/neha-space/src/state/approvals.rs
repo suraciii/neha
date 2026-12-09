@@ -92,6 +92,7 @@ where
         cautions: data.cautions,
         decided: None,
         expires_at: data.expires_at,
+        review_reason: data.review_reason,
         expired: false,
         handoff: data.handoff,
         seq: event.seq,

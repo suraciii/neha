@@ -1025,6 +1025,8 @@ Sending a Message never stops a Run. The Sending subsection states that only Sto
 
 The Approvals subsection chooses how often the signed-in User's Bots ask before acting. Standard, the default, asks for the actions [Bot](../bot/product.md#asking-before-an-action) names. Minimal prompts skips routine cards but keeps deletion, permission changes, folder grants, and the User's Ask rules.
 
+Auto review lets the Space's review Model judge a routine external write. The card names that Model's reason when it asks, and a Space with no review Model keeps Standard behavior.
+
 The choice belongs to the User and applies to every client. An open Settings dialog takes a change another client records without a reload.
 
 #### Run details preference

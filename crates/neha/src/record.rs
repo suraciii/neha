@@ -2517,7 +2517,10 @@ impl InFlightMode {
 ///
 /// A User's preference applies to every Bot that acts for them. Standard keeps
 /// the recorded rules; NeverAsk drops routine confirmations but never the hard
-/// boundaries a Bot cannot cross without the User.
+/// boundaries a Bot cannot cross without the User. Auto keeps the Standard
+/// boundaries and lets the configured review Model allow a routine external
+/// write that clearly serves the request; without a review Model it behaves as
+/// Standard.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
 #[serde(rename_all = "snake_case")]
@@ -2529,6 +2532,9 @@ pub enum ApprovalMode {
     /// Routine confirmations are skipped; deletion, permission changes, and
     /// this machine's folder boundary still ask.
     NeverAsk,
+    /// A configured review Model may allow a routine external write that
+    /// serves the request; every hard boundary still asks.
+    Auto,
 }
 
 impl ApprovalMode {
@@ -2538,6 +2544,7 @@ impl ApprovalMode {
         match self {
             Self::Standard => "standard",
             Self::NeverAsk => "never_ask",
+            Self::Auto => "auto",
         }
     }
 
@@ -2547,6 +2554,7 @@ impl ApprovalMode {
         match mode {
             "standard" => Some(Self::Standard),
             "never_ask" => Some(Self::NeverAsk),
+            "auto" => Some(Self::Auto),
             _ => None,
         }
     }

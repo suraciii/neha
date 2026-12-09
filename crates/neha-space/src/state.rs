@@ -1465,6 +1465,10 @@ pub struct ApprovalView {
     /// When an unattended run's request expires; absent for an attended run.
     #[serde(default)]
     pub expires_at: Option<Timestamp>,
+    /// The sentence Auto review gave for asking, when it raised the card.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub review_reason: Option<String>,
     /// Whether the request expired without an answer.
     #[serde(default)]
     #[ts(as = "Option<bool>")]

@@ -1024,6 +1024,22 @@ pub(crate) fn prepare_resume(
                     after_wait = true;
                     continue;
                 }
+                // Its Review card is the unfinished wait: an allowed answer
+                // resumes this call, a denial lets the dispatch record the
+                // skipped result.
+                if let Some(approval) = approval {
+                    handoff |= approval.handoff;
+                    if approval.decided == Some(true) {
+                        from = index;
+                        approved_action = Some(approval.action);
+                        break;
+                    }
+                    if approval.decided == Some(false) || approval.expired {
+                        from = index;
+                        break;
+                    }
+                    return Err(ApiError::internal("a pending approval cannot resume a run"));
+                }
                 if after_wait {
                     from = index;
                     break;

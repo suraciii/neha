@@ -43,6 +43,7 @@ use crate::diagnostics::scrub_error;
 use crate::expiry::Expiry;
 use crate::memory::{MemoryWrite, plan_memory, plan_remember};
 use crate::runs::RunQueue;
+use crate::runs::auto_review::ApprovalGate;
 use crate::runs::history::{self, HistoryScope, answer as answer_history};
 use crate::runs::prompt::HistoryCursor;
 use crate::state::SharedRuntime;
@@ -639,6 +640,14 @@ pub(crate) struct RunRecorder<'a> {
     pub(crate) recorded_takeover_wait: bool,
     /// The Model calls a compaction makes, on the run's own Provider.
     pub(crate) compactor: Compactor<'a>,
+    /// The meter for this Run's Model calls, when billing is available. Auto
+    /// review prices its own Model through it.
+    pub(crate) meter: Option<std::sync::Arc<crate::billing::RunUsageMeter>>,
+    /// Whether the Run already read text it did not write.
+    ///
+    /// A resumed Run rebuilds this flag from its recorded Actions, so a
+    /// restart cannot launder a tainted Run.
+    pub(crate) tainted: bool,
 }
 
 /// The object-safe asynchronous scrubber one Run applies to Provider reasoning.
@@ -650,6 +659,15 @@ pub(crate) trait ReasoningRedactor: Send + Sync {
     ) -> std::pin::Pin<
         Box<dyn std::future::Future<Output = Result<ReasoningRow, LoopError>> + Send + '_>,
     >;
+
+    /// Returns `texts` with every Vault value the Run may reach removed.
+    ///
+    /// `None` means the Space cannot name every value the Run's Computer holds,
+    /// so the caller must not send the texts anywhere and asks the User instead.
+    fn review_texts<'a>(
+        &'a self,
+        texts: Vec<String>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<Vec<String>>> + Send + 'a>>;
 }
 
 /// Adds the calls a step skipped before its card, and the handoff tag, to the
@@ -692,7 +710,7 @@ async fn approve_mcp(
         script: None,
         mcp: Some(identity),
     };
-    let (bot, chat, server_name, matching, cross_allow, read_only, never_ask) = {
+    let (bot, chat, server_name, matching, cross_allow, read_only, approval_mode) = {
         let state = recorder
             .log
             .state
@@ -763,8 +781,7 @@ async fn approve_mcp(
             .collect();
         let read_only =
             mcp_tool_is_read_only(&tool.tool, tool.read_only_hint, tool.destructive_hint);
-        let never_ask =
-            state.approval_mode(recorder.log.acting) == neha::record::ApprovalMode::NeverAsk;
+        let approval_mode = state.approval_mode(recorder.log.acting);
         (
             run.bot,
             run.chat,
@@ -772,15 +789,24 @@ async fn approve_mcp(
             matching,
             cross_allow,
             read_only,
-            never_ask,
+            approval_mode,
         )
     };
+    let never_ask = approval_mode == neha::record::ApprovalMode::NeverAsk;
     let ask_rule = matching
         .iter()
         .filter(|rule| rule.effect == RuleEffect::Ask)
         .max_by_key(|rule| rule_specificity(rule))
         .map(|rule| rule.rule);
-    let allowed = if never_ask && ask_rule.is_none() {
+    // A lasting Allow a User answered covers the call; a first-time call does
+    // not. A tainted Run reviews a call no lasting answer covers, even when a
+    // read-only tool would otherwise run.
+    let trusted = match decisive_rule(&matching) {
+        Some(Decision::Allow) => true,
+        Some(Decision::Wait) => false,
+        None => !cross_allow.is_empty(),
+    };
+    let mut allowed = if never_ask && ask_rule.is_none() {
         true
     } else if read_only {
         // A read-only call asks nothing unless the User tightened its tool.
@@ -789,17 +815,73 @@ async fn approve_mcp(
         // A Bot's own rules decide first: its explicit Ask is never overridden
         // by another Bot's Allow, even when that Allow is more specific. Only a
         // Bot with no rule at all falls back to its User's other Bots.
-        match decisive_rule(&matching) {
-            Some(Decision::Wait) => false,
-            Some(Decision::Allow) => true,
-            None => !cross_allow.is_empty(),
-        }
+        trusted
     };
+    let mut review_reason = None;
+    let mut review_card = false;
+    // An Ask rule the User wrote stays their decision: neither a routine
+    // review nor a tainted Run's review may answer it.
+    if approval_mode == neha::record::ApprovalMode::Auto && ask_rule.is_none() {
+        let would_ask = !allowed;
+        let tainted_untrusted = recorder.tainted && !trusted;
+        if (would_ask || tainted_untrusted)
+            && let Some(deps) = recorder.log.deps.as_ref()
+            // Auto keeps the Standard rules until a review says one routine
+            // write serves the request; without a usable review Model it is
+            // Standard.
+            && let ApprovalGate::Auto(target) = crate::runs::auto_review::effective_gate(
+                recorder.log.deps.as_ref(),
+                recorder.log.acting,
+            )
+            .await
+        {
+            let decision = crate::runs::auto_review::review_call(
+                deps,
+                &recorder.log,
+                recorder.reasoning_redactor,
+                &target,
+                recorder.meter.as_deref(),
+                &tool.tool,
+                Some(&server_name),
+                &call.arguments,
+            )
+            .await;
+            if decision.allows() {
+                // The review ran off the state read before the call. A User
+                // who added an Ask rule or left Auto meanwhile wins over the
+                // stale answer, so recheck both before allowing.
+                let stale = recorder.log.state.read().map_or(true, |state| {
+                    state.approval_mode(recorder.log.acting) != neha::record::ApprovalMode::Auto
+                        || state.rules_of(bot).iter().any(|rule| {
+                            rule.user == recorder.log.acting
+                                && rule.tool == tool.tool
+                                && (rule.server.is_none() || rule.server == Some(tool.server))
+                                && rule.effect == RuleEffect::Ask
+                        })
+                });
+                allowed = !stale;
+                if stale {
+                    review_card = !would_ask;
+                    review_reason = decision.reason().map(str::to_owned);
+                }
+            } else if would_ask {
+                // The card still asks; the reviewer's sentence says why.
+                review_reason = decision.reason().map(str::to_owned);
+            } else {
+                // A tainted Run's call that Standard would run needs the
+                // User's answer: the card names Auto review as why.
+                allowed = false;
+                review_card = true;
+                review_reason = decision.reason().map(str::to_owned);
+            }
+        }
+    }
     if allowed {
         return Ok(neha_loop::Authorization::Allow(dispatched));
     }
     let (reason, rule) = match ask_rule {
         Some(rule) => (neha::record::ApprovalReason::Rule, Some(rule)),
+        None if review_card => (neha::record::ApprovalReason::Review, None),
         None => (neha::record::ApprovalReason::FirstMcpCall, None),
     };
     let index = recorder.call_index(step, call)?;
@@ -825,8 +907,9 @@ async fn approve_mcp(
         "script": null,
         "script_sha256": null,
         "rule": rule,
-        "lasting_scope": { "server": { "server": server_name } },
-        "lasting_scope_display": { "server": { "server": server_name } },
+        "lasting_scope": (!review_card).then(|| json!({ "server": { "server": server_name } })),
+        "lasting_scope_display": (!review_card)
+            .then(|| json!({ "server": { "server": server_name } })),
         "grant_folder": null,
         "cwd": null,
         "path_style": neha::folder::PathStyle::Posix,
@@ -837,6 +920,9 @@ async fn approve_mcp(
         "decision": recorder.log.decision(),
         "expires_at": recorder.log.expires_at()?,
     });
+    if let Some(reason) = review_reason {
+        data["review_reason"] = json!(reason);
+    }
     add_approval_skips(&mut data, skipped, handoff);
     let mut drafts = vec![recorder.log.bot_draft(EventKind::ApprovalRequested, data)];
     if let Some(task) = recorder
@@ -1170,10 +1256,20 @@ impl Recorder for RunRecorder<'_> {
         }
         // Standing Work is a record operation authorized at its entry point.
         if neha_loop::tools::is_standing_work(&call.tool) {
+            // A Run that read untrusted text asks before it can plant work the
+            // User did not ask for. A listing changes nothing and asks nobody.
+            if call.tool != neha_loop::tools::STANDING_WORK_LIST
+                && let Some(wait) = self
+                    .tainted_standing_wait(step, call, action, skipped, handoff)
+                    .await?
+            {
+                return Ok(wait);
+            }
             return Ok(neha_loop::Authorization::Allow(
                 neha_loop::Dispatched::default(),
             ));
         }
+        // A memory write is a durable instruction. A tainted Run asks first.
         // Asking the User to take control asks nobody's permission: it is
         // already a request to the User, and no lasting rule covers it.
         if call.server.is_none() && neha_loop::tools::is_takeover(&call.tool) {
@@ -1470,6 +1566,11 @@ impl Recorder for RunRecorder<'_> {
                 None => (tool, None),
             },
         };
+        // A result the Run did not write may carry untrusted text from now on;
+        // every later call that writes something durable is reviewed.
+        if crate::runs::auto_review::action_taints(&tool, server) {
+            self.tainted = true;
+        }
         // A picture is stored under its own digest before the result that
         // names it is appended: a record never names bytes the store lacks.
         let image = match picture {
@@ -1571,6 +1672,14 @@ impl Recorder for RunRecorder<'_> {
                 | MemoryCall::GroupRead(_)
                 | MemoryCall::GroupSearch(_)
         ) {
+            // A Group read may return another person's Thread or Message, so
+            // the answer is untrusted text even though it is Space-served.
+            if matches!(
+                request,
+                MemoryCall::GroupRead(_) | MemoryCall::GroupSearch(_)
+            ) {
+                self.tainted = true;
+            }
             return self.history(step, call, request).await;
         }
         // The plan, the write, and its answer hold the Space's write lock, the
@@ -1633,6 +1742,68 @@ impl Recorder for RunRecorder<'_> {
         memory_pause::after_append(self.log.bot).await;
 
         Ok(ToolOutput::full(output))
+    }
+
+    async fn memory_approval(
+        &mut self,
+        step: u32,
+        call: &LoopCall,
+        action: Id,
+        skipped: &[neha::record::SkippedCall],
+        handoff: bool,
+    ) -> Result<neha_loop::Authorization, LoopError> {
+        if !self.tainted
+            || !matches!(
+                call.tool.as_str(),
+                neha_loop::tools::REMEMBER | neha_loop::tools::FORGET
+            )
+        {
+            return Ok(neha_loop::Authorization::Allow(
+                neha_loop::Dispatched::default(),
+            ));
+        }
+        let denied = self.log.state.read().is_ok_and(|state| {
+            state.was_denied_in_run(self.log.run, &call.tool, None, &call.arguments)
+        });
+        if denied {
+            return Ok(neha_loop::Authorization::Refuse(
+                "The user denied this action. Do not retry it; continue without it.".to_owned(),
+            ));
+        }
+        let Some(deps) = self.log.deps.as_ref() else {
+            return Ok(neha_loop::Authorization::Allow(
+                neha_loop::Dispatched::default(),
+            ));
+        };
+        let ApprovalGate::Auto(target) =
+            crate::runs::auto_review::effective_gate(Some(deps), self.log.acting).await
+        else {
+            return Ok(neha_loop::Authorization::Allow(
+                neha_loop::Dispatched::default(),
+            ));
+        };
+        let decision = crate::runs::auto_review::review_call(
+            deps,
+            &self.log,
+            self.reasoning_redactor,
+            &target,
+            self.meter.as_deref(),
+            &call.tool,
+            None,
+            &call.arguments,
+        )
+        .await;
+        if decision.allows() {
+            return Ok(neha_loop::Authorization::Allow(
+                neha_loop::Dispatched::default(),
+            ));
+        }
+
+        self.write_review_card(step, call, action, skipped, handoff, decision.reason())
+            .await?;
+        Ok(neha_loop::Authorization::Wait(
+            neha_loop::Dispatched::default(),
+        ))
     }
 
     async fn memory_refused(
@@ -2038,6 +2209,123 @@ pub(crate) fn deliveries_in_thread(
 }
 
 impl RunRecorder<'_> {
+    /// Reviews a tainted Standing Work write and waits when review asks.
+    async fn tainted_standing_wait(
+        &mut self,
+        step: u32,
+        call: &LoopCall,
+        action: Id,
+        skipped: &[neha::record::SkippedCall],
+        handoff: bool,
+    ) -> Result<Option<neha_loop::Authorization>, LoopError> {
+        if !self.tainted {
+            return Ok(None);
+        }
+        let denied = self.log.state.read().is_ok_and(|state| {
+            state.was_denied_in_run(self.log.run, &call.tool, None, &call.arguments)
+        });
+        if denied {
+            return Ok(Some(neha_loop::Authorization::Refuse(
+                "The user denied this action. Do not retry it; continue without it.".to_owned(),
+            )));
+        }
+        let Some(deps) = self.log.deps.as_ref() else {
+            return Ok(None);
+        };
+        let ApprovalGate::Auto(target) =
+            crate::runs::auto_review::effective_gate(Some(deps), self.log.acting).await
+        else {
+            return Ok(None);
+        };
+        let decision = crate::runs::auto_review::review_call(
+            deps,
+            &self.log,
+            self.reasoning_redactor,
+            &target,
+            self.meter.as_deref(),
+            &call.tool,
+            None,
+            &call.arguments,
+        )
+        .await;
+        if decision.allows() {
+            return Ok(None);
+        }
+
+        self.write_review_card(step, call, action, skipped, handoff, decision.reason())
+            .await?;
+        Ok(Some(neha_loop::Authorization::Wait(
+            neha_loop::Dispatched::default(),
+        )))
+    }
+
+    /// Writes one Auto review card for a call the reviewer wants the User to
+    /// answer, so a durable memory write can still run after an explicit yes.
+    async fn write_review_card(
+        &mut self,
+        step: u32,
+        call: &LoopCall,
+        action: Id,
+        skipped: &[neha::record::SkippedCall],
+        handoff: bool,
+        reason: Option<&str>,
+    ) -> Result<(), LoopError> {
+        let (bot, computer, path_style) = {
+            let state = self
+                .log
+                .state
+                .read()
+                .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
+            let run = state
+                .runs
+                .get(&self.log.run)
+                .ok_or_else(|| LoopError::Record("the run is gone".to_owned()))?;
+            let bot = state
+                .bots
+                .get(&run.bot)
+                .ok_or_else(|| LoopError::Record("the Bot is gone".to_owned()))?;
+            let computer = run.computer.unwrap_or(bot.computer);
+            (bot.id, computer, self.log.links.path_style(computer))
+        };
+        let index = self.call_index(step, call)?;
+        let approval = Id::new();
+        let mut data = json!({
+            "approval": approval,
+            "run": self.log.run,
+            "bot": bot,
+            "computer": computer,
+            "chat": self.log.chat,
+            "acting": self.log.acting,
+            "action": action,
+            "index": index,
+            "step": step,
+            "call": call.call,
+            "tool": call.tool,
+            "arguments": call.arguments,
+            "summary": call.tool,
+            "reason": neha::record::ApprovalReason::Review,
+            "ambiguous": false,
+            "rule": null,
+            "lasting_scope": null,
+            "lasting_scope_display": null,
+            "grant_folder": null,
+            "cwd": self.log.cwd,
+            "path_style": path_style,
+            "cautions": Vec::<neha::record::Caution>::new(),
+            "decision": self.log.decision(),
+            "expires_at": self.log.expires_at()?,
+        });
+        if let Some(reason) = reason {
+            data["review_reason"] = json!(reason);
+        }
+        add_approval_skips(&mut data, skipped, handoff);
+        self.log
+            .append(vec![self.log.bot_draft(EventKind::ApprovalRequested, data)])
+            .await?;
+
+        Ok(())
+    }
+
     /// Answers one read-only history or Group call from the record.
     ///
     /// The query runs no lock and no write: it reads the Run's Conversation
@@ -2207,19 +2495,62 @@ impl RunRecorder<'_> {
             } else {
                 neha_loop::tools::space_management_lasting_scope(&call.tool, &call.arguments)
             };
-            let rule = matching
+            let ask_rule = matching
                 .iter()
                 .find(|rule| rule.effect == RuleEffect::Ask)
                 .map(|rule| rule.rule);
+            // Auto may judge a routine management write only in a Run no User
+            // started. A boundary action, a write that adds people or widens
+            // access, and an Ask rule the User wrote stay human.
+            let reviewable = !attended
+                && !always_asks
+                && ask_rule.is_none()
+                && management_reviewable(&state, self.log.acting, call);
             (
                 run,
                 bot,
                 lasting_scope,
-                rule,
+                ask_rule,
                 space_management_summary(&state, self.log.acting, call),
+                reviewable,
             )
         };
-        let (run, bot, lasting_scope, rule, summary) = plan;
+        let (run, bot, lasting_scope, rule, summary, reviewable) = plan;
+        let mut review_reason = None;
+        if reviewable
+            && let Some(deps) = self.log.deps.as_ref()
+            && let ApprovalGate::Auto(target) =
+                crate::runs::auto_review::effective_gate(Some(deps), self.log.acting).await
+        {
+            let decision = crate::runs::auto_review::review_call(
+                deps,
+                &self.log,
+                self.reasoning_redactor,
+                &target,
+                self.meter.as_deref(),
+                &call.tool,
+                None,
+                &call.arguments,
+            )
+            .await;
+            if decision.allows() {
+                let stale = self.log.state.read().map_or(true, |state| {
+                    state.approval_mode(self.log.acting) != neha::record::ApprovalMode::Auto
+                        || state.rules_of(bot.id).iter().any(|rule| {
+                            rule.user == self.log.acting
+                                && rule.tool == call.tool
+                                && rule.effect == RuleEffect::Ask
+                        })
+                });
+                if !stale {
+                    return Ok(neha_loop::Authorization::Allow(
+                        neha_loop::Dispatched::default(),
+                    ));
+                }
+            } else {
+                review_reason = decision.reason().map(str::to_owned);
+            }
+        }
         let index = self.call_index(step, call)?;
         let approval = Id::new();
         let mut data = json!({
@@ -2254,6 +2585,9 @@ impl RunRecorder<'_> {
             "decision": self.log.decision(),
             "expires_at": self.log.expires_at()?,
         });
+        if let Some(reason) = review_reason {
+            data["review_reason"] = json!(reason);
+        }
         add_approval_skips(&mut data, skipped, handoff);
         let mut drafts = vec![self.log.bot_draft(EventKind::ApprovalRequested, data)];
         if let Some(task) = self
@@ -3154,6 +3488,37 @@ fn named_bots_owned(state: &State, acting: Id, arguments: &Value) -> bool {
         return false;
     }
     true
+}
+
+/// Returns whether Auto review may judge one management write.
+///
+/// Creating a Group with people or as public, or widening a Bot's access,
+/// changes who can reach what; those stay with the User even unattended.
+fn management_reviewable(state: &State, acting: Id, call: &LoopCall) -> bool {
+    if call.tool == neha_loop::tools::SPACE_CREATE_GROUP {
+        let adds_people = call
+            .arguments
+            .get("users")
+            .and_then(Value::as_array)
+            .is_some_and(|users| !users.is_empty());
+        let public = call
+            .arguments
+            .get("public")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if adds_people || public {
+            return false;
+        }
+    }
+    if call.tool == neha_loop::tools::SPACE_UPDATE_BOT
+        && ["full_access", "grants", "manage_bots"]
+            .iter()
+            .any(|key| call.arguments.get(*key).is_some())
+    {
+        return false;
+    }
+    // A member change on a Bot someone else owns is theirs to answer.
+    named_bots_owned(state, acting, &call.arguments)
 }
 
 /// The user-facing summary of one Space management Approval.

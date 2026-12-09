@@ -778,6 +778,7 @@ copy_dto!(ApprovalCardDto, ApprovalView {
     cautions: Vec<Caution> = "Default::default",
     decided: Option<bool> = "Default::default",
     expires_at: Option<Timestamp> = "Default::default",
+    review_reason: Option<String> = "Default::default",
     expired: bool = "Default::default",
     handoff: bool = "Default::default",
     seq: Seq = "seq_zero",

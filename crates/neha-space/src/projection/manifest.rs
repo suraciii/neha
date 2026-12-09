@@ -19,12 +19,16 @@ use crate::schema;
 /// `QuestionDto::answer_app_context*`). Upgraded Spaces holding version 11 or
 /// earlier rebuild projections once from seq0 before serving.
 ///
+/// Version 13 adds `ApprovalCardDto.review_reason` so an entities-only cold
+/// open keeps the Auto review sentence a waiting card carries. Upgraded Spaces
+/// holding version 12 or earlier rebuild once so the new rows exist.
+///
 /// The manifest is a writer contract, not a rollout phase: a Space starts with
-/// version 12 as soon as its schema 38 expansion includes every additive
+/// version 13 as soon as its schema 38 expansion includes every additive
 /// projection table. The v38 contract phase is separate and does not gate
-/// startup. An N-1 writer that meets version 12 refuses its own append and
+/// startup. An N-1 writer that meets version 13 refuses its own append and
 /// rebuilds from seq0, so a rolling restart after `--expand` is sufficient.
-pub(crate) const HOT_STATE_MANIFEST_VERSION: &str = "12";
+pub(crate) const HOT_STATE_MANIFEST_VERSION: &str = "13";
 
 /// The greatest authority schema version understood by the v37/1 writer.
 pub(crate) const MAX_AUTHORITY_KIND_VERSION: i64 = 36;

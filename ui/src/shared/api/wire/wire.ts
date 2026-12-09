@@ -638,6 +638,8 @@ export interface Approval {
   expired?: boolean;
   // The folder a grant answer covers, when the reason is a grant.
   grant_folder?: string | null;
+  // The sentence Auto review gave for asking, when it raised the card.
+  review_reason?: string | null;
   // The cursor of `approval.requested`.
   seq?: string;
 }

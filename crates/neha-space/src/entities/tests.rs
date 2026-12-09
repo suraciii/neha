@@ -217,6 +217,7 @@ fn approval(id: Id, run: Id) -> ApprovalView {
         cautions: Vec::new(),
         decided: None,
         expires_at: None,
+        review_reason: None,
         expired: false,
         handoff: true,
         seq: seq(1),

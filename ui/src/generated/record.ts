@@ -207,14 +207,17 @@ run: string, };
  *
  * A User's preference applies to every Bot that acts for them. Standard keeps
  * the recorded rules; NeverAsk drops routine confirmations but never the hard
- * boundaries a Bot cannot cross without the User.
+ * boundaries a Bot cannot cross without the User. Auto keeps the Standard
+ * boundaries and lets the configured review Model allow a routine external
+ * write that clearly serves the request; without a review Model it behaves as
+ * Standard.
  */
-export type ApprovalMode = "standard" | "never_ask";
+export type ApprovalMode = "standard" | "never_ask" | "auto";
 
 /**
  * Why a run asks its acting User for an approval.
  */
-export type ApprovalReason = "first_use_local" | "first_screen_use" | "first_app_control" | "rule" | "grant" | "first_script_run" | "first_mcp_call" | "space_management";
+export type ApprovalReason = "first_use_local" | "first_screen_use" | "first_app_control" | "rule" | "grant" | "first_script_run" | "first_mcp_call" | "space_management" | "review";
 
 /**
  * The data of `neha.approval.requested`.
@@ -358,7 +361,14 @@ decision?: number | null,
 /**
  * When an unattended run's request expires; absent for an attended run.
  */
-expires_at: string | null, };
+expires_at: string | null, 
+/**
+ * The sentence Auto review gave for asking, when it raised the card.
+ *
+ * A card the reviewer did not judge has none. A record written before
+ * Auto review existed reads as none.
+ */
+review_reason?: string, };
 
 /**
  * What an "Always allow" would cover.

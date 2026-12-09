@@ -110,6 +110,8 @@ pub enum UsageCallKind {
     Subagent,
     /// A silent compaction note-flush or summary call.
     Compaction,
+    /// An Auto review call that judges one pending action.
+    Review,
 }
 
 impl UsageCallKind {
@@ -123,6 +125,7 @@ impl UsageCallKind {
             Self::BoardTask => "board_task",
             Self::Subagent => "subagent",
             Self::Compaction => "compaction",
+            Self::Review => "review",
         }
     }
 
@@ -136,6 +139,7 @@ impl UsageCallKind {
             "board_task" => Some(Self::BoardTask),
             "subagent" => Some(Self::Subagent),
             "compaction" => Some(Self::Compaction),
+            "review" => Some(Self::Review),
             _ => None,
         }
     }

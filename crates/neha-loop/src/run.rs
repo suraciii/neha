@@ -570,6 +570,22 @@ pub trait Recorder {
         answer: String,
     ) -> impl Future<Output = Result<ToolOutput, LoopError>> + Send;
 
+    /// Asks whether one memory call may run, before its answer is recorded.
+    ///
+    /// A memory call normally asks nobody. A recorder that wants the User to
+    /// confirm a durable write returns `Wait`; the loop then records the wait
+    /// under `action` and resumes the same call after the answer.
+    fn memory_approval(
+        &mut self,
+        _step: u32,
+        _call: &RecordedCall,
+        _action: Id,
+        _skipped: &[neha::record::SkippedCall],
+        _handoff: bool,
+    ) -> impl Future<Output = Result<Authorization, LoopError>> + Send {
+        std::future::ready(Ok(Authorization::Allow(Dispatched::default())))
+    }
+
     /// Runs one plan call and returns the answer the Model reads.
     ///
     /// A plan write is a record operation, not an action on the Computer: it
@@ -904,6 +920,39 @@ where
                 // keeps its server, so only a call with no server is the
                 // loop's own.
                 if call.recorded.server.is_none() && tools::is_memory(&call.recorded.tool) {
+                    // An answer the User already gave resumes the same call
+                    // without its internal write asking again.
+                    let approved_here = index == from && approved.is_some();
+                    if !approved_here {
+                        let action = Id::new();
+                        match recorder
+                            .memory_approval(step, &call.recorded, action, &skipped, handoff)
+                            .await?
+                        {
+                            Authorization::Allow(_) => {}
+                            Authorization::Refuse(reason) => {
+                                let output = recorder
+                                    .memory_refused(step, &call.recorded, reason)
+                                    .await?;
+                                messages
+                                    .push(Message::tool_result(call.recorded.call, output.text));
+                                continue;
+                            }
+                            Authorization::Wait(_) => {
+                                let recorded = call.recorded;
+                                return Ok(RunOutcome::Waiting {
+                                    waiting: Waiting::Approval(WaitingApproval {
+                                        step,
+                                        index: index as u32,
+                                        call: recorded.call,
+                                        tool: recorded.tool,
+                                        arguments: recorded.arguments,
+                                        action,
+                                    }),
+                                });
+                            }
+                        }
+                    }
                     let output = memory_result(recorder, step, &call).await?;
                     messages.push(Message::tool_result(call.recorded.call, output.text));
                     continue;
