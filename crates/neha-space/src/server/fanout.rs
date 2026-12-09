@@ -61,8 +61,9 @@ pub(crate) struct SubscriptionQueue {
 /// event payload that the connection's rules or capabilities cannot show.
 #[derive(Debug)]
 pub(crate) enum LiveItem {
-    /// A candidate event that still needs final visibility projection.
-    Event(Arc<Event>),
+    /// A candidate event that still needs final visibility projection, plus
+    /// optional pre-eviction routing facts for Runs or Cards evicted on commit.
+    Event(Arc<Event>, Option<Arc<crate::commit::CommitRoutingMeta>>),
     /// An event that is not a candidate for this connection.
     Skipped(Seq),
 }
@@ -201,6 +202,16 @@ impl FanoutRouter {
         }
     }
 
+    /// Drops every registered connection when a Space closes.
+    pub(crate) fn clear(&self) {
+        let mut registry = self.registry.lock().expect("fanout registry");
+        for connection in registry.connections.values() {
+            connection.active.store(false, Ordering::Release);
+        }
+        registry.connections.clear();
+        registry.by_account.clear();
+    }
+
     /// Returns the live Session identifiers registered for one Account.
     pub(crate) fn sessions_for_account(&self, account: Id) -> Vec<Id> {
         let registry = self.registry.lock().expect("fanout registry");
@@ -241,10 +252,15 @@ impl FanoutRouter {
     }
 
     /// Queues one event for every active candidate connection without waiting.
-    fn enqueue(&self, state: crate::state::StateRef<'_>, event: &Event) {
+    fn enqueue_with_routing(
+        &self,
+        state: crate::state::StateRef<'_>,
+        event: &Event,
+        routing: Option<&Arc<crate::commit::CommitRoutingMeta>>,
+    ) {
         let candidates = state
             .read()
-            .map(|state| candidate_accounts(event, &state))
+            .map(|state| candidate_accounts_with_routing(event, &state, routing.map(Arc::as_ref)))
             .unwrap_or(None);
         let event = Arc::new(event.clone());
         let mut registry = self.registry.lock().expect("fanout registry");
@@ -266,7 +282,7 @@ impl FanoutRouter {
             let admitted = neha::surface::event_capability(event.kind)
                 .is_none_or(|capability| connection.capabilities.contains(capability));
             let item = if candidate && admitted {
-                LiveItem::Event(Arc::clone(&event))
+                LiveItem::Event(Arc::clone(&event), routing.cloned())
             } else {
                 LiveItem::Skipped(event.seq)
             };
@@ -302,9 +318,19 @@ pub(crate) fn publish(
     router: &FanoutRouter,
     events: &[Event],
 ) {
+    publish_with_routing(internal, state, router, events, None);
+}
+
+pub(crate) fn publish_with_routing(
+    internal: &broadcast::Sender<Event>,
+    state: crate::state::StateRef<'_>,
+    router: &FanoutRouter,
+    events: &[Event],
+    routing: Option<&Arc<crate::commit::CommitRoutingMeta>>,
+) {
     for event in events {
         let _ = internal.send(event.clone());
-        router.enqueue(state, event);
+        router.enqueue_with_routing(state, event, routing);
     }
 }
 
@@ -313,7 +339,16 @@ pub(crate) fn publish(
 /// The set is deliberately a superset. `visible_to` and `event_for_account` in
 /// the subscription consumer remain the only final visibility and projection
 /// authority. A missing resource is treated conservatively as Space-wide.
+#[cfg(test)]
 pub(crate) fn candidate_accounts(event: &Event, state: &State) -> Option<HashSet<Id>> {
+    candidate_accounts_with_routing(event, state, None)
+}
+
+pub(crate) fn candidate_accounts_with_routing(
+    event: &Event,
+    state: &State,
+    routing: Option<&crate::commit::CommitRoutingMeta>,
+) -> Option<HashSet<Id>> {
     let mut accounts = HashSet::new();
     if let Author::User(author) = event.author {
         accounts.insert(author);
@@ -546,16 +581,16 @@ pub(crate) fn candidate_accounts(event: &Event, state: &State) -> Option<HashSet
         }
     }
     if let Some(run) = data_id(event, "run") {
-        everyone |= !add_run_audience(state, run, &mut accounts, &mut everyone);
+        everyone |= !add_run_audience(state, routing, run, &mut accounts, &mut everyone);
     }
     if let Some(approval) = data_id(event, "approval") {
-        everyone |= !add_approval_audience(state, approval, &mut accounts, &mut everyone);
+        everyone |= !add_approval_audience(state, routing, approval, &mut accounts, &mut everyone);
     }
     if let Some(question) = data_id(event, "question") {
-        everyone |= !add_question_audience(state, question, &mut accounts, &mut everyone);
+        everyone |= !add_question_audience(state, routing, question, &mut accounts, &mut everyone);
     }
     if let Some(request) = data_id(event, "request") {
-        everyone |= !add_request_audience(state, request, &mut accounts, &mut everyone);
+        everyone |= !add_request_audience(state, routing, request, &mut accounts, &mut everyone);
     }
     if let Some(page) = data_id(event, "page") {
         everyone |= !add_page_audience(state, page, &mut accounts, &mut everyone);
@@ -715,58 +750,78 @@ fn add_conversation_audience(
 
 fn add_run_audience(
     state: &State,
+    routing: Option<&crate::commit::CommitRoutingMeta>,
     run: Id,
     accounts: &mut HashSet<Id>,
     everyone: &mut bool,
 ) -> bool {
-    let Some(run) = state.runs.get(&run) else {
+    let (acting, chat) = if let Some(run) = state.runs.get(&run) {
+        (run.acting, run.chat)
+    } else if let Some(run) = routing.and_then(|meta| meta.runs.get(&run)) {
+        (run.acting, run.chat)
+    } else {
         return false;
     };
-    accounts.insert(run.acting);
-    add_conversation_audience(state, run.chat, accounts, everyone)
+    accounts.insert(acting);
+    add_conversation_audience(state, chat, accounts, everyone)
 }
 
 fn add_approval_audience(
     state: &State,
+    routing: Option<&crate::commit::CommitRoutingMeta>,
     approval: Id,
     accounts: &mut HashSet<Id>,
     everyone: &mut bool,
 ) -> bool {
-    let Some(approval) = state
+    let (acting, chat) = if let Some(approval) = state
         .approvals
         .iter()
         .find(|view| view.approval == approval)
-    else {
+    {
+        (approval.acting, approval.chat)
+    } else if let Some(approval) = routing.and_then(|meta| meta.approvals.get(&approval)) {
+        (approval.acting, approval.chat)
+    } else {
         return false;
     };
-    accounts.insert(approval.acting);
-    add_conversation_audience(state, approval.chat, accounts, everyone)
+    accounts.insert(acting);
+    add_conversation_audience(state, chat, accounts, everyone)
 }
 
 fn add_question_audience(
     state: &State,
+    routing: Option<&crate::commit::CommitRoutingMeta>,
     question: Id,
     accounts: &mut HashSet<Id>,
     everyone: &mut bool,
 ) -> bool {
-    let Some(question) = state.questions.get(&question) else {
+    let (acting, chat) = if let Some(question) = state.questions.get(&question) {
+        (question.acting, question.chat)
+    } else if let Some(question) = routing.and_then(|meta| meta.questions.get(&question)) {
+        (question.acting, question.chat)
+    } else {
         return false;
     };
-    accounts.insert(question.acting);
-    add_conversation_audience(state, question.chat, accounts, everyone)
+    accounts.insert(acting);
+    add_conversation_audience(state, chat, accounts, everyone)
 }
 
 fn add_request_audience(
     state: &State,
+    routing: Option<&crate::commit::CommitRoutingMeta>,
     request: Id,
     accounts: &mut HashSet<Id>,
     everyone: &mut bool,
 ) -> bool {
-    let Some(request) = state.vault_requests.get(&request) else {
+    let (acting, chat) = if let Some(request) = state.vault_requests.get(&request) {
+        (request.acting, request.chat)
+    } else if let Some(request) = routing.and_then(|meta| meta.vault_requests.get(&request)) {
+        (request.acting, request.chat)
+    } else {
         return false;
     };
-    accounts.insert(request.acting);
-    add_conversation_audience(state, request.chat, accounts, everyone)
+    accounts.insert(acting);
+    add_conversation_audience(state, chat, accounts, everyone)
 }
 
 fn add_page_audience(
@@ -930,7 +985,7 @@ mod tests {
             );
             assert!(matches!(
                 fast.receiver.try_recv(),
-                Ok(LiveItem::Event(event)) if event.seq.as_i64() == seq
+                Ok(LiveItem::Event(event, _)) if event.seq.as_i64() == seq
             ));
         }
         assert!(slow.overflow.load(Ordering::Acquire));
@@ -1008,7 +1063,7 @@ mod tests {
 
         assert!(matches!(
             current.receiver.try_recv(),
-            Ok(LiveItem::Event(_))
+            Ok(LiveItem::Event(_, _))
         ));
         assert!(
             matches!(legacy.receiver.try_recv(), Ok(LiveItem::Skipped(seq)) if seq.as_i64() == 1)

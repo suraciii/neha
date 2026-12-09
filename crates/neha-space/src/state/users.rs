@@ -185,7 +185,14 @@ where
             .collect::<std::collections::BTreeSet<_>>(),
     };
     if typed_runs {
-        state.discard_runs(&removed_runs);
+        let mut all_removed = removed_runs;
+        let same_batch = state
+            .runs_entries()
+            .filter(|(_, run)| chats.contains(&run.chat))
+            .map(|(run, _)| *run)
+            .collect::<Vec<_>>();
+        all_removed.extend(same_batch);
+        state.discard_runs(&all_removed);
     } else {
         state.retain_runs(|id, _| !removed_runs.contains(id));
         for run in &removed_runs {

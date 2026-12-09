@@ -221,6 +221,7 @@ pub(crate) async fn finish_quiet_run(
             run: pending.run,
             acting: pending.acting,
             skills: String::new(),
+            prerequisite_previews: HashMap::new(),
             runtime: deps.runtime.clone(),
         },
         // A quiet check runs one recorded command and never enters the model
@@ -586,6 +587,8 @@ pub(crate) async fn finish_run(deps: &RunDeps, pending: PendingRun) -> Result<Fi
     .await;
     offer_subagent_tools(&mut offered, pending.subagent, pending.origin);
     let attempted = std::sync::Arc::new(AtomicBool::new(false));
+    let prerequisite_previews =
+        crate::runs::load_prerequisite_previews(store, state, pending.run).await;
     let log = RunLog {
         plane: Some(plane),
         deps: Some((*deps).clone()),
@@ -614,6 +617,7 @@ pub(crate) async fn finish_run(deps: &RunDeps, pending: PendingRun) -> Result<Fi
             run: pending.run,
             acting: pending.acting,
             skills: offered.skills.clone(),
+            prerequisite_previews,
             runtime: deps.runtime.clone(),
         },
         history_cursors: history_cursors.clone(),
@@ -848,6 +852,8 @@ pub(super) async fn finish_run_with(
             }
         }
     };
+    let prerequisite_previews =
+        crate::runs::load_prerequisite_previews(store, state, pending.run).await;
     let log = RunLog {
         plane: Some(plane),
         deps: Some((*deps).clone()),
@@ -876,6 +882,7 @@ pub(super) async fn finish_run_with(
             run: pending.run,
             acting: pending.acting,
             skills: offered.skills.clone(),
+            prerequisite_previews,
             runtime: deps.runtime.clone(),
         },
         history_cursors,

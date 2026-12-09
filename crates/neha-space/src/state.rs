@@ -57,6 +57,7 @@ mod overlay;
 pub(crate) use board::forms_cycle;
 mod bots;
 mod chats;
+pub(crate) use chats::format_message_text;
 mod computers;
 mod groups;
 mod history;
@@ -813,13 +814,24 @@ impl GroupView {
 impl State {
     /// Settles Tasks whose last Run ended before the Space restarted.
     pub fn reconcile_board_tasks(&mut self) {
+        self.reconcile_board_tasks_with(&HashMap::new());
+    }
+
+    /// Settles Tasks whose last Run ended before the Space restarted, using
+    /// projected statuses for terminal Runs that have left Hot `runs`.
+    pub(crate) fn reconcile_board_tasks_with(&mut self, projected_runs: &HashMap<Id, RunStatus>) {
         let tasks = self
             .tasks
             .values()
             .filter_map(|task| task.active_run.map(|run| (task.task, run)))
             .collect::<Vec<_>>();
-        for (task, run) in tasks {
-            let Some(run) = self.runs.get(&run) else {
+        for (task, run_id) in tasks {
+            let status = self
+                .runs
+                .get(&run_id)
+                .map(|run| run.status)
+                .or_else(|| projected_runs.get(&run_id).copied());
+            let Some(status) = status else {
                 if let Some(task) = self.tasks.get_mut(&task) {
                     task.state = neha::record::TaskState::Ready;
                     task.active_run = None;
@@ -828,11 +840,10 @@ impl State {
                 continue;
             };
             if !matches!(
-                run.status,
+                status,
                 RunStatus::Queued | RunStatus::Running | RunStatus::Waiting
             ) {
-                let status = run.status;
-                board::apply_run_finished(self, run.id, status);
+                board::apply_run_finished(self, run_id, status);
             }
         }
     }
@@ -2102,6 +2113,7 @@ pub struct State {
 impl State {
     /// Checks parity on private Hot-state fields between an entities-hydrated
     /// `State` and a full event-replayed `State`.
+    #[cfg(test)]
     pub(crate) fn verify_private_hot_parity(
         &self,
         replayed: &Self,
@@ -2310,6 +2322,43 @@ impl State {
         self.background(chat, Some(thread), viewer)
     }
 
+    /// Returns a Run's Group Thread without requiring Hot Message history.
+    pub(crate) fn run_thread_id(&self, run: &RunView) -> Option<Id> {
+        run.thread_id.or_else(|| {
+            self.message(run.message, run.chat)
+                .and_then(|message| message.thread_id)
+        })
+    }
+
+    /// Evicts historical and terminal collections whose authority lives in the
+    /// SQL projection tables, keeping resident Hot State identical to an
+    /// entities-hydrated cold open.
+    pub(crate) fn evict_cold_history(&mut self) {
+        self.messages.clear();
+        self.files.clear();
+        self.pages.clear();
+        self.group_threads.clear();
+        self.compactions.clear();
+        self.standing_firings.clear();
+        self.runs.retain(|_, run| {
+            matches!(
+                run.status,
+                RunStatus::Queued | RunStatus::Running | RunStatus::Waiting
+            )
+        });
+        let active_runs = &self.runs;
+        self.run_usage
+            .retain(|run, _| active_runs.contains_key(run));
+        self.run_activity
+            .retain(|run, _| active_runs.contains_key(run));
+        self.approvals.retain(|approval| {
+            (approval.decided.is_none() && !approval.expired)
+                || active_runs.contains_key(&approval.run)
+        });
+        self.questions
+            .retain(|_, question| question.pending() || active_runs.contains_key(&question.run));
+    }
+
     fn background(&self, chat: Id, thread: Option<Id>, viewer: Option<Id>) -> Vec<SubagentView> {
         let mut latest: HashMap<Id, &RunView> = HashMap::new();
         for run in self.runs.values().filter(|run| {
@@ -2321,9 +2370,7 @@ impl State {
                 )
         }) {
             if let Some(thread) = thread {
-                let anchor_thread = self
-                    .message(run.message, run.chat)
-                    .and_then(|message| message.thread_id);
+                let anchor_thread = self.run_thread_id(run);
                 if anchor_thread != Some(thread) {
                     continue;
                 }
@@ -2378,10 +2425,7 @@ impl State {
             ) {
                 continue;
             }
-            if self
-                .message(run.message, run.chat)
-                .is_none_or(|message| message.thread_id != Some(thread))
-            {
+            if self.run_thread_id(run) != Some(thread) {
                 continue;
             }
             if run.status == RunStatus::Waiting {
@@ -2399,10 +2443,7 @@ impl State {
                 .runs
                 .values()
                 .filter(|run| run.chat == group && run.subagent.is_none())
-                .filter(|run| {
-                    self.message(run.message, run.chat)
-                        .is_some_and(|message| message.thread_id == Some(thread))
-                })
+                .filter(|run| self.run_thread_id(run) == Some(thread))
                 .max_by_key(|run| run.seq);
             if latest.is_some_and(|run| run.status == RunStatus::Failed) {
                 ChatStatus::Failed

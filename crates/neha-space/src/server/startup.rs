@@ -229,12 +229,37 @@ async fn replay_record(
     hosted: HostedBackend,
     space_id: Option<&str>,
 ) -> Result<(), ServerError> {
+    let missing_runs = {
+        let shared = store.shared_state();
+        let state = shared.read().map_err(|_| {
+            ServerError::Store(StoreError::Corrupt("the Space state is locked".to_owned()))
+        })?;
+        state
+            .tasks
+            .values()
+            .filter_map(|task| task.active_run)
+            .filter(|run| !state.runs.contains_key(run))
+            .collect::<Vec<_>>()
+    };
+    let projected_runs = if missing_runs.is_empty() {
+        HashMap::new()
+    } else {
+        store
+            .reader()
+            .runs_by_ids(&missing_runs)
+            .await
+            .map_err(ServerError::Store)?
+            .runs
+            .into_iter()
+            .map(|snapshot| (snapshot.run.id, snapshot.run.status))
+            .collect()
+    };
     let recorded = {
         let shared = store.shared_state();
         let mut state = shared.write().map_err(|_| {
             ServerError::Store(StoreError::Corrupt("the Space state is locked".to_owned()))
         })?;
-        state.reconcile_board_tasks();
+        state.reconcile_board_tasks_with(&projected_runs);
         state
             .users
             .iter()
@@ -1159,6 +1184,8 @@ impl SpaceServer {
     pub(crate) fn close(&self) {
         self.closed.store(true, Ordering::SeqCst);
         self.runs.stop();
+        self.fanout.clear();
+        self.presence.clear();
         let _ = self.stopping.send(());
     }
 

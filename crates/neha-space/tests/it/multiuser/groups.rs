@@ -568,13 +568,24 @@ async fn a_group_bot_hands_work_to_another_bot_with_thread_reply() {
     group_run(&mut fixture.owner, run, "succeeded").await;
 
     let helper_run = {
-        let state = fixture.running.test_fields().state.read().unwrap();
-        let run = state
-            .runs
-            .values()
-            .find(|run| run.chat == fixture.group && run.bot == helper)
+        let list = command(
+            &mut fixture.owner,
+            CommandCall::RunList(neha::surface::RunList {
+                chat: Some(fixture.group),
+                ..Default::default()
+            }),
+        )
+        .await;
+        let row = list["runs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["bot"] == json!(helper))
             .expect("thread_reply queued the Helper");
-        (run.id, run.status)
+        let id: Id = serde_json::from_value(row["run"].clone()).unwrap();
+        let status: neha::record::RunStatus =
+            serde_json::from_value(row["status"].clone()).unwrap();
+        (id, status)
     };
     if helper_run.1 == neha::record::RunStatus::Queued {
         group_run(&mut fixture.owner, helper_run.0, "succeeded").await;
@@ -1165,19 +1176,19 @@ async fn a_group_board_claims_tasks_and_unlocks_dependencies() {
     let second_run = {
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
         loop {
-            let found = {
-                let state = fixture.running.test_fields().state.read().unwrap();
-                state
-                    .runs
-                    .values()
-                    .find(|run| {
-                        run.bot == bot
-                            && run.chat == fixture.group
-                            && run.id != first_run
-                            && run.status != neha::record::RunStatus::Queued
-                    })
-                    .map(|run| run.id)
-            };
+            let list = command(
+                &mut fixture.owner,
+                CommandCall::RunList(neha::surface::RunList {
+                    chat: Some(fixture.group),
+                    ..Default::default()
+                }),
+            )
+            .await;
+            let found = list["runs"].as_array().unwrap().iter().find_map(|run| {
+                let id: Id = serde_json::from_value(run["run"].clone()).ok()?;
+                let status = run["status"].as_str()?;
+                (run["bot"] == json!(bot) && id != first_run && status != "queued").then_some(id)
+            });
             if let Some(run) = found {
                 break run;
             }
@@ -1185,7 +1196,7 @@ async fn a_group_board_claims_tasks_and_unlocks_dependencies() {
                 tokio::time::Instant::now() < deadline,
                 "the second Task never ran"
             );
-            tokio::task::yield_now().await;
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
     };
     group_run(&mut fixture.owner, second_run, "succeeded").await;
@@ -1254,11 +1265,20 @@ async fn a_group_board_claims_tasks_and_unlocks_dependencies() {
             state.tasks[&third_task].state,
             neha::record::TaskState::Canceled
         );
-        assert_eq!(
-            state.runs[&third_run].status,
-            neha::record::RunStatus::Cancelled
-        );
     }
+    assert_eq!(
+        fixture
+            .running
+            .test_fields()
+            .store
+            .reader()
+            .run_by_id(third_run)
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
+        neha::record::RunStatus::Cancelled
+    );
     fixture.close().await;
 }
 
@@ -2117,20 +2137,13 @@ async fn a_group_bot_lists_searches_and_reads_every_thread_but_no_private_chat()
     // The owner tells the Bot something in their private Chat.
     let opened = command(&mut fixture.owner, CommandCall::ChatOpen { bot: scout }).await;
     let private_chat: Id = serde_json::from_value(opened["chat"]["id"].clone()).unwrap();
-    command(
+    let private_sent = command(
         &mut fixture.owner,
         CommandCall::MessageSend(group_message(private_chat, "secret private plan")),
     )
     .await;
-    let private_run = {
-        let state = fixture.running.test_fields().state.read().unwrap();
-        state
-            .runs
-            .values()
-            .find(|run| run.chat == private_chat)
-            .expect("the private Chat run is queued")
-            .id
-    };
+    let private_run: Id = serde_json::from_value(private_sent["run"].clone())
+        .expect("the private Chat run is queued");
     group_run(&mut fixture.owner, private_run, "succeeded").await;
 
     // Two Group Threads hold different words.
@@ -2275,16 +2288,19 @@ async fn a_group_around_read_locks_to_its_thread_and_mid_run_removal_fails_close
         serde_json::from_value(harbor_followup["runs"][0]["run"].clone()).unwrap();
     group_run(&mut fixture.owner, followup_run, "succeeded").await;
 
-    let harbor_root_seq = {
-        let state = fixture.running.test_fields().state.read().unwrap();
-        state
-            .messages
-            .iter()
-            .find(|message| message.id == harbor_thread)
-            .expect("the harbor root is in state")
-            .seq
-            .as_i64()
-    };
+    let harbor_root_seq = fixture
+        .running
+        .test_fields()
+        .store
+        .reader()
+        .messages_after(fixture.group, None, neha::seq::Seq::ZERO, None)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|message| message.id == harbor_thread)
+        .expect("the harbor root is projected")
+        .seq
+        .as_i64();
 
     // Start a Run that reads around harbor_root_seq without naming a thread,
     // plus a second call naming an unknown thread.

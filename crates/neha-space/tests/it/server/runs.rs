@@ -172,14 +172,27 @@ async fn a_restart_answers_an_interrupted_run() {
 
     let running = crate::start(home, 0).await.unwrap();
     {
-        let state = running.test_fields().state.read().unwrap();
-        let recovered = &state.runs[&run];
+        let recovered = running
+            .test_fields()
+            .store
+            .reader()
+            .run_by_id(run)
+            .await
+            .unwrap()
+            .unwrap();
+        let messages = running
+            .test_fields()
+            .store
+            .reader()
+            .messages_after(recovered.chat, None, Seq::ZERO, None)
+            .await
+            .unwrap();
 
         assert_eq!(recovered.status, neha_space::state::RunStatus::Failed);
         assert_eq!(recovered.usage.unwrap().budgeted(), 7);
-        assert_eq!(recovered.reply, Some(state.messages.last().unwrap().id));
+        assert_eq!(recovered.reply, Some(messages.last().unwrap().id));
         assert_eq!(
-            state.messages.last().unwrap().text,
+            messages.last().unwrap().text,
             "I could not continue after the interruption: step 1 has no recorded reply."
         );
     }

@@ -1143,16 +1143,30 @@ impl<'a> StandingOps<'a> {
     /// comparison baseline. A crash between the fingerprint append and the
     /// firing append therefore cannot turn a real change into a silent check.
     pub async fn complete_check(&self, check: Id) -> Result<(), ApiError> {
+        let hot_run = {
+            let state = self
+                .state
+                .read()
+                .map_err(|_| ApiError::internal("state lock"))?;
+            state.runs.get(&check).cloned()
+        };
+        let run = match hot_run {
+            Some(run) => run,
+            None => match self.store.standing_reader() {
+                Some(reader) => reader
+                    .run_snapshot(check)
+                    .await
+                    .map_err(crate::commands::store_error)?
+                    .map(|snapshot| snapshot.run),
+                None => None,
+            }
+            .ok_or_else(|| ApiError::internal("the Standing Work check is gone"))?,
+        };
         let (work_id, bot, scheduled_at, manual, current, run, baseline_request) = {
             let state = self
                 .state
                 .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
-            let run = state
-                .runs
-                .get(&check)
-                .cloned()
-                .ok_or_else(|| ApiError::internal("the Standing Work check is gone"))?;
             let work_id = run
                 .standing_work
                 .ok_or_else(|| ApiError::internal("the check has no Standing Work"))?;
@@ -1162,7 +1176,11 @@ impl<'a> StandingOps<'a> {
             if !state.standing_work.contains_key(&work_id) {
                 return Ok(());
             }
-            let current = state.standing_run_shell(check).cloned();
+            let current = run
+                .actions
+                .last()
+                .and_then(|action| action.shell.as_deref())
+                .cloned();
             let baseline_request = StandingBaselineRequest::for_run(work_id, &run)
                 .ok_or_else(|| ApiError::internal("the check has no scheduled time"))?;
             (
@@ -1909,13 +1927,22 @@ async fn on_event(
     if event.kind == EventKind::RunFinished {
         let finished: RunFinished =
             serde_json::from_value(event.data.clone()).map_err(|error| error.to_string())?;
-        let run = server
+        let hot_run = server
             .state
             .read()
             .map_err(|_| "state lock".to_owned())?
             .runs
             .get(&finished.run)
             .cloned();
+        let run = match hot_run {
+            Some(run) => Some(run),
+            None => server
+                .store
+                .reader()
+                .run_by_id(finished.run)
+                .await
+                .map_err(|error| error.to_string())?,
+        };
         if let Some(run) = run
             && let Some(work) = run.standing_work
         {
@@ -1994,25 +2021,10 @@ async fn tick(
     // A crash may have committed a quiet run's end without its firing. Rebuild
     // the outcome from the recorded Action rather than executing the command again.
     if recover_checks {
-        let candidate_checks = reader
+        let checks = reader
             .standing_unfired_checks()
             .await
             .map_err(|error| error.to_string())?;
-        let checks: Vec<Id> = {
-            let state = server.state.read().map_err(|_| "state lock".to_owned())?;
-            candidate_checks
-                .into_iter()
-                .filter(|id| {
-                    state.runs.get(id).is_some_and(|run| {
-                        run.quiet
-                            && matches!(
-                                run.status,
-                                RunStatus::Succeeded | RunStatus::Failed | RunStatus::Cancelled
-                            )
-                    })
-                })
-                .collect()
-        };
         for check in checks {
             if server.is_closed() {
                 return Ok(());

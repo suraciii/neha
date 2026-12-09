@@ -33,6 +33,27 @@ pub(crate) use subscription::{event_for_account, project_event, visible_to};
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use subscription::{pause_live_for_test, pause_recovery_for_test};
 
+/// Releases live Presence and Fanout registrations even if the WebSocket task
+/// is cancelled or exits early before the normal teardown tail runs.
+struct ConnectionGuard {
+    server: Arc<SpaceServer>,
+    account: neha::id::Id,
+    session: neha::id::Id,
+    connection: ConnectionId,
+    registered_fanout: bool,
+}
+
+impl Drop for ConnectionGuard {
+    fn drop(&mut self) {
+        if self.registered_fanout {
+            self.server.fanout.unregister(self.connection);
+        }
+        self.server
+            .presence
+            .disconnect(self.account, self.session, self.connection.id());
+    }
+}
+
 pub(super) async fn socket(
     Authed { account, session }: Authed,
     ws: WebSocketUpgrade,
@@ -237,6 +258,13 @@ async fn handle_socket(
         connection.id(),
         time_zone.as_deref(),
     );
+    let mut connection_guard = ConnectionGuard {
+        server: Arc::clone(&server),
+        account: account.id,
+        session: session.id,
+        connection,
+        registered_fanout: false,
+    };
     if send_raw(
         &mut socket,
         ServerFrame::Hello {
@@ -248,9 +276,6 @@ async fn handle_socket(
     .await
     .is_err()
     {
-        server
-            .presence
-            .disconnect(account.id, session.id, connection.id());
         return;
     }
     server.fanout.register(
@@ -259,6 +284,7 @@ async fn handle_socket(
         session.id,
         Arc::new(capabilities.clone()),
     );
+    connection_guard.registered_fanout = true;
 
     // A User who existed before the initial-Bot offer reaches it here: the
     // first connection after the upgrade is enough. The offer is recorded
@@ -633,10 +659,7 @@ async fn handle_socket(
         }
     }
 
-    server.fanout.unregister(connection);
-    server
-        .presence
-        .disconnect(account.id, session.id, connection.id());
+    drop(connection_guard);
     if let Some(task) = forwarder.take() {
         // Await the abort so the forwarder's server handle is dropped before
         // this handler ends: the home lock lives as long as the last handle.

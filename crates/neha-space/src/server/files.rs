@@ -239,7 +239,7 @@ pub(super) async fn run_action_image(
     let action = action
         .parse()
         .map_err(|_| ApiError::not_found("no such picture"))?;
-    let projected = server
+    let mut projected = server
         .store
         .reader()
         .action_image(run, action)
@@ -247,6 +247,27 @@ pub(super) async fn run_action_image(
         .map_err(|_| ApiError::internal("the picture could not be read"))?;
     #[cfg(any(test, feature = "test-support"))]
     image_read_pause::reached(run, action).await;
+    let reread = {
+        let state = server
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        !state.runs.contains_key(&run)
+            && projected.as_ref().is_some_and(|snapshot| {
+                matches!(
+                    snapshot.status,
+                    RunStatus::Queued | RunStatus::Running | RunStatus::Waiting
+                )
+            })
+    };
+    if reread {
+        projected = server
+            .store
+            .reader()
+            .action_image(run, action)
+            .await
+            .map_err(|_| ApiError::internal("the picture could not be read"))?;
+    }
     let (digest, terminal_chat) = {
         let state = server
             .state

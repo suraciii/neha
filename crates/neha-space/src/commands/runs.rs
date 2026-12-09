@@ -530,9 +530,25 @@ pub(super) async fn run_show(
     account: &Account,
     run: Id,
 ) -> Result<Outcome, ApiError> {
-    let projected = context.store.run_snapshot(run).await.map_err(store_error)?;
+    let mut projected = context.store.run_snapshot(run).await.map_err(store_error)?;
     #[cfg(any(test, feature = "test-support"))]
     read_pause::reached(read_pause::Point::Show, run).await;
+    let reread = {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        !state.runs.contains_key(&run)
+            && projected.as_ref().is_some_and(|snapshot| {
+                matches!(
+                    snapshot.run.status,
+                    RunStatus::Queued | RunStatus::Running | RunStatus::Waiting
+                )
+            })
+    };
+    if reread {
+        projected = context.store.run_snapshot(run).await.map_err(store_error)?;
+    }
     let selected = {
         let state = context
             .state

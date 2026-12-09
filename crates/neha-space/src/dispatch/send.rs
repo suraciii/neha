@@ -72,7 +72,8 @@ pub(crate) async fn message_send(
         .map_err(|_| ApiError::internal("state lock"))?
         .groups
         .contains_key(&arguments.chat);
-    check_send_rules(context, &arguments, account.id, is_group)?;
+    let lookups = load_send_lookups(context.store, &arguments, is_group).await?;
+    check_send_rules(context, &arguments, account.id, is_group, &lookups)?;
     let mut arguments = arguments;
     if !arguments.app_context.is_empty() {
         arguments.app_context =
@@ -83,19 +84,27 @@ pub(crate) async fn message_send(
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        resolve_group_route(&state, arguments.chat, account.id, &arguments)?.bots
+        resolve_group_route(
+            &state,
+            arguments.chat,
+            account.id,
+            &arguments,
+            lookups.reply.as_ref(),
+            lookups.reply_thread.as_ref(),
+        )?
+        .bots
     } else {
-        let bot = message_bot(context.state, arguments.chat, account.id, arguments.file)?;
+        let bot = message_bot(
+            context.state,
+            arguments.chat,
+            account.id,
+            arguments.file.is_some(),
+            lookups.file_in_scope,
+        )?;
         vec![bot.id]
     };
     let intended_thread = if is_group {
-        context.state.read().ok().and_then(|state| {
-            arguments.reply_to.and_then(|reply| {
-                state
-                    .message(reply, arguments.chat)
-                    .and_then(|message| message.thread_id)
-            })
-        })
+        lookups.reply.as_ref().and_then(|message| message.thread_id)
     } else {
         None
     };
@@ -133,14 +142,27 @@ pub(crate) async fn message_send(
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         {
-            let route = resolve_group_route(&state, arguments.chat, account.id, &arguments)?;
+            let route = resolve_group_route(
+                &state,
+                arguments.chat,
+                account.id,
+                &arguments,
+                lookups.reply.as_ref(),
+                lookups.reply_thread.as_ref(),
+            )?;
             if route.bots != initial_bots {
                 return Err(ApiError::invalid_argument("the Group changed; try again"));
             }
             route
         }
     } else {
-        message_bot(context.state, arguments.chat, account.id, arguments.file)?;
+        message_bot(
+            context.state,
+            arguments.chat,
+            account.id,
+            arguments.file.is_some(),
+            lookups.file_in_scope,
+        )?;
         GroupRoute {
             bots: initial_bots.clone(),
             mentions: Vec::new(),
@@ -167,6 +189,7 @@ pub(crate) async fn message_send(
             session,
             is_group,
             intended_thread,
+            file: lookups.file.as_ref(),
         },
         &route,
         cwd.as_deref(),
@@ -238,12 +261,80 @@ async fn answered_send(
     existing_outcome(context.store, command_id, record).await
 }
 
+struct SendLookups {
+    file: Option<crate::state::FileView>,
+    file_in_scope: bool,
+    reply: Option<crate::state::MessageView>,
+    reply_thread: Option<crate::state::ThreadView>,
+    app_context_messages: std::collections::HashMap<Id, crate::state::MessageView>,
+}
+
+async fn load_send_lookups(
+    store: &ProjectedStore,
+    arguments: &MessageSend,
+    is_group: bool,
+) -> Result<SendLookups, ApiError> {
+    let reader = store.reader();
+    let (file, file_in_scope) = match arguments.file {
+        Some(file_id) => {
+            let file = reader
+                .files_in_scope(arguments.chat, vec![file_id])
+                .await
+                .map_err(store_error)?
+                .remove(&file_id);
+            let present = file.is_some();
+            (file, present)
+        }
+        None => (None, true),
+    };
+    let mut message_ids = Vec::new();
+    if let Some(reply) = arguments.reply_to {
+        message_ids.push(reply);
+    }
+    for entry in &arguments.app_context {
+        message_ids.push(entry.message);
+    }
+    let mut fetched = if message_ids.is_empty() {
+        std::collections::HashMap::new()
+    } else {
+        reader
+            .steer_messages(arguments.chat, message_ids)
+            .await
+            .map_err(store_error)?
+            .messages
+    };
+    let reply = arguments.reply_to.and_then(|id| fetched.get(&id).cloned());
+    let reply_thread =
+        if is_group && let Some(thread_id) = reply.as_ref().and_then(|message| message.thread_id) {
+            reader
+                .thread(Some(arguments.chat), thread_id)
+                .await
+                .map_err(store_error)?
+        } else {
+            None
+        };
+    let mut app_context_messages = std::collections::HashMap::new();
+    for entry in &arguments.app_context {
+        if let Some(message) = fetched.remove(&entry.message) {
+            app_context_messages.insert(entry.message, message);
+        }
+    }
+    Ok(SendLookups {
+        file,
+        file_in_scope,
+        reply,
+        reply_thread,
+        app_context_messages,
+    })
+}
+
 /// Refuses a send the Conversation's rules do not admit.
 fn check_send_rules(
     context: &CommandContext<'_>,
     arguments: &MessageSend,
     account: Id,
     is_group: bool,
+    lookups: &SendLookups,
 ) -> Result<(), ApiError> {
     if is_group && arguments.cwd.is_some() {
         return Err(ApiError::invalid_argument(
@@ -264,7 +355,7 @@ fn check_send_rules(
             ));
         }
         require_readable_conversation(&state, arguments.chat, account)?;
-        validate_app_context(&state, arguments.chat, &arguments.app_context)?;
+        validate_app_context(&lookups.app_context_messages, &arguments.app_context)?;
         if is_group
             && !state
                 .group_role(arguments.chat, account)
@@ -273,24 +364,16 @@ fn check_send_rules(
             return Err(ApiError::forbidden("a Group reader cannot post"));
         }
     }
-    if is_group && let Some(file) = arguments.file {
-        let state = context
-            .state
-            .read()
-            .map_err(|_| ApiError::internal("state lock"))?;
-        require_group_file(&state, arguments.chat, file)?;
+    if is_group && arguments.file.is_some() {
+        require_group_file(lookups.file_in_scope)?;
     }
     if !is_group && (!arguments.mentions.is_empty() || arguments.all_bots) {
         return Err(ApiError::invalid_argument(
             "a Chat send names no Group address",
         ));
     }
-    if let Some(reply) = arguments.reply_to {
-        let state = context
-            .state
-            .read()
-            .map_err(|_| ApiError::internal("state lock"))?;
-        require_reply(&state, arguments.chat, reply)?;
+    if arguments.reply_to.is_some() {
+        require_reply(lookups.reply.is_some())?;
     }
     Ok(())
 }
@@ -301,8 +384,7 @@ fn check_send_rules(
 /// Card in the same Conversation, so a client cannot attach a state to an
 /// unrelated Message or reuse one entry twice.
 fn validate_app_context(
-    state: &crate::state::State,
-    conversation: Id,
+    messages: &std::collections::HashMap<Id, crate::state::MessageView>,
     entries: &[neha::record::AppContextEntry],
 ) -> Result<(), ApiError> {
     if entries.len() > neha::record::MAX_APP_CONTEXT_ENTRIES {
@@ -321,7 +403,7 @@ fn validate_app_context(
                 "an app context Message is named once",
             ));
         }
-        let named = state.message(entry.message, conversation).ok_or_else(|| {
+        let named = messages.get(&entry.message).ok_or_else(|| {
             ApiError::invalid_argument("an app context Message is not in this Conversation")
         })?;
         if !named
@@ -360,6 +442,20 @@ async fn scrub_app_context(
     use neha::usage::ProviderScope;
     use neha::vault::{MIN_SCRUB_BYTES, VaultKind};
 
+    let mut projected_entry_servers = Vec::with_capacity(entries.len());
+    let reader = context.store.reader();
+    for entry in entries {
+        let server = reader
+            .message_by_id(entry.message)
+            .await
+            .map_err(store_error)?
+            .filter(|message| message.chat == conversation)
+            .and_then(|message| message.card)
+            .filter(|card| card.kind == neha::record::APP_CARD_KIND)
+            .and_then(|card| card.server);
+        projected_entry_servers.push(server);
+    }
+
     let (entry_servers, mcp_servers, secret_names, connection_values, vault_entries) = {
         let state = context
             .state
@@ -367,12 +463,15 @@ async fn scrub_app_context(
             .map_err(|_| ApiError::internal("state lock"))?;
         let entry_servers: Vec<Option<Id>> = entries
             .iter()
-            .map(|entry| {
-                state
-                    .message(entry.message, conversation)
-                    .and_then(|message| message.card.as_ref())
-                    .filter(|card| card.kind == neha::record::APP_CARD_KIND)
-                    .and_then(|card| card.server)
+            .zip(projected_entry_servers)
+            .map(|(entry, projected)| {
+                projected.or_else(|| {
+                    state
+                        .message(entry.message, conversation)
+                        .and_then(|message| message.card.as_ref())
+                        .filter(|card| card.kind == neha::record::APP_CARD_KIND)
+                        .and_then(|card| card.server)
+                })
             })
             .collect();
         let referenced_servers: HashSet<Id> = entry_servers.iter().flatten().copied().collect();
@@ -728,6 +827,7 @@ struct SendInput<'a> {
     session: Id,
     is_group: bool,
     intended_thread: Option<Id>,
+    file: Option<&'a crate::state::FileView>,
 }
 
 /// What one send records, decided before anything is written.
@@ -758,6 +858,7 @@ async fn plan_send(
         session,
         is_group,
         intended_thread,
+        file,
     } = *input;
     let answer_bots: HashSet<Id> = question_candidates
         .iter()
@@ -799,11 +900,8 @@ async fn plan_send(
                             // in the Chat neither joins nor interrupts it.
                             && !run.quiet
                             && (!is_group
-                                || intended_thread.is_some_and(|thread| {
-                                    state
-                                        .message(run.message, run.chat)
-                                        .is_some_and(|message| message.thread_id == Some(thread))
-                                }))
+                                || intended_thread
+                                    .is_some_and(|thread| state.run_thread_id(run) == Some(thread)))
                     })
                 })
             })
@@ -848,13 +946,7 @@ async fn plan_send(
             question_expiries.push(due);
             continue;
         }
-        let answer_text = {
-            let state = context
-                .state
-                .read()
-                .map_err(|_| ApiError::internal("state lock"))?;
-            state.message_text(arguments.chat, &arguments.text, arguments.file)
-        };
+        let answer_text = crate::state::format_message_text(&arguments.text, file);
         question_answers.push((question, run, answer_text));
     }
 
@@ -1042,11 +1134,7 @@ async fn pending_question_candidates(
         let Some(run) = state.runs.get(&question.run) else {
             continue;
         };
-        if group
-            && !state
-                .message(run.message, run.chat)
-                .is_some_and(|message| message.thread_id == thread)
-        {
+        if group && state.run_thread_id(run) != thread {
             continue;
         }
         if run.status == RunStatus::Waiting && run.question == Some(question.question) {
@@ -1135,6 +1223,33 @@ pub(crate) async fn bot_handoff_message(
         outcome.queued = vec![to];
         return Ok(outcome);
     }
+    let file_in_scope = match file {
+        Some(file) => store
+            .reader()
+            .files_in_scope(chat, vec![file])
+            .await
+            .map_err(store_error)?
+            .contains_key(&file),
+        None => true,
+    };
+    let source_message_id = {
+        let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
+        state
+            .runs
+            .get(&token.run)
+            .filter(|run| run.chat == chat && run.bot == token.bot && run.acting == token.acting)
+            .map(|run| run.message)
+    };
+    let source_message = match source_message_id {
+        Some(message_id) => store
+            .reader()
+            .steer_messages(chat, vec![message_id])
+            .await
+            .map_err(store_error)?
+            .messages
+            .remove(&message_id),
+        None => None,
+    };
     let (message, target_run, handoff, thread) = {
         let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
         let run = state
@@ -1167,15 +1282,13 @@ pub(crate) async fn bot_handoff_message(
         if !has_bot(token.bot) || !has_bot(to) {
             return Err(ApiError::not_found("no such Group Bot"));
         }
-        if file.is_some_and(|file| state.file_of(chat, file).is_none()) {
+        if file.is_some() && !file_in_scope {
             return Err(ApiError::invalid_argument(
                 "a handoff File must belong to the same Group",
             ));
         }
-        let source = state
-            .message(run.message, run.chat)
-            .cloned()
-            .ok_or_else(|| ApiError::internal("the source Message is gone"))?;
+        let source =
+            source_message.ok_or_else(|| ApiError::internal("the source Message is gone"))?;
         let (root, mut path, hop) = source.handoff.map_or_else(
             || (source.id, vec![token.bot], 0),
             |handoff| (handoff.root, handoff.path, handoff.hop),

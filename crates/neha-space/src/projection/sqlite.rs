@@ -234,6 +234,35 @@ async fn delete_one(
                 .bind(chat_id.to_string())
                 .execute(&mut *transaction)
                 .await?;
+            sqlx::query(
+                "DELETE FROM proj_messages_fts WHERE rowid IN \
+                 (SELECT rowid FROM proj_messages WHERE chat_id = ?)",
+            )
+            .bind(chat_id.to_string())
+            .execute(&mut *transaction)
+            .await?;
+            sqlx::query("DELETE FROM proj_messages WHERE chat_id = ?")
+                .bind(chat_id.to_string())
+                .execute(&mut *transaction)
+                .await?;
+        }
+        ProjectionMutation::GroupThreadsDelete { group_id } => {
+            sqlx::query("DELETE FROM proj_threads WHERE group_id = ?")
+                .bind(group_id.to_string())
+                .execute(&mut *transaction)
+                .await?;
+        }
+        ProjectionMutation::ApprovalBotDelete { bot_id } => {
+            sqlx::query("DELETE FROM proj_approvals WHERE bot_id = ?")
+                .bind(bot_id.to_string())
+                .execute(&mut *transaction)
+                .await?;
+        }
+        ProjectionMutation::CompactionScopeDelete { chat_id } => {
+            sqlx::query("DELETE FROM proj_compactions WHERE chat_id = ?")
+                .bind(chat_id.to_string())
+                .execute(&mut *transaction)
+                .await?;
         }
         ProjectionMutation::PageDelete(page) => {
             sqlx::query("DELETE FROM proj_page_versions WHERE page_id = ?")

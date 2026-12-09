@@ -1288,6 +1288,13 @@ fn collect_runs(
             };
             (*id, seq)
         }))
+        .chain(delta.run_activity.changes.iter().map(|(id, change)| {
+            let seq = match change {
+                Change::Upsert(touch) => touch.seq,
+                Change::Delete { seq } => *seq,
+            };
+            (*id, seq)
+        }))
         .fold(BTreeMap::<Id, Seq>::new(), |mut touched, (id, seq)| {
             touched
                 .entry(id)
@@ -1400,6 +1407,11 @@ fn collect_runs(
             dto.message_app_context_seq = Some(context_seq);
             dto.message_app_context = entries;
         }
+        dto.last_activity = changed_value(
+            state.run_activity.get(&id),
+            &delta.run_activity.changes,
+            &id,
+        );
         output.upsert(
             &EntityPayload::ActiveRun(Box::new(dto)),
             id.to_string(),
@@ -1483,11 +1495,18 @@ fn collect_pending_and_run_references(
         match change {
             Change::Upsert(touch) => {
                 if question_retained(state, runs, &touch.value) {
-                    output.upsert(
-                        &EntityPayload::Question(QuestionDto::from(&touch.value)),
-                        id.to_string(),
-                        touch.seq,
-                    )?;
+                    let mut dto = QuestionDto::from(&touch.value);
+                    if let Some(answer_id) = touch.value.answer
+                        && let Some((seq, entries)) = changed_value(
+                            state.run_steer_contexts.get(&(touch.value.run, answer_id)),
+                            &delta.run_steer_contexts.changes,
+                            &(touch.value.run, answer_id),
+                        )
+                    {
+                        dto.answer_app_context_seq = Some(seq);
+                        dto.answer_app_context = entries;
+                    }
+                    output.upsert(&EntityPayload::Question(dto), id.to_string(), touch.seq)?;
                 } else {
                     output.delete(EntityKindName::Question, id.to_string(), touch.seq);
                 }

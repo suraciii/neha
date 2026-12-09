@@ -1985,7 +1985,15 @@ async fn a_wait_recorded_after_the_move_resumes_on_the_runs_own_computer() {
         "the action the run stood before never ran"
     );
     assert_eq!(
-        running.test_fields().state.read().unwrap().runs[&run].computer,
+        running
+            .test_fields()
+            .store
+            .reader()
+            .run_by_id(run)
+            .await
+            .unwrap()
+            .unwrap()
+            .computer,
         Some(computer),
         "the run keeps the Computer it started on"
     );

@@ -217,10 +217,10 @@ impl Rollout {
         .context("real N-1 Space open deadline")?
     }
 
-    async fn snapshot_version(&self, space_id: Id) -> Result<i64> {
+    async fn snapshot_version(&self, space_id: Id) -> Result<Option<i64>> {
         sqlx::query_scalar("SELECT schema_version FROM space_snapshots WHERE space_id = $1")
             .bind(space_id.as_uuid())
-            .fetch_one(&self.admin)
+            .fetch_optional(&self.admin)
             .await
             .map_err(Into::into)
     }
@@ -572,7 +572,7 @@ async fn real_old_binary_opens_a_space_with_old_snapshot_and_meta_after_expand()
     rollout.open_space(&old, space_id).await?;
     assert_eq!(
         rollout.snapshot_version(space_id).await?,
-        SCHEMA_VERSION - 1
+        Some(SCHEMA_VERSION - 1)
     );
     assert_eq!(rollout.meta_min_reader(space_id).await?, SCHEMA_VERSION - 1);
     old.stop()?;
@@ -590,17 +590,14 @@ async fn real_old_binary_opens_a_space_with_old_snapshot_and_meta_after_expand()
     new.stop()?;
     assert_eq!(
         rollout.snapshot_version(space_id).await?,
-        SCHEMA_VERSION - 1,
-        "N writes the expanded physical version into its snapshot"
+        None,
+        "N stops writing CBOR snapshots so an N-1 rollback rebuilds cleanly from events"
     );
+    assert_eq!(rollout.meta_min_reader(space_id).await?, SCHEMA_VERSION - 1);
     let mut reopened = rollout
         .start_space(&rollout.old_binary, "old-space-after-expand")
         .await?;
     rollout.open_space(&reopened, space_id).await?;
-    assert_eq!(
-        rollout.snapshot_version(space_id).await?,
-        SCHEMA_VERSION - 1
-    );
     assert_eq!(rollout.meta_min_reader(space_id).await?, SCHEMA_VERSION - 1);
     reopened.stop()?;
     rollout.cleanup().await

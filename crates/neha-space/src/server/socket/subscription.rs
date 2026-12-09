@@ -300,7 +300,7 @@ pub(super) fn spawn_forwarder(
                     }
                     cursor = seq;
                 }
-                Some(LiveItem::Event(event)) => {
+                Some(LiveItem::Event(event, routing)) => {
                     if event.seq <= cursor {
                         continue;
                     }
@@ -344,7 +344,7 @@ pub(super) fn spawn_forwarder(
                     let view = server
                         .state
                         .read()
-                        .map(|state| sparse_visibility(&state, account, &event))
+                        .map(|state| sparse_visibility(&state, account, &event, routing.as_deref()))
                         .unwrap_or_default();
                     let Some(event) =
                         event_for_account(account, (*event).clone(), &view, &capabilities)
@@ -1366,12 +1366,7 @@ fn full_visibility(state: &State, account: Id) -> Visibility {
         run_threads: state
             .runs
             .iter()
-            .map(|(run, view)| {
-                let thread = state
-                    .message(view.message, view.chat)
-                    .and_then(|message| message.thread_id);
-                (*run, thread)
-            })
+            .map(|(run, view)| (*run, state.run_thread_id(view)))
             .collect(),
         approval_runs: state
             .approvals
@@ -1695,7 +1690,12 @@ fn page_visibility_with_state(
 /// This is deliberately not a second ACL implementation: the ordered rules
 /// below remain authoritative. The event names a small set of resource ids, and
 /// every rule reads only those resources or their Conversation mapping.
-fn sparse_visibility(state: &State, account: Id, event: &neha::record::Event) -> Visibility {
+fn sparse_visibility(
+    state: &State,
+    account: Id,
+    event: &neha::record::Event,
+    routing: Option<&crate::commit::CommitRoutingMeta>,
+) -> Visibility {
     let mut view = Visibility {
         administers: state
             .users
@@ -1717,41 +1717,60 @@ fn sparse_visibility(state: &State, account: Id, event: &neha::record::Event) ->
             }
         }
     }
-    if let Some(approval) = event_id(event, "approval")
-        && let Some(conversation) = state
+    if let Some(approval) = event_id(event, "approval") {
+        let resolved = state
             .approvals
             .iter()
             .find(|approval_view| approval_view.approval == approval)
-            .map(|approval_view| approval_view.chat)
-    {
-        view.approval_conversations.insert(approval, conversation);
-        if let Some(run) = state
-            .approvals
-            .iter()
-            .find(|approval_view| approval_view.approval == approval)
-            .map(|approval_view| approval_view.run)
-        {
+            .map(|approval_view| (approval_view.chat, approval_view.run))
+            .or_else(|| {
+                routing
+                    .and_then(|meta| meta.approvals.get(&approval))
+                    .map(|approval_meta| (approval_meta.chat, approval_meta.run))
+            });
+        if let Some((conversation, run)) = resolved {
+            view.approval_conversations.insert(approval, conversation);
             view.approval_runs.insert(approval, run);
+            conversations.insert(conversation);
         }
-        conversations.insert(conversation);
     }
-    if let Some(run) = event_id(event, "run")
-        && let Some(run_view) = state.runs.get(&run)
-    {
-        view.run_conversations.insert(run, run_view.chat);
-        if let Some(title) = &run_view.subagent_title {
-            view.run_subagent_titles.insert(run, title.clone());
-        }
-        let thread = state
-            .message(run_view.message, run_view.chat)
-            .and_then(|message| message.thread_id);
-        view.run_threads.insert(run, thread);
-        conversations.insert(run_view.chat);
-        if run_view.acting == account
-            && (state.reads_chat(run_view.chat, account).is_some()
-                || state.reads_group(run_view.chat, account).is_some())
-        {
-            view.readable_runs.insert(run);
+    if let Some(run) = event_id(event, "run") {
+        let resolved = state
+            .runs
+            .get(&run)
+            .map(|run_view| {
+                (
+                    run_view.chat,
+                    run_view.acting,
+                    run_view.subagent_title.clone(),
+                    state.run_thread_id(run_view),
+                )
+            })
+            .or_else(|| {
+                routing
+                    .and_then(|meta| meta.runs.get(&run))
+                    .map(|run_meta| {
+                        (
+                            run_meta.chat,
+                            run_meta.acting,
+                            run_meta.subagent_title.clone(),
+                            run_meta.thread_id,
+                        )
+                    })
+            });
+        if let Some((chat, acting, title, thread)) = resolved {
+            view.run_conversations.insert(run, chat);
+            if let Some(title) = title {
+                view.run_subagent_titles.insert(run, title);
+            }
+            view.run_threads.insert(run, thread);
+            conversations.insert(chat);
+            if acting == account
+                && (state.reads_chat(chat, account).is_some()
+                    || state.reads_group(chat, account).is_some())
+            {
+                view.readable_runs.insert(run);
+            }
         }
     }
     if let Some(task) = event_id(event, "task")
@@ -2787,7 +2806,7 @@ mod tests {
                 "chat": fixture.group,
             }),
         );
-        let view = sparse_visibility(&fixture.state, fixture.member, &event);
+        let view = sparse_visibility(&fixture.state, fixture.member, &event, None);
         assert_eq!(
             view.run_subagent_titles
                 .get(&fixture.group_run)
@@ -3390,7 +3409,7 @@ mod tests {
                         super::super::super::fanout::candidate_accounts(&event, &fixture.state);
                     for account in accounts {
                         let full = full_visibility(&fixture.state, account);
-                        let sparse = sparse_visibility(&fixture.state, account, &event);
+                        let sparse = sparse_visibility(&fixture.state, account, &event, None);
                         assert_eq!(
                             visible_to(account, &event, &full),
                             visible_to(account, &event, &sparse),
@@ -4098,14 +4117,14 @@ mod tests {
         );
         let (sender, mut receiver) = mpsc::channel(1);
         sender
-            .try_send(LiveItem::Event(Arc::new(saved.clone())))
+            .try_send(LiveItem::Event(Arc::new(saved.clone()), None))
             .expect("queue the event while the member may read the Page");
 
         // The body may be gone and the SQL route may still be stale; only the
         // current Hot ACL decides whether this queued content can be shown.
         fixture.state.pages.clear();
         assert!(
-            sparse_visibility(&fixture.state, fixture.member, &saved)
+            sparse_visibility(&fixture.state, fixture.member, &saved, None)
                 .readable_pages
                 .contains(&fixture.page)
         );
@@ -4115,10 +4134,10 @@ mod tests {
             .get_mut(&fixture.page)
             .unwrap()
             .access = PageAccess::OwnerOnly;
-        let LiveItem::Event(saved) = receiver.try_recv().unwrap() else {
+        let LiveItem::Event(saved, _) = receiver.try_recv().unwrap() else {
             panic!("the queued item is an event");
         };
-        let view = sparse_visibility(&fixture.state, fixture.member, &saved);
+        let view = sparse_visibility(&fixture.state, fixture.member, &saved, None);
         assert!(!view.readable_pages.contains(&fixture.page));
         assert!(
             event_for_account(fixture.member, (*saved).clone(), &view, &all_capabilities())

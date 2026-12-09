@@ -86,25 +86,23 @@ async fn a_bot_page_save_writes_versions_and_one_card() {
     .await
     .unwrap();
     let page: Id = first.result["page"].as_str().unwrap().parse().unwrap();
-    let digest = {
-        let state = space.state.read().unwrap();
-        let view = state.reads_page(page, owner).unwrap();
-        assert_eq!(view.current_version, 1);
-        assert_eq!(state.messages.len(), 1);
-        assert_eq!(
-            state
-                .messages
-                .iter()
-                .next()
-                .unwrap()
-                .card
-                .as_ref()
-                .unwrap()
-                .kind,
-            "page"
-        );
-        view.sha256.clone()
-    };
+    let view = space
+        .store
+        .reader()
+        .page_by_id(page)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(view.current_version, 1);
+    let messages = space
+        .store
+        .reader()
+        .messages_after(chat, None, neha::seq::Seq::ZERO, None)
+        .await
+        .unwrap();
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].card.as_ref().unwrap().kind, "page");
+    let digest = view.sha256.clone();
     assert!(!space.blobs.get(&digest).await.unwrap().is_empty());
 
     let retried = super::super::bot_page_save(
@@ -123,7 +121,16 @@ async fn a_bot_page_save_writes_versions_and_one_card() {
     .await
     .unwrap();
     assert_eq!(retried.result["version"], 1);
-    assert_eq!(space.state.read().unwrap().messages.len(), 1);
+    assert_eq!(
+        space
+            .store
+            .reader()
+            .messages_after(chat, None, neha::seq::Seq::ZERO, None)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
 
     let updated = super::super::bot_page_save(
         &space.store,
@@ -141,11 +148,28 @@ async fn a_bot_page_save_writes_versions_and_one_card() {
     .await
     .unwrap();
     assert_eq!(updated.result["version"], 2);
-    {
-        let state = space.state.read().unwrap();
-        assert_eq!(state.reads_page(page, owner).unwrap().current_version, 2);
-        assert_eq!(state.messages.len(), 1, "an update posts no new Card");
-    }
+    assert_eq!(
+        space
+            .store
+            .reader()
+            .page_by_id(page)
+            .await
+            .unwrap()
+            .unwrap()
+            .current_version,
+        2
+    );
+    assert_eq!(
+        space
+            .store
+            .reader()
+            .messages_after(chat, None, neha::seq::Seq::ZERO, None)
+            .await
+            .unwrap()
+            .len(),
+        1,
+        "an update posts no new Card"
+    );
 
     let prepared = super::super::prepare_file(
         &space.state,
@@ -197,12 +221,8 @@ async fn a_bot_page_save_writes_versions_and_one_card() {
     assert_eq!(listed.result["pages"][0]["title"], "Q3 report");
     assert_eq!(listed.result["files"][0]["name"], "q3.png");
 
-    // Departure preview and Page reads use the Hot ACL, not a stale access
-    // field on the SQL Page row.
-    {
-        let mut state = space.state.write().unwrap();
-        state.pages.get_mut(&page).unwrap().view.access = neha::record::PageAccess::Space;
-    }
+    // Departure preview and Page reads use the Hot ACL, not Hot Page bodies.
+    assert!(space.state.read().unwrap().pages.is_empty());
     let impact =
         crate::commands::plane::DepartureImpact::for_state(&space.state.read().unwrap(), owner);
     assert_eq!(impact.private_pages_deleted, 1);

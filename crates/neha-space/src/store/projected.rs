@@ -23,8 +23,6 @@ use crate::state::{State, WakeupState};
 
 use super::{AppendRequest, AppendResult, PlannedAppend, Store, StoreError};
 
-const SNAPSHOT_EVENTS: i64 = 5_000;
-
 #[derive(Clone)]
 struct CommitPublisher {
     internal: tokio::sync::broadcast::Sender<Event>,
@@ -77,39 +75,19 @@ impl ProjectedStore {
         match metadata.trust() {
             ProjectionTrust::Fresh => Self::from_state(record, State::default(), Seq::ZERO),
             ProjectionTrust::Trusted => {
-                let mut state = State::default();
-                let seq = record.replay_trusted(&mut state).await?;
-                if seq != metadata.last_seq {
-                    return Err(StoreError::Corrupt(
-                        "the certified projection cursor does not match record replay".to_owned(),
-                    ));
-                }
                 let rows = metadata.entities.as_deref().ok_or_else(|| {
                     StoreError::Corrupt(
                         "trusted projection metadata omitted entity rows".to_owned(),
                     )
                 })?;
-                crate::entities::verify_page_acl_parity(rows, &state)
-                    .map_err(StoreError::Corrupt)?;
-                let hydrated =
+                let state =
                     crate::entities::hydrate_hot_state(rows).map_err(StoreError::Corrupt)?;
-                crate::entities::verify_hot_state_parity(&hydrated, &state)
-                    .map_err(StoreError::Corrupt)?;
                 let wakeup_request =
-                    crate::store::read::WakeupHydrationRequest::from_hot_state(&hydrated);
+                    crate::store::read::WakeupHydrationRequest::from_hot_state(&state);
                 let wakeup_data = record.reader().wakeup_hydration(wakeup_request).await?;
-                let hydrated_wakeup =
-                    WakeupState::from_hot_and_projections(&hydrated, &wakeup_data)
-                        .map_err(StoreError::Corrupt)?;
-                let replayed_wakeup =
-                    WakeupState::from_state(&state).map_err(StoreError::Corrupt)?;
-                if hydrated_wakeup != replayed_wakeup {
-                    return Err(StoreError::Corrupt(
-                        "entities-hydrated WakeupState disagrees with replayed WakeupState"
-                            .to_owned(),
-                    ));
-                }
-                Self::from_state(record, state, seq)
+                let wakeup = WakeupState::from_hot_and_projections(&state, &wakeup_data)
+                    .map_err(StoreError::Corrupt)?;
+                Self::from_state_and_wakeup(record, state, metadata.last_seq, wakeup)
             }
             ProjectionTrust::Rebuild(reason) => {
                 tracing::warn!(
@@ -118,8 +96,10 @@ impl ProjectedStore {
                     reason,
                     "the projection trust markers failed; rebuilding from seq0"
                 );
-                let (state, seq) = record.rebuild_projections().await?;
-                Self::from_state(record, state, seq)
+                let (mut state, seq) = record.rebuild_projections().await?;
+                let wakeup = WakeupState::from_state(&state).map_err(StoreError::Corrupt)?;
+                state.evict_cold_history();
+                Self::from_state_and_wakeup(record, state, seq, wakeup)
             }
         }
     }
@@ -131,6 +111,15 @@ impl ProjectedStore {
         seq: Seq,
     ) -> Result<Arc<Self>, StoreError> {
         let wakeup = WakeupState::from_state(&state).map_err(StoreError::Corrupt)?;
+        Self::from_state_and_wakeup(record, state, seq, wakeup)
+    }
+
+    fn from_state_and_wakeup(
+        record: Arc<Store>,
+        state: State,
+        seq: Seq,
+        wakeup: WakeupState,
+    ) -> Result<Arc<Self>, StoreError> {
         #[cfg(any(test, feature = "test-support"))]
         let attached = Arc::clone(&record);
         let projected = Arc::new(Self {
@@ -277,7 +266,7 @@ impl ProjectedStore {
 
     /// Publishes each newly committed sequence at most once.
     pub(crate) fn publish_recorded(&self, events: &[Event]) {
-        self.inner.publish_recorded(events);
+        self.inner.publish_recorded(events, None);
     }
 
     /// Returns the applied cursor for tests and diagnostics.
@@ -327,10 +316,11 @@ impl ProjectedStore {
         self.inner.closed.store(true, Ordering::SeqCst);
     }
 
-    /// Writes the final snapshot and wakeup index, then releases the record.
+    /// Updates the wakeup index and verifies projection continuity in O(1),
+    /// then releases the record without cloning or serializing State.
     pub(crate) async fn checkpoint(&self) -> Result<(), StoreError> {
         self.drain().await;
-        let snapshot = (|| {
+        let checkpoint = (|| {
             let state =
                 self.inner.state.read().map_err(|_| {
                     StoreError::FatalProjection("the Space state is locked".to_owned())
@@ -352,19 +342,16 @@ impl ProjectedStore {
                 cache.wakeup_dirty = false;
             }
             let next = cache.wakeup.next_wakeup_at(Timestamp::now());
-            Ok::<_, StoreError>((state.clone(), cache.seq, next))
+            Ok::<_, StoreError>((cache.seq, next))
         })();
-        let (state, seq, next_wakeup_at) = match snapshot {
-            Ok(snapshot) => snapshot,
+        let (seq, next_wakeup_at) = match checkpoint {
+            Ok(checkpoint) => checkpoint,
             Err(error) => {
                 let _ = self.inner.record.close_without_checkpoint().await;
                 return Err(error);
             }
         };
-        self.inner
-            .record
-            .close_projected(&state, seq, next_wakeup_at)
-            .await
+        self.inner.record.close_projected(seq, next_wakeup_at).await
     }
 
     /// Passivation uses the same single final checkpoint as ordinary shutdown.
@@ -494,7 +481,11 @@ impl ProjectedStore {
 }
 
 impl ProjectedStoreInner {
-    fn publish_recorded(&self, events: &[Event]) {
+    fn publish_recorded(
+        &self,
+        events: &[Event],
+        routing: Option<&Arc<crate::commit::CommitRoutingMeta>>,
+    ) {
         let publisher = self.publisher.read().expect("projection publisher").clone();
         let mut published = self.published_seq.lock().expect("published cursor");
         for event in events {
@@ -502,11 +493,12 @@ impl ProjectedStoreInner {
                 continue;
             }
             if let Some(publisher) = &publisher {
-                crate::server::fanout::publish(
+                crate::server::fanout::publish_with_routing(
                     &publisher.internal,
                     &self.state,
                     &publisher.fanout,
                     std::slice::from_ref(event),
+                    routing,
                 );
             }
             *published = event.seq;
@@ -518,6 +510,36 @@ impl ProjectedStoreInner {
         if self.closed.load(Ordering::SeqCst) {
             return Err(StoreError::Closed);
         }
+        let preload_request = {
+            let state = self
+                .state
+                .read()
+                .map_err(|_| StoreError::FatalProjection("the Space state is locked".to_owned()))?;
+            let cache = self.cache.lock().map_err(|_| {
+                StoreError::FatalProjection("the projection cache is locked".to_owned())
+            })?;
+            if !cache.valid {
+                return Err(StoreError::FatalProjection(
+                    "the live projection is invalid".to_owned(),
+                ));
+            }
+            crate::store::preload::PreloadRequest::for_batch(&state, cache.seq, &request.events)
+        };
+        let preload_batch = if preload_request.expected_seq > Seq::ZERO
+            && preload_request.needs_projection_read()
+        {
+            match self.record.reader().preload(preload_request).await {
+                Ok(batch) => Some(batch),
+                Err(crate::store::preload::PreloadError::Unsupported) => None,
+                Err(error) => return Err(StoreError::ProjectionRejected(error.to_string())),
+            }
+        } else {
+            let watermark = preload_request.expected_seq;
+            Some(crate::store::preload::PreloadBatch::empty_for_request(
+                watermark,
+                preload_request,
+            ))
+        };
         let state = Arc::clone(&self.state);
         let cache = Arc::clone(&self.cache);
         let appended = self
@@ -550,8 +572,15 @@ impl ProjectedStoreInner {
                         })?;
                         cache.wakeup_dirty = false;
                     }
-                    CommitPlan::build(&state, expected_seq, events.to_vec(), &cache.wakeup, now)
-                        .map_err(|error| StoreError::ProjectionRejected(error.to_string()))
+                    CommitPlan::build_with_preload(
+                        &state,
+                        expected_seq,
+                        events.to_vec(),
+                        &cache.wakeup,
+                        now,
+                        preload_batch.clone(),
+                    )
+                    .map_err(|error| StoreError::ProjectionRejected(error.to_string()))
                 }),
             )
             .await;
@@ -570,11 +599,6 @@ impl ProjectedStoreInner {
         };
 
         let seq = result.events.last().map_or(Seq::ZERO, |event| event.seq);
-        let previous_seq = self
-            .cache
-            .lock()
-            .map_err(|_| StoreError::FatalProjection("the projection cache is locked".to_owned()))?
-            .seq;
         #[cfg(any(test, feature = "test-support"))]
         {
             let before_state_write = self
@@ -591,6 +615,7 @@ impl ProjectedStoreInner {
                 before_state_write.release.wait().await;
             }
         }
+        let routing_meta = plan.routing_meta();
         let applied = (|| {
             let mut state = self
                 .state
@@ -601,19 +626,14 @@ impl ProjectedStoreInner {
             })?;
             plan.apply(cache.seq, &mut state, &mut cache.wakeup)
                 .map_err(|error| StoreError::FatalProjection(error.to_string()))?;
+            state.evict_cold_history();
             cache.seq = seq;
-            let snapshot = (seq.as_i64() / SNAPSHOT_EVENTS
-                > previous_seq.as_i64() / SNAPSHOT_EVENTS)
-                .then(|| cache.wakeup.next_wakeup_at(Timestamp::now()));
-            Ok::<_, StoreError>(snapshot)
+            Ok::<_, StoreError>(())
         })();
-        let snapshot = match applied {
-            Ok(snapshot) => snapshot,
-            Err(error) => {
-                self.fail_fatal(&error.to_string());
-                return Err(error);
-            }
-        };
+        if let Err(error) = applied {
+            self.fail_fatal(&error.to_string());
+            return Err(error);
+        }
         let observers = self
             .commit_observers
             .lock()
@@ -629,31 +649,7 @@ impl ProjectedStoreInner {
                 "injected post-COMMIT projection failure".to_owned(),
             ));
         }
-        self.publish_recorded(&result.events);
-        if let Some(next_wakeup_at) = snapshot {
-            let snapshot =
-                self.state.read().map(|state| state.clone()).map_err(|_| {
-                    StoreError::FatalProjection("the Space state is locked".to_owned())
-                });
-            if let Err(error) = match snapshot {
-                Ok(state) => {
-                    self.record
-                        .write_snapshot(&state, seq, next_wakeup_at)
-                        .await
-                }
-                Err(_) => Err(StoreError::FatalProjection(
-                    "the Space state is locked".to_owned(),
-                )),
-            } {
-                tracing::warn!(
-                    target: "neha::store",
-                    event = "snapshot.failed",
-                    seq = seq.as_i64(),
-                    error = %error,
-                    "the periodic snapshot did not commit; replay remains authoritative"
-                );
-            }
-        }
+        self.publish_recorded(&result.events, routing_meta.as_ref());
         Ok(result)
     }
 
@@ -717,61 +713,6 @@ mod tests {
             Author::User(user),
             json!({"display_name": name, "is_admin": false}),
         )
-    }
-
-    fn standing_base() -> (State, Id, Id, Id, Id) {
-        let user = Id::new();
-        let bot = Id::new();
-        let chat = Id::new();
-        let work = Id::new();
-        let mut state = State::default();
-        state.users.insert(
-            user,
-            UserView {
-                id: user,
-                display_name: "Ada".to_owned(),
-                role: neha::role::Role::Member,
-                authenticator: false,
-            },
-        );
-        state.bots.insert(
-            bot,
-            BotView {
-                id: bot,
-                owner: user,
-                access: neha::record::BotAccess::OwnerOnly,
-                manage_bots: false,
-                name: "Scout".to_owned(),
-                computer: Id::new(),
-                chat,
-                created: Timestamp::UNIX_EPOCH,
-                full_access: false,
-                grants: Vec::new(),
-                thinking: None,
-                model: None,
-                model_name: None,
-                skills: Vec::new(),
-                mcps: Vec::new(),
-                picture: None,
-                response_mode: neha::surface::BotResponseMode::Mentions,
-                usage: Default::default(),
-                instructions: None,
-            },
-        );
-        state.chats.insert(
-            chat,
-            ChatView {
-                id: chat,
-                owner: user,
-                bot,
-                status: crate::state::ChatStatus::Idle,
-                active_run: None,
-                plan: None,
-                waiting: None,
-                background: None,
-            },
-        );
-        (state, user, bot, chat, work)
     }
 
     fn publisher(projected: &ProjectedStore) -> tokio::sync::broadcast::Receiver<Event> {
@@ -992,19 +933,10 @@ mod tests {
             .connect(&url)
             .await
             .unwrap();
-        let data: String = sqlx::query_scalar(
-            "SELECT data_json FROM space_entities WHERE kind = 'page_acl' AND entity_id = ?",
-        )
-        .bind(page.to_string())
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-        let mut payload: serde_json::Value = serde_json::from_str(&data).unwrap();
-        payload["owner"] = json!(Id::new());
         sqlx::query(
-            "UPDATE space_entities SET data_json = ? WHERE kind = 'page_acl' AND entity_id = ?",
+            "UPDATE space_entities SET data_json = '{not-valid-json' \
+             WHERE kind = 'page_acl' AND entity_id = ?",
         )
-        .bind(payload.to_string())
         .bind(page.to_string())
         .execute(&pool)
         .await
@@ -1013,14 +945,17 @@ mod tests {
 
         let home = Home::open(directory.path()).unwrap();
         let record = Arc::new(Store::open(&home).await.unwrap());
-        let error = match ProjectedStore::open(record).await {
-            Ok(_) => panic!("a drifting Page ACL shadow must fail closed"),
-            Err(error) => error,
-        };
-        let StoreError::Corrupt(message) = error else {
-            panic!("a drifting Page ACL shadow returned {error:?}");
-        };
-        assert!(message.contains("Page ACL"), "{message}");
+        let metadata = record.projection_metadata().await.unwrap();
+        assert!(
+            matches!(metadata.trust(), ProjectionTrust::Rebuild(ref reason) if reason.contains("page_acl")),
+            "a corrupt Page ACL entity row must refuse trusted open: {:?}",
+            metadata.trust()
+        );
+        let reopened = ProjectedStore::open(record).await.unwrap();
+        let shared = reopened.shared_state();
+        let state = shared.read().unwrap();
+        assert_eq!(state.page_acls[&page].owner, owner);
+        assert!(state.pages.is_empty());
     }
 
     #[tokio::test]
@@ -1915,7 +1850,7 @@ mod tests {
 
     #[cfg(feature = "postgres")]
     #[tokio::test]
-    async fn postgres_periodic_snapshot_restores_the_shared_state() {
+    async fn postgres_five_thousand_events_write_zero_cbor_snapshots_and_reopen_from_entities() {
         let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
             return;
         };
@@ -1923,13 +1858,6 @@ mod tests {
         let space = Id::new();
         let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
         let projected = ProjectedStore::open(Arc::clone(&record)).await.unwrap();
-        let recovered = Id::new();
-        projected
-            .shared_state()
-            .write()
-            .unwrap()
-            .resume_notes
-            .insert(recovered, "snapshot-marker".to_owned());
         let user = Id::new();
         let mut drafts = (0..4_999)
             .map(|_| EventDraft::new(EventKind::InvitationChanged, Author::User(user), json!({})))
@@ -1943,12 +1871,15 @@ mod tests {
             ))
             .await
             .unwrap();
-        let snapshot_seq: i64 =
-            crate::postgres::space_query_scalar(space, "SELECT seq FROM space_snapshots")
+        let snapshot_count: i64 =
+            crate::postgres::space_query_scalar(space, "SELECT COUNT(*) FROM space_snapshots")
                 .fetch_one(&*pool)
                 .await
                 .unwrap();
-        assert_eq!(snapshot_seq, 5_000);
+        assert_eq!(
+            snapshot_count, 0,
+            "live commits must not serialize transitional CBOR snapshots"
+        );
 
         drop(projected);
         Arc::try_unwrap(record)
@@ -1964,10 +1895,19 @@ mod tests {
         let shared = reopened.shared_state();
         {
             let state = shared.read().unwrap();
-            assert_eq!(state.resume_note(recovered), Some("snapshot-marker"));
             assert!(state.users.contains_key(&user));
+            assert!(state.messages.is_empty());
         }
         reopened.checkpoint().await.unwrap();
+        let snapshot_count_after_checkpoint: i64 =
+            crate::postgres::space_query_scalar(space, "SELECT COUNT(*) FROM space_snapshots")
+                .fetch_one(&*pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            snapshot_count_after_checkpoint, 0,
+            "O(1) checkpoint must not serialize a CBOR snapshot"
+        );
     }
 
     #[cfg(feature = "postgres")]
@@ -1979,8 +1919,12 @@ mod tests {
         let (pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();
         let space = Id::new();
         let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
-        let (base, user, bot, chat, work) = standing_base();
-        let projected = ProjectedStore::from_state(record, base, Seq::ZERO).unwrap();
+        let projected = ProjectedStore::open(Arc::clone(&record)).await.unwrap();
+        let user = Id::new();
+        let computer = Id::new();
+        let bot = Id::new();
+        let chat = Id::new();
+        let work = Id::new();
         let now = Timestamp::UNIX_EPOCH;
         let due = Timestamp::from_microseconds(now.as_microseconds() + 86_400_000_000).unwrap();
         let added = StandingWorkAdded {
@@ -2002,6 +1946,38 @@ mod tests {
                     Id::new(),
                     "standing:add".to_owned(),
                     vec![
+                        joined(user, "Ada"),
+                        EventDraft::new(
+                            EventKind::ComputerCreated,
+                            Author::User(user),
+                            json!({
+                                "computer": computer,
+                                "owner": user,
+                                "name": "Laptop",
+                                "kind": "local",
+                                "workspace": "/tmp/ws",
+                            }),
+                        ),
+                        EventDraft::new(
+                            EventKind::BotCreated,
+                            Author::User(user),
+                            json!({
+                                "bot": bot,
+                                "owner": user,
+                                "name": "Scout",
+                                "computer": computer,
+                                "chat": chat,
+                            }),
+                        ),
+                        EventDraft::new(
+                            EventKind::ChatCreated,
+                            Author::User(user),
+                            json!({
+                                "chat": chat,
+                                "owner": user,
+                                "bot": bot,
+                            }),
+                        ),
                         EventDraft::new(
                             EventKind::StandingWorkAdded,
                             Author::Bot(bot),
@@ -2015,6 +1991,8 @@ mod tests {
             .await
             .unwrap();
         projected.prepare_passivation().await.unwrap();
+        drop(projected);
+        drop(record);
 
         let next_due: i64 = crate::postgres::space_query_scalar(
             space,
@@ -2024,10 +2002,29 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(next_due, due.as_microseconds());
+        let snapshot_count: i64 =
+            crate::postgres::space_query_scalar(space, "SELECT COUNT(*) FROM space_snapshots")
+                .fetch_one(&*pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            snapshot_count, 0,
+            "O(1) passivation must not write a CBOR snapshot"
+        );
+        let reopened = ProjectedStore::open(Arc::new(
+            Store::open_postgres((*pool).clone(), space).await.unwrap(),
+        ))
+        .await
+        .unwrap();
+        assert_eq!(
+            reopened.shared_state().read().unwrap().standing_work[&work].next_due,
+            Some(due)
+        );
+        reopened.checkpoint().await.unwrap();
         let (state, seq) = crate::store::postgres::load_projection(&pool, space)
             .await
             .unwrap();
-        assert_eq!(seq, Seq::from_i64(1).unwrap());
+        assert_eq!(seq, Seq::from_i64(5).unwrap());
         assert_eq!(state.standing_work[&work].next_due, Some(due));
     }
 
@@ -2166,15 +2163,23 @@ mod tests {
             .map(|offset| start + offset)
             .expect("fatal boundary");
         let commit = &projected[start..end];
-        assert_eq!(commit.matches("state.clone()").count(), 1, "{commit}");
-        assert!(
-            commit
-                .find("state.clone()")
-                .expect("periodic snapshot clone")
-                > commit.find("SNAPSHOT_EVENTS").expect("snapshot boundary"),
-            "{commit}"
-        );
+        assert_eq!(commit.matches("state.clone()").count(), 0, "{commit}");
         assert!(!commit.contains("State::clone"), "{commit}");
+
+        let checkpoint_start = projected
+            .find("pub(crate) async fn checkpoint(")
+            .expect("checkpoint function");
+        let checkpoint_end = projected[checkpoint_start..]
+            .find("pub(crate) async fn prepare_passivation(")
+            .map(|offset| checkpoint_start + offset)
+            .expect("end of checkpoint");
+        let checkpoint = &projected[checkpoint_start..checkpoint_end];
+        assert_eq!(
+            checkpoint.matches("state.clone()").count(),
+            0,
+            "{checkpoint}"
+        );
+        assert!(!checkpoint.contains("State::clone"), "{checkpoint}");
 
         let postgres = include_str!("postgres.rs");
         let start = postgres.find("async fn append_inner(").expect("PG append");
@@ -2435,5 +2440,478 @@ mod tests {
             crate::standing::next_wakeup_at(&direct, now)
         );
         assert_eq!(projected.wakeup().next_wakeup_at(now), Some(due));
+    }
+
+    #[tokio::test]
+    async fn entities_only_open_evicts_cold_history_and_serves_preloaded_writes() {
+        let (_directory, record, projected) = sqlite_store().await;
+        let owner = Id::new();
+        let member = Id::new();
+        let outsider = Id::new();
+        let computer = Id::new();
+        let bot = Id::new();
+        let dm = Id::new();
+        let group = Id::new();
+        let root_msg = Id::new();
+        let reply_msg = Id::new();
+        let finished_run = Id::new();
+        let active_run = Id::new();
+        let active_msg = Id::new();
+        let page = Id::new();
+
+        let (internal_tx, _) = tokio::sync::broadcast::channel(64);
+        let fanout = Arc::new(crate::server::fanout::FanoutRouter::default());
+        let member_conn = crate::server::fanout::ConnectionId::new();
+        let outsider_conn = crate::server::fanout::ConnectionId::new();
+        fanout.register(member_conn, member, Id::new(), Arc::default());
+        fanout.register(outsider_conn, outsider, Id::new(), Arc::default());
+        let mut member_queue = fanout.subscribe(member_conn, Arc::default()).unwrap();
+        let mut outsider_queue = fanout.subscribe(outsider_conn, Arc::default()).unwrap();
+        projected.set_publisher(internal_tx, Arc::clone(&fanout));
+
+        // 1. Seed users, bot, group, root message, and a Run that finishes.
+        let t1 = Timestamp::from_microseconds(1_000_000).unwrap();
+        let appended = projected
+            .append(
+                AppendRequest::new(
+                    Id::new(),
+                    "2c4b:seed".to_owned(),
+                    vec![
+                        joined(owner, "Owner"),
+                        joined(member, "Member"),
+                        joined(outsider, "Outsider"),
+                        EventDraft::new(
+                            EventKind::ComputerCreated,
+                            Author::User(owner),
+                            json!({
+                                "computer": computer,
+                                "owner": owner,
+                                "name": "Laptop",
+                                "kind": "local",
+                                "workspace": "/tmp/ws",
+                            }),
+                        ),
+                        EventDraft::new(
+                            EventKind::BotCreated,
+                            Author::User(owner),
+                            json!({
+                                "bot": bot,
+                                "owner": owner,
+                                "name": "Scout",
+                                "computer": computer,
+                                "chat": dm,
+                            }),
+                        ),
+                        EventDraft::new(
+                            EventKind::GroupCreated,
+                            Author::User(owner),
+                            json!({
+                                "group": group,
+                                "owner": owner,
+                                "name": "Team",
+                            }),
+                        ),
+                        EventDraft::new(
+                            EventKind::GroupMemberAdded,
+                            Author::User(owner),
+                            json!({
+                                "group": group,
+                                "member": { "kind": "user", "id": member },
+                                "added_by": owner,
+                            }),
+                        ),
+                        EventDraft::new(
+                            EventKind::GroupMemberAdded,
+                            Author::User(owner),
+                            json!({
+                                "group": group,
+                                "member": { "kind": "bot", "id": bot },
+                                "added_by": owner,
+                            }),
+                        ),
+                        EventDraft::new(
+                            EventKind::MessageAdded,
+                            Author::User(owner),
+                            json!({
+                                "message": root_msg,
+                                "chat": group,
+                                "text": "root topic",
+                            }),
+                        ),
+                        EventDraft::new(
+                            EventKind::RunQueued,
+                            Author::Bot(bot),
+                            json!({
+                                "run": finished_run,
+                                "chat": group,
+                                "bot": bot,
+                                "command": Id::new(),
+                                "message": root_msg,
+                            }),
+                        )
+                        .acting(owner),
+                        EventDraft::new(
+                            EventKind::RunStarted,
+                            Author::Bot(bot),
+                            json!({
+                                "run": finished_run,
+                                "chat": group,
+                                "bot": bot,
+                                "command": Id::new(),
+                                "message": root_msg,
+                            }),
+                        )
+                        .acting(owner),
+                        EventDraft::new(
+                            EventKind::RunFinished,
+                            Author::Bot(bot),
+                            json!({
+                                "run": finished_run,
+                                "status": "succeeded",
+                            }),
+                        )
+                        .acting(owner),
+                        EventDraft::new(
+                            EventKind::PageCreated,
+                            Author::Bot(bot),
+                            json!({
+                                "page": page,
+                                "owner": owner,
+                                "bot": bot,
+                                "source_chat": group,
+                                "title": "Draft",
+                            }),
+                        )
+                        .acting(owner),
+                        EventDraft::new(
+                            EventKind::PageSaved,
+                            Author::Bot(bot),
+                            json!({
+                                "page": page,
+                                "version": 1,
+                                "sha256": "0".repeat(64),
+                                "size": 10,
+                                "media_type": "text/html",
+                            }),
+                        )
+                        .acting(owner),
+                    ],
+                )
+                .with_at(t1),
+            )
+            .await
+            .unwrap();
+
+        // CommitRoutingMeta retains routing for the evicted terminal Run so
+        // live WS fanout delivers RunFinished to group members without falling
+        // back to a Space-wide broadcast to non-members.
+        let finish_seq = appended
+            .events
+            .iter()
+            .find(|event| event.kind == EventKind::RunFinished)
+            .unwrap()
+            .seq;
+        let mut member_saw_finish = false;
+        while let Ok(item) = member_queue.receiver.try_recv() {
+            if let crate::server::fanout::LiveItem::Event(event, _) = item
+                && event.seq == finish_seq
+            {
+                member_saw_finish = true;
+            }
+        }
+        assert!(member_saw_finish, "group member must receive RunFinished");
+        while let Ok(item) = outsider_queue.receiver.try_recv() {
+            if let crate::server::fanout::LiveItem::Event(event, _) = item {
+                assert_ne!(
+                    event.seq, finish_seq,
+                    "outsider must not receive group RunFinished via Space-wide fallback"
+                );
+            }
+        }
+
+        // Hot state evicted cold history and the terminal Run immediately.
+        {
+            let shared = projected.shared_state();
+            let hot = shared.read().unwrap();
+            assert!(hot.messages.is_empty());
+            assert!(hot.pages.is_empty());
+            assert!(hot.group_threads.is_empty());
+            assert!(!hot.runs.contains_key(&finished_run));
+            assert!(hot.page_acls.contains_key(&page));
+        }
+
+        // 2. Subsequent writes over evicted Hot state succeed via SQL PreloadBatch:
+        //    reply to the evicted root message, update and delete the evicted Page,
+        //    and start an active Run whose last_activity must survive cold reopen.
+        let t2 = Timestamp::from_microseconds(2_000_000).unwrap();
+        projected
+            .append(
+                AppendRequest::new(
+                    Id::new(),
+                    "2c4b:preload-writes".to_owned(),
+                    vec![
+                        EventDraft::new(
+                            EventKind::MessageAdded,
+                            Author::User(member),
+                            json!({
+                                "message": reply_msg,
+                                "chat": group,
+                                "text": "threaded reply",
+                                "reply_to": root_msg,
+                            }),
+                        ),
+                        EventDraft::new(
+                            EventKind::PageSaved,
+                            Author::Bot(bot),
+                            json!({
+                                "page": page,
+                                "version": 2,
+                                "sha256": "1".repeat(64),
+                                "size": 12,
+                                "media_type": "text/html",
+                            }),
+                        )
+                        .acting(owner),
+                        EventDraft::new(
+                            EventKind::PageDeleted,
+                            Author::User(owner),
+                            json!({
+                                "page": page,
+                                "access": neha::record::PageAccess::Group,
+                                "source_chat": group,
+                            }),
+                        ),
+                        EventDraft::new(
+                            EventKind::MessageAdded,
+                            Author::User(owner),
+                            json!({
+                                "message": active_msg,
+                                "chat": group,
+                                "text": "active prompt",
+                            }),
+                        ),
+                        EventDraft::new(
+                            EventKind::RunQueued,
+                            Author::Bot(bot),
+                            json!({
+                                "run": active_run,
+                                "chat": group,
+                                "bot": bot,
+                                "command": Id::new(),
+                                "message": active_msg,
+                            }),
+                        )
+                        .acting(owner),
+                    ],
+                )
+                .with_at(t2),
+            )
+            .await
+            .unwrap();
+
+        assert!(projected.reader().page_by_id(page).await.unwrap().is_none());
+        let threads = projected.reader().threads_for_group(group).await.unwrap();
+        assert_eq!(threads.len(), 2);
+        let root_thread = threads
+            .iter()
+            .find(|snapshot| snapshot.thread.id == root_msg)
+            .expect("replied root message thread exists");
+        assert_eq!(root_thread.thread.reply_count, 1);
+
+        // 3. Cold reopen hydrates Hot control state from space_entities only,
+        //    leaves cold history empty, and matches full event replay parity.
+        drop(projected);
+        let reopened = ProjectedStore::open(Arc::clone(&record)).await.unwrap();
+        let hydrated = reopened.shared_state().read().unwrap().clone();
+        assert!(hydrated.messages.is_empty());
+        assert!(hydrated.files.is_empty());
+        assert!(hydrated.pages.is_empty());
+        assert!(hydrated.group_threads.is_empty());
+        assert!(hydrated.compactions.is_empty());
+        assert!(hydrated.standing_firings.is_empty());
+        assert!(!hydrated.runs.contains_key(&finished_run));
+        assert!(hydrated.runs.contains_key(&active_run));
+        assert_eq!(hydrated.run_activity.get(&active_run), Some(&t2));
+        assert!(!hydrated.page_acls.contains_key(&page));
+
+        let mut replayed = State::default();
+        record.replay(&mut replayed).await.unwrap();
+        crate::entities::verify_hot_state_parity(&hydrated, &replayed).unwrap();
+    }
+
+    #[tokio::test]
+    async fn watcher_escalation_transfers_quota_slot_after_quiet_check_eviction() {
+        let (_directory, record, projected) = sqlite_store().await;
+        let owner = Id::new();
+        let computer = Id::new();
+        let bot = Id::new();
+        let chat = Id::new();
+        let work = Id::new();
+        let check_run = Id::new();
+        let check_msg = Id::new();
+        let escalated_run = Id::new();
+        let scheduled_at = Timestamp::from_microseconds(1_000_000).unwrap();
+        let t1 = Timestamp::from_microseconds(2_000_000).unwrap();
+        let t2 = Timestamp::from_microseconds(3_000_000).unwrap();
+
+        let added = StandingWorkAdded {
+            work,
+            bot,
+            conversation: chat,
+            creator: owner,
+            name: "watcher".to_owned(),
+            trigger: StandingTrigger::Watch(neha::record::StandingWatch {
+                command: "echo ok".to_owned(),
+                every_seconds: 300,
+            }),
+            prompt: "report change".to_owned(),
+            time_zone: "UTC".to_owned(),
+        };
+        projected
+            .append(
+                AppendRequest::new(
+                    Id::new(),
+                    "watcher:check".to_owned(),
+                    vec![
+                        joined(owner, "Ada"),
+                        EventDraft::new(
+                            EventKind::ComputerCreated,
+                            Author::User(owner),
+                            json!({
+                                "computer": computer,
+                                "owner": owner,
+                                "name": "Laptop",
+                                "kind": "local",
+                                "workspace": "/tmp/ws",
+                            }),
+                        ),
+                        EventDraft::new(
+                            EventKind::BotCreated,
+                            Author::User(owner),
+                            json!({
+                                "bot": bot,
+                                "owner": owner,
+                                "name": "Scout",
+                                "computer": computer,
+                                "chat": chat,
+                            }),
+                        ),
+                        EventDraft::new(
+                            EventKind::ChatCreated,
+                            Author::User(owner),
+                            json!({
+                                "chat": chat,
+                                "owner": owner,
+                                "bot": bot,
+                            }),
+                        ),
+                        EventDraft::new(
+                            EventKind::StandingWorkAdded,
+                            Author::Bot(bot),
+                            serde_json::to_value(added).unwrap(),
+                        )
+                        .acting(owner),
+                        EventDraft::new(
+                            EventKind::RunQueued,
+                            Author::Bot(bot),
+                            json!({
+                                "run": check_run,
+                                "chat": chat,
+                                "bot": bot,
+                                "command": Id::new(),
+                                "message": check_msg,
+                                "origin": "standing_work",
+                                "standing_work": work,
+                                "quiet": true,
+                                "standing_scheduled_at": scheduled_at,
+                            }),
+                        )
+                        .acting(owner),
+                        EventDraft::new(
+                            EventKind::RunStarted,
+                            Author::Bot(bot),
+                            json!({
+                                "run": check_run,
+                                "chat": chat,
+                                "bot": bot,
+                                "command": Id::new(),
+                                "message": check_msg,
+                            }),
+                        )
+                        .acting(owner),
+                        EventDraft::new(
+                            EventKind::RunFinished,
+                            Author::Bot(bot),
+                            json!({
+                                "run": check_run,
+                                "status": "succeeded",
+                            }),
+                        )
+                        .acting(owner),
+                    ],
+                )
+                .with_at(t1),
+            )
+            .await
+            .unwrap();
+
+        // The finished quiet check was evicted from Hot runs, while its
+        // admission slot remains recorded once.
+        {
+            let shared = projected.shared_state();
+            let hot = shared.read().unwrap();
+            assert!(!hot.runs.contains_key(&check_run));
+            assert_eq!(hot.standing_admissions.len(), 1);
+        }
+
+        // Watcher escalation queues the non-quiet Run for the same
+        // (work, scheduled_at) after check eviction; SQL preload must find the
+        // quiet check and transfer the slot rather than double-counting it.
+        projected
+            .append(
+                AppendRequest::new(
+                    Id::new(),
+                    "watcher:escalate".to_owned(),
+                    vec![
+                        EventDraft::new(
+                            EventKind::RunQueued,
+                            Author::Bot(bot),
+                            json!({
+                                "run": escalated_run,
+                                "chat": chat,
+                                "bot": bot,
+                                "command": Id::new(),
+                                "message": check_msg,
+                                "origin": "standing_work",
+                                "standing_work": work,
+                                "quiet": false,
+                                "standing_scheduled_at": scheduled_at,
+                            }),
+                        )
+                        .acting(owner),
+                    ],
+                )
+                .with_at(t2),
+            )
+            .await
+            .unwrap();
+
+        {
+            let shared = projected.shared_state();
+            let hot = shared.read().unwrap();
+            assert_eq!(
+                hot.standing_admissions.len(),
+                1,
+                "Watcher escalation must reuse the quiet check's admission slot"
+            );
+        }
+
+        drop(projected);
+        let reopened = ProjectedStore::open(Arc::clone(&record)).await.unwrap();
+        let hydrated = reopened.shared_state().read().unwrap().clone();
+        let mut replayed = State::default();
+        record.replay(&mut replayed).await.unwrap();
+        crate::entities::verify_hot_state_parity(&hydrated, &replayed).unwrap();
+        assert_eq!(hydrated.standing_admissions.len(), 1);
     }
 }

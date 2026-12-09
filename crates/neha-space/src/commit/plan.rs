@@ -12,18 +12,75 @@
 
 #![allow(dead_code)]
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
+use neha::id::Id;
 use neha::record::{Event, EventKind};
 use neha::seq::Seq;
 use neha::time::Timestamp;
 
 use crate::entities::{EntityMaterializer, EntityMutation};
-use crate::projection::{ProjectionMutation, ProjectionPlanner};
-use crate::state::{OverlayState, ReadSet, State, StateDelta, WakeupState, apply_event};
+use crate::projection::{ProjectionBase, ProjectionMutation, ProjectionPlanner};
+use crate::state::{
+    Change, CompactionView, OverlayState, ReadSet, RunView, State, StateDelta, ThreadView,
+    WakeupState, apply_event,
+};
 #[cfg(test)]
 use crate::store::Projection;
 use crate::store::preload::PreloadBatch;
+
+/// Compact routing facts for a Run whose terminal state may be evicted from
+/// Hot `State::runs` right before live WebSocket fanout runs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RunRoutingMeta {
+    pub(crate) chat: Id,
+    pub(crate) acting: Id,
+    pub(crate) thread_id: Option<Id>,
+    pub(crate) subagent_title: Option<String>,
+}
+
+/// Compact routing facts for an Approval whose card may be evicted on commit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ApprovalRoutingMeta {
+    pub(crate) chat: Id,
+    pub(crate) run: Id,
+    pub(crate) acting: Id,
+}
+
+/// Compact routing facts for a Question whose card may be evicted on commit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct QuestionRoutingMeta {
+    pub(crate) chat: Id,
+    pub(crate) acting: Id,
+}
+
+/// Compact routing facts for a Vault request touched by a commit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct VaultRequestRoutingMeta {
+    pub(crate) chat: Id,
+    pub(crate) acting: Id,
+}
+
+/// Pre-eviction routing facts captured while building one [`CommitPlan`] so
+/// live fanout and WebSocket visibility still route events whose Run or Card
+/// left Hot state on commit.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct CommitRoutingMeta {
+    pub(crate) runs: HashMap<Id, RunRoutingMeta>,
+    pub(crate) approvals: HashMap<Id, ApprovalRoutingMeta>,
+    pub(crate) questions: HashMap<Id, QuestionRoutingMeta>,
+    pub(crate) vault_requests: HashMap<Id, VaultRequestRoutingMeta>,
+}
+
+impl CommitRoutingMeta {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.runs.is_empty()
+            && self.approvals.is_empty()
+            && self.questions.is_empty()
+            && self.vault_requests.is_empty()
+    }
+}
 
 /// A validated event batch, its touched StateDelta, and post-commit wakeup cache.
 #[derive(Debug, PartialEq)]
@@ -35,6 +92,40 @@ pub(crate) struct CommitPlan {
     projection_mutations: Vec<ProjectionMutation>,
     wakeup: WakeupState,
     next_wakeup_at: Option<Timestamp>,
+    routing_meta: Option<Arc<CommitRoutingMeta>>,
+}
+
+struct PlanProjectionBase<'a> {
+    state: &'a State,
+    preload: Option<&'a PreloadBatch>,
+}
+
+impl ProjectionBase for PlanProjectionBase<'_> {
+    fn run(&self, id: &Id) -> Option<&RunView> {
+        self.state
+            .runs
+            .get(id)
+            .or_else(|| self.preload.and_then(|batch| batch.runs.get(id)))
+    }
+
+    fn screenshot_generation(&self, id: &Id) -> Option<&u64> {
+        self.state.screenshot_generations.get(id)
+    }
+
+    fn compaction(&self, key: &(Id, Option<Id>, Id)) -> Option<&CompactionView> {
+        self.state
+            .compactions
+            .get(key)
+            .or_else(|| self.preload.and_then(|batch| batch.compactions.get(key)))
+    }
+
+    fn group_threads(&self, group: &Id) -> Option<&HashMap<Id, ThreadView>> {
+        self.state.group_threads.get(group)
+    }
+
+    fn is_group(&self, group: &Id) -> bool {
+        self.state.groups.contains_key(group)
+    }
 }
 
 impl CommitPlan {
@@ -145,18 +236,25 @@ impl CommitPlan {
                         preloaded: batch.watermark,
                     });
                 }
-                (
-                    batch.read_set,
-                    Some((batch.files, batch.run_ids, batch.active_run_ids)),
-                )
+                (batch.read_set.clone(), Some(batch))
             }
             None => (ReadSet::all(), None),
         };
         let mut overlay = OverlayState::new(base, read_set);
-        if let Some((files, run_ids, active_run_ids)) = preloaded.as_ref() {
-            overlay.use_preloaded_files(files);
-            overlay.use_preloaded_run_ids(run_ids);
-            overlay.use_preloaded_active_run_ids(active_run_ids);
+        if let Some(batch) = preloaded.as_ref() {
+            overlay.use_preloaded_files(&batch.files);
+            if let Some(messages) = batch.messages.as_ref() {
+                overlay.use_preloaded_messages(messages);
+            }
+            overlay.use_preloaded_pages(&batch.pages);
+            overlay.use_preloaded_runs(&batch.runs);
+            overlay.use_preloaded_questions(&batch.questions);
+            overlay.use_preloaded_standing_firings(&batch.standing_firings);
+            overlay.use_preloaded_compactions(&batch.compactions);
+            overlay.use_preloaded_group_threads(&batch.group_threads);
+            overlay.use_preloaded_run_ids(&batch.run_ids);
+            overlay.use_preloaded_active_run_ids(&batch.active_run_ids);
+            overlay.use_preloaded_standing_quiet_checks(&batch.standing_quiet_checks);
         }
         let mut next_wakeup = wakeup.clone();
         for event in &events {
@@ -175,6 +273,7 @@ impl CommitPlan {
         }
         let next_wakeup_at = next_wakeup.next_wakeup_at(now);
         let state_delta = overlay.into_delta();
+        let routing_meta = capture_routing_meta(base, preloaded.as_ref(), &state_delta, &events);
         // Both read models state the same cascade deletion, so derive it once
         // from the committed Chat map and the batch's events.
         let run_scopes = crate::projection::run_scopes(&base.chats, &events).map_err(|error| {
@@ -197,12 +296,15 @@ impl CommitPlan {
                 }
             })?);
         }
+        let projection_base = PlanProjectionBase {
+            state: base,
+            preload: preloaded.as_ref(),
+        };
         let projection_mutations =
-            ProjectionPlanner::mutations(base, &state_delta, &events, &run_scopes).map_err(
-                |error| CommitPlanError::Projection {
+            ProjectionPlanner::mutations(&projection_base, &state_delta, &events, &run_scopes)
+                .map_err(|error| CommitPlanError::Projection {
                     message: error.to_string(),
-                },
-            )?;
+                })?;
         Ok(Self {
             expected_seq,
             events: events.into(),
@@ -211,6 +313,7 @@ impl CommitPlan {
             projection_mutations,
             wakeup: next_wakeup,
             next_wakeup_at,
+            routing_meta,
         })
     }
 
@@ -244,6 +347,12 @@ impl CommitPlan {
         self.next_wakeup_at
     }
 
+    /// Returns pre-eviction routing facts for live WebSocket fanout, when this
+    /// commit touched or referenced any Run, Approval, Question, or Vault request.
+    pub(crate) fn routing_meta(&self) -> Option<Arc<CommitRoutingMeta>> {
+        self.routing_meta.clone()
+    }
+
     /// Applies a validated plan after COMMIT and replaces the wakeup cache.
     ///
     /// Only the precomputed touched delta is applied. The base sequence check
@@ -264,6 +373,172 @@ impl CommitPlan {
         *wakeup = self.wakeup;
         Ok(())
     }
+}
+
+fn capture_routing_meta(
+    base: &State,
+    preload: Option<&PreloadBatch>,
+    delta: &StateDelta,
+    events: &[Event],
+) -> Option<Arc<CommitRoutingMeta>> {
+    let mut meta = CommitRoutingMeta::default();
+    let run_meta = |run: &RunView| RunRoutingMeta {
+        chat: run.chat,
+        acting: run.acting,
+        thread_id: run
+            .thread_id
+            .or_else(|| base.run_thread_id(run))
+            .or_else(|| {
+                preload
+                    .and_then(|batch| batch.messages.as_ref())
+                    .and_then(|messages| messages.get_first(run.message, run.chat))
+                    .and_then(|message| message.thread_id)
+            }),
+        subagent_title: run.subagent_title.clone(),
+    };
+
+    for (id, change) in &delta.runs.changes {
+        match change {
+            Change::Upsert(touch) => {
+                meta.runs.insert(*id, run_meta(&touch.value));
+            }
+            Change::Delete { .. } => {
+                if let Some(run) = base
+                    .runs
+                    .get(id)
+                    .or_else(|| preload.and_then(|batch| batch.runs.get(id)))
+                {
+                    meta.runs.insert(*id, run_meta(run));
+                }
+            }
+        }
+    }
+    for change in &delta.approvals.base {
+        match &change.change {
+            Change::Upsert(touch) => {
+                meta.approvals.insert(
+                    change.id,
+                    ApprovalRoutingMeta {
+                        chat: touch.value.chat,
+                        run: touch.value.run,
+                        acting: touch.value.acting,
+                    },
+                );
+            }
+            Change::Delete { .. } => {
+                if let Some(approval) = base.approvals.get(change.index) {
+                    meta.approvals.insert(
+                        approval.approval,
+                        ApprovalRoutingMeta {
+                            chat: approval.chat,
+                            run: approval.run,
+                            acting: approval.acting,
+                        },
+                    );
+                }
+            }
+        }
+    }
+    for append in &delta.approvals.appended {
+        let approval = &append.touch.value;
+        meta.approvals.insert(
+            approval.approval,
+            ApprovalRoutingMeta {
+                chat: approval.chat,
+                run: approval.run,
+                acting: approval.acting,
+            },
+        );
+    }
+    for (id, change) in &delta.questions.changes {
+        match change {
+            Change::Upsert(touch) => {
+                meta.questions.insert(
+                    *id,
+                    QuestionRoutingMeta {
+                        chat: touch.value.chat,
+                        acting: touch.value.acting,
+                    },
+                );
+            }
+            Change::Delete { .. } => {
+                if let Some(question) = base
+                    .questions
+                    .get(id)
+                    .or_else(|| preload.and_then(|batch| batch.questions.get(id)))
+                {
+                    meta.questions.insert(
+                        *id,
+                        QuestionRoutingMeta {
+                            chat: question.chat,
+                            acting: question.acting,
+                        },
+                    );
+                }
+            }
+        }
+    }
+    for (id, change) in &delta.vault_requests.changes {
+        match change {
+            Change::Upsert(touch) => {
+                meta.vault_requests.insert(
+                    *id,
+                    VaultRequestRoutingMeta {
+                        chat: touch.value.chat,
+                        acting: touch.value.acting,
+                    },
+                );
+            }
+            Change::Delete { .. } => {
+                if let Some(request) = base.vault_requests.get(id) {
+                    meta.vault_requests.insert(
+                        *id,
+                        VaultRequestRoutingMeta {
+                            chat: request.chat,
+                            acting: request.acting,
+                        },
+                    );
+                }
+            }
+        }
+    }
+    for event in events {
+        if let Some(run_id) = event
+            .data
+            .get("run")
+            .and_then(serde_json::Value::as_str)
+            .and_then(|value| value.parse::<Id>().ok())
+            && !meta.runs.contains_key(&run_id)
+            && let Some(run) = base
+                .runs
+                .get(&run_id)
+                .or_else(|| preload.and_then(|batch| batch.runs.get(&run_id)))
+        {
+            meta.runs.insert(run_id, run_meta(run));
+        }
+        if let Some(approval_id) = event
+            .data
+            .get("approval")
+            .and_then(serde_json::Value::as_str)
+            .and_then(|value| value.parse::<Id>().ok())
+            && !meta.approvals.contains_key(&approval_id)
+            && let Some(approval) = base
+                .approvals
+                .iter()
+                .find(|view| view.approval == approval_id)
+        {
+            meta.approvals.insert(
+                approval_id,
+                ApprovalRoutingMeta {
+                    chat: approval.chat,
+                    run: approval.run,
+                    acting: approval.acting,
+                },
+            );
+        }
+    }
+
+    (!meta.is_empty()).then(|| Arc::new(meta))
 }
 
 /// A pre-commit validation or post-commit apply failure.
@@ -926,7 +1201,7 @@ mod tests {
             matches!(
                 error,
                 CommitPlanError::Event { ref message, .. }
-                    if message.contains("reducer read set omitted Messages")
+                    if message.contains("reducer read set omitted group_threads")
             ),
             "{error:?}"
         );

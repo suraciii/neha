@@ -101,7 +101,7 @@ pub(crate) async fn answer(
         let state = state
             .read()
             .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
-        if let Err(refusal) = access(&state, scope, None) {
+        if let Err(refusal) = access(&state, scope, None, true) {
             return Ok(refusal);
         }
     }
@@ -122,7 +122,7 @@ pub(crate) async fn answer(
 
 /// Whether the Run may still read its Conversation.
 pub(crate) fn still_allowed(state: &State, scope: &HistoryScope) -> bool {
-    access(state, scope, None).is_ok()
+    access(state, scope, None, true).is_ok()
 }
 
 /// The answer a call reads when its Conversation boundary closed mid-query.
@@ -181,7 +181,12 @@ fn unknown_thread_refusal(thread: Id) -> String {
 /// outlives its acting User's membership or the Bot's must fail closed. A 1:1
 /// Chat accepts no Thread at all, and a Group Thread must still be in the
 /// Group.
-fn access(state: &State, scope: &HistoryScope, thread: Option<Id>) -> Result<ThreadFilter, String> {
+fn access(
+    state: &State,
+    scope: &HistoryScope,
+    thread: Option<Id>,
+    thread_exists: bool,
+) -> Result<ThreadFilter, String> {
     if scope.group {
         // Both the acting User and the Bot must still read the Group: a Run
         // that outlives either membership must fail closed.
@@ -191,7 +196,7 @@ fn access(state: &State, scope: &HistoryScope, thread: Option<Id>) -> Result<Thr
             return Err(group_refusal());
         }
         if let Some(thread) = thread
-            && state.thread(scope.chat, thread).is_none()
+            && !thread_exists
         {
             return Err(unknown_thread_refusal(thread));
         }
@@ -220,11 +225,20 @@ async fn search(
     scope: &HistoryScope,
     call: &SearchHistoryCall,
 ) -> Result<String, LoopError> {
+    let thread_exists = match call.thread {
+        Some(thread) if scope.group => store
+            .reader()
+            .thread(Some(scope.chat), thread)
+            .await
+            .map_err(|error| LoopError::Record(format!("history thread: {error}")))?
+            .is_some(),
+        _ => true,
+    };
     let thread = {
         let state = state
             .read()
             .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
-        match access(&state, scope, call.thread) {
+        match access(&state, scope, call.thread, thread_exists) {
             Ok(thread) => thread,
             Err(refusal) => return Ok(refusal),
         }
@@ -308,6 +322,12 @@ async fn search_matches(
     matches.sort_by_key(|message| std::cmp::Reverse(message.seq));
     let mut has_more = matches.len() > query.limit;
     matches.truncate(query.limit);
+    let file_ids: Vec<Id> = matches.iter().filter_map(|message| message.file).collect();
+    let files = store
+        .reader()
+        .files_in_scope(scope.chat, file_ids)
+        .await
+        .map_err(|error| LoopError::Record(format!("history files: {error}")))?;
     let state = state
         .read()
         .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
@@ -322,10 +342,10 @@ async fn search_matches(
                 at: message.at,
                 author_kind: kind,
                 author_name: name,
-                snippet: snippet(&state, message, &terms, scope.chat),
+                snippet: snippet(&files, message, &terms),
                 file: message
                     .file
-                    .and_then(|file| state.files.get_keyed(&(file, scope.chat)))
+                    .and_then(|file| files.get(&file))
                     .map(|file| FileRef {
                         id: file.id,
                         name: file.name.clone(),
@@ -429,16 +449,8 @@ async fn thread_list(
             let view = views.get(&thread.thread)?;
             let (author_kind, author_name, created) = match &state {
                 Some(state) => {
-                    let root = state.messages.get_first(thread.thread, scope.chat);
-                    let (kind, name) = root.map_or_else(
-                        || author_fields(state, view.thread.author),
-                        |message| author_fields(state, message.author),
-                    );
-                    (
-                        Some(kind),
-                        Some(name),
-                        Some(root.map_or(view.thread.created, |message| message.at)),
-                    )
+                    let (kind, name) = author_fields(state, view.thread.author);
+                    (Some(kind), Some(name), Some(view.thread.created))
                 }
                 None => (None, None, None),
             };
@@ -528,13 +540,19 @@ async fn group_thread(
     call: &GroupReadCall,
     live: Seq,
 ) -> Result<String, LoopError> {
+    let thread_exists = store
+        .reader()
+        .thread(Some(scope.chat), thread)
+        .await
+        .map_err(|error| LoopError::Record(format!("Group Thread read: {error}")))?
+        .is_some();
     {
         let state = state
             .read()
             .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
         // The Thread must still belong to the live Group, not just the one the
         // Run started in.
-        if let Err(refusal) = access(&state, scope, Some(thread)) {
+        if let Err(refusal) = access(&state, scope, Some(thread), thread_exists) {
             return Ok(refusal);
         }
     }
@@ -551,11 +569,17 @@ async fn group_thread(
         })
         .await
         .map_err(|error| LoopError::Record(format!("Group Thread read: {error}")))?;
+    let file_ids: Vec<Id> = messages.iter().filter_map(|message| message.file).collect();
+    let files = store
+        .reader()
+        .files_in_scope(scope.chat, file_ids)
+        .await
+        .map_err(|error| LoopError::Record(format!("Group Thread files: {error}")))?;
     let state = state
         .read()
         .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
 
-    Ok(group_window_output(&state, scope, messages))
+    Ok(group_window_output(&state, &files, scope, messages))
 }
 
 /// Searches the whole Group's history at its latest cursor.
@@ -611,29 +635,38 @@ async fn read(
             thread,
             limit,
         } => {
-            let (thread, empty) = {
+            let thread_exists = match thread {
+                Some(thread) if scope.group => store
+                    .reader()
+                    .thread(Some(scope.chat), *thread)
+                    .await
+                    .map_err(|error| LoopError::Record(format!("history thread: {error}")))?
+                    .is_some(),
+                _ => true,
+            };
+            let thread = {
                 let state = state
                     .read()
                     .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
-                let thread = match access(&state, scope, *thread) {
+                match access(&state, scope, *thread, thread_exists) {
                     Ok(thread) => thread,
                     Err(refusal) => return Ok(refusal),
-                };
-                // An `around_seq` read stays in the Thread that holds the
-                // anchor, so concurrent Group Threads never interleave. An
-                // anchor the snapshot does not hold answers an empty window
-                // instead of widening to every Thread.
-                match *around_seq {
-                    None => (thread, false),
-                    Some(seq) if seq > scope.cutoff => (thread, true),
-                    Some(seq) if scope.group && thread.is_none() => {
-                        match anchor_thread(&state, scope.chat, seq) {
-                            Some(thread) => (Some(thread), false),
-                            None => (None, true),
-                        }
-                    }
-                    Some(_) => (thread, false),
                 }
+            };
+            // An `around_seq` read stays in the Thread that holds the
+            // anchor, so concurrent Group Threads never interleave. An
+            // anchor the snapshot does not hold answers an empty window
+            // instead of widening to every Thread.
+            let (thread, empty) = match *around_seq {
+                None => (thread, false),
+                Some(seq) if seq > scope.cutoff => (thread, true),
+                Some(seq) if scope.group && thread.is_none() => {
+                    match anchor_thread(store, scope.chat, seq, scope.cutoff).await? {
+                        Some(thread) => (Some(thread), false),
+                        None => (None, true),
+                    }
+                }
+                Some(_) => (thread, false),
             };
             let messages = if empty {
                 Vec::new()
@@ -652,11 +685,17 @@ async fn read(
                     .await
                     .map_err(|error| LoopError::Record(format!("history window: {error}")))?
             };
+            let file_ids: Vec<Id> = messages.iter().filter_map(|message| message.file).collect();
+            let files = store
+                .reader()
+                .files_in_scope(scope.chat, file_ids)
+                .await
+                .map_err(|error| LoopError::Record(format!("history files: {error}")))?;
             let state = state
                 .read()
                 .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
 
-            Ok(window_output(&state, scope, messages))
+            Ok(window_output(&state, &files, scope, messages))
         }
         ReadHistoryCall::Result {
             call,
@@ -666,23 +705,44 @@ async fn read(
     }
 }
 
-/// The Thread that holds one Message, when the snapshot holds it.
-fn anchor_thread(state: &State, chat: Id, seq: Seq) -> Option<Id> {
-    state
-        .messages
-        .get_at(chat, seq)
-        .ok()
-        .flatten()
-        .and_then(|message| message.thread_id)
+/// The Thread that holds one Message, when the projection holds it.
+async fn anchor_thread(
+    store: &Store,
+    chat: Id,
+    seq: Seq,
+    max_seq: Seq,
+) -> Result<Option<Id>, LoopError> {
+    let messages = store
+        .reader()
+        .read_conversation_window(HistoryWindowRequest {
+            chat,
+            thread: None,
+            around_seq: Some(seq),
+            after_seq: None,
+            before_seq: None,
+            max_seq,
+            limit: 1,
+        })
+        .await
+        .map_err(|error| LoopError::Record(format!("history anchor: {error}")))?;
+    Ok(messages
+        .into_iter()
+        .find(|message| message.seq == seq)
+        .and_then(|message| message.thread_id))
 }
 
 /// Formats one window of Messages, bounded as one valid JSON document.
-fn window_output(state: &State, scope: &HistoryScope, messages: Vec<MessageView>) -> String {
+fn window_output(
+    state: &State,
+    files: &std::collections::HashMap<Id, crate::state::FileView>,
+    scope: &HistoryScope,
+    messages: Vec<MessageView>,
+) -> String {
     let mut entries: Vec<HistoryMessageEntry> = Vec::with_capacity(messages.len());
     let mut truncated = false;
     let mut next_after_seq = None;
     for message in &messages {
-        let entry = history_message(state, scope, message);
+        let entry = history_message(state, files, message);
         if window_fits(scope, &entries, Some(&entry)) {
             entries.push(entry);
             continue;
@@ -732,11 +792,16 @@ fn window_output(state: &State, scope: &HistoryScope, messages: Vec<MessageView>
 /// oldest first, and this keeps their tail. The kept entries still read oldest
 /// first, and `next_before_seq` names the oldest kept Message so the next page
 /// continues exactly where this one stopped.
-fn group_window_output(state: &State, scope: &HistoryScope, messages: Vec<MessageView>) -> String {
+fn group_window_output(
+    state: &State,
+    files: &std::collections::HashMap<Id, crate::state::FileView>,
+    scope: &HistoryScope,
+    messages: Vec<MessageView>,
+) -> String {
     let mut entries: Vec<HistoryMessageEntry> = Vec::new();
     let mut truncated = false;
     for message in messages.iter().rev() {
-        let entry = group_history_message(state, scope, message);
+        let entry = group_history_message(state, files, message);
         // Newest first in the candidate only while it is checked; the answer
         // keeps the ascending order every window uses.
         let mut candidate = Vec::with_capacity(entries.len() + 1);
@@ -753,7 +818,7 @@ fn group_window_output(state: &State, scope: &HistoryScope, messages: Vec<Messag
     {
         // The newest Message is larger than a whole page: answer its opening
         // so the call still says something, and keep the document valid JSON.
-        let entry = group_history_message(state, scope, newest);
+        let entry = group_history_message(state, files, newest);
         if let Some(partial) = fit_partial_entry(scope, &entry) {
             entries.push(partial);
         }
@@ -1014,10 +1079,12 @@ fn truncated(text: &str, max: usize) -> String {
 }
 
 /// Returns one Message's text around the first matched word.
-fn snippet(state: &State, message: &MessageView, terms: &[String], chat: Id) -> String {
-    let file = message
-        .file
-        .and_then(|file| state.files.get_keyed(&(file, chat)));
+fn snippet(
+    files: &std::collections::HashMap<Id, crate::state::FileView>,
+    message: &MessageView,
+    terms: &[String],
+) -> String {
+    let file = message.file.and_then(|file| files.get(&file));
     let text = message_model_text(message, file);
     if terms.is_empty() {
         return preview(&text, SNIPPET_CHARS);
@@ -1087,13 +1154,11 @@ fn preview(text: &str, characters: usize) -> String {
 /// One entry of a window answer.
 fn history_message(
     state: &State,
-    scope: &HistoryScope,
+    files: &std::collections::HashMap<Id, crate::state::FileView>,
     message: &MessageView,
 ) -> HistoryMessageEntry {
     let (kind, name) = author_fields(state, message.author);
-    let file = message
-        .file
-        .and_then(|file| state.files.get_keyed(&(file, scope.chat)));
+    let file = message.file.and_then(|file| files.get(&file));
 
     HistoryMessageEntry {
         seq: message.seq.as_i64(),
@@ -1113,10 +1178,10 @@ fn history_message(
 /// prerequisite's deliverable stays visible in its Thread.
 fn group_history_message(
     state: &State,
-    scope: &HistoryScope,
+    files: &std::collections::HashMap<Id, crate::state::FileView>,
     message: &MessageView,
 ) -> HistoryMessageEntry {
-    let mut entry = history_message(state, scope, message);
+    let mut entry = history_message(state, files, message);
     if let Some(page) = page_reference(message) {
         if !entry.text.trim().is_empty() {
             entry.text.push_str("\n\n");
@@ -1287,7 +1352,8 @@ mod tests {
             .map(|index| message(index + 1, &"x".repeat(4_000)))
             .collect();
         let state = State::default();
-        let answer = window_output(&state, &scope(), messages);
+        let files = std::collections::HashMap::new();
+        let answer = window_output(&state, &files, &scope(), messages);
         let parsed: serde_json::Value = serde_json::from_str(&answer).unwrap();
 
         assert_eq!(parsed["truncated"], true);
@@ -1303,7 +1369,8 @@ mod tests {
     #[test]
     fn a_window_that_fits_says_so_and_names_both_cursors() {
         let messages = vec![message(3, "three"), message(4, "four")];
-        let answer = window_output(&State::default(), &scope(), messages);
+        let files = std::collections::HashMap::new();
+        let answer = window_output(&State::default(), &files, &scope(), messages);
         let parsed: serde_json::Value = serde_json::from_str(&answer).unwrap();
 
         assert_eq!(parsed["truncated"], false);
@@ -1316,7 +1383,8 @@ mod tests {
     #[test]
     fn one_message_larger_than_the_window_still_answers_its_opening() {
         let messages = vec![message(1, &"é".repeat(40_000))];
-        let answer = window_output(&State::default(), &scope(), messages);
+        let files = std::collections::HashMap::new();
+        let answer = window_output(&State::default(), &files, &scope(), messages);
         let parsed: serde_json::Value = serde_json::from_str(&answer).unwrap();
 
         assert_eq!(parsed["truncated"], true);
@@ -1334,7 +1402,7 @@ mod tests {
         // When more Messages follow an oversized head, next_after_seq still
         // points past it so the caller can advance.
         let with_tail = vec![message(10, &"é".repeat(40_000)), message(11, "after")];
-        let answer = window_output(&State::default(), &scope(), with_tail);
+        let answer = window_output(&State::default(), &files, &scope(), with_tail);
         let parsed: serde_json::Value = serde_json::from_str(&answer).unwrap();
         assert_eq!(parsed["truncated"], true);
         assert_eq!(parsed["next_after_seq"], 10);
@@ -1348,7 +1416,8 @@ mod tests {
         let messages: Vec<MessageView> = (0..5)
             .map(|index| message(index + 1, &"\"".repeat(4_000)))
             .collect();
-        let answer = window_output(&State::default(), &scope(), messages);
+        let files = std::collections::HashMap::new();
+        let answer = window_output(&State::default(), &files, &scope(), messages);
         let parsed: serde_json::Value = serde_json::from_str(&answer).unwrap();
 
         assert_eq!(parsed["truncated"], true);
@@ -1408,19 +1477,19 @@ mod tests {
 
     #[test]
     fn a_snippet_keeps_the_matched_words_on_a_character_boundary() {
-        let state = State::default();
+        let files = std::collections::HashMap::new();
         let entry = message(1, "the quarterly Budget review is on Friday");
         let terms = ["budget".to_owned(), "friday".to_owned()];
 
         assert_eq!(
-            snippet(&state, &entry, &terms, Id::new()),
+            snippet(&files, &entry, &terms),
             "the quarterly Budget review is on Friday"
         );
         let long = message(
             1,
             &format!("{} budget {}", "é".repeat(200), "é".repeat(200)),
         );
-        let found = snippet(&state, &long, &terms, Id::new());
+        let found = snippet(&files, &long, &terms);
         assert!(found.contains("budget"));
         assert!(found.starts_with('…') && found.ends_with('…'));
         assert!(found.chars().count() <= 202);
@@ -1454,13 +1523,13 @@ mod tests {
         let mut group = scope();
         group.group = true;
         assert_eq!(
-            access(&empty, &group, None).unwrap_err(),
+            access(&empty, &group, None, true).unwrap_err(),
             group_refusal(),
             "a Run whose User no longer reads the Group refuses its history"
         );
         let chat = scope();
         assert_eq!(
-            access(&empty, &chat, None).unwrap_err(),
+            access(&empty, &chat, None, true).unwrap_err(),
             chat_closed_refusal(),
             "a missing Chat or deleted Group fails closed"
         );
@@ -1470,7 +1539,7 @@ mod tests {
         let open = chat_state(&chat, chat.acting, neha::record::BotAccess::OwnerOnly);
         assert!(still_allowed(&open, &chat));
         assert_eq!(
-            access(&open, &chat, Some(Id::new())).unwrap_err(),
+            access(&open, &chat, Some(Id::new()), false).unwrap_err(),
             chat_thread_refusal(),
             "a one-to-one Chat holds no Threads"
         );
@@ -1480,7 +1549,7 @@ mod tests {
         assert!(still_allowed(&shared, &chat));
         let revoked = chat_state(&chat, owner, neha::record::BotAccess::OwnerOnly);
         assert_eq!(
-            access(&revoked, &chat, None).unwrap_err(),
+            access(&revoked, &chat, None, true).unwrap_err(),
             chat_closed_refusal(),
             "revoking Bot sharing closes the non-owner Chat boundary"
         );
@@ -1631,6 +1700,7 @@ mod tests {
     fn a_window_budget_accounts_for_its_real_cursors() {
         // Five-digit cursors and real flags make the final document longer
         // than the old estimate; every size still lands at or below the cap.
+        let files = std::collections::HashMap::new();
         for text in [4_880usize, 4_896, 4_900, 4_910] {
             let messages: Vec<MessageView> = (0..8)
                 .map(|index| {
@@ -1639,7 +1709,7 @@ mod tests {
                     entry
                 })
                 .collect();
-            let answer = window_output(&State::default(), &scope(), messages);
+            let answer = window_output(&State::default(), &files, &scope(), messages);
             assert!(
                 answer.len() <= MAX_WINDOW_BYTES,
                 "the document fits its budget: {} at {text}",
@@ -1654,7 +1724,7 @@ mod tests {
         // cursor, so a thirty-byte sweep around the edge must all fit.
         for text in 24_380..=24_420 {
             let messages = vec![message(10_000, &"a".repeat(text))];
-            let answer = window_output(&State::default(), &scope(), messages);
+            let answer = window_output(&State::default(), &files, &scope(), messages);
             let parsed: serde_json::Value = serde_json::from_str(&answer).unwrap();
             assert!(
                 answer.len() <= MAX_WINDOW_BYTES,
@@ -1769,10 +1839,15 @@ mod tests {
         let mut scope = scope();
         scope.group = true;
         let state = State::default();
+        let files = std::collections::HashMap::new();
 
-        let group: serde_json::Value =
-            serde_json::from_str(&group_window_output(&state, &scope, vec![message.clone()]))
-                .unwrap();
+        let group: serde_json::Value = serde_json::from_str(&group_window_output(
+            &state,
+            &files,
+            &scope,
+            vec![message.clone()],
+        ))
+        .unwrap();
         assert_eq!(
             group["messages"][0]["text"],
             serde_json::json!(format!("[Page id={page} version=3]"))
@@ -1781,7 +1856,7 @@ mod tests {
         // read_history keeps the Message's own text: the Page reference is a
         // Group read feature, so its existing answers do not change.
         let history: serde_json::Value =
-            serde_json::from_str(&window_output(&state, &scope, vec![message])).unwrap();
+            serde_json::from_str(&window_output(&state, &files, &scope, vec![message])).unwrap();
         assert_eq!(history["messages"][0]["text"], "");
     }
 
@@ -1801,6 +1876,7 @@ mod tests {
         let mut scope = scope();
         scope.group = true;
         let state = State::default();
+        let files = std::collections::HashMap::new();
         let seqs = |page: &serde_json::Value| -> Vec<i64> {
             page["messages"]
                 .as_array()
@@ -1818,8 +1894,13 @@ mod tests {
                 .collect()
         };
 
-        let first: serde_json::Value =
-            serde_json::from_str(&group_window_output(&state, &scope, messages.clone())).unwrap();
+        let first: serde_json::Value = serde_json::from_str(&group_window_output(
+            &state,
+            &files,
+            &scope,
+            messages.clone(),
+        ))
+        .unwrap();
         assert_eq!(first["truncated"], true);
         assert_eq!(first["next_after_seq"], serde_json::Value::Null);
         let first_seqs = seqs(&first);
@@ -1844,7 +1925,7 @@ mod tests {
             .cloned()
             .collect();
         let second: serde_json::Value =
-            serde_json::from_str(&group_window_output(&state, &scope, older)).unwrap();
+            serde_json::from_str(&group_window_output(&state, &files, &scope, older)).unwrap();
         let second_seqs = seqs(&second);
         assert!(
             second_seqs.windows(2).all(|pair| pair[0] < pair[1]),

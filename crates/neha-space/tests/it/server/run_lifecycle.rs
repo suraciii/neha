@@ -1553,11 +1553,11 @@ async fn a_restart_reads_a_steer_that_raced_a_recorded_answer() {
     for _ in 0..500 {
         let done = running
             .test_fields()
-            .state
-            .read()
+            .store
+            .reader()
+            .run_by_id(run)
+            .await
             .unwrap()
-            .runs
-            .get(&run)
             .is_some_and(|view| {
                 matches!(
                     view.status,
@@ -1570,13 +1570,24 @@ async fn a_restart_reads_a_steer_that_raced_a_recorded_answer() {
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
     {
-        let state = running.test_fields().state.read().unwrap();
-        let view = &state.runs[&run];
+        let view = running
+            .test_fields()
+            .store
+            .reader()
+            .run_by_id(run)
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(view.status, neha_space::state::RunStatus::Succeeded);
-        assert_eq!(
-            state.messages.last().unwrap().text,
-            "the answer after the steer"
-        );
+        let messages = running
+            .test_fields()
+            .store
+            .reader()
+            .messages_after(view.chat, None, Seq::ZERO, None)
+            .await
+            .unwrap();
+        assert_eq!(messages.last().unwrap().text, "the answer after the steer");
+        let state = running.test_fields().state.read().unwrap();
         assert!(state.unconsumed_steers(run).is_empty());
     }
     let request = {
@@ -2132,11 +2143,11 @@ async fn a_restart_reads_a_steer_whose_reply_never_landed() {
     for _ in 0..500 {
         let done = running
             .test_fields()
-            .state
-            .read()
+            .store
+            .reader()
+            .run_by_id(run)
+            .await
             .unwrap()
-            .runs
-            .get(&run)
             .is_some_and(|view| {
                 matches!(
                     view.status,
@@ -2149,13 +2160,24 @@ async fn a_restart_reads_a_steer_whose_reply_never_landed() {
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
     {
-        let state = running.test_fields().state.read().unwrap();
+        let view = running
+            .test_fields()
+            .store
+            .reader()
+            .run_by_id(run)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(view.status, neha_space::state::RunStatus::Succeeded);
+        let messages = running
+            .test_fields()
+            .store
+            .reader()
+            .messages_after(view.chat, None, Seq::ZERO, None)
+            .await
+            .unwrap();
         assert_eq!(
-            state.runs[&run].status,
-            neha_space::state::RunStatus::Succeeded
-        );
-        assert_eq!(
-            state.messages.last().unwrap().text,
+            messages.last().unwrap().text,
             "the answer after the restart"
         );
     }

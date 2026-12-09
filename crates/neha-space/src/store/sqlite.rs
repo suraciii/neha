@@ -40,14 +40,16 @@ use super::read::{
     ACTION_COLUMNS, ACTIVE_RUN_STATUSES, ActionImageRow, ActiveSubagentRun, BotReplyQuery,
     CompletionTaskIds, DeliveryContext, DeliveryContextQuery, FILE_COLUMNS, FileSearch,
     FileSearchMatch, HandoffBudgetRequest, HistoryRequest, HistorySearchRequest, HistorySnapshot,
-    HistoryWindowRequest, LaneRunQuery, LaneRuns, MESSAGE_COLUMNS, MessageSearch, NotificationRow,
-    PAGE_COLUMNS, PendingDeliveryQuery, QueuePlaceQuery, RUN_COLUMNS, ReadRequest, ReadResponse,
-    RunActionTool, RunIdentityRow, RunListQuery, RunReadRequest, RunReadRow, RunSnapshot,
-    RunSnapshotBatch, RunUsageRow, StandingBaselineCandidateRow, StandingBaselineRequest,
-    StandingHistoryRow, StandingOccurrence, SteerMessages, SubagentQuery, SubagentReadRow,
-    TASK_COLUMNS, TERMINAL_RUN_STATUSES, THREAD_COLUMNS, ThreadActivity, ThreadActivityRequest,
-    bot_usages, optional_id, ordered_events, read_limit, search_like_pattern, sorted_unique_ids,
-    sqlite_fts_query, standing_baseline_from_rows, total,
+    HistoryWindowRequest, LaneRunQuery, LaneRuns, MESSAGE_COLUMNS, MESSAGE_CURSOR_COLUMNS,
+    MessageCursorReadRow, MessageSearch, NotificationRow, PAGE_COLUMNS, PAGE_VERSION_COLUMNS,
+    PageVersionReadRow, PendingDeliveryQuery, QUESTION_COLUMNS, QuestionReadRow, QueuePlaceQuery,
+    RUN_COLUMNS, ReadRequest, ReadResponse, RunActionTool, RunIdentityRow, RunListQuery,
+    RunReadRequest, RunReadRow, RunSnapshot, RunSnapshotBatch, RunUsageRow,
+    StandingBaselineCandidateRow, StandingBaselineRequest, StandingHistoryRow, StandingOccurrence,
+    SteerMessages, SubagentQuery, SubagentReadRow, TASK_COLUMNS, TERMINAL_RUN_STATUSES,
+    THREAD_COLUMNS, ThreadActivity, ThreadActivityRequest, bot_usages, optional_id, ordered_events,
+    read_limit, search_like_pattern, sorted_unique_ids, sqlite_fts_query,
+    standing_baseline_from_rows, total,
 };
 use super::{
     AppendPlanner, AppendRequest, AppendResult, ApprovalRouting, CommandRecord, EventPage,
@@ -934,32 +936,6 @@ impl SqliteStore {
         }
         transaction.commit().await?;
         Ok(cursor)
-    }
-
-    /// Replays a leased record with startup's strict cursor and physical
-    /// continuity checks.
-    pub async fn replay_trusted(&self, projection: &mut dyn Projection) -> Result<Seq, StoreError> {
-        let last = self.last_seq().await?;
-        let mut cursor = Seq::ZERO;
-        while cursor < last {
-            let mut connection = self.reader.acquire().await?;
-            let page = read_raw_events_from(&mut connection, cursor, PAGE_SIZE).await?;
-            if page.next <= cursor {
-                return Err(corrupt("record replay made no progress"));
-            }
-            let RawEventPage { events: raw, next } = page;
-            let events = RawEventPage { events: raw, next }.into_events_until(cursor, last)?;
-            for event in &events {
-                projection.apply(event).map_err(StoreError::Corrupt)?;
-            }
-            cursor = next;
-        }
-        if cursor != last {
-            return Err(corrupt(format!(
-                "record replay ended at {cursor:?}, expected last_seq {last:?}"
-            )));
-        }
-        Ok(last)
     }
 
     /// Returns a recorded command, if the record holds it.
@@ -3155,7 +3131,7 @@ async fn read_sqlite_subagents(
 #[allow(dead_code)]
 async fn read_preload(
     pool: &SqlitePool,
-    request: PreloadRequest,
+    mut request: PreloadRequest,
 ) -> Result<PreloadBatch, PreloadError> {
     let expected_seq = request.expected_seq;
     let mut transaction = pool.begin().await?;
@@ -3241,8 +3217,6 @@ async fn read_preload(
             }
             RunScope::Chats(chats) => chats,
         };
-        // A Chat scope only names Runs to remove. Only a Bot scope's own Runs
-        // may refuse the deletion, so only its `bot_id` query feeds the guard.
         for chunk in chats.chunks(PRELOAD_CHUNK) {
             let placeholders = std::iter::repeat_n("?", chunk.len())
                 .collect::<Vec<_>>()
@@ -3265,6 +3239,313 @@ async fn read_preload(
                 .extend(active);
         }
     }
+
+    // Load requested terminal Runs + their Actions, then chase anchor Messages /
+    // Standing Work IDs / steer Messages in the same repeatable-read snapshot.
+    let mut all_sql_runs = request.sql_runs.clone();
+    all_sql_runs.extend(request.chase_run_messages.iter().copied());
+    all_sql_runs.extend(request.chase_run_standing.iter().copied());
+    all_sql_runs.extend(request.chase_steer_messages.iter().map(|(run, _)| *run));
+    let mut runs: HashMap<Id, crate::state::RunView> = HashMap::new();
+    let run_id_list: Vec<Id> = all_sql_runs.into_iter().collect();
+    for chunk in run_id_list.chunks(PRELOAD_CHUNK) {
+        let placeholders = std::iter::repeat_n("?", chunk.len())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let mut query = sqlx::query_as::<sqlx::Sqlite, RunRow>(sqlx::AssertSqlSafe(format!(
+            "SELECT {RUN_COLUMNS} FROM proj_runs WHERE run_id IN ({placeholders})"
+        )));
+        for run in chunk {
+            query = query.bind(run.to_string());
+        }
+        for row in query.fetch_all(&mut *transaction).await? {
+            let view = row.into_view()?;
+            runs.insert(view.id, view);
+        }
+    }
+    if !runs.is_empty() {
+        let found_runs: Vec<Id> = runs.keys().copied().collect();
+        for chunk in found_runs.chunks(PRELOAD_CHUNK) {
+            let placeholders = std::iter::repeat_n("?", chunk.len())
+                .collect::<Vec<_>>()
+                .join(", ");
+            let mut query = sqlx::query_as::<sqlx::Sqlite, crate::projection::ActionRow>(
+                sqlx::AssertSqlSafe(format!(
+                    "SELECT {ACTION_COLUMNS} FROM proj_run_actions \
+                     WHERE run_id IN ({placeholders}) ORDER BY seq ASC, action_id ASC"
+                )),
+            );
+            for run in chunk {
+                query = query.bind(run.to_string());
+            }
+            for row in query.fetch_all(&mut *transaction).await? {
+                let run_id = required_id(row.run_id.clone())?;
+                let action = row.into_view()?;
+                if let Some(run) = runs.get_mut(&run_id)
+                    && !run.actions.iter().any(|existing| existing.id == action.id)
+                {
+                    run.actions.push(action);
+                }
+            }
+        }
+    }
+
+    let mut message_pairs = request.sql_messages.clone();
+    let mut standing_works = request.sql_standing_firings.clone();
+    let mut group_threads_to_load = request.sql_group_threads.clone();
+    let mut chase_group_thread_messages = request.chase_group_thread_messages.clone();
+    for run_id in &request.chase_run_messages {
+        if let Some(run) = runs.get(run_id) {
+            message_pairs.insert((run.message, run.chat));
+            request.read_set.insert_message(run.message, run.chat);
+            if let Some(thread) = run.thread_id {
+                group_threads_to_load.insert((run.chat, thread));
+                request.read_set.insert_group_thread(run.chat, thread);
+            }
+            chase_group_thread_messages.insert((run.chat, run.message));
+        }
+    }
+    for run_id in &request.chase_run_standing {
+        if let Some(run) = runs.get(run_id)
+            && let Some(work) = run.standing_work
+        {
+            standing_works.insert(work);
+            request.read_set.insert_standing_firings(work);
+        }
+    }
+    for (run_id, msg_id) in &request.chase_steer_messages {
+        if let Some(run) = runs.get(run_id) {
+            message_pairs.insert((*msg_id, run.chat));
+            request.read_set.insert_message(*msg_id, run.chat);
+        }
+    }
+
+    // Load requested Messages by (chat, message_id) and (chat, up_to_seq).
+    let mut messages_by_key: HashMap<(Id, Seq), crate::state::MessageView> = HashMap::new();
+    let mut found_message_pairs: std::collections::HashSet<(Id, Id)> =
+        std::collections::HashSet::new();
+    let msg_pair_list: Vec<(Id, Id)> = message_pairs.iter().copied().collect();
+    for chunk in msg_pair_list.chunks(PRELOAD_PAIR_CHUNK) {
+        let placeholders = std::iter::repeat_n("(?, ?)", chunk.len())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let mut query = sqlx::query_as::<sqlx::Sqlite, MessageRow>(sqlx::AssertSqlSafe(format!(
+            "SELECT {MESSAGE_COLUMNS} FROM proj_messages \
+             WHERE (chat_id, message_id) IN ({placeholders})"
+        )));
+        for (msg, chat) in chunk {
+            query = query.bind(chat.to_string()).bind(msg.to_string());
+        }
+        for row in query.fetch_all(&mut *transaction).await? {
+            let view = row.into_view()?;
+            found_message_pairs.insert((view.id, view.chat));
+            messages_by_key.insert((view.id, view.seq), view);
+        }
+    }
+    for (msg, chat) in &message_pairs {
+        if found_message_pairs.contains(&(*msg, *chat)) {
+            continue;
+        }
+        let row =
+            sqlx::query_as::<sqlx::Sqlite, MessageCursorReadRow>(sqlx::AssertSqlSafe(format!(
+                "SELECT {MESSAGE_CURSOR_COLUMNS} FROM proj_message_cursors \
+                 WHERE chat_id = ? AND message_id = ? ORDER BY seq ASC LIMIT 1"
+            )))
+            .bind(chat.to_string())
+            .bind(msg.to_string())
+            .fetch_optional(&mut *transaction)
+            .await?;
+        if let Some(row) = row {
+            let view = row.into_view()?;
+            messages_by_key.insert((view.id, view.seq), view);
+        }
+    }
+    let cursor_list: Vec<(Id, Seq)> = request.message_cursors.iter().copied().collect();
+    let mut found_cursors: std::collections::HashSet<(Id, Seq)> = std::collections::HashSet::new();
+    for chunk in cursor_list.chunks(PRELOAD_PAIR_CHUNK) {
+        let placeholders = std::iter::repeat_n("(?, ?)", chunk.len())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let mut query = sqlx::query_as::<sqlx::Sqlite, MessageRow>(sqlx::AssertSqlSafe(format!(
+            "SELECT {MESSAGE_COLUMNS} FROM proj_messages \
+             WHERE (chat_id, seq) IN ({placeholders})"
+        )));
+        for (chat, seq) in chunk {
+            query = query.bind(chat.to_string()).bind(seq.as_i64());
+        }
+        for row in query.fetch_all(&mut *transaction).await? {
+            let view = row.into_view()?;
+            found_cursors.insert((view.chat, view.seq));
+            messages_by_key.insert((view.id, view.seq), view);
+        }
+    }
+    for (chat, seq) in &cursor_list {
+        if found_cursors.contains(&(*chat, *seq)) {
+            continue;
+        }
+        let row =
+            sqlx::query_as::<sqlx::Sqlite, MessageCursorReadRow>(sqlx::AssertSqlSafe(format!(
+                "SELECT {MESSAGE_CURSOR_COLUMNS} FROM proj_message_cursors \
+                 WHERE chat_id = ? AND seq = ? LIMIT 1"
+            )))
+            .bind(chat.to_string())
+            .bind(seq.as_i64())
+            .fetch_optional(&mut *transaction)
+            .await?;
+        if let Some(row) = row {
+            let view = row.into_view()?;
+            messages_by_key.insert((view.id, view.seq), view);
+        }
+    }
+    for (group, msg_id) in &chase_group_thread_messages {
+        if let Some(thread_id) = messages_by_key
+            .values()
+            .filter(|message| message.id == *msg_id && message.chat == *group)
+            .min_by_key(|message| message.seq)
+            .map(|message| message.thread_id.unwrap_or(message.id))
+        {
+            group_threads_to_load.insert((*group, thread_id));
+            request.read_set.insert_group_thread(*group, thread_id);
+        }
+    }
+    let messages_collection = crate::state::HistoryCollection::preloaded(
+        messages_by_key.into_values(),
+        request.message_scopes.iter().copied(),
+    )
+    .with_complete_cursors(request.message_cursors.iter().copied());
+
+    // Load requested Pages + immutable versions.
+    let mut pages: HashMap<Id, crate::state::PageRecord> = HashMap::new();
+    let page_list: Vec<Id> = request.sql_pages.iter().copied().collect();
+    for chunk in page_list.chunks(PRELOAD_CHUNK) {
+        let placeholders = std::iter::repeat_n("?", chunk.len())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let mut query = sqlx::query_as::<sqlx::Sqlite, PageRow>(sqlx::AssertSqlSafe(format!(
+            "SELECT {PAGE_COLUMNS} FROM proj_pages WHERE page_id IN ({placeholders})"
+        )));
+        for page in chunk {
+            query = query.bind(page.to_string());
+        }
+        for row in query.fetch_all(&mut *transaction).await? {
+            let view = row.into_view()?;
+            pages.insert(
+                view.id,
+                crate::state::PageRecord {
+                    view,
+                    versions: HashMap::new(),
+                },
+            );
+        }
+    }
+    if !pages.is_empty() {
+        let found_pages: Vec<Id> = pages.keys().copied().collect();
+        for chunk in found_pages.chunks(PRELOAD_CHUNK) {
+            let placeholders = std::iter::repeat_n("?", chunk.len())
+                .collect::<Vec<_>>()
+                .join(", ");
+            let mut query =
+                sqlx::query_as::<sqlx::Sqlite, PageVersionReadRow>(sqlx::AssertSqlSafe(format!(
+                    "SELECT {PAGE_VERSION_COLUMNS} FROM proj_page_versions \
+                     WHERE page_id IN ({placeholders})"
+                )));
+            for page in chunk {
+                query = query.bind(page.to_string());
+            }
+            for row in query.fetch_all(&mut *transaction).await? {
+                let (page_id, version) = row.into_version()?;
+                if let Some(record) = pages.get_mut(&page_id) {
+                    record.versions.insert(version.version, version);
+                }
+            }
+        }
+    }
+
+    // Load requested historical Questions.
+    let mut questions: HashMap<Id, crate::state::QuestionView> = HashMap::new();
+    let question_list: Vec<Id> = request.sql_questions.iter().copied().collect();
+    for chunk in question_list.chunks(PRELOAD_CHUNK) {
+        let placeholders = std::iter::repeat_n("?", chunk.len())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let mut query = sqlx::query_as::<sqlx::Sqlite, QuestionReadRow>(sqlx::AssertSqlSafe(
+            format!(
+                "SELECT {QUESTION_COLUMNS} FROM proj_questions WHERE question_id IN ({placeholders})"
+            ),
+        ));
+        for question in chunk {
+            query = query.bind(question.to_string());
+        }
+        for row in query.fetch_all(&mut *transaction).await? {
+            let view = row.into_view()?;
+            questions.insert(view.question, view);
+        }
+    }
+
+    // Load requested Standing Work firing histories.
+    let mut standing_firings: HashMap<Id, Vec<crate::state::StandingWorkFireView>> = HashMap::new();
+    for work in standing_works {
+        let rows = sqlx::query_as::<sqlx::Sqlite, StandingHistoryRow>(sqlx::AssertSqlSafe(
+            "SELECT scheduled_at, fired_at, outcome_json, run_status, run_error \
+             FROM proj_standing_firings WHERE work_id = ? \
+             ORDER BY COALESCE(seq, 0) ASC, fired_at ASC, scheduled_at ASC",
+        ))
+        .bind(work.to_string())
+        .fetch_all(&mut *transaction)
+        .await?;
+        if !rows.is_empty() {
+            let history = rows
+                .into_iter()
+                .map(StandingHistoryRow::into_view)
+                .collect::<Result<Vec<_>, _>>()?;
+            standing_firings.insert(work, history);
+        }
+    }
+
+    // Load requested Compactions.
+    let mut compactions: HashMap<(Id, Option<Id>, Id), crate::state::CompactionView> =
+        HashMap::new();
+    for (chat, thread, bot) in &request.sql_compactions {
+        if let Some(view) = read_compaction(&mut transaction, *chat, *thread, *bot).await? {
+            compactions.insert((view.chat, view.thread, view.bot), view);
+        }
+    }
+
+    // Load requested Group Threads.
+    let mut group_threads: HashMap<(Id, Id), crate::state::ThreadView> = HashMap::new();
+    let thread_pairs: Vec<(Id, Id)> = group_threads_to_load.into_iter().collect();
+    for chunk in thread_pairs.chunks(PRELOAD_PAIR_CHUNK) {
+        let placeholders = std::iter::repeat_n("(?, ?)", chunk.len())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let mut query = sqlx::query_as::<sqlx::Sqlite, ThreadRow>(sqlx::AssertSqlSafe(format!(
+            "SELECT {THREAD_COLUMNS} FROM proj_threads \
+             WHERE (group_id, thread_id) IN ({placeholders})"
+        )));
+        for (group, thread) in chunk {
+            query = query.bind(group.to_string()).bind(thread.to_string());
+        }
+        for row in query.fetch_all(&mut *transaction).await? {
+            let view = row.into_snapshot()?.thread;
+            group_threads.insert((view.chat, view.id), view);
+        }
+    }
+
+    let mut standing_quiet_checks = BTreeSet::new();
+    for (work, scheduled_at) in &request.standing_quiet_checks {
+        let exists: Option<i64> = sqlx::query_scalar(
+            "SELECT 1 FROM proj_runs INDEXED BY proj_runs_standing_quiet \
+             WHERE quiet = 1 AND standing_work_id = ? AND standing_scheduled_at = ? LIMIT 1",
+        )
+        .bind(work.to_string())
+        .bind(scheduled_at.as_microseconds())
+        .fetch_optional(&mut *transaction)
+        .await?;
+        if exists.is_some() {
+            standing_quiet_checks.insert((*work, *scheduled_at));
+        }
+    }
+
     transaction.commit().await?;
     Ok(PreloadBatch::from_projection(
         watermark,
@@ -3272,7 +3553,15 @@ async fn read_preload(
         files.into_values(),
         run_ids,
         active_run_ids,
-    ))
+    )
+    .with_messages(messages_collection)
+    .with_pages(pages)
+    .with_runs(runs)
+    .with_questions(questions)
+    .with_standing_firings(standing_firings)
+    .with_compactions(compactions)
+    .with_group_threads(group_threads)
+    .with_standing_quiet_checks(standing_quiet_checks))
 }
 
 async fn read_projection(
@@ -3592,14 +3881,29 @@ async fn read_projection(
             if let Some(acting) = acting {
                 statement = statement.bind(acting.to_string());
             }
-            ReadResponse::PendingDeliveries(
-                statement
-                    .fetch_all(&mut *transaction)
-                    .await?
-                    .into_iter()
-                    .map(|row| row.into_view())
-                    .collect::<Result<Vec<_>, _>>()?,
-            )
+            let mut runs = statement
+                .fetch_all(&mut *transaction)
+                .await?
+                .into_iter()
+                .map(|row| row.into_view())
+                .collect::<Result<Vec<_>, _>>()?;
+            for run in &mut runs {
+                let anchor_thread: Option<Option<String>> = sqlx::query_scalar(
+                    "SELECT thread_id FROM proj_messages WHERE message_id = ? AND chat_id = ?",
+                )
+                .bind(run.message.to_string())
+                .bind(run.chat.to_string())
+                .fetch_optional(&mut *transaction)
+                .await?;
+                if let Some(Some(thread_id)) = anchor_thread {
+                    run.thread_id = Some(
+                        thread_id
+                            .parse()
+                            .map_err(|_| corrupt("invalid anchor message thread id"))?,
+                    );
+                }
+            }
+            ReadResponse::PendingDeliveries(runs)
         }
         ReadRequest::LaneRuns(query) => {
             ReadResponse::LaneRuns(read_lane_runs(&mut transaction, query).await?)
@@ -3636,6 +3940,27 @@ async fn read_projection(
         ReadRequest::WakeupHydration(request) => ReadResponse::WakeupHydration(Box::new(
             read_wakeup_hydration(&mut transaction, request).await?,
         )),
+        ReadRequest::Thread { group, thread } => ReadResponse::Thread(Box::new(
+            read_thread(&mut transaction, group, thread).await?,
+        )),
+        ReadRequest::FilesInScope { chat, file_ids } => {
+            ReadResponse::FilesInScope(read_files_in_scope(&mut transaction, chat, file_ids).await?)
+        }
+        ReadRequest::Compaction { chat, thread, bot } => ReadResponse::Compaction(Box::new(
+            read_compaction(&mut transaction, chat, thread, bot).await?,
+        )),
+        ReadRequest::Questions { chat } => {
+            ReadResponse::Questions(read_questions_in(&mut transaction, chat).await?)
+        }
+        ReadRequest::Question { question } => {
+            ReadResponse::Question(Box::new(read_question(&mut transaction, question).await?))
+        }
+        ReadRequest::Approval { approval } => {
+            ReadResponse::Approval(Box::new(read_approval(&mut transaction, approval).await?))
+        }
+        ReadRequest::BotAffectedGroups { bot } => {
+            ReadResponse::BotAffectedGroups(read_bot_affected_groups(&mut transaction, bot).await?)
+        }
         ReadRequest::CompletionTasks { run } => {
             let mut tasks = CompletionTaskIds::default();
             let active: Option<(String, String)> = sqlx::query_as(
@@ -4377,6 +4702,175 @@ async fn read_wakeup_hydration(
     }
 
     Ok(hydration)
+}
+
+async fn read_thread(
+    connection: &mut SqliteConnection,
+    group: Option<Id>,
+    thread: Id,
+) -> Result<Option<crate::state::ThreadView>, StoreError> {
+    let row = match group {
+        Some(group) => {
+            sqlx::query_as::<sqlx::Sqlite, ThreadRow>(sqlx::AssertSqlSafe(format!(
+                "SELECT {THREAD_COLUMNS} FROM proj_threads \
+             WHERE group_id = ? AND thread_id = ? LIMIT 1"
+            )))
+            .bind(group.to_string())
+            .bind(thread.to_string())
+            .fetch_optional(&mut *connection)
+            .await?
+        }
+        None => {
+            sqlx::query_as::<sqlx::Sqlite, ThreadRow>(sqlx::AssertSqlSafe(format!(
+                "SELECT {THREAD_COLUMNS} FROM proj_threads WHERE thread_id = ? LIMIT 1"
+            )))
+            .bind(thread.to_string())
+            .fetch_optional(&mut *connection)
+            .await?
+        }
+    };
+    row.map(|row| Ok(row.into_snapshot()?.thread)).transpose()
+}
+
+async fn read_files_in_scope(
+    connection: &mut SqliteConnection,
+    chat: Id,
+    file_ids: Vec<Id>,
+) -> Result<HashMap<Id, crate::state::FileView>, StoreError> {
+    let mut files = HashMap::new();
+    let ids = sorted_unique_ids(file_ids);
+    for chunk in ids.chunks(ROUTING_CHUNK) {
+        let placeholders = std::iter::repeat_n("?", chunk.len())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let mut query = sqlx::query_as::<sqlx::Sqlite, FileRow>(sqlx::AssertSqlSafe(format!(
+            "SELECT {FILE_COLUMNS} FROM proj_file_scopes \
+             WHERE chat_id = ? AND file_id IN ({placeholders})"
+        )))
+        .bind(chat.to_string());
+        for file in chunk {
+            query = query.bind(file.to_string());
+        }
+        for row in query.fetch_all(&mut *connection).await? {
+            let view = row.into_view()?;
+            files.insert(view.id, view);
+        }
+    }
+    Ok(files)
+}
+
+async fn read_compaction(
+    connection: &mut SqliteConnection,
+    chat: Id,
+    thread: Option<Id>,
+    bot: Id,
+) -> Result<Option<crate::state::CompactionView>, StoreError> {
+    let thread_key = thread.map(|id| id.to_string()).unwrap_or_default();
+    let row = sqlx::query_as::<sqlx::Sqlite, CompactionRow>(sqlx::AssertSqlSafe(
+        "SELECT chat_id, thread_id, thread_key, bot_id, up_to_seq, summary, seq \
+         FROM proj_compactions \
+         WHERE chat_id = ? AND thread_key = ? AND bot_id = ? LIMIT 1",
+    ))
+    .bind(chat.to_string())
+    .bind(&thread_key)
+    .bind(bot.to_string())
+    .fetch_optional(&mut *connection)
+    .await?;
+    row.map(CompactionRow::into_view).transpose()
+}
+
+async fn read_questions_in(
+    connection: &mut SqliteConnection,
+    chat: Id,
+) -> Result<Vec<crate::state::QuestionView>, StoreError> {
+    let rows = sqlx::query_as::<sqlx::Sqlite, QuestionReadRow>(sqlx::AssertSqlSafe(format!(
+        "SELECT {QUESTION_COLUMNS} FROM proj_questions WHERE chat_id = ? ORDER BY seq ASC"
+    )))
+    .bind(chat.to_string())
+    .fetch_all(&mut *connection)
+    .await?;
+    rows.into_iter().map(QuestionReadRow::into_view).collect()
+}
+
+async fn read_question(
+    connection: &mut SqliteConnection,
+    question: Id,
+) -> Result<Option<crate::state::QuestionView>, StoreError> {
+    let row = sqlx::query_as::<sqlx::Sqlite, QuestionReadRow>(sqlx::AssertSqlSafe(format!(
+        "SELECT {QUESTION_COLUMNS} FROM proj_questions WHERE question_id = ? LIMIT 1"
+    )))
+    .bind(question.to_string())
+    .fetch_optional(&mut *connection)
+    .await?;
+    row.map(QuestionReadRow::into_view).transpose()
+}
+
+async fn read_approval(
+    connection: &mut SqliteConnection,
+    approval: Id,
+) -> Result<Option<crate::state::ApprovalView>, StoreError> {
+    let row: Option<String> =
+        sqlx::query_scalar("SELECT card_json FROM proj_approvals WHERE approval_id = ? LIMIT 1")
+            .bind(approval.to_string())
+            .fetch_optional(&mut *connection)
+            .await?;
+    row.map(|json| {
+        let dto: crate::entities::ApprovalCardDto = serde_json::from_str(&json)
+            .map_err(|error| corrupt(format!("invalid approval card json: {error}")))?;
+        Ok(crate::state::ApprovalView::from(dto))
+    })
+    .transpose()
+}
+
+async fn read_bot_affected_groups(
+    connection: &mut SqliteConnection,
+    bot: Id,
+) -> Result<Vec<Id>, StoreError> {
+    let bot_id = bot.to_string();
+    let author = serde_json::to_string(&Author::Bot(bot))
+        .map_err(|error| corrupt(format!("invalid bot author json: {error}")))?;
+    let mut groups = std::collections::BTreeSet::new();
+    let activity: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT group_id FROM proj_group_bot_activity WHERE bot_id = ?",
+    )
+    .bind(&bot_id)
+    .fetch_all(&mut *connection)
+    .await?;
+    for group in activity {
+        groups.insert(required_id(group)?);
+    }
+    let authored_messages: Vec<String> =
+        sqlx::query_scalar("SELECT DISTINCT chat_id FROM proj_messages WHERE author = ?")
+            .bind(&author)
+            .fetch_all(&mut *connection)
+            .await?;
+    for chat in authored_messages {
+        groups.insert(required_id(chat)?);
+    }
+    let handoff_like = format!("%{bot_id}%");
+    let handoffs: Vec<(String, String)> = sqlx::query_as(
+        "SELECT chat_id, handoff_json FROM proj_messages \
+         WHERE handoff_json IS NOT NULL AND handoff_json LIKE ?",
+    )
+    .bind(&handoff_like)
+    .fetch_all(&mut *connection)
+    .await?;
+    for (chat, handoff_json) in handoffs {
+        let handoff: neha::record::Handoff = serde_json::from_str(&handoff_json)
+            .map_err(|error| corrupt(format!("invalid message handoff json: {error}")))?;
+        if handoff.path.contains(&bot) {
+            groups.insert(required_id(chat)?);
+        }
+    }
+    let authored_files: Vec<String> =
+        sqlx::query_scalar("SELECT DISTINCT chat_id FROM proj_file_scopes WHERE author = ?")
+            .bind(&author)
+            .fetch_all(&mut *connection)
+            .await?;
+    for chat in authored_files {
+        groups.insert(required_id(chat)?);
+    }
+    Ok(groups.into_iter().collect())
 }
 
 async fn read_standing_history(
@@ -5742,12 +6236,6 @@ impl RecordBackend for SqliteStore {
     ) -> BoxFuture<'a, Result<Seq, StoreError>> {
         Box::pin(self.replay(projection))
     }
-    fn replay_trusted<'a>(
-        &'a self,
-        projection: &'a mut dyn Projection,
-    ) -> BoxFuture<'a, Result<Seq, StoreError>> {
-        Box::pin(self.replay_trusted(projection))
-    }
     fn command(&self, command: Id) -> BoxFuture<'_, Result<Option<CommandRecord>, StoreError>> {
         Box::pin(self.command(command))
     }
@@ -6745,6 +7233,7 @@ mod preload_tests {
             file_scopes: scopes.into_iter().collect(),
             read_set,
             run_scopes: Vec::new(),
+            ..PreloadRequest::default()
         }
     }
 
@@ -6755,6 +7244,7 @@ mod preload_tests {
             file_scopes: BTreeSet::new(),
             read_set: ReadSet::default(),
             run_scopes: scopes,
+            ..PreloadRequest::default()
         }
     }
 

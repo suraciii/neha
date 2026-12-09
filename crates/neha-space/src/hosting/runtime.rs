@@ -1983,7 +1983,10 @@ mod tests {
                 .fetch_one(&*pool)
                 .await
                 .unwrap();
-                assert_eq!(snapshots, 1);
+                assert_eq!(
+                    snapshots, 0,
+                    "O(1) passivation must not write a CBOR snapshot"
+                );
             } else {
                 hosting.drain_space(space).await;
             }

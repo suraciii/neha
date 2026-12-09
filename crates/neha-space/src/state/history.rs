@@ -181,6 +181,7 @@ pub struct HistoryCollection<T: HistoryEntity> {
     by_scope_order: HashMap<(Id, Seq), BTreeSet<T::Key>>,
     complete: bool,
     complete_scopes: HashSet<Id>,
+    complete_cursors: HashSet<(Id, Seq)>,
 }
 
 impl<T: HistoryEntity> Default for HistoryCollection<T> {
@@ -193,6 +194,7 @@ impl<T: HistoryEntity> Default for HistoryCollection<T> {
             by_scope_order: HashMap::new(),
             complete: true,
             complete_scopes: HashSet::new(),
+            complete_cursors: HashSet::new(),
         }
     }
 }
@@ -219,6 +221,26 @@ impl<T: HistoryEntity> HistoryCollection<T> {
         collection.complete = false;
         collection.complete_scopes = complete_scopes.into_iter().collect();
         collection
+    }
+
+    /// Marks specific `(scope, seq)` cursors complete for point `get_at` reads
+    /// without loading the entire Conversation.
+    #[must_use]
+    pub(crate) fn with_complete_cursors(
+        mut self,
+        cursors: impl IntoIterator<Item = (Id, Seq)>,
+    ) -> Self {
+        self.complete_cursors.extend(cursors);
+        self
+    }
+
+    /// Clears all resident entries while keeping the collection empty.
+    pub(crate) fn clear(&mut self) {
+        self.by_key.clear();
+        self.by_order.clear();
+        self.by_scope.clear();
+        self.by_id.clear();
+        self.by_scope_order.clear();
     }
 
     /// Returns the number of retained entities.
@@ -255,7 +277,7 @@ impl<T: HistoryEntity> HistoryCollection<T> {
     /// collection. A partial preload refuses a scope it did not mark complete
     /// before reading it.
     pub(crate) fn get_at(&self, scope: Id, seq: Seq) -> Result<Option<&T>, HistoryError> {
-        if !self.scope_complete(&scope) {
+        if !self.cursor_complete(scope, seq) {
             return Err(HistoryError::IncompleteScope(scope));
         }
         Ok(self.by_scope_order.get(&(scope, seq)).and_then(|keys| {
@@ -376,6 +398,10 @@ impl<T: HistoryEntity> HistoryCollection<T> {
 
     fn scope_complete(&self, scope: &Id) -> bool {
         self.complete || self.complete_scopes.contains(scope)
+    }
+
+    fn cursor_complete(&self, scope: Id, seq: Seq) -> bool {
+        self.scope_complete(&scope) || self.complete_cursors.contains(&(scope, seq))
     }
 
     fn insert_value(&mut self, value: T) {
@@ -749,7 +775,7 @@ impl<'a, T: HistoryEntity, H: EntityKind> HistoryOverlay<'a, T, H> {
     /// same promise a Conversation cascade already makes. A change in this
     /// overlay never makes an incomplete scope readable.
     pub(crate) fn get_at(&self, scope: Id, seq: Seq) -> Result<Option<&T>, HistoryError> {
-        if !self.base.scope_complete(&scope) {
+        if !self.base.cursor_complete(scope, seq) {
             return Err(HistoryError::IncompleteScope(scope));
         }
         let mut best: Option<&T> = None;

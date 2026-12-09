@@ -25,18 +25,39 @@ pub(crate) async fn takeover_decide(
     // guard is held from the read through the append, so a claim, a release,
     // and another answer to the same request are ordered with it and can never
     // record incompatible answers.
-    let (first, group) = {
+    let hot_first = {
         let state = context
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        let first = state
-            .runs
-            .get(&run)
-            .cloned()
-            .ok_or_else(|| ApiError::not_found("no such run"))?;
-        let group = state.groups.contains_key(&first.chat);
-        (first, group)
+        state.runs.get(&run).cloned().map(|first| {
+            let group = state.groups.contains_key(&first.chat);
+            (first, group)
+        })
+    };
+    let (first, group) = match hot_first {
+        Some(found) => found,
+        None => {
+            let projected = context
+                .store
+                .reader()
+                .run_by_id(run)
+                .await
+                .map_err(store_error)?
+                .ok_or_else(|| ApiError::not_found("no such run"))?;
+            let state = context
+                .state
+                .read()
+                .map_err(|_| ApiError::internal("state lock"))?;
+            if !state.bots.contains_key(&projected.bot)
+                || (!state.chats.contains_key(&projected.chat)
+                    && !state.groups.contains_key(&projected.chat))
+            {
+                return Err(ApiError::not_found("no such run"));
+            }
+            let group = state.groups.contains_key(&projected.chat);
+            (projected, group)
+        }
     };
     if first.acting != account.id {
         return Err(ApiError::forbidden(
@@ -64,7 +85,7 @@ pub(crate) async fn takeover_decide(
     let ordering = context.screens.lock_control(computer, first.bot).await;
     // One answer per request, even when two clients answer at once.
     let _decisions = context.approvals.lock().await;
-    let view = {
+    let hot_view = {
         let state = context
             .state
             .read()
@@ -86,11 +107,17 @@ pub(crate) async fn takeover_decide(
                 "only the Bot's owner can take control of its screen",
             ));
         }
-        state
-            .runs
-            .get(&run)
-            .cloned()
-            .ok_or_else(|| ApiError::not_found("no such run"))?
+        state.runs.get(&run).cloned()
+    };
+    let view = match hot_view {
+        Some(view) => view,
+        None => context
+            .store
+            .reader()
+            .run_by_id(run)
+            .await
+            .map_err(store_error)?
+            .ok_or_else(|| ApiError::not_found("no such run"))?,
     };
     // The answer names the request it answers. A delayed answer to an earlier
     // request of the same run reads the run's current state and changes

@@ -297,14 +297,32 @@ fn replayed_vault_answer(
 /// Returns the answer the Model reads for one replayed Question call.
 fn replayed_question_answer(
     state: &State,
+    snapshot: Option<&HistorySnapshot>,
     run: Id,
     step: u32,
     call: &neha::record::RecordedCall,
 ) -> String {
-    state
-        .question_answer(run, step, &call.call)
+    question_answer(state, snapshot, run, step, &call.call)
         .or_else(|| call.refused.clone())
         .unwrap_or_else(|| "the Question has no recorded answer".to_owned())
+}
+
+fn question_answer(
+    state: &State,
+    snapshot: Option<&HistorySnapshot>,
+    run: Id,
+    step: u32,
+    call: &str,
+) -> Option<String> {
+    state.question_answer_with(run, step, call, |answer, chat| {
+        snapshot
+            .and_then(|snap| snap.message(answer).map(|message| snap.model_text(message)))
+            .or_else(|| {
+                state
+                    .message(answer, chat)
+                    .map(|message| state.model_text(message))
+            })
+    })
 }
 
 pub(crate) fn allows_silent(state: &State, run: &crate::state::RunView) -> bool {
@@ -697,8 +715,7 @@ fn call_result(
         if let Some(text) = historical_refusal(call, actions, mcp) {
             return Ok(Some(text));
         }
-        let answer = state
-            .question_answer(run, step, &call.call)
+        let answer = question_answer(state, snapshot, run, step, &call.call)
             .or_else(|| call.refused.clone());
         if probe {
             return Ok(answer.map(|text| RecordedCallResult {
@@ -710,7 +727,7 @@ fn call_result(
 
         let _ = answer;
         return Ok(Some(RecordedCallResult {
-            text: replayed_question_answer(state, run, step, call),
+            text: replayed_question_answer(state, snapshot, run, step, call),
             picture: None,
             image: false,
         }));
@@ -1042,8 +1059,7 @@ pub(crate) fn prepare_resume(
                     continue;
                 }
             } else if is_question_call(call) {
-                if state
-                    .question_answer(run.id, recorded.step, &call.call)
+                if question_answer(state, Some(&snapshot), run.id, recorded.step, &call.call)
                     .is_some()
                     || call.refused.is_some()
                 {

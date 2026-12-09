@@ -11,6 +11,7 @@ use crate::state::RunStatus;
 
 use super::{
     CommandContext, Outcome, append, can_use_bot_or_not_found, recorded_outcome, replay_owned,
+    store_error,
 };
 
 /// Answers or skips one Question as its acting User.
@@ -26,15 +27,35 @@ pub(super) async fn question_decide(
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
-    let view = {
+    let hot_view = {
         let state = context
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        state
-            .question(question)
-            .cloned()
-            .ok_or_else(|| ApiError::not_found("no such Question"))?
+        state.question(question).cloned()
+    };
+    let view = match hot_view {
+        Some(view) => view,
+        None => {
+            let projected = context
+                .store
+                .reader()
+                .question_by_id(question)
+                .await
+                .map_err(store_error)?
+                .ok_or_else(|| ApiError::not_found("no such Question"))?;
+            let state = context
+                .state
+                .read()
+                .map_err(|_| ApiError::internal("state lock"))?;
+            if !state.bots.contains_key(&projected.bot)
+                || (!state.chats.contains_key(&projected.chat)
+                    && !state.groups.contains_key(&projected.chat))
+            {
+                return Err(ApiError::not_found("no such Question"));
+            }
+            projected
+        }
     };
     let group = {
         let state = context
@@ -87,18 +108,17 @@ pub(super) async fn question_decide(
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        let view = state
-            .question(question)
-            .cloned()
-            .ok_or_else(|| ApiError::not_found("no such Question"))?;
+        let Some(view) = state.question(question).cloned() else {
+            return Err(ApiError::conflict("the Question is already answered"));
+        };
         if !view.pending() {
             return Err(ApiError::conflict("the Question is already answered"));
         }
-        let run = state
-            .runs
-            .get(&view.run)
-            .cloned()
-            .ok_or_else(|| ApiError::internal("the waiting run is gone"))?;
+        let Some(run) = state.runs.get(&view.run).cloned() else {
+            return Err(ApiError::conflict(
+                "the run no longer waits for this Question",
+            ));
+        };
         if run.status != RunStatus::Waiting || run.question != Some(question) {
             return Err(ApiError::conflict(
                 "the run no longer waits for this Question",

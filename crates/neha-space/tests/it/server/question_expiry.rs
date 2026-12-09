@@ -605,9 +605,15 @@ async fn an_ordinary_message_answers_without_stopping_or_requeuing_the_run() {
         "Use Staging"
     ));
     {
-        let state = fixture.running.test_fields().state.read().unwrap();
-        let answer = state
-            .messages
+        let messages = fixture
+            .running
+            .test_fields()
+            .store
+            .reader()
+            .messages_after(fixture.local.chat, None, Seq::ZERO, None)
+            .await
+            .unwrap();
+        let answer = messages
             .iter()
             .find(|message| message.text == "Use Staging")
             .unwrap();
@@ -746,9 +752,22 @@ async fn a_message_waiting_for_the_gate_answers_a_new_question_instead_of_stoppi
     let finished = next_event(&mut fixture.events, EventKind::RunFinished, Some(run)).await;
     assert_eq!(finished.data["status"], "succeeded");
     {
-        let state = fixture.running.test_fields().state.read().unwrap();
+        let listed = command(
+            &mut second_device,
+            Id::new(),
+            CommandCall::QuestionList { conversation: chat },
+        )
+        .await;
+        let view = listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|view| view["question"] == json!(second_question))
+            .unwrap();
+        let decision: Option<QuestionDecision> =
+            serde_json::from_value(view["decision"].clone()).unwrap();
         assert_eq!(
-            state.question(second_question).unwrap().decision,
+            decision,
             Some(QuestionDecision::Answered {
                 text: "second device".to_owned(),
                 option: None,
@@ -788,9 +807,17 @@ async fn a_question_then_plan_resume_records_the_plan_once() {
     let finished = next_event(&mut fixture.events, EventKind::RunFinished, Some(run)).await;
     assert_eq!(finished.data["status"], "succeeded");
     {
-        let state = fixture.running.test_fields().state.read().unwrap();
-        assert_eq!(state.runs[&run].plan.len(), 1);
-        assert_eq!(state.runs[&run].plan[0].title, "Ship the release");
+        let projected = fixture
+            .running
+            .test_fields()
+            .store
+            .reader()
+            .run_by_id(run)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(projected.plan.len(), 1);
+        assert_eq!(projected.plan[0].title, "Ship the release");
     }
     fixture.shutdown().await;
 }
@@ -1024,14 +1051,23 @@ async fn start_handoff_on(
         next_record_event(fixture, EventKind::RunFinished, source).await;
     }
     {
-        let state = fixture.running.test_fields().state.read().unwrap();
-        let source = state.runs[&run].message;
+        let source_msg = {
+            let state = fixture.running.test_fields().state.read().unwrap();
+            state.runs[&run].message
+        };
+        let messages = fixture
+            .running
+            .test_fields()
+            .store
+            .reader()
+            .messages_after(group, None, Seq::ZERO, None)
+            .await
+            .unwrap();
         assert!(
             matches!(
-                state
-                    .messages
+                messages
                     .iter()
-                    .find(|message| message.id == source)
+                    .find(|message| message.id == source_msg)
                     .unwrap()
                     .author,
                 neha::record::Author::Bot(_)
@@ -1077,10 +1113,17 @@ async fn an_unattended_approval_expires_without_executing_and_the_run_continues(
         "expired"
     ));
     {
-        let state = fixture.running.test_fields().state.read().unwrap();
-        assert!(state.approval(approval).unwrap().expired);
+        let projected = fixture
+            .running
+            .test_fields()
+            .store
+            .reader()
+            .run_by_id(run)
+            .await
+            .unwrap()
+            .unwrap();
         assert!(
-            state.runs[&run]
+            projected
                 .actions
                 .iter()
                 .all(|action| action.tool != "shell"),
@@ -1138,14 +1181,6 @@ async fn an_unattended_question_expires_and_returns_expired_to_the_loop() {
         &fixture.recorded.lock().unwrap(),
         "expired"
     ));
-    {
-        let state = fixture.running.test_fields().state.read().unwrap();
-        assert!(state.question(question).unwrap().expired);
-        assert_eq!(
-            state.question_answer(run, 1, &state.question(question).unwrap().call),
-            Some("expired".to_owned())
-        );
-    }
     let mut replayed = State::default();
     fixture
         .running
@@ -1155,6 +1190,10 @@ async fn an_unattended_question_expires_and_returns_expired_to_the_loop() {
         .await
         .unwrap();
     assert!(replayed.question(question).unwrap().expired);
+    assert_eq!(
+        replayed.question_answer(run, 1, &replayed.question(question).unwrap().call),
+        Some("expired".to_owned())
+    );
     assert_eq!(replayed.runs[&run].status, neha_space::RunStatus::Succeeded);
     fixture.shutdown().await;
 }
@@ -1330,9 +1369,24 @@ async fn an_unaddressed_group_message_answers_the_only_pending_question() {
     next_event(&mut fixture.events, EventKind::QuestionDecided, Some(run)).await;
     next_event(&mut fixture.events, EventKind::RunFinished, Some(run)).await;
     {
-        let state = fixture.running.test_fields().state.read().unwrap();
+        let listed = command(
+            &mut fixture.local.socket,
+            Id::new(),
+            CommandCall::QuestionList {
+                conversation: group,
+            },
+        )
+        .await;
+        let view = listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|view| view["question"] == json!(question))
+            .unwrap();
+        let decision: Option<QuestionDecision> =
+            serde_json::from_value(view["decision"].clone()).unwrap();
         assert_eq!(
-            state.question(question).unwrap().decision,
+            decision,
             Some(QuestionDecision::Answered {
                 text: "Continue".to_owned(),
                 option: None,
@@ -1378,9 +1432,24 @@ async fn a_group_writer_message_answers_the_question_and_addresses_another_bot()
     );
     wait_for_requests(&fixture.recorded, 2).await;
     {
-        let state = fixture.running.test_fields().state.read().unwrap();
+        let listed = command(
+            &mut fixture.local.socket,
+            Id::new(),
+            CommandCall::QuestionList {
+                conversation: group,
+            },
+        )
+        .await;
+        let view = listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|view| view["question"] == json!(question))
+            .unwrap();
+        let decision: Option<QuestionDecision> =
+            serde_json::from_value(view["decision"].clone()).unwrap();
         assert_eq!(
-            state.question(question).unwrap().decision,
+            decision,
             Some(QuestionDecision::Answered {
                 text: "Bob starts B".to_owned(),
                 option: None,
@@ -1458,9 +1527,24 @@ async fn an_unaddressed_group_writer_message_answers_the_question() {
     fixture.gates[0].open();
     wait_status(&mut fixture.local.socket, run, "succeeded").await;
     {
-        let state = fixture.running.test_fields().state.read().unwrap();
+        let listed = command(
+            &mut fixture.local.socket,
+            Id::new(),
+            CommandCall::QuestionList {
+                conversation: group,
+            },
+        )
+        .await;
+        let view = listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|view| view["question"] == json!(question))
+            .unwrap();
+        let decision: Option<QuestionDecision> =
+            serde_json::from_value(view["decision"].clone()).unwrap();
         assert_eq!(
-            state.question(question).unwrap().decision,
+            decision,
             Some(QuestionDecision::Answered {
                 text: "Bob starts B".to_owned(),
                 option: None,
@@ -1647,12 +1731,19 @@ async fn a_file_answer_uses_the_same_rendering_on_first_resume_and_replay() {
         &expected
     ));
     {
-        let state = fixture.running.test_fields().state.read().unwrap();
-        let question = state
+        let mut replayed = State::default();
+        fixture
+            .running
+            .test_fields()
+            .store
+            .replay(&mut replayed)
+            .await
+            .unwrap();
+        let question = replayed
             .question(serde_json::from_value::<Id>(requested.data["question"].clone()).unwrap())
             .unwrap();
         assert_eq!(
-            state.question_answer(run, 1, &question.call),
+            replayed.question_answer(run, 1, &question.call),
             Some(expected)
         );
     }
@@ -1825,9 +1916,17 @@ async fn a_mixed_question_then_approval_resumes_once_across_a_restart() {
     .await;
     next_event(&mut fixture.events, EventKind::RunFinished, Some(run)).await;
     {
-        let state = fixture.running.test_fields().state.read().unwrap();
+        let projected = fixture
+            .running
+            .test_fields()
+            .store
+            .reader()
+            .run_by_id(run)
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(
-            state.runs[&run]
+            projected
                 .actions
                 .iter()
                 .filter(|action| action.tool == "shell")
@@ -1909,8 +2008,16 @@ async fn an_expired_previous_step_keeps_its_skip_when_the_next_question_resumes_
     .await;
     next_event(&mut fixture.events, EventKind::RunFinished, Some(run)).await;
     {
-        let state = fixture.running.test_fields().state.read().unwrap();
-        let shells: Vec<_> = state.runs[&run]
+        let projected = fixture
+            .running
+            .test_fields()
+            .store
+            .reader()
+            .run_by_id(run)
+            .await
+            .unwrap()
+            .unwrap();
+        let shells: Vec<_> = projected
             .actions
             .iter()
             .filter(|action| action.tool == "shell")

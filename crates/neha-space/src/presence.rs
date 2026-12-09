@@ -144,12 +144,14 @@ impl Presence {
 
     /// Records or releases one connection's desktop lease.
     pub fn report(&self, user: Id, connection: Id, active: bool, conversation: Option<Id>) {
+        let now = self.now();
         let mut leases = self.leases.lock().expect("presence leases");
+        leases.retain(|_, lease| now.duration_since(lease.seen) <= LEASE_TTL);
         if active {
             leases.insert(
                 (user, connection),
                 Lease {
-                    seen: self.now(),
+                    seen: now,
                     conversation,
                 },
             );
@@ -217,6 +219,14 @@ impl Presence {
             .get(&(user, session))
             .cloned()
             .flatten()
+    }
+
+    /// Drops every live lease and session entry when a Space closes.
+    pub fn clear(&self) {
+        self.leases.lock().expect("presence leases").clear();
+        let mut sessions = self.sessions.lock().expect("presence sessions");
+        sessions.connections.clear();
+        sessions.time_zones.clear();
     }
 }
 
@@ -298,5 +308,31 @@ mod tests {
             presence.time_zone(user, session),
             Some("Asia/Tokyo".to_owned())
         );
+    }
+
+    #[test]
+    fn report_prunes_expired_leases_and_clear_drops_live_state() {
+        let clock = ManualClock::default();
+        let presence = Presence::with_clock(Box::new(clock.clone()));
+        let user = Id::new();
+        let session = Id::new();
+        let stale = Id::new();
+        let fresh = Id::new();
+        presence.connect(user, session, stale, Some("UTC"));
+        presence.report(user, stale, true, None);
+        assert_eq!(presence.lease_count(user), 1);
+
+        clock.advance(LEASE_TTL + Duration::from_secs(1));
+        presence.connect(user, session, fresh, None);
+        presence.report(user, fresh, true, None);
+        assert_eq!(
+            presence.lease_count(user),
+            1,
+            "expired leases are pruned when new reports arrive"
+        );
+
+        presence.clear();
+        assert_eq!(presence.lease_count(user), 0);
+        assert_eq!(presence.time_zone(user, session), None);
     }
 }

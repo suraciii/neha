@@ -1400,7 +1400,6 @@ pub(super) async fn group_threads_list(
             .ok_or_else(|| ApiError::not_found("no such Group"))?;
         let threads = threads
             .into_iter()
-            .filter(|snapshot| state.thread(group, snapshot.thread.id).is_some())
             .map(|snapshot| {
                 let background =
                     state.background_for_thread(group, snapshot.thread.id, Some(account.id));
@@ -1476,6 +1475,16 @@ pub(super) async fn conversation_read(
     from: Option<Seq>,
     thread: Option<Id>,
 ) -> Result<Outcome, ApiError> {
+    let thread_exists = match thread {
+        Some(thread) => context
+            .store
+            .reader()
+            .thread(Some(conversation), thread)
+            .await
+            .map_err(store_error)?
+            .is_some(),
+        None => true,
+    };
     let mut messages = context
         .store
         .reader()
@@ -1492,9 +1501,7 @@ pub(super) async fn conversation_read(
         {
             return Err(ApiError::not_found("no such Conversation"));
         }
-        if let Some(thread) = thread
-            && state.thread(conversation, thread).is_none()
-        {
+        if thread.is_some() && !thread_exists {
             return Err(ApiError::not_found("no such Thread"));
         }
     }
@@ -1505,9 +1512,7 @@ pub(super) async fn conversation_read(
         {
             return Err(ApiError::not_found("no such Conversation"));
         }
-        if let Some(thread) = thread
-            && state.thread(conversation, thread).is_none()
-        {
+        if thread.is_some() && !thread_exists {
             return Err(ApiError::not_found("no such Thread"));
         }
         if state.groups.contains_key(&conversation) {

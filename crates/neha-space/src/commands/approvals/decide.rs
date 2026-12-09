@@ -18,14 +18,36 @@ pub(crate) async fn approval_decide(
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
-    let view = {
+    let hot_view = {
         let state = context
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         state.approval(approval).cloned()
-    }
-    .ok_or_else(|| ApiError::not_found("no such Approval"))?;
+    };
+    let view = match hot_view {
+        Some(view) => view,
+        None => {
+            let projected = context
+                .store
+                .reader()
+                .approval_by_id(approval)
+                .await
+                .map_err(store_error)?
+                .ok_or_else(|| ApiError::not_found("no such Approval"))?;
+            let state = context
+                .state
+                .read()
+                .map_err(|_| ApiError::internal("state lock"))?;
+            if !state.bots.contains_key(&projected.bot)
+                || (!state.chats.contains_key(&projected.chat)
+                    && !state.groups.contains_key(&projected.chat))
+            {
+                return Err(ApiError::not_found("no such Approval"));
+            }
+            projected
+        }
+    };
     let management = view.reason == ApprovalReason::SpaceManagement;
     refuse_scoped_management_lasting(&view, lasting)?;
     let group = {

@@ -669,11 +669,11 @@ pub(super) async fn vault_decline(
                 "the credential request is already answered",
             ));
         }
-        let run = state
-            .runs
-            .get(&request.run)
-            .cloned()
-            .ok_or_else(|| ApiError::internal("the waiting run is gone"))?;
+        let Some(run) = state.runs.get(&request.run).cloned() else {
+            return Err(ApiError::conflict(
+                "the run that asked for the credential is no longer waiting",
+            ));
+        };
         let waits = run.status == RunStatus::Waiting && run.vault_request == Some(request.request);
         if !waits {
             return Err(ApiError::conflict(

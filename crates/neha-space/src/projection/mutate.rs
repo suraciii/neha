@@ -88,11 +88,15 @@ impl ProjectionPlanner {
             output.delete(ProjectionMutation::RunScopeDelete {
                 scope: scope.clone(),
             });
-            // The same cascade removes every Message of the private Chats it
-            // covers. Naming the Chat lets one statement clear this Chat's
-            // cursor log instead of one statement per Message.
+            if let RunScope::Bot { bot, .. } = scope {
+                output.delete(ProjectionMutation::ApprovalBotDelete { bot_id: *bot });
+            }
+            // The same cascade removes every Message and Compaction of the
+            // private Chats it covers. Naming the Chat clears those tables in
+            // one statement instead of requiring resident Hot history.
             for chat in scope.chats() {
                 output.delete(ProjectionMutation::MessageScopeDelete { chat_id: *chat });
+                output.delete(ProjectionMutation::CompactionScopeDelete { chat_id: *chat });
             }
         }
         collect_approvals_and_questions(delta, &mut output)?;
@@ -901,6 +905,7 @@ fn collect_threads(
                 }
             }
             GroupChange::Delete { .. } => {
+                output.delete(ProjectionMutation::GroupThreadsDelete { group_id: *group });
                 if let Some(threads) = base.group_threads(group) {
                     for thread in threads.keys() {
                         output.delete(ProjectionMutation::ThreadDelete(*thread));

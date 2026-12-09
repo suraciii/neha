@@ -140,6 +140,27 @@ impl Fixture {
         .await
         .unwrap_or_else(|_| panic!("timed out waiting for {what}"));
     }
+
+    async fn full_state(&self) -> neha_space::State {
+        let mut state = neha_space::State::default();
+        self.running
+            .test_fields()
+            .store
+            .replay(&mut state)
+            .await
+            .unwrap();
+        state
+    }
+
+    async fn wait_for_full(&self, what: &str, mut ready: impl FnMut(&neha_space::State) -> bool) {
+        tokio::time::timeout(Duration::from_secs(60), async {
+            while !ready(&self.full_state().await) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("timed out waiting for {what}"));
+    }
 }
 
 async fn wait_online_yield(socket: &mut Socket, computer: Id) {
@@ -190,9 +211,8 @@ async fn create_work(fixture: &mut Fixture) -> (Id, Id, Value) {
     )
     .await;
     fixture
-        .wait_for("the creation run", || {
-            fixture
-                .state()
+        .wait_for_full("the creation run", |state| {
+            state
                 .runs
                 .get(&run)
                 .is_some_and(|run| run.status == RunStatus::Succeeded)
@@ -533,16 +553,15 @@ async fn an_admin_global_pause_records_skipped_and_resumes_from_now() {
     .await;
     fixture.clock.advance(Duration::from_secs(300));
     fixture
-        .wait_for("the globally paused firing", || {
-            fixture
-                .state()
+        .wait_for_full("the globally paused firing", |state| {
+            state
                 .standing_firings
                 .get(&work)
                 .is_some_and(|history| history.len() == 1)
         })
         .await;
     {
-        let state = fixture.state();
+        let state = fixture.full_state().await;
         assert!(matches!(
             state.standing_history(work, 20)[0].outcome,
             StandingOutcome::Skipped {
@@ -578,8 +597,7 @@ async fn an_admin_global_pause_records_skipped_and_resumes_from_now() {
     );
     fixture.clock.advance(Duration::from_secs(300));
     fixture
-        .wait_for("the resumed run", || {
-            let state = fixture.state();
+        .wait_for_full("the resumed run", |state| {
             state
                 .standing_firings
                 .get(&work)
@@ -612,8 +630,7 @@ async fn a_schedule_fires_once_and_returns_its_result_to_the_original_chat() {
     let due = view["next_due"].as_str().unwrap().to_owned();
     fixture.clock.advance(Duration::from_secs(300));
     fixture
-        .wait_for("the scheduled run", || {
-            let state = fixture.state();
+        .wait_for_full("the scheduled run", |state| {
             state.standing_firings.get(&work).is_some_and(|history| {
                 history.iter().any(|firing| {
                     matches!(firing.outcome, StandingOutcome::Started { .. })
@@ -625,7 +642,7 @@ async fn a_schedule_fires_once_and_returns_its_result_to_the_original_chat() {
         })
         .await;
     {
-        let state = fixture.state();
+        let state = fixture.full_state().await;
         let history = state.standing_history(work, 20);
         assert_eq!(history.len(), 1);
         assert_eq!(history[0].scheduled_at.to_string(), due);
@@ -721,16 +738,15 @@ async fn a_watcher_is_quiet_until_its_output_changes() {
     .await
     .expect("the first check reaches the Computer");
     fixture
-        .wait_for("the baseline firing", || {
-            fixture
-                .state()
+        .wait_for_full("the baseline firing", |state| {
+            state
                 .standing_firings
                 .get(&work)
                 .is_some_and(|history| history.len() == 1)
         })
         .await;
     assert!(matches!(
-        fixture.state().standing_history(work, 20)[0].outcome,
+        fixture.full_state().await.standing_history(work, 20)[0].outcome,
         StandingOutcome::Checked { .. }
     ));
     assert_eq!(fixture.recorded.lock().unwrap().len(), requests);
@@ -744,9 +760,8 @@ async fn a_watcher_is_quiet_until_its_output_changes() {
     .await
     .expect("the unchanged check reaches the Computer");
     fixture
-        .wait_for("the unchanged firing", || {
-            fixture
-                .state()
+        .wait_for_full("the unchanged firing", |state| {
+            state
                 .standing_firings
                 .get(&work)
                 .is_some_and(|history| history.len() == 2)
@@ -758,7 +773,7 @@ async fn a_watcher_is_quiet_until_its_output_changes() {
         neha_space::ChatStatus::Idle
     );
     let check_ids: Vec<Id> = {
-        let state = fixture.state();
+        let state = fixture.full_state().await;
         let mut ids: Vec<Id> = state
             .runs
             .values()
@@ -779,8 +794,7 @@ async fn a_watcher_is_quiet_until_its_output_changes() {
     .await
     .expect("the changed check reaches the Computer");
     fixture
-        .wait_for("the changed run", || {
-            let state = fixture.state();
+        .wait_for_full("the changed run", |state| {
             state.standing_firings.get(&work).is_some_and(|history| {
                 history
                     .iter()
@@ -791,7 +805,7 @@ async fn a_watcher_is_quiet_until_its_output_changes() {
         })
         .await;
     let normal_run = {
-        let state = fixture.state();
+        let state = fixture.full_state().await;
         state
             .runs
             .values()
@@ -841,9 +855,8 @@ async fn watcher_fingerprints_use_exit_code_and_stdout_not_stderr() {
     approve_check(&mut fixture, work).await;
     answer_shell(&mut fixture.local.device, 0, "same", "first diagnostic").await;
     fixture
-        .wait_for("the baseline", || {
-            fixture
-                .state()
+        .wait_for_full("the baseline", |state| {
+            state
                 .standing_firings
                 .get(&work)
                 .is_some_and(|history| history.len() == 1)
@@ -853,9 +866,8 @@ async fn watcher_fingerprints_use_exit_code_and_stdout_not_stderr() {
     fixture.clock.advance(Duration::from_secs(300));
     answer_shell(&mut fixture.local.device, 0, "same", "second diagnostic").await;
     fixture
-        .wait_for("the stderr-only check", || {
-            fixture
-                .state()
+        .wait_for_full("the stderr-only check", |state| {
+            state
                 .standing_firings
                 .get(&work)
                 .is_some_and(|history| history.len() == 2)
@@ -866,8 +878,7 @@ async fn watcher_fingerprints_use_exit_code_and_stdout_not_stderr() {
     fixture.clock.advance(Duration::from_secs(300));
     answer_shell(&mut fixture.local.device, 1, "same", "second diagnostic").await;
     fixture
-        .wait_for("the nonzero exit change", || {
-            let state = fixture.state();
+        .wait_for_full("the nonzero exit change", |state| {
             state.standing_firings.get(&work).is_some_and(|history| {
                 history
                     .iter()
@@ -904,9 +915,8 @@ async fn a_timed_out_watch_is_a_failed_check_and_keeps_the_baseline() {
     approve_check(&mut fixture, work).await;
     answer_shell(&mut fixture.local.device, 0, "stable", "").await;
     fixture
-        .wait_for("the baseline", || {
-            fixture
-                .state()
+        .wait_for_full("the baseline", |state| {
+            state
                 .standing_firings
                 .get(&work)
                 .is_some_and(|history| history.len() == 1)
@@ -916,47 +926,44 @@ async fn a_timed_out_watch_is_a_failed_check_and_keeps_the_baseline() {
     fixture.clock.advance(Duration::from_secs(300));
     answer_timeout(&mut fixture.local.device).await;
     fixture
-        .wait_for("the failed check", || {
-            fixture
-                .state()
+        .wait_for_full("the failed check", |state| {
+            state
                 .standing_firings
                 .get(&work)
                 .is_some_and(|history| history.len() == 2)
         })
         .await;
-    let failed = fixture.state().standing_history(work, 20)[0].clone();
+    let failed = fixture.full_state().await.standing_history(work, 20)[0].clone();
     assert_eq!(failed.run_status, Some(RunStatus::Failed));
     assert!(failed.run_error.is_some());
 
     fixture.clock.advance(Duration::from_secs(300));
     answer_incomplete_shell(&mut fixture.local.device).await;
     fixture
-        .wait_for("the incomplete check", || {
-            fixture
-                .state()
+        .wait_for_full("the incomplete check", |state| {
+            state
                 .standing_firings
                 .get(&work)
                 .is_some_and(|history| history.len() == 3)
         })
         .await;
     assert_eq!(
-        fixture.state().standing_history(work, 20)[0].run_status,
+        fixture.full_state().await.standing_history(work, 20)[0].run_status,
         Some(RunStatus::Failed)
     );
 
     fixture.clock.advance(Duration::from_secs(300));
     answer_shell(&mut fixture.local.device, 0, "stable", "").await;
     fixture
-        .wait_for("the unchanged retry", || {
-            fixture
-                .state()
+        .wait_for_full("the unchanged retry", |state| {
+            state
                 .standing_firings
                 .get(&work)
                 .is_some_and(|history| history.len() == 4)
         })
         .await;
     assert!(matches!(
-        fixture.state().standing_history(work, 20)[0].outcome,
+        fixture.full_state().await.standing_history(work, 20)[0].outcome,
         StandingOutcome::Checked { .. }
     ));
     assert_eq!(fixture.recorded.lock().unwrap().len(), requests);
@@ -992,15 +999,14 @@ async fn an_interrupted_quiet_check_recovers_without_a_message() {
     fixture.running.test_fields().runs.shutdown().await;
     let fixture = fixture.restart_after(Duration::ZERO).await;
     fixture
-        .wait_for("the interrupted check to converge", || {
-            fixture
-                .state()
+        .wait_for_full("the interrupted check to converge", |state| {
+            state
                 .runs
                 .get(&run)
                 .is_some_and(|run| run.status == RunStatus::Cancelled)
         })
         .await;
-    let history = fixture.state().standing_history(work, 20);
+    let history = fixture.full_state().await.standing_history(work, 20);
     assert_eq!(history.len(), 1);
     assert!(matches!(
         history[0].outcome,
@@ -1225,22 +1231,18 @@ async fn a_finished_quiet_action_settles_before_recovery_checks_the_budget() {
     let fixture = fixture
         .restart_after(Duration::from_secs(60 * 60 + 1))
         .await;
-    tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            if fixture
-                .state()
-                .runs
-                .get(&run)
-                .is_some_and(|run| run.status == RunStatus::Succeeded)
-            {
-                break;
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("the finished Action settles successfully after restart");
-    let history = fixture.state().standing_history(work, 20);
+    fixture
+        .wait_for_full(
+            "the finished Action settles successfully after restart",
+            |state| {
+                state
+                    .runs
+                    .get(&run)
+                    .is_some_and(|run| run.status == RunStatus::Succeeded)
+            },
+        )
+        .await;
+    let history = fixture.full_state().await.standing_history(work, 20);
     assert!(history.iter().any(|entry| {
         entry.run_status == Some(RunStatus::Succeeded)
             && matches!(entry.outcome, StandingOutcome::Checked { .. })
@@ -1313,23 +1315,19 @@ async fn a_quiet_action_rechecks_the_deadline_after_approval() {
     fixture.clock.pause();
     fixture.clock.advance(Duration::from_secs(61));
     decide_approval(&mut fixture.local.socket, approval, true, false).await;
-    tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            if fixture
-                .state()
-                .runs
-                .get(&run)
-                .is_some_and(|run| run.status == RunStatus::Failed)
-            {
-                break;
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("the approved Action stops at the expired deadline");
+    fixture
+        .wait_for_full(
+            "the approved Action stops at the expired deadline",
+            |state| {
+                state
+                    .runs
+                    .get(&run)
+                    .is_some_and(|run| run.status == RunStatus::Failed)
+            },
+        )
+        .await;
     let (actions_empty, error) = {
-        let state = fixture.state();
+        let state = fixture.full_state().await;
         let run = state.runs.get(&run).unwrap();
         (run.actions.is_empty(), run.error.clone().unwrap())
     };
@@ -1389,15 +1387,14 @@ async fn startup_backfill_records_a_cancelled_check_whose_firing_was_lost() {
         .unwrap();
     let fixture = fixture.restart_after(Duration::ZERO).await;
     fixture
-        .wait_for("the backfilled check", || {
-            fixture
-                .state()
+        .wait_for_full("the backfilled check", |state| {
+            state
                 .standing_firings
                 .get(&work)
                 .is_some_and(|history| history.len() == 1)
         })
         .await;
-    let history = fixture.state().standing_history(work, 20);
+    let history = fixture.full_state().await.standing_history(work, 20);
     assert!(matches!(
         history[0].outcome,
         StandingOutcome::Checked { .. }
@@ -1425,9 +1422,8 @@ async fn pausing_during_a_changed_check_skips_the_handoff_and_keeps_the_baseline
     approve_check(&mut fixture, work).await;
     answer_shell(&mut fixture.local.device, 0, "old", "").await;
     fixture
-        .wait_for("the baseline", || {
-            fixture
-                .state()
+        .wait_for_full("the baseline", |state| {
+            state
                 .standing_firings
                 .get(&work)
                 .is_some_and(|history| history.len() == 1)
@@ -1436,18 +1432,13 @@ async fn pausing_during_a_changed_check_skips_the_handoff_and_keeps_the_baseline
     let baseline = fixture.state().standing_work[&work].fingerprint.clone();
     fixture.clock.advance(Duration::from_secs(300));
     fixture
-        .wait_for("the second check run", || {
-            fixture
-                .state()
-                .runs
-                .values()
-                .filter(|run| run.quiet)
-                .count()
-                == 2
+        .wait_for_full("the second check run", |state| {
+            state.runs.values().filter(|run| run.quiet).count() == 2
         })
         .await;
     let second = fixture
-        .state()
+        .full_state()
+        .await
         .runs
         .values()
         .filter(|run| run.quiet)
@@ -1518,16 +1509,15 @@ async fn pausing_during_a_changed_check_skips_the_handoff_and_keeps_the_baseline
     manager.close(None).await.unwrap();
     reply_shell_frame(&mut fixture.local.device, request, 0, "new", "").await;
     fixture
-        .wait_for("the paused handoff", || {
-            fixture
-                .state()
+        .wait_for_full("the paused handoff", |state| {
+            state
                 .standing_firings
                 .get(&work)
                 .is_some_and(|history| history.len() == 2)
         })
         .await;
     assert!(matches!(
-        fixture.state().standing_history(work, 20)[0].outcome,
+        fixture.full_state().await.standing_history(work, 20)[0].outcome,
         StandingOutcome::Skipped {
             reason: neha::record::StandingSkipReason::Paused,
             ..
@@ -1536,16 +1526,17 @@ async fn pausing_during_a_changed_check_skips_the_handoff_and_keeps_the_baseline
     assert_eq!(fixture.state().standing_work[&work].fingerprint, baseline);
     assert!(
         !fixture
-            .state()
+            .full_state()
+            .await
             .runs
             .values()
             .any(|run| { run.standing_work == Some(work) && !run.quiet })
     );
     let fixture = fixture.restart_after(Duration::ZERO).await;
-    assert_eq!(fixture.state().standing_history(work, 20).len(), 2);
+    let replayed = fixture.full_state().await;
+    assert_eq!(replayed.standing_history(work, 20).len(), 2);
     assert!(
-        !fixture
-            .state()
+        !replayed
             .runs
             .values()
             .any(|run| { run.standing_work == Some(work) && !run.quiet })
@@ -1621,9 +1612,8 @@ async fn watcher_handoff_and_member_removal_share_one_replayable_boundary() {
     .await;
     let creation: Id = serde_json::from_value(created["runs"][0]["run"].clone()).unwrap();
     fixture
-        .wait_for("the Group creation run", || {
-            fixture
-                .state()
+        .wait_for_full("the Group creation run", |state| {
+            state
                 .runs
                 .get(&creation)
                 .is_some_and(|run| run.status == RunStatus::Succeeded)
@@ -1640,9 +1630,8 @@ async fn watcher_handoff_and_member_removal_share_one_replayable_boundary() {
     approve_check_as(&mut creator_socket, &fixture, work).await;
     answer_shell(&mut fixture.local.device, 0, "old", "").await;
     fixture
-        .wait_for("the baseline", || {
-            fixture
-                .state()
+        .wait_for_full("the baseline", |state| {
+            state
                 .standing_firings
                 .get(&work)
                 .is_some_and(|history| history.len() == 1)
@@ -1650,18 +1639,13 @@ async fn watcher_handoff_and_member_removal_share_one_replayable_boundary() {
         .await;
     fixture.clock.advance(Duration::from_secs(300));
     fixture
-        .wait_for("the second check", || {
-            fixture
-                .state()
-                .runs
-                .values()
-                .filter(|run| run.quiet)
-                .count()
-                == 2
+        .wait_for_full("the second check", |state| {
+            state.runs.values().filter(|run| run.quiet).count() == 2
         })
         .await;
     let second = fixture
-        .state()
+        .full_state()
+        .await
         .runs
         .values()
         .filter(|run| run.quiet)
@@ -1711,21 +1695,14 @@ async fn watcher_handoff_and_member_removal_share_one_replayable_boundary() {
     };
     let (reached, release) = neha_space::test_support::pause_check_handoff_for_test(second);
     reply_shell_frame(&mut fixture.local.device, request, 0, "new", "").await;
-    tokio::time::timeout(Duration::from_secs(60), async {
-        loop {
-            if fixture
-                .state()
+    fixture
+        .wait_for_full("the second check finishes", |state| {
+            state
                 .runs
                 .get(&second)
                 .is_some_and(|run| run.status != RunStatus::Running)
-            {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await
-    .expect("the second check finishes");
+        })
+        .await;
     tokio::time::timeout(Duration::from_secs(10), reached.wait())
         .await
         .expect("the handoff reaches its admission boundary");
@@ -1755,7 +1732,7 @@ async fn watcher_handoff_and_member_removal_share_one_replayable_boundary() {
     );
     release.wait().await;
     removal.await.unwrap();
-    let history = fixture.state().standing_history(work, 20);
+    let history = fixture.full_state().await.standing_history(work, 20);
     assert!(matches!(
         history[0].outcome,
         StandingOutcome::Started { .. }
@@ -1809,9 +1786,8 @@ async fn changing_the_watch_command_never_reuses_an_older_generation_baseline() 
     approve_check(&mut fixture, work).await;
     answer_shell(&mut fixture.local.device, 0, "same", "").await;
     fixture
-        .wait_for("the old baseline", || {
-            fixture
-                .state()
+        .wait_for_full("the old baseline", |state| {
+            state
                 .standing_firings
                 .get(&work)
                 .is_some_and(|history| history.len() == 1)
@@ -1845,9 +1821,8 @@ async fn changing_the_watch_command_never_reuses_an_older_generation_baseline() 
     fixture.clock.advance(Duration::from_secs(300));
     answer_shell(&mut fixture.local.device, 0, "same", "").await;
     fixture
-        .wait_for("the new baseline", || {
-            fixture
-                .state()
+        .wait_for_full("the new baseline", |state| {
+            state
                 .standing_firings
                 .get(&work)
                 .is_some_and(|history| history.len() == 2)
@@ -1876,24 +1851,22 @@ async fn changing_the_watch_command_never_reuses_an_older_generation_baseline() 
     fixture.clock.advance(Duration::from_secs(300));
     answer_shell(&mut fixture.local.device, 0, "same", "").await;
     fixture
-        .wait_for("the third generation baseline", || {
-            fixture
-                .state()
+        .wait_for_full("the third generation baseline", |state| {
+            state
                 .standing_firings
                 .get(&work)
                 .is_some_and(|history| history.len() == 3)
         })
         .await;
+    let replayed = fixture.full_state().await;
     assert!(
-        fixture
-            .state()
+        replayed
             .standing_history(work, 20)
             .iter()
             .all(|firing| matches!(firing.outcome, StandingOutcome::Checked { .. }))
     );
     assert!(
-        !fixture
-            .state()
+        !replayed
             .runs
             .values()
             .any(|run| { run.standing_work == Some(work) && !run.quiet })
@@ -2029,15 +2002,14 @@ async fn an_expired_quiet_check_approval_cancels_without_executing() {
     };
     fixture.clock.advance(Duration::from_secs(31 * 60));
     fixture
-        .wait_for("the expired check to converge", || {
-            fixture
-                .state()
+        .wait_for_full("the expired check to converge", |state| {
+            state
                 .runs
                 .get(&run)
                 .is_some_and(|run| run.status == RunStatus::Cancelled)
         })
         .await;
-    assert!(fixture.state().runs[&run].actions.is_empty());
+    assert!(fixture.full_state().await.runs[&run].actions.is_empty());
     let started = fixture
         .running
         .test_fields()
@@ -2185,9 +2157,8 @@ async fn history_returns_run_details_only_to_creator_or_bot_owner() {
     .await;
     let run: Id = serde_json::from_value(queued["runs"][0]["run"].clone()).unwrap();
     fixture
-        .wait_for("the Group creation run", || {
-            fixture
-                .state()
+        .wait_for_full("the Group creation run", |state| {
+            state
                 .runs
                 .get(&run)
                 .is_some_and(|run| run.status == RunStatus::Succeeded)
@@ -2202,9 +2173,8 @@ async fn history_returns_run_details_only_to_creator_or_bot_owner() {
         .work;
     fixture.clock.advance(Duration::from_secs(300));
     fixture
-        .wait_for("the Standing Work failure", || {
-            fixture
-                .state()
+        .wait_for_full("the Standing Work failure", |state| {
+            state
                 .standing_firings
                 .get(&work)
                 .is_some_and(|history| history.len() == 1)
@@ -2335,9 +2305,8 @@ async fn a_creator_leaving_a_group_pauses_their_standing_work() {
     .await;
     let run: Id = serde_json::from_value(run["runs"][0]["run"].clone()).unwrap();
     fixture
-        .wait_for("the Group creation run", || {
-            fixture
-                .state()
+        .wait_for_full("the Group creation run", |state| {
+            state
                 .runs
                 .get(&run)
                 .is_some_and(|run| run.status == RunStatus::Succeeded)
@@ -2414,8 +2383,7 @@ async fn a_restart_catches_up_only_the_latest_missed_occurrence() {
     let first: neha::time::Timestamp = view["next_due"].as_str().unwrap().parse().unwrap();
     let fixture = fixture.restart_after(Duration::from_secs(900)).await;
     fixture
-        .wait_for("the latest-only run", || {
-            let state = fixture.state();
+        .wait_for_full("the latest-only run", |state| {
             state
                 .standing_firings
                 .get(&work)
@@ -2426,7 +2394,7 @@ async fn a_restart_catches_up_only_the_latest_missed_occurrence() {
         })
         .await;
     {
-        let state = fixture.state();
+        let state = fixture.full_state().await;
         let history = state.standing_history(work, 20);
         assert_eq!(history.len(), 1);
         assert_eq!(
@@ -2489,22 +2457,18 @@ async fn an_online_busy_bot_keeps_its_queued_standing_work_run() {
         .id;
     fixture.clock.advance(Duration::from_secs(300));
     fixture
-        .wait_for("the active skip", || {
-            fixture
-                .state()
-                .standing_firings
-                .get(&work)
-                .is_some_and(|history| {
-                    history.iter().any(|firing| {
-                        matches!(
-                            firing.outcome,
-                            StandingOutcome::Skipped {
-                                reason: neha::record::StandingSkipReason::Active,
-                                ..
-                            }
-                        )
-                    })
+        .wait_for_full("the active skip", |state| {
+            state.standing_firings.get(&work).is_some_and(|history| {
+                history.iter().any(|firing| {
+                    matches!(
+                        firing.outcome,
+                        StandingOutcome::Skipped {
+                            reason: neha::record::StandingSkipReason::Active,
+                            ..
+                        }
+                    )
                 })
+            })
         })
         .await;
     assert_eq!(fixture.state().runs[&queued].status, RunStatus::Queued);
@@ -2546,9 +2510,8 @@ async fn a_busy_in_process_hosted_bot_keeps_its_queued_standing_work_run() {
     .await;
     let creation = run_of(&created);
     fixture
-        .wait_for("the hosted creation run", || {
-            fixture
-                .state()
+        .wait_for_full("the hosted creation run", |state| {
+            state
                 .runs
                 .get(&creation)
                 .is_some_and(|run| run.status == RunStatus::Succeeded)
@@ -2607,22 +2570,18 @@ async fn a_busy_in_process_hosted_bot_keeps_its_queued_standing_work_run() {
         .id;
     fixture.clock.advance(Duration::from_secs(300));
     fixture
-        .wait_for("the hosted active skip", || {
-            fixture
-                .state()
-                .standing_firings
-                .get(&work)
-                .is_some_and(|history| {
-                    history.iter().any(|firing| {
-                        matches!(
-                            firing.outcome,
-                            StandingOutcome::Skipped {
-                                reason: neha::record::StandingSkipReason::Active,
-                                ..
-                            }
-                        )
-                    })
+        .wait_for_full("the hosted active skip", |state| {
+            state.standing_firings.get(&work).is_some_and(|history| {
+                history.iter().any(|firing| {
+                    matches!(
+                        firing.outcome,
+                        StandingOutcome::Skipped {
+                            reason: neha::record::StandingSkipReason::Active,
+                            ..
+                        }
+                    )
                 })
+            })
         })
         .await;
     assert_eq!(fixture.state().runs[&queued].status, RunStatus::Queued);
@@ -2729,8 +2688,7 @@ async fn a_reconnected_computer_runs_the_latest_queued_occurrence() {
     .await;
     wait_online_yield(&mut fixture.local.socket, fixture.local.computer).await;
     fixture
-        .wait_for("the latest occurrence to run", || {
-            let state = fixture.state();
+        .wait_for_full("the latest occurrence to run", |state| {
             state.runs.values().any(|run| {
                 run.standing_work == Some(work)
                     && run.status == RunStatus::Succeeded
@@ -2810,10 +2768,11 @@ async fn removing_queued_work_cancels_it_and_releases_its_slot() {
         CommandCall::StandingWorkRemove { work },
     )
     .await;
-    assert_eq!(fixture.state().runs[&run].status, RunStatus::Cancelled);
+    let full = fixture.full_state().await;
+    assert_eq!(full.runs[&run].status, RunStatus::Cancelled);
     assert!(!fixture.state().standing_work.contains_key(&work));
     assert_eq!(fixture.state().standing_active_count(), 0);
-    assert!(fixture.state().messages.iter().any(|message| {
+    assert!(full.messages.iter().any(|message| {
         message.run == Some(run) && message.text.contains("removed before the run started")
     }));
     fixture.local.device = connect_computer(
@@ -2880,8 +2839,7 @@ async fn a_queued_run_that_stays_offline_for_a_day_is_cancelled_once() {
     .expect("the Computer goes offline");
     fixture.clock.advance(Duration::from_secs(300));
     fixture
-        .wait_for("the offline queue entry", || {
-            let state = fixture.state();
+        .wait_for_full("the offline queue entry", |state| {
             state
                 .standing_firings
                 .get(&work)
@@ -2903,16 +2861,15 @@ async fn a_queued_run_that_stays_offline_for_a_day_is_cancelled_once() {
         .restart_after(Duration::from_secs(24 * 60 * 60 + 1))
         .await;
     fixture
-        .wait_for("the stale cancellation", || {
-            fixture
-                .state()
+        .wait_for_full("the stale cancellation", |state| {
+            state
                 .runs
                 .get(&run)
                 .is_some_and(|run| run.status == RunStatus::Cancelled)
         })
         .await;
     {
-        let state = fixture.state();
+        let state = fixture.full_state().await;
         let history = state.standing_history(work, 20);
         assert_eq!(history.len(), 1);
         assert_eq!(history[0].run_status, Some(RunStatus::Cancelled));

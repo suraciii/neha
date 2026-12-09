@@ -20,19 +20,26 @@ use super::{
     CommandContext, Outcome, append, json_error, recorded_outcome, replay_owned, store_error,
 };
 
-/// Returns a Page the account owns, as the command surface shows it.
-fn owned_page(
-    state: &crate::state::State,
+/// Checks that `account` owns `page` on Hot ACL and returns its projected view.
+async fn owned_page(
+    context: &CommandContext<'_>,
     page: Id,
     account: Id,
 ) -> Result<neha::surface::PageView, ApiError> {
+    let projected = context
+        .store
+        .reader()
+        .page_by_id(page)
+        .await
+        .map_err(store_error)?;
+    let state = context
+        .state
+        .read()
+        .map_err(|_| ApiError::internal("state lock"))?;
     if state.page_acl(page).is_none_or(|acl| acl.owner != account) {
         return Err(ApiError::not_found("no such Page"));
     }
-    state
-        .page(page)
-        .cloned()
-        .ok_or_else(|| ApiError::not_found("no such Page"))
+    projected.ok_or_else(|| ApiError::not_found("no such Page"))
 }
 
 /// Checks that a new Page access names only other Users of the Space.
@@ -75,11 +82,7 @@ pub(super) async fn page_rename(
         return Ok(outcome);
     }
     let (result, changed) = {
-        let state = context
-            .state
-            .read()
-            .map_err(|_| ApiError::internal("state lock"))?;
-        let mut view = owned_page(&state, page, account.id)?;
+        let mut view = owned_page(context, page, account.id).await?;
         let changed = view.title != title;
         view.title = title.clone();
         let mut result = serde_json::to_value(view).map_err(json_error)?;
@@ -142,14 +145,15 @@ pub(super) async fn page_sharing(
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
+    let mut view = owned_page(context, page, account.id).await?;
     let (result, previous, changed) = {
         let state = context
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        let mut view = owned_page(&state, page, account.id)?;
         let (owner, previous) = state
             .page_acl(page)
+            .filter(|acl| acl.owner == account.id)
             .map(|acl| (acl.owner, acl.access.clone()))
             .ok_or_else(|| ApiError::not_found("no such Page"))?;
         if previous == PageAccess::Group || access == PageAccess::Group {
@@ -228,9 +232,9 @@ pub(super) async fn page_delete(
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        owned_page(&state, page, account.id)?;
         let acl = state
             .page_acl(page)
+            .filter(|acl| acl.owner == account.id)
             .ok_or_else(|| ApiError::not_found("no such Page"))?;
         (acl.access.clone(), Some(acl.source_chat))
     };

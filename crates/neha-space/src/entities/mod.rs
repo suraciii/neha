@@ -13,6 +13,7 @@ mod sqlite;
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
 use std::collections::HashMap;
 
 use neha::id::Id;
@@ -21,7 +22,9 @@ use neha::seq::Seq;
 pub(crate) use dto::EntityPayload;
 pub(crate) use dto::{AccessDto, ActionDto, ApprovalCardDto, StepDto};
 pub(crate) use dto::{ENTITY_DTO_VERSION, EntityKindName};
-pub(crate) use hydrate::{hydrate_hot_state, verify_hot_state_parity};
+pub(crate) use hydrate::hydrate_hot_state;
+#[cfg(test)]
+pub(crate) use hydrate::verify_hot_state_parity;
 pub(crate) use materialize::EntityMaterializer;
 #[cfg(all(test, feature = "postgres"))]
 pub(crate) use postgres::RUN_CHILDREN_DELETE_SQL;
@@ -29,7 +32,10 @@ pub(crate) use postgres::RUN_CHILDREN_DELETE_SQL;
 pub(crate) use postgres::write_entities as write_postgres_entities;
 pub(crate) use sqlite::write_entities as write_sqlite_entities;
 
-use crate::projection::{RunScope, StoredEntityRow};
+use crate::projection::RunScope;
+#[cfg(test)]
+use crate::projection::StoredEntityRow;
+#[cfg(test)]
 use crate::state::State;
 
 /// One coalesced cache change. `kind` is always a catalog value, never
@@ -77,6 +83,7 @@ pub(crate) const RUN_TUPLE_KINDS: [EntityKindName; 6] = [
 ];
 
 /// Decodes the cached `page_acl` rows into the Hot authorization index.
+#[cfg(test)]
 fn hydrate_page_acls(
     rows: &[StoredEntityRow],
 ) -> Result<HashMap<Id, crate::state::PageAcl>, String> {
@@ -109,6 +116,7 @@ fn hydrate_page_acls(
 }
 
 /// Fails closed unless cached Page ACLs exactly match replayed Hot State.
+#[cfg(test)]
 pub(crate) fn verify_page_acl_parity(
     rows: &[StoredEntityRow],
     state: &State,
