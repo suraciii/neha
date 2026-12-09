@@ -27,7 +27,7 @@ use crate::store::{AppendRequest, QuotaPolicyWrite};
 
 use super::providers::{
     catalog_error, check_provider_replay_access, checked_thinking,
-    effective_space_default_model_id, load_deployment_catalog, require_provider_write_access,
+    effective_space_default_model_id, require_provider_write_access, try_load_deployment_catalog,
     with_primary_bot_offer,
 };
 use super::{
@@ -801,7 +801,7 @@ async fn record_provider(
     // exists: the Admin chooses a new default from the Model list instead.
     // A Deployment default counts even before the first Space Provider.
     let policy = context.store.quota_policy().await.map_err(store_error)?;
-    let deployment = load_deployment_catalog(context.delegated_models()).await;
+    let deployment = try_load_deployment_catalog(context.delegated_models()).await?;
     let has_default = context
         .state
         .read()
@@ -1519,7 +1519,7 @@ async fn edit_model(
         return existing_outcome(context.store, command_id, record).await;
     }
     let policy = context.store.quota_policy().await.map_err(store_error)?;
-    let deployment = load_deployment_catalog(context.delegated_models()).await;
+    let deployment = try_load_deployment_catalog(context.delegated_models()).await?;
     let (selected, provider_view, effective_default) = {
         let state = context
             .state

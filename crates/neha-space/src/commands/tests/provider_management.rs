@@ -11,6 +11,7 @@ use neha::surface::{
     Thinking, ThinkingOverride,
 };
 
+use super::super::providers::try_load_deployment_catalog;
 use super::super::{
     effective_space_default_model_id, model_default, model_list, model_set, provider_add,
     provider_edit, provider_list, provider_refresh,
@@ -844,4 +845,53 @@ async fn the_effective_default_skips_a_paused_local_and_a_withdrawn_deployment_c
         ..catalog
     };
     assert_eq!(effective(&withdrawn, Some(&unfunded)), None);
+}
+
+struct UnreadableCatalog;
+
+impl crate::server::DelegatedModels for UnreadableCatalog {
+    fn catalog(
+        &self,
+        _space_id: Id,
+    ) -> crate::server::BoxFuture<'_, Result<DeploymentModelCatalog, String>> {
+        Box::pin(async { Err("the hosting directory is unavailable".to_owned()) })
+    }
+
+    fn resolve_runtime(
+        &self,
+        _space_id: Id,
+        _model_id: Id,
+    ) -> crate::server::BoxFuture<'_, Result<Option<crate::server::DeploymentModelRuntime>, String>>
+    {
+        Box::pin(async { Ok(None) })
+    }
+
+    fn space_credit(
+        &self,
+        _space_id: Id,
+    ) -> crate::server::BoxFuture<'_, Result<Option<neha::surface::SpaceCreditSummary>, String>>
+    {
+        Box::pin(async { Ok(None) })
+    }
+
+    fn record_debit(
+        &self,
+        _debit: crate::server::DeploymentUsageDebit,
+    ) -> crate::server::BoxFuture<'_, Result<(), String>> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+#[tokio::test]
+async fn an_unreadable_deployment_catalog_refuses_a_write_that_may_move_the_default() {
+    let deployment: std::sync::Arc<dyn crate::server::DelegatedModels> =
+        std::sync::Arc::new(UnreadableCatalog);
+    let error = try_load_deployment_catalog(Some((Id::new(), &deployment)))
+        .await
+        .expect_err("the read failure surfaces");
+    assert_eq!(error.code(), ErrorCode::Unavailable);
+    assert!(
+        error.message().contains("try again"),
+        "the refusal is retryable: {error}"
+    );
 }

@@ -81,6 +81,23 @@ pub(super) fn check_provider_replay_access(
     Ok(())
 }
 
+/// Reads the Deployment's catalog for a write that must not guess.
+///
+/// A read failure is not "no hosted Models": a stale policy or a funded
+/// recommendation can only be checked against a real catalog, so writes that
+/// may move the default surface the failure and leave the record alone. Read
+/// commands use `load_deployment_catalog`, which degrades to the local view.
+pub(crate) async fn try_load_deployment_catalog(
+    deployment: Option<(Id, &Arc<dyn crate::server::DelegatedModels>)>,
+) -> Result<Option<DeploymentModelCatalog>, ApiError> {
+    let Some((space_id, delegated)) = deployment else {
+        return Ok(None);
+    };
+    delegated.catalog(space_id).await.map(Some).map_err(|_| {
+        ApiError::unavailable("the Deployment's hosted Models could not be read; try again")
+    })
+}
+
 /// Resolves the single effective Space default Model across Space and Deployment scopes.
 pub(crate) fn effective_space_default_model_id(
     state: &State,
@@ -407,7 +424,7 @@ pub(super) async fn provider_edit(
         ));
     }
     let policy = context.store.quota_policy().await.map_err(store_error)?;
-    let deployment = load_deployment_catalog(context.delegated_models()).await;
+    let deployment = try_load_deployment_catalog(context.delegated_models()).await?;
     let owner = {
         let state = context
             .state
@@ -683,7 +700,7 @@ pub(super) async fn model_default(
                 events: appended.events,
             }
         } else {
-            let deployment = load_deployment_catalog(context.delegated_models()).await;
+            let deployment = try_load_deployment_catalog(context.delegated_models()).await?;
             let selected = deployment
                 .as_ref()
                 .and_then(|catalog| catalog.models.iter().find(|view| view.id == model))
