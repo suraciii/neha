@@ -448,6 +448,34 @@ describe("Model pricing", () => {
     expect(onReset).not.toHaveBeenCalled();
   });
 
+  it("states an explicit zero cache rate the Admin typed", async () => {
+    const onSet = vi.fn(async () => true);
+    const priced = models.map((entry) =>
+      entry.id === "m3"
+        ? model("m3", "o3", "p1", { pricing: { input: 3_000_000, output: 15_000_000 } })
+        : entry,
+    );
+    const view = renderSection({ models: priced, onSet });
+    const card = view.container.querySelector<HTMLElement>(".provider-card");
+    if (!card) throw new Error("no Provider card");
+    fireEvent.click(within(card).getByRole("button", { name: /Models/ }));
+    flush();
+    fireEvent.click(within(card).getByRole("button", { name: "Configure o3" }));
+    flush();
+    const dialog = document.querySelector<HTMLElement>(".model-config");
+    if (!dialog) throw new Error("no configuration dialog");
+    flush(() => fireEvent.click(within(dialog).getByRole("button", { name: "Cache pricing" })));
+    const cacheRead = dialog.querySelector<HTMLInputElement>(
+      'input[name="model_pricing_cache_read"]',
+    );
+    if (!cacheRead) throw new Error("no cache rate");
+    flush(() => fireEvent.input(cacheRead, { target: { value: "0" } }));
+    flush(() => fireEvent.click(within(dialog).getByRole("button", { name: "Save changes" })));
+    await waitFor(() => expect(onSet).toHaveBeenCalled());
+    const overrides = (onSet.mock.calls[0] as unknown as [string, ModelOverrides])[1];
+    expect(overrides.pricing).toMatchObject({ input: 3_000_000, cache_read: 0 });
+  });
+
   it("keeps a price schedule's reasoning and long-context tiers", async () => {
     const onSet = vi.fn(async () => true);
     const priced = models.map((entry) =>

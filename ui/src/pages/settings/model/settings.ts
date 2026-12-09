@@ -432,10 +432,25 @@ export function createSettings(deps: SettingsDeps) {
       if (request !== providersRequest) return;
       setProvidersModels(providers, models);
       patch({ providersStatus: "ready" });
+      // The default thinking resolves against the default Model this read may
+      // have changed, so the summary card's level is read with it.
+      void refreshDefaultThinking();
     } catch {
       if (request !== providersRequest) return;
       // A failed read keeps the lists the page already shows.
       patch({ providersStatus: "error" });
+    }
+  }
+
+  // The level a Bot that follows the Space default runs at. A default Model
+  // change or a Provider refresh can move it; a failed read keeps the last
+  // answer and never makes the Model section look broken.
+  async function refreshDefaultThinking(): Promise<void> {
+    try {
+      const space = await commands.command<SpaceSettings>("space_settings");
+      patch({ defaultThinking: space.default_thinking ?? null });
+    } catch {
+      // The summary still names the Model when this optional read fails.
     }
   }
 

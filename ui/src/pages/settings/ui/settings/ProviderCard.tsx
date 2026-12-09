@@ -160,7 +160,7 @@ export default function ProviderCard(props: {
 
       <Show when={props.open}>
         <div class="provider-card__body">
-          <Show when={replacing()}>
+          <Show when={replacing() && props.maintain !== false}>
             <form
               class="provider-replace"
               onSubmit={(event) => {

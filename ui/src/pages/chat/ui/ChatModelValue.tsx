@@ -27,6 +27,10 @@ export default function ChatModelValue(props: {
   // Only the newest write may clear or restore the value: a slower earlier
   // answer must not overwrite the choice the reader made after it.
   let saveRequest = 0;
+  // The pair the record showed when the pending write started. A different
+  // pair arriving from another writer means that write lost the race; the
+  // composer shows what the record now holds instead of the stale pending one.
+  let base: { model: string; thinking: string } | null = null;
   // The value answers the press at once. The record's event may take a moment
   // to replace the Bot the page holds, so the chosen pair stands in until the
   // record agrees; a refused write puts the Bot's own value back.
@@ -36,8 +40,15 @@ export default function ChatModelValue(props: {
   createTrackedEffect(() => {
     const held = pending();
     if (!held) return;
-    if ((props.bot.model ?? "") === held.model && (props.bot.thinking ?? "") === held.thinking) {
+    const live = { model: props.bot.model ?? "", thinking: props.bot.thinking ?? "" };
+    if (live.model === held.model && live.thinking === held.thinking) {
       setPending(null);
+      base = null;
+      return;
+    }
+    if (base !== null && (live.model !== base.model || live.thinking !== base.thinking)) {
+      setPending(null);
+      base = null;
     }
   });
 
@@ -49,6 +60,11 @@ export default function ChatModelValue(props: {
 
   const gone = () =>
     current().model !== "" && !props.models.some((known) => known.id === current().model);
+
+  // The Space default thinking belongs to a Bot that follows the default
+  // Model. A Bot fixed to another Model runs at None when it states no level,
+  // so the default must not be shown for it.
+  const inheritedThinking = () => (current().model === "" ? (props.defaultThinking ?? null) : null);
 
   function value(): string {
     if (gone()) return props.bot.model_name ?? t("bot.model.unavailable");
@@ -64,13 +80,14 @@ export default function ChatModelValue(props: {
           props.models.find((known) => known.id === current().model)?.name ??
           props.bot.model_name ??
           current().model);
-    const level = current().thinking || props.defaultThinking || "";
+    const level = current().thinking || inheritedThinking() || "";
     return level === "" ? model : `${model} · ${t(`level.${level as ThinkingLevel}`)}`;
   }
 
   async function save(model: string, thinking: string) {
     if (props.busy || saving() || !owner()) return;
     const request = ++saveRequest;
+    base = current();
     setRefused(false);
     setPending({ model, thinking });
     setSaving(true);
@@ -122,7 +139,7 @@ export default function ChatModelValue(props: {
           model={current().model}
           modelName={props.bot.model_name ?? undefined}
           thinking={current().thinking}
-          defaultThinking={props.defaultThinking ?? null}
+          defaultThinking={inheritedThinking()}
           levels={levels()}
           busy={props.busy || saving()}
           onModel={pickModel}

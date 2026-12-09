@@ -1,4 +1,4 @@
-import { createSignal, Show } from "solid-js";
+import { createEffect, createSignal, Show } from "solid-js";
 import type { Model, ModelOverrideField, ModelOverrides } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { deprecated, metadataUnavailable } from "@/shared/lib/domain";
@@ -24,6 +24,14 @@ export default function ModelRow(props: {
   onDefault?: (model: string) => Promise<boolean>;
 }) {
   const [configuring, setConfiguring] = createSignal(false);
+  // An Admin who disables Personal Providers while this dialog is open takes
+  // the editor away with the permission that opened it.
+  createEffect(
+    () => props.configurable,
+    (configurable) => {
+      if (configurable === false) setConfiguring(false);
+    },
+  );
   const model = () => props.model;
   const name = () => model().display_name ?? model().name;
   return (

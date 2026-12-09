@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
-import { flush } from "solid-js";
+import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Account, Bot, CatalogVendor, Model, Provider } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
@@ -32,7 +32,11 @@ function model(id: string, name: string, options: { isDefault?: boolean } = {}):
   };
 }
 
-const models = [model("m1", "GPT-5"), model("m2", "GPT-4o", { isDefault: true })];
+const models = [
+  model("m1", "GPT-5"),
+  model("m2", "GPT-4o", { isDefault: true }),
+  model("m3", "o3"),
+];
 
 function bot(owner: string): Bot {
   return {
@@ -82,6 +86,55 @@ describe("the Chat's Model value", () => {
     await waitFor(() => expect(onModel).toHaveBeenCalledWith("m2", null));
     // The value answers before the record's event lands.
     await waitFor(() => expect(view.container.textContent).toContain("GPT-4o"));
+  });
+
+  it("does not apply the Space default level to a fixed Model", () => {
+    const fixed = { ...bot("u1"), thinking: null } as Bot;
+    const view = render(() => (
+      <ChatModelValue
+        account={account("u1")}
+        bot={fixed}
+        models={models}
+        providers={providers}
+        vendors={vendors}
+        defaultThinking="high"
+        busy={false}
+        onModel={async () => true}
+      />
+    ));
+    expect(view.container.textContent).toContain("GPT-5");
+    expect(view.container.textContent).not.toContain("High");
+  });
+
+  it("shows the record's value when another writer wins the race", async () => {
+    const [current, setCurrent] = createSignal(bot("u1"));
+    const onModel = vi.fn(() => new Promise<boolean>(() => {}));
+    const view = render(() => (
+      <ChatModelValue
+        account={account("u1")}
+        bot={current()}
+        models={models}
+        providers={providers}
+        vendors={vendors}
+        busy={false}
+        onModel={onModel}
+      />
+    ));
+    flush(() => fireEvent.click(view.getByRole("button", { name: /Model GPT-5/ })));
+    const picker = document.querySelector<HTMLElement>(".bot-model__picker");
+    if (!picker) throw new Error("picker did not open");
+    const row = [...picker.querySelectorAll<HTMLLabelElement>(".bot-model__row")].find(
+      (entry) => entry.querySelector(".bot-model__name")?.textContent === "GPT-4o",
+    );
+    if (!row) throw new Error("no GPT-4o row");
+    flush(() => fireEvent.click(row.querySelector('input[type="radio"]') as HTMLInputElement));
+    await waitFor(() => expect(onModel).toHaveBeenCalled());
+
+    // Another client writes o3 before this write answers.
+    setCurrent({ ...bot("u1"), model: "m3", thinking: null } as Bot);
+    flush();
+    expect(view.container.textContent).toContain("o3");
+    expect(view.container.textContent).not.toContain("GPT-4o");
   });
 
   it("names the level a following Bot runs at", () => {

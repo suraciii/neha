@@ -1,4 +1,12 @@
-import { createEffect, createMemo, createSignal, onSettled, Show, untrack } from "solid-js";
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  onCleanup,
+  onSettled,
+  Show,
+  untrack,
+} from "solid-js";
 import type {
   BoardView,
   Message,
@@ -452,17 +460,29 @@ export default function ChatView(props: ChatViewProps) {
   // Model value names it, so the reader sees the level without opening the
   // Bot panel. A failed read leaves the level out rather than guessing.
   const [spaceDefaultThinking, setSpaceDefaultThinking] = createSignal<ThinkingLevel | null>(null);
+  let thinkingRequest = 0;
   createEffect(
     () => props.models?.find((model) => model.is_default)?.id ?? "",
     () => {
+      const request = ++thinkingRequest;
+      // A new default Model makes the previous answer stale before the read
+      // starts; leaving it in place would name the wrong level meanwhile.
+      setSpaceDefaultThinking(null);
       if (typeof props.commands?.command !== "function") return;
       void Promise.resolve(props.commands.command<SpaceSettings>("space_settings"))
-        .then((answer) => setSpaceDefaultThinking(answer?.default_thinking ?? null))
+        .then((answer) => {
+          if (request === thinkingRequest) {
+            setSpaceDefaultThinking(answer?.default_thinking ?? null);
+          }
+        })
         .catch(() => {
-          // The value still names the Model when this optional read fails.
+          if (request === thinkingRequest) setSpaceDefaultThinking(null);
         });
     },
   );
+  onCleanup(() => {
+    thinkingRequest += 1;
+  });
 
   const activeModelScope = createMemo<ProviderScope | null>(() => {
     const bot = props.bot;

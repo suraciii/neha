@@ -52,16 +52,17 @@ function mappingLevels(override: ModelOverrides["thinking"] | undefined | null) 
 }
 
 function samePricing(left: ModelPricing | null | undefined, right: ModelPricing | null): boolean {
-  // An absent cache rate and an explicit zero charge the same; treating them
-  // as different made an untouched free Model save a new pricing override.
+  // Every part of the price schedule counts, including an absent cache rate
+  // against an explicit zero: only an untouched form is kept out of the write,
+  // which the form's own dirty check decides.
   const normal = (pricing: ModelPricing | null | undefined) =>
     pricing === null || pricing === undefined
       ? null
       : [
           pricing.input,
           pricing.output,
-          pricing.cache_read ?? 0,
-          pricing.cache_write ?? 0,
+          pricing.cache_read ?? null,
+          pricing.cache_write ?? null,
           pricing.reasoning ?? null,
           JSON.stringify(pricing.context_over_200k ?? null),
         ];
@@ -126,6 +127,21 @@ export default function ModelConfigDialog(props: ModelConfigDialogProps) {
   const [showCache, setShowCache] = createSignal(
     pricing()?.cache_read != null || pricing()?.cache_write != null,
   );
+  const initialFree = pricingIsFree(pricing());
+  const initialPriceInput = pricing() ? microUsdToInput(pricing()?.input) : "";
+  const initialPriceOutput = pricing() ? microUsdToInput(pricing()?.output) : "";
+  const initialCacheRead =
+    pricing()?.cache_read != null ? microUsdToInput(pricing()?.cache_read) : "";
+  const initialCacheWrite =
+    pricing()?.cache_write != null ? microUsdToInput(pricing()?.cache_write) : "";
+  // Pricing is a many-part value: a form the Admin never touched must not
+  // rewrite it, while editing any part states the whole schedule it builds.
+  const pricingDirty = () =>
+    free() !== initialFree ||
+    priceInput() !== initialPriceInput ||
+    priceOutput() !== initialPriceOutput ||
+    cacheRead() !== initialCacheRead ||
+    cacheWrite() !== initialCacheWrite;
 
   const numberValid = (value: string) => {
     const parsed = Number(value);
@@ -218,7 +234,7 @@ export default function ModelConfigDialog(props: ModelConfigDialogProps) {
         stated.thinking = thinkingOverrideFromRows(rows(), props.protocol);
       }
     }
-    if (!reset("pricing") && !pricingUnstated()) {
+    if (!reset("pricing") && pricingDirty() && !pricingUnstated()) {
       const built = buildPricing();
       if (built.ok && !samePricing(pricing(), built.pricing)) {
         stated.pricing = built.pricing;
