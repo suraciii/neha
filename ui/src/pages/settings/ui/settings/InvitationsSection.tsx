@@ -1,6 +1,13 @@
-import { For, Show } from "solid-js";
+import { createEffect, createSignal, For, Show } from "solid-js";
 import { QrCode } from "@/shared/account";
-import type { CreatedSpaceInvitation, SpaceInvitation } from "@/shared/api";
+import {
+  type Account,
+  api,
+  type CreatedSpaceInvitation,
+  type DeploymentConfig,
+  type RegistrationMode,
+  type SpaceInvitation,
+} from "@/shared/api";
 import { locale, t } from "@/shared/i18n";
 import { dayLabel, timeOfDay } from "@/shared/lib/format";
 import Icon from "@/shared/ui/Icon";
@@ -20,11 +27,14 @@ const statusKeys = {
 export default function InvitationsSection(
   props: SectionProps & {
     state: ReturnType<typeof createInvitationsSectionState>;
+    account?: Account;
+    isOperator?: boolean;
+    deployment?: DeploymentConfig | null;
     invitations: SpaceInvitation[];
     status: SettingsReadStatus;
     busy: boolean;
     onRefresh: () => Promise<void>;
-    onInvite: (label: string) => Promise<CreatedSpaceInvitation | null>;
+    onInvite: (label: string, maxUses?: number) => Promise<CreatedSpaceInvitation | null>;
     onRevokeInvitation: (invitation: string) => Promise<boolean>;
   },
 ) {
@@ -33,11 +43,53 @@ export default function InvitationsSection(
     setCreated,
     inviteLabel,
     setInviteLabel,
+    maxUses,
+    setMaxUses,
     copied,
     setCopied,
     armedRevoke,
     setArmedRevoke,
   } = props.state;
+  const [admissionMode, setAdmissionMode] = createSignal<RegistrationMode>("invite_only");
+  const [admissionLoaded, setAdmissionLoaded] = createSignal(false);
+  const [admissionBusy, setAdmissionBusy] = createSignal(false);
+  const [admissionError, setAdmissionError] = createSignal<string | null>(null);
+  const canManageAdmission = () =>
+    props.deployment?.address_mode === "single_origin" &&
+    (props.isOperator ?? props.account?.role === "owner");
+
+  createEffect(
+    () => props.shown && canManageAdmission(),
+    (active) => {
+      if (!active) return;
+      void api
+        .adminAdmission()
+        .then((settings) => {
+          setAdmissionMode(settings.registration_mode);
+          setAdmissionLoaded(true);
+        })
+        .catch(() => {
+          setAdmissionLoaded(false);
+        });
+    },
+  );
+
+  async function saveAdmission(next: RegistrationMode) {
+    if (admissionBusy()) return;
+    setAdmissionBusy(true);
+    setAdmissionError(null);
+    props.onNote(null);
+    try {
+      const updated = await api.updateAdminAdmission({ registration_mode: next });
+      setAdmissionMode(updated.registration_mode);
+      props.onNote("host.admin.admission.saved");
+    } catch {
+      setAdmissionError(t("error.generic"));
+    } finally {
+      setAdmissionBusy(false);
+    }
+  }
+
   const createdLink = () => {
     const answer = created();
     if (answer === null || typeof answer.url !== "string" || answer.url === "") return null;
@@ -49,10 +101,23 @@ export default function InvitationsSection(
       return null;
     return answer.url;
   };
+  const createdMemberNote = () => {
+    const cap = created()?.invitation.max_uses ?? 1;
+    if (cap === 0) return t("settings.people.invite.memberUnlimited");
+    if (cap > 1) return t("settings.people.invite.memberMulti", { max: cap });
+    return t("settings.people.invite.member");
+  };
   const localReach = () => reachesOnlyLocally(location.hostname);
   const expiry = (invitation: SpaceInvitation) => {
     const iso = new Date(Math.floor(invitation.expires_at / 1_000)).toISOString();
     return `${dayLabel(iso, locale())} · ${timeOfDay(iso)}`;
+  };
+  const usesLabel = (invitation: SpaceInvitation) => {
+    const cap = invitation.max_uses ?? 1;
+    const used = invitation.use_count ?? 0;
+    if (cap === 0) return t("settings.people.invite.usesUnlimited", { used });
+    if (cap > 1) return t("settings.people.invite.usesCount", { used, max: cap });
+    return null;
   };
 
   async function invite() {
@@ -60,7 +125,7 @@ export default function InvitationsSection(
     setCreated(null);
     setCopied(false);
     props.onNote(null);
-    const answer = await props.onInvite(inviteLabel().trim());
+    const answer = await props.onInvite(inviteLabel().trim(), maxUses());
     if (answer === null) return;
     setInviteLabel("");
     if (typeof answer.url !== "string" || answer.url === "") {
@@ -95,6 +160,35 @@ export default function InvitationsSection(
       <section class="settings-section">
         <h2 class="settings-section__title">{t("settings.section.invitations")}</h2>
         <p class="panel__note">{t("settings.invitations.hint")}</p>
+        <Show when={canManageAdmission() && admissionLoaded()}>
+          <div class="panel__form">
+            <h3 class="panel__subtitle">{t("host.admin.admission.title")}</h3>
+            <p class="panel__note">{t("host.admin.admission.hint")}</p>
+            <div class="panel__foot panel__foot--end">
+              <label class="field">
+                <span class="field__label">{t("host.admin.admission.mode")}</span>
+                <select
+                  class="input"
+                  value={admissionMode()}
+                  disabled={admissionBusy()}
+                  onChange={(event) =>
+                    void saveAdmission(event.currentTarget.value as RegistrationMode)
+                  }
+                >
+                  <option value="invite_only">{t("host.admin.admission.inviteOnly")}</option>
+                  <option value="open">{t("host.admin.admission.open")}</option>
+                </select>
+              </label>
+            </div>
+            <Show when={admissionError()}>
+              {(message) => (
+                <p class="form__error" role="alert">
+                  {message()}
+                </p>
+              )}
+            </Show>
+          </div>
+        </Show>
         <Show when={props.status === "error"}>
           <div class="panel__foot panel__foot--end">
             <p class="panel__note">{t("settings.read.error")}</p>
@@ -123,6 +217,9 @@ export default function InvitationsSection(
                       {invitation.label || t("settings.people.pending")}
                     </span>
                     <span class="row__meta">{t(statusKeys[invitation.status])}</span>
+                    <Show when={usesLabel(invitation)}>
+                      {(usage) => <span class="row__meta">{usage()}</span>}
+                    </Show>
                     <span class="row__meta">
                       {t("settings.people.pending.expires", { time: expiry(invitation) })}
                     </span>
@@ -157,7 +254,7 @@ export default function InvitationsSection(
                   <code class="invite__link mono">{link()}</code>
                 </div>
                 <p class="panel__note">{t("settings.people.invite.once")}</p>
-                <p class="panel__note">{t("settings.people.invite.member")}</p>
+                <p class="panel__note">{createdMemberNote()}</p>
                 <div class="invite__actions">
                   <button class="btn btn--primary" type="button" onClick={() => void copy()}>
                     <Icon name="copy" size="sm" />
@@ -181,6 +278,20 @@ export default function InvitationsSection(
               onInput={(event) => setInviteLabel(event.currentTarget.value)}
             />
             <span class="field__hint">{t("settings.people.invite.for.hint")}</span>
+          </label>
+          <label class="field">
+            <span class="field__label">{t("settings.people.invite.maxUses")}</span>
+            <select
+              class="input"
+              value={String(maxUses())}
+              disabled={props.busy}
+              onChange={(event) => setMaxUses(Number(event.currentTarget.value))}
+            >
+              <option value="1">{t("settings.people.invite.maxUses.one")}</option>
+              <option value="10">{t("settings.people.invite.maxUses.ten")}</option>
+              <option value="50">{t("settings.people.invite.maxUses.fifty")}</option>
+              <option value="0">{t("settings.people.invite.maxUses.unlimited")}</option>
+            </select>
           </label>
           <button
             class="btn btn--primary"

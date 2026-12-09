@@ -15,7 +15,7 @@ Owned by identity. Every Deployment's Control Plane owns Accounts, Host Sessions
 
 ## Accounts
 
-An Account has a display name, a picture, a password, and optional sign-in credentials. The Control Plane owns the Account record in every Deployment; a Space keeps no second Account authority.
+An Account has a display name, a picture, an optional password, and optional sign-in credentials. The Control Plane owns the Account record in every Deployment; a Space keeps no second Account authority.
 
 Every Hosted Deployment requires email as the Account's sign-in identifier. A mailer enables verification codes and password reset, but its absence does not make email optional. Email comparisons ignore case.
 
@@ -89,8 +89,30 @@ Every Deployment signs in through its Control Plane. The identifier is email in 
 | --- | --- |
 | Passkey | The authentication origin is secure HTTPS or a Local Space's loopback `.localhost` address |
 | Password | Every Deployment |
+| Email code | A Hosted Deployment with email delivery configured |
 | An external provider | An Admin has added one as a Plugin |
 | An Authenticator code | The User has added an Authenticator |
+
+## Registration and admission
+
+Every Deployment runs under a configured registration mode owned by its Control Plane: `invite_only` (the default) or `open`. An Operator MAY switch the registration mode at any time without restarting the Deployment, and MAY configure the default Space quota granted to self-registered Accounts in a multi-Space Deployment.
+
+In `invite_only` mode, the Control Plane refuses public self-registration and admits new Accounts only through an Account invitation or a Space invitation.
+
+In `open` mode, a new User MAY register directly from the Control Plane's sign-in page without an invitation:
+
+- In a Hosted Deployment with email delivery configured, a User MAY sign in or create an Account in one step using an Email code without a password. The display name defaults to the email's local part, and the email is verified on completion.
+- A User in that Deployment MAY also register with an email, Email code, optional display name, and password.
+- In a Hosted Deployment without email delivery, a User registers with an email, optional display name, and password.
+- In a Local Deployment, a User registers with a username, optional display name, and password.
+
+A self-registered Account in a single-Space Deployment joins the default Space as a Member immediately. A self-registered Account in a multi-Space Deployment receives the configured default Space quota; when that quota is at least one, registration creates a personal Space for the Account and opens it directly.
+
+On a Hosted Deployment with email delivery configured, an existing active Account MAY also sign in with a one-time Email code; if a confirmed Authenticator is present, it is still required afterward.
+
+A sign-in Email code request returns the same answer whether or not the email belongs to an Account, and sends no mail for an unknown address in `invite_only` mode.
+
+An Account created without a password MAY set its first password from the Account security page without supplying a current password.
 
 A User MAY add a passkey to their Account when the authentication origin supports it, and MAY name or rename their own passkey. The optional name is trimmed before storage.
 
@@ -132,11 +154,11 @@ Changing a password verifies the current password and ends the Account's other S
 
 ## Inviting
 
-Every Deployment offers Space invitations in the Space's Settings. The Space Owner or an Admin makes a link that admits exactly one Account as a Member; the link also appears as a QR code.
+Every Deployment offers Space invitations in the Space's Settings. The Space Owner or an Admin makes a link and QR code that admit one Account by default, or up to a configured use limit (including unlimited until expiry or revocation).
 
-A Space invitation expires after seven days, and a used or revoked Space invitation admits no one. The Control Plane shows the link only in the answer that creates it and stores only a hash of its secret.
+A Space invitation expires after seven days, and a fully used or revoked Space invitation admits no one. The Control Plane shows the link only in the answer that creates it and stores only a hash of its secret.
 
-The Space lists pending Space invitations with their expiry times, and an Admin revokes one there. A new Space invitation leaves every pending link in place.
+The Space lists pending Space invitations with their expiry times and use counts, and an Admin revokes one there. A new Space invitation leaves every pending link in place.
 
 An Admin MAY give a Space invitation a label of at most 64 printable characters that names who it is for. The list shows the label, and the link carries nothing of it.
 

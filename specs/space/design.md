@@ -51,7 +51,7 @@ One resolved `DeploymentPolicy` supplies each Deployment's `UxMode`, `AddressMod
 | `address_mode` | `AddressMode::SingleOrigin { default_address }` or `AddressMode::Subdomain { domain }` |
 | `security.require_email` | True for every Hosted Deployment and false for Local |
 | `security.allow_stdio_mcp` | Controls whether a Space starts a `stdio` MCP server |
-| `security.allow_private_endpoints` | Controls whether endpoint requests MAY reach private addresses |
+| `security.allow_private_endpoints` | Controls whether endpoint requests MAY reach private addresses; defaults to true for Local and single-Space, false for multi-Space, and MAY be overridden by `NEHA_ALLOW_PRIVATE_ENDPOINTS` |
 | `security.allow_process_master_key` | Always false; every Space owns one master key |
 | `max_spaces` | The Deployment's Space limit; single mode permits only its default Space |
 

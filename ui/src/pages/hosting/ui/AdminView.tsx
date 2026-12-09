@@ -1,7 +1,8 @@
 //! The administrator view: invitations, accounts, and Spaces.
 
 import type { JSX } from "@solidjs/web";
-import { For, Show } from "solid-js";
+import { createEffect, createSignal, For, Show } from "solid-js";
+import type { RegistrationMode } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import type { AdminBillingController } from "../model/adminBillingActions";
@@ -41,10 +42,30 @@ export interface AdminViewProps {
   restoreSpace: (value: AdminSpace) => Promise<void>;
   invitationControls: (space: boolean) => JSX.Element;
   billing: AdminBillingController;
+  registrationMode: RegistrationMode;
+  defaultSpaceQuota: number;
+  onSaveAdmission: (mode: RegistrationMode, defaultSpaceQuota: number) => Promise<void>;
 }
 
 export default function AdminView(props: AdminViewProps) {
   let adminTabsElement: HTMLDivElement | undefined;
+  const [draftMode, setDraftMode] = createSignal<RegistrationMode>(props.registrationMode);
+  const [draftQuota, setDraftQuota] = createSignal(String(props.defaultSpaceQuota));
+
+  createEffect(
+    () => [props.registrationMode, props.defaultSpaceQuota] as const,
+    ([mode, quota]) => {
+      setDraftMode(mode);
+      setDraftQuota(String(quota));
+    },
+  );
+
+  function submitAdmission(event: SubmitEvent) {
+    event.preventDefault();
+    const parsed = Number.parseInt(draftQuota(), 10);
+    const quota = Number.isFinite(parsed) && parsed >= 0 ? Math.min(parsed, 100) : 1;
+    void props.onSaveAdmission(draftMode(), quota);
+  }
 
   function keydown(event: KeyboardEvent) {
     const current = adminTabs.indexOf(props.adminTab);
@@ -107,6 +128,43 @@ export default function AdminView(props: AdminViewProps) {
           aria-labelledby="host-admin-tab-invitations"
           tabindex={0}
         >
+          <section class="host__section" aria-labelledby="host-admin-admission-title">
+            <h2 id="host-admin-admission-title">{t("host.admin.admission.title")}</h2>
+            <p class="host__muted">{t("host.admin.admission.hint")}</p>
+            <form class="form" onSubmit={submitAdmission}>
+              <label class="field">
+                <span class="field__label">{t("host.admin.admission.mode")}</span>
+                <select
+                  class="input"
+                  value={draftMode()}
+                  disabled={props.busy}
+                  onChange={(event) => setDraftMode(event.currentTarget.value as RegistrationMode)}
+                >
+                  <option value="invite_only">{t("host.admin.admission.inviteOnly")}</option>
+                  <option value="open">{t("host.admin.admission.open")}</option>
+                </select>
+              </label>
+              <Show when={draftMode() === "open"}>
+                <label class="field">
+                  <span class="field__label">{t("host.admin.admission.quota")}</span>
+                  <input
+                    class="input"
+                    type="number"
+                    min={0}
+                    max={100}
+                    value={draftQuota()}
+                    disabled={props.busy}
+                    onInput={(event) => setDraftQuota(event.currentTarget.value)}
+                  />
+                </label>
+              </Show>
+              <div class="host__billing-actions">
+                <button class="btn btn--primary" type="submit" disabled={props.busy}>
+                  {t("host.admin.admission.save")}
+                </button>
+              </div>
+            </form>
+          </section>
           <section class="host__section host__operator">
             <h2>{t("host.admin.invitations.title")}</h2>
             <p class="host__muted">{t("host.admin.invitations.hint")}</p>

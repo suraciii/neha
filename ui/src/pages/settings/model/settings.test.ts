@@ -141,7 +141,7 @@ describe("Space Settings requests", () => {
     const answer = await settings.createInvitation("Grace");
 
     expect(answer).toEqual(created);
-    expect(create).toHaveBeenCalledWith("Grace", expect.stringMatching(/^[0-9a-f-]{36}$/));
+    expect(create).toHaveBeenCalledWith("Grace", expect.stringMatching(/^[0-9a-f-]{36}$/), 1);
     expect(state.invitations).toEqual([invitation]);
   });
 

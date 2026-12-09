@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use neha::id::Id;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::home::Home;
@@ -96,6 +96,93 @@ impl DeploymentMode {
 
 /// The address one deployment gives its only Space when it hosts one.
 pub const DEFAULT_SPACE_ADDRESS: &str = "default";
+
+/// Who may register a new Account on a Deployment.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RegistrationMode {
+    /// Accounts are admitted only through invitations.
+    #[default]
+    InviteOnly,
+    /// Anyone may create an Account without an invitation.
+    Open,
+}
+
+impl RegistrationMode {
+    /// Parses a registration mode from its wire or configuration spelling.
+    pub fn parse(value: &str) -> Result<Self, ConfigError> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "invite_only" | "invite-only" => Ok(Self::InviteOnly),
+            "open" => Ok(Self::Open),
+            _ => Err(ConfigError::Invalid(
+                "NEHA_REGISTRATION_MODE must be \"invite_only\" or \"open\"".to_owned(),
+            )),
+        }
+    }
+
+    /// Reads `NEHA_REGISTRATION_MODE`; an unset value defaults to `invite_only`.
+    pub fn from_env() -> Result<Self, ConfigError> {
+        let Some(value) = std::env::var_os("NEHA_REGISTRATION_MODE") else {
+            return Ok(Self::default());
+        };
+        let value = value.to_str().ok_or_else(|| {
+            ConfigError::Invalid("NEHA_REGISTRATION_MODE is not UTF-8".to_owned())
+        })?;
+        Self::parse(value)
+    }
+
+    /// Returns the canonical wire spelling.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::InviteOnly => "invite_only",
+            Self::Open => "open",
+        }
+    }
+}
+
+/// Reads the optional `NEHA_DEFAULT_SPACE_QUOTA` environment default for open registration.
+pub fn default_space_quota_from_env() -> Result<Option<u32>, ConfigError> {
+    let Some(value) = std::env::var_os("NEHA_DEFAULT_SPACE_QUOTA") else {
+        return Ok(None);
+    };
+    let value = value
+        .to_str()
+        .ok_or_else(|| ConfigError::Invalid("NEHA_DEFAULT_SPACE_QUOTA is not UTF-8".to_owned()))?;
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    let quota = trimmed.parse::<u32>().map_err(|_| {
+        ConfigError::Invalid(
+            "NEHA_DEFAULT_SPACE_QUOTA must be an integer between 0 and 100".to_owned(),
+        )
+    })?;
+    if quota > 100 {
+        return Err(ConfigError::Invalid(
+            "NEHA_DEFAULT_SPACE_QUOTA must be an integer between 0 and 100".to_owned(),
+        ));
+    }
+    Ok(Some(quota))
+}
+
+/// Reads the optional `NEHA_ALLOW_PRIVATE_ENDPOINTS` override.
+pub fn private_endpoints_override_from_env() -> Result<Option<bool>, ConfigError> {
+    let Some(value) = std::env::var_os("NEHA_ALLOW_PRIVATE_ENDPOINTS") else {
+        return Ok(None);
+    };
+    let value = value.to_str().ok_or_else(|| {
+        ConfigError::Invalid("NEHA_ALLOW_PRIVATE_ENDPOINTS is not UTF-8".to_owned())
+    })?;
+    match value.trim().to_ascii_lowercase().as_str() {
+        "" => Ok(None),
+        "1" | "true" => Ok(Some(true)),
+        "0" | "false" => Ok(Some(false)),
+        _ => Err(ConfigError::Invalid(
+            "NEHA_ALLOW_PRIVATE_ENDPOINTS must be \"true\", \"false\", \"1\", or \"0\"".to_owned(),
+        )),
+    }
+}
 
 /// What a deployment's client surface offers.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -234,6 +321,15 @@ impl DeploymentPolicy {
             },
             max_spaces: Some(1),
         })
+    }
+
+    /// Applies an explicit private-endpoint override on top of the resolved defaults.
+    #[must_use]
+    pub fn with_private_endpoints(mut self, allow: Option<bool>) -> Self {
+        if let Some(allow) = allow {
+            self.security.allow_private_endpoints = allow;
+        }
+        self
     }
 }
 

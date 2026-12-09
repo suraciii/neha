@@ -151,6 +151,7 @@ impl Hosting {
                 drop(spaces);
                 if !single_default
                     && self.config.multi_space
+                    && (!self.verification_required() || owner.email_verified)
                     && let Err(error) = self.store.grant_initial_credit_once(owner.id, id).await
                 {
                     tracing::warn!(
@@ -206,6 +207,7 @@ impl Hosting {
         }
         self.store.activate_space(space.id).await?;
         if self.config.multi_space
+            && (!self.verification_required() || owner.email_verified)
             && let Err(error) = self
                 .store
                 .grant_initial_credit_once(owner.id, space.id)

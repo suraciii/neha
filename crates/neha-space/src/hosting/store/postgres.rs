@@ -104,6 +104,8 @@ impl HostSpaceInvitation {
                 .transpose()?,
             revoked_at: row.try_get("revoked_at")?,
             label: row.try_get("label")?,
+            max_uses: u32::try_from(row.try_get::<i64, _>("max_uses")?).unwrap_or(1),
+            use_count: u32::try_from(row.try_get::<i64, _>("use_count")?).unwrap_or(0),
         })
     }
 }
@@ -2165,9 +2167,10 @@ impl PostgresHostStore {
         space_id: Id,
         ttl: Duration,
         label: Option<&str>,
+        max_uses: u32,
     ) -> Result<(String, HostSpaceInvitation), HostError> {
         let (token, invitation) = self
-            .create_space_invitation_impl(created_by, space_id, ttl, label, None)
+            .create_space_invitation_impl(created_by, space_id, ttl, label, max_uses, None)
             .await?;
         Ok((
             token.ok_or(HostError::Invitation("the invitation was not created"))?,
@@ -2178,12 +2181,14 @@ impl PostgresHostStore {
     /// Creates one invitation for an explicit request id. A replay returns the
     /// stored row without its secret; without a request id every call is new.
     /// The Space row lock serializes retries across Host replicas.
+    #[allow(clippy::too_many_arguments)]
     pub async fn create_space_invitation_idempotent(
         &self,
         created_by: Id,
         space_id: Id,
         ttl: Duration,
         label: Option<&str>,
+        max_uses: u32,
         requested_id: Option<Id>,
         token_key: &[u8; 32],
     ) -> Result<(Option<String>, HostSpaceInvitation), HostError> {
@@ -2192,6 +2197,7 @@ impl PostgresHostStore {
             space_id,
             ttl,
             label,
+            max_uses,
             requested_id.map(|id| (id, token_key)),
         )
         .await
@@ -2203,9 +2209,11 @@ impl PostgresHostStore {
         space_id: Id,
         ttl: Duration,
         label: Option<&str>,
+        max_uses: u32,
         request: Option<(Id, &[u8; 32])>,
     ) -> Result<(Option<String>, HostSpaceInvitation), HostError> {
         let label = normalize_invitation_label(label)?;
+        let max_uses = super::validate_space_invitation_max_uses(max_uses)?;
         let now = Timestamp::now().as_microseconds();
         let mut transaction = self.pool.begin().await?;
         let space: Option<String> =
@@ -2239,6 +2247,7 @@ impl PostgresHostStore {
                 if invitation.space_id != space_id
                     || invitation.created_by != created_by
                     || invitation.label != label
+                    || invitation.max_uses != max_uses
                 {
                     return Err(HostError::Invitation(
                         "the request_id was used for a different invitation",
@@ -2261,8 +2270,9 @@ impl PostgresHostStore {
             .ok_or_else(|| HostError::Invitation("the invitation lifetime is too long"))?;
         pg_query(
             "INSERT INTO space_invitations \
-             (id, token_hash, space_id, created_by, created_at, expires_at, revoked_at, label) \
-             VALUES (?, ?, ?, ?, ?, ?, NULL, ?)",
+             (id, token_hash, space_id, created_by, created_at, expires_at, revoked_at, label, \
+              max_uses, use_count) \
+             VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, 0)",
         )
         .bind(id.to_string())
         .bind(token_hash.as_slice())
@@ -2271,6 +2281,7 @@ impl PostgresHostStore {
         .bind(now)
         .bind(expires_at)
         .bind(label.as_deref())
+        .bind(i64::from(max_uses))
         .execute(&mut *transaction)
         .await?;
         transaction.commit().await?;
@@ -2286,6 +2297,8 @@ impl PostgresHostStore {
                 used_by: None,
                 revoked_at: None,
                 label,
+                max_uses,
+                use_count: 0,
             },
         ))
     }
@@ -2316,6 +2329,8 @@ impl PostgresHostStore {
                     used_at: invitation.used_at,
                     revoked_at: invitation.revoked_at,
                     label: invitation.label,
+                    max_uses: invitation.max_uses,
+                    use_count: invitation.use_count,
                     status,
                 })
             })
@@ -2381,10 +2396,11 @@ impl PostgresHostStore {
         let now = Timestamp::now().as_microseconds();
         let row = pg_query(
             "SELECT i.id, i.space_id, i.created_by, i.created_at, i.expires_at, i.used_at, \
-                      i.used_by, i.revoked_at, i.label FROM space_invitations i \
+                      i.used_by, i.revoked_at, i.label, i.max_uses, i.use_count \
+             FROM space_invitations i \
              JOIN host_spaces s ON s.id = i.space_id AND s.status = 'active' \
              WHERE i.token_hash = ? AND i.used_at IS NULL AND i.revoked_at IS NULL \
-                   AND i.expires_at > ?",
+                   AND (i.max_uses = 0 OR i.use_count < i.max_uses) AND i.expires_at > ?",
         )
         .bind(token_hash.as_slice())
         .bind(now)
@@ -2454,7 +2470,7 @@ impl PostgresHostStore {
         let now = Timestamp::now().as_microseconds();
         let connection = &mut *transaction;
         let result = async {
-            let row = pg_query(&space_invitations_query("WHERE token_hash = ?"))
+            let row = pg_query(&space_invitations_query("WHERE token_hash = ? FOR UPDATE"))
                 .bind(token_hash.as_slice())
                 .fetch_optional(&mut *connection)
                 .await?
@@ -2485,7 +2501,7 @@ impl PostgresHostStore {
                 return Err(HostError::Invitation("the Account is no longer available"));
             }
             let member = space_membership_in(connection, invitation.space_id, account_id).await?;
-            if invitation.used_at.is_some() {
+            if invitation.is_exhausted() {
                 if invitation.used_by == Some(account_id) && member.is_some() {
                     return Ok((invitation, false));
                 }
@@ -2532,9 +2548,12 @@ impl PostgresHostStore {
             .execute(&mut *connection)
             .await?;
             let consumed = pg_query(
-                "UPDATE space_invitations SET used_at = ?, used_by = ? \
+                "UPDATE space_invitations \
+                 SET use_count = use_count + 1, \
+                     used_at = CASE WHEN max_uses > 0 AND use_count + 1 >= max_uses THEN ? ELSE used_at END, \
+                     used_by = CASE WHEN max_uses > 0 AND use_count + 1 >= max_uses THEN ? ELSE used_by END \
                  WHERE token_hash = ? AND used_at IS NULL AND revoked_at IS NULL \
-                       AND expires_at > ?",
+                       AND (max_uses = 0 OR use_count < max_uses) AND expires_at > ?",
             )
             .bind(now)
             .bind(account_id.to_string())
@@ -2547,8 +2566,11 @@ impl PostgresHostStore {
                     "the invitation is not valid or has expired",
                 ));
             }
-            invitation.used_at = Some(now);
-            invitation.used_by = Some(account_id);
+            invitation.use_count = invitation.use_count.saturating_add(1);
+            if invitation.max_uses > 0 && invitation.use_count >= invitation.max_uses {
+                invitation.used_at = Some(now);
+                invitation.used_by = Some(account_id);
+            }
             Ok((invitation, true))
         }
         .await;
@@ -2644,7 +2666,7 @@ impl PostgresHostStore {
         let now = Timestamp::now().as_microseconds();
         let connection = &mut *transaction;
         let result = async {
-            let row = pg_query(&space_invitations_query("WHERE token_hash = ?"))
+            let row = pg_query(&space_invitations_query("WHERE token_hash = ? FOR UPDATE"))
                 .bind(token_hash.as_slice())
                 .fetch_optional(&mut *connection)
                 .await?
@@ -2666,7 +2688,7 @@ impl PostgresHostStore {
             if space_status.is_none() {
                 return Err(HostError::Invitation("the Space is no longer available"));
             }
-            if invitation.used_at.is_some() || invitation.expires_at <= now {
+            if invitation.is_exhausted() || invitation.expires_at <= now {
                 return Err(HostError::Invitation(
                     "the invitation is not valid or has expired",
                 ));
@@ -2743,9 +2765,12 @@ impl PostgresHostStore {
             .execute(&mut *connection)
             .await?;
             let consumed = pg_query(
-                "UPDATE space_invitations SET used_at = ?, used_by = ? \
+                "UPDATE space_invitations \
+                 SET use_count = use_count + 1, \
+                     used_at = CASE WHEN max_uses > 0 AND use_count + 1 >= max_uses THEN ? ELSE used_at END, \
+                     used_by = CASE WHEN max_uses > 0 AND use_count + 1 >= max_uses THEN ? ELSE used_by END \
                  WHERE token_hash = ? AND used_at IS NULL AND revoked_at IS NULL \
-                       AND expires_at > ?",
+                       AND (max_uses = 0 OR use_count < max_uses) AND expires_at > ?",
             )
             .bind(now)
             .bind(id.to_string())
@@ -2806,6 +2831,227 @@ impl PostgresHostStore {
                 Err(error)
             }
         }
+    }
+
+    /// Creates an open-registration Account and its initial Host Session in one
+    /// atomic write transaction. When `email_otp` is provided, the Email code is
+    /// verified and spent inside the same transaction so any failure leaves it intact.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn create_open_account(
+        &self,
+        email: Option<&str>,
+        username: Option<&str>,
+        display_name: &str,
+        password_hash: &str,
+        space_quota: u32,
+        email_verified: bool,
+        session_hash: &[u8; 32],
+        client_kind: &str,
+        client_name: &str,
+        email_otp: Option<(&str, &str)>,
+    ) -> Result<(HostAccount, HostSession), HostError> {
+        let email = email.map(normalize_email).transpose()?;
+        let username = username.map(normalize_username).transpose()?;
+        if let Some(email) = email.as_deref() {
+            super::HostStore::validate_signup(email, display_name)?;
+        } else {
+            super::HostStore::validate_local_signup(
+                username.as_deref().unwrap_or_default(),
+                display_name,
+            )?;
+        }
+        let display_name = display_name.trim();
+        let id = Id::new();
+        let session_id = Id::new();
+        let mut transaction = self.pool.begin().await?;
+        let now = Timestamp::now().as_microseconds();
+        let connection = &mut *transaction;
+        let result = async {
+            if let Some(email) = &email {
+                let existing: Option<i64> =
+                    pg_query_scalar("SELECT 1 FROM host_accounts WHERE email = ?")
+                        .bind(email)
+                        .fetch_optional(&mut *connection)
+                        .await?;
+                if existing.is_some() {
+                    return Err(HostError::EmailTaken);
+                }
+            }
+            if let Some(username) = &username {
+                let existing: Option<i64> = pg_query_scalar(
+                    "SELECT 1 FROM host_accounts WHERE lower(username COLLATE \"C\") = ?",
+                )
+                .bind(username)
+                .fetch_optional(&mut *connection)
+                .await?;
+                if existing.is_some() {
+                    return Err(HostError::UsernameTaken);
+                }
+            }
+            if let Some((purpose, code)) = email_otp {
+                let Some(email) = email.as_deref() else {
+                    return Err(HostError::Invalid(
+                        "the email code is not valid or has expired".to_owned(),
+                    ));
+                };
+                if !verify_code_tx(&mut *connection, purpose, email, code, now).await? {
+                    return Err(HostError::Invalid(
+                        "the email code is not valid or has expired".to_owned(),
+                    ));
+                }
+            }
+            let inserted = pg_query(
+                "INSERT INTO host_accounts \
+                 (id, email, username, display_name, password_hash, is_operator, space_quota, \
+                  email_verified, created_at) \
+                 VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?)",
+            )
+            .bind(id.to_string())
+            .bind(email.as_deref())
+            .bind(username.as_deref())
+            .bind(display_name)
+            .bind(password_hash)
+            .bind(i64::from(space_quota))
+            .bind(i64::from(email_verified))
+            .bind(now)
+            .execute(&mut *connection)
+            .await;
+            match inserted {
+                Ok(_) => {}
+                Err(sqlx::Error::Database(error)) if error.is_unique_violation() => {
+                    return Err(if username.is_some() {
+                        HostError::UsernameTaken
+                    } else {
+                        HostError::EmailTaken
+                    });
+                }
+                Err(error) => return Err(error.into()),
+            }
+            pg_query(
+                "INSERT INTO host_sessions \
+                 (id, token_hash, account_id, kind, name, created_at, last_seen) \
+                 VALUES (?, ?, ?, ?, ?, ?, ?)",
+            )
+            .bind(session_id.to_string())
+            .bind(session_hash.as_slice())
+            .bind(id.to_string())
+            .bind(client_kind)
+            .bind(client_name)
+            .bind(now)
+            .bind(now)
+            .execute(&mut *connection)
+            .await?;
+
+            Ok((
+                HostAccount {
+                    id,
+                    email,
+                    username,
+                    email_verified,
+                    display_name: display_name.to_owned(),
+                    is_operator: false,
+                    space_quota,
+                    status: "active".to_owned(),
+                    created_at: now,
+                },
+                HostSession {
+                    id: session_id,
+                    account_id: id,
+                    kind: client_kind.to_owned(),
+                    name: client_name.to_owned(),
+                    passkey_id: None,
+                    created_at: now,
+                    last_seen: now,
+                },
+            ))
+        }
+        .await;
+        match result {
+            Ok(answer) => {
+                transaction.commit().await?;
+                Ok(answer)
+            }
+            Err(error) => {
+                let _ = transaction.rollback().await;
+                Err(error)
+            }
+        }
+    }
+
+    /// Adds an active Account as a Member of an active Space without an invitation.
+    pub async fn add_space_member(&self, space_id: Id, account_id: Id) -> Result<bool, HostError> {
+        let mut transaction = self.pool.begin().await?;
+        let now = Timestamp::now().as_microseconds();
+        let connection = &mut *transaction;
+        let result = async {
+            let space_status: Option<String> = pg_query_scalar(
+                "SELECT status FROM host_spaces WHERE id = ? AND status = 'active'",
+            )
+            .bind(space_id.to_string())
+            .fetch_optional(&mut *connection)
+            .await?;
+            if space_status.is_none() {
+                return Err(HostError::SpaceNotFound);
+            }
+            let account: Option<i64> =
+                pg_query_scalar("SELECT 1 FROM host_accounts WHERE id = ? AND status = 'active'")
+                    .bind(account_id.to_string())
+                    .fetch_optional(&mut *connection)
+                    .await?;
+            if account.is_none() {
+                return Err(HostError::AccountDisabled);
+            }
+            if space_membership_in(connection, space_id, account_id)
+                .await?
+                .is_some()
+            {
+                return Ok(false);
+            }
+            let previous: Option<(Option<i64>, Option<i64>)> = pg_query_as(
+                "SELECT left_at, cleanup_completed_at FROM space_members \
+                 WHERE space_id = ? AND account_id = ?",
+            )
+            .bind(space_id.to_string())
+            .bind(account_id.to_string())
+            .fetch_optional(&mut *connection)
+            .await?;
+            if previous.is_some_and(|(left_at, cleaned)| left_at.is_some() && cleaned.is_none()) {
+                return Err(HostError::MembershipCleanupPending);
+            }
+            pg_query(
+                "INSERT INTO space_members (space_id, account_id, role, created_at) \
+                 VALUES (?, ?, 'member', ?) \
+                 ON CONFLICT(space_id, account_id) DO UPDATE SET \
+                      role = 'member', created_at = excluded.created_at, \
+                      left_at = NULL, cleanup_completed_at = NULL",
+            )
+            .bind(space_id.to_string())
+            .bind(account_id.to_string())
+            .bind(now)
+            .execute(&mut *connection)
+            .await?;
+            Ok(true)
+        }
+        .await;
+        match result {
+            Ok(added) => {
+                transaction.commit().await?;
+                Ok(added)
+            }
+            Err(error) => {
+                let _ = transaction.rollback().await;
+                Err(error)
+            }
+        }
+    }
+
+    /// Marks an existing Account's email address as verified.
+    pub async fn mark_email_verified(&self, account_id: Id) -> Result<(), HostError> {
+        pg_query("UPDATE host_accounts SET email_verified = 1 WHERE id = ?")
+            .bind(account_id.to_string())
+            .execute(&self.pool)
+            .await?;
+        Ok(())
     }
 
     /// Returns the Space one address names.
@@ -3636,8 +3882,8 @@ const ACCOUNT_COLUMNS: &str = "id, email, username, display_name, password_hash,
 const SPACE_COLUMNS: &str = "id, address, name, owner_account_id, status, created_at, deleted_at";
 
 /// The columns every `HostSpaceInvitation` read expects.
-const SPACE_INVITATION_COLUMNS: &str =
-    "id, space_id, created_by, created_at, expires_at, used_at, used_by, revoked_at, label";
+const SPACE_INVITATION_COLUMNS: &str = "id, space_id, created_by, created_at, expires_at, \
+      used_at, used_by, revoked_at, label, max_uses, use_count";
 
 fn accounts_query(rest: &'static str) -> String {
     format!("SELECT {ACCOUNT_COLUMNS} FROM host_accounts {rest}")
@@ -4361,15 +4607,18 @@ impl HostBackend for PostgresHostStore {
         space_id: Id,
         ttl: Duration,
         label: Option<&'a str>,
+        max_uses: u32,
     ) -> BoxFuture<'a, Result<(String, HostSpaceInvitation), HostError>> {
-        Box::pin(self.create_space_invitation(created_by, space_id, ttl, label))
+        Box::pin(self.create_space_invitation(created_by, space_id, ttl, label, max_uses))
     }
+    #[allow(clippy::too_many_arguments)]
     fn create_space_invitation_idempotent<'a>(
         &'a self,
         created_by: Id,
         space_id: Id,
         ttl: Duration,
         label: Option<&'a str>,
+        max_uses: u32,
         requested_id: Option<Id>,
         token_key: &'a [u8; 32],
     ) -> BoxFuture<'a, Result<(Option<String>, HostSpaceInvitation), HostError>> {
@@ -4378,6 +4627,7 @@ impl HostBackend for PostgresHostStore {
             space_id,
             ttl,
             label,
+            max_uses,
             requested_id,
             token_key,
         ))
@@ -4462,6 +4712,43 @@ impl HostBackend for PostgresHostStore {
             password_hash,
             session_hash,
         ))
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn create_open_account<'a>(
+        &'a self,
+        email: Option<&'a str>,
+        username: Option<&'a str>,
+        display_name: &'a str,
+        password_hash: &'a str,
+        space_quota: u32,
+        email_verified: bool,
+        session_hash: &'a [u8; 32],
+        client_kind: &'a str,
+        client_name: &'a str,
+        email_otp: Option<(&'a str, &'a str)>,
+    ) -> BoxFuture<'a, Result<(HostAccount, HostSession), HostError>> {
+        Box::pin(self.create_open_account(
+            email,
+            username,
+            display_name,
+            password_hash,
+            space_quota,
+            email_verified,
+            session_hash,
+            client_kind,
+            client_name,
+            email_otp,
+        ))
+    }
+    fn add_space_member(
+        &self,
+        space_id: Id,
+        account_id: Id,
+    ) -> BoxFuture<'_, Result<bool, HostError>> {
+        Box::pin(self.add_space_member(space_id, account_id))
+    }
+    fn mark_email_verified(&self, account_id: Id) -> BoxFuture<'_, Result<(), HostError>> {
+        Box::pin(self.mark_email_verified(account_id))
     }
     fn space_by_address<'a>(
         &'a self,

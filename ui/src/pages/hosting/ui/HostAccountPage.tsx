@@ -186,7 +186,10 @@ export default function HostAccountPage(props: {
         onChangePassword={(current, next) =>
           write(
             () => api.changePassword(current, next),
-            () => void refreshSessions(),
+            () => {
+              void refreshSessions();
+              void refreshIdentity().catch(() => {});
+            },
           )
         }
         onNote={() => {}}

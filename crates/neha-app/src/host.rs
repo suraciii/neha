@@ -83,6 +83,15 @@ pub struct HostConfig {
     pub domain: String,
 }
 
+/// Deployment registration admission policy managed by an Operator.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct HostAdmissionSettings {
+    /// `invite_only` or `open`.
+    pub registration_mode: String,
+    /// Default Space quota granted to openly registered Accounts.
+    pub default_space_quota: u32,
+}
+
 /// One Account at the deployment root.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct HostAccount {
@@ -241,6 +250,10 @@ impl SpaceMember {
     }
 }
 
+fn default_one() -> u32 {
+    1
+}
+
 /// One Space invitation's secret-free Settings metadata.
 #[derive(Clone, Debug, Deserialize)]
 pub struct SpaceInvitation {
@@ -254,6 +267,12 @@ pub struct SpaceInvitation {
     pub status: String,
     /// The optional recipient note.
     pub label: Option<String>,
+    /// Maximum uses allowed (`0` means unlimited).
+    #[serde(default = "default_one")]
+    pub max_uses: u32,
+    /// Number of times this invitation has admitted an Account.
+    #[serde(default)]
+    pub use_count: u32,
 }
 
 /// One Space in the Operator's deployment directory.
@@ -1120,6 +1139,44 @@ pub async fn release_sealed_address(credential: &HostCredential, address: &str) 
         .context("the deployment could not be reached")?;
     accepted(response).await?;
     Ok(())
+}
+
+/// Reads the Deployment registration admission policy (Operator only).
+pub async fn admin_admission(credential: &HostCredential) -> Result<HostAdmissionSettings> {
+    let response = client()
+        .get(format!("{}/api/host/admin/admission", credential.url))
+        .bearer_auth(&credential.token)
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("the deployment could not be reached")?;
+    accepted(response)
+        .await?
+        .json()
+        .await
+        .context("the deployment did not answer with JSON")
+}
+
+/// Updates the Deployment registration admission policy (Operator only).
+pub async fn admin_update_admission(
+    credential: &HostCredential,
+    patch: &Value,
+) -> Result<HostAdmissionSettings> {
+    let origin = origin(&credential.url)?;
+    let response = client()
+        .patch(format!("{}/api/host/admin/admission", credential.url))
+        .header(ORIGIN, origin)
+        .bearer_auth(&credential.token)
+        .json(patch)
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("the deployment could not be reached")?;
+    accepted(response)
+        .await?
+        .json()
+        .await
+        .context("the deployment did not answer with JSON")
 }
 
 /// Lists Deployment hosted Providers and billing configuration (Operator only).
@@ -1994,11 +2051,12 @@ pub async fn space_members(credential: &Credential) -> Result<Vec<SpaceMember>> 
 pub async fn create_space_invitation(
     credential: &Credential,
     label: Option<&str>,
+    max_uses: u32,
 ) -> Result<(Option<String>, SpaceInvitation)> {
     let response = client()
         .post(format!("{}/api/space/invitations", credential.url))
         .bearer_auth(&credential.token)
-        .json(&serde_json::json!({"label": label}))
+        .json(&serde_json::json!({"label": label, "max_uses": max_uses}))
         .send()
         .await
         .map_err(reqwest::Error::without_url)

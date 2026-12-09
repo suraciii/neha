@@ -23,6 +23,8 @@ pub(super) async fn ensure_deployment_billing_schema(
             managed_models_paused INTEGER NOT NULL DEFAULT 0, \
             default_initial_credit_micro_usd INTEGER NOT NULL DEFAULT 0, \
             default_model_id TEXT, \
+            registration_mode TEXT, \
+            default_space_quota INTEGER, \
             updated_at INTEGER NOT NULL)",
         "CREATE TABLE IF NOT EXISTS host_providers (\
             id TEXT PRIMARY KEY, name TEXT NOT NULL, protocol TEXT NOT NULL, \
@@ -64,6 +66,39 @@ pub(super) async fn ensure_deployment_billing_schema(
          ON host_deployment_usage(created_at DESC)",
     ] {
         sqlx::query(statement).execute(&mut *connection).await?;
+    }
+    let config_columns: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM pragma_table_info('host_deployment_config')")
+            .fetch_all(&mut *connection)
+            .await?;
+    if !config_columns.iter().any(|col| col == "registration_mode") {
+        sqlx::query("ALTER TABLE host_deployment_config ADD COLUMN registration_mode TEXT")
+            .execute(&mut *connection)
+            .await?;
+    }
+    if !config_columns
+        .iter()
+        .any(|col| col == "default_space_quota")
+    {
+        sqlx::query("ALTER TABLE host_deployment_config ADD COLUMN default_space_quota INTEGER")
+            .execute(&mut *connection)
+            .await?;
+    }
+    let invite_columns: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM pragma_table_info('space_invitations')")
+            .fetch_all(&mut *connection)
+            .await?;
+    if !invite_columns.iter().any(|col| col == "max_uses") {
+        sqlx::query("ALTER TABLE space_invitations ADD COLUMN max_uses INTEGER NOT NULL DEFAULT 1")
+            .execute(&mut *connection)
+            .await?;
+    }
+    if !invite_columns.iter().any(|col| col == "use_count") {
+        sqlx::query(
+            "ALTER TABLE space_invitations ADD COLUMN use_count INTEGER NOT NULL DEFAULT 0",
+        )
+        .execute(&mut *connection)
+        .await?;
     }
     Ok(())
 }
@@ -158,7 +193,7 @@ impl SqliteHostStore {
     pub async fn deployment_config(&self) -> Result<HostDeploymentConfig, HostError> {
         let row = sqlx::query(
             "SELECT managed_models_paused, default_initial_credit_micro_usd, \
-                    default_model_id, updated_at \
+                    default_model_id, registration_mode, default_space_quota, updated_at \
              FROM host_deployment_config WHERE config_key = 'default'",
         )
         .fetch_optional(&self.pool)
@@ -167,6 +202,13 @@ impl SqliteHostStore {
             return Ok(HostDeploymentConfig::default());
         };
         let default_model_id: Option<String> = row.try_get("default_model_id")?;
+        let registration_mode: Option<String> = row.try_get("registration_mode")?;
+        let registration_mode = registration_mode
+            .as_deref()
+            .map(crate::config::RegistrationMode::parse)
+            .transpose()
+            .map_err(|error| HostError::Invalid(error.to_string()))?;
+        let default_space_quota: Option<i64> = row.try_get("default_space_quota")?;
         Ok(HostDeploymentConfig {
             managed_models_paused: row.try_get::<i64, _>("managed_models_paused")? != 0,
             default_initial_credit_micro_usd: u64::try_from(
@@ -174,6 +216,8 @@ impl SqliteHostStore {
             )
             .unwrap_or(0),
             default_model_id: default_model_id.map(parse_id_col).transpose()?,
+            registration_mode,
+            default_space_quota: default_space_quota.and_then(|value| u32::try_from(value).ok()),
             updated_at: row.try_get("updated_at")?,
         })
     }
@@ -185,17 +229,21 @@ impl SqliteHostStore {
         sqlx::query(
             "INSERT INTO host_deployment_config \
              (config_key, managed_models_paused, default_initial_credit_micro_usd, \
-              default_model_id, updated_at) \
-             VALUES ('default', ?, ?, ?, ?) \
+              default_model_id, registration_mode, default_space_quota, updated_at) \
+             VALUES ('default', ?, ?, ?, ?, ?, ?) \
              ON CONFLICT(config_key) DO UPDATE SET \
                 managed_models_paused = excluded.managed_models_paused, \
                 default_initial_credit_micro_usd = excluded.default_initial_credit_micro_usd, \
                 default_model_id = excluded.default_model_id, \
+                registration_mode = excluded.registration_mode, \
+                default_space_quota = excluded.default_space_quota, \
                 updated_at = excluded.updated_at",
         )
         .bind(i64::from(config.managed_models_paused))
         .bind(i64::try_from(config.default_initial_credit_micro_usd).unwrap_or(i64::MAX))
         .bind(config.default_model_id.map(|id| id.to_string()))
+        .bind(config.registration_mode.map(|mode| mode.as_str()))
+        .bind(config.default_space_quota.map(i64::from))
         .bind(config.updated_at)
         .execute(&self.pool)
         .await?;

@@ -1099,6 +1099,7 @@ async fn hosting_enforces_accounts_memberships_quota_and_retention<F: ContractFi
             space.id,
             Duration::from_secs(60),
             Some("For Member"),
+            1,
         )
         .await
         .unwrap();
@@ -1322,6 +1323,7 @@ async fn hosting_enforces_accounts_memberships_quota_and_retention<F: ContractFi
             transfer.id,
             Duration::from_secs(60),
             Some("retry"),
+            1,
             Some(requested),
             &[9; 32],
         )
@@ -1334,6 +1336,7 @@ async fn hosting_enforces_accounts_memberships_quota_and_retention<F: ContractFi
             transfer.id,
             Duration::from_secs(60),
             Some("retry"),
+            1,
             Some(requested),
             &[9; 32],
         )
@@ -1343,6 +1346,144 @@ async fn hosting_enforces_accounts_memberships_quota_and_retention<F: ContractFi
     assert_eq!(second_token, None);
     assert_eq!(first.id, requested);
     assert_eq!(first.id, second.id);
+
+    // Admission policy persistence, open account creation, email verification, and reusable Space invitations.
+    let mut cfg = fixture.host.deployment_config().await.unwrap();
+    cfg.registration_mode = Some(crate::config::RegistrationMode::Open);
+    cfg.default_space_quota = Some(2);
+    fixture.host.set_deployment_config(&cfg).await.unwrap();
+    let updated_cfg = fixture.host.deployment_config().await.unwrap();
+    assert_eq!(
+        updated_cfg.registration_mode,
+        Some(crate::config::RegistrationMode::Open)
+    );
+    assert_eq!(updated_cfg.default_space_quota, Some(2));
+
+    let (open_a, _sess_a) = fixture
+        .host
+        .create_open_account(
+            Some("open-a@example.com"),
+            None,
+            "Open A",
+            "",
+            2,
+            true,
+            &[211; 32],
+            "browser",
+            "Chrome",
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(open_a.email_verified);
+    assert_eq!(open_a.space_quota, 2);
+
+    let (open_b, _sess_b) = fixture
+        .host
+        .create_open_account(
+            Some("open-b@example.com"),
+            None,
+            "Open B",
+            "hashed",
+            1,
+            false,
+            &[212; 32],
+            "browser",
+            "Safari",
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(!open_b.email_verified);
+    fixture.host.mark_email_verified(open_b.id).await.unwrap();
+    assert!(
+        fixture
+            .host
+            .account(open_b.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .email_verified
+    );
+
+    let (reusable_token, reusable) = fixture
+        .host
+        .create_space_invitation(
+            member.id,
+            transfer.id,
+            Duration::from_secs(60),
+            Some("cohort"),
+            2,
+        )
+        .await
+        .unwrap();
+    assert_eq!(reusable.max_uses, 2);
+    assert_eq!(reusable.use_count, 0);
+
+    let (after_one, joined_a) = fixture
+        .host
+        .accept_space_invitation(&reusable_token, open_a.id)
+        .await
+        .unwrap();
+    assert!(joined_a);
+    assert_eq!(after_one.use_count, 1);
+    assert!(after_one.used_at.is_none());
+
+    // Re-accepting by an existing member does not increment use_count.
+    let (after_repeat, joined_repeat) = fixture
+        .host
+        .accept_space_invitation(&reusable_token, open_a.id)
+        .await
+        .unwrap();
+    assert!(!joined_repeat);
+    assert_eq!(after_repeat.use_count, 1);
+
+    let (after_two, joined_b) = fixture
+        .host
+        .accept_space_invitation(&reusable_token, open_b.id)
+        .await
+        .unwrap();
+    assert!(joined_b);
+    assert_eq!(after_two.use_count, 2);
+    assert!(after_two.used_at.is_some());
+
+    let (open_c, _sess_c) = fixture
+        .host
+        .create_open_account(
+            Some("open-c@example.com"),
+            None,
+            "Open C",
+            "",
+            0,
+            true,
+            &[213; 32],
+            "browser",
+            "Firefox",
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        fixture
+            .host
+            .accept_space_invitation(&reusable_token, open_c.id)
+            .await,
+        Err(HostError::Invitation(_))
+    ));
+    assert!(
+        fixture
+            .host
+            .add_space_member(transfer.id, open_c.id)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !fixture
+            .host
+            .add_space_member(transfer.id, open_c.id)
+            .await
+            .unwrap()
+    );
 }
 
 /// The cursors one seeded history keeps for its assertions.

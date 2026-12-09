@@ -79,6 +79,27 @@ impl Hosting {
         }
     }
 
+    /// Reserves one non-refunding per-IP slot for open Account registration.
+    pub(super) async fn reserve_open_register(&self, source: IpAddr) -> Result<(), HostingError> {
+        let source_key = format!("ip:{source}");
+        let reserved = self
+            .auth_state
+            .reserve_rate(
+                "hosting-register",
+                &source_key,
+                15 * 60,
+                20,
+                10_000,
+                auth_state::unix_micros_now(),
+            )
+            .await
+            .map_err(|error| HostingError::Message(error.to_string()))?;
+        if !reserved.allowed {
+            return Err(HostingError::RateLimited);
+        }
+        Ok(())
+    }
+
     /// Reserves the same Account and source budgets used by password login.
     pub(super) async fn reserve_login_attempt(
         &self,

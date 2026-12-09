@@ -70,6 +70,22 @@ pub fn build_schema_version() -> i64 {
 /// How long a logically deleted Space remains restorable on disk.
 pub const DELETED_SPACE_RETENTION: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
+/// The default number of Accounts one Space invitation admits.
+pub const DEFAULT_SPACE_INVITATION_MAX_USES: u32 = 1;
+
+/// The largest finite use cap a Space invitation accepts (`0` means unlimited).
+pub const MAX_SPACE_INVITATION_MAX_USES: u32 = 10_000;
+
+/// Validates a Space invitation use limit (`0` = unlimited, `1..=10_000` = finite).
+pub fn validate_space_invitation_max_uses(max_uses: u32) -> Result<u32, HostError> {
+    if max_uses > MAX_SPACE_INVITATION_MAX_USES {
+        return Err(HostError::Invalid(format!(
+            "max_uses must be 0 (unlimited) or at most {MAX_SPACE_INVITATION_MAX_USES}"
+        )));
+    }
+    Ok(max_uses)
+}
+
 /// The Space, inviter, expiry, and email-verification requirement of one token.
 pub type SpaceInvitationLookup = (Id, Id, i64, bool);
 
@@ -168,7 +184,7 @@ pub enum HostError {
     InsufficientCredit,
 }
 
-/// Global Deployment hosted-Model billing configuration.
+/// Global Deployment hosted-Model billing and admission configuration.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct HostDeploymentConfig {
     /// Global emergency pause for all Deployment hosted Models.
@@ -177,6 +193,10 @@ pub struct HostDeploymentConfig {
     pub default_initial_credit_micro_usd: u64,
     /// Operator's recommended default Deployment Model, if set.
     pub default_model_id: Option<Id>,
+    /// Operator override for who may self-register (`None` follows environment default).
+    pub registration_mode: Option<crate::config::RegistrationMode>,
+    /// Operator override for the Space quota granted to self-registered Accounts.
+    pub default_space_quota: Option<u32>,
     /// Last update timestamp in Unix microseconds.
     pub updated_at: i64,
 }
@@ -451,6 +471,10 @@ pub struct HostSpaceInvitation {
     pub revoked_at: Option<i64>,
     /// The optional human-readable note carried beside the invitation.
     pub label: Option<String>,
+    /// Maximum distinct Accounts this invitation may admit (`0` = unlimited).
+    pub max_uses: u32,
+    /// How many Accounts have consumed this invitation so far.
+    pub use_count: u32,
 }
 
 /// The lifecycle of one Space invitation.
@@ -484,15 +508,25 @@ pub struct HostSpaceInvitationSummary {
     pub revoked_at: Option<i64>,
     /// The optional human-readable note carried beside the invitation.
     pub label: Option<String>,
+    /// Maximum distinct Accounts this invitation may admit (`0` = unlimited).
+    pub max_uses: u32,
+    /// How many Accounts have consumed this invitation so far.
+    pub use_count: u32,
     /// The invitation's current lifecycle.
     pub status: SpaceInvitationStatus,
 }
 
 impl HostSpaceInvitation {
+    /// Returns whether this invitation has reached its use cap.
+    #[must_use]
+    pub fn is_exhausted(&self) -> bool {
+        self.used_at.is_some() || (self.max_uses > 0 && self.use_count >= self.max_uses)
+    }
+
     pub(crate) fn status(&self, now: i64) -> SpaceInvitationStatus {
         if self.revoked_at.is_some() {
             SpaceInvitationStatus::Revoked
-        } else if self.used_at.is_some() {
+        } else if self.is_exhausted() {
             SpaceInvitationStatus::Used
         } else if self.expires_at <= now {
             SpaceInvitationStatus::Expired
@@ -932,15 +966,18 @@ pub trait HostBackend: Send + Sync {
         space_id: Id,
         ttl: Duration,
         label: Option<&'a str>,
+        max_uses: u32,
     ) -> BoxFuture<'a, Result<(String, HostSpaceInvitation), HostError>>;
     /// Creates an invitation for an explicit request id, or returns its
     /// redacted stored answer when that request is replayed.
+    #[allow(clippy::too_many_arguments)]
     fn create_space_invitation_idempotent<'a>(
         &'a self,
         created_by: Id,
         space_id: Id,
         ttl: Duration,
         label: Option<&'a str>,
+        max_uses: u32,
         requested_id: Option<Id>,
         token_key: &'a [u8; 32],
     ) -> BoxFuture<'a, Result<(Option<String>, HostSpaceInvitation), HostError>>;
@@ -994,6 +1031,29 @@ pub trait HostBackend: Send + Sync {
         password_hash: &'a str,
         session_hash: &'a [u8; 32],
     ) -> BoxFuture<'a, Result<(HostAccount, HostSession, Id), HostError>>;
+    /// Creates an open-registration Account and its initial Host Session in one transaction.
+    #[allow(clippy::too_many_arguments)]
+    fn create_open_account<'a>(
+        &'a self,
+        email: Option<&'a str>,
+        username: Option<&'a str>,
+        display_name: &'a str,
+        password_hash: &'a str,
+        space_quota: u32,
+        email_verified: bool,
+        session_hash: &'a [u8; 32],
+        client_kind: &'a str,
+        client_name: &'a str,
+        email_otp: Option<(&'a str, &'a str)>,
+    ) -> BoxFuture<'a, Result<(HostAccount, HostSession), HostError>>;
+    /// Adds an active Account as a Member of an active Space without an invitation.
+    fn add_space_member(
+        &self,
+        space_id: Id,
+        account_id: Id,
+    ) -> BoxFuture<'_, Result<bool, HostError>>;
+    /// Marks an existing Account's email address as verified.
+    fn mark_email_verified(&self, account_id: Id) -> BoxFuture<'_, Result<(), HostError>>;
     fn space_by_address<'a>(
         &'a self,
         address: &'a str,
