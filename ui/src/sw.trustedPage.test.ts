@@ -9,11 +9,12 @@ import { runInNewContext } from "node:vm";
 import { describe, expect, it, vi } from "vitest";
 
 const ORIGIN = "https://space.example.com";
-const SHELL = "neha-shell-v7";
+const SHELL = "neha-shell-v8";
 const CACHED_SHELL = "<!doctype html><p>last good shell</p>";
 // Pages the server owns: the Host router, the static launcher entries, and the
 // auth handoff. The Host route ignores every trailing slash.
 const SERVER_PAGES = [
+  "/account",
   "/host.html",
   "/host.html/",
   "/admin",
@@ -21,12 +22,15 @@ const SERVER_PAGES = [
   "/admin//",
   "/admin?test=1",
   "/device",
+  "/invite",
   "/login",
+  "/register",
   "/setup",
   "/space-invite",
   "/spaces.html",
   "/desktop.html",
   "/reset",
+  "/your-spaces",
   "/__auth?code=one-time",
 ];
 
@@ -184,7 +188,7 @@ describe("the installed shell worker's Control-Plane entries", () => {
       );
       if (seeded) await seed(worker);
 
-      const response = await navigate(worker, seeded ? "/invite" : "/");
+      const response = await navigate(worker, seeded ? "/chats" : "/");
       const cached = await worker.cacheFor(SHELL).match("/");
       if (seeded) {
         // The cached Space shell answers, and the Host body must not replace it.
@@ -204,7 +208,7 @@ describe("the installed shell worker's Control-Plane entries", () => {
     const worker = fakeWorker(async () => page("<p>network shell</p>"));
     await seed(worker);
 
-    const response = await navigate(worker, "/invite");
+    const response = await navigate(worker, "/chats");
     expect(await response.text()).toBe(CACHED_SHELL);
   });
 

@@ -6,7 +6,8 @@
  * served from the cache first, and a stable name revalidates.
  */
 
-const SHELL = "neha-shell-v7";
+const SHELL = "neha-shell-v8";
+let retiredForHostRoot = false;
 
 // Web Push payloads carry what happened, not a sentence: the device picks the
 // words for its own language. The page's locale is not available here.
@@ -44,6 +45,29 @@ function notificationBody(kind, title, actor) {
     return language === "zh" ? `${name} 在 ${group} 提到了你` : `${name} mentioned you in ${group}`;
   }
   return COPY[language][kind] || "";
+}
+
+// A Host root page belongs to a multi-Space Control Plane origin rather than a
+// Space shell. When an origin switches from single-Space to multi-Space, any
+// previously installed Space worker must clear its cached Space shells and
+// unregister instead of failing updates and trapping browsers on stale HTML.
+async function isHostRoot(response) {
+  if (!response.ok) return false;
+  const type = response.headers.get("content-type") || "";
+  if (!type.toLowerCase().includes("text/html")) return false;
+  const html = await response.clone().text();
+  return (
+    html.includes('class="host-page"') &&
+    html.includes('id="root"') &&
+    /<script[^>]+src="[^"]*\/assets\/host[^"]*\.(?:js|mjs)"/i.test(html)
+  );
+}
+
+async function clearShellCaches() {
+  const names = await caches.keys();
+  await Promise.all(
+    names.filter((name) => name.startsWith("neha-shell-")).map((name) => caches.delete(name)),
+  );
 }
 
 // A shell is a successful HTML page that carries the app's entry point. A
@@ -122,6 +146,11 @@ async function networkFirst(request) {
 async function refreshShell(request) {
   try {
     const response = await fetch(request);
+    if (new URL(request.url, location.origin).pathname === "/" && (await isHostRoot(response))) {
+      await clearShellCaches();
+      await self.registration.unregister?.();
+      return;
+    }
     if (await isShell(response)) {
       try {
         await publishShell(response);
@@ -150,6 +179,12 @@ self.addEventListener("install", (event) => {
       const cache = await caches.open(SHELL);
       // A failed update must not activate and delete the last working cache.
       const page = await fetch("/", { cache: "no-cache" });
+      if (await isHostRoot(page)) {
+        retiredForHostRoot = true;
+        await clearShellCaches();
+        await self.skipWaiting();
+        return;
+      }
       if (!(await isShell(page))) {
         throw new Error("the Space did not serve the shell");
       }
@@ -176,6 +211,11 @@ self.addEventListener("install", (event) => {
 self.addEventListener("activate", (event) => {
   event.waitUntil(
     (async () => {
+      if (retiredForHostRoot) {
+        await clearShellCaches();
+        await self.registration.unregister?.();
+        return;
+      }
       // Activation runs only after a successful install, but a worker with no
       // published shell must never delete the last working cache.
       const cache = await caches.open(SHELL);
@@ -196,15 +236,19 @@ self.addEventListener("activate", (event) => {
 // cached shell must never stand in for one. They also normalize trailing
 // slashes the way the Host route does (every trailing slash is ignored).
 const SERVER_PAGES = new Set([
+  "/account",
   "/admin",
   "/desktop.html",
   "/device",
   "/host.html",
+  "/invite",
   "/login",
+  "/register",
   "/reset",
   "/setup",
   "/space-invite",
   "/spaces.html",
+  "/your-spaces",
 ]);
 
 function serverOwned(pathname) {

@@ -2507,6 +2507,7 @@ const en = {
 
   "auth.identifier.email": "Email",
   "auth.identifier.username": "Username",
+  "auth.identifier.any": "Email or username",
   "auth.displayName": "Display name",
   "auth.setup.title": "Set up this Space",
   "auth.setup.token": "Setup token",
@@ -2580,6 +2581,7 @@ const en = {
   "auth.register.displayName": "Display name (optional)",
   "auth.register.action": "Create account",
   "auth.register.closed": "Open registration is closed. Join with an invitation link.",
+  "auth.register.exists": "That email or username is already registered. Sign in instead.",
   "settings.account.password.setTitle": "Set a password",
   "settings.account.password.setHint":
     "Add a password so you can also sign in without an email code.",
@@ -5014,6 +5016,7 @@ const zh: Record<MessageKey, string> = {
 
   "auth.identifier.email": "邮箱",
   "auth.identifier.username": "用户名",
+  "auth.identifier.any": "邮箱或用户名",
   "auth.displayName": "显示名称",
   "auth.setup.title": "设置这个 Space",
   "auth.setup.token": "设置令牌",
@@ -5083,6 +5086,7 @@ const zh: Record<MessageKey, string> = {
   "auth.register.displayName": "显示名称（可选）",
   "auth.register.action": "创建账号",
   "auth.register.closed": "当前未开放注册，请通过邀请链接加入。",
+  "auth.register.exists": "该邮箱或用户名已注册，请直接登录。",
   "settings.account.password.setTitle": "设置密码",
   "settings.account.password.setHint": "添加密码后，你也可以不通过邮箱验证码直接登录。",
   "settings.account.password.setAction": "设置密码",

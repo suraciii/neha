@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { api, type DeploymentConfig } from "@/shared/api";
+import { ApiError, api, type DeploymentConfig } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import { browserLocation } from "@/shared/lib/navigation";
 import LoginView from "./LoginView";
@@ -122,5 +122,35 @@ describe("LoginView admission and Email OTP", () => {
       }),
     );
     await waitFor(() => expect(onAuthed).toHaveBeenCalledOnce());
+  });
+
+  it("explains duplicate email or username during open registration and avoids Username fallback when config is null", async () => {
+    const nullView = render(() => <LoginView config={null} onAuthed={() => {}} />);
+    expect(nullView.getByLabelText("Email or username")).toBeTruthy();
+    cleanup();
+
+    const openConfig: DeploymentConfig = {
+      ...baseConfig,
+      registration_mode: "open",
+    };
+    vi.spyOn(api, "registerOpen").mockRejectedValueOnce(
+      new ApiError(403, "forbidden", "that email is already registered"),
+    );
+
+    const view = render(() => <LoginView config={openConfig} onAuthed={() => {}} />);
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Create an account" })));
+    flush(() =>
+      fireEvent.input(view.getByLabelText("Email"), { target: { value: "ada@example.test" } }),
+    );
+    flush(() =>
+      fireEvent.input(view.getByLabelText("Password"), {
+        target: { value: "correct horse battery" },
+      }),
+    );
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Create account" })));
+
+    await waitFor(() =>
+      expect(view.getByRole("alert").textContent).toContain("already registered"),
+    );
   });
 });

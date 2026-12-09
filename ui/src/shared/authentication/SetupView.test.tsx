@@ -183,4 +183,49 @@ describe("one-step setup", () => {
     expect(view.getByRole("alert").textContent).not.toContain("setup-secret");
     expect(view.container.textContent).not.toContain("bad token");
   });
+
+  it("shows a token input on a bare single-Space setup URL without a fragment", async () => {
+    history.replaceState({}, "", "/setup");
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        answer({ ...account, email: "ada@example.test", username: null, email_verified: false }),
+      );
+    const onAuthed = vi.fn();
+    const view = render(() => (
+      <SetupView
+        config={{ ...config, ux_mode: "single", require_email: true }}
+        token=""
+        onAuthed={onAuthed}
+      />
+    ));
+
+    expect(view.getByLabelText("Setup token")).toBeTruthy();
+    flush(() =>
+      fireEvent.input(view.getByLabelText("Setup token"), { target: { value: "pasted-token" } }),
+    );
+    flush(() =>
+      fireEvent.input(view.getByLabelText("Email"), { target: { value: "ada@example.test" } }),
+    );
+    flush(() => fireEvent.input(view.getByLabelText("Display name"), { target: { value: "Ada" } }));
+    flush(() =>
+      fireEvent.input(view.container.querySelector('input[name="password"]')!, {
+        target: { value: "correct horse battery" },
+      }),
+    );
+    flush(() => fireEvent.submit(view.container.querySelector("form")!));
+
+    await waitFor(() => expect(onAuthed).toHaveBeenCalledOnce());
+    expect(fetchSpy).toHaveBeenCalledWith(
+      "/api/host/setup",
+      expect.objectContaining({
+        body: JSON.stringify({
+          token: "pasted-token",
+          email: "ada@example.test",
+          display_name: "Ada",
+          password: "correct horse battery",
+        }),
+      }),
+    );
+  });
 });

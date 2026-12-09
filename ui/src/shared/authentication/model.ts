@@ -41,6 +41,9 @@ export function entryError(reason: unknown, context: EntryMode): string {
     if (reason.code === "challenge_expired") return t("auth.totp.timeout");
     if (reason.code === "rate_limited") return t("error.rate");
     if (reason.code === "account_exists") return t("auth.spaceInvite.accountExists");
+    if (context === "register" && reason.status === 403 && reason.code === "forbidden") {
+      return t("auth.register.exists");
+    }
     if (reason.code === "registration_closed") return t("auth.register.closed");
     if (reason.code === "name_taken") return t("auth.spaceInvite.nameTaken");
     if (reason.code === "invalid_email_code") return t("auth.verification.invalid");
@@ -82,9 +85,8 @@ export function openAnswer(url: string): void {
 }
 
 export function identifierLabel(config: DeploymentConfig | null): string {
-  return config?.require_email === true
-    ? t("auth.identifier.email")
-    : t("auth.identifier.username");
+  if (config === null) return t("auth.identifier.any");
+  return config.require_email === true ? t("auth.identifier.email") : t("auth.identifier.username");
 }
 
 export function accountLabel(account: HostAccount): string {
