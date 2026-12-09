@@ -388,6 +388,356 @@ async fn a_worker_watch_reports_its_phases_before_the_picture() {
     running.shutdown().await;
 }
 
+// A Local first start downloads the Worker image in the background: the watch
+// names that wait and then proceeds when the image lands instead of ending at
+// the ordinary attach limit.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_worker_watch_reports_the_image_pull_then_proceeds() {
+    // The fake Supervisor's modes: hold the pull, fail it, or accept.
+    const PULL_DONE: u16 = 2;
+
+    let PullingSupervisor {
+        url,
+        tokens,
+        mode,
+        task,
+        ..
+    } = pulling_worker_supervisor().await;
+    let (_dir, running, invite, tokens, supervisor_task) =
+        worker_running_with_supervisor(url, tokens, task).await;
+    let (mut socket, owner) = admin(&running, &invite).await;
+    let (bot, _chat, computer) = hosted_bot(&mut socket).await;
+
+    // The watch starts while the image is still downloading.
+    let mut viewer = open_viewer(&running, bot, &owner).await;
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(5), next_viewer_phase(&mut viewer))
+            .await
+            .expect("the watch announces the wake first"),
+        "waking"
+    );
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(5), next_viewer_phase(&mut viewer))
+            .await
+            .expect("the watch names the image download"),
+        "pulling_image"
+    );
+
+    // The image lands and the manager's next pass creates the Worker; the
+    // watch continues into the desktop start instead of timing out.
+    mode.store(PULL_DONE, std::sync::atomic::Ordering::SeqCst);
+    let mut worker = connect_worker_with_screen(&running, &tokens, computer, Some(true)).await;
+    let asked = tokio::time::timeout(Duration::from_secs(5), next_host_frame(&mut worker))
+        .await
+        .expect("the screen request follows the completed pull");
+    assert!(matches!(asked, HostFrame::ScreenOpen { .. }));
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(5), next_viewer_phase(&mut viewer))
+            .await
+            .expect("the watch reports the desktop start after the pull"),
+        "starting_desktop"
+    );
+
+    worker.close(None).await.ok();
+    viewer.close(None).await.ok();
+    socket.close(None).await.unwrap();
+    supervisor_task.abort();
+    running.shutdown().await;
+}
+
+// A pull that fails ends the watch at once with a clear code, instead of
+// leaving the viewer to the ten-minute budget a healthy pull is given.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_image_pull_ends_the_watch() {
+    // The fake Supervisor's modes: hold the pull, fail it, or accept.
+    const PULL_FAILED: u16 = 1;
+
+    let PullingSupervisor {
+        url,
+        tokens,
+        mode,
+        task,
+        ..
+    } = pulling_worker_supervisor().await;
+    let (_dir, running, invite, _tokens, supervisor_task) =
+        worker_running_with_supervisor(url, tokens, task).await;
+    let (mut socket, owner) = admin(&running, &invite).await;
+    let (bot, _chat, _computer) = hosted_bot(&mut socket).await;
+
+    let mut viewer = open_viewer(&running, bot, &owner).await;
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(5), next_viewer_phase(&mut viewer))
+            .await
+            .expect("the watch announces the wake first"),
+        "waking"
+    );
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(5), next_viewer_phase(&mut viewer))
+            .await
+            .expect("the watch names the image download"),
+        "pulling_image"
+    );
+
+    mode.store(PULL_FAILED, std::sync::atomic::Ordering::SeqCst);
+    let told = tokio::time::timeout(Duration::from_secs(5), next_viewer_text(&mut viewer))
+        .await
+        .expect("the failed pull ends the watch instead of waiting out the budget");
+    assert_eq!(
+        told,
+        json!({
+            "error": "the computer runtime image could not be downloaded",
+            "code": "image_pull_failed",
+        })
+    );
+
+    viewer.close(None).await.ok();
+    socket.close(None).await.unwrap();
+    supervisor_task.abort();
+    running.shutdown().await;
+}
+
+// A pull failure recorded before a watch opens is a cached answer, not this
+// watch's answer: the next create attempt may already be pulling again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cached_pull_failure_does_not_end_a_new_watch() {
+    // Fail the first create, then hold the next one until the test releases
+    // it; no new failure can land after the watch opens.
+    const FAIL_THEN_HOLD: u16 = 5;
+
+    let PullingSupervisor {
+        url,
+        tokens,
+        mode,
+        create_held,
+        release_create,
+        task,
+    } = pulling_worker_supervisor().await;
+    mode.store(FAIL_THEN_HOLD, std::sync::atomic::Ordering::SeqCst);
+    let (_dir, running, invite, tokens, supervisor_task) =
+        worker_running_with_supervisor(url, tokens, task).await;
+    let (mut socket, owner) = admin(&running, &invite).await;
+    let (bot, _chat, computer) = hosted_bot(&mut socket).await;
+    wait_for_worker_requests(&tokens, computer, 1).await;
+
+    // Acknowledge the failed attempt so its record is cached before the watch.
+    let server = neha_space::test_support::server::server_for_test(&running);
+    let worker =
+        neha_space::test_support::server::worker_runtime(&server).expect("the Space runs workers");
+    drop(worker.lock_lifecycle_for_test(computer).await);
+
+    let mut viewer = open_viewer(&running, bot, &owner).await;
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(5), next_viewer_phase(&mut viewer))
+            .await
+            .expect("the watch announces the wake first"),
+        "waking"
+    );
+
+    // The next attempt is held. The cached failure must not end the new watch
+    // while that fresh answer is pending.
+    tokio::time::timeout(Duration::from_secs(5), create_held.notified())
+        .await
+        .expect("the manager never retried the create");
+    assert!(
+        tokio::time::timeout(Duration::from_millis(500), next_viewer_text(&mut viewer))
+            .await
+            .is_err(),
+        "a pull failure recorded before the watch ended it"
+    );
+
+    // The Supervisor accepts; the watch waits for the channel instead of
+    // dying on the cached failure.
+    release_create.notify_one();
+    let mut device = connect_worker_with_screen(&running, &tokens, computer, Some(true)).await;
+    let asked = tokio::time::timeout(Duration::from_secs(5), next_host_frame(&mut device))
+        .await
+        .expect("the screen request follows the connected channel");
+    assert!(matches!(asked, HostFrame::ScreenOpen { .. }));
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(5), next_viewer_phase(&mut viewer))
+            .await
+            .expect("the watch reports the desktop start"),
+        "starting_desktop"
+    );
+
+    device.close(None).await.ok();
+    viewer.close(None).await.ok();
+    socket.close(None).await.unwrap();
+    supervisor_task.abort();
+    running.shutdown().await;
+}
+
+// A pre-link viewer that floods the socket is ended instead of retaining an
+// unbounded payload while it waits.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_viewer_flooding_the_pre_link_queue_is_ended() {
+    let PullingSupervisor {
+        url, tokens, task, ..
+    } = pulling_worker_supervisor().await;
+    let (_dir, running, invite, _tokens, supervisor_task) =
+        worker_running_with_supervisor(url, tokens, task).await;
+    let (mut socket, owner) = admin(&running, &invite).await;
+    let (bot, _chat, _computer) = hosted_bot(&mut socket).await;
+
+    let mut viewer = open_viewer(&running, bot, &owner).await;
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(5), next_viewer_phase(&mut viewer))
+            .await
+            .expect("the watch announces the wake first"),
+        "waking"
+    );
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(5), next_viewer_phase(&mut viewer))
+            .await
+            .expect("the watch names the image download"),
+        "pulling_image"
+    );
+
+    // Three 100 KiB payloads cross the 256 KiB pre-link budget while each one
+    // alone fits; the wait ends and the watch is told the Computer is offline.
+    for _ in 0..3 {
+        viewer
+            .send(Message::Binary(vec![0_u8; 100 * 1024].into()))
+            .await
+            .unwrap();
+    }
+    let told = tokio::time::timeout(Duration::from_secs(5), next_viewer_text(&mut viewer))
+        .await
+        .expect("the oversized pre-link queue ends the wait");
+    assert_eq!(
+        told,
+        json!({"error": "the Computer is offline", "code": "offline"})
+    );
+
+    viewer.close(None).await.ok();
+    socket.close(None).await.unwrap();
+    supervisor_task.abort();
+    running.shutdown().await;
+}
+
+/// Waits until the fake Supervisor recorded `count` create requests for one
+/// Computer.
+async fn wait_for_worker_requests(tokens: &WorkerTokens, computer: Id, count: usize) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while tokens
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(seen, _)| *seen == computer)
+        .count()
+        < count
+    {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the Space never asked its Supervisor to create {computer}"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+// An ordinary create failure (a Cluster conflict, a timeout) is not a failed
+// image download: the watch must not end with `image_pull_failed`, and it
+// proceeds normally once the Computer's channel comes up.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_ordinary_create_failure_does_not_end_the_watch_as_an_image_pull() {
+    // The fake Supervisor's modes: hold the pull, fail it, accept, or answer
+    // an ordinary create failure with no image code.
+    const CLUSTER_ERROR: u16 = 3;
+
+    let PullingSupervisor {
+        url,
+        tokens,
+        mode,
+        task,
+        ..
+    } = pulling_worker_supervisor().await;
+    let (_dir, running, invite, tokens, supervisor_task) =
+        worker_running_with_supervisor(url, tokens, task).await;
+    mode.store(CLUSTER_ERROR, std::sync::atomic::Ordering::SeqCst);
+    let (mut socket, owner) = admin(&running, &invite).await;
+    let (bot, _chat, computer) = hosted_bot(&mut socket).await;
+
+    let mut viewer = open_viewer(&running, bot, &owner).await;
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(5), next_viewer_phase(&mut viewer))
+            .await
+            .expect("the watch announces the wake first"),
+        "waking"
+    );
+    // No image phase and no image-pull failure: the ordinary error leaves the
+    // watch waiting for the ordinary offline outcome.
+    assert!(
+        tokio::time::timeout(Duration::from_secs(2), next_viewer_text(&mut viewer))
+            .await
+            .is_err(),
+        "an ordinary create failure ended the watch as an image pull failure"
+    );
+
+    // The Computer's channel comes up, and the watch continues normally.
+    let mut worker = connect_worker_with_screen(&running, &tokens, computer, Some(true)).await;
+    let asked = tokio::time::timeout(Duration::from_secs(5), next_host_frame(&mut worker))
+        .await
+        .expect("the screen request follows the connected channel");
+    assert!(matches!(asked, HostFrame::ScreenOpen { .. }));
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(5), next_viewer_phase(&mut viewer))
+            .await
+            .expect("the watch reports the desktop start"),
+        "starting_desktop"
+    );
+
+    worker.close(None).await.ok();
+    viewer.close(None).await.ok();
+    socket.close(None).await.unwrap();
+    supervisor_task.abort();
+    running.shutdown().await;
+}
+
+// Closing the only viewer during an image pull ends the watch at once, so the
+// Computer stops counting a closed panel as demand.
+#[tokio::test(flavor = "multi_thread")]
+async fn closing_a_viewer_during_an_image_pull_releases_its_demand() {
+    let PullingSupervisor {
+        url, tokens, task, ..
+    } = pulling_worker_supervisor().await;
+    let (_dir, running, invite, _tokens, supervisor_task) =
+        worker_running_with_supervisor(url, tokens, task).await;
+    let (mut socket, owner) = admin(&running, &invite).await;
+    let (bot, _chat, _computer) = hosted_bot(&mut socket).await;
+
+    let mut viewer = open_viewer(&running, bot, &owner).await;
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(5), next_viewer_phase(&mut viewer))
+            .await
+            .expect("the watch announces the wake first"),
+        "waking"
+    );
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(5), next_viewer_phase(&mut viewer))
+            .await
+            .expect("the watch names the image download"),
+        "pulling_image"
+    );
+    assert!(
+        !running.test_fields().screens.watched_bots().is_empty(),
+        "the open viewer is demand for its Computer"
+    );
+
+    viewer.close(None).await.ok();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while !running.test_fields().screens.watched_bots().is_empty() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "closing the viewer left its watch counting as demand"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    socket.close(None).await.unwrap();
+    supervisor_task.abort();
+    running.shutdown().await;
+}
+
 // A Computer that reconnects is told which screens a User still holds, so a
 // screen stays paused until the User is done and its desktop is kept up.
 #[tokio::test]

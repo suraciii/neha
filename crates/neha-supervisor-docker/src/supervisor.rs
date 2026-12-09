@@ -10,12 +10,13 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
+use std::time::{Duration, Instant};
 
 use neha::cluster::valid_identifier;
 use serde_json::Value;
 use tokio::sync::{
     Mutex as AsyncMutex, OwnedMutexGuard, OwnedRwLockReadGuard, OwnedRwLockWriteGuard,
-    RwLock as AsyncRwLock,
+    RwLock as AsyncRwLock, watch,
 };
 
 use crate::bridge::LocalSpace;
@@ -30,6 +31,14 @@ use crate::worker::{
     space_volume_filters, space_worker_filters, volume_name,
 };
 use crate::workspace;
+
+/// How long a failed Worker image pull is reported instead of retried.
+///
+/// The Space retries a create on its own interval, so a pull that just failed
+/// must not start again on every pass. Thirty seconds keeps the readable
+/// failure in front of a waiting viewer while a transient registry failure can
+/// heal.
+const IMAGE_PULL_FAILURE_COOLDOWN: Duration = Duration::from_secs(30);
 
 /// The reset state the Supervisor reports for one Computer.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -70,6 +79,52 @@ impl Default for ResetEntry {
             generation: 0,
         }
     }
+}
+
+/// What this process knows about one Worker image's background pull.
+#[derive(Clone, Debug)]
+enum ImagePull {
+    /// One background task is pulling the image.
+    Pulling {
+        /// When the pull started, for the operator's log.
+        started: Instant,
+    },
+    /// The pull finished and the engine answered with the image it holds.
+    ///
+    /// No id is kept: the next request inspects the image anyway, and that
+    /// inspect is what the create names. The record only distinguishes "a pull
+    /// just completed" from an absent image that was never pulled.
+    Ready,
+    /// The pull failed; a create reports this until the cooldown ends.
+    Failed {
+        /// The readable failure Docker or the image inspect gave.
+        message: String,
+        /// When the pull failed, for the retry cooldown.
+        at: Instant,
+    },
+}
+
+/// What a Local create learned about the Worker image before deciding.
+#[derive(Debug)]
+enum LocalImage {
+    /// The engine holds the image; the create names this id.
+    Present(String),
+    /// The engine could not be inspected for another reason. A stopped Worker
+    /// whose drift check still matches is reused as before; a create that
+    /// needs the image reports this.
+    Unreadable(Error),
+}
+
+/// The engine's image answer for one create's drift comparison.
+#[derive(Clone, Copy, Debug)]
+enum ImageObservation<'a> {
+    /// A Local create resolved the image once; compare against this id.
+    Present(&'a str),
+    /// The inspect was attempted and failed; the image axis is not actionable
+    /// drift, exactly as before.
+    Unreadable,
+    /// Nothing was observed yet; the drift check inspects the tag itself.
+    Unresolved,
 }
 
 /// The Supervisor settings that do not depend on one request.
@@ -187,6 +242,17 @@ pub struct Supervisor {
     settings: Settings,
     locks: Locks,
     resets: Mutex<HashMap<ComputerKey, ResetEntry>>,
+    /// One background pull per Worker image, shared by every Computer.
+    image_pulls: Arc<AsyncMutex<HashMap<String, ImagePull>>>,
+    /// One serialization gate per image reference: an inspect and the registry
+    /// decision it drives are one step, so a create can never read a stale
+    /// absence after the pull published Ready, and the pull task publishes
+    /// under the same gate.
+    image_locks: Mutex<HashMap<String, Arc<AsyncMutex<()>>>>,
+    /// The pull tasks a graceful shutdown cancels.
+    image_pull_tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
+    /// Tells in-flight pulls to stop before the process exits.
+    image_pull_shutdown: watch::Sender<bool>,
     registration: Arc<RwLock<Option<LocalSpace>>>,
     last_epoch: AtomicU64,
     #[cfg(all(test, unix))]
@@ -216,6 +282,10 @@ impl Supervisor {
             settings,
             locks: Locks::default(),
             resets: Mutex::new(HashMap::new()),
+            image_pulls: Arc::new(AsyncMutex::new(HashMap::new())),
+            image_locks: Mutex::new(HashMap::new()),
+            image_pull_tasks: Mutex::new(Vec::new()),
+            image_pull_shutdown: watch::channel(false).0,
             registration,
             last_epoch: AtomicU64::new(0),
             #[cfg(all(test, unix))]
@@ -289,6 +359,31 @@ impl Supervisor {
         self.last_epoch.load(Ordering::Relaxed)
     }
 
+    /// Cancels every in-flight Worker image pull.
+    ///
+    /// A first pull of the Worker image can take minutes and holds no
+    /// per-Computer lock, so nothing else would stop it when the Supervisor
+    /// shuts down. Startup calls this after both listeners drain and before it
+    /// stops Local Workers; the tasks are aborted so a pull hung on Docker's
+    /// stream cannot outlive the process.
+    pub async fn shutdown(&self) {
+        let _ = self.image_pull_shutdown.send(true);
+        let tasks: Vec<tokio::task::JoinHandle<()>> = {
+            let mut tasks = self
+                .image_pull_tasks
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            std::mem::take(&mut *tasks)
+        };
+        for task in &tasks {
+            task.abort();
+        }
+        for task in tasks {
+            let _ = task.await;
+        }
+        self.image_pulls.lock().await.clear();
+    }
+
     /// Ensures the Computer's Worker exists and returns its container id.
     pub async fn ensure_worker(&self, request: CreateWorker<'_>) -> Result<String, Error> {
         let _operation = self.locks.computer(request.space_id, request.computer)?;
@@ -320,12 +415,60 @@ impl Supervisor {
         let existing = self
             .find_worker_info(request.computer, request.space_id)
             .await?;
+        // A running Worker is never replaced, so it needs no local image: it
+        // keeps serving whatever image it was created from. Resolving the
+        // image first would fail a create for a Worker that needs nothing and
+        // could start a pull no container is waiting for.
+        if let Some(existing) = &existing
+            && worker_running(existing)
+        {
+            if self.settings.mode == RuntimeMode::Standalone {
+                self.prepare_standalone_workspace(
+                    request.workspace,
+                    request.space_id,
+                    request.computer,
+                )
+                .await?;
+            }
+            return container_id(existing);
+        }
+        // In Local mode a missing Worker image is pulled by a background task.
+        // A pull of the 1.83 GB image takes far longer than the Space's HTTP
+        // timeout, so the create answers `503 image_pulling` and never creates,
+        // removes, or replaces anything while the pull runs.
+        let local_pull = self.settings.mode == RuntimeMode::Local && self.settings.pull_missing;
+        // An unreadable inspect cannot prove the image is missing. A stopped
+        // Worker whose drift check still matches is reused exactly as before;
+        // a create that needs the image reports the failure. The plan keeps
+        // the reference until the create, so the drift check compares the same
+        // tag it always did and only the create names the id.
+        let mut unreadable_image = None;
+        let pulled_image_id = if local_pull {
+            match self.local_image_id(&plan.config.image).await {
+                Ok(LocalImage::Present(image_id)) => Some(image_id),
+                Ok(LocalImage::Unreadable(error)) => {
+                    if existing.is_none() {
+                        return Err(error);
+                    }
+                    unreadable_image = Some(error);
+                    None
+                }
+                Err(error) => return Err(error),
+            }
+        } else {
+            None
+        };
         // The Worker the plan replaces, once a stopped Worker with drift was
-        // found. A running Worker is left alone (see below).
+        // found. A running Worker was already answered above.
         let mut replaced = None;
         if let Some(existing) = &existing {
             let id = container_id(existing)?;
-            if !self.worker_drift(existing, &plan).await || worker_running(existing) {
+            let observation = match (&pulled_image_id, unreadable_image.is_some()) {
+                (Some(image_id), _) => ImageObservation::Present(image_id),
+                (None, true) => ImageObservation::Unreadable,
+                (None, false) => ImageObservation::Unresolved,
+            };
+            if !self.worker_drift(existing, &plan, observation).await {
                 if self.settings.mode == RuntimeMode::Standalone {
                     self.prepare_standalone_workspace(
                         request.workspace,
@@ -336,13 +479,22 @@ impl Supervisor {
                 }
                 return Ok(id);
             }
+            if let Some(error) = unreadable_image {
+                // The Worker needs replacing, and an unreadable image means
+                // the replacement cannot be verified.
+                return Err(error);
+            }
             replaced = Some(id);
         }
         // Pull missing images before creating any Workspace volume/directory or
         // removing a stopped Worker, so a failed pull leaves nothing behind.
-        if self.settings.pull_missing {
+        // A Local Supervisor pulled in the background above; only Standalone
+        // deployments that opted into pulling wait here.
+        if self.settings.pull_missing && !local_pull {
             let image = self.ensure_image(&plan.config.image).await?;
             plan.config.image = image;
+        } else if let Some(image_id) = pulled_image_id {
+            plan.config.image = image_id;
         }
         // Prepare the Workspace BEFORE removing a stopped drifted container so
         // a foreign volume or symlinked Workspace refuses without deleting the
@@ -973,22 +1125,172 @@ impl Supervisor {
         }
     }
 
+    /// Reads what a Local create can do with the Worker image, starting one
+    /// background pull when the image is absent.
+    ///
+    /// The Space's Supervisor client gives up after ten seconds; a first pull
+    /// of the Worker image takes minutes. A pull therefore never runs under
+    /// the per-Computer lock: the request that finds the image missing starts
+    /// one process-wide pull (shared by every Computer that needs that image)
+    /// and answers `503` with [`Error::ImagePulling`]. Later requests reuse the
+    /// pull and answer the same way until the image is present or the pull
+    /// fails. A present image's id, not the tag, is what the create names,
+    /// exactly as the synchronous path does. An inspect that fails for another
+    /// reason is neither absence nor presence, so it starts no pull.
+    ///
+    /// The inspect and the registry transition it drives run under one
+    /// per-image gate. Without that, a slow inspect could observe the image
+    /// missing while the pull task published Ready, and then turn a successful
+    /// pull into a reported failure; the same gate also keeps a create from
+    /// removing a Pulling slot a live task still owns.
+    async fn local_image_id(&self, image: &str) -> Result<LocalImage, Error> {
+        let reference =
+            ImageReference::parse(image).map_err(|error| Error::BadRequest(error.to_string()))?;
+        let key = reference.inspect_name();
+        let decision = self.image_lock(&key);
+        let decision_guard = decision.lock().await;
+        match inspect_image(self.docker.as_ref(), &reference).await {
+            Ok(Some(image_id)) => {
+                // A create that sees the image needs only its id. The registry
+                // slot belongs to the pull task that started it: rewriting or
+                // removing it here could let a later absent inspect start a
+                // second task for the same key while the first is still
+                // streaming.
+                return Ok(LocalImage::Present(image_id));
+            }
+            Err(error) => {
+                // An unreadable inspect is not proof that the image is
+                // missing, so it starts no pull. While one is already running
+                // the create still waits for it.
+                let pulling = matches!(
+                    self.image_pulls.lock().await.get(&key),
+                    Some(ImagePull::Pulling { .. })
+                );
+                return if pulling {
+                    Err(Error::ImagePulling)
+                } else {
+                    Ok(LocalImage::Unreadable(error))
+                };
+            }
+            Ok(None) => {}
+        }
+        let mut pulls = self.image_pulls.lock().await;
+        match pulls.get(&key).cloned() {
+            Some(ImagePull::Pulling { started }) => {
+                tracing::debug!(
+                    target: "neha::supervisor",
+                    event = "supervisor.image.pulling",
+                    image = %key,
+                    elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                    "the Worker image is already being pulled"
+                );
+                return Err(Error::ImagePulling);
+            }
+            Some(ImagePull::Failed { message, at })
+                if at.elapsed() < IMAGE_PULL_FAILURE_COOLDOWN =>
+            {
+                drop(pulls);
+                return Err(Error::ImagePullFailed(message));
+            }
+            // A Ready slot means a pull completed and its task is done. If the
+            // engine no longer has the image (a pruned tag), this is a new
+            // missing image, not a failed pull: replace the slot with one new
+            // pull and report the wait, exactly like a never-pulled image.
+            Some(ImagePull::Ready) | Some(ImagePull::Failed { .. }) | None => {}
+        }
+        pulls.insert(
+            key,
+            ImagePull::Pulling {
+                started: Instant::now(),
+            },
+        );
+        drop(pulls);
+        drop(decision_guard);
+        self.spawn_image_pull(reference, decision);
+        Err(Error::ImagePulling)
+    }
+
+    /// Returns the serialization gate for one image reference.
+    fn image_lock(&self, key: &str) -> Arc<AsyncMutex<()>> {
+        let mut locks = self
+            .image_locks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        Arc::clone(locks.entry(key.to_owned()).or_default())
+    }
+
+    /// Starts one background pull and records its completion in the registry.
+    ///
+    /// The task holds only `Arc` handles, never `&self`: the per-Computer lock
+    /// that found the image missing is released before the request answers,
+    /// and the task is cancelled by [`Self::shutdown`] when the Supervisor
+    /// stops. It publishes under the per-image gate so a create's inspect and
+    /// decision never interleave with the transition.
+    fn spawn_image_pull(&self, reference: ImageReference, decision: Arc<AsyncMutex<()>>) {
+        let docker = Arc::clone(&self.docker);
+        let pulls = Arc::clone(&self.image_pulls);
+        let mut shutdown = self.image_pull_shutdown.subscribe();
+        let key = reference.inspect_name();
+        let task = tokio::spawn(async move {
+            let pulled = tokio::select! {
+                result = docker.stream(reference.pull_request()) => result,
+                () = wait_for_shutdown(&mut shutdown) => return,
+            };
+            let _publication = decision.lock().await;
+            // A finished pull stream is not proof that the engine holds the
+            // reference, so the publication inspects again. An image that is
+            // present is Ready even when the stream itself reported an error:
+            // another path may have completed the download first.
+            let state = match inspect_image(docker.as_ref(), &reference).await {
+                Ok(Some(_)) => ImagePull::Ready,
+                Ok(None) => ImagePull::Failed {
+                    message: match &pulled {
+                        Ok(()) => still_missing_image_message(&reference),
+                        Err(error) => error.to_string(),
+                    },
+                    at: Instant::now(),
+                },
+                Err(error) => ImagePull::Failed {
+                    message: error.to_string(),
+                    at: Instant::now(),
+                },
+            };
+            // Only this task's own Pulling slot may be published into. If the
+            // slot is gone or belongs to another state, this task lost
+            // ownership and must not overwrite a newer pull.
+            let mut pulls = pulls.lock().await;
+            if matches!(pulls.get(&key), Some(ImagePull::Pulling { .. })) {
+                pulls.insert(key, state);
+            }
+        });
+        let mut tasks = self
+            .image_pull_tasks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        // One pull per image reference is normally enough for a process; this
+        // keeps a restart of a failed pull from accumulating finished tasks.
+        tasks.retain(|task| !task.is_finished());
+        tasks.push(task);
+    }
+
     /// Ensures one Worker image is present and returns the id the engine holds.
     ///
-    /// Docker's `POST /containers/create` refuses a missing image with `404`
-    /// and creates nothing, so the image is inspected before the Workspace
-    /// volume exists. A pull that fails therefore leaves no container and no
-    /// volume behind; the retry starts from the same state. A completed pull
-    /// stream is not proof that the engine holds the reference, so the image is
-    /// inspected again and a still-missing image is a readable `502` before
-    /// anything is created. The returned id is what the create names, so the
-    /// image that was verified is the image the container runs.
+    /// This is the Standalone path: such a deployment has no Space HTTP client
+    /// waiting on the create's deadline, so the pull may run inside the
+    /// request. Docker's `POST /containers/create` refuses a missing image with
+    /// `404` and creates nothing, so the image is inspected before the
+    /// Workspace volume exists. A pull that fails therefore leaves no
+    /// container and no volume behind; the retry starts from the same state. A
+    /// completed pull stream is not proof that the engine holds the reference,
+    /// so the image is inspected again and a still-missing image is a readable
+    /// `502` before anything is created. The returned id is what the create
+    /// names, so the image that was verified is the image the container runs.
     async fn ensure_image(&self, image: &str) -> Result<String, Error> {
         let reference =
             ImageReference::parse(image).map_err(|error| Error::BadRequest(error.to_string()))?;
-        let (inspected, pulled) = match self.docker.call(reference.inspect_request()).await {
-            Ok(inspected) => (inspected, false),
-            Err(error) if error.is_not_found() => {
+        let (image_id, pulled) = match inspect_image(self.docker.as_ref(), &reference).await? {
+            Some(image_id) => (image_id, false),
+            None => {
                 tracing::info!(
                     target: "neha::supervisor",
                     event = "supervisor.image.pull",
@@ -1002,31 +1304,12 @@ impl Supervisor {
                 // use the image the engine holds; a reference that is still
                 // absent after the pull is a readable 502 and leaves no
                 // container and no Workspace volume behind.
-                let inspected = match self.docker.call(reference.inspect_request()).await {
-                    Ok(inspected) => inspected,
-                    Err(error) if error.is_not_found() => {
-                        return Err(Error::Docker(format!(
-                            "Docker still reports no image {:?} after pulling it; the Worker cannot be created",
-                            reference.inspect_name()
-                        )));
-                    }
-                    Err(error) => return Err(error.into()),
-                };
-                (inspected, true)
+                let image_id = inspect_image(self.docker.as_ref(), &reference)
+                    .await?
+                    .ok_or_else(|| Error::Docker(still_missing_image_message(&reference)))?;
+                (image_id, true)
             }
-            Err(error) => return Err(error.into()),
         };
-        let image_id = inspected
-            .get("Id")
-            .and_then(Value::as_str)
-            .filter(|id| !id.is_empty())
-            .ok_or_else(|| {
-                Error::Docker(format!(
-                    "Docker returned no image id for {:?}; the Worker cannot be created",
-                    reference.inspect_name()
-                ))
-            })?
-            .to_owned();
         if pulled {
             tracing::info!(
                 target: "neha::supervisor",
@@ -1200,23 +1483,43 @@ impl Supervisor {
     /// entries after create. Every value a Worker needs on its next start is
     /// compared so a changed token, egress network, bind/subpath mount, image,
     /// resource limit, or security setting rebuilds a stopped Worker instead of
-    /// reusing a stale container.
-    async fn worker_drift(&self, info: &Value, plan: &crate::worker::WorkerPlan) -> bool {
-        match self.worker_image_id(&plan.config.image).await {
-            // A tag that now names another image cannot be reused.
-            Ok(Some(wanted))
-                if info.get("Image").and_then(Value::as_str) != Some(wanted.as_str()) =>
-            {
-                return true;
+    /// reusing a stale container. The image axis uses the one observation the
+    /// caller already made; a Local create never re-inspects the tag here.
+    async fn worker_drift(
+        &self,
+        info: &Value,
+        plan: &crate::worker::WorkerPlan,
+        image: ImageObservation<'_>,
+    ) -> bool {
+        match image {
+            // One Local create already observed the image; compare against
+            // that same id. Re-inspecting the tag here could see a pruned or
+            // moved tag and delete the old Worker for a replacement that then
+            // fails.
+            ImageObservation::Present(image_id) => {
+                if info.get("Image").and_then(Value::as_str) != Some(image_id) {
+                    return true;
+                }
             }
-            // When the image is absent locally, Local mode pulls it and
-            // rebuilds; Standalone (`pull_missing = false`) keeps the existing
-            // working container rather than deleting it with no replacement.
-            Ok(None) => return self.settings.pull_missing,
-            // Without pulling, an unreadable image inspect is not actionable
-            // drift.
-            Err(_) if !self.settings.pull_missing => return false,
-            Ok(Some(_)) | Err(_) => {}
+            // An unreadable inspect is not actionable drift.
+            ImageObservation::Unreadable => {}
+            ImageObservation::Unresolved => match self.worker_image_id(&plan.config.image).await {
+                // A tag that now names another image cannot be reused.
+                Ok(Some(wanted))
+                    if info.get("Image").and_then(Value::as_str) != Some(wanted.as_str()) =>
+                {
+                    return true;
+                }
+                // When the image is absent locally, Local mode pulls it and
+                // rebuilds; Standalone (`pull_missing = false`) keeps the
+                // existing working container rather than deleting it with no
+                // replacement.
+                Ok(None) => return self.settings.pull_missing,
+                // Without pulling, an unreadable image inspect is not
+                // actionable drift.
+                Err(_) if !self.settings.pull_missing => return false,
+                Ok(Some(_)) | Err(_) => {}
+            },
         }
         let config = info.get("Config");
         let wanted = &plan.config;
@@ -1425,6 +1728,53 @@ fn container_id(info: &Value) -> Result<String, Error> {
         .filter(|id| !id.is_empty())
         .map(str::to_owned)
         .ok_or_else(|| Error::Docker("no such worker".to_owned()))
+}
+
+/// Inspects one image reference and returns the id the engine holds for it.
+///
+/// `Ok(None)` is the engine's own "no such image". Every other failure is the
+/// readable Docker failure a create answers, and an answer without an id is a
+/// failure rather than an empty image.
+async fn inspect_image(
+    docker: &dyn Docker,
+    reference: &ImageReference,
+) -> Result<Option<String>, Error> {
+    let inspected = match docker.call(reference.inspect_request()).await {
+        Ok(inspected) => inspected,
+        Err(error) if error.is_not_found() => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    let image_id = inspected
+        .get("Id")
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
+        .ok_or_else(|| {
+            Error::Docker(format!(
+                "Docker returned no image id for {:?}; the Worker cannot be created",
+                reference.inspect_name()
+            ))
+        })?;
+    Ok(Some(image_id.to_owned()))
+}
+
+/// The failure a pull answers when the engine still has no image afterwards.
+fn still_missing_image_message(reference: &ImageReference) -> String {
+    format!(
+        "Docker still reports no image {:?} after pulling it; the Worker cannot be created",
+        reference.inspect_name()
+    )
+}
+
+/// Resolves when the Supervisor has asked in-flight pulls to stop.
+async fn wait_for_shutdown(receiver: &mut watch::Receiver<bool>) {
+    loop {
+        if *receiver.borrow_and_update() {
+            return;
+        }
+        if receiver.changed().await.is_err() {
+            return;
+        }
+    }
 }
 
 /// The refusal for a same-named Workspace volume this Supervisor does not own.
@@ -1647,11 +1997,35 @@ mod tests {
         release: Notify,
     }
 
+    /// Marks a Fake pull as aborted when its `stream` future is dropped before
+    /// the gate opens, which is what a cancelled task does.
+    struct AbortedPull<'a> {
+        fake: &'a Fake,
+        finished: bool,
+    }
+
+    impl AbortedPull<'_> {
+        fn finished(mut self) {
+            self.finished = true;
+        }
+    }
+
+    impl Drop for AbortedPull<'_> {
+        fn drop(&mut self) {
+            if !self.finished {
+                self.fake.state.lock().unwrap().pull_aborted = true;
+            }
+        }
+    }
+
     #[derive(Default)]
     struct FakeState {
         calls: Vec<DockerRequest>,
         containers: Vec<Value>,
         images: HashMap<String, String>,
+        /// Scripted `/images/{name}/json` answers, consumed in order before the
+        /// seeded image map. A `None` answers 404 exactly like an absent image.
+        image_inspect_answers: std::collections::VecDeque<Option<String>>,
         /// Volume name to its labels, as `GET /volumes` reports them.
         volumes: HashMap<String, Value>,
         next_id: u64,
@@ -1660,6 +2034,8 @@ mod tests {
         /// Whether a completed pull actually stores the image, as a real engine
         /// does.
         pull_leaves_image: bool,
+        /// Whether a gated pull future was dropped before its gate opened.
+        pull_aborted: bool,
         image_error: Option<u16>,
         /// The answer the next `/volumes/create` returns instead of storing
         /// the requested volume, as when another caller created the name first.
@@ -1669,6 +2045,8 @@ mod tests {
     struct Fake {
         state: Mutex<FakeState>,
         block_create: Mutex<Option<Arc<Gate>>>,
+        block_pull: Mutex<Option<Arc<Gate>>>,
+        block_image_inspect: Mutex<Option<Arc<Gate>>>,
     }
 
     impl Fake {
@@ -1680,6 +2058,8 @@ mod tests {
                     ..FakeState::default()
                 }),
                 block_create: Mutex::new(None),
+                block_pull: Mutex::new(None),
+                block_image_inspect: Mutex::new(None),
             })
         }
 
@@ -1788,6 +2168,36 @@ mod tests {
             });
             *self.block_create.lock().unwrap() = Some(Arc::clone(&gate));
             gate
+        }
+
+        fn gate_pull(&self) -> Arc<Gate> {
+            let gate = Arc::new(Gate {
+                reached: Notify::new(),
+                release: Notify::new(),
+            });
+            *self.block_pull.lock().unwrap() = Some(Arc::clone(&gate));
+            gate
+        }
+
+        fn gate_image_inspect(&self) -> Arc<Gate> {
+            let gate = Arc::new(Gate {
+                reached: Notify::new(),
+                release: Notify::new(),
+            });
+            *self.block_image_inspect.lock().unwrap() = Some(Arc::clone(&gate));
+            gate
+        }
+
+        fn clear_image_inspect_gate(&self) {
+            *self.block_image_inspect.lock().unwrap() = None;
+        }
+
+        fn script_image_inspect(&self, answers: impl IntoIterator<Item = Option<String>>) {
+            self.state
+                .lock()
+                .unwrap()
+                .image_inspect_answers
+                .extend(answers);
         }
 
         fn handle(&self, request: &DockerRequest) -> Result<Value, DockerError> {
@@ -1934,7 +2344,13 @@ mod tests {
                 .strip_prefix("/images/")
                 .and_then(|rest| rest.strip_suffix("/json"))
             {
-                let state = self.state.lock().unwrap();
+                let mut state = self.state.lock().unwrap();
+                if let Some(answer) = state.image_inspect_answers.pop_front() {
+                    return match answer {
+                        Some(id) => Ok(json!({"Id": id})),
+                        None => Err(DockerError::http(request, 404, "no such image")),
+                    };
+                }
                 if let Some(status) = state.image_error {
                     return Err(DockerError::http(request, status, "image inspect failed"));
                 }
@@ -2007,6 +2423,13 @@ mod tests {
         fn call<'a>(&'a self, request: DockerRequest) -> BoxFuture<'a, Result<Value, DockerError>> {
             Box::pin(async move {
                 self.state.lock().unwrap().calls.push(request.clone());
+                if request.path.starts_with("/images/") && request.path.ends_with("/json") {
+                    let inspect_gate = { self.block_image_inspect.lock().unwrap().clone() };
+                    if let Some(gate) = inspect_gate {
+                        gate.reached.notify_one();
+                        gate.release.notified().await;
+                    }
+                }
                 if request.path.starts_with("/containers/create") {
                     let gate = self.block_create.lock().unwrap().clone();
                     if let Some(gate) = gate {
@@ -2025,6 +2448,16 @@ mod tests {
                     state.calls.push(request.clone());
                     state.pull_error.clone()
                 };
+                let pull_gate = { self.block_pull.lock().unwrap().clone() };
+                if let Some(gate) = pull_gate {
+                    gate.reached.notify_one();
+                    let aborted = AbortedPull {
+                        fake: self,
+                        finished: false,
+                    };
+                    gate.release.notified().await;
+                    aborted.finished();
+                }
                 if let Some(message) = failure {
                     return Err(DockerError::stream(&request, &message));
                 }
@@ -2183,6 +2616,45 @@ mod tests {
         supervisor
     }
 
+    /// Waits until a pull reaches a state, letting the spawned task run.
+    async fn wait_for_pull(
+        supervisor: &Supervisor,
+        image: &str,
+        done: impl Fn(&ImagePull) -> bool,
+    ) -> ImagePull {
+        for _ in 0..10_000 {
+            if let Some(state) = supervisor.image_pulls.lock().await.get(image).cloned()
+                && done(&state)
+            {
+                return state;
+            }
+            tokio::task::yield_now().await;
+        }
+        panic!("the image pull for {image:?} did not reach the expected state");
+    }
+
+    /// Ages a recorded pull failure past its cooldown without sleeping.
+    async fn expire_pull_failure(supervisor: &Supervisor, image: &str) {
+        let mut pulls = supervisor.image_pulls.lock().await;
+        match pulls.get_mut(image) {
+            Some(ImagePull::Failed { at, .. }) => {
+                *at = Instant::now() - (IMAGE_PULL_FAILURE_COOLDOWN + Duration::from_secs(1));
+            }
+            other => panic!("no failed pull for {image:?}: {other:?}"),
+        }
+    }
+
+    /// Waits until the fake engine stores the Worker image.
+    async fn wait_for_engine_image(fake: &Fake) {
+        for _ in 0..10_000 {
+            if fake.state.lock().unwrap().images.contains_key(IMAGE) {
+                return;
+            }
+            tokio::task::yield_now().await;
+        }
+        panic!("the fake engine never stored {IMAGE:?}");
+    }
+
     fn workspace(computer: &str) -> String {
         format!("workspaces/{computer}")
     }
@@ -2220,47 +2692,58 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn ensure_inspects_pulls_reinspects_then_creates_the_volume_and_the_container() {
+    async fn a_missing_local_image_pulls_in_the_background_and_the_next_create_uses_it() {
         let fake = Fake::new();
+        let gate = fake.gate_pull();
         let supervisor = supervisor(Arc::clone(&fake), true);
+
+        // The first create finds no image, starts one pull, and answers the
+        // wait without creating a volume or a container.
+        let error = ensure(&supervisor, COMPUTER).await.unwrap_err();
+        assert!(matches!(error, Error::ImagePulling), "{error:?}");
+        gate.reached.notified().await;
+        assert_eq!(fake.calls_matching("/images/create").len(), 1);
+
+        // A second create while the pull runs reuses that pull and still
+        // touches nothing.
+        let error = ensure(&supervisor, COMPUTER).await.unwrap_err();
+        assert!(matches!(error, Error::ImagePulling), "{error:?}");
+        assert_eq!(
+            fake.calls_matching("/images/create").len(),
+            1,
+            "one pull per image reference"
+        );
+        assert!(fake.calls_matching("/volumes/create").is_empty());
+        assert!(fake.calls_matching("/containers/create").is_empty());
+        assert!(fake.state.lock().unwrap().containers.is_empty());
+
+        // The pull finishes; the next create inspects the image and names the
+        // id that inspect reported.
+        gate.release.notify_one();
+        wait_for_pull(&supervisor, IMAGE, |state| {
+            matches!(state, ImagePull::Ready)
+        })
+        .await;
         let container = ensure(&supervisor, COMPUTER).await.unwrap();
         assert_eq!(container, "container-1");
-        let calls = fake.calls();
-        let paths: Vec<&str> = calls.iter().map(|call| call.path.as_str()).collect();
+        assert_eq!(fake.calls_matching("/images/create").len(), 1);
         assert_eq!(
-            paths[0],
-            format!("/containers/{}/json", container_name(COMPUTER))
+            fake.calls_matching("/containers/create").len(),
+            1,
+            "only the request after the pull creates a container"
         );
+        let volume = fake.calls_matching("/volumes/create").pop().unwrap();
         assert_eq!(
-            paths[1],
-            format!("/images/{}/json", encode_component(IMAGE))
+            volume.body.as_ref().unwrap()["Name"],
+            format!("neha-local-ws-{COMPUTER}")
         );
-        assert_eq!(paths[2], "/images/create?fromImage=neha-worker&tag=test");
-        // A finished pull stream is not proof that the engine holds the image;
-        // the freshly inspected id is what the create and later drift
-        // comparisons see.
+        let create = fake.calls_matching("/containers/create").pop().unwrap();
+        let body = create.body.as_ref().unwrap();
+        assert_eq!(body["Labels"]["neha.computer"], COMPUTER);
+        assert_eq!(body["Labels"][LOCAL_OWNER_LABEL], LOCAL_OWNER_VALUE);
+        assert_eq!(body["HostConfig"]["Mounts"][0]["Type"], "volume");
         assert_eq!(
-            paths[3],
-            format!("/images/{}/json", encode_component(IMAGE))
-        );
-        assert_eq!(
-            paths[4],
-            format!("/volumes/neha-local-ws-{COMPUTER}"),
-            "the Workspace volume is inspected before it is created"
-        );
-        assert_eq!(paths[5], "/volumes/create");
-        assert_eq!(
-            paths[6],
-            format!("/containers/create?name={}", container_name(COMPUTER))
-        );
-        let volume = &calls[5].body.as_ref().unwrap();
-        assert_eq!(volume["Name"], format!("neha-local-ws-{COMPUTER}"));
-        let create = calls[6].body.as_ref().unwrap();
-        assert_eq!(create["Labels"]["neha.computer"], COMPUTER);
-        assert_eq!(create["Labels"][LOCAL_OWNER_LABEL], LOCAL_OWNER_VALUE);
-        assert_eq!(create["HostConfig"]["Mounts"][0]["Type"], "volume");
-        assert_eq!(
-            create["Image"], PULLED_IMAGE_ID,
+            body["Image"], PULLED_IMAGE_ID,
             "the create names the id the post-pull inspect reported"
         );
         let created = &fake.state.lock().unwrap().containers;
@@ -2275,9 +2758,17 @@ mod tests {
         let fake = Fake::new();
         fake.state.lock().unwrap().pull_leaves_image = false;
         let supervisor = supervisor(Arc::clone(&fake), true);
+        assert!(matches!(
+            ensure(&supervisor, COMPUTER).await.unwrap_err(),
+            Error::ImagePulling
+        ));
+        wait_for_pull(&supervisor, IMAGE, |state| {
+            matches!(state, ImagePull::Failed { .. })
+        })
+        .await;
         let error = ensure(&supervisor, COMPUTER).await.unwrap_err();
         assert!(
-            matches!(&error, Error::Docker(message) if message.contains("still reports no image")),
+            matches!(&error, Error::ImagePullFailed(message) if message.contains("still reports no image")),
             "{error:?}"
         );
         assert_eq!(
@@ -2312,6 +2803,16 @@ mod tests {
         let fake = Fake::new();
         let supervisor = supervisor(Arc::clone(&fake), true);
         let image = format!("ghcr.io/suraciii/neha-worker@sha256:{}", "a".repeat(64));
+        assert!(matches!(
+            ensure_with_image(&supervisor, COMPUTER, Some(&image))
+                .await
+                .unwrap_err(),
+            Error::ImagePulling
+        ));
+        wait_for_pull(&supervisor, &image, |state| {
+            matches!(state, ImagePull::Ready)
+        })
+        .await;
         ensure_with_image(&supervisor, COMPUTER, Some(&image))
             .await
             .unwrap();
@@ -2332,15 +2833,45 @@ mod tests {
         fake.state.lock().unwrap().pull_error =
             Some("unauthorized: authentication required".to_owned());
         let supervisor = supervisor(Arc::clone(&fake), true);
+        assert!(matches!(
+            ensure(&supervisor, COMPUTER).await.unwrap_err(),
+            Error::ImagePulling
+        ));
+        wait_for_pull(&supervisor, IMAGE, |state| {
+            matches!(state, ImagePull::Failed { .. })
+        })
+        .await;
         let error = ensure(&supervisor, COMPUTER).await.unwrap_err();
         assert!(
-            matches!(&error, Error::Docker(message) if message.contains("authentication required")),
+            matches!(&error, Error::ImagePullFailed(message) if message.contains("authentication required")),
             "{error:?}"
         );
+        assert_eq!(error.status(), axum::http::StatusCode::BAD_GATEWAY);
+        // The pull is per image reference, so another Computer waiting on the
+        // same image sees the same recorded failure without a second pull.
+        let shared = ensure(&supervisor, OTHER).await.unwrap_err();
+        assert!(
+            matches!(&shared, Error::ImagePullFailed(message) if message.contains("authentication required")),
+            "{shared:?}"
+        );
+        assert_eq!(fake.calls_matching("/images/create").len(), 1);
         assert!(fake.calls_matching("/volumes/create").is_empty());
         assert!(fake.calls_matching("/containers/create").is_empty());
         assert!(fake.state.lock().unwrap().containers.is_empty());
         assert!(fake.state.lock().unwrap().volumes.is_empty());
+
+        // Once the cooldown ends, the next create starts a fresh pull instead
+        // of keeping the old failure in front of the Space.
+        expire_pull_failure(&supervisor, IMAGE).await;
+        assert!(matches!(
+            ensure(&supervisor, COMPUTER).await.unwrap_err(),
+            Error::ImagePulling
+        ));
+        wait_for_pull(&supervisor, IMAGE, |state| {
+            matches!(state, ImagePull::Failed { .. })
+        })
+        .await;
+        assert_eq!(fake.calls_matching("/images/create").len(), 2);
     }
 
     #[tokio::test]
@@ -2349,9 +2880,17 @@ mod tests {
         fake.seed_worker(COMPUTER, false, "old-image");
         fake.state.lock().unwrap().pull_error = Some("registry unreachable".to_owned());
         let supervisor = supervisor(Arc::clone(&fake), true);
+        assert!(matches!(
+            ensure(&supervisor, COMPUTER).await.unwrap_err(),
+            Error::ImagePulling
+        ));
+        wait_for_pull(&supervisor, IMAGE, |state| {
+            matches!(state, ImagePull::Failed { .. })
+        })
+        .await;
         let error = ensure(&supervisor, COMPUTER).await.unwrap_err();
         assert!(
-            matches!(&error, Error::Docker(message) if message.contains("registry unreachable")),
+            matches!(&error, Error::ImagePullFailed(message) if message.contains("registry unreachable")),
             "{error:?}"
         );
         assert_eq!(fake.state.lock().unwrap().containers.len(), 1);
@@ -2379,6 +2918,149 @@ mod tests {
                 .iter()
                 .all(|call| !call.path.contains("force=1"))
         );
+    }
+
+    #[tokio::test]
+    async fn a_local_create_uses_one_image_observation_for_drift_and_the_replacement() {
+        let fake = Fake::new();
+        // The tag resolves to image-a on the single observed read; the image
+        // map itself is empty, so any second read of the tag would answer 404
+        // and drift the Worker into a replacement.
+        fake.seed_worker(COMPUTER, false, "image-a");
+        fake.script_image_inspect([Some("image-a".to_owned())]);
+        let supervisor = supervisor(Arc::clone(&fake), true);
+
+        let container = ensure(&supervisor, COMPUTER).await.unwrap();
+
+        assert_eq!(container, format!("seeded-{}", container_name(COMPUTER)));
+        assert_eq!(
+            fake.calls_matching("/images/").len(),
+            1,
+            "one create must observe the image once"
+        );
+        assert!(fake.calls_matching("/containers/create").is_empty());
+        assert!(
+            fake.calls_matching("/containers/")
+                .iter()
+                .all(|call| !call.path.contains("force=1")),
+            "a moved or pruned tag must not delete the observed Worker"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_stale_absence_cannot_fail_a_pull_that_already_completed() {
+        let fake = Fake::new();
+        let pull_gate = fake.gate_pull();
+        let supervisor = supervisor(Arc::clone(&fake), true);
+        // One Computer starts the shared pull.
+        assert!(matches!(
+            ensure(&supervisor, COMPUTER).await.unwrap_err(),
+            Error::ImagePulling
+        ));
+        pull_gate.reached.notified().await;
+
+        // Another Computer's inspect now holds the image decision gate and is
+        // scripted to answer 404 after the pull stream has completed.
+        let inspect_gate = fake.gate_image_inspect();
+        fake.script_image_inspect([None]);
+        let stale = tokio::spawn({
+            let supervisor = Arc::clone(&supervisor);
+            async move { ensure(&supervisor, OTHER).await }
+        });
+        inspect_gate.reached.notified().await;
+        pull_gate.release.notify_one();
+        wait_for_engine_image(&fake).await;
+        fake.clear_image_inspect_gate();
+        inspect_gate.release.notify_one();
+
+        // The stale absence sees Pulling, never Ready: the successful pull is
+        // not turned into a reported failure, and no second pull starts.
+        assert!(matches!(
+            stale.await.unwrap().unwrap_err(),
+            Error::ImagePulling
+        ));
+        wait_for_pull(&supervisor, IMAGE, |state| {
+            matches!(state, ImagePull::Ready)
+        })
+        .await;
+        assert_eq!(ensure(&supervisor, OTHER).await.unwrap(), "container-1");
+        assert_eq!(
+            fake.calls_matching("/images/create").len(),
+            1,
+            "one pull serves the completed image"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_present_inspect_leaves_a_running_pulls_registry_slot_alone() {
+        let fake = Fake::new();
+        let pull_gate = fake.gate_pull();
+        let supervisor = supervisor(Arc::clone(&fake), true);
+        assert!(matches!(
+            ensure(&supervisor, COMPUTER).await.unwrap_err(),
+            Error::ImagePulling
+        ));
+        pull_gate.reached.notified().await;
+
+        // Two present inspects arrive while the pull streams. Each create uses
+        // the observed id and must leave the slot the pull task owns.
+        fake.script_image_inspect([Some("seen-image".to_owned()), Some("seen-image".to_owned())]);
+        ensure(&supervisor, COMPUTER).await.unwrap();
+        ensure(&supervisor, COMPUTER).await.unwrap();
+        assert!(matches!(
+            supervisor.image_pulls.lock().await.get(IMAGE),
+            Some(ImagePull::Pulling { .. })
+        ));
+
+        // The tag is gone now. The create waits for the running pull instead
+        // of starting a second one against the same key.
+        assert!(matches!(
+            ensure(&supervisor, COMPUTER).await.unwrap_err(),
+            Error::ImagePulling
+        ));
+        assert_eq!(
+            fake.calls_matching("/images/create").len(),
+            1,
+            "the running pull kept ownership of its registry entry"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_pruned_pulled_image_starts_one_new_pull_instead_of_a_recorded_failure() {
+        let fake = Fake::new();
+        let supervisor = supervisor(Arc::clone(&fake), true);
+        // The first pull completes and a Worker is created from it.
+        assert!(matches!(
+            ensure(&supervisor, COMPUTER).await.unwrap_err(),
+            Error::ImagePulling
+        ));
+        wait_for_pull(&supervisor, IMAGE, |state| {
+            matches!(state, ImagePull::Ready)
+        })
+        .await;
+        ensure(&supervisor, COMPUTER).await.unwrap();
+        assert_eq!(fake.calls_matching("/images/create").len(), 1);
+
+        // Docker prunes the tag behind the Supervisor's back. A fresh 404 next
+        // to the completed pull is a new missing image, not a failed pull.
+        fake.state.lock().unwrap().images.remove(IMAGE);
+        let pull_gate = fake.gate_pull();
+        let error = ensure(&supervisor, OTHER).await.unwrap_err();
+        assert!(matches!(error, Error::ImagePulling), "{error:?}");
+        pull_gate.reached.notified().await;
+        assert_eq!(
+            fake.calls_matching("/images/create").len(),
+            2,
+            "a pruned image starts exactly one new pull"
+        );
+
+        // That pull lands, and the next create succeeds from it.
+        pull_gate.release.notify_one();
+        wait_for_pull(&supervisor, IMAGE, |state| {
+            matches!(state, ImagePull::Ready)
+        })
+        .await;
+        assert_eq!(ensure(&supervisor, OTHER).await.unwrap(), "container-2");
     }
 
     #[tokio::test]
@@ -2447,6 +3129,14 @@ mod tests {
         let fake = Fake::new();
         fake.seed_worker(COMPUTER, false, "old-image");
         let supervisor = supervisor(Arc::clone(&fake), true);
+        assert!(matches!(
+            ensure(&supervisor, COMPUTER).await.unwrap_err(),
+            Error::ImagePulling
+        ));
+        wait_for_pull(&supervisor, IMAGE, |state| {
+            matches!(state, ImagePull::Ready)
+        })
+        .await;
         let container = ensure(&supervisor, COMPUTER).await.unwrap();
         assert_eq!(container, "container-1");
         assert_eq!(fake.calls_matching("/images/create").len(), 1);
@@ -2461,6 +3151,41 @@ mod tests {
         let container = ensure(&supervisor, COMPUTER).await.unwrap();
         assert_eq!(container, format!("seeded-{}", container_name(COMPUTER)));
         assert!(fake.calls_matching("/containers/create").is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_local_image_inspect_answers_a_readable_failure() {
+        let fake = Fake::new();
+        fake.state.lock().unwrap().image_error = Some(500);
+        let supervisor = supervisor(Arc::clone(&fake), true);
+        let error = ensure(&supervisor, COMPUTER).await.unwrap_err();
+        assert!(matches!(error, Error::Docker(_)), "{error:?}");
+        assert_eq!(error.status(), axum::http::StatusCode::BAD_GATEWAY);
+        assert!(
+            fake.calls_matching("/images/create").is_empty(),
+            "an unreadable image is not pulled as if it were missing"
+        );
+        assert!(fake.calls_matching("/containers/create").is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_hung_image_pull_is_aborted_by_shutdown() {
+        let fake = Fake::new();
+        let gate = fake.gate_pull();
+        let supervisor = supervisor(Arc::clone(&fake), true);
+        assert!(matches!(
+            ensure(&supervisor, COMPUTER).await.unwrap_err(),
+            Error::ImagePulling
+        ));
+        gate.reached.notified().await;
+
+        tokio::time::timeout(Duration::from_secs(1), supervisor.shutdown())
+            .await
+            .expect("shutdown aborts a pull hung on the Docker stream");
+
+        assert!(fake.state.lock().unwrap().pull_aborted);
+        assert!(supervisor.image_pull_tasks.lock().unwrap().is_empty());
+        assert!(supervisor.image_pulls.lock().await.is_empty());
     }
 
     #[tokio::test]
@@ -2956,6 +3681,7 @@ mod tests {
     #[tokio::test]
     async fn a_second_operation_on_one_computer_is_a_conflict() {
         let fake = Fake::new();
+        fake.seed_image(IMAGE, PULLED_IMAGE_ID);
         let supervisor = supervisor(Arc::clone(&fake), true);
         let gate = fake.gate_create();
         let first = {
@@ -2972,6 +3698,7 @@ mod tests {
     #[tokio::test]
     async fn a_space_cleanup_conflicts_with_an_in_flight_worker_operation() {
         let fake = Fake::new();
+        fake.seed_image(IMAGE, PULLED_IMAGE_ID);
         let supervisor = supervisor(Arc::clone(&fake), true);
         let gate = fake.gate_create();
         let first = {
@@ -3072,12 +3799,25 @@ mod tests {
             }
 
             fn bind_supervisor(&self, network: &str, public_host: Option<&str>) -> Arc<Supervisor> {
+                self.supervisor_with(network, public_host, false)
+            }
+
+            fn pulling_supervisor(&self) -> Arc<Supervisor> {
+                self.supervisor_with("neha-workers", Some("neha.example.com"), true)
+            }
+
+            fn supervisor_with(
+                &self,
+                network: &str,
+                public_host: Option<&str>,
+                pull_missing: bool,
+            ) -> Arc<Supervisor> {
                 Arc::new(Supervisor::new(
                     Arc::clone(&self.fake) as Arc<dyn Docker>,
                     Settings {
                         mode: RuntimeMode::Standalone,
                         image: IMAGE.to_owned(),
-                        pull_missing: false,
+                        pull_missing,
                         storage: StorageBackend::HostBind {
                             host_data_dir: self.host_data.path().to_path_buf(),
                             workspaces_dir: self.workspaces.path().to_path_buf(),
@@ -3230,6 +3970,34 @@ mod tests {
             );
             assert_eq!(body["HostConfig"]["Tmpfs"]["/tmp"], WORKER_TMPFS_OPTIONS);
             assert_eq!(body["HostConfig"]["NetworkMode"], "neha-workers");
+        }
+
+        #[tokio::test]
+        async fn standalone_pulls_a_missing_image_synchronously() {
+            let fx = StandaloneFixture::new();
+            let sup = fx.pulling_supervisor();
+            let ws = workspace(COMPUTER);
+            // The pull runs inside this one request: Standalone has no Space
+            // HTTP client waiting on the create's ten-second deadline.
+            let id = sup
+                .ensure_worker(CreateWorker {
+                    computer: COMPUTER,
+                    workspace: &ws,
+                    space_id: None,
+                    public_host: None,
+                    token: TOKEN,
+                    image: None,
+                })
+                .await
+                .unwrap();
+            assert_eq!(id, "container-1");
+            assert_eq!(fx.fake.calls_matching("/images/create").len(), 1);
+            let create = fx.fake.calls_matching("/containers/create").pop().unwrap();
+            assert_eq!(create.body.unwrap()["Image"], PULLED_IMAGE_ID);
+            assert!(
+                sup.image_pulls.lock().await.is_empty(),
+                "the synchronous path records no background pull"
+            );
         }
 
         #[tokio::test]

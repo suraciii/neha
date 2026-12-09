@@ -42,6 +42,11 @@ impl Running {
         for task in self.tasks {
             let _ = task.await;
         }
+        // A Worker image pull runs outside every per-Computer lock, so the
+        // listeners draining is not enough: cancel the pulls before stopping
+        // the Workers, or one hung on Docker's stream would outlive the
+        // process.
+        self.supervisor.shutdown().await;
         if self.mode != RuntimeMode::Local {
             return;
         }

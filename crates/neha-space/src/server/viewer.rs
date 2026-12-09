@@ -9,6 +9,7 @@ use futures_util::{SinkExt, StreamExt};
 use neha::id::Id;
 use neha_computer::channel::{HostFrame, MAX_SCREEN_FRAME_BYTES};
 
+use crate::diagnostics::scrub_error;
 use crate::screens::control::{
     ClaimOutcome, InheritOutcome, LostInputEnd, ReleaseOutcome, end_lost_input, end_session,
     release_control,
@@ -29,6 +30,29 @@ use super::{
     AcceptedSocket, ApiError, Authed, SCREEN_ATTACH_LIMIT, SCREEN_WRITE_LIMIT, SpaceServer,
     broadcast,
 };
+
+/// How long a viewer waits for a Worker image's first pull.
+///
+/// A Local first start downloads the 1.83 GB Worker image in the background
+/// before the container exists. The ordinary attach limit would end the watch
+/// in the middle of that download, so a held pull may wait up to this overall
+/// budget; once the pull finishes, the ordinary attach window starts from that
+/// moment and this budget still caps it.
+const PULL_WAIT_LIMIT: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
+/// The most frames a viewer may send before its Computer's channel exists.
+///
+/// The startup wait buffers those frames so the watch loop still serves them
+/// in order. A client that floods the socket instead is ended rather than
+/// allowed to grow the buffer without bound.
+const MAX_BUFFERED_VIEWER_FRAMES: usize = 64;
+
+/// The most pre-link payload bytes one waiting viewer may buffer.
+///
+/// The frame count bound alone would admit 64 maximum-size screen frames;
+/// this keeps a waiting socket's retained payload small. Transport heartbeats
+/// spend none of it.
+const MAX_BUFFERED_VIEWER_BYTES: usize = 256 * 1024;
 
 /// Serves one Bot's screen to a viewer.
 ///
@@ -205,10 +229,19 @@ async fn serve_viewer(
         end_session(&server, &session).await;
         return;
     }
+    // Frames the viewer sends before its Computer's channel exists are not
+    // lost: the wait buffers them and the watch loop serves them in order.
+    let mut buffered = std::collections::VecDeque::new();
+    let mut buffered_bytes = 0;
     let link = match wait_for_link(
         &server,
         computer,
         SCREEN_ATTACH_LIMIT,
+        PULL_WAIT_LIMIT,
+        &mut sink,
+        &mut stream,
+        &mut buffered,
+        &mut buffered_bytes,
         &mut cancelled,
         account,
         &credential,
@@ -219,6 +252,19 @@ async fn serve_viewer(
         LinkWait::Linked(link) => link,
         LinkWait::Removed => {
             refuse_viewer(&mut sink, "this session was removed", Some("unauthorized")).await;
+            end_session(&server, &session).await;
+            return;
+        }
+        LinkWait::PullFailed => {
+            // The image download is what the watch was waiting for, and it
+            // stopped. Saying so ends the watch now instead of leaving the
+            // viewer on a screen that cannot start until someone retries.
+            let text = serde_json::json!({
+                "error": "the computer runtime image could not be downloaded",
+                "code": "image_pull_failed",
+            })
+            .to_string();
+            let _ = write_viewer(&mut sink, Message::Text(text.into())).await;
             end_session(&server, &session).await;
             return;
         }
@@ -369,7 +415,7 @@ async fn serve_viewer(
                 }
                 continue;
             }
-            message = stream.next() => match message {
+            message = next_viewer_message(&mut stream, &mut buffered) => match message {
                 Some(Ok(Message::Binary(bytes))) => {
                     // A Computer that stopped reading must not stall the loop:
                     // the session ends instead, which is also what releases
@@ -831,10 +877,24 @@ async fn viewer_session_alive(
 }
 
 /// Waits for a Computer's channel, so a watch can wake a sleeping worker.
+///
+/// A Local first start pulls the Worker image before its container exists.
+/// While that pull runs the wait tells the viewer, keeps the longer budget,
+/// and if the pull fails it ends at once instead of leaving the viewer on a
+/// screen that cannot start. The read half of the socket is watched too: a
+/// viewer that closes its panel ends the wait at once, so the watch stops
+/// counting as Worker demand instead of holding the Computer for the whole
+/// pull budget.
+#[allow(clippy::too_many_arguments)]
 async fn wait_for_link(
     server: &Arc<SpaceServer>,
     computer: Id,
     limit: std::time::Duration,
+    pull_limit: std::time::Duration,
+    sink: &mut futures_util::stream::SplitSink<WebSocket, Message>,
+    stream: &mut futures_util::stream::SplitStream<WebSocket>,
+    buffered: &mut std::collections::VecDeque<Message>,
+    buffered_bytes: &mut usize,
     cancelled: &mut tokio::sync::watch::Receiver<bool>,
     account: Id,
     login: &crate::identity::Session,
@@ -847,11 +907,49 @@ async fn wait_for_link(
     // A stop ends a watch that has not seen its Computer yet. Without this,
     // an offline viewer would hold the Space through the whole attach limit.
     let mut stopping = server.subscribe_stopping();
-    let deadline = tokio::time::Instant::now() + limit;
+    let worker_runtime = server.worker_runtime.clone();
+    // Subscribe to pull transitions before the first state read: a transition
+    // between the read and the wait would otherwise be missed.
+    let mut pull_changes = worker_runtime
+        .as_ref()
+        .map(|runtime| runtime.pull_changes());
+    let wait_started = std::time::Instant::now();
+    let started = tokio::time::Instant::now();
+    let mut window = WaitWindow::new(started, limit, pull_limit);
+    let mut told_pulling = false;
     loop {
         if let Some(link) = server.links.link(computer) {
             return LinkWait::Linked(link);
         }
+        if let Some(runtime) = &worker_runtime {
+            // A failure observed before this watch opened is a cached answer
+            // from an earlier attempt: the Supervisor may already be pulling
+            // again. Only a failure this watch observed is terminal for it.
+            if let Some((failure, at)) = runtime.pull_failure(computer)
+                && at >= wait_started
+            {
+                tracing::warn!(
+                    target: "neha::worker",
+                    event = "worker.image.pull_failed",
+                    computer_id = %computer,
+                    error_message = scrub_error(&failure).as_str(),
+                    "a waiting viewer ended because the Worker image pull failed"
+                );
+                return LinkWait::PullFailed;
+            }
+            let pulling = runtime.pulling(computer);
+            window.observe(pulling, tokio::time::Instant::now());
+            if pulling && !told_pulling {
+                if write_viewer(sink, Message::Text(screen_phase("pulling_image").into()))
+                    .await
+                    .is_err()
+                {
+                    return LinkWait::Unavailable;
+                }
+                told_pulling = true;
+            }
+        }
+        let deadline = window.deadline();
         if server.is_closed() || *cancelled.borrow() || tokio::time::Instant::now() >= deadline {
             return LinkWait::Unavailable;
         }
@@ -869,7 +967,99 @@ async fn wait_for_link(
             // Computer, so a change for another Computer costs one cheap read.
             _ = link_changes.recv() => {}
             _ = stopping.recv() => return LinkWait::Unavailable,
-            () = tokio::time::sleep_until(deadline) => return LinkWait::Unavailable,
+            // A pull starts and finishes on a manager pass, not on a link
+            // change; the runtime bumps this signal on every transition.
+            _ = wait_pull_change(&mut pull_changes) => {}
+            // The viewer may close the panel while the Computer is offline:
+            // read its half of the socket so the watch does not outlive it.
+            // Frames it sent first are buffered for the watch loop.
+            message = stream.next() => match message {
+                Some(Ok(Message::Close(_))) | None | Some(Err(_)) => {
+                    return LinkWait::Unavailable;
+                }
+                Some(Ok(message)) => {
+                    if !buffer_viewer_frame(
+                        buffered,
+                        buffered_bytes,
+                        message,
+                        MAX_BUFFERED_VIEWER_BYTES,
+                    ) {
+                        return LinkWait::Unavailable;
+                    }
+                }
+            },
+            () = tokio::time::sleep_until(deadline) => {
+                // A transition can land together with the deadline; re-read
+                // the pull state before ending a wait it just extended.
+                if let Some(runtime) = &worker_runtime {
+                    window.observe(runtime.pulling(computer), tokio::time::Instant::now());
+                }
+                if tokio::time::Instant::now() >= window.deadline() {
+                    return LinkWait::Unavailable;
+                }
+            }
+        }
+    }
+}
+
+/// Resolves when any pull-state transition is recorded.
+async fn wait_pull_change(changes: &mut Option<tokio::sync::watch::Receiver<u64>>) {
+    match changes {
+        Some(changes) => {
+            let _ = changes.changed().await;
+        }
+        None => std::future::pending::<()>().await,
+    }
+}
+
+/// The moving deadline of one viewer's wait for its Computer's channel.
+///
+/// A held pull keeps the wait alive up to the overall pull budget. When the
+/// pull finishes, the ordinary attach window starts from that moment, because
+/// the container start that follows is part of the same first start; the
+/// overall budget still caps it.
+struct WaitWindow {
+    started: tokio::time::Instant,
+    attach: std::time::Duration,
+    pull_limit: std::time::Duration,
+    pull_seen: bool,
+    pull_finished: Option<tokio::time::Instant>,
+}
+
+impl WaitWindow {
+    fn new(
+        started: tokio::time::Instant,
+        attach: std::time::Duration,
+        pull_limit: std::time::Duration,
+    ) -> Self {
+        Self {
+            started,
+            attach,
+            pull_limit,
+            pull_seen: false,
+            pull_finished: None,
+        }
+    }
+
+    /// Records the pull state this wait observed.
+    fn observe(&mut self, pulling: bool, now: tokio::time::Instant) {
+        if pulling {
+            // A new pull returns the wait to the overall pull budget and
+            // clears the finished window it had started.
+            self.pull_seen = true;
+            self.pull_finished = None;
+        } else if self.pull_seen && self.pull_finished.is_none() {
+            self.pull_finished = Some(now);
+        }
+    }
+
+    /// Returns the instant this wait ends.
+    fn deadline(&self) -> tokio::time::Instant {
+        let overall = self.started + self.pull_limit;
+        match self.pull_finished {
+            Some(finished) => (finished + self.attach).min(overall),
+            None if self.pull_seen => overall,
+            None => (self.started + self.attach).min(overall),
         }
     }
 }
@@ -880,8 +1070,75 @@ enum LinkWait {
     Linked(Arc<crate::computer_link::ComputerLink>),
     /// The sign-in that opened the watch ended.
     Removed,
+    /// The Worker image pull failed before the channel could come.
+    PullFailed,
     /// The channel did not come: a timeout, a stop, or a cancelled session.
     Unavailable,
+}
+
+/// Returns the next message the viewer sent, including frames the startup wait
+/// buffered while the Computer was offline.
+async fn next_viewer_message(
+    stream: &mut futures_util::stream::SplitStream<WebSocket>,
+    buffered: &mut std::collections::VecDeque<Message>,
+) -> Option<Result<Message, axum::Error>> {
+    if let Some(message) = buffered.pop_front() {
+        return Some(Ok(message));
+    }
+    stream.next().await
+}
+
+/// Appends one frame the viewer sent before its Computer's channel exists.
+///
+/// Returns false when the frame would exceed the count or byte budget. A
+/// transport heartbeat is discarded: the watch loop ignores it anyway, so it
+/// must neither be replayed nor spend the buffer.
+fn buffer_viewer_frame(
+    buffered: &mut std::collections::VecDeque<Message>,
+    buffered_bytes: &mut usize,
+    message: Message,
+    byte_limit: usize,
+) -> bool {
+    if is_viewer_heartbeat(&message) {
+        return true;
+    }
+    let size = match &message {
+        Message::Text(text) => text.len(),
+        Message::Binary(bytes) => bytes.len(),
+        _ => 0,
+    };
+    if buffered.len() >= MAX_BUFFERED_VIEWER_FRAMES
+        || buffered_bytes.saturating_add(size) > byte_limit
+    {
+        return false;
+    }
+    *buffered_bytes += size;
+    buffered.push_back(message);
+    true
+}
+
+/// Whether a pre-link frame is a transport keepalive.
+///
+/// The screen protocol's own frames carry control or input. Native WebSocket
+/// Ping/Pong frames and a page's JSON `heartbeat`/`ping` frames are keepalives
+/// the watch loop drops.
+fn is_viewer_heartbeat(message: &Message) -> bool {
+    // Native keepalives are transport, not screen protocol: they must not
+    // take a queue slot or a byte from the pre-link budget.
+    let text = match message {
+        Message::Ping(_) | Message::Pong(_) => return true,
+        Message::Text(text) => text,
+        _ => return false,
+    };
+    serde_json::from_str::<serde_json::Value>(text.as_str())
+        .ok()
+        .and_then(|value| {
+            value
+                .get("type")
+                .and_then(|kind| kind.as_str())
+                .map(str::to_owned)
+        })
+        .is_some_and(|kind| kind == "heartbeat" || kind == "ping")
 }
 
 /// Writes one message to a viewer, giving up when the viewer stopped reading
@@ -916,4 +1173,113 @@ async fn refuse_viewer(
 /// screen protocol.
 fn screen_phase(phase: &str) -> String {
     serde_json::json!({ "type": "phase", "phase": phase }).to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_held_pull_extends_past_the_attach_limit_and_then_restarts_the_window() {
+        let attach = std::time::Duration::from_secs(30);
+        let pull_limit = std::time::Duration::from_secs(600);
+        let started = tokio::time::Instant::now();
+        let mut window = WaitWindow::new(started, attach, pull_limit);
+
+        window.observe(true, tokio::time::Instant::now());
+        tokio::time::advance(attach + std::time::Duration::from_secs(1)).await;
+        assert!(
+            tokio::time::Instant::now() < window.deadline(),
+            "a held pull must outlive the ordinary attach limit"
+        );
+
+        // The pull finishes with no link yet: the ordinary attach window
+        // starts from that moment, not from the wait's start.
+        let finished = tokio::time::Instant::now();
+        window.observe(false, finished);
+        assert_eq!(
+            window.deadline(),
+            finished + attach,
+            "the ordinary window must restart when the pull finishes"
+        );
+        tokio::time::advance(attach + std::time::Duration::from_secs(1)).await;
+        assert!(tokio::time::Instant::now() >= window.deadline());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_late_pull_finish_keeps_the_overall_pull_cap() {
+        let attach = std::time::Duration::from_secs(30);
+        let pull_limit = std::time::Duration::from_secs(600);
+        let started = tokio::time::Instant::now();
+        let mut window = WaitWindow::new(started, attach, pull_limit);
+        window.observe(true, started);
+        tokio::time::advance(pull_limit - std::time::Duration::from_secs(10)).await;
+        window.observe(false, tokio::time::Instant::now());
+        assert_eq!(
+            window.deadline(),
+            started + pull_limit,
+            "the restarted window is capped by the overall pull budget"
+        );
+    }
+
+    #[test]
+    fn a_wait_without_a_pull_uses_the_attach_limit() {
+        let attach = std::time::Duration::from_secs(30);
+        let started = tokio::time::Instant::now();
+        let mut window = WaitWindow::new(started, attach, std::time::Duration::from_secs(600));
+        window.observe(false, started);
+        assert_eq!(window.deadline(), started + attach);
+    }
+
+    #[test]
+    fn pre_link_payloads_respect_a_small_byte_cap_and_heartbeats_are_free() {
+        let mut buffered = std::collections::VecDeque::new();
+        let mut buffered_bytes = 0;
+        let cap = 16;
+
+        // Heartbeats are discarded, not buffered and not counted.
+        for heartbeat in [r#"{"type":"heartbeat"}"#, r#"{"type":"ping"}"#] {
+            assert!(buffer_viewer_frame(
+                &mut buffered,
+                &mut buffered_bytes,
+                Message::Text(heartbeat.into()),
+                cap,
+            ));
+        }
+        // Native WebSocket keepalives are free too, including the frame slots.
+        for _ in 0..MAX_BUFFERED_VIEWER_FRAMES {
+            assert!(buffer_viewer_frame(
+                &mut buffered,
+                &mut buffered_bytes,
+                Message::Ping(vec![0_u8; 8].into()),
+                cap,
+            ));
+            assert!(buffer_viewer_frame(
+                &mut buffered,
+                &mut buffered_bytes,
+                Message::Pong(vec![0_u8; 8].into()),
+                cap,
+            ));
+        }
+        assert!(buffered.is_empty());
+        assert_eq!(buffered_bytes, 0);
+
+        // Payloads share one byte budget; the frame that would cross it ends
+        // the wait.
+        assert!(buffer_viewer_frame(
+            &mut buffered,
+            &mut buffered_bytes,
+            Message::Binary(vec![0_u8; 10].into()),
+            cap,
+        ));
+        assert_eq!(buffered_bytes, 10);
+        assert!(!buffer_viewer_frame(
+            &mut buffered,
+            &mut buffered_bytes,
+            Message::Binary(vec![0_u8; 7].into()),
+            cap,
+        ));
+        assert_eq!(buffered.len(), 1);
+        assert_eq!(buffered_bytes, 10);
+    }
 }
