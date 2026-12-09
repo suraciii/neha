@@ -1825,3 +1825,183 @@ fn next_standing_wake_omits_expiries_and_matches_standing_schedule() {
         "standing wakeup omits Approval expiries and keeps the Standing schedule"
     );
 }
+
+#[test]
+fn affects_event_matches_every_event_kind_exhaustively_and_non_wakeup_plans_skip_wakeup_mutation() {
+    // Exhaustive match over every EventKind with no wildcard: adding a new
+    // EventKind forces explicit wakeup classification here.
+    for &kind in EventKind::ALL {
+        let expected = match kind {
+            EventKind::StandingWorkAdded
+            | EventKind::StandingWorkUpdated
+            | EventKind::StandingWorkRemoved
+            | EventKind::StandingWorkFired
+            | EventKind::StandingWorkFingerprint
+            | EventKind::StandingWorkAutoPaused
+            | EventKind::StandingWorkStopped
+            | EventKind::BotDeleted
+            | EventKind::GroupDeleted
+            | EventKind::GroupMemberRemoved
+            | EventKind::GroupGrantRevoked
+            | EventKind::UserRemoved
+            | EventKind::SpaceUpdated
+            | EventKind::ApprovalRequested
+            | EventKind::ApprovalDecided
+            | EventKind::ApprovalExpired
+            | EventKind::VaultRequested
+            | EventKind::VaultSaved
+            | EventKind::VaultDeclined
+            | EventKind::VaultAnswered
+            | EventKind::CredentialExpired
+            | EventKind::QuestionRequested
+            | EventKind::QuestionDecided
+            | EventKind::QuestionExpired
+            | EventKind::RunQueued
+            | EventKind::RunStarted
+            | EventKind::RunWaiting
+            | EventKind::RunResumed
+            | EventKind::RunFinished
+            | EventKind::ChatCreated
+            | EventKind::GroupCreated
+            | EventKind::GroupGrantSet => true,
+            EventKind::UserJoined
+            | EventKind::UserUpdated
+            | EventKind::UserTransferred
+            | EventKind::InvitationChanged
+            | EventKind::SpaceQuotasUpdated
+            | EventKind::ProviderAdded
+            | EventKind::ProviderModelsUpdated
+            | EventKind::ProviderKeyReplaced
+            | EventKind::ProviderRemoved
+            | EventKind::BotCreated
+            | EventKind::BotMoved
+            | EventKind::BotUpdated
+            | EventKind::BotRenamed
+            | EventKind::BotAccessChanged
+            | EventKind::ComputerCreated
+            | EventKind::ComputerUpdated
+            | EventKind::ComputerRenamed
+            | EventKind::ComputerDeleted
+            | EventKind::GroupMemberAdded
+            | EventKind::GroupBotSubscriptionSet
+            | EventKind::GroupStateChanged
+            | EventKind::GroupBoardSet
+            | EventKind::TaskCreated
+            | EventKind::TaskUpdated
+            | EventKind::TaskStateChanged
+            | EventKind::BoardCreated
+            | EventKind::BoardUpdated
+            | EventKind::BoardDeleted
+            | EventKind::MessageAdded
+            | EventKind::FileAdded
+            | EventKind::PageCreated
+            | EventKind::PageSaved
+            | EventKind::PageRenamed
+            | EventKind::PageAccessChanged
+            | EventKind::PageDeleted
+            | EventKind::PageTransferred
+            | EventKind::PageArchived
+            | EventKind::RunContext
+            | EventKind::RunAccess
+            | EventKind::RunStep
+            | EventKind::ActionStarted
+            | EventKind::ActionFinished
+            | EventKind::RunReply
+            | EventKind::RunSteered
+            | EventKind::SubagentAnswered
+            | EventKind::RuleAdded
+            | EventKind::RuleRemoved
+            | EventKind::SkillAdded
+            | EventKind::SkillUpdated
+            | EventKind::SkillRemoved
+            | EventKind::BotSkillEnabled
+            | EventKind::BotSkillDisabled
+            | EventKind::McpServerAdded
+            | EventKind::McpServerUpdated
+            | EventKind::McpServerRemoved
+            | EventKind::BotMcpEnabled
+            | EventKind::BotMcpDisabled
+            | EventKind::PluginInstalled
+            | EventKind::PluginUpdated
+            | EventKind::PluginRemoved
+            | EventKind::PluginEnabled
+            | EventKind::PluginDisabled
+            | EventKind::PluginReported
+            | EventKind::MemoryAdded
+            | EventKind::MemoryRemoved
+            | EventKind::MemoryAnswered
+            | EventKind::ChatCompacted
+            | EventKind::RunPlanned
+            | EventKind::VaultRemoved
+            | EventKind::VaultUsed
+            | EventKind::VaultUpdated
+            | EventKind::ScreenControl
+            | EventKind::NotificationMuted
+            | EventKind::UserInFlightMode
+            | EventKind::UserPrimaryBotSet => false,
+        };
+        assert_eq!(
+            WakeupState::affects_event(kind),
+            expected,
+            "WakeupState::affects_event mismatch for {kind:?}"
+        );
+        // For every non-affecting kind, `apply_event` must return Ok(()) without
+        // decoding or mutating WakeupState even on an empty payload.
+        if !expected {
+            let mut wakeup = WakeupState::default();
+            let probe = Event {
+                seq: Seq::from_i64(1).unwrap(),
+                kind,
+                version: neha::record::KIND_VERSION,
+                at: Timestamp::UNIX_EPOCH,
+                author: Author::User(Id::new()),
+                acting: None,
+                command: None,
+                data: serde_json::json!({}),
+            };
+            assert!(
+                wakeup.apply_event(&probe).is_ok(),
+                "non-affecting kind {kind:?} must short-circuit in apply_event"
+            );
+            assert_eq!(wakeup, WakeupState::default());
+        }
+    }
+
+    // Verify a non-wakeup CommitPlan skips WakeupState mutation and preserves
+    // the exact next_wakeup_at deadline.
+    let (mut state, owner, bot, chat) = vault_state();
+    let due = Timestamp::from_microseconds(5_000_000).unwrap();
+    let work = Id::new();
+    let mut work_data = standing_work(work, bot, chat, owner, "once");
+    work_data["trigger"] = serde_json::json!({"kind": "schedule", "at": due});
+    state
+        .apply(&acted_event(
+            EventKind::StandingWorkAdded,
+            Author::Bot(bot),
+            owner,
+            work_data,
+            4,
+        ))
+        .unwrap();
+    let mut wakeup = WakeupState::from_state(&state).unwrap();
+    let expected_before = wakeup.clone();
+    let msg_event = event(
+        EventKind::MessageAdded,
+        Author::User(owner),
+        serde_json::json!({"message": Id::new(), "chat": chat, "text": "hello"}),
+        5,
+    );
+    let plan = CommitPlan::build(
+        &state,
+        Seq::from_i64(4).unwrap(),
+        vec![msg_event],
+        &wakeup,
+        Timestamp::UNIX_EPOCH,
+    )
+    .unwrap();
+    assert!(!plan.wakeup_affected());
+    assert_eq!(plan.next_wakeup_at(), Some(due));
+    plan.apply(Seq::from_i64(4).unwrap(), &mut state, &mut wakeup)
+        .unwrap();
+    assert_eq!(wakeup, expected_before);
+}

@@ -1420,16 +1420,37 @@ fn collect_runs(
         if !run_changed {
             continue;
         }
-        for step in &run.steps {
-            let id = tuple_json(&[
+        // Only diff against a previously active Run: finishing a Run cascades
+        // away its `RunStep` and `RunAction` rows, so a revived Run must
+        // re-emit every step and action fresh. Iterate in reverse with a seen
+        // set so duplicate `step.index` / `action.id` entries evaluate only the
+        // latest authoritative value and never revert to an earlier duplicate.
+        let previous_active = state.runs.get(&id).filter(|previous| is_active(previous));
+        let mut seen_steps = HashSet::new();
+        for step in run.steps.iter().rev() {
+            if !seen_steps.insert(step.index) {
+                continue;
+            }
+            let unchanged = previous_active.is_some_and(|previous| {
+                previous.steps.iter().rfind(|old| old.index == step.index) == Some(step)
+            });
+            if unchanged {
+                continue;
+            }
+            let step_id = tuple_json(&[
                 serde_json::to_value(run.id).expect("id serializes"),
                 serde_json::to_value(step.index).expect("number serializes"),
             ]);
             let mut payload = StepDto::from(step);
             payload.run = run.id;
-            output.upsert(&EntityPayload::RunStep(payload), id, seq)?;
+            let step_seq = delta
+                .run_step_touches
+                .get(&(run.id, step.index))
+                .copied()
+                .unwrap_or(seq);
+            output.upsert(&EntityPayload::RunStep(payload), step_id, step_seq)?;
         }
-        if let Some(previous) = state.runs.get(&id) {
+        if let Some(previous) = previous_active {
             for step in &previous.steps {
                 if !run.steps.iter().any(|current| current.index == step.index) {
                     output.delete(
@@ -1443,24 +1464,46 @@ fn collect_runs(
                 }
             }
         }
-        for (position, action) in run.actions.iter().enumerate() {
+        let mut seen_actions = HashSet::new();
+        for (position, action) in run.actions.iter().enumerate().rev() {
+            if !seen_actions.insert(action.id) {
+                continue;
+            }
             let generation = changed_value(
                 state.screenshot_generations.get(&action.id),
                 &delta.screenshot_generations.changes,
                 &action.id,
             );
+            let prev_generation = state.screenshot_generations.get(&action.id).copied();
+            let unchanged = previous_active.is_some_and(|previous| {
+                previous
+                    .actions
+                    .iter()
+                    .enumerate()
+                    .rfind(|(_, old)| old.id == action.id)
+                    == Some((position, action))
+                    && prev_generation == generation
+            });
+            if unchanged {
+                continue;
+            }
             let mut payload = ActionDto::from(action);
             payload.run = run.id;
             payload.screenshot_generation = generation;
             payload.ordinal = u32::try_from(position)
                 .map_err(|_| EntityMaterializeError::Ordinal { ordinal: position })?;
+            let action_seq = delta
+                .run_action_touches
+                .get(&action.id)
+                .copied()
+                .unwrap_or(seq);
             output.upsert(
                 &EntityPayload::RunAction(payload),
                 action.id.to_string(),
-                seq,
+                action_seq,
             )?;
         }
-        if let Some(previous) = state.runs.get(&id) {
+        if let Some(previous) = previous_active {
             for action in &previous.actions {
                 if !run.actions.iter().any(|current| current.id == action.id) {
                     output.delete(EntityKindName::RunAction, action.id.to_string(), seq);

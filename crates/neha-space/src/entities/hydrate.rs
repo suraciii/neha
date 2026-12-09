@@ -9,6 +9,7 @@ use std::collections::{BTreeSet, HashMap};
 
 use neha::id::Id;
 use neha::record::{PlanEntry, RunReply, RunStatus, SkippedCall};
+use neha::seq::Seq;
 
 use crate::projection::StoredEntityRow;
 use crate::state::{
@@ -25,7 +26,21 @@ use super::dto::{ENTITY_DTO_VERSION, EntityKindName, EntityPayload, RunAnswerKin
 /// Fails closed if any row has an unknown kind, wrong DTO version, invalid
 /// identity/security invariants, missing singleton `space_settings`, terminal
 /// `active_run`, or orphaned Run child row.
+#[cfg(test)]
 pub(crate) fn hydrate_hot_state(rows: &[StoredEntityRow]) -> Result<State, String> {
+    hydrate_hot_state_checked(rows, None)
+}
+
+/// Validates and reconstructs Hot [`State`] from `space_entities` rows in a
+/// single pass.
+///
+/// When `max_updated_seq` is supplied (the certified `projection_seq` /
+/// `last_seq`), any row whose `updated_seq` exceeds it fails validation so the
+/// caller rebuilds from seq0 instead of trusting ahead-of-cursor rows.
+pub(crate) fn hydrate_hot_state_checked(
+    rows: &[StoredEntityRow],
+    max_updated_seq: Option<Seq>,
+) -> Result<State, String> {
     let invalid = |kind: &str, id: &str, reason: String| {
         format!("required entity {kind} {id} is unreadable: {reason}")
     };
@@ -55,6 +70,15 @@ pub(crate) fn hydrate_hot_state(rows: &[StoredEntityRow]) -> Result<State, Strin
     let mut child_runs: Vec<(&StoredEntityRow, Id)> = Vec::new();
 
     for row in rows {
+        if let Some(last_seq) = max_updated_seq
+            && row.updated_seq > last_seq.as_i64()
+        {
+            return Err(invalid(
+                &row.kind,
+                &row.entity_id,
+                "updated_seq is ahead of projection_seq".to_owned(),
+            ));
+        }
         let kind = EntityKindName::parse(&row.kind)
             .ok_or_else(|| invalid(&row.kind, &row.entity_id, "unknown entity kind".to_owned()))?;
         let version = u16::try_from(row.dto_version).map_err(|_| {

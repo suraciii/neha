@@ -1,11 +1,7 @@
 //! Trust markers for the rebuildable entity and projection read models.
 
-use std::collections::BTreeSet;
-
-use neha::record::RunStatus;
 use neha::seq::Seq;
 
-use crate::entities::{ENTITY_DTO_VERSION, EntityKindName, EntityPayload};
 use crate::schema;
 
 /// The entity/projection writer manifest. Bump this whenever the entity kind
@@ -57,6 +53,7 @@ pub(crate) struct ProjectionMetadata {
     pub(crate) has_projection_rows: Option<bool>,
 }
 
+#[cfg(any(test, feature = "postgres"))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ProjectionTrust {
     /// A brand-new Space has no events and no cache rows to distrust.
@@ -65,41 +62,63 @@ pub(crate) enum ProjectionTrust {
     Rebuild(String),
 }
 
+/// Result of validating projection trust markers and hydrating Hot [`State`]
+/// from `space_entities` in a single pass.
+pub(crate) enum HydratedProjectionTrust {
+    /// A brand-new Space has no events and no cache rows to distrust.
+    Fresh,
+    /// Markers and entity rows are valid; the hydrated Hot [`State`] is ready
+    /// for adoption without decoding `space_entities` a second time.
+    Trusted(Box<crate::state::State>),
+    /// Trust failed; caller must rebuild projections from seq0.
+    Rebuild(String),
+}
+
 impl ProjectionMetadata {
+    #[cfg(any(test, feature = "postgres"))]
     pub(crate) fn trust(&self) -> ProjectionTrust {
+        match self.trust_and_hydrate() {
+            HydratedProjectionTrust::Fresh => ProjectionTrust::Fresh,
+            HydratedProjectionTrust::Trusted(_) => ProjectionTrust::Trusted,
+            HydratedProjectionTrust::Rebuild(reason) => ProjectionTrust::Rebuild(reason),
+        }
+    }
+
+    /// Validates trust markers and hydrates Hot [`State`] from `space_entities`
+    /// in a single JSON-decode pass.
+    pub(crate) fn trust_and_hydrate(&self) -> HydratedProjectionTrust {
         if !self.additive_projections_present {
             // A marker cannot certify a projection table that is not there. A
             // read-only source (the offline migrator) sees that state before
             // any schema repair; it must rebuild rather than trust the cache.
-            return ProjectionTrust::Rebuild(
+            return HydratedProjectionTrust::Rebuild(
                 "the schema 38 additive projection tables are missing".to_owned(),
             );
         }
-        let fresh_candidate = self.last_seq == Seq::ZERO
-            && self.projection_seq.is_none()
-            && self.manifest_version.is_none()
-            && self.max_authority_kind_version.is_none();
+        let fresh_candidate = self.is_fresh_candidate();
         if fresh_candidate {
             return if self.entities.as_ref().is_some_and(Vec::is_empty)
                 && self.has_projection_rows == Some(false)
             {
-                ProjectionTrust::Fresh
+                HydratedProjectionTrust::Fresh
             } else {
-                ProjectionTrust::Rebuild(
+                HydratedProjectionTrust::Rebuild(
                     "a seq0 Space has cache rows but no trust marker".to_owned(),
                 )
             };
         }
         if let Some(reason) = self.marker_failure() {
-            return ProjectionTrust::Rebuild(reason);
+            return HydratedProjectionTrust::Rebuild(reason);
         }
         let Some(entities) = &self.entities else {
-            return ProjectionTrust::Rebuild("required entity DTO rows were not loaded".to_owned());
+            return HydratedProjectionTrust::Rebuild(
+                "required entity DTO rows were not loaded".to_owned(),
+            );
         };
-        if let Err(reason) = validate_entities(entities, self.last_seq) {
-            return ProjectionTrust::Rebuild(reason);
+        match crate::entities::hydrate_hot_state_checked(entities, Some(self.last_seq)) {
+            Ok(state) => HydratedProjectionTrust::Trusted(Box::new(state)),
+            Err(reason) => HydratedProjectionTrust::Rebuild(reason),
         }
-        ProjectionTrust::Trusted
     }
 
     /// Marker checks are cheap and authoritative. A failed marker sends the
@@ -236,87 +255,6 @@ fn parse_seq(text: &str) -> Option<Seq> {
     text.parse::<i64>().ok().and_then(Seq::from_i64)
 }
 
-fn validate_entities(rows: &[StoredEntityRow], last_seq: Seq) -> Result<(), String> {
-    let invalid = |kind: &str, id: &str, reason: String| {
-        format!("required entity {kind} {id} is unreadable: {reason}")
-    };
-    let mut decoded = Vec::with_capacity(rows.len());
-    let mut active_runs = BTreeSet::new();
-    let mut settings = 0usize;
-    for row in rows {
-        if row.updated_seq > last_seq.as_i64() {
-            return Err(invalid(
-                &row.kind,
-                &row.entity_id,
-                "updated_seq is ahead of projection_seq".to_owned(),
-            ));
-        }
-        let kind = EntityKindName::parse(&row.kind)
-            .ok_or_else(|| invalid(&row.kind, &row.entity_id, "unknown entity kind".to_owned()))?;
-        let version = u16::try_from(row.dto_version).map_err(|_| {
-            invalid(
-                &row.kind,
-                &row.entity_id,
-                "DTO version is out of range".to_owned(),
-            )
-        })?;
-        if version != ENTITY_DTO_VERSION {
-            return Err(invalid(
-                &row.kind,
-                &row.entity_id,
-                format!("DTO version {version} is not {ENTITY_DTO_VERSION}"),
-            ));
-        }
-        let payload = EntityPayload::decode(kind, &row.entity_id, version, &row.data_json)
-            .map_err(|error| invalid(&row.kind, &row.entity_id, error.to_string()))?;
-        match &payload {
-            EntityPayload::SpaceSettings(_) => settings += 1,
-            EntityPayload::ActiveRun(run) => {
-                if !matches!(
-                    run.status,
-                    RunStatus::Queued | RunStatus::Running | RunStatus::Waiting
-                ) {
-                    return Err(invalid(
-                        &row.kind,
-                        &row.entity_id,
-                        "a terminal run is stored as active".to_owned(),
-                    ));
-                }
-                active_runs.insert(run.id);
-            }
-            _ => {}
-        }
-        decoded.push((row, payload));
-    }
-    if settings != 1 {
-        return Err(format!(
-            "required space_settings(singleton) row count is {settings}, expected 1"
-        ));
-    }
-    for (row, payload) in decoded {
-        let run = match payload {
-            EntityPayload::RunStep(dto) => Some(dto.run),
-            EntityPayload::RunAction(dto) => Some(dto.run),
-            EntityPayload::RunReply(dto) => Some(dto.run),
-            EntityPayload::RunSteer(dto) => Some(dto.run),
-            EntityPayload::RunAnswer(dto) => Some(dto.run),
-            EntityPayload::ReplySeq(dto) => Some(dto.run),
-            EntityPayload::WaitSkip(dto) => Some(dto.run),
-            _ => None,
-        };
-        if let Some(run) = run
-            && !active_runs.contains(&run)
-        {
-            return Err(invalid(
-                &row.kind,
-                &row.entity_id,
-                format!("parent active_run {run} is missing"),
-            ));
-        }
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -385,5 +323,205 @@ mod tests {
                 "{marker:?}"
             );
         }
+    }
+
+    #[test]
+    fn trust_and_hydrate_validates_and_hydrates_in_one_pass() {
+        use crate::entities::{ENTITY_DTO_VERSION, EntityChange, EntityMaterializer};
+        use crate::state::State;
+
+        let base = State::default();
+        let settings = EntityMaterializer::initial_settings(&base).unwrap();
+        let EntityChange::Upsert { data_json, .. } = settings.change else {
+            panic!("initial_settings must emit an Upsert");
+        };
+        let settings_row = |updated_seq: i64| StoredEntityRow {
+            kind: settings.kind.as_str().to_owned(),
+            entity_id: settings.entity_id.clone(),
+            dto_version: i64::from(ENTITY_DTO_VERSION),
+            data_json: data_json.clone(),
+            updated_seq,
+        };
+        let make_metadata = |rows: Vec<StoredEntityRow>| ProjectionMetadata {
+            last_seq: Seq::from_i64(5).unwrap(),
+            projection_seq: Some("5".to_owned()),
+            manifest_version: Some(HOT_STATE_MANIFEST_VERSION.to_owned()),
+            max_authority_kind_version: Some(MAX_AUTHORITY_KIND_VERSION.to_string()),
+            additive_projections_present: true,
+            entities: Some(rows),
+            has_projection_rows: Some(true),
+        };
+
+        // Valid singleton settings row hydrates directly in a single pass.
+        let valid = make_metadata(vec![settings_row(5)]);
+        assert!(matches!(
+            valid.trust_and_hydrate(),
+            HydratedProjectionTrust::Trusted(_)
+        ));
+        assert_eq!(valid.trust(), ProjectionTrust::Trusted);
+
+        // Missing space_settings forces Rebuild.
+        let missing_settings = make_metadata(Vec::new());
+        assert!(matches!(
+            missing_settings.trust_and_hydrate(),
+            HydratedProjectionTrust::Rebuild(ref reason) if reason.contains("space_settings")
+        ));
+
+        // Ahead-of-cursor updated_seq forces Rebuild.
+        let ahead = make_metadata(vec![settings_row(6)]);
+        assert!(matches!(
+            ahead.trust_and_hydrate(),
+            HydratedProjectionTrust::Rebuild(ref reason)
+                if reason.contains("updated_seq is ahead of projection_seq")
+        ));
+
+        // Orphaned RunStep child forces Rebuild.
+        let orphan_run = neha::id::Id::new();
+        let orphan_step = StoredEntityRow {
+            kind: "run_step".to_owned(),
+            entity_id: serde_json::json!([orphan_run, 1]).to_string(),
+            dto_version: i64::from(ENTITY_DTO_VERSION),
+            data_json: serde_json::json!({
+                "run": orphan_run,
+                "index": 1,
+                "usage": {
+                    "uncached_input": 0,
+                    "cache_read": 0,
+                    "cache_write": 0,
+                    "output": 0,
+                    "reasoning": 0
+                },
+                "tool_calls": 0,
+                "skipped": []
+            })
+            .to_string(),
+            updated_seq: 5,
+        };
+        let orphan = make_metadata(vec![settings_row(5), orphan_step]);
+        assert!(matches!(
+            orphan.trust_and_hydrate(),
+            HydratedProjectionTrust::Rebuild(ref reason) if reason.contains("parent active_run")
+        ));
+
+        // Corrupt RunAnswer JSON value on a valid parent ActiveRun triggers
+        // Rebuild on JSON decode (rather than passing trust() and failing
+        // hydration later with StoreError::Corrupt, or failing on missing parent).
+        let owner = neha::id::Id::new();
+        let computer = neha::id::Id::new();
+        let bot = neha::id::Id::new();
+        let chat = neha::id::Id::new();
+        let message = neha::id::Id::new();
+        let active_run_id = neha::id::Id::new();
+        let make_event =
+            |kind, author, acting: Option<neha::id::Id>, data, at_seq: i64| neha::record::Event {
+                seq: Seq::from_i64(at_seq).unwrap(),
+                kind,
+                version: neha::record::KIND_VERSION,
+                at: neha::time::Timestamp::UNIX_EPOCH,
+                author,
+                acting,
+                command: Some(neha::id::Id::new()),
+                data,
+            };
+        let wakeup = crate::state::WakeupState::from_state(&base).unwrap();
+        let run_plan = crate::commit::CommitPlan::build(
+            &base,
+            Seq::ZERO,
+            vec![
+                make_event(
+                    neha::record::EventKind::UserJoined,
+                    neha::record::Author::User(owner),
+                    None,
+                    serde_json::json!({"display_name":"Owner","is_admin":true}),
+                    1,
+                ),
+                make_event(
+                    neha::record::EventKind::ComputerCreated,
+                    neha::record::Author::User(owner),
+                    None,
+                    serde_json::json!({"computer":computer,"owner":owner,"kind":"local","workspace":"/tmp"}),
+                    2,
+                ),
+                make_event(
+                    neha::record::EventKind::BotCreated,
+                    neha::record::Author::User(owner),
+                    None,
+                    serde_json::json!({"bot":bot,"owner":owner,"name":"Bot","computer":computer,"chat":chat}),
+                    3,
+                ),
+                make_event(
+                    neha::record::EventKind::ChatCreated,
+                    neha::record::Author::User(owner),
+                    None,
+                    serde_json::json!({"chat":chat,"owner":owner,"bot":bot}),
+                    4,
+                ),
+                make_event(
+                    neha::record::EventKind::MessageAdded,
+                    neha::record::Author::User(owner),
+                    None,
+                    serde_json::json!({"message":message,"chat":chat,"text":"work"}),
+                    5,
+                ),
+                make_event(
+                    neha::record::EventKind::RunQueued,
+                    neha::record::Author::Bot(bot),
+                    Some(owner),
+                    serde_json::json!({"run":active_run_id,"chat":chat,"bot":bot,"command":active_run_id,"message":message}),
+                    6,
+                ),
+            ],
+            &wakeup,
+            neha::time::Timestamp::UNIX_EPOCH,
+        )
+        .unwrap();
+        let active_run_row = run_plan
+            .entity_mutations()
+            .iter()
+            .find_map(|mutation| {
+                if mutation.kind == crate::entities::EntityKindName::ActiveRun
+                    && let EntityChange::Upsert { data_json, .. } = &mutation.change
+                {
+                    Some(StoredEntityRow {
+                        kind: mutation.kind.as_str().to_owned(),
+                        entity_id: mutation.entity_id.clone(),
+                        dto_version: i64::from(ENTITY_DTO_VERSION),
+                        data_json: data_json.clone(),
+                        updated_seq: 5,
+                    })
+                } else {
+                    None
+                }
+            })
+            .expect("RunQueued emits an ActiveRun entity");
+
+        let valid_with_run = make_metadata(vec![settings_row(5), active_run_row.clone()]);
+        assert!(matches!(
+            valid_with_run.trust_and_hydrate(),
+            HydratedProjectionTrust::Trusted(_)
+        ));
+
+        let corrupt_answer = StoredEntityRow {
+            kind: "run_answer".to_owned(),
+            entity_id: serde_json::json!([active_run_id, 1, "call-1"]).to_string(),
+            dto_version: i64::from(ENTITY_DTO_VERSION),
+            data_json: serde_json::json!({
+                "run": active_run_id,
+                "step": 1,
+                "call": "call-1",
+                "kind": "vault",
+                "value": 12345
+            })
+            .to_string(),
+            updated_seq: 5,
+        };
+        let bad_answer = make_metadata(vec![settings_row(5), active_run_row, corrupt_answer]);
+        assert!(matches!(
+            bad_answer.trust_and_hydrate(),
+            HydratedProjectionTrust::Rebuild(ref reason)
+                if reason.contains("run_answer")
+                    && reason.contains("invalid type")
+                    && !reason.contains("parent active_run")
+        ));
     }
 }

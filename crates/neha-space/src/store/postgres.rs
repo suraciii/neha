@@ -85,6 +85,12 @@ pub(crate) struct PostgresStore {
     semaphore: Arc<Semaphore>,
     lease: SpaceLease,
     closed: AtomicBool,
+    /// Last `space_next_wakeups` value committed on this lease; `None` forces
+    /// the next planned commit to write so a freshly acquired lease never drops
+    /// its initial persistence.
+    last_persisted_wakeup: std::sync::Mutex<Option<Option<Timestamp>>>,
+    #[cfg(test)]
+    wakeup_write_count: std::sync::atomic::AtomicU64,
     #[cfg(feature = "test-support")]
     refused_appends: std::sync::Mutex<Vec<String>>,
     #[cfg(feature = "test-support")]
@@ -213,6 +219,9 @@ impl PostgresStore {
                 semaphore: space_semaphore(space_id),
                 lease: lease.clone(),
                 closed: AtomicBool::new(false),
+                last_persisted_wakeup: std::sync::Mutex::new(None),
+                #[cfg(test)]
+                wakeup_write_count: std::sync::atomic::AtomicU64::new(0),
                 #[cfg(feature = "test-support")]
                 refused_appends: std::sync::Mutex::new(Vec::new()),
                 #[cfg(feature = "test-support")]
@@ -246,6 +255,12 @@ impl PostgresStore {
     /// Returns the exact lease shared with this Space's Identity backend.
     pub fn space_lease(&self) -> SpaceLease {
         self.lease.clone()
+    }
+
+    /// Returns how many `cluster::write_next_wakeup` writes committed via `append_planned`.
+    #[cfg(test)]
+    pub(crate) fn wakeup_write_count(&self) -> u64 {
+        self.wakeup_write_count.load(Ordering::Relaxed)
     }
 
     async fn begin_write(
@@ -1007,6 +1022,7 @@ impl PostgresStore {
             apply_postgres_quota_policy_write(&mut transaction, self.space_id, write).await?;
         }
 
+        let mut wrote_wakeup: Option<Option<Timestamp>> = None;
         if let Some(plan) = &plan {
             crate::entities::write_postgres_entities(
                 &mut transaction,
@@ -1020,8 +1036,17 @@ impl PostgresStore {
                 plan.projection_mutations(),
             )
             .await?;
-            cluster::write_next_wakeup(&mut transaction, self.space_id, plan.next_wakeup_at())
-                .await?;
+            let desired_wakeup = plan.next_wakeup_at();
+            let should_write_wakeup = plan.wakeup_affected()
+                || *self
+                    .last_persisted_wakeup
+                    .lock()
+                    .expect("wakeup cache lock")
+                    != Some(desired_wakeup);
+            if should_write_wakeup {
+                cluster::write_next_wakeup(&mut transaction, self.space_id, desired_wakeup).await?;
+                wrote_wakeup = Some(desired_wakeup);
+            }
             crate::projection::write_postgres_marker(
                 &mut transaction,
                 self.space_id,
@@ -1037,11 +1062,29 @@ impl PostgresStore {
             ));
         }
         if plan.is_some() {
-            transaction.commit().await.map_err(|error| {
-                StoreError::CommitUnknown(format!("PostgreSQL COMMIT failed: {error}"))
-            })?;
+            if let Err(error) = transaction.commit().await {
+                *self
+                    .last_persisted_wakeup
+                    .lock()
+                    .expect("wakeup cache lock") = None;
+                return Err(StoreError::CommitUnknown(format!(
+                    "PostgreSQL COMMIT failed: {error}"
+                )));
+            }
+            if let Some(persisted) = wrote_wakeup {
+                *self
+                    .last_persisted_wakeup
+                    .lock()
+                    .expect("wakeup cache lock") = Some(persisted);
+                #[cfg(test)]
+                self.wakeup_write_count.fetch_add(1, Ordering::Relaxed);
+            }
         } else {
             transaction.commit().await?;
+            *self
+                .last_persisted_wakeup
+                .lock()
+                .expect("wakeup cache lock") = None;
         }
         crate::runs::observe_recorded_events(&events);
         Ok(PlannedAppend {
@@ -1270,15 +1313,21 @@ impl PostgresStore {
                 .await?;
         }
         crate::projection::write_postgres_marker(&mut transaction, self.space_id, last).await?;
-        cluster::write_next_wakeup(
-            &mut transaction,
-            self.space_id,
-            wakeup.next_wakeup_at(Timestamp::now()),
-        )
-        .await?;
-        transaction.commit().await.map_err(|error| {
-            StoreError::CommitUnknown(format!("PostgreSQL rebuild marker failed: {error}"))
-        })?;
+        let next_wakeup = wakeup.next_wakeup_at(Timestamp::now());
+        cluster::write_next_wakeup(&mut transaction, self.space_id, next_wakeup).await?;
+        if let Err(error) = transaction.commit().await {
+            *self
+                .last_persisted_wakeup
+                .lock()
+                .expect("wakeup cache lock") = None;
+            return Err(StoreError::CommitUnknown(format!(
+                "PostgreSQL rebuild marker failed: {error}"
+            )));
+        }
+        *self
+            .last_persisted_wakeup
+            .lock()
+            .expect("wakeup cache lock") = Some(next_wakeup);
         state.prune_finished_replay_state();
         Ok((state, last))
     }
@@ -1763,7 +1812,17 @@ impl PostgresStore {
             }
         }
         cluster::write_next_wakeup(&mut transaction, self.space_id, next_wakeup_at).await?;
-        transaction.commit().await?;
+        if let Err(error) = transaction.commit().await {
+            *self
+                .last_persisted_wakeup
+                .lock()
+                .expect("wakeup cache lock") = None;
+            return Err(error.into());
+        }
+        *self
+            .last_persisted_wakeup
+            .lock()
+            .expect("wakeup cache lock") = Some(next_wakeup_at);
         self.close_without_checkpoint_locked().await
     }
 
@@ -6551,7 +6610,17 @@ impl RecordBackend for PostgresStore {
             let _permit = self.semaphore.clone().acquire_owned().await.unwrap();
             let (mut transaction, _) = self.begin_write().await?;
             cluster::write_next_wakeup(&mut transaction, self.space_id, at).await?;
-            transaction.commit().await?;
+            if let Err(error) = transaction.commit().await {
+                *self
+                    .last_persisted_wakeup
+                    .lock()
+                    .expect("wakeup cache lock") = None;
+                return Err(error.into());
+            }
+            *self
+                .last_persisted_wakeup
+                .lock()
+                .expect("wakeup cache lock") = Some(at);
             Ok(())
         })
     }
@@ -10153,6 +10222,223 @@ mod runtime_read_tests {
         }
         transaction.rollback().await.unwrap();
         drop(connection);
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn postgres_non_wakeup_commits_skip_redundant_next_wakeup_writes() {
+        use std::sync::Arc;
+
+        use neha::record::{Author, EventDraft, EventKind};
+        use neha::time::Timestamp;
+
+        use super::PostgresStore;
+        use crate::store::{AppendRequest, ProjectedStore, Store};
+
+        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+            eprintln!("skipping PostgreSQL wakeup skip test: NEHA_TEST_DATABASE_URL is not set");
+            return;
+        };
+        let (pool, _schema) = test_pool(&url).await.unwrap();
+        let space = Id::new();
+        let pg = Arc::new(PostgresStore::open((*pool).clone(), space).await.unwrap());
+        let store = Arc::new(Store::from_backend(
+            Arc::clone(&pg) as Arc<dyn crate::store::RecordBackend>,
+            None,
+        ));
+        let projected = ProjectedStore::open(Arc::clone(&store)).await.unwrap();
+
+        let owner = Id::new();
+        let computer = Id::new();
+        let bot = Id::new();
+        let chat = Id::new();
+        let msg = Id::new();
+        let run = Id::new();
+        let action = Id::new();
+
+        // First commit after lease acquire MUST write space_next_wakeups even though
+        // UserJoined/ComputerCreated/BotCreated/ChatCreated do not change the deadline.
+        projected
+            .append(AppendRequest::new(
+                Id::new(),
+                "wakeup:setup".to_owned(),
+                vec![
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(owner),
+                        json!({"display_name": "Ada", "is_admin": true}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(owner),
+                        json!({"computer": computer, "owner": owner, "kind": "local", "workspace": "/tmp"}),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotCreated,
+                        Author::User(owner),
+                        json!({"bot": bot, "owner": owner, "name": "Scout", "computer": computer, "chat": chat}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ChatCreated,
+                        Author::User(owner),
+                        json!({"chat": chat, "owner": owner, "bot": bot}),
+                    ),
+                ],
+            ))
+            .await
+            .unwrap();
+        assert_eq!(
+            pg.wakeup_write_count(),
+            1,
+            "first planned commit on a fresh lease must persist space_next_wakeups"
+        );
+
+        // Non-wakeup MessageAdded commits with unchanged next_wakeup_at skip the SQL write.
+        projected
+            .append(AppendRequest::new(
+                Id::new(),
+                "wakeup:msg1".to_owned(),
+                vec![EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({"message": msg, "chat": chat, "text": "hello"}),
+                )],
+            ))
+            .await
+            .unwrap();
+        assert_eq!(
+            pg.wakeup_write_count(),
+            1,
+            "non-wakeup MessageAdded with unchanged next_wakeup_at must skip write_next_wakeup"
+        );
+
+        // Wakeup-affecting RunQueued + RunStarted writes space_next_wakeups.
+        projected
+            .append(AppendRequest::new(
+                Id::new(),
+                "wakeup:run".to_owned(),
+                vec![
+                    EventDraft::new(
+                        EventKind::RunQueued,
+                        Author::Bot(bot),
+                        json!({"run": run, "chat": chat, "bot": bot, "command": run, "message": msg}),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::RunStarted,
+                        Author::Bot(bot),
+                        json!({"run": run, "chat": chat, "bot": bot, "command": run, "message": msg}),
+                    )
+                    .acting(owner),
+                ],
+            ))
+            .await
+            .unwrap();
+        let after_run_start = pg.wakeup_write_count();
+        assert_eq!(after_run_start, 2);
+
+        // ActionStarted, ActionFinished, RunReply, RunStep all skip write_next_wakeup!
+        for (key, draft) in [
+            (
+                "wakeup:action-start",
+                EventDraft::new(
+                    EventKind::ActionStarted,
+                    Author::Bot(bot),
+                    json!({"run": run, "action": action, "step": 1, "tool": "shell", "arguments": {"command": "echo hi"}}),
+                )
+                .acting(owner),
+            ),
+            (
+                "wakeup:action-finish",
+                EventDraft::new(
+                    EventKind::ActionFinished,
+                    Author::Bot(bot),
+                    json!({"run": run, "action": action, "step": 1, "tool": "shell", "status": "succeeded", "output": "hi"}),
+                )
+                .acting(owner),
+            ),
+            (
+                "wakeup:run-reply",
+                EventDraft::new(
+                    EventKind::RunReply,
+                    Author::Bot(bot),
+                    json!({"run": run, "step": 1, "content": "done", "calls": []}),
+                )
+                .acting(owner),
+            ),
+            (
+                "wakeup:run-step",
+                EventDraft::new(
+                    EventKind::RunStep,
+                    Author::Bot(bot),
+                    json!({"run": run, "step": 1, "tool_calls": 1}),
+                )
+                .acting(owner),
+            ),
+        ] {
+            projected
+                .append(AppendRequest::new(Id::new(), key.to_owned(), vec![draft]))
+                .await
+                .unwrap();
+        }
+        assert_eq!(
+            pg.wakeup_write_count(),
+            after_run_start,
+            "ActionStarted/ActionFinished/RunReply/RunStep must skip redundant space_next_wakeups writes"
+        );
+
+        // Adding a scheduled Standing Work writes the new deadline to PostgreSQL.
+        let due = Timestamp::from_microseconds(Timestamp::now().as_microseconds() + 3_600_000_000)
+            .unwrap();
+        let work = Id::new();
+        projected
+            .append(AppendRequest::new(
+                Id::new(),
+                "wakeup:standing".to_owned(),
+                vec![
+                    EventDraft::new(
+                        EventKind::StandingWorkAdded,
+                        Author::Bot(bot),
+                        json!({
+                            "work": work,
+                            "bot": bot,
+                            "conversation": chat,
+                            "creator": owner,
+                            "name": "Later",
+                            "prompt": "check",
+                            "trigger": {"kind": "schedule", "at": due},
+                            "time_zone": "UTC",
+                        }),
+                    )
+                    .acting(owner),
+                ],
+            ))
+            .await
+            .unwrap();
+        assert_eq!(pg.wakeup_write_count(), after_run_start + 1);
+        let persisted = crate::postgres::cluster::next_wakeup(&pool, space)
+            .await
+            .unwrap();
+        assert_eq!(persisted, Some(due));
+
+        // A subsequent non-wakeup commit while a deadline IS scheduled still skips the write.
+        projected
+            .append(AppendRequest::new(
+                Id::new(),
+                "wakeup:msg2".to_owned(),
+                vec![EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({"message": Id::new(), "chat": chat, "text": "still quiet"}),
+                )],
+            ))
+            .await
+            .unwrap();
+        assert_eq!(pg.wakeup_write_count(), after_run_start + 1);
+
+        projected.checkpoint().await.unwrap();
+        drop(projected);
+        drop(store);
         pool.close().await;
     }
 }

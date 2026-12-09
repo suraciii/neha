@@ -15,12 +15,14 @@ mod tests;
 
 #[cfg(feature = "postgres")]
 pub(crate) use manifest::MARKER_KEYS;
+#[cfg(any(test, feature = "postgres"))]
+pub(crate) use manifest::ProjectionTrust;
 pub(crate) use manifest::validate_append_marker;
 #[cfg(test)]
 pub(crate) use manifest::validate_legacy_append_marker;
 pub(crate) use manifest::{
-    HOT_STATE_MANIFEST_VERSION, MAX_AUTHORITY_KIND_VERSION, ProjectionMetadata, ProjectionTrust,
-    StoredEntityRow,
+    HOT_STATE_MANIFEST_VERSION, HydratedProjectionTrust, MAX_AUTHORITY_KIND_VERSION,
+    ProjectionMetadata, StoredEntityRow,
 };
 pub(crate) use mutate::ProjectionBase;
 pub(crate) use mutate::{ProjectionMaterializeError, ProjectionPlanner};

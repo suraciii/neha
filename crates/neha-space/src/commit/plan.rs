@@ -90,7 +90,8 @@ pub(crate) struct CommitPlan {
     state_delta: StateDelta,
     entity_mutations: Vec<EntityMutation>,
     projection_mutations: Vec<ProjectionMutation>,
-    wakeup: WakeupState,
+    wakeup: Option<WakeupState>,
+    wakeup_affected: bool,
     next_wakeup_at: Option<Timestamp>,
     routing_meta: Option<Arc<CommitRoutingMeta>>,
 }
@@ -256,22 +257,30 @@ impl CommitPlan {
             overlay.use_preloaded_active_run_ids(&batch.active_run_ids);
             overlay.use_preloaded_standing_quiet_checks(&batch.standing_quiet_checks);
         }
-        let mut next_wakeup = wakeup.clone();
+        let mutates_wakeup = events
+            .iter()
+            .any(|event| WakeupState::affects_event(event.kind));
+        let wakeup_affected = events
+            .iter()
+            .any(|event| crate::state::wakeup::event_affects_wakeup(event.kind));
+        let mut next_wakeup = mutates_wakeup.then(|| wakeup.clone());
         for event in &events {
             apply_event(&mut overlay, event).map_err(|message| CommitPlanError::Event {
                 kind: event.kind,
                 seq: event.seq,
                 message,
             })?;
-            next_wakeup
-                .apply_event(event)
-                .map_err(|message| CommitPlanError::Wakeup {
-                    kind: event.kind,
-                    seq: event.seq,
-                    message,
-                })?;
+            if let Some(next_wakeup) = next_wakeup.as_mut() {
+                next_wakeup
+                    .apply_event(event)
+                    .map_err(|message| CommitPlanError::Wakeup {
+                        kind: event.kind,
+                        seq: event.seq,
+                        message,
+                    })?;
+            }
         }
-        let next_wakeup_at = next_wakeup.next_wakeup_at(now);
+        let next_wakeup_at = next_wakeup.as_ref().unwrap_or(wakeup).next_wakeup_at(now);
         let state_delta = overlay.into_delta();
         let routing_meta = capture_routing_meta(base, preloaded.as_ref(), &state_delta, &events);
         // Both read models state the same cascade deletion, so derive it once
@@ -312,6 +321,7 @@ impl CommitPlan {
             entity_mutations,
             projection_mutations,
             wakeup: next_wakeup,
+            wakeup_affected,
             next_wakeup_at,
             routing_meta,
         })
@@ -342,6 +352,11 @@ impl CommitPlan {
         &self.projection_mutations
     }
 
+    /// Returns whether any event in this batch can change durable wakeup state.
+    pub(crate) const fn wakeup_affected(&self) -> bool {
+        self.wakeup_affected
+    }
+
     /// Returns the wakeup deadline computed for `now` during the build.
     pub(crate) const fn next_wakeup_at(&self) -> Option<Timestamp> {
         self.next_wakeup_at
@@ -370,7 +385,9 @@ impl CommitPlan {
             });
         }
         self.state_delta.apply_to(state);
-        *wakeup = self.wakeup;
+        if let Some(next_wakeup) = self.wakeup {
+            *wakeup = next_wakeup;
+        }
         Ok(())
     }
 }

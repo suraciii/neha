@@ -562,7 +562,7 @@ const VERSION_THIRTY_EIGHT_MESSAGE_CURSOR_STATEMENTS: [&str; 3] = [
 ];
 
 /// Additive schema 38 billing ledger and Space Member monthly quota tables.
-const VERSION_THIRTY_EIGHT_BILLING_STATEMENTS: [&str; 8] = [
+const VERSION_THIRTY_EIGHT_BILLING_STATEMENTS: [&str; 9] = [
     "CREATE TABLE IF NOT EXISTS usage_records (\
          id TEXT NOT NULL, idempotency_key TEXT NOT NULL, created_at BIGINT NOT NULL, \
          month_key TEXT NOT NULL, day_key TEXT NOT NULL, acting_user_id TEXT NOT NULL, \
@@ -578,6 +578,7 @@ const VERSION_THIRTY_EIGHT_BILLING_STATEMENTS: [&str; 8] = [
     "CREATE INDEX IF NOT EXISTS usage_records_user_created ON usage_records(acting_user_id, created_at DESC)",
     "CREATE INDEX IF NOT EXISTS usage_records_scope_created ON usage_records(provider_scope, created_at DESC)",
     "CREATE INDEX IF NOT EXISTS usage_records_run ON usage_records(run_id)",
+    "CREATE INDEX IF NOT EXISTS usage_records_unsynced_deployment ON usage_records(created_at ASC) WHERE provider_scope = 'deployment' AND deployment_synced = 0",
     "CREATE TABLE IF NOT EXISTS space_quota_policy (\
          policy_key TEXT NOT NULL, default_monthly_limit_micro_usd BIGINT, \
          default_deployment_model TEXT, updated_at BIGINT NOT NULL, updated_by TEXT, \
@@ -615,6 +616,7 @@ pub(crate) const VERSION_THIRTY_EIGHT_STATEMENTS: &[&str] = &[
     VERSION_THIRTY_EIGHT_BILLING_STATEMENTS[5],
     VERSION_THIRTY_EIGHT_BILLING_STATEMENTS[6],
     VERSION_THIRTY_EIGHT_BILLING_STATEMENTS[7],
+    VERSION_THIRTY_EIGHT_BILLING_STATEMENTS[8],
 ];
 
 /// Supports the global recent-Run read without sorting the projection.

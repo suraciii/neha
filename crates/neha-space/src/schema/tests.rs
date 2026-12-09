@@ -8,7 +8,7 @@ use super::{
     VERSION_TWELVE_STATEMENTS, VERSION_TWO_STATEMENTS, migrate,
 };
 use sqlx::sqlite::SqliteConnectOptions;
-use sqlx::{Connection, SqliteConnection};
+use sqlx::{Connection, Row, SqliteConnection};
 
 const TABLES: [&str; 16] = [
     "meta",
@@ -253,6 +253,118 @@ async fn the_task_ready_index_is_fresh_expanded_and_legacy_guarded() {
     .await
     .unwrap();
     assert_eq!(columns, ["group_id", "task_id"]);
+}
+
+#[tokio::test]
+async fn the_unsynced_deployment_usage_index_is_fresh_upgraded_and_used_by_planner() {
+    let mut connection = connection().await;
+    migrate(&mut connection).await.unwrap();
+    let count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master \
+         WHERE type = 'index' AND name = 'usage_records_unsynced_deployment'",
+    )
+    .fetch_one(&mut connection)
+    .await
+    .unwrap();
+    assert_eq!(
+        count, 1,
+        "a fresh v38 schema has usage_records_unsynced_deployment"
+    );
+
+    // Simulate an existing v38 database predating the partial index and verify
+    // re-running migrate repairs it idempotently without bumping SCHEMA_VERSION.
+    sqlx::query("DROP INDEX usage_records_unsynced_deployment")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    migrate(&mut connection).await.unwrap();
+    migrate(&mut connection).await.unwrap();
+    let definition: String = sqlx::query_scalar(
+        "SELECT sql FROM sqlite_master \
+         WHERE type = 'index' AND name = 'usage_records_unsynced_deployment'",
+    )
+    .fetch_one(&mut connection)
+    .await
+    .unwrap();
+    let predicate = definition.to_ascii_uppercase();
+    assert!(
+        predicate.contains("PROVIDER_SCOPE = 'DEPLOYMENT'"),
+        "{definition}"
+    );
+    assert!(predicate.contains("DEPLOYMENT_SYNCED = 0"), "{definition}");
+    let columns: Vec<String> = sqlx::query_scalar(
+        "SELECT name FROM pragma_index_info('usage_records_unsynced_deployment') ORDER BY seqno",
+    )
+    .fetch_all(&mut connection)
+    .await
+    .unwrap();
+    assert_eq!(columns, ["created_at"]);
+
+    // Seed synced deployment rows and one unsynced row + ANALYZE so SQLite's
+    // planner validates the partial-index predicate and avoids a temp sort.
+    for index in 0..32_i64 {
+        let synced = i64::from(index > 0);
+        sqlx::query(
+            "INSERT INTO usage_records \
+             (id, idempotency_key, created_at, month_key, day_key, acting_user_id, \
+              call_kind, provider_scope, provider_id, provider_name, model_name, \
+              uncached_input, cache_read, cache_write, output, reasoning, \
+              cost_micro_usd, cache_savings_micro_usd, pricing_status, deployment_synced) \
+             VALUES (?, ?, ?, '2026-12', '2026-12-09', 'u1', 'run', 'deployment', \
+                     'p1', 'Provider', 'm1', 1, 0, 0, 1, 0, 100, 0, 'priced', ?)",
+        )
+        .bind(format!("rec-{index}"))
+        .bind(format!("key-{index}"))
+        .bind(1_000 + index)
+        .bind(synced)
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    }
+    sqlx::query("ANALYZE usage_records")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+
+    let list_plan: Vec<String> = sqlx::query(
+        "EXPLAIN QUERY PLAN \
+         SELECT id FROM usage_records INDEXED BY usage_records_unsynced_deployment \
+         WHERE provider_scope = 'deployment' AND deployment_synced = 0 \
+         ORDER BY created_at ASC",
+    )
+    .fetch_all(&mut connection)
+    .await
+    .unwrap()
+    .into_iter()
+    .map(|row| row.try_get::<String, _>("detail").unwrap())
+    .collect();
+    let list_plan_text = list_plan.join("\n");
+    assert!(
+        list_plan_text.contains("usage_records_unsynced_deployment"),
+        "list query must use usage_records_unsynced_deployment: {list_plan_text}"
+    );
+    assert!(
+        !list_plan_text.contains("USE TEMP B-TREE FOR ORDER BY"),
+        "list query must avoid temp sort: {list_plan_text}"
+    );
+
+    let sum_plan: Vec<String> = sqlx::query(
+        "EXPLAIN QUERY PLAN \
+         SELECT COALESCE(SUM(cost_micro_usd), 0) \
+         FROM usage_records INDEXED BY usage_records_unsynced_deployment \
+         WHERE provider_scope = 'deployment' AND deployment_synced = 0",
+    )
+    .fetch_all(&mut connection)
+    .await
+    .unwrap()
+    .into_iter()
+    .map(|row| row.try_get::<String, _>("detail").unwrap())
+    .collect();
+    let sum_plan_text = sum_plan.join("\n");
+    assert!(
+        sum_plan_text.contains("usage_records_unsynced_deployment"),
+        "sum query must use usage_records_unsynced_deployment: {sum_plan_text}"
+    );
 }
 
 #[tokio::test]

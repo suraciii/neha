@@ -295,6 +295,20 @@ pub(crate) trait StateAccess: StateCollections {
     /// Rolls back an event transaction.
     fn rollback_event(&mut self);
 
+    /// Records the event sequence that inserted or updated one RunStep.
+    fn touch_run_step(&mut self, _run: Id, _step: u32) {}
+
+    /// Records the event sequence that inserted or updated one RunAction.
+    fn touch_run_action(&mut self, _action: Id) {}
+
+    /// Clears recorded child touches when a Run finishes so a later revival
+    /// stamps re-materialized children at the revival sequence.
+    fn clear_run_child_touches(&mut self, _run: Id, _actions: &[Id]) {}
+
+    /// Records the revival sequence for all existing steps and actions of a
+    /// terminal Run that just transitioned back to active.
+    fn touch_revived_run_children(&mut self, _run: Id, _steps: &[u32], _actions: &[Id]) {}
+
     /// Returns whether an account may use a Bot.
     fn can_use_bot(&self, bot: Id, account: Id) -> Option<&BotView> {
         self.bot(&bot)
@@ -1055,6 +1069,10 @@ macro_rules! define_state_access {
             )*
             /// Touched Group Threads and group structure.
             pub(crate) group_threads: super::overlay::GroupThreadsDelta,
+            /// Last touch sequence per inserted/modified RunStep `(run_id, step_index)`.
+            pub(crate) run_step_touches: BTreeMap<(Id, u32), Seq>,
+            /// Last touch sequence per inserted/modified RunAction `action_id`.
+            pub(crate) run_action_touches: BTreeMap<Id, Seq>,
         }
 
         impl StateDelta {
@@ -1136,6 +1154,8 @@ macro_rules! define_state_access {
             $($ofield: super::overlay::OverlayOrder<'a>,)*
             $($cfield: super::overlay::OverlayScalar<$ctype>,)*
             group_threads: super::overlay::OverlayNestedMap<'a, ThreadView, super::overlay::GroupThreads>,
+            run_step_touches: BTreeMap<(Id, u32), Seq>,
+            run_action_touches: BTreeMap<Id, Seq>,
         }
 
         impl<'a> OverlayState<'a> {
@@ -1153,6 +1173,8 @@ macro_rules! define_state_access {
                     $($ofield: super::overlay::OverlayOrder::new(&base.$ofield),)*
                     $($cfield: super::overlay::OverlayScalar::default(),)*
                     group_threads: super::overlay::OverlayNestedMap::new(&base.group_threads),
+                    run_step_touches: BTreeMap::new(),
+                    run_action_touches: BTreeMap::new(),
                     read_set,
                     preloaded_run_ids: None,
                     preloaded_active_run_ids: None,
@@ -1190,6 +1212,8 @@ macro_rules! define_state_access {
                     $($ofield: self.$ofield.into_delta(),)*
                     $($cfield: self.$cfield.into_delta(),)*
                     group_threads: self.group_threads.into_delta(),
+                    run_step_touches: self.run_step_touches,
+                    run_action_touches: self.run_action_touches,
                 }
             }
 
@@ -1575,6 +1599,30 @@ impl StateAccess for OverlayState<'_> {
     fn rollback_event(&mut self) {
         if let Some(previous) = self.checkpoint.take() {
             *self = *previous;
+        }
+    }
+
+    fn touch_run_step(&mut self, run: Id, step: u32) {
+        self.run_step_touches.insert((run, step), self.current_seq);
+    }
+
+    fn touch_run_action(&mut self, action: Id) {
+        self.run_action_touches.insert(action, self.current_seq);
+    }
+
+    fn clear_run_child_touches(&mut self, run: Id, actions: &[Id]) {
+        self.run_step_touches.retain(|(known, _), _| *known != run);
+        for action in actions {
+            self.run_action_touches.remove(action);
+        }
+    }
+
+    fn touch_revived_run_children(&mut self, run: Id, steps: &[u32], actions: &[Id]) {
+        for &step in steps {
+            self.run_step_touches.insert((run, step), self.current_seq);
+        }
+        for &action in actions {
+            self.run_action_touches.insert(action, self.current_seq);
         }
     }
 }

@@ -17,7 +17,7 @@ use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
 use crate::commit::CommitPlan;
-use crate::projection::ProjectionTrust;
+use crate::projection::HydratedProjectionTrust;
 use crate::server::FanoutRouter;
 use crate::state::{State, WakeupState};
 
@@ -67,21 +67,15 @@ pub struct ProjectedStore {
 }
 
 impl ProjectedStore {
-    /// Opens a record, certifies its rebuildable read models, and adopts the
-    /// legacy replayed State. Untrusted caches are rebuilt from seq0 before
-    /// this store admits any append.
+    /// Opens a record, certifies its rebuildable read models, and hydrates Hot
+    /// `State` from `space_entities` in a single pass. Untrusted caches are
+    /// rebuilt from seq0 before this store admits any append.
     pub async fn open(record: Arc<Store>) -> Result<Arc<Self>, StoreError> {
         let metadata = record.projection_metadata().await?;
-        match metadata.trust() {
-            ProjectionTrust::Fresh => Self::from_state(record, State::default(), Seq::ZERO),
-            ProjectionTrust::Trusted => {
-                let rows = metadata.entities.as_deref().ok_or_else(|| {
-                    StoreError::Corrupt(
-                        "trusted projection metadata omitted entity rows".to_owned(),
-                    )
-                })?;
-                let state =
-                    crate::entities::hydrate_hot_state(rows).map_err(StoreError::Corrupt)?;
+        match metadata.trust_and_hydrate() {
+            HydratedProjectionTrust::Fresh => Self::from_state(record, State::default(), Seq::ZERO),
+            HydratedProjectionTrust::Trusted(state) => {
+                let state = *state;
                 let wakeup_request =
                     crate::store::read::WakeupHydrationRequest::from_hot_state(&state);
                 let wakeup_data = record.reader().wakeup_hydration(wakeup_request).await?;
@@ -89,7 +83,7 @@ impl ProjectedStore {
                     .map_err(StoreError::Corrupt)?;
                 Self::from_state_and_wakeup(record, state, metadata.last_seq, wakeup)
             }
-            ProjectionTrust::Rebuild(reason) => {
+            HydratedProjectionTrust::Rebuild(reason) => {
                 tracing::warn!(
                     target: "neha::startup",
                     event = "projection.rebuild",
@@ -694,6 +688,7 @@ mod tests {
 
     use super::*;
     use crate::home::Home;
+    use crate::projection::ProjectionTrust;
     use crate::server::FanoutRouter;
     use crate::state::{BotView, ChatView, UserView};
     use crate::store::Projection;
