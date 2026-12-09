@@ -4,6 +4,7 @@ import type {
   Account,
   Approval,
   ApprovalAudienceView,
+  ApprovalMode,
   Bot,
   BotCreateResult,
   BotPicture,
@@ -275,6 +276,7 @@ export interface ChatRuntimeDeps {
     managing?: boolean;
     manageError?: unknown;
     inFlightMode?: InFlightMode;
+    approvalMode?: ApprovalMode;
     vaultStatus?: "loading" | Exclude<VaultRefreshResult, "superseded">;
   }) => void;
   updateShell: (patch: {
@@ -1885,6 +1887,15 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       const mode = data.in_flight_mode;
       if (user === account()?.id && (mode === "steer" || mode === "queue")) {
         updateSettings({ inFlightMode: mode });
+      }
+      return;
+    }
+    // Another client changed how often this User's Bots ask.
+    if (event.kind === "neha.user.approval_mode") {
+      const user = typeof data.user === "string" ? data.user : null;
+      const mode = data.approval_mode;
+      if (user === account()?.id && (mode === "standard" || mode === "never_ask")) {
+        updateSettings({ approvalMode: mode });
       }
       return;
     }

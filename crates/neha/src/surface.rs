@@ -11,9 +11,9 @@ use crate::error::ErrorCode;
 use crate::id::Id;
 use crate::memory::{MemoryKind, MemoryScope};
 use crate::record::{
-    ActionStatus, AppContextEntry, Author, BotAccess, ComputerSharing, Event, GroupBotSubscription,
-    GroupMemberRef, GroupPrincipal, GroupRole, InFlightMode, PageAccess, QuestionDecision,
-    RuleEffect, RunOrigin, RunStatus, SkillLibrary,
+    ActionStatus, AppContextEntry, ApprovalMode, Author, BotAccess, ComputerSharing, Event,
+    GroupBotSubscription, GroupMemberRef, GroupPrincipal, GroupRole, InFlightMode, PageAccess,
+    QuestionDecision, RuleEffect, RunOrigin, RunStatus, SkillLibrary,
 };
 use crate::seq::Seq;
 use crate::time::Timestamp;
@@ -21,7 +21,7 @@ use crate::usage::Usage;
 use crate::vault::{VaultBots, VaultKind};
 
 /// The protocol version this build speaks.
-pub const PROTOCOL_VERSION: u16 = 26;
+pub const PROTOCOL_VERSION: u16 = 27;
 
 /// The largest frame a client or the Space accepts.
 pub const MAX_FRAME_BYTES: usize = 1024 * 1024;
@@ -119,6 +119,10 @@ pub const NOTIFICATION_MUTE_CAPABILITY: &str = "notification_mute";
 /// event.
 pub const IN_FLIGHT_MODE_CAPABILITY: &str = "in_flight_mode";
 
+/// The capability a caller names to receive the approval-mode preference
+/// event.
+pub const APPROVAL_MODE_CAPABILITY: &str = "approval_mode";
+
 /// The capability a caller names to receive the Primary Bot event.
 pub const PRIMARY_BOT_CAPABILITY: &str = "primary_bot";
 
@@ -172,6 +176,7 @@ pub const fn event_capability(kind: crate::record::EventKind) -> Option<&'static
         | crate::record::EventKind::QuestionExpired => Some(QUESTION_CAPABILITY),
         crate::record::EventKind::NotificationMuted => Some(NOTIFICATION_MUTE_CAPABILITY),
         crate::record::EventKind::UserInFlightMode => Some(IN_FLIGHT_MODE_CAPABILITY),
+        crate::record::EventKind::UserApprovalMode => Some(APPROVAL_MODE_CAPABILITY),
         crate::record::EventKind::UserPrimaryBotSet => Some(PRIMARY_BOT_CAPABILITY),
         crate::record::EventKind::ApprovalExpired | crate::record::EventKind::CredentialExpired => {
             Some(EXPIRY_CAPABILITY)
@@ -248,6 +253,11 @@ pub enum CommandCall {
     PreferenceSet {
         /// The mode a send uses unless that send names one.
         in_flight_mode: InFlightMode,
+    },
+    /// Changes how often the caller's Bots ask before acting.
+    PreferenceApprovalModeSet {
+        /// The mode the caller's Bots use unless a later change replaces it.
+        approval_mode: ApprovalMode,
     },
     /// Sets the Bot the caller opens first, or clears the choice.
     UserPrimaryBotSet {

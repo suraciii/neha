@@ -404,9 +404,9 @@ stateDiagram-v2
     cancelled --> [*]
 ```
 
-## Actions that always ask
+## Actions that ask by default
 
-These actions always need an Allow, and an Approval rule never covers them:
+These actions ask in the standard mode, and an Approval rule never covers them:
 
 - Changing the Bot's instructions, its Ask or Allow rules, its access (who MAY use it or which folders it MAY write), or its Computer.
 - Accepting a Bot connection from another owner.
@@ -414,6 +414,8 @@ These actions always need an Allow, and an Approval rule never covers them:
 - The first use of an app on a Computer.
 - Paying or spending.
 - Typing a saved login or card into a page.
+
+Minimal prompts skips the first use of a Local Computer and of an app. A folder grant, an Ask rule the User wrote, the other boundaries, and every management write in a Run no User started still ask.
 
 ## Credentials
 

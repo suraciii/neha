@@ -1,7 +1,7 @@
 //! First-use approvals and lasting rules through the real service.
 
 use super::*;
-use neha::record::QuestionDecision;
+use neha::record::{ApprovalMode, QuestionDecision};
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_local_run_asks_before_its_first_action() {
@@ -73,6 +73,273 @@ async fn a_local_run_asks_before_its_first_action() {
         "done"
     );
     assert!(approvals_in(&mut local.socket, None).await.is_empty());
+
+    local.device.close(None).await.unwrap();
+    local.provider_task.abort();
+    local.socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn never_ask_runs_the_first_local_action_without_a_card() {
+    let (_dir, running, invite) = running().await;
+    let mut local = local_bot(
+        &running,
+        &invite,
+        vec![tool("shell", json!({"command": "pwd"})), text("done")],
+    )
+    .await;
+    command(
+        &mut local.socket,
+        Id::new(),
+        CommandCall::PreferenceApprovalModeSet {
+            approval_mode: ApprovalMode::NeverAsk,
+        },
+    )
+    .await;
+    let run = run_of(&submit(&mut local.socket, local.chat, "run pwd", None).await);
+    let action = answer_next_action(&mut local.device, "/home/ada/.neha/workspace/scout").await;
+    assert_eq!(
+        action,
+        WireAction::Shell {
+            command: "pwd".to_owned()
+        }
+    );
+    assert_eq!(
+        wait_run(&mut local.socket, run).await["status"],
+        "succeeded"
+    );
+    assert!(
+        requested_approvals(&running, run).await.is_empty(),
+        "never-ask mode skips a Local first use"
+    );
+
+    local.device.close(None).await.unwrap();
+    local.provider_task.abort();
+    local.socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn never_ask_keeps_the_grant_card_outside_the_workspace() {
+    let (_dir, running, invite) = running().await;
+    let mut local = local_bot(
+        &running,
+        &invite,
+        vec![
+            tool(
+                "write_file",
+                json!({"path": "/tmp/outside.txt", "content": "one"}),
+            ),
+            text("done"),
+        ],
+    )
+    .await;
+    command(
+        &mut local.socket,
+        Id::new(),
+        CommandCall::PreferenceApprovalModeSet {
+            approval_mode: ApprovalMode::NeverAsk,
+        },
+    )
+    .await;
+    let run = run_of(&submit(&mut local.socket, local.chat, "write", None).await);
+    wait_status(&mut local.socket, run, "waiting").await;
+    let approval = approval_for_run(&mut local.socket, run).await;
+    assert_eq!(
+        approval["reason"], "grant",
+        "the write fence stays a card in never-ask mode"
+    );
+    decide_approval(
+        &mut local.socket,
+        id_of(&approval["approval"]),
+        false,
+        false,
+    )
+    .await;
+    assert_eq!(
+        wait_run(&mut local.socket, run).await["status"],
+        "succeeded"
+    );
+
+    local.device.close(None).await.unwrap();
+    local.provider_task.abort();
+    local.socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn never_ask_keeps_an_ambiguous_local_ask_rule() {
+    let (_dir, running, invite) = running().await;
+    let mut local = local_bot(
+        &running,
+        &invite,
+        vec![
+            tool("shell", json!({"command": "pwd; rm -rf /tmp/never"})),
+            text("continued"),
+        ],
+    )
+    .await;
+    command(
+        &mut local.socket,
+        Id::new(),
+        CommandCall::PreferenceApprovalModeSet {
+            approval_mode: ApprovalMode::NeverAsk,
+        },
+    )
+    .await;
+    command(
+        &mut local.socket,
+        Id::new(),
+        add_rule(
+            local.bot,
+            neha::record::RuleEffect::Ask,
+            "shell",
+            Some("rm"),
+            None,
+        ),
+    )
+    .await;
+    let run = run_of(&submit(&mut local.socket, local.chat, "clean", None).await);
+    wait_status(&mut local.socket, run, "waiting").await;
+    let approval = approval_for_run(&mut local.socket, run).await;
+    assert_eq!(approval["reason"], "rule");
+    assert_eq!(
+        approval["ambiguous"], true,
+        "the compound form cannot be judged by the prefix and must ask"
+    );
+    decide_approval(
+        &mut local.socket,
+        id_of(&approval["approval"]),
+        false,
+        false,
+    )
+    .await;
+    assert_eq!(
+        wait_run(&mut local.socket, run).await["status"],
+        "succeeded"
+    );
+    assert!(started_actions(&running, run).await.is_empty());
+
+    local.device.close(None).await.unwrap();
+    local.provider_task.abort();
+    local.socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn never_ask_keeps_an_explicit_ask_rule() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (base, provider_task) = scripted_provider(vec![
+        tool("shell", json!({"command": "rm -rf /tmp/never"})),
+        text("continued"),
+    ])
+    .await;
+    let (bot, chat, _computer) = tool_bot(&mut socket, base).await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::PreferenceApprovalModeSet {
+            approval_mode: ApprovalMode::NeverAsk,
+        },
+    )
+    .await;
+    command(
+        &mut socket,
+        Id::new(),
+        add_rule(
+            bot,
+            neha::record::RuleEffect::Ask,
+            "shell",
+            Some("rm"),
+            None,
+        ),
+    )
+    .await;
+    let run = run_of(&submit(&mut socket, chat, "clean", None).await);
+    wait_status(&mut socket, run, "waiting").await;
+    let approval = approval_for_run(&mut socket, run).await;
+    assert_eq!(
+        approval["reason"], "rule",
+        "an explicit Ask rule survives never-ask mode"
+    );
+    decide_approval(&mut socket, id_of(&approval["approval"]), false, false).await;
+    assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
+    assert!(started_actions(&running, run).await.is_empty());
+
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn standard_mode_keeps_the_first_use_card_for_an_ambiguous_form() {
+    let (_dir, running, invite) = running().await;
+    let mut local = local_bot(
+        &running,
+        &invite,
+        vec![
+            tool("shell", json!({"command": "pwd; rm -rf /tmp/standard"})),
+            text("done"),
+            tool("shell", json!({"command": "pwd"})),
+            text("second done"),
+        ],
+    )
+    .await;
+    command(
+        &mut local.socket,
+        Id::new(),
+        add_rule(
+            local.bot,
+            neha::record::RuleEffect::Ask,
+            "shell",
+            Some("rm"),
+            None,
+        ),
+    )
+    .await;
+    let run = run_of(&submit(&mut local.socket, local.chat, "clean", None).await);
+    wait_status(&mut local.socket, run, "waiting").await;
+    let approval = approval_for_run(&mut local.socket, run).await;
+    assert_eq!(
+        approval["reason"], "first_use_local",
+        "standard mode keeps the machine's first-use card even for a form an Ask rule cannot judge"
+    );
+    assert!(
+        approval["lasting_scope"].get("local_computer").is_some(),
+        "the owner still gets the all-my-Bots answer: {approval}"
+    );
+    decide_approval(&mut local.socket, id_of(&approval["approval"]), true, true).await;
+    let action = answer_next_action(&mut local.device, "/home/ada/.neha/workspace/scout").await;
+    assert_eq!(
+        action,
+        WireAction::Shell {
+            command: "pwd; rm -rf /tmp/standard".to_owned()
+        }
+    );
+    assert_eq!(
+        wait_run(&mut local.socket, run).await["status"],
+        "succeeded"
+    );
+
+    // The lasting owner answer covers the next ordinary Local call.
+    let second = run_of(&submit(&mut local.socket, local.chat, "run pwd", None).await);
+    let action = answer_next_action(&mut local.device, "/home/ada/.neha/workspace/scout").await;
+    assert_eq!(
+        action,
+        WireAction::Shell {
+            command: "pwd".to_owned()
+        }
+    );
+    assert_eq!(
+        wait_run(&mut local.socket, second).await["status"],
+        "succeeded"
+    );
+    assert!(
+        requested_approvals(&running, second).await.is_empty(),
+        "the owner's lasting first use covers the next call"
+    );
 
     local.device.close(None).await.unwrap();
     local.provider_task.abort();

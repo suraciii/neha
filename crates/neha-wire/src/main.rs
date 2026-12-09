@@ -145,6 +145,8 @@ fn main() {
         neha::record::StandingWorkStopped,
         neha::record::StandingWorkUpdate,
         neha::record::TakeoverAnswer,
+        neha::record::ApprovalMode,
+        neha::record::UserApprovalMode,
         neha::record::UserInFlightMode,
         neha::record::UserPrimaryBotSet,
         neha::record::UserJoined,

@@ -2,6 +2,7 @@ import { createEffect, createSignal, Errored, For, onCleanup, onSettled, Show } 
 import { AccountSection } from "@/shared/account";
 import type {
   Account,
+  ApprovalMode,
   AuthenticatorSetup,
   Bot,
   CatalogPreview,
@@ -179,6 +180,8 @@ export interface SettingsDialogState {
   spaceMuted: boolean;
   /** From SettingsState.inFlightMode. */
   inFlightMode: InFlightMode;
+  /** From SettingsState.approvalMode. */
+  approvalMode: ApprovalMode;
   /** From SettingsState.managing. */
   busy: boolean;
   /** From SettingsState.manageError, localized by SettingsPage. */
@@ -206,6 +209,8 @@ export interface SettingsDialogActions {
   onSpaceMuted: (muted: boolean) => Promise<boolean>;
   /** From createSettings().setInFlightMode. */
   onInFlightMode: (mode: InFlightMode) => Promise<boolean>;
+  /** From createSettings().setApprovalMode. */
+  onApprovalMode: (mode: ApprovalMode) => Promise<boolean>;
   /** From SettingsPage's shell route close callback. */
   onClose: () => void;
   /** From createSettings().createComputer. */
@@ -581,8 +586,10 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                 <PreferencesSection
                   shown={shown() === "preferences"}
                   inFlightMode={props.state.inFlightMode}
+                  approvalMode={props.state.approvalMode}
                   busy={props.state.busy}
                   onInFlightMode={props.actions.onInFlightMode}
+                  onApprovalMode={props.actions.onApprovalMode}
                   onNote={showNote}
                 />
 

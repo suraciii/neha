@@ -2759,3 +2759,44 @@ fn board_task_waiting_replay_matches_blocking_and_passive_control_rules() {
         .unwrap();
     assert_eq!(state.tasks[&vault_task].state, TaskState::Completed);
 }
+
+#[test]
+fn a_user_asks_until_their_own_event_says_never_ask() {
+    let mut state = State::default();
+    let owner = Id::new();
+    let other = Id::new();
+    a_user(&mut state, owner, 1);
+    a_user(&mut state, other, 2);
+    assert_eq!(
+        state.approval_mode(owner),
+        neha::record::ApprovalMode::Standard
+    );
+    state
+        .apply(&event(
+            EventKind::UserApprovalMode,
+            Author::User(owner),
+            serde_json::json!({"user": owner, "approval_mode": "never_ask"}),
+            3,
+        ))
+        .unwrap();
+    assert_eq!(
+        state.approval_mode(owner),
+        neha::record::ApprovalMode::NeverAsk
+    );
+    assert_eq!(
+        state.approval_mode(other),
+        neha::record::ApprovalMode::Standard,
+        "one User's approval mode never changes another's"
+    );
+    // The event may name only its author.
+    assert!(
+        state
+            .apply(&event(
+                EventKind::UserApprovalMode,
+                Author::User(owner),
+                serde_json::json!({"user": other, "approval_mode": "never_ask"}),
+                4,
+            ))
+            .is_err()
+    );
+}

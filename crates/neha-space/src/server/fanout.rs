@@ -538,6 +538,7 @@ pub(crate) fn candidate_accounts_with_routing(
         | EventKind::StandingWorkStopped
         | EventKind::NotificationMuted
         | EventKind::UserInFlightMode
+        | EventKind::UserApprovalMode
         | EventKind::UserPrimaryBotSet => {}
     }
 

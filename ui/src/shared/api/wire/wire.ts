@@ -16,6 +16,7 @@ import type { Account, Role } from "@/generated/identity";
 import type {
   ActionStatus,
   AppContextEntry,
+  ApprovalMode,
   ApprovalScope,
   Author,
   BotAccess,
@@ -162,6 +163,7 @@ export type {
   ActionStatus,
   AppContextEntry,
   ApprovalAudienceView,
+  ApprovalMode,
   ApprovalScope,
   Author,
   BotAccess,

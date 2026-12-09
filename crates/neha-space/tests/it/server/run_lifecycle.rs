@@ -1,6 +1,7 @@
 //! Run stopping, queueing, steering, and restart recovery.
 
 use super::*;
+use neha::record::ApprovalMode;
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_fatal_post_commit_append_stops_the_runtime_before_the_next_action() {
@@ -1829,6 +1830,41 @@ async fn a_restart_replays_a_consumed_steer_before_its_answer() {
 
     running.shutdown().await;
     provider_task.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_users_approval_mode_is_recorded_and_read_back() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+
+    let listed = command(&mut socket, Id::new(), CommandCall::PreferenceList).await;
+    assert_eq!(listed["approval_mode"], "standard");
+    let set = Id::new();
+    let saved = command(
+        &mut socket,
+        set,
+        CommandCall::PreferenceApprovalModeSet {
+            approval_mode: ApprovalMode::NeverAsk,
+        },
+    )
+    .await;
+    assert_eq!(saved["approval_mode"], "never_ask");
+    let listed = command(&mut socket, Id::new(), CommandCall::PreferenceList).await;
+    assert_eq!(listed["approval_mode"], "never_ask");
+
+    // A replay of the setting answers with the recorded answer.
+    let replayed = command(
+        &mut socket,
+        set,
+        CommandCall::PreferenceApprovalModeSet {
+            approval_mode: ApprovalMode::NeverAsk,
+        },
+    )
+    .await;
+    assert_eq!(replayed["approval_mode"], "never_ask");
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

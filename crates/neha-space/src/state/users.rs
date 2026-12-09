@@ -214,6 +214,7 @@ where
     state.retain_user_order(|known| *known != user);
     state.retain_notification_mutes(|(owner, _), _| *owner != user);
     state.remove_in_flight_mode(&user);
+    state.remove_approval_mode(&user);
     state.remove_primary_bot(&user);
     state.retain_first_use_allowed(|(_, owner, _)| *owner != user);
     state.retain_owner_computer_allowed(|(owner, _)| *owner != user);
@@ -371,6 +372,12 @@ impl State {
     #[must_use]
     pub fn in_flight_mode(&self, user: Id) -> neha::record::InFlightMode {
         self.in_flight_modes.get(&user).copied().unwrap_or_default()
+    }
+
+    /// Returns how often one User's Bots ask before acting.
+    #[must_use]
+    pub fn approval_mode(&self, user: Id) -> neha::record::ApprovalMode {
+        self.approval_modes.get(&user).copied().unwrap_or_default()
     }
 
     /// Returns the Bot one User opens first.

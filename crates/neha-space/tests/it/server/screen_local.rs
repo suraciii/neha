@@ -1,6 +1,7 @@
 //! Remote control of an owner's Local Computer.
 
 use super::*;
+use neha::record::ApprovalMode;
 
 /// Connects a Local daemon with the screen capabilities a test names.
 async fn local_daemon(
@@ -258,6 +259,82 @@ async fn a_local_control_pauses_other_bots_on_the_same_computer_until_release() 
     assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
 
     viewer.close(None).await.ok();
+    device.close(None).await.ok();
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_explicit_app_ask_asks_again_after_a_first_consent() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _owner) = admin(&running, &invite).await;
+    let (base, provider_task) = scripted_provider(vec![
+        tool("app_windows", json!({})),
+        tool("app_windows", json!({})),
+        text("done"),
+    ])
+    .await;
+    command(&mut socket, Id::new(), provider_add(base)).await;
+    let (computer, machine) = paired_computer(&mut socket, &running).await;
+    let (bot, chat) = local_bot(&mut socket, computer, "Scout").await;
+    let mut device = local_daemon(&running, &machine, computer, true, true).await;
+    wait_online(&mut socket, computer).await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::PreferenceApprovalModeSet {
+            approval_mode: ApprovalMode::NeverAsk,
+        },
+    )
+    .await;
+    command(
+        &mut socket,
+        Id::new(),
+        add_rule(
+            bot,
+            neha::record::RuleEffect::Ask,
+            "app_windows",
+            None,
+            None,
+        ),
+    )
+    .await;
+
+    let run = run_of(&submit(&mut socket, chat, "list the windows", None).await);
+    wait_status(&mut socket, run, "waiting").await;
+    let approval = approval_for_run(&mut socket, run).await;
+    assert_eq!(approval["reason"], "rule");
+    decide_approval(&mut socket, id_of(&approval["approval"]), true, false).await;
+    let (action, named, screen) = match next_host_frame(&mut device).await {
+        HostFrame::Action {
+            id, bot, action, ..
+        } => (id, bot, action),
+        other => panic!("expected the app action, got {other:?}"),
+    };
+    assert_eq!(named, bot.to_string());
+    assert!(matches!(
+        screen,
+        WireAction::Screen {
+            command: neha_computer::screen_driver::ScreenCommand::AppWindows
+        }
+    ));
+    reply_action(&mut device, action, ActionStatus::Succeeded, "one window").await;
+
+    // The Run's first answer does not erase the User's Ask rule: the second
+    // call of the same tool asks again.
+    let second = wait_status(&mut socket, run, "waiting").await;
+    assert!(second["approval"].is_string(), "{second}");
+    let approvals = approvals_in(&mut socket, Some(chat)).await;
+    let approval = approvals
+        .iter()
+        .find(|approval| approval["run"] == json!(run) && approval["decided"].is_null())
+        .expect("the second app call asks");
+    assert_eq!(approval["reason"], "rule");
+    decide_approval(&mut socket, id_of(&approval["approval"]), false, false).await;
+    assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
+    assert_eq!(started_actions(&running, run).await.len(), 1);
+
     device.close(None).await.ok();
     socket.close(None).await.unwrap();
     provider_task.abort();

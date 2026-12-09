@@ -44,6 +44,7 @@ import { SetupPage } from "@/pages/setup";
 import {
   type Account,
   ApiError,
+  type ApprovalMode,
   api,
   type Bot,
   Commands,
@@ -113,6 +114,8 @@ export default function App() {
   // Moves whenever the recorded sending preference changes, so a read that
   // started before the change cannot put its older answer back.
   let inFlightModeVersion = 0;
+  // The same guard for the recorded approval mode.
+  let approvalModeVersion = 0;
   // Writes one slice's fields. Solid 2's store setter takes an updater, so a
   // patch is assigned into the draft; the page slice owns the shape.
   function updateChat(patch: Partial<ChatState>) {
@@ -122,6 +125,7 @@ export default function App() {
   }
   function updateSettings(patch: Partial<SettingsState>) {
     if (patch.inFlightMode !== undefined) inFlightModeVersion += 1;
+    if (patch.approvalMode !== undefined) approvalModeVersion += 1;
     setSettingsState((draft) => {
       Object.assign(draft, patch);
     });
@@ -193,6 +197,39 @@ export default function App() {
       in_flight_mode: mode,
     });
     settleInFlightMode(token, answer.in_flight_mode);
+  }
+  function beginApprovalMode(): { version: number; before: ApprovalMode } {
+    return {
+      version: ++approvalModeVersion,
+      before: untrack(() => settingsState.approvalMode),
+    };
+  }
+  function settleApprovalMode(
+    token: { version: number; before: ApprovalMode },
+    mode: ApprovalMode,
+  ) {
+    if (
+      token.version !== approvalModeVersion ||
+      untrack(() => settingsState.approvalMode) !== token.before
+    ) {
+      return;
+    }
+    updateSettings({ approvalMode: mode });
+  }
+  // Settings reads the whole preference pair; each half settles under its own
+  // version so one preference's change cannot restore the other's older value.
+  async function readApprovalMode(): Promise<void> {
+    const token = beginApprovalMode();
+    const answer = await commands.command<{ approval_mode: ApprovalMode }>("preference_list");
+    settleApprovalMode(token, answer.approval_mode ?? "standard");
+  }
+  async function writeApprovalMode(mode: ApprovalMode): Promise<void> {
+    const token = beginApprovalMode();
+    const answer = await commands.command<{ approval_mode: ApprovalMode }>(
+      "preference_approval_mode_set",
+      { approval_mode: mode },
+    );
+    settleApprovalMode(token, answer.approval_mode ?? mode);
   }
   // The Hosted Space reads its own identity once per signed-in Account. The
   // name is decoration: a refused read leaves the roster without a Space chip
@@ -690,6 +727,9 @@ export default function App() {
       if (!signedIn) return;
       void readInFlightMode().catch(() => {
         // A failed read keeps the default the composer already shows.
+      });
+      void readApprovalMode().catch(() => {
+        // A failed read keeps the default the Settings section shows.
       });
     },
   );
@@ -1380,6 +1420,8 @@ export default function App() {
                             loadMutes={loadMutes}
                             readInFlightMode={readInFlightMode}
                             writeInFlightMode={writeInFlightMode}
+                            readApprovalMode={readApprovalMode}
+                            writeApprovalMode={writeApprovalMode}
                           />
                         </FaultBoundary>
                       </div>

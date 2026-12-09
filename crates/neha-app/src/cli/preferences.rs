@@ -4,7 +4,7 @@
 
 use anyhow::Result;
 use clap::Subcommand;
-use neha::record::InFlightMode;
+use neha::record::{ApprovalMode, InFlightMode};
 use neha::surface::CommandCall;
 
 use crate::client::{self, Credential};
@@ -19,6 +19,12 @@ pub(super) enum PreferenceCommand {
         #[arg(value_parser = ["steer", "queue"])]
         mode: String,
     },
+    /// Choose how often your Bots ask before acting.
+    ApprovalMode {
+        /// standard asks as the rules say; never-ask skips routine cards.
+        #[arg(value_parser = ["standard", "never-ask"])]
+        mode: String,
+    },
 }
 
 pub(super) async fn run(command: PreferenceCommand) -> Result<()> {
@@ -29,6 +35,10 @@ pub(super) async fn run(command: PreferenceCommand) -> Result<()> {
             println!(
                 "in-flight mode: {}",
                 result["in_flight_mode"].as_str().unwrap_or("steer")
+            );
+            println!(
+                "approval mode: {}",
+                result["approval_mode"].as_str().unwrap_or("standard")
             );
         }
         PreferenceCommand::Set { mode } => {
@@ -43,6 +53,22 @@ pub(super) async fn run(command: PreferenceCommand) -> Result<()> {
             println!(
                 "in-flight mode: {}",
                 result["in_flight_mode"]
+                    .as_str()
+                    .unwrap_or_else(|| mode.as_str())
+            );
+        }
+        PreferenceCommand::ApprovalMode { mode } => {
+            let mode = ApprovalMode::parse(&mode.replace('-', "_")).expect("clap checked the mode");
+            let result = client::command(
+                &credential,
+                CommandCall::PreferenceApprovalModeSet {
+                    approval_mode: mode,
+                },
+            )
+            .await?;
+            println!(
+                "approval mode: {}",
+                result["approval_mode"]
                     .as_str()
                     .unwrap_or_else(|| mode.as_str())
             );

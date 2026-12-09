@@ -463,6 +463,9 @@ pub(crate) fn hydrate_hot_state_checked(
             EntityPayload::InFlightMode(dto) => {
                 state.in_flight_modes.insert(dto.user, dto.mode);
             }
+            EntityPayload::UserApprovalMode(dto) => {
+                state.approval_modes.insert(dto.user, dto.mode);
+            }
             EntityPayload::PrimaryBot(dto) => {
                 state.primary_bots.insert(dto.user, dto.bot);
             }
@@ -687,6 +690,11 @@ pub(crate) fn verify_hot_state_parity(hydrated: &State, replayed: &State) -> Res
         "in_flight_modes",
         hydrated.in_flight_modes,
         replayed.in_flight_modes
+    );
+    check_eq!(
+        "approval_modes",
+        hydrated.approval_modes,
+        replayed.approval_modes
     );
     check_eq!("primary_bots", hydrated.primary_bots, replayed.primary_bots);
     check_eq!(

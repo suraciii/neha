@@ -3,7 +3,7 @@
 use std::sync::{Arc, Mutex};
 
 use neha::id::Id;
-use neha::record::{Event, EventKind};
+use neha::record::{ApprovalMode, Event, EventKind};
 use neha::seq::Seq;
 use neha::surface::CommandCall;
 use neha_loop::tools::{
@@ -1042,6 +1042,80 @@ async fn another_group_writer_cannot_answer_a_management_approval() {
         "succeeded"
     );
     member.close(None).await.unwrap();
+    fixture.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn never_ask_skips_an_attended_routine_write() {
+    let mut fixture = Fixture::new(vec![text("unused")]).await;
+    command(
+        &mut fixture.socket,
+        Id::new(),
+        CommandCall::PreferenceApprovalModeSet {
+            approval_mode: ApprovalMode::NeverAsk,
+        },
+    )
+    .await;
+    fixture
+        .reprovide(vec![
+            tool(SPACE_CREATE_BOT, json!({"name": "Direct"})),
+            text("done"),
+        ])
+        .await;
+
+    let run = run_of(&submit(&mut fixture.socket, fixture.chat, "tighten it", None).await);
+    let finished = wait_run(&mut fixture.socket, run).await;
+    assert_eq!(finished["status"], "succeeded", "{finished}");
+    assert_eq!(
+        fixture
+            .events()
+            .await
+            .iter()
+            .filter(|event| event.kind == EventKind::ApprovalRequested)
+            .count(),
+        0,
+        "an attended boundary write runs in never-ask mode"
+    );
+    assert_eq!(fixture.bot_count().await, 2);
+    fixture.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn never_ask_keeps_an_attended_boundary_write() {
+    let mut fixture = Fixture::new(vec![text("unused")]).await;
+    let bot = fixture.bot;
+    command(
+        &mut fixture.socket,
+        Id::new(),
+        CommandCall::PreferenceApprovalModeSet {
+            approval_mode: ApprovalMode::NeverAsk,
+        },
+    )
+    .await;
+    fixture
+        .reprovide(vec![
+            tool(
+                SPACE_UPDATE_BOT,
+                json!({"bot": bot, "instructions": "Answer briefly."}),
+            ),
+            text("done"),
+        ])
+        .await;
+
+    let run = run_of(&submit(&mut fixture.socket, fixture.chat, "tighten it", None).await);
+    let approval = approval_for_run(&mut fixture.socket, run).await;
+    assert_eq!(approval["reason"], "space_management");
+    decide_approval(
+        &mut fixture.socket,
+        id_of(&approval["approval"]),
+        true,
+        false,
+    )
+    .await;
+    assert_eq!(
+        wait_run(&mut fixture.socket, run).await["status"],
+        "succeeded"
+    );
     fixture.shutdown().await;
 }
 

@@ -108,10 +108,14 @@ pub(super) fn plan_approval(
         ));
     }
     let explicit_ask = matching.iter().any(|rule| rule.effect == RuleEffect::Ask);
+    // The User's global "minimal prompts" choice skips the routine first-use
+    // cards. A write-fence Grant, an explicit Ask rule, or an ambiguous form
+    // stays a card: those are boundaries the mode never removes.
+    let never_ask = state.approval_mode(log.acting) == neha::record::ApprovalMode::NeverAsk;
     // A form a prefix cannot judge must not slip through the Hosted early
     // allow: a compound command can miss the prefix of an Ask rule it must
     // still respect. The ordinary rule logic below answers it.
-    let ambiguous = ambiguous_rule_at(call, &tool_rules, log.cwd.as_deref(), style);
+    let ambiguous_form = ambiguous_rule_at(call, &tool_rules, log.cwd.as_deref(), style);
     // A local app action runs only on the consent this run recorded, or on a
     // lasting rule the answer to that consent wrote. A rule that merely shares
     // a screen tool's name is no consent.
@@ -121,15 +125,16 @@ pub(super) fn plan_approval(
                 .iter()
                 .any(|r| r.app_computer == Some(computer) && r.effect == RuleEffect::Allow));
     let identity = script.as_ref().map(ScriptCall::identity);
-    if app_allowed {
+    if app_allowed && !explicit_ask && !ambiguous_form {
         // An answer to this run's first app control covers the rest of the
-        // run, and a lasting answer's rule covers later runs.
+        // run, and a lasting answer's rule covers later runs. A User's Ask
+        // rule still wins over both.
         return Ok(ApprovalPlan::Allow(Dispatched {
             script: identity,
             mcp: None,
         }));
     }
-    if !local && !explicit_ask && !ambiguous {
+    if !local && !explicit_ask && !ambiguous_form {
         // A Hosted Computer is an isolated sandbox, so its built-in actions
         // never ask by themselves. A User who wants to be asked writes an
         // explicit Ask rule for the tool, which still asks through the ordinary
@@ -158,20 +163,33 @@ pub(super) fn plan_approval(
     let ask_rule_names_it = matching
         .iter()
         .any(|rule| rule.effect == RuleEffect::Ask && rule.skill.is_some());
-    let (reason, rule, ambiguous) = if app_tool {
-        (ApprovalReason::FirstAppControl, None, false)
-    } else if grant.is_some() {
+    let (reason, rule, ambiguous) = if grant.is_some() {
         (ApprovalReason::Grant, None, false)
+    } else if ambiguous_form && never_ask {
+        // Minimal prompts would skip the first use, so the User's Ask rule
+        // must raise its ordinary card before that skip. Standard mode keeps
+        // its first-use card below.
+        (ApprovalReason::Rule, None, true)
+    } else if explicit_ask && app_tool {
+        // A User's Ask rule about an app action outranks this Run's earlier
+        // consent for the same app-control tool.
+        let rule = matching
+            .iter()
+            .filter(|rule| rule.effect == RuleEffect::Ask)
+            .max_by_key(|rule| rule_specificity(rule))
+            .map(|rule| rule.rule);
+        (ApprovalReason::Rule, rule, false)
+    } else if app_tool {
+        (ApprovalReason::FirstAppControl, None, false)
     } else if first_use {
         // The first use of a Local Computer always asks, whatever rules exist: a
         // lasting allow cannot cover it.
         (ApprovalReason::FirstUseLocal, None, false)
     } else if script_first && !ask_rule_names_it {
         (ApprovalReason::FirstScriptRun, None, false)
-    } else if ambiguous {
-        // A form a prefix rule cannot judge is never allowed by a rule: with any
-        // rule for its tool it goes to the User instead. No rule actually
-        // matched, so none is named or removed later.
+    } else if ambiguous_form {
+        // After every more specific consent, a form the Ask prefix cannot
+        // judge still goes to the User rather than running unasked.
         (ApprovalReason::Rule, None, true)
     } else {
         match decisive_rule(&matching) {
@@ -191,6 +209,22 @@ pub(super) fn plan_approval(
             }
         }
     };
+    if never_ask
+        && !explicit_ask
+        && !ambiguous_form
+        && grant.is_none()
+        && matches!(
+            reason,
+            ApprovalReason::FirstUseLocal
+                | ApprovalReason::FirstScriptRun
+                | ApprovalReason::FirstAppControl
+        )
+    {
+        return Ok(ApprovalPlan::Allow(Dispatched {
+            script: identity,
+            mcp: None,
+        }));
+    }
     let lasting_scope = match reason {
         ApprovalReason::Rule => lasting_scope_at(call, log.cwd.as_deref(), style),
         ApprovalReason::Grant => {

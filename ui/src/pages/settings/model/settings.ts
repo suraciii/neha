@@ -7,6 +7,7 @@ import type { Accessor, StoreSetter } from "solid-js";
 import { createEffect, onCleanup, untrack } from "solid-js";
 import type {
   Account,
+  ApprovalMode,
   CatalogPreview,
   CatalogRefreshResult,
   CatalogStatus,
@@ -112,6 +113,8 @@ export interface SettingsDeps {
   // only if no newer change landed while the command ran.
   readInFlightMode: () => Promise<void>;
   writeInFlightMode: (mode: InFlightMode) => Promise<void>;
+  readApprovalMode: () => Promise<void>;
+  writeApprovalMode: (mode: ApprovalMode) => Promise<void>;
   open: Accessor<boolean>;
   section: Accessor<SettingsSection | null>;
 }
@@ -405,6 +408,8 @@ export function createSettings(deps: SettingsDeps) {
     // caller that replaces either function after this model was built is heard.
     readInFlightMode: () => deps.readInFlightMode(),
     writeInFlightMode: (mode) => deps.writeInFlightMode(mode),
+    readApprovalMode: () => deps.readApprovalMode(),
+    writeApprovalMode: (mode) => deps.writeApprovalMode(mode),
   });
   const session = createSessionSection({
     commands,
@@ -1154,7 +1159,7 @@ export function createSettings(deps: SettingsDeps) {
   createEffect(
     () => deps.open() && (deps.section() === null || deps.section() === "preferences"),
     (shown) => {
-      if (shown) void preferences.refreshSendingPreference();
+      if (shown) void preferences.refreshPreferences();
     },
   );
 
@@ -1285,8 +1290,9 @@ export function createSettings(deps: SettingsDeps) {
     refreshSpaceQuota,
     setSpaceQuotaDefault,
     setSpaceQuotaMember,
-    refreshSendingPreference: preferences.refreshSendingPreference,
+    refreshPreferences: preferences.refreshPreferences,
     setInFlightMode: preferences.setInFlightMode,
+    setApprovalMode: preferences.setApprovalMode,
     startAuthenticator: session.startAuthenticator,
     confirmAuthenticator: session.confirmAuthenticator,
     removeAuthenticator: session.removeAuthenticator,

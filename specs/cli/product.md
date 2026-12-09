@@ -530,7 +530,7 @@ A `neha chat send` while the Bot works joins that Run as a steer, using the call
 
 A Message that arrives while the Run waits for an Approval or Credential answer queues, because only the working Run can be steered. A Message that answers an open Question settles it instead, and the same Run continues.
 
-`neha preference show` prints the caller's in-flight mode, and `neha preference set steer|queue` records it. The default is `steer`.
+`neha preference show` prints the caller's in-flight and approval modes. `neha preference set steer|queue` records the in-flight mode, and `neha preference approval-mode standard|never-ask` records the approval mode. The defaults are `steer` and `standard`.
 
 A command waiting on a Run prints `The run was stopped before it finished.` only when the User stops that Run, and exits normally. A send joins the queue behind earlier requests and prints its place.
 

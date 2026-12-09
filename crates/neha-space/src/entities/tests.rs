@@ -791,6 +791,12 @@ fn every_entity_kind_round_trips_with_defaults_and_checks_its_identity() {
         &user.to_string()
     );
     roundtrip!(
+        UserApprovalMode,
+        UserApprovalModeDto,
+        json!({"user":user,"mode":"never_ask"}),
+        &user.to_string()
+    );
+    roundtrip!(
         PrimaryBot,
         PrimaryBotDto,
         json!({"user":user,"bot":bot}),

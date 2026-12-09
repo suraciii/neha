@@ -1939,6 +1939,8 @@ pub struct State {
     /// How each User's Messages behave while a Run is in flight, when the
     /// User changed the default. A User with no entry steers.
     pub in_flight_modes: HashMap<Id, neha::record::InFlightMode>,
+    /// How often each User's Bots ask before acting. Absent reads as Standard.
+    pub approval_modes: HashMap<Id, neha::record::ApprovalMode>,
     /// The Bot each User opens first, when they chose one.
     pub primary_bots: HashMap<Id, Id>,
     /// The Users whose entry point was already written, so the Space offers a
@@ -2615,6 +2617,15 @@ pub(crate) fn apply_event<S: StateAccess>(state: &mut S, event: &Event) -> Resul
                     return Err("a User changes only their own in-flight mode".to_owned());
                 }
                 state.insert_in_flight_mode(data.user, data.in_flight_mode);
+            }
+            EventData::UserApprovalMode(data) => {
+                let Author::User(author) = event.author else {
+                    return Err("an approval mode is written by a User".to_owned());
+                };
+                if author != data.user || state.user(&author).is_none() {
+                    return Err("a User changes only their own approval mode".to_owned());
+                }
+                state.insert_approval_mode(data.user, data.approval_mode);
             }
             EventData::UserPrimaryBotSet(data) => {
                 let Author::User(author) = event.author else {
