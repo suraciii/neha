@@ -96,6 +96,7 @@ pub trait IdentityBackend: Send + Sync {
 
     fn owner_account(&self) -> BoxFuture<'_, Result<Option<Account>, IdentityError>>;
     fn account_ids(&self) -> BoxFuture<'_, Result<Vec<Id>, IdentityError>>;
+    fn account_roles(&self) -> BoxFuture<'_, Result<HashMap<Id, Role>, IdentityError>>;
     fn forget_delegated_account(&self, account: Id) -> BoxFuture<'_, Result<(), IdentityError>>;
     fn set_role(&self, account: Id, role: Role) -> BoxFuture<'_, Result<bool, IdentityError>>;
     fn sync_roles<'a>(

@@ -1,11 +1,12 @@
 //! PostgreSQL offline Space access for Hosting.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use futures_util::future::BoxFuture;
 use neha::id::Id;
-use neha::record::{Author, Event, EventData, PageAccess};
+use neha::record::{Author, PageAccess};
 use neha::role::Role;
 use neha::seq::Seq;
 use sqlx::PgPool;
@@ -20,117 +21,21 @@ use crate::identity::Identity;
 use crate::identity::postgres::PostgresIdentity;
 use crate::postgres::cluster::ClusterNode;
 use crate::postgres::{space_query, space_query_scalar, space_raw_query, space_semaphore};
-use crate::projection::ProjectionMetadata;
+use crate::projection::{ProjectionMetadata, StoredEntityRow};
 use crate::store::postgres::{purge, read_projection, read_raw_events_from};
 use crate::store::{ProjectedStore, Store};
 use neha::record::{EventDraft, EventKind};
 
-use super::{OfflineDirectory, SpaceBackend, SpaceBackendError};
+use super::{OfflineDirectory, OfflineRoster, SpaceBackend, SpaceBackendError, offline_marker_seq};
 
 /// Reads and maintains cold Spaces in the shared PostgreSQL database.
+#[derive(Clone)]
 pub(crate) struct PgSpaceBackend {
     pool: PgPool,
     control_pool: PgPool,
-}
-
-#[derive(Default)]
-struct Roster {
-    roles: HashMap<Id, Role>,
-}
-
-impl Roster {
-    fn from_rows(rows: &[PgRow], projection_seq: Seq) -> Option<Self> {
-        let mut roster = Self::default();
-        let mut user_order = None;
-        for row in rows {
-            match decode_entity(row, projection_seq)? {
-                EntityPayload::User(user) => {
-                    if roster.roles.insert(user.id, user.role).is_some() {
-                        return None;
-                    }
-                }
-                EntityPayload::SpaceSettings(settings) => {
-                    if user_order.is_some() {
-                        return None;
-                    }
-                    user_order = Some(settings.user_order);
-                }
-                _ => return None,
-            }
-        }
-        let user_order = user_order?;
-        let ordered: HashSet<Id> = user_order.iter().copied().collect();
-        let current: HashSet<Id> = roster.roles.keys().copied().collect();
-        if ordered.len() != user_order.len() || ordered != current {
-            return None;
-        }
-        if roster.roles.values().filter(|role| role.owns()).count() > 1 {
-            return None;
-        }
-        Some(roster)
-    }
-
-    /// Applies only the roster effect of one already decoded record event.
-    fn apply(&mut self, event: &Event) -> Option<()> {
-        match event.kind.decode(&event.data).ok()? {
-            EventData::UserJoined(data) => {
-                let Author::User(user) = event.author else {
-                    return None;
-                };
-                let role = data.role();
-                if self.roles.contains_key(&user)
-                    || (role.owns() && self.roles.values().any(|current| current.owns()))
-                {
-                    return None;
-                }
-                self.roles.insert(user, role);
-            }
-            EventData::UserUpdated(data) => {
-                let Author::User(actor) = event.author else {
-                    return None;
-                };
-                if !self.roles.get(&actor).is_some_and(|role| role.owns())
-                    || !self.roles.get(&data.user).is_some_and(|role| !role.owns())
-                {
-                    return None;
-                }
-                self.roles.insert(data.user, data.role);
-            }
-            EventData::UserRemoved(data) => {
-                let Author::User(user) = event.author else {
-                    return None;
-                };
-                if data.user != user
-                    || !self.roles.get(&user).is_some_and(|role| !role.owns())
-                    || !self.roles.get(&data.owner).is_some_and(|role| role.owns())
-                {
-                    return None;
-                }
-                self.roles.remove(&user);
-            }
-            EventData::UserTransferred(data) => {
-                let Author::User(owner) = event.author else {
-                    return None;
-                };
-                if data.to == owner
-                    || !self.roles.get(&owner).is_some_and(|role| role.owns())
-                    || !self.roles.contains_key(&data.to)
-                {
-                    return None;
-                }
-                self.roles.insert(data.to, Role::Owner);
-                self.roles.insert(owner, Role::Admin);
-            }
-            _ => {}
-        }
-        Some(())
-    }
-
-    fn into_roles(mut self) -> Vec<(Id, Role)> {
-        let mut roles: Vec<_> = self.roles.drain().collect();
-        roles.sort_by_key(|(id, _)| *id);
-        roles
-    }
+    /// Cached once the schema 38 additive projection tables are observed,
+    /// avoiding 2x `information_schema.tables` queries on every offline read.
+    additive_projections_present: Arc<AtomicBool>,
 }
 
 fn decode_entity(row: &PgRow, projection_seq: Seq) -> Option<EntityPayload> {
@@ -145,26 +50,41 @@ fn decode_entity(row: &PgRow, projection_seq: Seq) -> Option<EntityPayload> {
     EntityPayload::decode(kind, &entity_id, dto_version, &data_json).ok()
 }
 
-/// Reuses the manifest's marker policy while allowing a non-ahead stale cursor.
-fn offline_marker_seq(metadata: &ProjectionMetadata) -> Option<Seq> {
-    let marker = metadata.projection_seq.as_deref()?;
-    if marker.is_empty() || !marker.bytes().all(|byte| byte.is_ascii_digit()) {
-        return None;
+fn pg_row_to_stored_entity(row: &PgRow) -> Option<StoredEntityRow> {
+    Some(StoredEntityRow {
+        kind: row.try_get("kind").ok()?,
+        entity_id: row.try_get("entity_id").ok()?,
+        dto_version: i64::from(row.try_get::<i32, _>("dto_version").ok()?),
+        data_json: row.try_get("data_json").ok()?,
+        updated_seq: row.try_get("updated_seq").ok()?,
+    })
+}
+
+async fn check_additive_projections_present(
+    cached: &AtomicBool,
+    connection: &mut PgConnection,
+) -> Result<bool, sqlx::Error> {
+    if cached.load(Ordering::Relaxed) {
+        return Ok(true);
     }
-    let projection_seq = Seq::from_i64(marker.parse().ok()?)?;
-    if projection_seq > metadata.last_seq {
-        return None;
+    let present: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM information_schema.tables \
+         WHERE table_schema = current_schema() AND table_name = 'proj_file_scopes') \
+            AND EXISTS(SELECT 1 FROM information_schema.tables \
+         WHERE table_schema = current_schema() AND table_name = 'proj_message_cursors')",
+    )
+    .fetch_one(connection)
+    .await?;
+    if present {
+        cached.store(true, Ordering::Relaxed);
     }
-    let at_marker = ProjectionMetadata {
-        last_seq: projection_seq,
-        ..metadata.clone()
-    };
-    at_marker.needs_cache_validation().then_some(projection_seq)
+    Ok(present)
 }
 
 async fn read_marker(
     transaction: &mut PgConnection,
     space_id: Id,
+    additive_cached: &AtomicBool,
 ) -> Result<Option<ProjectionMetadata>, sqlx::Error> {
     let row = space_raw_query(
         space_id,
@@ -186,14 +106,8 @@ async fn read_marker(
     let Some(last_seq) = Seq::from_i64(row.try_get("last_seq")?) else {
         return Ok(None);
     };
-    let additive_projections_present: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM information_schema.tables \
-         WHERE table_schema = current_schema() AND table_name = 'proj_file_scopes') \
-            AND EXISTS(SELECT 1 FROM information_schema.tables \
-         WHERE table_schema = current_schema() AND table_name = 'proj_message_cursors')",
-    )
-    .fetch_one(&mut *transaction)
-    .await?;
+    let additive_projections_present =
+        check_additive_projections_present(additive_cached, &mut *transaction).await?;
     Ok(Some(ProjectionMetadata {
         last_seq,
         projection_seq: row.try_get("projection_seq")?,
@@ -205,15 +119,80 @@ async fn read_marker(
     }))
 }
 
+struct DirectDirectory {
+    roles: Vec<(Id, Role)>,
+    roster_seq: Option<Seq>,
+}
+
 impl PgSpaceBackend {
     pub(crate) fn new(pool: PgPool, control_pool: PgPool) -> Self {
-        Self { pool, control_pool }
+        Self {
+            pool,
+            control_pool,
+            additive_projections_present: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    async fn ensure_additive_projections_present(&self) -> Result<bool, SpaceBackendError> {
+        if self.additive_projections_present.load(Ordering::Relaxed) {
+            return Ok(true);
+        }
+        let mut conn = self.pool.acquire().await?;
+        let present =
+            check_additive_projections_present(&self.additive_projections_present, &mut conn)
+                .await?;
+        Ok(present)
+    }
+
+    async fn read_roster_watermark(&self, space_id: Id) -> Result<Option<Seq>, SpaceBackendError> {
+        if !self.ensure_additive_projections_present().await? {
+            return Ok(None);
+        }
+        let row = space_raw_query(
+            space_id,
+            "SELECT \
+               c.last_seq, \
+               (SELECT value FROM meta WHERE space_id = c.space_id AND key = 'projection_seq') AS projection_seq, \
+               (SELECT value FROM meta WHERE space_id = c.space_id AND key = 'hot_state_manifest_version') AS manifest_version, \
+               (SELECT value FROM meta WHERE space_id = c.space_id AND key = 'max_authority_kind_version') AS max_authority_kind_version, \
+               GREATEST( \
+                 COALESCE((SELECT MAX(updated_seq) FROM space_entities WHERE space_id = c.space_id AND kind = 'user'), 0), \
+                 COALESCE((SELECT MAX(updated_seq) FROM space_entities WHERE space_id = c.space_id AND kind = 'space_settings'), 0) \
+               ) AS roster_seq \
+             FROM space_cursors c \
+             WHERE c.space_id = $1",
+        )
+        .bind(*space_id.as_uuid())
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let Some(last_seq) = Seq::from_i64(row.try_get("last_seq")?) else {
+            return Ok(None);
+        };
+        let metadata = ProjectionMetadata {
+            last_seq,
+            projection_seq: row.try_get("projection_seq")?,
+            manifest_version: row.try_get("manifest_version")?,
+            max_authority_kind_version: row.try_get("max_authority_kind_version")?,
+            additive_projections_present: true,
+            entities: None,
+            has_projection_rows: None,
+        };
+        if offline_marker_seq(&metadata) != Some(last_seq) {
+            return Ok(None);
+        }
+        let Some(roster_seq) = Seq::from_i64(row.try_get("roster_seq")?) else {
+            return Ok(None);
+        };
+        Ok((roster_seq > Seq::ZERO && roster_seq <= last_seq).then_some(roster_seq))
     }
 
     async fn read_directory_direct(
         &self,
         space_id: Id,
-    ) -> Result<Option<Vec<(Id, Role)>>, SpaceBackendError> {
+    ) -> Result<Option<DirectDirectory>, SpaceBackendError> {
         let _permit = space_semaphore(space_id)
             .clone()
             .acquire_owned()
@@ -223,8 +202,14 @@ impl PgSpaceBackend {
         sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
             .execute(&mut *transaction)
             .await?;
-        let result: Result<Option<Vec<(Id, Role)>>, SpaceBackendError> = async {
-            let Some(metadata) = read_marker(&mut transaction, space_id).await? else {
+        let result: Result<Option<DirectDirectory>, SpaceBackendError> = async {
+            let Some(metadata) = read_marker(
+                &mut transaction,
+                space_id,
+                &self.additive_projections_present,
+            )
+            .await?
+            else {
                 return Ok(None);
             };
             let Some(projection_seq) = offline_marker_seq(&metadata) else {
@@ -239,7 +224,16 @@ impl PgSpaceBackend {
             .bind(["user", "space_settings"])
             .fetch_all(&mut *transaction)
             .await?;
-            let Some(mut roster) = Roster::from_rows(&rows, projection_seq) else {
+            let Some(entity_rows) = rows
+                .iter()
+                .map(pg_row_to_stored_entity)
+                .collect::<Option<Vec<_>>>()
+            else {
+                return Ok(None);
+            };
+            let Some((mut roster, roster_seq)) =
+                OfflineRoster::from_entity_rows(&entity_rows, projection_seq)
+            else {
                 return Ok(None);
             };
             let mut cursor = projection_seq;
@@ -263,7 +257,13 @@ impl PgSpaceBackend {
                 }
                 cursor = page.next;
             }
-            Ok(Some(roster.into_roles()))
+            let certified_seq = (projection_seq == metadata.last_seq)
+                .then_some(roster_seq)
+                .flatten();
+            Ok(Some(DirectDirectory {
+                roles: roster.into_roles(),
+                roster_seq: certified_seq,
+            }))
         }
         .await;
         transaction.commit().await?;
@@ -285,7 +285,13 @@ impl PgSpaceBackend {
             .execute(&mut *transaction)
             .await?;
         let result: Result<Option<DepartureImpact>, SpaceBackendError> = async {
-            let Some(metadata) = read_marker(&mut transaction, space_id).await? else {
+            let Some(metadata) = read_marker(
+                &mut transaction,
+                space_id,
+                &self.additive_projections_present,
+            )
+            .await?
+            else {
                 return Ok(None);
             };
             let Some(projection_seq) = offline_marker_seq(&metadata) else {
@@ -412,12 +418,7 @@ impl PgSpaceBackend {
                 .expect("a PostgreSQL Store holds a lease");
             let identity =
                 Identity::open_postgres_fenced(self.pool.clone(), space_id, lease).await?;
-            let directory = Self {
-                pool: self.pool.clone(),
-                control_pool: self.control_pool.clone(),
-            }
-            .read_directory(space_id)
-            .await?;
+            let directory = self.clone().read_directory(space_id).await?;
             let owner_id = directory.accounts.get(subject).copied();
             let owner_ready = owner_id.is_some_and(|owner| {
                 directory
@@ -503,28 +504,38 @@ impl SpaceBackend for PgSpaceBackend {
         space_id: Id,
     ) -> BoxFuture<'static, Result<OfflineDirectory, SpaceBackendError>> {
         let pool = self.pool.clone();
-        let this = Self {
-            pool: self.pool.clone(),
-            control_pool: self.control_pool.clone(),
-        };
+        let this = self.clone();
         Box::pin(async move {
-            let roles = match this.read_directory_direct(space_id).await? {
-                Some(roles) => roles,
+            let (roles, roster_seq) = match this.read_directory_direct(space_id).await? {
+                Some(direct) => (direct.roles, direct.roster_seq),
                 None => {
                     let state = read_projection(&pool, space_id).await?;
-                    state
+                    let roles = state
                         .users
                         .values()
                         .map(|user| (user.id, user.role))
-                        .collect()
+                        .collect();
+                    (roles, None)
                 }
             };
             let identity = PostgresIdentity::open_read_only(pool, space_id);
             let accounts: HashMap<String, Id> = identity
                 .delegated_accounts(crate::server::DELEGATED_ISSUER)
                 .await?;
-            Ok(OfflineDirectory { roles, accounts })
+            Ok(OfflineDirectory {
+                roles,
+                accounts,
+                roster_seq,
+            })
         })
+    }
+
+    fn roster_watermark(
+        &self,
+        space_id: Id,
+    ) -> BoxFuture<'static, Result<Option<Seq>, SpaceBackendError>> {
+        let this = self.clone();
+        Box::pin(async move { this.read_roster_watermark(space_id).await })
     }
 
     fn departure_impact(
@@ -535,10 +546,7 @@ impl SpaceBackend for PgSpaceBackend {
     {
         let pool = self.pool.clone();
         let subject = subject.to_owned();
-        let this = Self {
-            pool: self.pool.clone(),
-            control_pool: self.control_pool.clone(),
-        };
+        let this = self.clone();
         Box::pin(async move {
             let identity = PostgresIdentity::open_read_only(pool.clone(), space_id);
             let Some(account) = identity
@@ -632,10 +640,7 @@ impl SpaceBackend for PgSpaceBackend {
     ) -> BoxFuture<'static, Result<(), SpaceBackendError>> {
         let subject = subject.to_owned();
         let display_name = display_name.to_owned();
-        let this = Self {
-            pool: self.pool.clone(),
-            control_pool: self.control_pool.clone(),
-        };
+        let this = self.clone();
         Box::pin(async move {
             this.provision_cold_inner(space_id, &subject, &display_name)
                 .await
@@ -1759,6 +1764,70 @@ mod tests {
         writer.await.unwrap();
         let directory = fixture.backend.read_directory(fixture.space).await.unwrap();
         assert_eq!(directory.roles.len(), 502);
+        fixture.close().await;
+    }
+
+    #[tokio::test]
+    async fn postgres_roster_watermark_tracks_certified_roster_changes_and_rejects_untrusted_markers()
+     {
+        let Some(fixture) = fixture().await else {
+            return;
+        };
+        let initial_seq = fixture.projected.seq();
+        assert_eq!(
+            fixture
+                .backend
+                .roster_watermark(fixture.space)
+                .await
+                .unwrap(),
+            Some(initial_seq)
+        );
+        // Roster role update advances watermark to the role event's seq.
+        fixture
+            .projected
+            .append(AppendRequest::new(
+                Id::new(),
+                "watermark:role-update".to_owned(),
+                vec![EventDraft::new(
+                    EventKind::UserUpdated,
+                    Author::User(fixture.owner),
+                    json!({"user": fixture.member, "role": "admin"}),
+                )],
+            ))
+            .await
+            .unwrap();
+        let updated_seq = fixture.projected.seq();
+        assert!(updated_seq > initial_seq);
+        assert_eq!(
+            fixture
+                .backend
+                .roster_watermark(fixture.space)
+                .await
+                .unwrap(),
+            Some(updated_seq)
+        );
+        let dir = fixture.backend.read_directory(fixture.space).await.unwrap();
+        assert_eq!(dir.roster_seq, Some(updated_seq));
+
+        // Stale or missing marker returns None so callers fall back to full read.
+        set_marker(&fixture.pool, fixture.space, "projection_seq", None).await;
+        assert_eq!(
+            fixture
+                .backend
+                .roster_watermark(fixture.space)
+                .await
+                .unwrap(),
+            None
+        );
+        restore_markers(&fixture.pool, fixture.space, updated_seq.as_i64()).await;
+        assert_eq!(
+            fixture
+                .backend
+                .roster_watermark(fixture.space)
+                .await
+                .unwrap(),
+            Some(updated_seq)
+        );
         fixture.close().await;
     }
 }

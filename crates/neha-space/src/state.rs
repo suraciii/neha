@@ -1863,6 +1863,10 @@ pub struct State {
     pub users: HashMap<Id, UserView>,
     /// The Users in the order the record joined them.
     pub user_order: Vec<Id>,
+    /// The highest record sequence that added, updated, removed, or transferred
+    /// a Space User.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) roster_seq: Option<Seq>,
     /// The Providers, by identifier.
     pub providers: HashMap<Id, ProviderView>,
     /// The Models, by identifier.

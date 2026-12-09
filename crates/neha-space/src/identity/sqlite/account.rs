@@ -75,6 +75,24 @@ impl SqliteIdentity {
             .collect()
     }
 
+    /// Returns every Space-local Account's stored role.
+    pub async fn account_roles(
+        &self,
+    ) -> Result<std::collections::HashMap<Id, Role>, IdentityError> {
+        let rows = sqlx::query("SELECT id, role FROM accounts")
+            .fetch_all(&self.pool)
+            .await?;
+        let mut roles = std::collections::HashMap::with_capacity(rows.len());
+        for row in rows {
+            let id: String = row.try_get("id")?;
+            let role: String = row.try_get("role")?;
+            let id: Id = id.parse().map_err(|_| IdentityError::Corrupt)?;
+            let role: Role = role.parse().map_err(|_| IdentityError::Corrupt)?;
+            roles.insert(id, role);
+        }
+        Ok(roles)
+    }
+
     /// Sets a Membership's role and keeps its legacy Admin flag in step.
     pub async fn set_role(&self, account: Id, role: Role) -> Result<bool, IdentityError> {
         let updated = sqlx::query(

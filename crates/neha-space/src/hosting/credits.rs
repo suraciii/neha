@@ -113,7 +113,8 @@ impl Hosting {
         operator: &HostAccount,
         patch: AdminBillingConfigPatch,
     ) -> Result<HostDeploymentConfig, HostingError> {
-        Self::require_operator(operator, "only an Operator manages Deployment billing")?;
+        self.require_fresh_operator(operator, "only an Operator manages Deployment billing")
+            .await?;
         self.reject_single_origin_mutation()?;
         let mut config = self.store.deployment_config().await?;
         if let Some(paused) = patch.managed_models_paused {
@@ -148,19 +149,12 @@ impl Hosting {
         &self,
         operator: &HostAccount,
     ) -> Result<AdminCreditsOverview, HostingError> {
-        Self::require_operator(operator, "only an Operator views Space credits")?;
+        self.require_fresh_operator(operator, "only an Operator views Space credits")
+            .await?;
         let config = self.store.deployment_config().await?;
         let spaces = self.store.all_space_rows().await?;
-        let accounts: HashMap<Id, String> = self
-            .store
-            .all_accounts()
-            .await?
-            .into_iter()
-            .map(|a| {
-                let label = a.email.or(a.username).unwrap_or(a.display_name);
-                (a.id, label)
-            })
-            .collect();
+        let owner_ids: Vec<Id> = spaces.iter().map(|space| space.owner_account_id).collect();
+        let accounts = self.store.account_labels_by_ids(&owner_ids).await?;
         let credits: HashMap<Id, HostSpaceCreditRecord> = self
             .store
             .list_space_credits()
@@ -231,7 +225,8 @@ impl Hosting {
         operator: &HostAccount,
         space_id: Id,
     ) -> Result<AdminSpaceCreditDetail, HostingError> {
-        Self::require_operator(operator, "only an Operator views Space credits")?;
+        self.require_fresh_operator(operator, "only an Operator views Space credits")
+            .await?;
         let space = self
             .store
             .space(space_id)
@@ -280,7 +275,9 @@ impl Hosting {
         amount_micro_usd: u64,
         note: Option<&str>,
     ) -> Result<HostSpaceCreditRecord, HostingError> {
-        Self::require_operator(operator, "only an Operator grants Space credits")?;
+        let operator = self
+            .require_fresh_operator(operator, "only an Operator grants Space credits")
+            .await?;
         self.reject_single_origin_mutation()?;
         let space = self
             .store
@@ -307,7 +304,9 @@ impl Hosting {
         amount_micro_usd: u64,
         note: Option<&str>,
     ) -> Result<HostSpaceCreditRecord, HostingError> {
-        Self::require_operator(operator, "only an Operator revokes Space credits")?;
+        let operator = self
+            .require_fresh_operator(operator, "only an Operator revokes Space credits")
+            .await?;
         self.reject_single_origin_mutation()?;
         self.store
             .space(space_id)
@@ -327,7 +326,8 @@ impl Hosting {
         space_id: Id,
         suspended: bool,
     ) -> Result<HostSpaceCreditRecord, HostingError> {
-        Self::require_operator(operator, "only an Operator suspends Space credits")?;
+        self.require_fresh_operator(operator, "only an Operator suspends Space credits")
+            .await?;
         self.reject_single_origin_mutation()?;
         self.store
             .space(space_id)
@@ -347,7 +347,8 @@ impl Hosting {
         period: UsagePeriod,
         space_filter: Option<Id>,
     ) -> Result<AdminUsageSummary, HostingError> {
-        Self::require_operator(operator, "only an Operator views Deployment usage")?;
+        self.require_fresh_operator(operator, "only an Operator views Deployment usage")
+            .await?;
         let now = Timestamp::now();
         let since = period_start_micros(period, now);
         let rows = self

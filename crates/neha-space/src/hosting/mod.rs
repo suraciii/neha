@@ -20,7 +20,7 @@ mod security;
 pub(crate) mod store;
 mod transport;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -33,6 +33,7 @@ use axum::http::{HeaderMap, Request, StatusCode};
 use axum::response::{IntoResponse, Response};
 use hmac::{Hmac, KeyInit as _, Mac as _};
 use neha::id::Id;
+use neha::seq::Seq;
 use neha::time::Timestamp;
 use serde::Serialize;
 use serde_json::json;
@@ -225,6 +226,10 @@ const SPACE_INVITATION_TTL: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 pub use store::DELETED_SPACE_RETENTION as SPACE_RETENTION;
 /// How often a long-running deployment checks for expired deleted Spaces.
 const SPACE_PURGE_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
+/// Upper bound on per-Space in-process directory caches (`synced_roster`,
+/// `orphan_directory_subjects`) so long-lived stateless Host Pods stay bounded.
+const MAX_DIRECTORY_CACHE_ENTRIES: usize = 4096;
+
 /// How long one email verification or password-reset code lives.
 const EMAIL_CODE_TTL: Duration = Duration::from_secs(5 * 60);
 /// The shared `email_codes` purpose for passwordless sign-in and open sign-up codes.
@@ -385,6 +390,7 @@ type MemberCleanupLock = Arc<tokio::sync::Mutex<()>>;
 type MemberCleanupLocks =
     tokio::sync::Mutex<HashMap<(Id, Id), std::sync::Weak<tokio::sync::Mutex<()>>>>;
 type RestoreLocks = tokio::sync::Mutex<HashMap<Id, std::sync::Weak<tokio::sync::Mutex<()>>>>;
+type SpaceLocks = tokio::sync::Mutex<HashMap<Id, std::sync::Weak<tokio::sync::Mutex<()>>>>;
 
 pub struct Hosting {
     config: Config,
@@ -411,7 +417,11 @@ pub struct Hosting {
     proxy: ProxyConfig,
     password_work: Arc<tokio::sync::Semaphore>,
     account_changes: tokio::sync::Mutex<()>,
-    directory_sync: tokio::sync::Mutex<()>,
+    directory_syncs: SpaceLocks,
+    transfer_locks: SpaceLocks,
+    synced_roster: std::sync::Mutex<HashMap<Id, Seq>>,
+    orphan_directory_subjects: std::sync::Mutex<HashMap<Id, (Seq, HashSet<String>)>>,
+    pending_directory_syncs: std::sync::Mutex<BTreeSet<Id>>,
     invitation_refreshes: std::sync::Mutex<HashSet<Id>>,
     default_space_lock: tokio::sync::Mutex<()>,
     mail_http: reqwest::Client,
@@ -431,6 +441,8 @@ pub struct Hosting {
     cluster_test_pool: Option<(sqlx::PgPool, sqlx::PgPool)>,
     #[cfg(feature = "test-support")]
     default_reservation_pause: std::sync::Mutex<Option<OpenPause>>,
+    #[cfg(test)]
+    orphan_fallback_scans: std::sync::atomic::AtomicUsize,
 }
 
 type OpeningCell = Arc<tokio::sync::OnceCell<Result<Arc<SpaceRuntime>, String>>>;
@@ -543,6 +555,23 @@ async fn pause_unfreeze_cleanup(id: Id) {
         reached.notify_one();
         release.notified().await;
     }
+}
+
+#[cfg(feature = "test-support")]
+fn take_directory_sync_failure(id: Id) -> bool {
+    DIRECTORY_SYNC_FAILURES
+        .lock()
+        .ok()
+        .is_some_and(|mut failures| failures.get_or_insert_with(HashSet::new).remove(&id))
+}
+
+#[cfg(feature = "test-support")]
+fn has_offline_directory_pause(id: Id) -> bool {
+    OFFLINE_DIRECTORY_PAUSES
+        .lock()
+        .ok()
+        .and_then(|pauses| pauses.as_ref().map(|pauses| pauses.contains_key(&id)))
+        .unwrap_or(false)
 }
 
 #[cfg(feature = "test-support")]
@@ -773,7 +802,11 @@ impl Hosting {
             proxy,
             password_work: Arc::new(tokio::sync::Semaphore::new(4)),
             account_changes: tokio::sync::Mutex::new(()),
-            directory_sync: tokio::sync::Mutex::new(()),
+            directory_syncs: tokio::sync::Mutex::new(HashMap::new()),
+            transfer_locks: tokio::sync::Mutex::new(HashMap::new()),
+            synced_roster: std::sync::Mutex::new(HashMap::new()),
+            orphan_directory_subjects: std::sync::Mutex::new(HashMap::new()),
+            pending_directory_syncs: std::sync::Mutex::new(BTreeSet::new()),
             invitation_refreshes: std::sync::Mutex::new(HashSet::new()),
             default_space_lock: tokio::sync::Mutex::new(()),
             mail_http,
@@ -797,6 +830,8 @@ impl Hosting {
             cluster_test_pool: None,
             #[cfg(feature = "test-support")]
             default_reservation_pause: std::sync::Mutex::new(None),
+            #[cfg(test)]
+            orphan_fallback_scans: std::sync::atomic::AtomicUsize::new(0),
         })
     }
 
@@ -1084,7 +1119,11 @@ impl Hosting {
             proxy,
             password_work: Arc::new(tokio::sync::Semaphore::new(4)),
             account_changes: tokio::sync::Mutex::new(()),
-            directory_sync: tokio::sync::Mutex::new(()),
+            directory_syncs: tokio::sync::Mutex::new(HashMap::new()),
+            transfer_locks: tokio::sync::Mutex::new(HashMap::new()),
+            synced_roster: std::sync::Mutex::new(HashMap::new()),
+            orphan_directory_subjects: std::sync::Mutex::new(HashMap::new()),
+            pending_directory_syncs: std::sync::Mutex::new(BTreeSet::new()),
             invitation_refreshes: std::sync::Mutex::new(HashSet::new()),
             default_space_lock: tokio::sync::Mutex::new(()),
             mail_http,
@@ -1108,6 +1147,8 @@ impl Hosting {
             cluster_test_pool: None,
             #[cfg(feature = "test-support")]
             default_reservation_pause: std::sync::Mutex::new(None),
+            #[cfg(test)]
+            orphan_fallback_scans: std::sync::atomic::AtomicUsize::new(0),
         });
         hosting.serve(listener, addr).await
     }
@@ -1313,7 +1354,11 @@ impl Hosting {
             proxy,
             password_work: Arc::new(tokio::sync::Semaphore::new(4)),
             account_changes: tokio::sync::Mutex::new(()),
-            directory_sync: tokio::sync::Mutex::new(()),
+            directory_syncs: tokio::sync::Mutex::new(HashMap::new()),
+            transfer_locks: tokio::sync::Mutex::new(HashMap::new()),
+            synced_roster: std::sync::Mutex::new(HashMap::new()),
+            orphan_directory_subjects: std::sync::Mutex::new(HashMap::new()),
+            pending_directory_syncs: std::sync::Mutex::new(BTreeSet::new()),
             invitation_refreshes: std::sync::Mutex::new(HashSet::new()),
             default_space_lock: tokio::sync::Mutex::new(()),
             mail_http,
@@ -1335,6 +1380,8 @@ impl Hosting {
             cluster_test_pool: Some((pool, control)),
             #[cfg(feature = "test-support")]
             default_reservation_pause: std::sync::Mutex::new(None),
+            #[cfg(test)]
+            orphan_fallback_scans: std::sync::atomic::AtomicUsize::new(0),
         });
         hosting.serve(listener, addr).await
     }
@@ -1350,31 +1397,105 @@ impl Hosting {
         .then_some(owner)
     }
 
-    /// Reconciles the host's cached Space directory from every open Space's
-    /// Record. A hosted role change or ownership transfer is authoritative in
-    /// the Record, so each host read refreshes the rows it authorizes from.
-    pub(crate) async fn sync_open_directories(&self) -> Result<(), HostingError> {
-        let runtimes = self
-            .spaces
-            .lock()
-            .await
-            .iter()
-            .map(|(space, runtime)| (*space, Arc::clone(runtime)))
-            .collect::<Vec<_>>();
-        for (space, runtime) in runtimes {
-            self.sync_directory(space, &runtime.server).await?;
+    /// Returns the per-Space in-process directory sync lock, pruning released
+    /// entries so arbitrary Space identifiers cannot grow the table.
+    pub(super) async fn directory_sync_lock(&self, space_id: Id) -> Arc<tokio::sync::Mutex<()>> {
+        let mut locks = self.directory_syncs.lock().await;
+        if let Some(lock) = locks.get(&space_id).and_then(std::sync::Weak::upgrade) {
+            return lock;
         }
-        Ok(())
+        locks.retain(|_, lock| lock.strong_count() > 0);
+        let lock = Arc::new(tokio::sync::Mutex::new(()));
+        locks.insert(space_id, Arc::downgrade(&lock));
+        lock
+    }
+
+    /// Returns the per-Space in-process ownership-transfer / departure lock.
+    pub(super) async fn transfer_lock(&self, space_id: Id) -> Arc<tokio::sync::Mutex<()>> {
+        let mut locks = self.transfer_locks.lock().await;
+        if let Some(lock) = locks.get(&space_id).and_then(std::sync::Weak::upgrade) {
+            return lock;
+        }
+        locks.retain(|_, lock| lock.strong_count() > 0);
+        let lock = Arc::new(tokio::sync::Mutex::new(()));
+        locks.insert(space_id, Arc::downgrade(&lock));
+        lock
+    }
+
+    pub(super) fn synced_roster_seq(&self, space_id: Id) -> Option<Seq> {
+        self.synced_roster
+            .lock()
+            .ok()
+            .and_then(|map| map.get(&space_id).copied())
+    }
+
+    pub(super) fn record_synced_roster(&self, space_id: Id, seq: Seq) {
+        if seq > Seq::ZERO
+            && let Ok(mut map) = self.synced_roster.lock()
+        {
+            if map.len() >= MAX_DIRECTORY_CACHE_ENTRIES && !map.contains_key(&space_id) {
+                map.clear();
+            }
+            map.insert(space_id, seq);
+        }
+    }
+
+    pub(super) fn invalidate_synced_roster(&self, space_id: Id) {
+        if let Ok(mut map) = self.synced_roster.lock() {
+            map.remove(&space_id);
+        }
+        if let Ok(mut orphans) = self.orphan_directory_subjects.lock() {
+            orphans.remove(&space_id);
+        }
+    }
+
+    pub(super) fn mark_directory_sync_pending(&self, space_id: Id) {
+        if let Ok(mut pending) = self.pending_directory_syncs.lock() {
+            pending.insert(space_id);
+        }
+    }
+
+    pub(super) fn clear_directory_sync_pending(&self, space_id: Id) {
+        if let Ok(mut pending) = self.pending_directory_syncs.lock() {
+            pending.remove(&space_id);
+        }
+    }
+
+    /// Retries Space directory syncs that previously failed after a Record
+    /// commit (`UserSetRole` / `UserTransfer`), so failed syncs converge
+    /// automatically in the background without requiring client retry.
+    pub(super) async fn retry_pending_directory_syncs(&self) {
+        let pending = match self.pending_directory_syncs.lock() {
+            Ok(mut set) => std::mem::take(&mut *set),
+            Err(_) => return,
+        };
+        for space_id in pending {
+            match self.sync_space_id(space_id).await {
+                Ok(()) | Err(HostingError::NotFound(_)) => {}
+                Err(error) => {
+                    self.mark_directory_sync_pending(space_id);
+                    tracing::warn!(
+                        target: "neha::hosting",
+                        event = "hosting.space.directory_sync_retry_failed",
+                        space = %space_id,
+                        error = %error,
+                        "a pending Space directory sync will be retried"
+                    );
+                }
+            }
+        }
     }
 
     /// Matches Space-local roles against delegated host Account subjects.
     ///
     /// Checks Accounts already associated with this Space first; only when a
     /// delegated local Member in `roles` has no match among those candidates
-    /// does it fall back to scanning all deployment Accounts in memory.
+    /// (and is not already cached as a known orphan for this `(space, roster_seq)`)
+    /// does it fall back to scanning lightweight deployment Account IDs.
     async fn resolve_space_directory(
         &self,
         space: Id,
+        roster_seq: Option<Seq>,
         roles: &[(Id, neha::role::Role)],
         delegated: &HashMap<String, Id>,
     ) -> Result<(Option<Id>, Vec<(Id, &'static str)>), HostingError> {
@@ -1392,7 +1513,11 @@ impl Hosting {
         let mut directory = Vec::with_capacity(expected_locals.len());
         let mut owner = None;
 
-        let mut match_accounts = |account_ids: Vec<Id>| -> usize {
+        let match_accounts = |account_ids: Vec<Id>,
+                              matched_locals: &mut HashSet<Id>,
+                              directory: &mut Vec<(Id, &'static str)>,
+                              owner: &mut Option<Id>|
+         -> usize {
             for account_id in account_ids {
                 let subject = self.subject(space, account_id);
                 let Some(local_id) = delegated.get(&subject) else {
@@ -1405,7 +1530,7 @@ impl Hosting {
                     continue;
                 }
                 if role.owns() {
-                    owner = Some(account_id);
+                    *owner = Some(account_id);
                 }
                 directory.push((account_id, role.as_str()));
                 if matched_locals.len() == expected_locals.len() {
@@ -1416,15 +1541,58 @@ impl Hosting {
         };
 
         let candidates = self.store.space_directory_candidates(space).await?;
-        if match_accounts(candidates) < expected_locals.len() {
-            let fallback: Vec<Id> = self
-                .store
-                .all_accounts()
-                .await?
-                .into_iter()
-                .map(|account| account.id)
+        if match_accounts(candidates, &mut matched_locals, &mut directory, &mut owner)
+            < expected_locals.len()
+        {
+            let unmatched_subjects: HashSet<String> = delegated
+                .iter()
+                .filter(|(_, local_id)| {
+                    role_by_local.contains_key(local_id) && !matched_locals.contains(local_id)
+                })
+                .map(|(subject, _)| subject.clone())
                 .collect();
-            match_accounts(fallback);
+            let all_known_orphans = roster_seq
+                .filter(|seq| *seq > Seq::ZERO)
+                .and_then(|seq| {
+                    self.orphan_directory_subjects.lock().ok().map(|cache| {
+                        cache.get(&space).is_some_and(|(cached_seq, known)| {
+                            *cached_seq == seq
+                                && unmatched_subjects
+                                    .iter()
+                                    .all(|subject| known.contains(subject))
+                        })
+                    })
+                })
+                .unwrap_or(false);
+            if !all_known_orphans {
+                #[cfg(test)]
+                self.orphan_fallback_scans
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let fallback = self.store.all_account_ids().await?;
+                match_accounts(fallback, &mut matched_locals, &mut directory, &mut owner);
+                let still_unmatched: HashSet<String> = delegated
+                    .iter()
+                    .filter(|(_, local_id)| {
+                        role_by_local.contains_key(local_id) && !matched_locals.contains(local_id)
+                    })
+                    .map(|(subject, _)| subject.clone())
+                    .collect();
+                if let Some(seq) = roster_seq.filter(|seq| *seq > Seq::ZERO)
+                    && let Ok(mut cache) = self.orphan_directory_subjects.lock()
+                {
+                    if still_unmatched.is_empty() || owner.is_none() {
+                        cache.remove(&space);
+                    } else {
+                        if cache.len() >= MAX_DIRECTORY_CACHE_ENTRIES && !cache.contains_key(&space)
+                        {
+                            cache.clear();
+                        }
+                        cache.insert(space, (seq, still_unmatched));
+                    }
+                }
+            }
+        } else if let Ok(mut cache) = self.orphan_directory_subjects.lock() {
+            cache.remove(&space);
         }
 
         Ok((owner, directory))
@@ -1437,44 +1605,84 @@ impl Hosting {
         space: Id,
         server: &Arc<crate::server::SpaceServer>,
     ) -> Result<(), HostingError> {
+        let _ = self.sync_directory_inner(space, server, None).await?;
+        Ok(())
+    }
+
+    async fn sync_directory_inner(
+        &self,
+        space: Id,
+        server: &Arc<crate::server::SpaceServer>,
+        transfer_lock: Option<store::HostSpaceTransferLock>,
+    ) -> Result<bool, HostingError> {
         // A slow older snapshot must not overwrite a newer role or Owner.
-        let _serial = self.directory_sync.lock().await;
-        let directory_lock = self.store.lock_space_directory(space).await?;
+        let serial = self.directory_sync_lock(space).await;
+        let _serial = serial.lock().await;
         #[cfg(feature = "test-support")]
-        if let Ok(mut failures) = DIRECTORY_SYNC_FAILURES.lock()
-            && failures.get_or_insert_with(HashSet::new).remove(&space)
-        {
+        if take_directory_sync_failure(space) {
             return Err(HostingError::Unavailable(
                 "the Space directory sync failed; retry the command".to_owned(),
             ));
         }
-        let roles = {
+        server.ownership.assert_live().map_err(|_| {
+            HostingError::Unavailable("this process no longer owns this Space".to_owned())
+        })?;
+        let current_roster_seq = server.roster_seq();
+        if transfer_lock.is_none()
+            && current_roster_seq > Seq::ZERO
+            && self.synced_roster_seq(space) == Some(current_roster_seq)
+        {
+            self.clear_directory_sync_pending(space);
+            return Ok(false);
+        }
+        let directory_lock = match transfer_lock {
+            Some(lock) => {
+                self.store
+                    .upgrade_transfer_to_directory_lock(lock, space)
+                    .await?
+            }
+            None => self.store.lock_space_directory(space).await?,
+        };
+        let (roles, roster_seq) = {
             let state = server
                 .state
                 .read()
                 .map_err(|_| HostingError::Message("the Space state is unavailable".to_owned()))?;
-            state
+            let roles = state
                 .users
                 .values()
                 .map(|user| (user.id, user.role))
-                .collect::<Vec<_>>()
+                .collect::<Vec<_>>();
+            (roles, state.roster_seq.unwrap_or(Seq::ZERO))
         };
         // The Record is authoritative. A role append could have committed
-        // while the identity write failed; repair that local copy before the
-        // host directory is built from it.
+        // while the identity write failed; repair only mismatched local roles
+        // before the host directory is built from them.
+        let stored_roles = server
+            .identity
+            .account_roles()
+            .await
+            .map_err(HostingError::Identity)?;
         for (account, role) in &roles {
-            server
-                .identity
-                .set_role(*account, *role)
-                .await
-                .map_err(HostingError::Identity)?;
+            if stored_roles.get(account) != Some(role) {
+                server
+                    .identity
+                    .set_role(*account, *role)
+                    .await
+                    .map_err(HostingError::Identity)?;
+            }
         }
         let delegated = server
             .identity
             .delegated_accounts(crate::server::DELEGATED_ISSUER)
             .await?;
         let (owner, directory) = self
-            .resolve_space_directory(space, &roles, &delegated)
+            .resolve_space_directory(
+                space,
+                (roster_seq > Seq::ZERO).then_some(roster_seq),
+                &roles,
+                &delegated,
+            )
             .await?;
         let Some(owner) = owner else {
             return Err(HostingError::Message(
@@ -1490,29 +1698,24 @@ impl Hosting {
                 self.directory_operator_owner(owner),
             )
             .await?;
-        Ok(())
+        self.record_synced_roster(space, roster_seq);
+        self.clear_directory_sync_pending(space);
+        Ok(true)
     }
 
-    /// Rebuilds one Space's directory from its durable Record without opening
-    /// the Space. This covers a cold or disabled Space after a role change or
-    /// transfer, where no runtime is available to reconcile from.
-    async fn sync_directory_offline(&self, space: &HostSpace) -> Result<(), HostingError> {
-        // The offline reader must serialize with in-process role and transfer
-        // commits, then read the Record only after acquiring that ordering.
-        let _serial = self.directory_sync.lock().await;
-        let directory_lock = self.store.lock_space_directory(space.id).await?;
-        let space = self
-            .store
-            .space(space.id)
-            .await?
-            .ok_or(HostingError::NotFound("no such Space"))?;
+    /// Reads and resolves one cold Space's offline directory while the caller
+    /// already holds its per-Space ordering lock.
+    pub(super) async fn read_and_resolve_offline_directory(
+        &self,
+        space: &HostSpace,
+    ) -> Result<Option<(Id, Vec<(Id, &'static str)>, Option<Seq>)>, HostingError> {
         let offline = match self.space_backend.read_directory(space.id).await {
             Ok(offline) => offline,
             // Only a Space still being created has no Record yet. An active or
             // frozen Space that lost its home must not fall back to a stale
             // host Owner.
             Err(SpaceBackendError::DirectoryUnavailable) if space.status == "creating" => {
-                return Ok(());
+                return Ok(None);
             }
             Err(SpaceBackendError::DirectoryUnavailable) => {
                 return Err(HostingError::DirectoryUnavailable);
@@ -1521,7 +1724,7 @@ impl Hosting {
         };
         let roles = offline.roles;
         let (owner, mut directory) = self
-            .resolve_space_directory(space.id, &roles, &offline.accounts)
+            .resolve_space_directory(space.id, offline.roster_seq, &roles, &offline.accounts)
             .await?;
         let Some(owner) = owner.or_else(|| {
             // A Space created and owned by the deployment root may not have a
@@ -1538,6 +1741,74 @@ impl Hosting {
         if !directory.iter().any(|(account, _)| *account == owner) {
             directory.push((owner, "owner"));
         }
+        Ok(Some((owner, directory, offline.roster_seq)))
+    }
+
+    /// Rebuilds one Space's directory from its durable Record without opening
+    /// the Space. This covers a cold or disabled Space after a role change or
+    /// transfer, where no runtime is available to reconcile from.
+    async fn sync_directory_offline_inner(
+        &self,
+        space: &HostSpace,
+        transfer_lock: Option<store::HostSpaceTransferLock>,
+    ) -> Result<bool, HostingError> {
+        // The offline reader must serialize with in-process role and transfer
+        // commits, then read the Record only after acquiring that ordering.
+        let serial = self.directory_sync_lock(space.id).await;
+        let _serial = serial.lock().await;
+        #[cfg(feature = "test-support")]
+        if take_directory_sync_failure(space.id) {
+            return Err(HostingError::Unavailable(
+                "the Space directory sync failed; retry the command".to_owned(),
+            ));
+        }
+        let pause_pending = {
+            #[cfg(feature = "test-support")]
+            {
+                has_offline_directory_pause(space.id)
+            }
+            #[cfg(not(feature = "test-support"))]
+            {
+                false
+            }
+        };
+        if !pause_pending
+            && transfer_lock.is_none()
+            && let Some(cached) = self.synced_roster_seq(space.id)
+        {
+            match self.space_backend.roster_watermark(space.id).await {
+                Ok(Some(watermark)) if watermark > Seq::ZERO && watermark == cached => {
+                    self.clear_directory_sync_pending(space.id);
+                    return Ok(false);
+                }
+                Ok(_) => {}
+                Err(SpaceBackendError::DirectoryUnavailable) if space.status == "creating" => {
+                    return Ok(false);
+                }
+                Err(SpaceBackendError::DirectoryUnavailable) => {
+                    return Err(HostingError::DirectoryUnavailable);
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+        let directory_lock = match transfer_lock {
+            Some(lock) => {
+                self.store
+                    .upgrade_transfer_to_directory_lock(lock, space.id)
+                    .await?
+            }
+            None => self.store.lock_space_directory(space.id).await?,
+        };
+        let space = self
+            .store
+            .space(space.id)
+            .await?
+            .ok_or(HostingError::NotFound("no such Space"))?;
+        let Some((owner, directory, roster_seq)) =
+            self.read_and_resolve_offline_directory(&space).await?
+        else {
+            return Ok(false);
+        };
         #[cfg(feature = "test-support")]
         pause_offline_directory(space.id).await;
         self.store
@@ -1549,17 +1820,40 @@ impl Hosting {
                 self.directory_operator_owner(owner),
             )
             .await?;
-        Ok(())
+        if let Some(seq) = roster_seq {
+            self.record_synced_roster(space.id, seq);
+        }
+        self.clear_directory_sync_pending(space.id);
+        Ok(true)
+    }
+
+    /// Reconciles one Space from its runtime when open and uncontended, or
+    /// from its durable Record otherwise, returning whether a directory sync
+    /// write was executed.
+    ///
+    /// Uses `try_lock` on `self.spaces` so management actions (such as delete
+    /// during a concurrent open) never stall waiting for `self.spaces` when
+    /// the offline backend can read the durable Record directly.
+    pub(crate) async fn sync_space_checked(&self, space: &HostSpace) -> Result<bool, HostingError> {
+        let runtime = self
+            .spaces
+            .try_lock()
+            .ok()
+            .and_then(|spaces| spaces.get(&space.id).cloned());
+        match runtime {
+            Some(runtime) => {
+                self.sync_directory_inner(space.id, &runtime.server, None)
+                    .await
+            }
+            None => self.sync_directory_offline_inner(space, None).await,
+        }
     }
 
     /// Reconciles one Space from its runtime when open, or from its Record
     /// when cold. Owner-sensitive host requests call this before authorizing.
     pub(crate) async fn sync_space(&self, space: &HostSpace) -> Result<(), HostingError> {
-        let runtime = self.spaces.lock().await.get(&space.id).cloned();
-        match runtime {
-            Some(runtime) => self.sync_directory(space.id, &runtime.server).await,
-            None => self.sync_directory_offline(space).await,
-        }
+        let _ = self.sync_space_checked(space).await?;
+        Ok(())
     }
 
     /// Reconciles one Space by id.
@@ -1570,6 +1864,35 @@ impl Hosting {
             .await?
             .ok_or(HostingError::NotFound("no such Space"))?;
         self.sync_space(&space).await
+    }
+
+    /// Reconciles one Space by id, upgrading a caller's held transfer lock into
+    /// the directory lock on the same database transaction.
+    pub(super) async fn sync_space_id_with_transfer_lock(
+        &self,
+        space_id: Id,
+        transfer_lock: store::HostSpaceTransferLock,
+    ) -> Result<(), HostingError> {
+        let runtime = self.spaces.lock().await.get(&space_id).cloned();
+        match runtime {
+            Some(runtime) => {
+                let _ = self
+                    .sync_directory_inner(space_id, &runtime.server, Some(transfer_lock))
+                    .await?;
+                Ok(())
+            }
+            None => {
+                let space = self
+                    .store
+                    .space(space_id)
+                    .await?
+                    .ok_or(HostingError::NotFound("no such Space"))?;
+                let _ = self
+                    .sync_directory_offline_inner(&space, Some(transfer_lock))
+                    .await?;
+                Ok(())
+            }
+        }
     }
 
     /// Returns the deployment's data root.
@@ -2591,15 +2914,9 @@ impl Hosting {
         if !self.single_origin() || !self.store.has_accounts().await? {
             return Ok(());
         }
-        let owner = self
-            .store
-            .all_accounts()
-            .await?
-            .into_iter()
-            .find(|account| account.is_operator)
-            .ok_or_else(|| {
-                HostingError::Message("the deployment has no Operator Account".to_owned())
-            })?;
+        let owner = self.store.operator_account().await?.ok_or_else(|| {
+            HostingError::Message("the deployment has no Operator Account".to_owned())
+        })?;
         let space = self.ensure_default_space(&owner).await?;
         if self.proxy.deployment() == crate::config::DeploymentMode::Local {
             self.open_runtime(&space.address).await.map_err(|status| {
@@ -2695,7 +3012,9 @@ impl Hosting {
         operator: &HostAccount,
         quota: u32,
     ) -> Result<(String, HostInvitation), HostingError> {
-        Self::require_operator(operator, "only an Operator can manage invitations")?;
+        let operator = self
+            .require_fresh_operator(operator, "only an Operator can manage invitations")
+            .await?;
         let (token, invitation) = self
             .store
             .create_account_invitation(operator.id, quota, INVITATION_TTL)
@@ -2878,7 +3197,8 @@ impl Hosting {
         registration_mode: Option<crate::config::RegistrationMode>,
         default_space_quota: Option<u32>,
     ) -> Result<AdmissionSettings, HostingError> {
-        Self::require_operator(operator, "only an Operator can change admission settings")?;
+        self.require_fresh_operator(operator, "only an Operator can change admission settings")
+            .await?;
         if let Some(quota) = default_space_quota
             && quota > 100
         {
@@ -3296,7 +3616,8 @@ impl Hosting {
         &self,
         operator: &HostAccount,
     ) -> Result<Vec<HostInvitation>, HostingError> {
-        Self::require_operator(operator, "only an Operator can manage invitations")?;
+        self.require_fresh_operator(operator, "only an Operator can manage invitations")
+            .await?;
         Ok(self.store.list_account_invitations().await?)
     }
 
@@ -3306,7 +3627,8 @@ impl Hosting {
         operator: &HostAccount,
         id: Id,
     ) -> Result<bool, HostingError> {
-        Self::require_operator(operator, "only an Operator can manage invitations")?;
+        self.require_fresh_operator(operator, "only an Operator can manage invitations")
+            .await?;
         Ok(self.store.revoke_account_invitation(id).await?)
     }
 
@@ -3315,7 +3637,8 @@ impl Hosting {
         &self,
         operator: &HostAccount,
     ) -> Result<Vec<HostAccount>, HostingError> {
-        Self::require_operator(operator, "only an Operator can administer Accounts")?;
+        self.require_fresh_operator(operator, "only an Operator can administer Accounts")
+            .await?;
         Ok(self.store.all_accounts().await?)
     }
 
@@ -3326,11 +3649,13 @@ impl Hosting {
         target_id: Id,
         disabled: bool,
     ) -> Result<HostAccount, HostingError> {
+        let operator = self
+            .require_fresh_operator(operator, "only an Operator can administer Accounts")
+            .await?;
         // Freeze and Resume for an Account must not interleave: an older
         // freeze traversal must not cancel Runs created after Resume won.
         let _serial = self.account_changes.lock().await;
         let _account = self.account_change_lock(target_id).await?;
-        Self::require_operator(operator, "only an Operator can administer Accounts")?;
         let mut account = self
             .store
             .account(target_id)
@@ -3370,7 +3695,8 @@ impl Hosting {
         &self,
         operator: &HostAccount,
     ) -> Result<Vec<(HostSpace, String)>, HostingError> {
-        Self::require_operator(operator, "only an Operator can administer Spaces")?;
+        self.require_fresh_operator(operator, "only an Operator can administer Spaces")
+            .await?;
         let mut spaces = Vec::new();
         let mut directory = self.store.all_spaces().await?;
         directory.extend(self.store.deleted_spaces().await?);
@@ -3609,6 +3935,44 @@ impl Hosting {
             .store
             .accept_account_invitation(token, account.id)
             .await?)
+    }
+
+    /// Reconciles SingleOrigin Operator authority from the default Space Record
+    /// before verifying that `operator` is still an active Deployment Operator.
+    ///
+    /// Fails closed with [`HostingError::DirectoryUnavailable`] (HTTP 503) when
+    /// the default Space directory cannot be synced, preventing a deposed
+    /// SingleOrigin Owner from acting on stale cached `is_operator` state.
+    pub(super) async fn require_fresh_operator(
+        &self,
+        operator: &HostAccount,
+        message: &'static str,
+    ) -> Result<HostAccount, HostingError> {
+        let current = if self.single_origin() {
+            if let Some(space_id) = self.default_space_id().await? {
+                self.sync_space_id(space_id).await.map_err(|error| {
+                    tracing::warn!(
+                        target: "neha::hosting",
+                        event = "hosting.operator.sync_failed",
+                        space = %space_id,
+                        error = %error,
+                        "an Operator request was refused before directory authorization"
+                    );
+                    HostingError::DirectoryUnavailable
+                })?;
+            }
+            self.store
+                .account(operator.id)
+                .await?
+                .filter(|fresh| fresh.status == "active")
+                .ok_or(HostingError::Unauthorized(
+                    "sign in to the deployment first",
+                ))?
+        } else {
+            operator.clone()
+        };
+        Self::require_operator(&current, message)?;
+        Ok(current)
     }
 
     fn require_operator(operator: &HostAccount, message: &'static str) -> Result<(), HostingError> {

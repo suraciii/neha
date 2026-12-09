@@ -92,6 +92,14 @@ impl Hosting {
             })
             .ok_or(HostingError::NotFound("no such Space"))?;
         self.refresh_directory_for(&space).await?;
+        let space = self
+            .store
+            .space(id)
+            .await?
+            .filter(|space| {
+                space.deleted_at.is_none() && matches!(space.status.as_str(), "active" | "disabled")
+            })
+            .ok_or(HostingError::NotFound("no such Space"))?;
         let caller_role = self.store.space_role(id, owner.id).await?;
         if !matches!(caller_role.as_deref(), Some("owner" | "admin")) {
             return Err(HostingError::NotFound("no such Space"));
@@ -220,7 +228,7 @@ impl Hosting {
         owner: &HostAccount,
         id: Id,
     ) -> Result<Vec<HostSpaceMember>, HostingError> {
-        let _space = self
+        let space = self
             .store
             .space(id)
             .await?
@@ -228,6 +236,7 @@ impl Hosting {
                 space.deleted_at.is_none() && matches!(space.status.as_str(), "active" | "disabled")
             })
             .ok_or(HostingError::NotFound("no such Space"))?;
+        self.sync_space(&space).await?;
         if !matches!(
             self.store.space_role(id, owner.id).await?.as_deref(),
             Some("owner" | "admin")
@@ -319,15 +328,16 @@ impl Hosting {
                 ),
                 None => target_local,
             };
-            let (target_owns, caller_role) = {
+            let (target_owns, caller_role, target_role) = {
                 let state = context.state.read().map_err(|_| {
                     HostingError::Unavailable("the Space state is locked".to_owned())
                 })?;
+                let target_role =
+                    target_local.and_then(|id| state.users.get(&id).map(|user| user.role));
                 (
-                    target_local
-                        .and_then(|id| state.users.get(&id).map(|user| user.role.owns()))
-                        .unwrap_or(false),
+                    target_role.is_some_and(|role| role.owns()),
                     caller_local.and_then(|id| state.users.get(&id).map(|user| user.role)),
+                    target_role,
                 )
             };
             if target_owns {
@@ -341,17 +351,7 @@ impl Hosting {
                 match caller_role {
                     Some(neha::role::Role::Owner) => {}
                     Some(neha::role::Role::Admin)
-                        if target_local
-                            .and_then(|id| {
-                                context
-                                    .state
-                                    .read()
-                                    .ok()?
-                                    .users
-                                    .get(&id)
-                                    .map(|user| user.role)
-                            })
-                            .is_some_and(|role| role == neha::role::Role::Member) => {}
+                        if target_role.is_some_and(|role| role == neha::role::Role::Member) => {}
                     _ => {
                         return Err(HostingError::Forbidden("an Admin removes only a Member"));
                     }
@@ -363,9 +363,12 @@ impl Hosting {
                 self.store.remove_space_member(space_id, target_id).await?
             }
         } else {
-            // A Space may have frozen after the caller read `active`. Verify
-            // the durable Record now; a missing home or mismatched Owner must
-            // never revoke the last Owner's credentials.
+            // A Space may have frozen after the caller read `active`, or we
+            // are in Cluster mode where the Space runtime may live on another
+            // Pod. Hold the per-Space transfer lock + directory lock across
+            // the offline Record read, post-lock Owner/caller/target role
+            // verification, and `depart_space_member_in` commit so a concurrent
+            // `UserTransfer` or role change cannot interleave.
             if !self
                 .space_backend
                 .directory_available(space_id)
@@ -374,23 +377,54 @@ impl Hosting {
             {
                 return Err(HostingError::DirectoryUnavailable);
             }
-            self.sync_directory_offline(&space).await?;
-            let current = self
+            let transfer_serial = self.transfer_lock(space_id).await;
+            let _transfer_serial = transfer_serial.lock().await;
+            let transfer_lock = self.store.lock_space_transfer(space_id).await?;
+            let dir_serial = self.directory_sync_lock(space_id).await;
+            let _dir_serial = dir_serial.lock().await;
+            let directory_lock = self
                 .store
-                .space(space_id)
-                .await?
-                .ok_or(HostingError::NotFound("no such Space"))?;
-            if current.owner_account_id == target_id {
-                return Err(if self_leave {
-                    HostingError::Host(HostError::SpaceOwnerCannotLeave)
-                } else {
-                    HostingError::Forbidden("the Space Owner cannot be removed")
-                });
+                .upgrade_transfer_to_directory_lock(transfer_lock, space_id)
+                .await?;
+            let Some((owner, directory, roster_seq)) =
+                self.read_and_resolve_offline_directory(&space).await?
+            else {
+                return Err(HostingError::DirectoryUnavailable);
+            };
+            let outcome = self
+                .store
+                .sync_and_depart_space_member_locked(
+                    directory_lock,
+                    space_id,
+                    owner,
+                    &directory,
+                    self.directory_operator_owner(owner),
+                    caller_id,
+                    target_id,
+                    self_leave,
+                )
+                .await?;
+            if let Some(seq) = roster_seq {
+                self.record_synced_roster(space_id, seq);
             }
-            if self_leave {
-                self.store.leave_space(space_id, target_id).await?
-            } else {
-                self.store.remove_space_member(space_id, target_id).await?
+            self.clear_directory_sync_pending(space_id);
+            match outcome {
+                store::DepartLockedOutcome::Departed(leave) => leave,
+                store::DepartLockedOutcome::TargetIsOwner => {
+                    return Err(if self_leave {
+                        HostingError::Host(HostError::SpaceOwnerCannotLeave)
+                    } else {
+                        HostingError::Forbidden("the Space Owner cannot be removed")
+                    });
+                }
+                store::DepartLockedOutcome::CallerNotAuthorized => {
+                    return Err(HostingError::Forbidden(
+                        "only the Space Owner or an Admin can remove a Member",
+                    ));
+                }
+                store::DepartLockedOutcome::AdminCannotRemoveRole => {
+                    return Err(HostingError::Forbidden("an Admin removes only a Member"));
+                }
             }
         };
         if leave.cleaned {
@@ -639,6 +673,15 @@ impl Hosting {
             .await?
         {
             return Err(HostingError::NotFound("no such Space"));
+        }
+        // Refresh cached role for this Space only when its runtime is open
+        // locally or we are on Cluster where cold provisioning already wrote
+        // the Owner to the Record.
+        let local_runtime = self.spaces.lock().await.get(&space.id).cloned();
+        if let Some(runtime) = local_runtime {
+            self.sync_directory(space.id, &runtime.server).await?;
+        } else if self.proxy.deployment().is_cluster() {
+            self.sync_space(&space).await?;
         }
         // Leave uses the same lifecycle lock. Recheck after the potentially
         // slow open so provisioning can never cross a committed leave.
@@ -931,6 +974,7 @@ mod tests {
                 (hosting.subject(space.id, leaving.id), leaving_local),
                 (hosting.subject(space.id, removed.id), removed_local),
             ]),
+            roster_seq: None,
         };
         let mut hosting = hosting;
         Arc::get_mut(&mut hosting).unwrap().space_backend =
@@ -971,5 +1015,289 @@ mod tests {
             2
         );
         assert!(!hosting.space_path(space.id).exists());
+    }
+
+    struct SequenceSpaceBackend {
+        directories: std::sync::Mutex<std::collections::VecDeque<OfflineDirectory>>,
+    }
+
+    impl SpaceBackend for SequenceSpaceBackend {
+        fn directory_available(
+            &self,
+            _space_id: Id,
+        ) -> futures_util::future::BoxFuture<'static, Result<bool, SpaceBackendError>> {
+            Box::pin(async { Ok(true) })
+        }
+
+        fn read_directory(
+            &self,
+            _space_id: Id,
+        ) -> futures_util::future::BoxFuture<'static, Result<OfflineDirectory, SpaceBackendError>>
+        {
+            let mut guard = self.directories.lock().unwrap();
+            let directory = if guard.len() > 1 {
+                guard.pop_front().unwrap()
+            } else {
+                guard.front().unwrap().clone()
+            };
+            Box::pin(async move { Ok(directory) })
+        }
+
+        fn departure_impact(
+            &self,
+            _space_id: Id,
+            _subject: &str,
+        ) -> futures_util::future::BoxFuture<
+            'static,
+            Result<crate::commands::plane::DepartureImpact, SpaceBackendError>,
+        > {
+            Box::pin(async { Ok(crate::commands::plane::DepartureImpact::default()) })
+        }
+
+        fn prepare_restore(
+            &self,
+            _space_id: Id,
+        ) -> futures_util::future::BoxFuture<'static, Result<u64, SpaceBackendError>> {
+            Box::pin(async { Ok(0) })
+        }
+    }
+
+    #[tokio::test]
+    async fn offline_remove_rechecks_caller_target_and_owner_roles_under_directory_lock() {
+        let directory = tempdir().unwrap();
+        let store = crate::hosting::store::HostStore::open(directory.path())
+            .await
+            .unwrap();
+        let owner = store
+            .create_account("owner@example.com", "Owner", "hash", true, 4)
+            .await
+            .unwrap();
+        let admin = store
+            .create_account("admin@example.com", "Admin", "hash", false, 1)
+            .await
+            .unwrap();
+        let member = store
+            .create_account("member@example.com", "Member", "hash", false, 1)
+            .await
+            .unwrap();
+        let space = store
+            .reserve_space(Id::new(), "locked-checks", "Locked", owner.id, 4, None)
+            .await
+            .unwrap();
+        store.activate_space(space.id).await.unwrap();
+        store
+            .ensure_space_member(space.id, admin.id, "admin")
+            .await
+            .unwrap();
+        store
+            .ensure_space_member(space.id, member.id, "member")
+            .await
+            .unwrap();
+        store.set_space_status(space.id, "disabled").await.unwrap();
+
+        let backend = Arc::new(SequenceSpaceBackend {
+            directories: std::sync::Mutex::new(std::collections::VecDeque::new()),
+        });
+        let mut hosting = Hosting::for_test(
+            Config {
+                root: directory.path().to_path_buf(),
+                storage: Storage::Local,
+                domain: "neha.test".to_owned(),
+                origin: "https://neha.test".to_owned(),
+                ui: None,
+                multi_space: true,
+                worker_config: None,
+                mailer: None,
+            },
+            store,
+        );
+        Arc::get_mut(&mut hosting).unwrap().space_backend = backend.clone();
+        let set_sequence = |sequence: Vec<OfflineDirectory>| {
+            *backend.directories.lock().unwrap() = sequence.into();
+        };
+
+        let owner_local = Id::new();
+        let admin_local = Id::new();
+        let member_local = Id::new();
+        let accounts = HashMap::from([
+            (hosting.subject(space.id, owner.id), owner_local),
+            (hosting.subject(space.id, admin.id), admin_local),
+            (hosting.subject(space.id, member.id), member_local),
+        ]);
+
+        let dir = |owner_r: Role, admin_r: Role, member_r: Role| OfflineDirectory {
+            roles: vec![
+                (owner_local, owner_r),
+                (admin_local, admin_r),
+                (member_local, member_r),
+            ],
+            accounts: accounts.clone(),
+            roster_seq: None,
+        };
+
+        // 1. Demoted Admin passes pre-check (1st read = Admin), then fails post-lock check
+        //    (2nd read = Member) inside depart_member; target remains active.
+        set_sequence(vec![
+            dir(Role::Owner, Role::Admin, Role::Member),
+            dir(Role::Owner, Role::Member, Role::Member),
+        ]);
+        let err = hosting
+            .remove_space_member(&admin, space.id, member.id)
+            .await
+            .expect_err("demoted Admin must be rejected under the directory lock");
+        assert!(matches!(err, HostingError::Forbidden(_)), "{err:?}");
+        assert_eq!(
+            hosting
+                .store
+                .space_role(space.id, member.id)
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("member")
+        );
+        assert!(
+            hosting
+                .store
+                .pending_space_member_cleanups(space.id)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            hosting
+                .store
+                .space_role(space.id, admin.id)
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("member")
+        );
+
+        // 2. Admin removing a newly-promoted Admin passes pre-check (1st read: target = Member),
+        //    then fails post-lock check (2nd read: target = Admin); target remains active.
+        set_sequence(vec![
+            dir(Role::Owner, Role::Admin, Role::Member),
+            dir(Role::Owner, Role::Admin, Role::Admin),
+        ]);
+        let err = hosting
+            .remove_space_member(&admin, space.id, member.id)
+            .await
+            .expect_err("Admin must not remove a newly-promoted Admin");
+        assert!(
+            matches!(
+                err,
+                HostingError::Forbidden("an Admin removes only a Member")
+            ),
+            "{err:?}"
+        );
+        assert_eq!(
+            hosting
+                .store
+                .space_role(space.id, member.id)
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("admin")
+        );
+        assert!(
+            hosting
+                .store
+                .pending_space_member_cleanups(space.id)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+
+        // 3. Ownership transfers to target between pre-check and depart_member lock:
+        //    depart_member refuses to mark the new Owner departed and syncs new Owner.
+        set_sequence(vec![
+            dir(Role::Owner, Role::Admin, Role::Member),
+            dir(Role::Admin, Role::Admin, Role::Owner),
+        ]);
+        let err = hosting
+            .remove_space_member(&owner, space.id, member.id)
+            .await
+            .expect_err("depart_member must never depart a newly-transferred Owner");
+        assert!(
+            matches!(
+                err,
+                HostingError::Forbidden("the Space Owner cannot be removed")
+            ),
+            "{err:?}"
+        );
+        assert_eq!(
+            hosting
+                .store
+                .space_role(space.id, member.id)
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("owner")
+        );
+        assert!(
+            hosting
+                .store
+                .pending_space_member_cleanups(space.id)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            hosting
+                .store
+                .space(space.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .owner_account_id,
+            member.id
+        );
+
+        // 4. Stale `space` reload in `remove_space_member`: Host DB still thinks `owner` owns
+        //    the Space, while Record already transferred to `member`. Pre-check reloads `space`
+        //    after refresh and rejects removing the real Owner.
+        hosting
+            .store
+            .apply_space_directory(
+                space.id,
+                owner.id,
+                &[
+                    (owner.id, "owner"),
+                    (admin.id, "admin"),
+                    (member.id, "member"),
+                ],
+                None,
+            )
+            .await
+            .unwrap();
+        set_sequence(vec![dir(Role::Admin, Role::Member, Role::Owner)]);
+        let err = hosting
+            .remove_space_member(&owner, space.id, member.id)
+            .await
+            .expect_err("reloaded space.owner_account_id must reject removing the new Owner");
+        assert!(
+            matches!(
+                err,
+                HostingError::Forbidden("the Space Owner cannot be removed")
+            ),
+            "{err:?}"
+        );
+        assert_eq!(
+            hosting
+                .store
+                .space_role(space.id, member.id)
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("owner")
+        );
+        assert!(
+            hosting
+                .store
+                .pending_space_member_cleanups(space.id)
+                .await
+                .unwrap()
+                .is_empty()
+        );
     }
 }

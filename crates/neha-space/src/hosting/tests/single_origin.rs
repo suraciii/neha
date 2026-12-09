@@ -2307,3 +2307,519 @@ async fn single_origin_start_recovers_a_missing_or_creating_default_space() {
         running.shutdown().await;
     }
 }
+
+#[tokio::test]
+async fn single_origin_deposed_owner_cannot_escalate_admin_routes_after_failed_transfer_sync() {
+    let fixture = SingleFixture::start(crate::config::DeploymentMode::Local, false).await;
+    let owner_a_cookie = fixture.set_up(false).await;
+    let space_id = fixture.space_id().await;
+    let owner_a = fixture
+        ._running
+        .hosting
+        .store()
+        .operator_account()
+        .await
+        .expect("operator lookup")
+        .expect("the Operator");
+    let (member_b, member_b_cookie) = fixture.add_member("Member B").await;
+    let owner_a_local = fixture.local_account(space_id, owner_a.id).await;
+    let member_b_local = fixture.local_account(space_id, member_b.id).await;
+    let runtime = fixture
+        ._running
+        .hosting
+        .spaces
+        .lock()
+        .await
+        .get(&space_id)
+        .cloned()
+        .expect("the open default Space");
+
+    // Transfer ownership A -> B while failing the post-Record directory sync.
+    crate::hosting::test_support::fail_next_directory_sync_for_test(space_id);
+    let failed = super::execute_test_command(
+        &runtime.server,
+        &owner_a_local,
+        CommandCall::UserTransfer {
+            user: member_b_local.id,
+        },
+    )
+    .await
+    .expect_err("injected directory sync failure must return Unavailable");
+    assert_eq!(failed.test_code(), neha::error::ErrorCode::Unavailable);
+
+    // Host DB is still stale: A still appears to be Operator / Owner.
+    assert!(
+        fixture
+            ._running
+            .hosting
+            .store()
+            .account(owner_a.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .is_operator
+    );
+    assert!(
+        !fixture
+            ._running
+            .hosting
+            .store()
+            .account(member_b.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .is_operator
+    );
+
+    // While sync continues to fail, every admin route MUST fail closed with 503 (never 200).
+    let disable_b_path = format!("/api/host/admin/accounts/{}", member_b.id);
+    crate::hosting::test_support::fail_next_directory_sync_for_test(space_id);
+    let disable_unavailable = fixture
+        .patch(&disable_b_path, &owner_a_cookie, json!({"disabled": true}))
+        .await;
+    assert_eq!(
+        disable_unavailable.status(),
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    assert_eq!(
+        fixture
+            ._running
+            .hosting
+            .store()
+            .account(member_b.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
+        "active"
+    );
+
+    crate::hosting::test_support::fail_next_directory_sync_for_test(space_id);
+    let admission_unavailable = fixture
+        .patch(
+            "/api/host/admin/admission",
+            &owner_a_cookie,
+            json!({"registration_mode": "open"}),
+        )
+        .await;
+    assert_eq!(
+        admission_unavailable.status(),
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    assert_eq!(
+        fixture
+            ._running
+            .hosting
+            .admission_settings()
+            .await
+            .unwrap()
+            .registration_mode,
+        crate::config::RegistrationMode::InviteOnly
+    );
+
+    // Once sync succeeds, deposed Owner A triggers fresh reconciliation and is rejected with 403.
+    let disable_forbidden = fixture
+        .patch(&disable_b_path, &owner_a_cookie, json!({"disabled": true}))
+        .await;
+    assert_eq!(disable_forbidden.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        fixture
+            ._running
+            .hosting
+            .store()
+            .account(member_b.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
+        "active"
+    );
+
+    let admission_forbidden = fixture
+        .patch(
+            "/api/host/admin/admission",
+            &owner_a_cookie,
+            json!({"registration_mode": "open"}),
+        )
+        .await;
+    assert_eq!(admission_forbidden.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        fixture
+            .get("/api/host/admin/admission", Some(&owner_a_cookie))
+            .await
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        fixture
+            .get("/api/host/admin/accounts", Some(&owner_a_cookie))
+            .await
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        fixture
+            .get("/api/host/admin/spaces", Some(&owner_a_cookie))
+            .await
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+
+    // New Owner B now holds Operator authority and succeeds on both admin routes.
+    let admission_ok = fixture
+        .patch(
+            "/api/host/admin/admission",
+            &member_b_cookie,
+            json!({"registration_mode": "open"}),
+        )
+        .await;
+    assert_eq!(admission_ok.status(), StatusCode::OK);
+    let disable_a_ok = fixture
+        .patch(
+            &format!("/api/host/admin/accounts/{}", owner_a.id),
+            &member_b_cookie,
+            json!({"disabled": true}),
+        )
+        .await;
+    assert_eq!(disable_a_ok.status(), StatusCode::OK);
+    assert_eq!(
+        fixture
+            ._running
+            .hosting
+            .store()
+            .account(owner_a.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
+        "disabled"
+    );
+}
+
+#[tokio::test]
+async fn failed_record_directory_sync_converges_on_maintenance_round() {
+    let fixture = SingleFixture::start(crate::config::DeploymentMode::Local, false).await;
+    let _owner_cookie = fixture.set_up(false).await;
+    let space_id = fixture.space_id().await;
+    let owner = fixture
+        ._running
+        .hosting
+        .store()
+        .operator_account()
+        .await
+        .unwrap()
+        .unwrap();
+    let (member, _) = fixture.add_member("Member").await;
+    let owner_local = fixture.local_account(space_id, owner.id).await;
+    let member_local = fixture.local_account(space_id, member.id).await;
+    let runtime = fixture
+        ._running
+        .hosting
+        .spaces
+        .lock()
+        .await
+        .get(&space_id)
+        .cloned()
+        .expect("the open default Space");
+
+    crate::hosting::test_support::fail_next_directory_sync_for_test(space_id);
+    let err = super::execute_test_command(
+        &runtime.server,
+        &owner_local,
+        CommandCall::UserTransfer {
+            user: member_local.id,
+        },
+    )
+    .await
+    .expect_err("sync failure surfaces as 503");
+    assert_eq!(err.test_code(), neha::error::ErrorCode::Unavailable);
+    assert_eq!(
+        fixture
+            ._running
+            .hosting
+            .store()
+            .space(space_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .owner_account_id,
+        owner.id
+    );
+
+    // Background maintenance self-heals the failed post-Record sync without any client retry.
+    assert!(
+        fixture
+            ._running
+            .maintenance_round_for_test()
+            .await
+            .expect("maintenance round")
+    );
+    assert_eq!(
+        fixture
+            ._running
+            .hosting
+            .store()
+            .space(space_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .owner_account_id,
+        member.id
+    );
+    assert!(
+        fixture
+            ._running
+            .hosting
+            .store()
+            .account(member.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .is_operator
+    );
+    assert!(
+        !fixture
+            ._running
+            .hosting
+            .store()
+            .account(owner.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .is_operator
+    );
+}
+
+#[tokio::test]
+async fn steady_state_sync_directory_performs_zero_redundant_writes() {
+    use sqlx::{Connection as _, SqliteConnection};
+
+    let fixture = SingleFixture::start(crate::config::DeploymentMode::Local, false).await;
+    let _owner_cookie = fixture.set_up(false).await;
+    let space_id = fixture.space_id().await;
+    let (member, _) = fixture.add_member("Member").await;
+    let owner = fixture
+        ._running
+        .hosting
+        .store()
+        .operator_account()
+        .await
+        .unwrap()
+        .unwrap();
+    let owner_local = fixture.local_account(space_id, owner.id).await;
+    let member_local = fixture.local_account(space_id, member.id).await;
+    let runtime = fixture
+        ._running
+        .hosting
+        .spaces
+        .lock()
+        .await
+        .get(&space_id)
+        .cloned()
+        .expect("the open default Space");
+
+    // Ensure steady-state baseline is already synchronized.
+    fixture
+        ._running
+        .hosting
+        .sync_space_id(space_id)
+        .await
+        .expect("initial sync");
+
+    // Install write-counting triggers on BOTH Space DB (`accounts`) and Host DB
+    // (`accounts`, `spaces`, `space_members`).
+    let host_db = fixture
+        ._running
+        .hosting
+        .root()
+        .join("host")
+        .join(crate::hosting::store::DATABASE_FILE);
+    let space_db = fixture
+        ._running
+        .hosting
+        .space_path(space_id)
+        .join("db")
+        .join(crate::home::DATABASE_FILE);
+
+    let mut host_conn = SqliteConnection::connect_with(
+        &sqlx::sqlite::SqliteConnectOptions::new().filename(&host_db),
+    )
+    .await
+    .unwrap();
+    for stmt in [
+        "CREATE TABLE _sync_writes (tbl TEXT NOT NULL)",
+        "CREATE TRIGGER _tr_host_accounts_u AFTER UPDATE ON accounts BEGIN INSERT INTO _sync_writes VALUES ('accounts'); END",
+        "CREATE TRIGGER _tr_host_spaces_u AFTER UPDATE ON spaces BEGIN INSERT INTO _sync_writes VALUES ('spaces'); END",
+        "CREATE TRIGGER _tr_host_members_i AFTER INSERT ON space_members BEGIN INSERT INTO _sync_writes VALUES ('space_members'); END",
+        "CREATE TRIGGER _tr_host_members_u AFTER UPDATE ON space_members BEGIN INSERT INTO _sync_writes VALUES ('space_members'); END",
+    ] {
+        sqlx::query(stmt).execute(&mut host_conn).await.unwrap();
+    }
+
+    let mut space_conn = SqliteConnection::connect_with(
+        &sqlx::sqlite::SqliteConnectOptions::new().filename(&space_db),
+    )
+    .await
+    .unwrap();
+    for stmt in [
+        "CREATE TABLE _sync_writes (tbl TEXT NOT NULL)",
+        "CREATE TRIGGER _tr_space_accounts_u AFTER UPDATE ON accounts BEGIN INSERT INTO _sync_writes VALUES ('accounts'); END",
+    ] {
+        sqlx::query(stmt).execute(&mut space_conn).await.unwrap();
+    }
+
+    // 1. Steady-state sync hits the roster watermark cache: 0 writes on Space & Host DB.
+    fixture
+        ._running
+        .hosting
+        .sync_space_id(space_id)
+        .await
+        .expect("watermark hit sync");
+    let host_writes: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM _sync_writes")
+        .fetch_one(&mut host_conn)
+        .await
+        .unwrap();
+    let space_writes: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM _sync_writes")
+        .fetch_one(&mut space_conn)
+        .await
+        .unwrap();
+    assert_eq!(host_writes, 0, "watermark hit must do zero Host DB writes");
+    assert_eq!(
+        space_writes, 0,
+        "watermark hit must do zero Space DB writes"
+    );
+
+    // 2. Even with the watermark cache invalidated, diff-sync must do 0 writes
+    //    when roles, owner, and operator are already in step.
+    fixture._running.hosting.invalidate_synced_roster(space_id);
+    fixture
+        ._running
+        .hosting
+        .sync_space_id(space_id)
+        .await
+        .expect("full diff-sync");
+    let host_writes: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM _sync_writes")
+        .fetch_one(&mut host_conn)
+        .await
+        .unwrap();
+    let space_writes: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM _sync_writes")
+        .fetch_one(&mut space_conn)
+        .await
+        .unwrap();
+    assert_eq!(
+        host_writes, 0,
+        "steady-state diff-sync must do zero Host DB writes"
+    );
+    assert_eq!(
+        space_writes, 0,
+        "steady-state diff-sync must do zero Space accounts writes"
+    );
+
+    // 3. A real role change writes ONLY the changed member row (no Host accounts/spaces writes).
+    super::execute_test_command(
+        &runtime.server,
+        &owner_local,
+        CommandCall::UserSetRole {
+            user: member_local.id,
+            role: neha::role::Role::Admin,
+        },
+    )
+    .await
+    .expect("role promotion");
+    let changed_tables: Vec<String> = sqlx::query_scalar("SELECT tbl FROM _sync_writes")
+        .fetch_all(&mut host_conn)
+        .await
+        .unwrap();
+    assert_eq!(
+        changed_tables,
+        vec!["space_members".to_owned()],
+        "promoting one Member must update only that space_members row, not accounts or spaces"
+    );
+}
+
+#[tokio::test]
+async fn orphaned_account_identity_does_not_repeat_full_account_scans_at_unchanged_roster_seq() {
+    let fixture = SingleFixture::start(crate::config::DeploymentMode::Local, false).await;
+    let _owner_cookie = fixture.set_up(false).await;
+    let space_id = fixture.space_id().await;
+    let owner = fixture
+        ._running
+        .hosting
+        .store()
+        .operator_account()
+        .await
+        .unwrap()
+        .unwrap();
+    let owner_local = fixture.local_account(space_id, owner.id).await;
+    let orphan_local = Id::new();
+
+    let roles = vec![
+        (owner_local.id, neha::role::Role::Owner),
+        (orphan_local, neha::role::Role::Member),
+    ];
+    let delegated = std::collections::HashMap::from([
+        (
+            fixture._running.hosting.subject(space_id, owner.id),
+            owner_local.id,
+        ),
+        ("orphaned-unresolvable-subject".to_owned(), orphan_local),
+    ]);
+
+    let seq_two = neha::seq::Seq::from_i64(2).unwrap();
+    let seq_three = neha::seq::Seq::from_i64(3).unwrap();
+
+    // First resolution at seq 2 scans all_account_ids() once and caches the orphan subject.
+    let (resolved_owner, resolved_roles) = fixture
+        ._running
+        .hosting
+        .resolve_space_directory(space_id, Some(seq_two), &roles, &delegated)
+        .await
+        .expect("first resolve");
+    assert_eq!(resolved_owner, Some(owner.id));
+    assert_eq!(resolved_roles, vec![(owner.id, "owner")]);
+    assert_eq!(
+        fixture
+            ._running
+            .hosting
+            .orphan_fallback_scans
+            .load(std::sync::atomic::Ordering::Relaxed),
+        1
+    );
+
+    // Repeated resolutions at the same roster_seq skip all_account_ids() completely.
+    for _ in 0..3 {
+        let (resolved_owner, resolved_roles) = fixture
+            ._running
+            .hosting
+            .resolve_space_directory(space_id, Some(seq_two), &roles, &delegated)
+            .await
+            .expect("cached orphan resolve");
+        assert_eq!(resolved_owner, Some(owner.id));
+        assert_eq!(resolved_roles, vec![(owner.id, "owner")]);
+    }
+    assert_eq!(
+        fixture
+            ._running
+            .hosting
+            .orphan_fallback_scans
+            .load(std::sync::atomic::Ordering::Relaxed),
+        1,
+        "an orphaned subject must not trigger repeated all_account_ids() scans at unchanged roster_seq"
+    );
+
+    // Advancing roster_seq invalidates the orphan cache and allows a fresh scan.
+    let _ = fixture
+        ._running
+        .hosting
+        .resolve_space_directory(space_id, Some(seq_three), &roles, &delegated)
+        .await
+        .expect("new roster_seq resolve");
+    assert_eq!(
+        fixture
+            ._running
+            .hosting
+            .orphan_fallback_scans
+            .load(std::sync::atomic::Ordering::Relaxed),
+        2
+    );
+}

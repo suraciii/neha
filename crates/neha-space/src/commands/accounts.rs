@@ -198,6 +198,15 @@ pub(super) async fn user_transfer(
             return Err(ApiError::not_found("no such User"));
         }
     }
+    // Serialize against concurrent Cluster / offline Membership departures so
+    // a Member cannot have `left_at` committed between `delegated_member_active`
+    // and `UserTransferred`, or be departed after becoming the only Owner.
+    // Lock order is strictly `context.roles` -> `transfer_lock` -> `directory_lock`.
+    let transfer_lock = context
+        .directory
+        .lock_space_transfer(context.space_id)
+        .await
+        .map_err(ApiError::from)?;
     // A Host removal may have committed `left_at` before this Space finished
     // disposing the Membership. Never transfer to an Account that can no
     // longer sign in here.
@@ -230,7 +239,11 @@ pub(super) async fn user_transfer(
     )
     .await?;
     if appended.existing {
-        sync_record_directory(context).await?;
+        context
+            .directory
+            .sync_record_directory_locked(context.space_id, transfer_lock)
+            .await
+            .map_err(ApiError::from)?;
         return recorded_outcome(context.store, command_id).await;
     }
     context
@@ -243,7 +256,11 @@ pub(super) async fn user_transfer(
         .set_role(user, neha::role::Role::Owner)
         .await
         .map_err(identity_error)?;
-    sync_record_directory(context).await?;
+    context
+        .directory
+        .sync_record_directory_locked(context.space_id, transfer_lock)
+        .await
+        .map_err(ApiError::from)?;
 
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),

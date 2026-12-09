@@ -608,7 +608,9 @@ impl Hosting {
         operator: &HostAccount,
         account: Id,
     ) -> Result<(), HostingError> {
-        Self::require_operator(operator, "only an Operator can reset an Authenticator")?;
+        let operator = self
+            .require_fresh_operator(operator, "only an Operator can reset an Authenticator")
+            .await?;
         if operator.id == account {
             return Err(HostingError::Message(
                 "an Operator cannot reset their own Authenticator".to_owned(),

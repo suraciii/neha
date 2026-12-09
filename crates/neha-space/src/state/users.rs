@@ -38,6 +38,7 @@ where
     };
     state.insert_user(id, joined);
     state.push_user_order(id);
+    state.set_roster_seq(Some(event.seq));
     Ok(())
 }
 
@@ -217,6 +218,7 @@ where
     state.retain_first_use_allowed(|(_, owner, _)| *owner != user);
     state.retain_script_runs(|(_, owner, _, _)| *owner != user);
     state.retain_mcp_calls(|(_, owner, _, _)| *owner != user);
+    state.set_roster_seq(Some(event.seq));
     Ok(())
 }
 
@@ -242,6 +244,7 @@ where
         return Err("the Space Owner's role changes only by transfer".to_owned());
     }
     user.role = data.role;
+    state.set_roster_seq(Some(event.seq));
     Ok(())
 }
 
@@ -339,6 +342,7 @@ where
         .user_mut(&owner)
         .expect("the author was just checked")
         .role = neha::role::Role::Admin;
+    state.set_roster_seq(Some(event.seq));
     Ok(())
 }
 

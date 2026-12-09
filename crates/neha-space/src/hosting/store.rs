@@ -3,6 +3,7 @@
 //! This database is the hosting layer's authority. A Space never reads it; it
 //! learns only the narrow facts a delegated session needs.
 
+use std::collections::HashMap;
 use std::ops::Deref;
 use std::path::Path;
 use std::sync::Arc;
@@ -669,7 +670,13 @@ pub trait HostBackend: Send + Sync {
     ) -> BoxFuture<'a, Result<bool, HostError>>;
 
     fn account(&self, account: Id) -> BoxFuture<'_, Result<Option<HostAccount>, HostError>>;
+    fn operator_account(&self) -> BoxFuture<'_, Result<Option<HostAccount>, HostError>>;
     fn all_accounts(&self) -> BoxFuture<'_, Result<Vec<HostAccount>, HostError>>;
+    fn all_account_ids(&self) -> BoxFuture<'_, Result<Vec<Id>, HostError>>;
+    fn account_labels_by_ids<'a>(
+        &'a self,
+        ids: &'a [Id],
+    ) -> BoxFuture<'a, Result<HashMap<Id, String>, HostError>>;
     fn set_account_status<'a>(
         &'a self,
         id: Id,
@@ -1261,6 +1268,24 @@ pub(crate) trait HostBackendInternal: HostBackend + Send + Sync {
         Box::pin(async { Ok(Some(HostMaintenanceLock::Local)) })
     }
 
+    /// Serializes ownership transfers against Membership departures across Hosts.
+    fn lock_space_transfer(
+        &self,
+        _space_id: Id,
+    ) -> BoxFuture<'_, Result<HostSpaceTransferLock, HostError>> {
+        Box::pin(async { Ok(HostSpaceTransferLock::Local) })
+    }
+
+    /// Upgrades a held transfer lock into a directory lock on the same
+    /// database transaction without acquiring a second pool connection.
+    fn upgrade_transfer_to_directory_lock(
+        &self,
+        _lock: HostSpaceTransferLock,
+        _space_id: Id,
+    ) -> BoxFuture<'_, Result<HostSpaceDirectoryLock, HostError>> {
+        Box::pin(async { Ok(HostSpaceDirectoryLock::Local) })
+    }
+
     /// Serializes one Space's Record read and directory write across Hosts.
     fn lock_space_directory(
         &self,
@@ -1282,6 +1307,22 @@ pub(crate) trait HostBackendInternal: HostBackend + Send + Sync {
         self.apply_space_directory(space_id, owner, roles, operator_owner)
     }
 
+    /// Reconciles one Space's directory, re-checks departure authorization
+    /// against the freshly synced rows, and commits the departure atomically
+    /// under the caller's held directory lock.
+    #[allow(clippy::too_many_arguments)]
+    fn sync_and_depart_space_member_locked<'a>(
+        &'a self,
+        lock: HostSpaceDirectoryLock,
+        space_id: Id,
+        owner: Id,
+        roles: &'a [(Id, &'a str)],
+        operator_owner: Option<Id>,
+        caller_id: Option<Id>,
+        target_id: Id,
+        self_leave: bool,
+    ) -> BoxFuture<'a, Result<DepartLockedOutcome, HostError>>;
+
     fn reset_password<'a>(
         &'a self,
         account_id: Id,
@@ -1301,6 +1342,34 @@ pub enum HostMaintenanceLock {
     Postgres {
         _lease: sqlx::Transaction<'static, sqlx::Postgres>,
     },
+}
+
+/// A per-Space ownership-transfer serialization lock held across a Space's
+/// `UserTransfer` or Cluster `depart_member`. PostgreSQL holds a dedicated
+/// transaction-scoped advisory lock; SQLite uses the Hosting in-process lock.
+pub(crate) enum HostSpaceTransferLock {
+    /// The SQLite backend relies on the process-local transfer lock.
+    Local,
+    /// The PostgreSQL transaction holding the per-Space transfer advisory lock.
+    #[cfg(feature = "postgres")]
+    Postgres {
+        /// The transaction upgraded to the directory lock on commit.
+        transaction: sqlx::Transaction<'static, sqlx::Postgres>,
+    },
+}
+
+/// The atomic result of syncing one Space's directory and checking/committing
+/// a Membership departure under the per-Space directory lock.
+#[derive(Clone, Debug)]
+pub(crate) enum DepartLockedOutcome {
+    /// The departure committed (or observed an idempotent self-leave).
+    Departed(SpaceLeave),
+    /// The target owns the Space after reconciliation and cannot depart.
+    TargetIsOwner,
+    /// The caller no longer holds Owner or Admin authority after reconciliation.
+    CallerNotAuthorized,
+    /// An Admin caller attempted to remove a non-Member (Admin or Owner).
+    AdminCannotRemoveRole,
 }
 
 /// A per-Space directory reconciliation lock held from Record read through
@@ -1347,6 +1416,26 @@ impl HostStore {
         self.backend.try_maintenance_lock().await
     }
 
+    /// Takes the cross-process transfer/departure serialization lock for one Space.
+    pub(crate) async fn lock_space_transfer(
+        &self,
+        space_id: Id,
+    ) -> Result<HostSpaceTransferLock, HostError> {
+        self.backend.lock_space_transfer(space_id).await
+    }
+
+    /// Upgrades a held transfer lock into a directory lock on the same
+    /// database transaction.
+    pub(crate) async fn upgrade_transfer_to_directory_lock(
+        &self,
+        lock: HostSpaceTransferLock,
+        space_id: Id,
+    ) -> Result<HostSpaceDirectoryLock, HostError> {
+        self.backend
+            .upgrade_transfer_to_directory_lock(lock, space_id)
+            .await
+    }
+
     /// Takes the cross-process ordering lock for one Space directory.
     pub(crate) async fn lock_space_directory(
         &self,
@@ -1366,6 +1455,34 @@ impl HostStore {
     ) -> Result<(), HostError> {
         self.backend
             .apply_space_directory_locked(lock, space_id, owner, roles, operator_owner)
+            .await
+    }
+
+    /// Reconciles one Space directory, re-checks departure authorization, and
+    /// commits the departure atomically under the held directory lock.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn sync_and_depart_space_member_locked(
+        &self,
+        lock: HostSpaceDirectoryLock,
+        space_id: Id,
+        owner: Id,
+        roles: &[(Id, &str)],
+        operator_owner: Option<Id>,
+        caller_id: Option<Id>,
+        target_id: Id,
+        self_leave: bool,
+    ) -> Result<DepartLockedOutcome, HostError> {
+        self.backend
+            .sync_and_depart_space_member_locked(
+                lock,
+                space_id,
+                owner,
+                roles,
+                operator_owner,
+                caller_id,
+                target_id,
+                self_leave,
+            )
             .await
     }
 

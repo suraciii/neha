@@ -5,17 +5,25 @@
 //! know the database file name. A future PostgreSQL implementation can answer
 //! the same two operations from its shared database.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use futures_util::future::BoxFuture;
 use neha::id::Id;
+#[cfg(feature = "postgres")]
+use neha::record::{Author, Event, EventData};
 use neha::role::Role;
+use neha::seq::Seq;
+use sqlx::sqlite::SqliteConnectOptions;
+use sqlx::{Connection as _, Row as _, SqliteConnection};
 use thiserror::Error;
 
+use crate::entities::{EntityKindName, EntityPayload};
 use crate::home::Home;
 use crate::identity::Identity;
+use crate::projection::{ProjectionMetadata, StoredEntityRow};
 use crate::state::State;
 use crate::store::Store;
 
@@ -29,6 +37,141 @@ pub(crate) struct OfflineDirectory {
     pub(crate) roles: Vec<(Id, Role)>,
     /// Delegated subject to local Account id for the hosting issuer.
     pub(crate) accounts: HashMap<String, Id>,
+    /// The certified roster watermark read atomically with `roles`, when
+    /// `space_entities` is current and trusted.
+    pub(crate) roster_seq: Option<Seq>,
+}
+
+/// Decoded offline roster built from `space_entities` (`user` + `space_settings`).
+#[derive(Default)]
+pub(crate) struct OfflineRoster {
+    roles: HashMap<Id, Role>,
+}
+
+impl OfflineRoster {
+    pub(crate) fn from_entity_rows(
+        rows: &[StoredEntityRow],
+        projection_seq: Seq,
+    ) -> Option<(Self, Option<Seq>)> {
+        let mut roster = Self::default();
+        let mut user_order = None;
+        let mut roster_seq: Option<Seq> = None;
+        for row in rows {
+            let kind = EntityKindName::parse(&row.kind)?;
+            let dto_version = u16::try_from(row.dto_version).ok()?;
+            let updated_seq = Seq::from_i64(row.updated_seq)?;
+            if updated_seq > projection_seq {
+                return None;
+            }
+            if updated_seq > Seq::ZERO {
+                roster_seq = Some(roster_seq.map_or(updated_seq, |cur| cur.max(updated_seq)));
+            }
+            match EntityPayload::decode(kind, &row.entity_id, dto_version, &row.data_json).ok()? {
+                EntityPayload::User(user) => {
+                    if roster.roles.insert(user.id, user.role).is_some() {
+                        return None;
+                    }
+                }
+                EntityPayload::SpaceSettings(settings) => {
+                    if user_order.is_some() {
+                        return None;
+                    }
+                    user_order = Some(settings.user_order);
+                }
+                _ => return None,
+            }
+        }
+        let user_order = user_order?;
+        let ordered: HashSet<Id> = user_order.iter().copied().collect();
+        let current: HashSet<Id> = roster.roles.keys().copied().collect();
+        if ordered.len() != user_order.len() || ordered != current {
+            return None;
+        }
+        if roster.roles.values().filter(|role| role.owns()).count() > 1 {
+            return None;
+        }
+        Some((roster, roster_seq))
+    }
+
+    /// Applies only the roster effect of one already decoded record event.
+    #[cfg(feature = "postgres")]
+    pub(crate) fn apply(&mut self, event: &Event) -> Option<()> {
+        match event.kind.decode(&event.data).ok()? {
+            EventData::UserJoined(data) => {
+                let Author::User(user) = event.author else {
+                    return None;
+                };
+                let role = data.role();
+                if self.roles.contains_key(&user)
+                    || (role.owns() && self.roles.values().any(|current| current.owns()))
+                {
+                    return None;
+                }
+                self.roles.insert(user, role);
+            }
+            EventData::UserUpdated(data) => {
+                let Author::User(actor) = event.author else {
+                    return None;
+                };
+                if !self.roles.get(&actor).is_some_and(|role| role.owns())
+                    || !self.roles.get(&data.user).is_some_and(|role| !role.owns())
+                {
+                    return None;
+                }
+                self.roles.insert(data.user, data.role);
+            }
+            EventData::UserRemoved(data) => {
+                let Author::User(user) = event.author else {
+                    return None;
+                };
+                if data.user != user
+                    || !self.roles.get(&user).is_some_and(|role| !role.owns())
+                    || !self.roles.get(&data.owner).is_some_and(|role| role.owns())
+                {
+                    return None;
+                }
+                self.roles.remove(&user);
+            }
+            EventData::UserTransferred(data) => {
+                let Author::User(owner) = event.author else {
+                    return None;
+                };
+                if data.to == owner
+                    || !self.roles.get(&owner).is_some_and(|role| role.owns())
+                    || !self.roles.contains_key(&data.to)
+                {
+                    return None;
+                }
+                self.roles.insert(data.to, Role::Owner);
+                self.roles.insert(owner, Role::Admin);
+            }
+            _ => {}
+        }
+        Some(())
+    }
+
+    pub(crate) fn into_roles(mut self) -> Vec<(Id, Role)> {
+        let mut roles: Vec<_> = self.roles.drain().collect();
+        roles.sort_by_key(|(id, _)| *id);
+        roles
+    }
+}
+
+/// Reuses the manifest's marker policy while allowing a non-ahead stale cursor.
+pub(crate) fn offline_marker_seq(metadata: &ProjectionMetadata) -> Option<Seq> {
+    let marker = metadata.projection_seq.as_deref()?;
+    if marker.is_empty() || !marker.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let projection_seq = Seq::from_i64(marker.parse().ok()?)?;
+    if projection_seq > metadata.last_seq {
+        return None;
+    }
+    let at_marker = ProjectionMetadata {
+        last_seq: projection_seq,
+        ..metadata.clone()
+    };
+    at_marker.needs_cache_validation().then_some(projection_seq)
 }
 
 /// Offline Space access failed.
@@ -67,6 +210,15 @@ pub(crate) trait SpaceBackend: Send + Sync {
         &self,
         space_id: Id,
     ) -> BoxFuture<'static, Result<OfflineDirectory, SpaceBackendError>>;
+
+    /// Returns the Space's latest roster sequence when its entity projection
+    /// is current and trusted, or `None` when a full directory read is needed.
+    fn roster_watermark(
+        &self,
+        _space_id: Id,
+    ) -> BoxFuture<'static, Result<Option<Seq>, SpaceBackendError>> {
+        Box::pin(async { Ok(None) })
+    }
 
     /// Counts one delegated Member's departure effects without a runtime.
     fn departure_impact(
@@ -109,6 +261,205 @@ impl SqliteSpaceBackend {
     fn space_path(&self, space_id: Id) -> PathBuf {
         self.spaces_root.join(space_id.to_string())
     }
+
+    async fn open_read_only_db(path: &Path) -> Result<Option<SqliteConnection>, SpaceBackendError> {
+        let metadata = std::fs::symlink_metadata(path).map_err(|error| {
+            if error.kind() == io::ErrorKind::NotFound {
+                SpaceBackendError::DirectoryUnavailable
+            } else {
+                SpaceBackendError::Io(error)
+            }
+        })?;
+        if !metadata.file_type().is_dir() || metadata.file_type().is_symlink() {
+            return Err(SpaceBackendError::DirectoryUnavailable);
+        }
+        let home = Home::resolve(path)?;
+        home.validate_layout()?;
+        let db_path = home.db_path();
+        let db_meta = match std::fs::symlink_metadata(&db_path) {
+            Ok(meta) => meta,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(SpaceBackendError::Io(error)),
+        };
+        if !db_meta.file_type().is_file() || db_meta.file_type().is_symlink() {
+            return Ok(None);
+        }
+        let options = SqliteConnectOptions::new()
+            .filename(&db_path)
+            .read_only(true)
+            .busy_timeout(Duration::from_secs(5));
+        match SqliteConnection::connect_with(&options).await {
+            Ok(connection) => Ok(Some(connection)),
+            Err(_) => Ok(None),
+        }
+    }
+
+    async fn read_sqlite_marker(
+        connection: &mut SqliteConnection,
+        space_id: Id,
+    ) -> Result<Option<ProjectionMetadata>, sqlx::Error> {
+        let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+            .fetch_one(&mut *connection)
+            .await?;
+        if version <= 0 || version > crate::schema::SCHEMA_VERSION {
+            return Ok(None);
+        }
+        let rows = sqlx::query(
+            "SELECT key, value FROM meta WHERE key IN \
+             ('last_seq', 'projection_seq', 'hot_state_manifest_version', \
+              'max_authority_kind_version', 'space_scope', 'min_reader_version')",
+        )
+        .fetch_all(&mut *connection)
+        .await?;
+        let mut last_seq = None;
+        let mut projection_seq = None;
+        let mut manifest_version = None;
+        let mut max_authority_kind_version = None;
+        let mut space_scope = None;
+        let mut min_reader_version = None;
+        for row in rows {
+            let key: String = row.try_get("key")?;
+            let value: String = row.try_get("value")?;
+            match key.as_str() {
+                "last_seq" => last_seq = value.parse::<i64>().ok().and_then(Seq::from_i64),
+                "projection_seq" => projection_seq = Some(value),
+                "hot_state_manifest_version" => manifest_version = Some(value),
+                "max_authority_kind_version" => max_authority_kind_version = Some(value),
+                "space_scope" => space_scope = Some(value),
+                "min_reader_version" => min_reader_version = Some(value),
+                _ => {}
+            }
+        }
+        if let Some(raw) = min_reader_version {
+            let Ok(reader_version) = raw.parse::<i64>() else {
+                return Ok(None);
+            };
+            if reader_version > crate::schema::SCHEMA_VERSION {
+                return Ok(None);
+            }
+        }
+        if space_scope.as_deref() != Some(space_id.to_string().as_str()) {
+            return Ok(None);
+        }
+        let Some(last_seq) = last_seq else {
+            return Ok(None);
+        };
+        let additive_projections_present: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'proj_file_scopes') \
+                AND EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'proj_message_cursors')",
+        )
+        .fetch_one(&mut *connection)
+        .await?;
+        Ok(Some(ProjectionMetadata {
+            last_seq,
+            projection_seq,
+            manifest_version,
+            max_authority_kind_version,
+            additive_projections_present,
+            entities: None,
+            has_projection_rows: None,
+        }))
+    }
+
+    async fn read_directory_direct(
+        path: &Path,
+        space_id: Id,
+    ) -> Result<Option<OfflineDirectory>, SpaceBackendError> {
+        let Some(mut connection) = Self::open_read_only_db(path).await? else {
+            return Ok(None);
+        };
+        let Ok(mut transaction) = connection.begin().await else {
+            return Ok(None);
+        };
+        let direct = async {
+            let Ok(Some(metadata)) = Self::read_sqlite_marker(&mut transaction, space_id).await
+            else {
+                return None;
+            };
+            let projection_seq = offline_marker_seq(&metadata)?;
+            if projection_seq != metadata.last_seq {
+                return None;
+            }
+            let rows = sqlx::query(
+                "SELECT kind, entity_id, dto_version, data_json, updated_seq \
+                 FROM space_entities \
+                 WHERE kind IN ('user', 'space_settings') \
+                 ORDER BY kind, entity_id",
+            )
+            .fetch_all(&mut *transaction)
+            .await
+            .ok()?;
+            let mut entity_rows = Vec::with_capacity(rows.len());
+            for row in rows {
+                entity_rows.push(StoredEntityRow {
+                    kind: row.try_get("kind").ok()?,
+                    entity_id: row.try_get("entity_id").ok()?,
+                    dto_version: row.try_get("dto_version").ok()?,
+                    data_json: row.try_get("data_json").ok()?,
+                    updated_seq: row.try_get("updated_seq").ok()?,
+                });
+            }
+            let (roster, roster_seq) =
+                OfflineRoster::from_entity_rows(&entity_rows, projection_seq)?;
+            let identity_rows =
+                sqlx::query("SELECT subject, account_id FROM account_identities WHERE issuer = ?")
+                    .bind(crate::server::DELEGATED_ISSUER)
+                    .fetch_all(&mut *transaction)
+                    .await
+                    .ok()?;
+            let mut accounts = HashMap::with_capacity(identity_rows.len());
+            for row in identity_rows {
+                let subject: String = row.try_get("subject").ok()?;
+                let account_id: String = row.try_get("account_id").ok()?;
+                let account_id: Id = account_id.parse().ok()?;
+                accounts.insert(subject, account_id);
+            }
+            Some(OfflineDirectory {
+                roles: roster.into_roles(),
+                accounts,
+                roster_seq,
+            })
+        }
+        .await;
+        let _ = transaction.commit().await;
+        Ok(direct)
+    }
+
+    async fn read_roster_watermark(
+        path: &Path,
+        space_id: Id,
+    ) -> Result<Option<Seq>, SpaceBackendError> {
+        let Some(mut connection) = Self::open_read_only_db(path).await? else {
+            return Ok(None);
+        };
+        let Ok(mut transaction) = connection.begin().await else {
+            return Ok(None);
+        };
+        let watermark = async {
+            let Ok(Some(metadata)) = Self::read_sqlite_marker(&mut transaction, space_id).await
+            else {
+                return None;
+            };
+            let projection_seq = offline_marker_seq(&metadata)?;
+            if projection_seq != metadata.last_seq {
+                return None;
+            }
+            let raw_seq: i64 = sqlx::query_scalar(
+                "SELECT MAX( \
+                   COALESCE((SELECT MAX(updated_seq) FROM space_entities WHERE kind = 'user'), 0), \
+                   COALESCE((SELECT MAX(updated_seq) FROM space_entities WHERE kind = 'space_settings'), 0) \
+                 )",
+            )
+            .fetch_one(&mut *transaction)
+            .await
+            .ok()?;
+            let seq = Seq::from_i64(raw_seq)?;
+            (seq > Seq::ZERO && seq <= metadata.last_seq).then_some(seq)
+        }
+        .await;
+        let _ = transaction.commit().await;
+        Ok(watermark)
+    }
 }
 
 impl SpaceBackend for SqliteSpaceBackend {
@@ -150,6 +501,9 @@ impl SpaceBackend for SqliteSpaceBackend {
     ) -> BoxFuture<'static, Result<OfflineDirectory, SpaceBackendError>> {
         let path = self.space_path(space_id);
         Box::pin(async move {
+            if let Some(direct) = Self::read_directory_direct(&path, space_id).await? {
+                return Ok(direct);
+            }
             let metadata = std::fs::symlink_metadata(&path).map_err(|error| {
                 if error.kind() == io::ErrorKind::NotFound {
                     SpaceBackendError::DirectoryUnavailable
@@ -174,8 +528,20 @@ impl SpaceBackend for SqliteSpaceBackend {
                 .delegated_accounts(crate::server::DELEGATED_ISSUER)
                 .await?;
 
-            Ok(OfflineDirectory { roles, accounts })
+            Ok(OfflineDirectory {
+                roles,
+                accounts,
+                roster_seq: None,
+            })
         })
+    }
+
+    fn roster_watermark(
+        &self,
+        space_id: Id,
+    ) -> BoxFuture<'static, Result<Option<Seq>, SpaceBackendError>> {
+        let path = self.space_path(space_id);
+        Box::pin(async move { Self::read_roster_watermark(&path, space_id).await })
     }
 
     fn departure_impact(
@@ -362,5 +728,131 @@ mod tests {
         let backend = SqliteSpaceBackend::new(spaces);
 
         assert!(!backend.directory_available(space_id).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn sqlite_read_directory_direct_reads_space_entities_without_replay_and_falls_back() {
+        let directory = tempfile::tempdir().unwrap();
+        let space_id = Id::new();
+        let home = Home::open(directory.path().join(space_id.to_string())).unwrap();
+        let store = std::sync::Arc::new(
+            Store::open_with_space(&home, Some(&space_id.to_string()))
+                .await
+                .unwrap(),
+        );
+        let projected = crate::store::ProjectedStore::open(std::sync::Arc::clone(&store))
+            .await
+            .unwrap();
+        let identity = Identity::open(&home).await.unwrap();
+        let owner = identity
+            .create_delegated_account(
+                crate::server::DELEGATED_ISSUER,
+                "owner-sub",
+                "Owner",
+                Role::Owner,
+            )
+            .await
+            .unwrap();
+        let member = identity
+            .create_delegated_account(
+                crate::server::DELEGATED_ISSUER,
+                "member-sub",
+                "Member",
+                Role::Member,
+            )
+            .await
+            .unwrap();
+        projected
+            .append(crate::store::AppendRequest::new(
+                Id::new(),
+                "sqlite-direct-roster".to_owned(),
+                vec![
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(owner.id),
+                        json!({"display_name": "Owner", "is_admin": true}),
+                    ),
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(member.id),
+                        json!({"display_name": "Member", "is_admin": false}),
+                    ),
+                    EventDraft::new(
+                        EventKind::UserUpdated,
+                        Author::User(owner.id),
+                        json!({"user": member.id, "role": "admin"}),
+                    ),
+                ],
+            ))
+            .await
+            .unwrap();
+        let expected_seq = projected.seq();
+        drop(identity);
+        drop(projected);
+        drop(store);
+
+        let backend = SqliteSpaceBackend::new(directory.path().to_path_buf());
+        assert_eq!(
+            backend.roster_watermark(space_id).await.unwrap(),
+            Some(expected_seq)
+        );
+
+        // Corrupt pre-marker event #1 so any full replay from Seq::ZERO would fail.
+        let mut conn =
+            SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(home.db_path()))
+                .await
+                .unwrap();
+        let original_data: String = sqlx::query_scalar("SELECT data FROM events WHERE seq = 1")
+            .fetch_one(&mut conn)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE events SET data = '{' WHERE seq = 1")
+            .execute(&mut conn)
+            .await
+            .unwrap();
+
+        let direct = backend.read_directory(space_id).await.unwrap();
+        let mut expected_roles = vec![(owner.id, Role::Owner), (member.id, Role::Admin)];
+        expected_roles.sort_by_key(|(id, _)| *id);
+        assert_eq!(direct.roles, expected_roles);
+        assert_eq!(direct.accounts.get("owner-sub"), Some(&owner.id));
+        assert_eq!(direct.accounts.get("member-sub"), Some(&member.id));
+        assert_eq!(direct.roster_seq, Some(expected_seq));
+
+        // Newer min_reader_version disables direct/watermark fast paths.
+        sqlx::query("UPDATE meta SET value = ? WHERE key = 'min_reader_version'")
+            .bind((crate::schema::SCHEMA_VERSION + 1).to_string())
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        assert_eq!(backend.roster_watermark(space_id).await.unwrap(), None);
+        sqlx::query("UPDATE meta SET value = ? WHERE key = 'min_reader_version'")
+            .bind(crate::schema::SCHEMA_VERSION.to_string())
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        assert_eq!(
+            backend.roster_watermark(space_id).await.unwrap(),
+            Some(expected_seq)
+        );
+
+        // Restore event #1 and drop the projection marker to prove fallback to store.replay.
+        sqlx::query("UPDATE events SET data = ? WHERE seq = 1")
+            .bind(&original_data)
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM meta WHERE key = 'projection_seq'")
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        drop(conn);
+
+        assert_eq!(backend.roster_watermark(space_id).await.unwrap(), None);
+        let fallback = backend.read_directory(space_id).await.unwrap();
+        let mut fallback_roles = fallback.roles;
+        fallback_roles.sort_by_key(|(id, _)| *id);
+        assert_eq!(fallback_roles, expected_roles);
+        assert_eq!(fallback.roster_seq, None);
     }
 }

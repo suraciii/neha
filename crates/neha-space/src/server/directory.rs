@@ -93,6 +93,11 @@ impl SpaceDirectoryError {
         Self::new(StatusCode::NOT_FOUND, "not_found", message)
     }
 
+    /// The refusal for a caller whose session or Account is no longer active.
+    pub fn unauthorized(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::UNAUTHORIZED, "unauthorized", message)
+    }
+
     /// The refusal for a caller who lacks the required authority.
     pub fn forbidden(message: impl Into<String>) -> Self {
         Self::new(StatusCode::FORBIDDEN, "forbidden", message)
@@ -126,6 +131,30 @@ impl From<SpaceDirectoryError> for ApiError {
             _ => neha::error::ErrorCode::Internal,
         };
         ApiError::new(error.status, code, error.message).with_wire_code(error.code)
+    }
+}
+
+/// A held per-Space lock that serializes ownership transfers against concurrent
+/// Membership departures across Host replicas.
+pub struct SpaceTransferLock(Box<dyn std::any::Any + Send>);
+
+impl SpaceTransferLock {
+    /// Creates an opaque transfer lock guard from a backend-specific guard.
+    pub(crate) fn new<T: Send + 'static>(guard: T) -> Self {
+        Self(Box::new(guard))
+    }
+
+    /// Creates a no-op guard for runtimes outside Hosting.
+    pub(crate) fn noop() -> Self {
+        Self(Box::new(()))
+    }
+
+    /// Extracts the backend-specific guard inside Hosting.
+    pub(crate) fn into_inner<T: Send + 'static>(self) -> Result<T, Self> {
+        match self.0.downcast::<T>() {
+            Ok(guard) => Ok(*guard),
+            Err(other) => Err(Self(other)),
+        }
     }
 }
 
@@ -210,6 +239,26 @@ pub trait SpaceDirectory: Send + Sync {
         &'a self,
         space_id: &'a str,
     ) -> BoxFuture<'a, Result<(), SpaceDirectoryError>>;
+
+    /// Acquires the per-Space ownership-transfer serialization lock before
+    /// verifying target Membership and committing `UserTransferred`.
+    fn lock_space_transfer<'a>(
+        &'a self,
+        _space_id: &'a str,
+    ) -> BoxFuture<'a, Result<SpaceTransferLock, SpaceDirectoryError>> {
+        Box::pin(async { Ok(SpaceTransferLock::noop()) })
+    }
+
+    /// Reconciles the Control Plane after `UserTransferred` commits, upgrading
+    /// the caller's held transfer lock into the directory lock on the same
+    /// database transaction.
+    fn sync_record_directory_locked<'a>(
+        &'a self,
+        space_id: &'a str,
+        _lock: SpaceTransferLock,
+    ) -> BoxFuture<'a, Result<(), SpaceDirectoryError>> {
+        self.sync_record_directory(space_id)
+    }
 }
 
 /// The optional body accepted when creating a Space invitation.

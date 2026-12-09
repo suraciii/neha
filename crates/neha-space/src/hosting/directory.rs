@@ -9,7 +9,7 @@ use crate::commands::plane::DepartureImpact;
 use crate::identity::Account;
 use crate::server::{
     BoxFuture, SpaceDirectory, SpaceDirectoryError, SpaceDirectoryInvitation,
-    SpaceDirectoryInvitationCreated, SpaceDirectoryMember,
+    SpaceDirectoryInvitationCreated, SpaceDirectoryMember, SpaceTransferLock,
 };
 
 use super::{HostAccount, HostSpace, HostSpaceInvitationSummary, Hosting, HostingError};
@@ -39,7 +39,7 @@ impl Hosting {
         caller_session: Id,
     ) -> Result<(HostSpace, HostAccount), SpaceDirectoryError> {
         let space_id = parse_space(space_id)?;
-        let _space = self
+        let space = self
             .store
             .space(space_id)
             .await
@@ -49,7 +49,7 @@ impl Hosting {
         // Cached roles are only an index. Reconcile before authorizing any
         // Settings action so a demotion whose first sync failed cannot leave an
         // Admin usable until an unrelated Host read happens.
-        self.sync_space_id(space_id).await.map_err(|error| {
+        let synced = self.sync_space_checked(&space).await.map_err(|error| {
             tracing::warn!(
                 target: "neha::hosting",
                 event = "hosting.space.settings_sync_failed",
@@ -61,13 +61,16 @@ impl Hosting {
                 "the Space directory is unavailable; retry the request",
             )
         })?;
-        let space = self
-            .store
-            .space(space_id)
-            .await
-            .map_err(directory_error)?
-            .filter(|space| space.status == "active" && space.deleted_at.is_none())
-            .ok_or_else(|| SpaceDirectoryError::not_found("no such Space"))?;
+        let space = if synced {
+            self.store
+                .space(space_id)
+                .await
+                .map_err(directory_error)?
+                .filter(|space| space.status == "active" && space.deleted_at.is_none())
+                .ok_or_else(|| SpaceDirectoryError::not_found("no such Space"))?
+        } else {
+            space
+        };
         let account_id = self
             .store
             .host_session_account(space_id, caller_session)
@@ -264,17 +267,9 @@ impl SpaceDirectory for HostingDirectory {
         caller_session: Id,
     ) -> BoxFuture<'a, Result<Vec<SpaceDirectoryMember>, SpaceDirectoryError>> {
         Box::pin(async move {
-            let (space, caller) = self.directory_caller(space_id, caller_session).await?;
-            // The caller must still belong after reconciliation.
-            if self
-                .store
-                .space_membership(space.id, caller.id)
-                .await
-                .map_err(directory_error)?
-                .is_none()
-            {
-                return Err(SpaceDirectoryError::not_found("no such Member"));
-            }
+            // `directory_caller` already reconciled the directory and verified
+            // the caller's live Membership in this active Space.
+            let (space, _caller) = self.directory_caller(space_id, caller_session).await?;
             Ok(self
                 .directory_mappings(space.id)
                 .await?
@@ -359,11 +354,11 @@ impl SpaceDirectory for HostingDirectory {
     ) -> BoxFuture<'a, Result<(), SpaceDirectoryError>> {
         Box::pin(async move {
             let (space, caller) = self.directory_caller(space_id, caller_session).await?;
-            if !caller.is_operator {
-                return Err(SpaceDirectoryError::forbidden(
-                    "only an Operator can reset an Authenticator",
-                ));
-            }
+            let caller = self
+                .0
+                .require_fresh_operator(&caller, "only an Operator can reset an Authenticator")
+                .await
+                .map_err(directory_error)?;
             let target = self.directory_target(space.id, local_user_id).await?;
             if caller.id == target {
                 return Err(SpaceDirectoryError::invalid(
@@ -482,12 +477,13 @@ impl SpaceDirectory for HostingDirectory {
         Box::pin(async move {
             let space_id = parse_space(space_id)?;
             self.sync_space_id(space_id).await.map_err(|error| {
+                self.mark_directory_sync_pending(space_id);
                 tracing::warn!(
                     target: "neha::hosting",
                     event = "hosting.space.directory_sync_failed",
                     space = %space_id,
                     error = %error,
-                    "the Record committed; its directory sync can be retried"
+                    "the Record committed; its directory sync will retry in the background"
                 );
                 SpaceDirectoryError::unavailable(
                     "the Space directory sync failed; retry the command",
@@ -495,6 +491,70 @@ impl SpaceDirectory for HostingDirectory {
             })
         })
     }
+
+    fn lock_space_transfer<'a>(
+        &'a self,
+        space_id: &'a str,
+    ) -> BoxFuture<'a, Result<SpaceTransferLock, SpaceDirectoryError>> {
+        Box::pin(async move {
+            let space_id = parse_space(space_id)?;
+            let serial = self.transfer_lock(space_id).await.lock_owned().await;
+            let lock = self
+                .store
+                .lock_space_transfer(space_id)
+                .await
+                .map_err(directory_error)?;
+            Ok(SpaceTransferLock::new(HostingTransferGuard {
+                space_id,
+                _serial: serial,
+                lock,
+            }))
+        })
+    }
+
+    fn sync_record_directory_locked<'a>(
+        &'a self,
+        space_id: &'a str,
+        lock: SpaceTransferLock,
+    ) -> BoxFuture<'a, Result<(), SpaceDirectoryError>> {
+        Box::pin(async move {
+            let space_id = parse_space(space_id)?;
+            let guard = lock.into_inner::<HostingTransferGuard>().map_err(|_| {
+                SpaceDirectoryError::unavailable(
+                    "the Space transfer lock is unavailable; retry the command",
+                )
+            })?;
+            if guard.space_id != space_id {
+                return Err(SpaceDirectoryError::unavailable(
+                    "the Space transfer lock does not match this Space",
+                ));
+            }
+            let result = self
+                .sync_space_id_with_transfer_lock(space_id, guard.lock)
+                .await
+                .map_err(|error| {
+                    self.mark_directory_sync_pending(space_id);
+                    tracing::warn!(
+                        target: "neha::hosting",
+                        event = "hosting.space.directory_sync_failed",
+                        space = %space_id,
+                        error = %error,
+                        "the Record committed; its directory sync will retry in the background"
+                    );
+                    SpaceDirectoryError::unavailable(
+                        "the Space directory sync failed; retry the command",
+                    )
+                });
+            drop(guard._serial);
+            result
+        })
+    }
+}
+
+struct HostingTransferGuard {
+    space_id: Id,
+    _serial: tokio::sync::OwnedMutexGuard<()>,
+    lock: super::store::HostSpaceTransferLock,
 }
 
 fn parse_space(space_id: &str) -> Result<Id, SpaceDirectoryError> {
@@ -525,6 +585,7 @@ fn directory_error(error: impl Into<HostingError>) -> SpaceDirectoryError {
     let error = error.into();
     match error {
         HostingError::NotFound(message) => SpaceDirectoryError::not_found(message),
+        HostingError::Unauthorized(message) => SpaceDirectoryError::unauthorized(message),
         HostingError::Forbidden(message) => SpaceDirectoryError::forbidden(message),
         HostingError::Host(super::HostError::SpaceOwnerCannotLeave) => {
             SpaceDirectoryError::forbidden("the Space Owner cannot leave")

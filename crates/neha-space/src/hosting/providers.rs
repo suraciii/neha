@@ -226,7 +226,8 @@ impl Hosting {
         &self,
         operator: &HostAccount,
     ) -> Result<Vec<AdminCatalogVendor>, HostingError> {
-        Self::require_operator(operator, "only an Operator manages Deployment Providers")?;
+        self.require_fresh_operator(operator, "only an Operator manages Deployment Providers")
+            .await?;
         let catalog = self
             .catalog
             .catalog()
@@ -274,7 +275,8 @@ impl Hosting {
         &self,
         operator: &HostAccount,
     ) -> Result<(HostDeploymentConfig, Vec<AdminProviderView>), HostingError> {
-        Self::require_operator(operator, "only an Operator manages Deployment Providers")?;
+        self.require_fresh_operator(operator, "only an Operator manages Deployment Providers")
+            .await?;
         let config = self.store.deployment_config().await?;
         let providers = self.store.list_host_providers().await?;
         let models = self.store.list_host_models(None).await?;
@@ -310,7 +312,8 @@ impl Hosting {
         operator: &HostAccount,
         request: AdminAddProviderRequest,
     ) -> Result<(AdminProviderView, Vec<AdminModelView>), HostingError> {
-        Self::require_operator(operator, "only an Operator manages Deployment Providers")?;
+        self.require_fresh_operator(operator, "only an Operator manages Deployment Providers")
+            .await?;
         self.reject_single_origin_mutation()?;
         if request.api_key.trim().is_empty() {
             return Err(HostingError::Message(
@@ -577,7 +580,8 @@ impl Hosting {
         operator: &HostAccount,
         provider_id: Id,
     ) -> Result<bool, HostingError> {
-        Self::require_operator(operator, "only an Operator manages Deployment Providers")?;
+        self.require_fresh_operator(operator, "only an Operator manages Deployment Providers")
+            .await?;
         self.reject_single_origin_mutation()?;
         Ok(self.store.delete_host_provider(provider_id).await?)
     }
@@ -587,7 +591,8 @@ impl Hosting {
         &self,
         operator: &HostAccount,
     ) -> Result<(HostDeploymentConfig, Vec<AdminModelView>), HostingError> {
-        Self::require_operator(operator, "only an Operator manages Deployment Models")?;
+        self.require_fresh_operator(operator, "only an Operator manages Deployment Models")
+            .await?;
         let config = self.store.deployment_config().await?;
         let providers: HashMap<Id, String> = self
             .store
@@ -629,7 +634,8 @@ impl Hosting {
         model_id: Id,
         patch: AdminUpdateModelRequest,
     ) -> Result<AdminModelView, HostingError> {
-        Self::require_operator(operator, "only an Operator manages Deployment Models")?;
+        self.require_fresh_operator(operator, "only an Operator manages Deployment Models")
+            .await?;
         self.reject_single_origin_mutation()?;
         let mut model = self
             .store
