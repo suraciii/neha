@@ -696,3 +696,245 @@ async fn board_task_space_management_approval_blocks_and_resolves() {
     provider_task.abort();
     running.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn multiuser_group_board_task_credentials_and_control_request_boundaries() {
+    let (_dir, running, invite, tokens, supervisor_task) = worker_running().await;
+    let (mut owner_socket, _owner_token) = admin(&running, &invite).await;
+    let member_joined = join(&running, &invite, "member", "pw").await;
+    let member_id = id_of(&member_joined["account"]["id"]);
+    let member_token = member_joined["token"].as_str().unwrap().to_owned();
+    let mut member_socket = open_socket(&running, &member_token).await;
+
+    let (base, provider_task, recorded) = scripted_provider_recording(vec![
+        tool(
+            "request_credential",
+            json!({
+                "label": "Member token",
+                "purpose": "Push member release",
+                "kind": "secret",
+                "name": "member-release-token",
+            }),
+        ),
+        text("saved member secret"),
+        tool(
+            "request_credential",
+            json!({
+                "label": "Second secret",
+                "purpose": "Sign member build",
+                "kind": "secret",
+                "name": "member-sign-key",
+            }),
+        ),
+        tool(
+            "request_takeover",
+            json!({"reason": "Should not be offered to non-owner"}),
+        ),
+        text("continued without takeover"),
+    ])
+    .await;
+    let (bot, _chat, device) = worker_bot(&mut owner_socket, &running, &tokens, base, true).await;
+
+    // Confirm User A's Bot is owner_only (User B has no direct Bot access).
+    let bot_hidden = try_command(&mut member_socket, Id::new(), CommandCall::BotShow { bot })
+        .await
+        .expect_err("member has no direct access to owner_only Bot");
+    assert_eq!(bot_hidden.0, ErrorCode::NotFound);
+
+    // User A creates a Group with User B (Post) and attaches a Board whose claimant is the Bot.
+    let group = create_group_with_bot(&mut owner_socket, bot, vec![member_id]).await;
+    command(
+        &mut owner_socket,
+        Id::new(),
+        CommandCall::GroupGrantSet {
+            group,
+            principal: GroupPrincipal::User { id: member_id },
+            role: GroupRole::Post,
+        },
+    )
+    .await;
+    let board = id_of(
+        &command(
+            &mut owner_socket,
+            Id::new(),
+            CommandCall::BoardCreate {
+                name: "Shared Board".to_owned(),
+                claimants: vec![bot],
+                tags: Vec::new(),
+            },
+        )
+        .await["board"],
+    );
+    command(
+        &mut owner_socket,
+        Id::new(),
+        CommandCall::GroupBoardSet {
+            group,
+            board: Some(board),
+        },
+    )
+    .await;
+
+    // Helper: User B creates a Task claimed by User A's owner_only claimant Bot via the Board.
+    // Reads the Run ID from the `claimed` TaskStateChanged event so a fast-completing Task
+    // (whose `active_run` has already cleared to null) is still observed deterministically.
+    let create_member_task = async |member_socket: &mut Socket, text: &str| -> (Id, Id) {
+        let created = command(
+            member_socket,
+            Id::new(),
+            CommandCall::TaskCreate {
+                group,
+                text: text.to_owned(),
+                assignee: None,
+                tags: Vec::new(),
+                needs: Vec::new(),
+            },
+        )
+        .await;
+        let task = id_of(&created["task"]);
+        let run = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let events = task_state_events(&running, task).await;
+                if let Some(claimed) = events
+                    .iter()
+                    .find(|event| event.data["state"] == json!("claimed"))
+                {
+                    break id_of(&claimed.data["run"]);
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("Board claimant Bot claims User B's Task");
+        (task, run)
+    };
+
+    // 1. User B's Task requests a Credential: User A (Bot owner) gets Forbidden, while User B
+    // (Acting User / Task owner, without direct Bot access) can save it and unblock the Task.
+    let (task_save, run_save) = create_member_task(&mut member_socket, "ship member release").await;
+    let waiting = wait_status(&mut member_socket, run_save, "waiting").await;
+    let save_request = id_of(&waiting["vault_request"]);
+    assert_eq!(
+        task_show(&mut member_socket, task_save).await["state"],
+        "blocked"
+    );
+
+    let owner_save = try_command(
+        &mut owner_socket,
+        Id::new(),
+        CommandCall::VaultSubmit {
+            request: save_request,
+            value: "wrong-owner".to_owned().into(),
+        },
+    )
+    .await
+    .expect_err("Bot owner cannot save another Acting User's Credential request");
+    assert_eq!(owner_save.0, ErrorCode::Forbidden);
+    let owner_decline = try_command(
+        &mut owner_socket,
+        Id::new(),
+        CommandCall::VaultDecline {
+            request: save_request,
+        },
+    )
+    .await
+    .expect_err("Bot owner cannot decline another Acting User's Credential request");
+    assert_eq!(owner_decline.0, ErrorCode::Forbidden);
+
+    command(
+        &mut member_socket,
+        Id::new(),
+        CommandCall::VaultSubmit {
+            request: save_request,
+            value: "member-secret-value".to_owned().into(),
+        },
+    )
+    .await;
+    assert_eq!(
+        wait_run(&mut member_socket, run_save).await["status"],
+        "succeeded"
+    );
+    assert_eq!(
+        task_show(&mut member_socket, task_save).await["state"],
+        "completed"
+    );
+
+    // 2. User B declines a Credential request on User A's owner_only claimant Bot.
+    let (task_decline, run_decline) =
+        create_member_task(&mut member_socket, "sign member build").await;
+    let waiting = wait_status(&mut member_socket, run_decline, "waiting").await;
+    let decline_request = id_of(&waiting["vault_request"]);
+    assert_eq!(
+        task_show(&mut member_socket, task_decline).await["state"],
+        "blocked"
+    );
+
+    command(
+        &mut member_socket,
+        Id::new(),
+        CommandCall::VaultDecline {
+            request: decline_request,
+        },
+    )
+    .await;
+    assert_eq!(
+        wait_run(&mut member_socket, run_decline).await["status"],
+        "failed"
+    );
+    let failed_task = task_show(&mut member_socket, task_decline).await;
+    assert_eq!(failed_task["state"], "failed");
+    assert!(failed_task["active_run"].is_null());
+
+    // 3. Hosted request_takeover is NOT offered to non-owner User B (so User B cannot be
+    // stranded in an unclaimable Control request).
+    let requests_before = recorded.lock().unwrap().len();
+    let (task_takeover, run_takeover) =
+        create_member_task(&mut member_socket, "use hosted screen").await;
+    assert_eq!(
+        wait_run(&mut member_socket, run_takeover).await["status"],
+        "succeeded"
+    );
+    assert_eq!(
+        task_show(&mut member_socket, task_takeover).await["state"],
+        "completed"
+    );
+    assert_eq!(
+        task_states(&task_state_events(&running, task_takeover).await),
+        vec!["claimed", "completed"],
+        "refused request_takeover must not block the Task"
+    );
+    assert!(
+        run_events(&running, run_takeover, EventKind::RunWaiting)
+            .await
+            .is_empty(),
+        "unoffered request_takeover writes no RunWaiting"
+    );
+    let offered_tools: Vec<String> = {
+        let requests = recorded.lock().unwrap();
+        let req = &requests[requests_before];
+        req["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|tool| tool["function"]["name"].as_str().map(ToOwned::to_owned))
+            .collect()
+    };
+    assert!(
+        offered_tools.iter().any(|name| name == "screenshot"),
+        "Hosted screen tools stay offered: {offered_tools:?}"
+    );
+    assert!(
+        !offered_tools.iter().any(|name| name == "request_takeover"),
+        "Hosted request_takeover must not be offered to a non-owner Acting User: {offered_tools:?}"
+    );
+
+    member_socket.close(None).await.unwrap();
+    finish_worker(
+        &mut owner_socket,
+        device,
+        provider_task,
+        supervisor_task,
+        running,
+    )
+    .await;
+}

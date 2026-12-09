@@ -398,8 +398,15 @@ pub(super) async fn vault_submit(
                 "only the User the Bot acts for answers a credential request",
             ));
         }
-        // Taking the Bot's access away takes the right to answer for its Run.
-        if state.can_use_bot(request.bot, account.id).is_none() {
+        // In a Group, Group membership (`Post` + Bot membership) governs the
+        // Run rather than direct Bot sharing; in a Chat, direct Bot access
+        // still applies.
+        let allowed = if state.groups.contains_key(&request.chat) {
+            state.can_act_in_conversation(request.chat, request.bot, account.id)
+        } else {
+            state.can_use_bot(request.bot, account.id).is_some()
+        };
+        if !allowed {
             return Err(ApiError::not_found("no such credential request"));
         }
         if !request.pending() {
@@ -624,8 +631,21 @@ pub(super) async fn vault_decline(
             "only the User the Bot acts for answers a credential request",
         ));
     }
-    // Taking the Bot's access away takes the right to answer for its Run.
-    can_use_bot_or_not_found(context, request.bot, account.id)?;
+    let group = {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let group = state.groups.contains_key(&request.chat);
+        if group && !state.can_act_in_conversation(request.chat, request.bot, account.id) {
+            return Err(ApiError::not_found("no such credential request"));
+        }
+        group
+    };
+    if !group {
+        // Taking the Bot's access away takes the right to answer for its Run.
+        can_use_bot_or_not_found(context, request.bot, account.id)?;
+    }
     if !request.pending() {
         return Err(ApiError::conflict(
             "the credential request is already answered",

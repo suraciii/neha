@@ -25,24 +25,39 @@ pub(crate) async fn takeover_decide(
     // guard is held from the read through the append, so a claim, a release,
     // and another answer to the same request are ordered with it and can never
     // record incompatible answers.
-    let first = {
+    let (first, group) = {
         let state = context
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        state
+        let first = state
             .runs
             .get(&run)
             .cloned()
-            .ok_or_else(|| ApiError::not_found("no such run"))?
+            .ok_or_else(|| ApiError::not_found("no such run"))?;
+        let group = state.groups.contains_key(&first.chat);
+        (first, group)
     };
     if first.acting != account.id {
         return Err(ApiError::forbidden(
             "only the User the Bot acts for answers a takeover request",
         ));
     }
-    // Taking the Bot's access away takes the right to answer for its Run.
-    can_use_bot_or_not_found(context, first.bot, account.id)?;
+    if group {
+        let allowed = {
+            let state = context
+                .state
+                .read()
+                .map_err(|_| ApiError::internal("state lock"))?;
+            state.can_act_in_conversation(first.chat, first.bot, account.id)
+        };
+        if !allowed {
+            return Err(ApiError::not_found("no such run"));
+        }
+    } else {
+        // Taking the Bot's access away takes the right to answer for its Run.
+        can_use_bot_or_not_found(context, first.bot, account.id)?;
+    }
     let computer = first
         .computer
         .ok_or_else(|| ApiError::internal("the run has no Computer"))?;
@@ -63,6 +78,13 @@ pub(crate) async fn takeover_decide(
                 || !context.links.supports_local_control(computer))
         {
             return Err(ApiError::invalid_argument("this Local screen is read-only"));
+        }
+        // Only the Bot's owner can open, claim, or release its Screen; letting
+        // a non-owner accept Take control would strand the Run in taking_control.
+        if take_control && state.owned_bot(first.bot, account.id).is_none() {
+            return Err(ApiError::forbidden(
+                "only the Bot's owner can take control of its screen",
+            ));
         }
         state
             .runs

@@ -62,6 +62,8 @@ The Task owner, the Bot's owner, or a User with Group `Manage` MAY stop the Run.
 
 Every state transition of a bound Task MUST commit `neha.task.state_changed` in the same transaction as its Run or request Event. Passive Take control without a Control request Card (`neha.run.waiting` with `reason = "control"` and no `answer`) pauses the Run without writing `neha.task.state_changed` and leaves the Task claimed.
 
+Control requests are offered and accepted with Take control only when the Acting User owns the Bot's Screen. In a Group, a Credential request or Control request authorizes the Acting User under Group authority rather than direct Bot sharing, and a non-owner Acting User MAY still resolve an existing Control request with Not now.
+
 A blocked Task holds no execution place and has no unattended-request expiry. A Bot cannot release its own binding.
 
 ## Filters and recovery

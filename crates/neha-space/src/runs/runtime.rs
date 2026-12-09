@@ -1158,7 +1158,9 @@ pub(crate) fn screens_offered_in(
 pub(crate) enum ScreenOffer {
     #[default]
     None,
-    Hosted,
+    Hosted {
+        takeover: bool,
+    },
     Local {
         apps: bool,
         takeover: bool,
@@ -1181,7 +1183,9 @@ pub(crate) fn screens_offered(
                 && matches!(pending.chat, crate::state::ConversationView::Chat(_))
                 && links.supports_local_control(view.id),
         },
-        Some(view) if screens_offered_in(&pending.model, view, links) => ScreenOffer::Hosted,
+        Some(view) if screens_offered_in(&pending.model, view, links) => ScreenOffer::Hosted {
+            takeover: pending.bot.owner == pending.acting,
+        },
         _ => ScreenOffer::None,
     }
 }

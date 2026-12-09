@@ -1408,8 +1408,11 @@ impl Recorder for RunRecorder<'_> {
         ));
         // A served takeover request records its wait in the same append as
         // its result: a restart between them would lose the Card, and the
-        // run's wait must name the request an answer binds to.
-        if let Some(text) = self.pending_takeover.take() {
+        // run's wait must name the request an answer binds to. A refused or
+        // failed call clears `pending_takeover` without parking the Run.
+        if let Some(text) = self.pending_takeover.take()
+            && matches!(status, RecordedActionStatus::Succeeded)
+        {
             let request = Id::new();
             let mut data = json!({
                 "run": self.log.run,

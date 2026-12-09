@@ -873,13 +873,18 @@ async fn reset_stale_manifest_markers(
     .await?;
     let mut stale = Vec::new();
     if !file_scopes_present {
-        // Manifest 3 promised the File-scope table; manifest 4 promises every
-        // additive projection, so either marker cannot certify a missing one.
+        // Manifest 3 promised the File-scope table; manifests 4 and 5 promise
+        // every additive projection, so none of them can certify a missing one.
         stale.push("'3'");
         stale.push("'4'");
+        stale.push("'5'");
     }
-    if !message_cursors_present && !stale.contains(&"'4'") {
-        stale.push("'4'");
+    if !message_cursors_present {
+        for version in ["'4'", "'5'"] {
+            if !stale.contains(&version) {
+                stale.push(version);
+            }
+        }
     }
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "DELETE FROM meta AS marker WHERE marker.key IN \
@@ -2672,16 +2677,17 @@ mod tests {
         .unwrap();
         assert_eq!(policies, 1);
 
-        // A manifest 4 marker cannot certify a table that is not there. The
-        // expansion creates the table and clears the marker so the next Space
-        // open rebuilds from seq0.
+        // A current manifest marker cannot certify a table that is not there.
+        // The expansion creates the table and clears the marker so the next
+        // Space open rebuilds from seq0.
         let space = neha::id::Id::new();
         crate::postgres::space_raw_query(
             space,
             "INSERT INTO meta (space_id, key, value) VALUES \
-             ($1, 'projection_seq', '1'), ($1, 'hot_state_manifest_version', '4')",
+             ($1, 'projection_seq', '1'), ($1, 'hot_state_manifest_version', $2)",
         )
         .bind(*space.as_uuid())
+        .bind(crate::projection::HOT_STATE_MANIFEST_VERSION)
         .execute(&*pool)
         .await
         .unwrap();

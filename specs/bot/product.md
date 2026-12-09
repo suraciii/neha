@@ -339,7 +339,7 @@ A Run whose request waits for an answer keeps no place in the queue, so runs alr
 
 A Deny ends the run, and the Bot says that it stopped.
 
-A request from a run a User's Message started has no time limit. By default, a request from a run no User started expires after 30 minutes; the Space's Operator sets the period in the Space's configuration. A Board Task's Question or Approval has no unattended-request expiry.
+A request from a run a User's Message started has no time limit. By default, a request from a run no User started expires after 30 minutes; the Space's Operator sets the period in the Space's configuration. A Board Task's Question, Approval, or Credential request has no unattended-request expiry.
 
 The Bot does not run an expired action. It receives `expired` as that tool call's result, and the run continues. The Bot says that the action expired.
 

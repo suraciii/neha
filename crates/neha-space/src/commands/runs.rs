@@ -375,7 +375,13 @@ pub(crate) async fn stop_end_events(
     context: &CommandContext<'_>,
     run: &crate::state::RunView,
 ) -> Result<(Vec<EventDraft>, Value), ApiError> {
-    let task = task_ready_draft(context.store, context.state, run).await?;
+    let task = crate::commands::task_transition_for_run(
+        context.store,
+        context.state,
+        run,
+        neha::record::TaskState::Ready,
+    )
+    .await?;
     stop_end_events_with_task(context, run, task)
 }
 
@@ -456,16 +462,6 @@ fn stop_end_events_with_task(
     });
 
     Ok((drafts, confirmation))
-}
-
-/// The Task event that returns a stopped Run's Task to ready.
-pub(crate) async fn task_ready_draft(
-    store: &crate::store::ProjectedStore,
-    state: crate::state::StateRef<'_>,
-    run: &crate::state::RunView,
-) -> Result<Option<EventDraft>, ApiError> {
-    crate::commands::task_transition_for_run(store, state, run, neha::record::TaskState::Ready)
-        .await
 }
 
 const RUN_ACTION_ARGUMENT_BYTES: usize = 16 * 1024;

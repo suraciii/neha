@@ -2254,25 +2254,6 @@ async fn recover_interrupted(
                     drafts.push(crate::screens::run_resumed_draft(&run, reason, instruction));
                     record_startup_events(store, state, format!("run.resume:{}", run.id), drafts)
                         .await?;
-                } else if let Some(task) = crate::commands::task_state_draft_for_run(
-                    store,
-                    state,
-                    crate::commands::BoardRun {
-                        bot: run.bot,
-                        run: run.id,
-                        acting: run.acting,
-                    },
-                    neha::record::TaskState::Claimed,
-                )
-                .await?
-                {
-                    record_startup_events(
-                        store,
-                        state,
-                        format!("task.unblock:{}", run.id),
-                        vec![task],
-                    )
-                    .await?;
                 }
                 let mut state = state
                     .write()

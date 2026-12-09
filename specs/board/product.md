@@ -87,7 +87,8 @@ Who MAY answer depends on the request Card:
 
 - For a Question or an ordinary Group Approval, any User with Group `Post` or `Manage` MAY answer.
 - For a Space management Approval, only the Acting User or the Bot's owner MAY answer.
-- For a Credential request or a Control request, only the Acting User (the Task owner) MAY save, decline, or answer; Group `Post` or `Manage` grants no authority over another User's Vault or Control request.
+- For a Credential request, only the Acting User (the Task owner) MAY save or decline; Group `Post` or `Manage` grants no authority over another User's Vault.
+- For a Control request, the Bot offers Control requests only when the Acting User owns the Bot's Screen, and only that Acting User MAY accept with Take control. If a Control request exists for a non-owner Acting User, only Not now is allowed.
 
 Resolving a request resumes the same `active_run` and moves blocked to claimed in the same transaction:
 
