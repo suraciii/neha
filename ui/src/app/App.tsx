@@ -842,8 +842,19 @@ export default function App() {
       await commands.command("bot_update", { bot, ...patch });
       // Read the Bot back before answering: the composer then shows the
       // record's own value, and a later choice starts from it instead of the
-      // optimistic pair still waiting for an event.
-      await refreshBots({ retireMissing: false });
+      // optimistic pair still waiting for an event. A failed read still has
+      // the accepted write, so the page shows the pair it just sent.
+      const refreshed = await refreshBots({ retireMissing: false });
+      if (!refreshed) {
+        const active = chatState.activeBot;
+        if (active !== null && active.id === bot) {
+          const written = { ...active, model, thinking };
+          updateChat({
+            activeBot: written,
+            bots: chatState.bots.map((known) => (known.id === bot ? written : known)),
+          });
+        }
+      }
       updateSettings({ managing: false });
       return true;
     } catch (reason) {

@@ -165,9 +165,13 @@ describe("the Chat's Model value", () => {
     expect(view.container.textContent).not.toContain("GPT-4o");
   });
 
-  it("keeps a later choice while an earlier write's event arrives", async () => {
+  it("keeps the latest of two writes whose reads follow each command", async () => {
     const [current, setCurrent] = createSignal(bot("u1"));
-    const onModel = vi.fn(async () => true);
+    const onModel = vi.fn(async (model: string | null, thinking: string | null) => {
+      // The page reads the Bot back before it answers the composer.
+      setCurrent({ ...bot("u1"), model, thinking } as Bot);
+      return true;
+    });
     const view = render(() => (
       <ChatModelValue
         account={account("u1")}
@@ -203,17 +207,32 @@ describe("the Chat's Model value", () => {
     await choose("GPT-4o", 1);
     await choose("o3", 2);
     expect(view.container.textContent).toContain("o3");
+  });
 
-    // The first write's own event lands before the second one; it is not
-    // another writer and must not pull the value back.
-    setCurrent({ ...bot("u1"), model: "m2", thinking: null } as Bot);
-    flush();
-    expect(view.container.textContent).toContain("o3");
+  it("accepts the record when another writer changed it before the read-back", async () => {
+    const view = render(() => (
+      <ChatModelValue
+        account={account("u1")}
+        bot={bot("u1")}
+        models={models}
+        providers={providers}
+        vendors={vendors}
+        busy={false}
+        // The command was accepted, but the page's read found A again because
+        // another client switched it back first.
+        onModel={async () => true}
+      />
+    ));
+    flush(() => fireEvent.click(view.getByRole("button", { name: /Model GPT-5/ })));
+    const picker = document.querySelector<HTMLElement>(".bot-model__picker");
+    if (!picker) throw new Error("picker did not open");
+    const row = [...picker.querySelectorAll<HTMLLabelElement>(".bot-model__row")].find(
+      (entry) => entry.querySelector(".bot-model__name")?.textContent === "GPT-4o",
+    );
+    if (!row) throw new Error("no GPT-4o row");
+    flush(() => fireEvent.click(row.querySelector('input[type="radio"]') as HTMLInputElement));
+    await waitFor(() => expect(view.container.textContent).toContain("GPT-5"));
     expect(view.container.textContent).not.toContain("GPT-4o");
-
-    setCurrent({ ...bot("u1"), model: "m3", thinking: null } as Bot);
-    flush();
-    expect(view.container.textContent).toContain("o3");
   });
 
   it("names the level a following Bot runs at", () => {

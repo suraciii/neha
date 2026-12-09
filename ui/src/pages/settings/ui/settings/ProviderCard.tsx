@@ -1,4 +1,4 @@
-import { createSignal, For, Show } from "solid-js";
+import { createEffect, createSignal, For, Show } from "solid-js";
 import type {
   CatalogVendor,
   Model,
@@ -55,6 +55,17 @@ export default function ProviderCard(props: {
   const [query, setQuery] = createSignal("");
   const [replacing, setReplacing] = createSignal(false);
   const [replacement, setReplacement] = createSignal("");
+  // A key draft belongs to the permission that opened it. When the Space stops
+  // allowing Personal Provider maintenance, the draft goes with the form.
+  createEffect(
+    () => props.maintain,
+    (maintain) => {
+      if (maintain === false) {
+        setReplacing(false);
+        setReplacement("");
+      }
+    },
+  );
   const name = () => providerDisplayName(props.provider, props.vendors);
   const models = () => props.models;
   const shown = () => {

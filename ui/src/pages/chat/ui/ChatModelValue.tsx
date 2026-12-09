@@ -142,6 +142,13 @@ export default function ChatModelValue(props: {
       return;
     }
     setAcknowledged(true);
+    // The page answers only after it read the Bot back (or kept the accepted
+    // pair when that read failed), so the live value is authoritative even if
+    // another writer changed it between the write and the read.
+    setPending(null);
+    setAcknowledged(false);
+    written.clear();
+    base = null;
   }
 
   // Choosing a Model keeps the level one the new Model accepts: the nearest

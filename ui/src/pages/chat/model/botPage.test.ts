@@ -91,7 +91,7 @@ function harness(overrides: Partial<BotPageCommands> = {}) {
   const state = emptyChatState();
   const settings: { managing?: boolean; manageError?: unknown } = {};
   const shell: { models?: Model[] } = {};
-  const refreshBots = vi.fn(async () => {});
+  const refreshBots = vi.fn(async () => true);
   const commands: BotPageCommands = {
     read: vi.fn(async (id: string) => read(id)),
     readMemories: vi.fn(async () => memories(0)),

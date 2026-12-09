@@ -72,7 +72,7 @@ export interface BotPageDeps {
   updateChat: (patch: Partial<ChatState>) => void;
   updateSettings: (patch: { managing?: boolean; manageError?: unknown }) => void;
   updateShell: (patch: { models?: Model[] }) => void;
-  refreshBots: () => Promise<void>;
+  refreshBots: () => Promise<boolean>;
 }
 
 // Where one read's Models are published. A reload only replaces the catalog for

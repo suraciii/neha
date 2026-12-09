@@ -4417,13 +4417,13 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
 
   // Reads the Bot and Chat lists again, so a rename, move, or sharing change
   // shows in the roster and in the Chat already open.
-  async function refreshBots(options: { retireMissing?: boolean } = {}) {
+  async function refreshBots(options: { retireMissing?: boolean } = {}): Promise<boolean> {
     try {
       const [botRead, chatRead] = await Promise.allSettled([
         commands.command<Bot[]>("bot_list"),
         commands.command<Chat[]>("chat_list"),
       ]);
-      if (botRead.status === "rejected") return;
+      if (botRead.status === "rejected") return false;
       const bots = botRead.value;
       const chats = chatRead.status === "fulfilled" ? chatRead.value : null;
       const listed = orderBots(bots);
@@ -4477,8 +4477,10 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         const computer = chatState.computers.find((known) => known.id === moved.computer) ?? null;
         if (computer !== null) updateChat({ activeComputer: computer });
       }
+      return true;
     } catch {
       // A failed read keeps the list the page already shows.
+      return false;
     }
   }
 
