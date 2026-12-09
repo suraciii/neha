@@ -396,6 +396,8 @@ pub(super) async fn provider_edit(
             "a Provider edit changes no field",
         ));
     }
+    let policy = context.store.quota_policy().await.map_err(store_error)?;
+    let deployment = load_deployment_catalog(context.delegated_models()).await;
     let owner = {
         let state = context
             .state
@@ -406,14 +408,34 @@ pub(super) async fn provider_edit(
             .get(&arguments.provider)
             .ok_or_else(|| ApiError::not_found("no such Provider"))?;
         require_provider_write_access(&state, provider, account, "changes a Provider", false)?;
-        if arguments.enabled == Some(false)
-            && state
-                .default_model()
-                .is_some_and(|model| model.provider == arguments.provider)
-        {
-            return Err(ApiError::invalid_argument(
-                "the Provider that holds the Space's default Model cannot be disabled; choose another default first",
-            ));
+        if arguments.enabled == Some(false) {
+            let effective = effective_space_default_model_id(&state, &policy, deployment.as_ref());
+            if let Some(default) = effective
+                && state
+                    .models
+                    .get(&default)
+                    .is_some_and(|model| model.provider == arguments.provider)
+            {
+                return Err(ApiError::invalid_argument(
+                    "the Provider that holds the Space's default Model cannot be disabled; choose another default first",
+                ));
+            }
+        }
+        if let Some(protocol) = arguments.protocol {
+            for model in state
+                .models
+                .values()
+                .filter(|model| model.provider == arguments.provider)
+            {
+                if let Some(thinking) = &model.thinking {
+                    checked_thinking(thinking.levels.clone(), protocol).map_err(|error| {
+                        ApiError::invalid_argument(format!(
+                            "the Model {} keeps thinking values the new protocol does not read: {error}",
+                            model.name
+                        ))
+                    })?;
+                }
+            }
         }
         provider.owner
     };
@@ -591,6 +613,11 @@ pub(super) async fn model_default(
                         "a Personal Model cannot be the Space's default Model",
                     ));
                 }
+                if provider_view.enabled == Some(false) {
+                    return Err(ApiError::invalid_argument(
+                        "a paused Provider cannot hold the Space's default Model",
+                    ));
+                }
                 check_default_model(selected)?;
                 let mut provider_models: Vec<&ModelView> = state
                     .models
@@ -748,6 +775,16 @@ pub(super) fn catalog_error(error: crate::catalog::CatalogError) -> ApiError {
 /// A Provider write may move the default, so it checks this before recording
 /// anything, exactly as an Admin's `model default` does.
 fn check_default_model(model: &ModelView) -> Result<(), ApiError> {
+    if model
+        .overrides
+        .as_ref()
+        .and_then(|overrides| overrides.enabled)
+        == Some(false)
+    {
+        return Err(ApiError::invalid_argument(
+            "a paused Model cannot be the Space's default Model",
+        ));
+    }
     if !model.tools {
         return Err(ApiError::invalid_argument(
             "the Model cannot call tools, so a Bot cannot use it",

@@ -183,6 +183,8 @@ A Model whose name is unchanged keeps its identity and overrides. A removed Mode
 
 `neha provider edit <provider> [--name <name>] [--base-url <url>] [--protocol <protocol>] [--metadata-vendor <vendor>]` changes only the fields it names. An empty `--name` or `--metadata-vendor` clears it.
 
+Changing the protocol is refused while a Model keeps thinking values the new protocol cannot read; reset those thinking overrides first. A changed metadata vendor applies to the Models on their next refresh.
+
 `neha provider list` prints each Provider's identifier, vendor, protocol, and address.
 
 `neha provider remove <provider>` removes the Provider, its Models, and its saved key. A Bot that chose one of its Models keeps that choice and fails on its next Run with the reason.

@@ -25,6 +25,11 @@ export default function ModelRow(props: {
   onDefault?: (model: string) => Promise<boolean>;
 }) {
   const [configuring, setConfiguring] = createSignal(false);
+  // The switch answers the press at once. A failed write puts the record's
+  // value back; a successful one clears the local value when the refreshed
+  // Model arrives.
+  const [toggling, setToggling] = createSignal<boolean | null>(null);
+  const [savingState, setSavingState] = createSignal(false);
   // An Admin who disables Personal Providers while this dialog is open takes
   // the editor away with the permission that opened it.
   createEffect(
@@ -36,6 +41,13 @@ export default function ModelRow(props: {
   const model = () => props.model;
   const name = () => model().display_name ?? model().name;
   const enabled = () => modelEnabled(model());
+  const checked = () => toggling() ?? enabled();
+  createEffect(
+    () => model().overrides?.enabled,
+    () => {
+      setToggling(null);
+    },
+  );
   return (
     <>
       <div class={enabled() ? "model-row" : "model-row is-disabled"}>
@@ -83,16 +95,21 @@ export default function ModelRow(props: {
             >
               <input
                 type="checkbox"
-                checked={enabled()}
-                disabled={props.busy || model().is_default}
+                checked={checked()}
+                disabled={props.busy || savingState() || model().is_default}
                 aria-label={
                   enabled()
                     ? t("settings.models.disable.named", { name: name() })
                     : t("settings.models.enable.named", { name: name() })
                 }
-                onChange={(event) =>
-                  void props.onSet(model().id, { enabled: event.currentTarget.checked })
-                }
+                onChange={async (event) => {
+                  const next = event.currentTarget.checked;
+                  setToggling(next);
+                  setSavingState(true);
+                  const saved = await props.onSet(model().id, { enabled: next });
+                  setSavingState(false);
+                  if (!saved) setToggling(null);
+                }}
               />
               <span>{t("settings.models.filter.enabled")}</span>
             </label>

@@ -1748,6 +1748,18 @@ pub struct ModelOverrides {
 }
 
 impl ModelOverrides {
+    /// Returns whether the Admin stated no resolved field, ignoring the pause
+    /// switch the row owns.
+    #[must_use]
+    pub fn is_empty_except_enabled(&self) -> bool {
+        self.context_limit.is_none()
+            && self.max_output.is_none()
+            && self.reads_images.is_none()
+            && self.tools.is_none()
+            && self.thinking.is_none()
+            && self.pricing.is_none()
+    }
+
     /// Returns whether the Admin stated no field.
     #[must_use]
     pub fn is_empty(&self) -> bool {

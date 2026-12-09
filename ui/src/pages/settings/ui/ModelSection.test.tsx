@@ -395,6 +395,20 @@ describe("connected Providers", () => {
     expect((defaultToggle as HTMLInputElement).disabled).toBe(true);
   });
 
+  it("puts a Model switch back when the Space refuses", async () => {
+    const onSet = vi.fn(async () => false);
+    const view = renderSection({ onSet });
+    const card = view.container.querySelector<HTMLElement>(".provider-card");
+    if (!card) throw new Error("no Provider card");
+    fireEvent.click(within(card).getByRole("button", { name: /Models/ }));
+    flush();
+    const toggle = within(card).getByRole("checkbox", { name: "Pause o3" }) as HTMLInputElement;
+    expect(toggle.checked).toBe(true);
+    flush(() => fireEvent.click(toggle));
+    await waitFor(() => expect(onSet).toHaveBeenCalledWith("m3", { enabled: false }));
+    await waitFor(() => expect(toggle.checked).toBe(true));
+  });
+
   it("filters disabled Models out of the list", () => {
     const withDisabled = models.map((entry) =>
       entry.id === "m3" ? { ...entry, overrides: { enabled: false } } : entry,

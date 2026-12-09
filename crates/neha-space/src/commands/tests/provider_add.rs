@@ -150,7 +150,8 @@ async fn provider_and_quota_commands_commit_and_roll_back_atomically() {
     assert_eq!(policy.default_deployment_model, Some(dep_model));
     assert_eq!(policy.default_monthly_limit_micro_usd, Some(500_000));
 
-    // Committing `provider_add` stores the Provider key AND clears default_deployment_model atomically.
+    // Committing `provider_add` stores the Provider key and leaves the
+    // Deployment default alone: connecting a Provider is not a default change.
     let added = super::super::provider_add(
         &context,
         &owner,
@@ -166,8 +167,9 @@ async fn provider_and_quota_commands_commit_and_roll_back_atomically() {
         space.secrets.provider_key(provider).await.unwrap(),
         "sk-initial"
     );
+    assert!(added.result["default_model"].is_null());
     let policy = space.store.quota_policy().await.unwrap();
-    assert_eq!(policy.default_deployment_model, None);
+    assert_eq!(policy.default_deployment_model, Some(dep_model));
     assert_eq!(policy.default_monthly_limit_micro_usd, Some(500_000));
 
     // 2. `provider_update`: rollback leaves old key intact, AND overwriting a corrupt secret self-heals!

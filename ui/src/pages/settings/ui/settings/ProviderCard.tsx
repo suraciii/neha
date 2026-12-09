@@ -327,7 +327,7 @@ export default function ProviderCard(props: {
                     configurable={props.maintain !== false}
                     onSet={props.onSet}
                     onReset={props.onReset}
-                    onDefault={props.onDefault}
+                    onDefault={enabled() ? props.onDefault : undefined}
                   />
                 )}
               </For>

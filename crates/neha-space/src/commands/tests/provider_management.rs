@@ -8,12 +8,15 @@ use neha::id::Id;
 use neha::seq::Seq;
 use neha::surface::{
     ModelDeclaration, ModelOverrides, ModelSet, ProviderAdd, ProviderEdit, ProviderProtocol,
+    Thinking, ThinkingOverride,
 };
 
 use super::super::{
-    model_list, model_set, provider_add, provider_edit, provider_list, provider_refresh,
+    model_default, model_list, model_set, provider_add, provider_edit, provider_list,
+    provider_refresh,
 };
 use super::test_support::*;
+use crate::billing::StoredQuotaPolicy;
 use crate::identity::Account;
 use crate::server::ApiError;
 use crate::state::{ModelView, ProviderView, State};
@@ -498,4 +501,265 @@ async fn a_provider_edit_rejects_an_unknown_provider_a_member_and_an_empty_edit(
         "no refused edit writes an event"
     );
     assert_eq!(provider_of(&space, provider).name, None);
+}
+
+#[tokio::test]
+async fn a_paused_model_cannot_become_the_space_default() {
+    let space = TestSpace::open().await;
+    let (admin, _member) = seed_accounts(&space).await;
+    let (_provider, models) = add_provider(
+        &space,
+        &admin,
+        "provider-add:paused-default",
+        "http://127.0.0.1:9/v1",
+        &["fast", "paused"],
+    )
+    .await;
+    let paused = models[1];
+    model_set(
+        &space.context(),
+        &admin,
+        Id::new(),
+        "model-set:paused-default".to_owned(),
+        ModelSet {
+            model: paused,
+            overrides: ModelOverrides {
+                enabled: Some(false),
+                ..ModelOverrides::default()
+            },
+        },
+    )
+    .await
+    .unwrap();
+    let error = error_of(
+        model_default(
+            &space.context(),
+            &admin,
+            Id::new(),
+            "model-default:paused".to_owned(),
+            paused,
+        )
+        .await,
+    );
+    assert_eq!(error.code(), ErrorCode::InvalidArgument);
+    assert!(
+        error.message().contains("paused Model"),
+        "the refusal names the paused Model: {error}"
+    );
+    assert!(model_of(&space, models[0]).is_default);
+}
+
+#[tokio::test]
+async fn a_provider_add_cannot_declare_a_paused_default() {
+    let space = TestSpace::open().await;
+    let (admin, _member) = seed_accounts(&space).await;
+    let error = error_of(
+        provider_add(
+            &space.context(),
+            &admin,
+            Id::new(),
+            "provider-add:paused-declaration".to_owned(),
+            ProviderAdd {
+                declarations: vec![ModelDeclaration {
+                    name: "paused".to_owned(),
+                    overrides: ModelOverrides {
+                        enabled: Some(false),
+                        ..ModelOverrides::default()
+                    },
+                }],
+                metadata_vendor: None,
+                protocol: ProviderProtocol::ChatCompletions,
+                base_url: "http://127.0.0.1:9/v1".to_owned(),
+                api_key: "sk-test".to_owned(),
+                models: Vec::new(),
+                default_model: Some("paused".to_owned()),
+                thinking: None,
+                vendor: None,
+                discover: false,
+                selected_models: Vec::new(),
+                personal: false,
+            },
+        )
+        .await,
+    );
+    assert_eq!(error.code(), ErrorCode::InvalidArgument);
+    assert!(
+        error.message().contains("paused"),
+        "the refusal names the paused default: {error}"
+    );
+}
+
+#[tokio::test]
+async fn connecting_a_provider_keeps_a_deployment_default() {
+    let space = TestSpace::open().await;
+    let (admin, _member) = seed_accounts(&space).await;
+    let deployment_default = Id::new();
+    space
+        .store
+        .set_quota_policy(&StoredQuotaPolicy {
+            default_monthly_limit_micro_usd: None,
+            default_deployment_model: Some(deployment_default),
+            updated_at: 1,
+            updated_by: Some(admin.id),
+        })
+        .await
+        .unwrap();
+    let outcome = provider_add(
+        &space.context(),
+        &admin,
+        Id::new(),
+        "provider-add:deployment-default".to_owned(),
+        ProviderAdd {
+            declarations: vec![ModelDeclaration {
+                name: "fast".to_owned(),
+                overrides: ModelOverrides::default(),
+            }],
+            metadata_vendor: None,
+            protocol: ProviderProtocol::ChatCompletions,
+            base_url: "http://127.0.0.1:9/v1".to_owned(),
+            api_key: "sk-test".to_owned(),
+            models: Vec::new(),
+            default_model: Some("fast".to_owned()),
+            thinking: None,
+            vendor: None,
+            discover: false,
+            selected_models: Vec::new(),
+            personal: false,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(outcome.result["default_model"].is_null());
+    let policy = space.store.quota_policy().await.unwrap();
+    assert_eq!(policy.default_deployment_model, Some(deployment_default));
+}
+
+#[tokio::test]
+async fn a_protocol_edit_refuses_a_thinking_mapping_it_cannot_read() {
+    let space = TestSpace::open().await;
+    let (admin, _member) = seed_accounts(&space).await;
+    let (provider, _models) = add_provider_with_thinking(&space, &admin).await;
+    let error = error_of(
+        provider_edit(
+            &space.context(),
+            &admin,
+            Id::new(),
+            "provider-edit:protocol".to_owned(),
+            ProviderEdit {
+                provider,
+                name: None,
+                enabled: None,
+                base_url: None,
+                protocol: Some(ProviderProtocol::AnthropicMessages),
+                metadata_vendor: None,
+            },
+        )
+        .await,
+    );
+    assert_eq!(error.code(), ErrorCode::InvalidArgument);
+    assert!(
+        error.message().contains("thinking values"),
+        "the refusal names the thinking mapping: {error}"
+    );
+}
+
+/// Adds one thinking Model on the OpenAI Chat protocol, then returns its Provider.
+async fn add_provider_with_thinking(space: &TestSpace, admin: &Account) -> (Id, Vec<Id>) {
+    let outcome = provider_add(
+        &space.context(),
+        admin,
+        Id::new(),
+        "provider-add:thinking".to_owned(),
+        ProviderAdd {
+            declarations: vec![ModelDeclaration {
+                name: "thinker".to_owned(),
+                overrides: ModelOverrides {
+                    thinking: Some(ThinkingOverride::Mapping(Thinking::defaults(
+                        ProviderProtocol::ChatCompletions,
+                    ))),
+                    ..ModelOverrides::default()
+                },
+            }],
+            metadata_vendor: None,
+            protocol: ProviderProtocol::ChatCompletions,
+            base_url: "http://127.0.0.1:9/v1".to_owned(),
+            api_key: "sk-test".to_owned(),
+            models: Vec::new(),
+            default_model: Some("thinker".to_owned()),
+            thinking: None,
+            vendor: None,
+            discover: false,
+            selected_models: Vec::new(),
+            personal: false,
+        },
+    )
+    .await
+    .expect("the thinking Provider is recorded");
+    let provider = serde_json::from_value(outcome.result["provider"].clone()).unwrap();
+    let models = outcome.result["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|model| serde_json::from_value(model["id"].clone()).unwrap())
+        .collect();
+    (provider, models)
+}
+
+#[tokio::test]
+async fn pausing_a_discovered_model_needs_no_endpoint() {
+    let space = TestSpace::open().await;
+    let (admin, _member) = seed_accounts(&space).await;
+    let provider = Id::new();
+    let model = Id::new();
+    space
+        .record(
+            Id::new(),
+            "seed-discovered-provider",
+            vec![EventDraft::new(
+                EventKind::ProviderAdded,
+                Author::User(admin.id),
+                json!({
+                    "provider": provider,
+                    "protocol": "chat_completions",
+                    "base_url": "http://127.0.0.1:1/v1",
+                    "models": [{
+                        "id": model,
+                        "name": "remote-only",
+                        "context_limit": 128000,
+                        "max_output": 8192,
+                        "reads_images": false,
+                        "thinks": false,
+                        "tools": true,
+                        "source": {"kind": "discovered"}
+                    }],
+                    "default_model": null,
+                    "discovery_mode": "discover"
+                }),
+            )],
+            json!({}),
+        )
+        .await;
+    // The endpoint is unreachable and no key is stored. Availability is a
+    // record edit, so it must not ask the endpoint to list the Model again.
+    model_set(
+        &space.context(),
+        &admin,
+        Id::new(),
+        "model-set:offline".to_owned(),
+        ModelSet {
+            model,
+            overrides: ModelOverrides {
+                enabled: Some(false),
+                ..ModelOverrides::default()
+            },
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        model_of(&space, model)
+            .overrides
+            .and_then(|overrides| overrides.enabled),
+        Some(false)
+    );
 }

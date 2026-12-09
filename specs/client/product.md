@@ -1190,7 +1190,7 @@ The row's gear opens the Model configuration dialog, and a Model that can call t
 
 The Model configuration dialog edits one Model on one screen: context limit and max output with common presets, image and tool support, thinking levels, and pricing (`input`, `output`, and cache rates). Every field starts at its resolved value and says when the Admin already stated it.
 
-**Save changes** sends one sparse `model_set` with the fields the Admin changed; a field returned to its inherited value is cleared with `model_reset`. **Restore defaults** clears every override. Opening the dialog writes nothing, and a change applies only to that Model.
+**Save changes** sends one sparse `model_set` with the fields the Admin changed; a field returned to its inherited value is cleared with `model_reset`. **Restore defaults** clears every resolved override but keeps the row's pause switch. Opening the dialog writes nothing, and a change applies only to that Model.
 
 Thinking uses the same sparse override model. **Inherit** clears the override, **Off** sends `ThinkingOverride::Disabled`, and **Custom levels** sends `ThinkingOverride::Mapping`.
 
