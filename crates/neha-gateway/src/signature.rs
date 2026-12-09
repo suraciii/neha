@@ -84,6 +84,16 @@ impl GatewaySignature {
     }
 }
 
+#[cfg(test)]
+impl GatewaySignature {
+    fn with_clock(secret: impl Into<Vec<u8>>, now: i64) -> Self {
+        Self {
+            secret: secret.into(),
+            now: Arc::new(move || now),
+        }
+    }
+}
+
 fn unix_now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -147,9 +157,11 @@ mod tests {
 
     #[test]
     fn stale_and_malformed_signatures_are_refused() {
-        let signer = GatewaySignature::new(b"gateway secret");
+        // Pin the clock: reading a real clock twice can cross a second between
+        // the expected timestamp and the verifier and make the boundary flake.
+        let now = 1_700_000_000;
+        let signer = GatewaySignature::with_clock(b"gateway secret", now);
         let method = Method::GET;
-        let now = unix_timestamp();
         for timestamp in [now - WINDOW_SECONDS - 1, now + WINDOW_SECONDS + 1] {
             let mut mac = hmac::Hmac::<sha2::Sha256>::new_from_slice(b"gateway secret").unwrap();
             mac.update(format!("GET /\n{timestamp}\nneha.example").as_bytes());
@@ -159,13 +171,6 @@ mod tests {
         for value in ["", "t=1", "x=1,v=00", "t=1,v=xyz", "t=1,v=00"] {
             assert!(!signer.verifies(&method, "/", "neha.example", value));
         }
-    }
-
-    fn unix_timestamp() -> i64 {
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_secs() as i64
     }
 
     fn hex(bytes: &[u8]) -> String {

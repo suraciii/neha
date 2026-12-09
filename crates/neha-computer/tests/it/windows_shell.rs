@@ -1091,7 +1091,9 @@ async fn wait_for_script_path_matching(
 }
 
 async fn wait_for_pid_file(path: &std::path::Path) -> u32 {
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(15);
+    // Setup wait, not the behavior under test: a cold Windows runner can take
+    // longer than 15s to start the nested cmd/PowerShell helper.
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
     while tokio::time::Instant::now() < deadline {
         if let Ok(pid) = std::fs::read_to_string(path) {
             let pid = pid.trim();

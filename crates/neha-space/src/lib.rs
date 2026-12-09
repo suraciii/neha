@@ -115,6 +115,14 @@ pub mod test_support {
     pub use super::server::test_support as server;
     pub use super::standing::pause_check_handoff_for_test;
 
+    /// The entity/projection writer manifest a current Space signs.
+    ///
+    /// Migration tests assert that a rebuilt Space keeps the same contract
+    /// instead of duplicating the version literal.
+    pub fn manifest_version() -> &'static str {
+        super::projection::HOT_STATE_MANIFEST_VERSION
+    }
+
     /// The clock seam used by expiry integration tests.
     pub mod expiry {
         pub use super::super::clock::{Clock, ManualClock};

@@ -1511,6 +1511,10 @@ async fn an_instructions_only_space_offers_no_scripts() {
     command(&mut second_socket, Id::new(), provider_add(second_base)).await;
     let queued = submit(&mut second_socket, chat, "run it for real", None).await;
     let run = run_of(&queued);
+    assert_eq!(
+        wait_run(&mut second_socket, run).await["status"],
+        "succeeded"
+    );
     {
         let requests = second_recorded.lock().unwrap();
         // The first request of the run names the tools the Space offers.
@@ -1520,10 +1524,6 @@ async fn an_instructions_only_space_offers_no_scripts() {
             "a Space that runs scripts offers the tool: {names:?}"
         );
     }
-    assert_eq!(
-        wait_run(&mut second_socket, run).await["status"],
-        "succeeded"
-    );
     assert!(
         approvals_in(&mut second_socket, Some(chat))
             .await
