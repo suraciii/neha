@@ -630,6 +630,12 @@ pub(crate) trait StateAccess: StateCollections {
         self.remove_handed_off_run(&run);
         self.remove_run_app_context(&run);
         self.retain_run_steer_contexts(|(run_id, _), _| *run_id != run);
+        // Run-scoped consents and denial records never outlive their Run: the
+        // record's answer is the authority a replay or a resumption reads.
+        self.remove_screen_run(&run);
+        self.remove_app_control_run(&run);
+        self.remove_local_run(&run);
+        self.remove_run_denied_calls(&run);
         self.retain_vault_answers(|(run_id, _, _), _| *run_id != run);
         self.retain_memory_answers(|(run_id, _, _), _| *run_id != run);
         self.retain_subagent_answers(|(run_id, _, _), _| *run_id != run);
@@ -1435,6 +1441,9 @@ define_state_access! {
     map wait_skips : WaitSkips, Id => Vec<neha::record::SkippedCall> {
         insert insert_wait_skip; entry wait_skip_entry; remove remove_wait_skip;
     };
+    map run_denied_calls : RunDeniedCalls, Id => Vec<super::DeniedCallKey> {
+        entry run_denied_call_entry; remove remove_run_denied_calls;
+    };
     map screen_generations : ScreenGenerations, (Id, Option<Id>) => u64 {
         get screen_generation_entry; entry screen_generation_entry_or_default;
     };
@@ -1530,14 +1539,26 @@ define_state_access! {
     set first_use_allowed : FirstUseAllowed, (Id, Id, Id) {
         insert insert_first_use_allowed; retain retain_first_use_allowed;
     };
+    set owner_computer_allowed : OwnerComputerAllowed, (Id, Id) {
+        contains owner_computer_allowed_contains; insert insert_owner_computer_allowed;
+        retain retain_owner_computer_allowed;
+    };
     set script_runs : ScriptRuns, (Id, Id, Id, String) {
         insert insert_script_run; retain retain_script_runs;
     };
     set mcp_calls : McpCalls, (Id, Id, Id, String) {
         insert insert_mcp_call; retain retain_mcp_calls;
     };
-    set screen_runs : ScreenRuns, Id { insert insert_screen_run; };
-    set app_control_runs : AppControlRuns, Id { insert insert_app_control_run; };
+    set screen_runs : ScreenRuns, Id {
+        insert insert_screen_run; remove remove_screen_run; retain retain_screen_runs;
+    };
+    set app_control_runs : AppControlRuns, Id {
+        insert insert_app_control_run; remove remove_app_control_run; retain retain_app_control_runs;
+    };
+    set local_runs : LocalRuns, Id {
+        contains local_run_contains; insert insert_local_run; remove remove_local_run;
+        retain retain_local_runs;
+    };
     set recovered_runs : RecoveredRuns, Id { insert insert_recovered_run; remove remove_recovered_run; };
     set final_recovered_runs : FinalRecoveredRuns, Id { remove remove_final_recovered_run; };
     set handoff_runs : HandoffRuns, Id { contains handoff_run_contains; insert insert_handoff_run; remove remove_handoff_run; };

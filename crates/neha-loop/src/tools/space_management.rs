@@ -69,14 +69,114 @@ pub fn is_space_management_read(name: &str) -> bool {
     )
 }
 
+/// How a Space management write is gated before its command runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SpaceManagementRisk {
+    /// The call runs unless an explicit Ask rule names its tool.
+    Allow,
+    /// The call asks; a lasting Allow rule covers it when the action is one a
+    /// User may allow for later calls.
+    Ask,
+}
+
+/// Returns whether a Space management call runs or asks.
+///
+/// A read runs. A write an attending User asked for runs when it is reversible
+/// everyday organization: creating a Bot or Group, subscribing a Group Bot,
+/// renaming or re-leveling a Bot, or moving a Bot of the acting User in or out
+/// of a Group. An unattended Run asks before every write, and the boundaries a
+/// lasting answer must never cover — deletion, instructions, a Group grant, a
+/// human member — ask whatever the Run and the rules say.
+#[must_use]
+pub fn space_management_risk(
+    tool: &str,
+    arguments: &Value,
+    attended: bool,
+    all_named_bots_owned: bool,
+) -> SpaceManagementRisk {
+    if is_space_management_read(tool) {
+        return SpaceManagementRisk::Allow;
+    }
+    if !attended || space_management_always_asks(tool, arguments) {
+        return SpaceManagementRisk::Ask;
+    }
+    match tool {
+        SPACE_CREATE_BOT | SPACE_CREATE_GROUP | SPACE_SUBSCRIBE_GROUP_BOT => {
+            SpaceManagementRisk::Allow
+        }
+        SPACE_UPDATE_BOT => SpaceManagementRisk::Allow,
+        SPACE_ADD_GROUP_MEMBER | SPACE_REMOVE_GROUP_MEMBER if all_named_bots_owned => {
+            SpaceManagementRisk::Allow
+        }
+        _ => SpaceManagementRisk::Ask,
+    }
+}
+
+/// Returns whether a call asks no matter which rules or lasting answers exist.
+///
+/// These actions change a durable boundary: they delete a Bot, rewrite its
+/// instructions, change a Group grant, or add a human to a Group. An Always
+/// allow is never offered for them, and a rule never covers them.
+#[must_use]
+pub fn space_management_always_asks(tool: &str, arguments: &Value) -> bool {
+    match tool {
+        SPACE_DELETE_BOT | SPACE_SET_GROUP_GRANT | SPACE_REVOKE_GROUP_GRANT => true,
+        SPACE_UPDATE_BOT => updates_instructions(arguments),
+        SPACE_ADD_GROUP_MEMBER | SPACE_REMOVE_GROUP_MEMBER => member_is_user(arguments),
+        _ => false,
+    }
+}
+
+/// Returns whether an Allow rule may cover a Space management write.
+///
+/// A boundary action never takes its answer from a rule, and a Bot update of
+/// the Model or thinking level always asks even when other updates could last:
+/// an Always allow given for a rename must not let an unattended Run swap in a
+/// more expensive Model. An Ask rule still applies to every write, because it
+/// only tightens.
+#[must_use]
+pub fn space_management_rule_may_cover(tool: &str, arguments: &Value) -> bool {
+    if space_management_always_asks(tool, arguments) {
+        return false;
+    }
+    if tool == SPACE_UPDATE_BOT
+        && ["model", "thinking"]
+            .into_iter()
+            .any(|field| arguments.get(field).is_some_and(|value| !value.is_null()))
+    {
+        return false;
+    }
+    true
+}
+
+/// Returns whether a Bot update sets or clears its lasting instructions.
+fn updates_instructions(arguments: &Value) -> bool {
+    arguments
+        .get("instructions")
+        .is_some_and(|value| !value.is_null())
+        || arguments.get("clear_instructions").and_then(Value::as_bool) == Some(true)
+}
+
+/// Returns whether a Group member write names a human.
+fn member_is_user(arguments: &Value) -> bool {
+    arguments
+        .get("member")
+        .and_then(|member| member.get("kind"))
+        .and_then(Value::as_str)
+        == Some("user")
+}
+
 /// Returns the lasting scope a management Approval may offer.
 ///
-/// Deletion, Model or thinking changes, and instructions always ask once.
-/// Every other write may become a tool-wide Allow rule. Read calls never ask
-/// and have no scope.
+/// Deletion, Model or thinking changes, instructions, Group grants, and adding
+/// or removing a human always ask once. Every other write may become a
+/// tool-wide Allow rule. Read calls never ask and have no scope.
 #[must_use]
 pub fn space_management_lasting_scope(tool: &str, arguments: &Value) -> Option<ApprovalScope> {
-    if !is_space_management(tool) || is_space_management_read(tool) || tool == SPACE_DELETE_BOT {
+    if !is_space_management(tool)
+        || is_space_management_read(tool)
+        || space_management_always_asks(tool, arguments)
+    {
         return None;
     }
     let sensitive = tool == SPACE_UPDATE_BOT
@@ -546,5 +646,137 @@ mod tests {
         ));
         assert!(is_space_management_read(SPACE_LIST_BOTS));
         assert!(!is_space_management_read(SPACE_CREATE_BOT));
+    }
+
+    #[test]
+    fn management_writes_are_classified_by_risk() {
+        let bot = Id::new();
+        let user = Id::new();
+        let group = Id::new();
+        let user_member = json!({"group": group, "member": {"kind": "user", "id": user}});
+        let own_bot_member = json!({"group": group, "member": {"kind": "bot", "id": bot}});
+        let create = json!({"name": "Scout"});
+        let update_name = json!({"bot": bot, "name": "Pathfinder"});
+        let update_instructions = json!({"bot": bot, "instructions": "Keep it short."});
+        let update_clear = json!({"bot": bot, "clear_instructions": true});
+        let grant = json!({"group": group, "principal": {"kind": "everyone"}, "role": "read"});
+        let delete = json!({"bot": bot});
+
+        let risk = |tool: &str, arguments: &Value, attended: bool, owned: bool| {
+            space_management_risk(tool, arguments, attended, owned)
+        };
+
+        // Attended everyday organization runs; the boundaries still ask.
+        for (tool, arguments) in [
+            (SPACE_CREATE_BOT, &create),
+            (SPACE_CREATE_GROUP, &json!({"name": "Team"})),
+            (
+                SPACE_SUBSCRIBE_GROUP_BOT,
+                &json!({"group": group, "bot": bot, "subscription": "new_threads"}),
+            ),
+            (SPACE_UPDATE_BOT, &update_name),
+            (SPACE_UPDATE_BOT, &json!({"bot": bot, "model": Id::new()})),
+            (SPACE_UPDATE_BOT, &json!({"bot": bot, "thinking": "high"})),
+            (SPACE_ADD_GROUP_MEMBER, &own_bot_member),
+            (SPACE_REMOVE_GROUP_MEMBER, &own_bot_member),
+        ] {
+            assert_eq!(
+                risk(tool, arguments, true, true),
+                SpaceManagementRisk::Allow,
+                "{tool} {arguments}"
+            );
+        }
+        for (tool, arguments) in [
+            (SPACE_UPDATE_BOT, &update_instructions),
+            (SPACE_UPDATE_BOT, &update_clear),
+            (SPACE_ADD_GROUP_MEMBER, &user_member),
+            (SPACE_REMOVE_GROUP_MEMBER, &user_member),
+            (SPACE_SET_GROUP_GRANT, &grant),
+            (SPACE_REVOKE_GROUP_GRANT, &grant),
+            (SPACE_DELETE_BOT, &delete),
+        ] {
+            assert_eq!(
+                risk(tool, arguments, true, true),
+                SpaceManagementRisk::Ask,
+                "{tool} {arguments}"
+            );
+            assert!(
+                space_management_always_asks(tool, arguments),
+                "{tool} is a boundary a rule never covers"
+            );
+            assert!(
+                space_management_lasting_scope(tool, arguments).is_none(),
+                "{tool} offers no Always allow"
+            );
+        }
+        // A member write naming somebody else's Bot asks but may last.
+        assert_eq!(
+            risk(SPACE_ADD_GROUP_MEMBER, &own_bot_member, true, false),
+            SpaceManagementRisk::Ask
+        );
+        assert!(!space_management_always_asks(
+            SPACE_ADD_GROUP_MEMBER,
+            &own_bot_member
+        ));
+        // An unattended Run asks before every write.
+        for tool in [
+            SPACE_CREATE_BOT,
+            SPACE_CREATE_GROUP,
+            SPACE_SUBSCRIBE_GROUP_BOT,
+            SPACE_UPDATE_BOT,
+            SPACE_ADD_GROUP_MEMBER,
+            SPACE_REMOVE_GROUP_MEMBER,
+        ] {
+            let arguments = match tool {
+                SPACE_CREATE_BOT => &create,
+                SPACE_CREATE_GROUP => &json!({"name": "Team"}),
+                SPACE_SUBSCRIBE_GROUP_BOT => {
+                    &json!({"group": group, "bot": bot, "subscription": "mentions"})
+                }
+                SPACE_UPDATE_BOT => &update_name,
+                _ => &own_bot_member,
+            };
+            assert_eq!(
+                risk(tool, arguments, false, true),
+                SpaceManagementRisk::Ask,
+                "{tool}"
+            );
+        }
+        // Reads never ask.
+        for tool in [
+            SPACE_LIST_BOTS,
+            SPACE_LIST_COMPUTERS,
+            SPACE_LIST_GROUPS,
+            SPACE_LIST_CAPABILITIES,
+        ] {
+            assert_eq!(
+                risk(tool, &json!({}), false, false),
+                SpaceManagementRisk::Allow
+            );
+            assert!(!space_management_always_asks(tool, &json!({})));
+        }
+
+        // A rule covers everyday organization, never a Model, thinking, or
+        // instructions change, and never a boundary action.
+        for (tool, arguments) in [
+            (SPACE_UPDATE_BOT, &update_name),
+            (SPACE_CREATE_BOT, &create),
+            (SPACE_ADD_GROUP_MEMBER, &own_bot_member),
+        ] {
+            assert!(space_management_rule_may_cover(tool, arguments), "{tool}");
+        }
+        for (tool, arguments) in [
+            (SPACE_UPDATE_BOT, &json!({"bot": bot, "model": Id::new()})),
+            (SPACE_UPDATE_BOT, &json!({"bot": bot, "thinking": "max"})),
+            (SPACE_UPDATE_BOT, &update_instructions),
+            (SPACE_DELETE_BOT, &delete),
+            (SPACE_SET_GROUP_GRANT, &grant),
+            (SPACE_ADD_GROUP_MEMBER, &user_member),
+        ] {
+            assert!(
+                !space_management_rule_may_cover(tool, arguments),
+                "{tool} {arguments}"
+            );
+        }
     }
 }

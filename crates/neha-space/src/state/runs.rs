@@ -1425,6 +1425,10 @@ impl State {
 
     /// Returns the earliest Run of one Bot whose approval was denied and that
     /// the caller's lane accepts.
+    ///
+    /// A denial now resumes its Run, so a denied Run left Waiting is a record
+    /// written before that rule (or one interrupted between the denial and its
+    /// failure); the pump still ends it as the record says.
     #[must_use]
     pub fn denied_run_in(&self, bot: Id, keep: impl Fn(&RunView) -> bool) -> Option<&RunView> {
         self.runs

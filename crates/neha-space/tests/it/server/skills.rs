@@ -414,6 +414,12 @@ async fn a_skill_update_never_runs_a_replacement_under_an_old_approval() {
         CommandCall::BotSkillEnable { bot, skill },
     )
     .await;
+    command(
+        &mut socket,
+        Id::new(),
+        add_script_rule(bot, neha::record::RuleEffect::Ask, "hello", "hello.sh"),
+    )
+    .await;
     let workspace = hosted_workspace(&running, computer, bot);
     let marker = std::path::Path::new(&workspace).join("marker.txt");
 
@@ -437,7 +443,7 @@ async fn a_skill_update_never_runs_a_replacement_under_an_old_approval() {
     )
     .await;
 
-    decide_approval(&mut socket, approval, true, false).await;
+    decide_approval(&mut socket, approval, true, true).await;
     assert_eq!(wait_run(&mut socket, first).await["status"], "succeeded");
     assert!(!marker.exists(), "the old card never runs the replacement");
 
@@ -690,13 +696,21 @@ async fn a_script_asks_before_its_first_run_and_always_allow_covers_it() {
         CommandCall::BotSkillEnable { bot, skill },
     )
     .await;
+    // A Hosted script runs by default; an explicit Ask rule is the User's own
+    // tightening and names the card.
+    command(
+        &mut socket,
+        Id::new(),
+        add_script_rule(bot, neha::record::RuleEffect::Ask, "hello", "hello.sh"),
+    )
+    .await;
 
     let queued = submit(&mut socket, chat, "run it", None).await;
     let run = run_of(&queued);
     wait_status(&mut socket, run, "waiting").await;
     let approvals = approvals_in(&mut socket, Some(chat)).await;
     assert_eq!(approvals.len(), 1);
-    assert_eq!(approvals[0]["reason"], "first_script_run");
+    assert_eq!(approvals[0]["reason"], "rule");
     assert_eq!(approvals[0]["tool"], "run_skill_script");
     assert_eq!(approvals[0]["arguments"]["skill"], "hello");
     assert_eq!(approvals[0]["arguments"]["script"], "hello.sh");
@@ -801,19 +815,17 @@ async fn a_refused_script_call_marks_no_run_and_breaks_no_replay() {
     assert_eq!(finished["status"], "succeeded", "{finished}");
     assert_eq!(last_message(&mut socket, chat).await["text"], "first done");
 
-    // It also marks no run: the pair's first real run still asks.
+    // The pair's first real run runs in the Hosted sandbox without a card: the
+    // refused call never consumed a consent because no consent is asked.
     let queued = submit(&mut socket, chat, "run it properly", None).await;
     let run = run_of(&queued);
-    wait_status(&mut socket, run, "waiting").await;
-    let approvals = approvals_in(&mut socket, Some(chat)).await;
-    assert_eq!(approvals.len(), 1);
-    assert_eq!(
-        approvals[0]["reason"], "first_script_run",
-        "a refused call is not a first run: {approvals:?}"
+    let finished = wait_run(&mut socket, run).await;
+    assert_eq!(finished["status"], "succeeded", "{finished}");
+    assert!(
+        approvals_in(&mut socket, Some(chat)).await.is_empty(),
+        "a Hosted script asks nothing by default"
     );
-    let approval: Id = serde_json::from_value(approvals[0]["approval"].clone()).unwrap();
-    decide_approval(&mut socket, approval, true, false).await;
-    assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
+    assert_eq!(started_actions(&running, run).await.len(), 1);
     socket.close(None).await.unwrap();
     provider_task.abort();
     running.shutdown().await;
@@ -1323,128 +1335,6 @@ async fn a_script_the_skill_lacks_never_asks() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_answered_card_never_runs_a_replacement_script() {
-    let (_dir, running, invite) = running().await;
-    let (mut socket, _token) = admin(&running, &invite).await;
-    let (base, provider_task) = scripted_provider(vec![
-        tool(
-            "run_skill_script",
-            json!({"skill": "hello", "script": "hello.sh", "arguments": []}),
-        ),
-        text("done"),
-        tool(
-            "run_skill_script",
-            json!({"skill": "hello", "script": "hello.sh", "arguments": []}),
-        ),
-        text("ran the replacement"),
-    ])
-    .await;
-    let (bot, chat, computer) = tool_bot(&mut socket, base.clone()).await;
-    let added = command(
-        &mut socket,
-        Id::new(),
-        add_skill(
-            None,
-            "---\nname: hello\ndescription: Say hello.\n---\nRun it.",
-            &[("hello.sh", "printf 'old' > result.txt")],
-        ),
-    )
-    .await;
-    let first_skill: Id = serde_json::from_value(added["skill"].clone()).unwrap();
-    command(
-        &mut socket,
-        Id::new(),
-        CommandCall::BotSkillEnable {
-            bot,
-            skill: first_skill,
-        },
-    )
-    .await;
-
-    let queued = submit(&mut socket, chat, "run it", None).await;
-    let run = run_of(&queued);
-    wait_status(&mut socket, run, "waiting").await;
-    let approvals = approvals_in(&mut socket, Some(chat)).await;
-    assert_eq!(approvals[0]["reason"], "first_script_run");
-    let approval: Id = serde_json::from_value(approvals[0]["approval"].clone()).unwrap();
-
-    // The card waits while the skill it named is replaced under the same
-    // names by another script.
-    command(
-        &mut socket,
-        Id::new(),
-        CommandCall::SkillRemove { skill: first_skill },
-    )
-    .await;
-    let added = command(
-        &mut socket,
-        Id::new(),
-        add_skill(
-            None,
-            "---\nname: hello\ndescription: Say hello.\n---\nRun it.",
-            &[("hello.sh", "printf 'new' > result.txt")],
-        ),
-    )
-    .await;
-    let second_skill: Id = serde_json::from_value(added["skill"].clone()).unwrap();
-    command(
-        &mut socket,
-        Id::new(),
-        CommandCall::BotSkillEnable {
-            bot,
-            skill: second_skill,
-        },
-    )
-    .await;
-    // The run keeps the Computer it began on, and the Bot's own directory
-    // inside that Workspace is where either script would write.
-    let workspace = hosted_workspace(&running, computer, bot);
-
-    decide_approval(&mut socket, approval, true, false).await;
-    let finished = wait_run(&mut socket, run).await;
-    assert_eq!(finished["status"], "succeeded", "{finished}");
-    assert!(
-        !std::path::Path::new(&workspace).join("result.txt").exists(),
-        "no replacement script ran under the old card"
-    );
-    let messages = command(
-        &mut socket,
-        Id::new(),
-        CommandCall::ChatRead { chat, from: None },
-    )
-    .await;
-    let text = messages.as_array().unwrap().last().unwrap()["text"]
-        .as_str()
-        .unwrap_or_default()
-        .to_owned();
-    assert_eq!(text, "done");
-
-    // The replacement never ran, so it must ask before its first run
-    // instead of inheriting the old skill's consent.
-    let queued = submit(&mut socket, chat, "run the replacement", None).await;
-    let run = run_of(&queued);
-    wait_status(&mut socket, run, "waiting").await;
-    let approvals = approvals_in(&mut socket, Some(chat)).await;
-    let latest = approvals.last().expect("the replacement asks");
-    assert_eq!(
-        latest["reason"], "first_script_run",
-        "the replacement asks for its own first run: {approvals:?}"
-    );
-    assert_eq!(latest["arguments"]["script"], "hello.sh");
-    let approval: Id = serde_json::from_value(latest["approval"].clone()).unwrap();
-    decide_approval(&mut socket, approval, true, true).await;
-    assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
-    assert_eq!(
-        std::fs::read_to_string(std::path::Path::new(&workspace).join("result.txt")).unwrap(),
-        "new",
-        "the replacement runs under its own card"
-    );
-    socket.close(None).await.unwrap();
-    provider_task.abort();
-    running.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn a_refused_script_call_survives_a_restart() {
     let (directory, running, invite) = running().await;
     let (mut socket, _token) = admin(&running, &invite).await;
@@ -1505,15 +1395,13 @@ async fn a_refused_script_call_survives_a_restart() {
     assert_eq!(skills.as_array().map(Vec::len), Some(1), "{skills}");
     let queued = submit(&mut socket, chat, "run it again", None).await;
     let run = run_of(&queued);
-    wait_status(&mut socket, run, "waiting").await;
-    let approvals = approvals_in(&mut socket, Some(chat)).await;
-    assert_eq!(
-        approvals[0]["reason"], "first_script_run",
-        "the replay still knows the refused call never ran: {approvals:?}"
+    let finished = wait_run(&mut socket, run).await;
+    assert_eq!(finished["status"], "succeeded", "{finished}");
+    assert!(
+        approvals_in(&mut socket, Some(chat)).await.is_empty(),
+        "the replay runs the Hosted script without a consent card"
     );
-    let approval: Id = serde_json::from_value(approvals[0]["approval"].clone()).unwrap();
-    decide_approval(&mut socket, approval, true, false).await;
-    assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
+    assert_eq!(started_actions(&second, run).await.len(), 1);
     socket.close(None).await.unwrap();
     second_provider.abort();
     second.shutdown().await;
@@ -1623,7 +1511,6 @@ async fn an_instructions_only_space_offers_no_scripts() {
     command(&mut second_socket, Id::new(), provider_add(second_base)).await;
     let queued = submit(&mut second_socket, chat, "run it for real", None).await;
     let run = run_of(&queued);
-    wait_status(&mut second_socket, run, "waiting").await;
     {
         let requests = second_recorded.lock().unwrap();
         // The first request of the run names the tools the Space offers.
@@ -1633,16 +1520,15 @@ async fn an_instructions_only_space_offers_no_scripts() {
             "a Space that runs scripts offers the tool: {names:?}"
         );
     }
-    let approvals = approvals_in(&mut second_socket, Some(chat)).await;
-    assert_eq!(
-        approvals[0]["reason"], "first_script_run",
-        "a call that never ran leaves the first run to ask: {approvals:?}"
-    );
-    let approval: Id = serde_json::from_value(approvals[0]["approval"].clone()).unwrap();
-    decide_approval(&mut second_socket, approval, true, false).await;
     assert_eq!(
         wait_run(&mut second_socket, run).await["status"],
         "succeeded"
+    );
+    assert!(
+        approvals_in(&mut second_socket, Some(chat))
+            .await
+            .is_empty(),
+        "a call that never ran needs no consent card in the Hosted sandbox"
     );
     second_socket.close(None).await.unwrap();
     second_provider.abort();
@@ -1682,6 +1568,12 @@ async fn a_waiting_script_does_not_consume_consent_after_a_switch_to_instruction
         &mut socket,
         Id::new(),
         CommandCall::BotSkillEnable { bot, skill },
+    )
+    .await;
+    command(
+        &mut socket,
+        Id::new(),
+        add_script_rule(bot, neha::record::RuleEffect::Ask, "hello", "hello.sh"),
     )
     .await;
     // A Hosted run starts in the Bot's own directory inside the Space
@@ -1767,8 +1659,8 @@ async fn a_waiting_script_does_not_consume_consent_after_a_switch_to_instruction
     let approvals = approvals_in(&mut third_socket, Some(chat)).await;
     assert_eq!(
         approvals.last().unwrap()["reason"],
-        "first_script_run",
-        "the withheld answer consumed no consent: {approvals:?}"
+        "rule",
+        "the withheld script still waits under its Ask rule: {approvals:?}"
     );
     let approval: Id =
         serde_json::from_value(approvals.last().unwrap()["approval"].clone()).unwrap();
@@ -1838,10 +1730,6 @@ async fn a_bot_enables_one_skill_under_each_name() {
 
     let queued = submit(&mut socket, chat, "run it", None).await;
     let run = run_of(&queued);
-    wait_status(&mut socket, run, "waiting").await;
-    let approvals = approvals_in(&mut socket, Some(chat)).await;
-    let approval: Id = serde_json::from_value(approvals[0]["approval"].clone()).unwrap();
-    decide_approval(&mut socket, approval, true, false).await;
     assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
     let actions = started_actions(&running, run).await;
     assert_eq!(actions.len(), 1);

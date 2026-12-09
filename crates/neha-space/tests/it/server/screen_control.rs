@@ -277,9 +277,6 @@ async fn an_expiry_the_record_refuses_is_retried_and_wakes_the_run() {
     neha_space::test_support::server::set_control_grace(&running, Duration::from_millis(300));
     let (mut socket, owner) = admin(&running, &invite).await;
     let (base, provider_task, _recorded) = scripted_provider_recording(vec![
-        // The first run answers the first screen use with a lasting allow.
-        tool("screenshot", json!({})),
-        text("set up"),
         // The second run's reply stands aside while the User holds the screen;
         // its resume looks again before it acts.
         tool("screenshot", json!({})),
@@ -288,13 +285,6 @@ async fn an_expiry_the_record_refuses_is_retried_and_wakes_the_run() {
     ])
     .await;
     let (bot, chat, mut device) = worker_bot(&mut socket, &running, &tokens, base, true).await;
-
-    let setup = run_of(&submit(&mut socket, chat, "look once", None).await);
-    let approval = approval_for_run(&mut socket, setup).await;
-    let approval_id: Id = serde_json::from_value(approval["approval"].clone()).unwrap();
-    decide_approval(&mut socket, approval_id, true, true).await;
-    answer_screen_picture(&mut device).await;
-    assert_eq!(wait_run(&mut socket, setup).await["status"], "succeeded");
 
     // The User takes the screen, and the next run stands aside before it acts.
     let mut viewer = open_viewer(&running, bot, &owner).await;
@@ -391,9 +381,6 @@ async fn an_expiry_heals_after_a_store_outage_outlasts_the_old_attempt_budget() 
     neha_space::test_support::server::set_control_grace(&running, Duration::from_millis(300));
     let (mut socket, owner) = admin(&running, &invite).await;
     let (base, provider_task, _recorded) = scripted_provider_recording(vec![
-        // The first run answers the first screen use with a lasting allow.
-        tool("screenshot", json!({})),
-        text("set up"),
         // The second run's reply stands aside while the User holds the screen;
         // its resume looks again before it acts.
         tool("screenshot", json!({})),
@@ -402,13 +389,6 @@ async fn an_expiry_heals_after_a_store_outage_outlasts_the_old_attempt_budget() 
     ])
     .await;
     let (bot, chat, mut device) = worker_bot(&mut socket, &running, &tokens, base, true).await;
-
-    let setup = run_of(&submit(&mut socket, chat, "look once", None).await);
-    let approval = approval_for_run(&mut socket, setup).await;
-    let approval_id: Id = serde_json::from_value(approval["approval"].clone()).unwrap();
-    decide_approval(&mut socket, approval_id, true, true).await;
-    answer_screen_picture(&mut device).await;
-    assert_eq!(wait_run(&mut socket, setup).await["status"], "succeeded");
 
     // The User takes the screen, and the next run stands aside before it acts.
     let mut viewer = open_viewer(&running, bot, &owner).await;
@@ -615,8 +595,6 @@ async fn a_run_stands_aside_while_a_user_holds_the_screen_and_resumes_after_rele
     let (mut socket, owner) = admin(&running, &invite).await;
     let (base, provider_task, recorded) = scripted_provider_recording(vec![
         tool("screenshot", json!({})),
-        text("set up"),
-        tool("screenshot", json!({})),
         // The resume does not run the action the run stood before: the Model
         // reads the fresh-screenshot sentence and decides again.
         tool("screenshot", json!({})),
@@ -624,15 +602,6 @@ async fn a_run_stands_aside_while_a_user_holds_the_screen_and_resumes_after_rele
     ])
     .await;
     let (bot, chat, mut device) = worker_bot(&mut socket, &running, &tokens, base, true).await;
-
-    // The first run answers the first screen use with a lasting allow, so the
-    // run the test watches needs no card of its own.
-    let setup = run_of(&submit(&mut socket, chat, "look once", None).await);
-    let approval = approval_for_run(&mut socket, setup).await;
-    let approval_id: Id = serde_json::from_value(approval["approval"].clone()).unwrap();
-    decide_approval(&mut socket, approval_id, true, true).await;
-    answer_screen_picture(&mut device).await;
-    assert_eq!(wait_run(&mut socket, setup).await["status"], "succeeded");
 
     // A User takes the screen before the next run's screen action starts.
     let mut viewer = open_viewer(&running, bot, &owner).await;
@@ -1057,9 +1026,6 @@ async fn a_takeover_resume_requires_a_screenshot_after_the_handoff() {
     let (_dir, running, invite, tokens, supervisor_task) = worker_running().await;
     let (mut socket, owner) = admin(&running, &invite).await;
     let (base, provider_task, recorded) = scripted_provider_recording(vec![
-        // The first run answers the first screen use with a lasting allow.
-        tool("screenshot", json!({})),
-        text("set up"),
         tools(&[
             ("screenshot", json!({})),
             (
@@ -1075,13 +1041,6 @@ async fn a_takeover_resume_requires_a_screenshot_after_the_handoff() {
     ])
     .await;
     let (bot, chat, mut device) = worker_bot(&mut socket, &running, &tokens, base, true).await;
-
-    let setup = run_of(&submit(&mut socket, chat, "look once", None).await);
-    let approval = approval_for_run(&mut socket, setup).await;
-    let approval_id: Id = serde_json::from_value(approval["approval"].clone()).unwrap();
-    decide_approval(&mut socket, approval_id, true, true).await;
-    answer_screen_picture(&mut device).await;
-    assert_eq!(wait_run(&mut socket, setup).await["status"], "succeeded");
 
     // The reply takes its picture, then asks the User to take control.
     let run = run_of(&submit(&mut socket, chat, "sign in", None).await);
@@ -1321,8 +1280,6 @@ async fn a_control_release_from_a_command_resumes_the_run_that_waited() {
     let (mut socket, owner) = admin(&running, &invite).await;
     let (base, provider_task, recorded) = scripted_provider_recording(vec![
         tool("screenshot", json!({})),
-        text("set up"),
-        tool("screenshot", json!({})),
         // The resume does not run the action the run stood before: the Model
         // reads the fresh-screenshot sentence and decides again.
         tool("screenshot", json!({})),
@@ -1332,14 +1289,6 @@ async fn a_control_release_from_a_command_resumes_the_run_that_waited() {
     let (bot, chat, mut device) = worker_bot(&mut socket, &running, &tokens, base, true).await;
     let shown = command(&mut socket, Id::new(), CommandCall::BotShow { bot }).await;
     let computer: Id = serde_json::from_value(shown["computer"]["id"].clone()).unwrap();
-
-    // A lasting allow for the screen leaves the runs below without a card.
-    let setup = run_of(&submit(&mut socket, chat, "look once", None).await);
-    let approval = approval_for_run(&mut socket, setup).await;
-    let approval_id: Id = serde_json::from_value(approval["approval"].clone()).unwrap();
-    decide_approval(&mut socket, approval_id, true, true).await;
-    answer_screen_picture(&mut device).await;
-    assert_eq!(wait_run(&mut socket, setup).await["status"], "succeeded");
 
     // A User takes the screen before the next run's screen action starts.
     let mut viewer = open_viewer(&running, bot, &owner).await;
@@ -1406,8 +1355,6 @@ async fn a_control_release_inside_the_grace_gives_the_screen_back() {
     let (mut socket, owner) = admin(&running, &invite).await;
     let (base, provider_task, recorded) = scripted_provider_recording(vec![
         tool("screenshot", json!({})),
-        text("set up"),
-        tool("screenshot", json!({})),
         // The resume does not run the action the run stood before: the Model
         // reads the fresh-screenshot sentence and decides again.
         tool("screenshot", json!({})),
@@ -1417,13 +1364,6 @@ async fn a_control_release_inside_the_grace_gives_the_screen_back() {
     let (bot, chat, mut device) = worker_bot(&mut socket, &running, &tokens, base, true).await;
     let shown = command(&mut socket, Id::new(), CommandCall::BotShow { bot }).await;
     let computer: Id = serde_json::from_value(shown["computer"]["id"].clone()).unwrap();
-
-    let setup = run_of(&submit(&mut socket, chat, "look once", None).await);
-    let approval = approval_for_run(&mut socket, setup).await;
-    let approval_id: Id = serde_json::from_value(approval["approval"].clone()).unwrap();
-    decide_approval(&mut socket, approval_id, true, true).await;
-    answer_screen_picture(&mut device).await;
-    assert_eq!(wait_run(&mut socket, setup).await["status"], "succeeded");
 
     let mut viewer = open_viewer(&running, bot, &owner).await;
     let (session, _) = next_screen_open(&mut device).await;
@@ -2349,14 +2289,7 @@ async fn an_approval_resume_reads_the_skip_the_step_already_recorded() {
     }
 
     // The resumed Model reply asks for a click and the observation: the click
-    // is refused as skipped, and the screenshot waits for the first screen
-    // use, which records the skip with the card.
-    let approval = approval_for_run(&mut socket, run).await;
-    assert_eq!(approval["reason"], "first_screen_use", "{approval}");
-    let approval_id: Id = serde_json::from_value(approval["approval"].clone()).unwrap();
-    decide_approval(&mut socket, approval_id, true, false).await;
-
-    // Allow resumes the step: the screenshot runs exactly once.
+    // is refused as skipped, and the screenshot runs without a consent card.
     let action = answer_screen_picture(&mut device).await;
     assert!(matches!(action, WireAction::Screen { .. }), "{action:?}");
     assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");

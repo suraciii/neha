@@ -333,14 +333,17 @@ pub(crate) fn transition<W: WaitSlots>(
         }
         WaitTransition::DecideApproval { approval, allow } => {
             // Late revival: an undecided Approval may still be decided after a
-            // terminal status, reviving to Running when allowed. When denied,
-            // the slot clears while `status` stays unchanged (holding the
-            // denied half-state `Waiting` for same-tx `RunFinished(Failed)` or
-            // `denied_run_in`).
+            // terminal status, reviving to Running when allowed. A denial
+            // resumes a live Run without the action, but never revives one
+            // that already ended.
+            let terminal = matches!(
+                slots.status(),
+                RunStatus::Succeeded | RunStatus::Failed | RunStatus::Cancelled
+            );
             if slots.active_wait() == Some(ActiveWait::Approval(approval)) {
                 slots.set_active_wait(None);
             }
-            if allow {
+            if allow || !terminal {
                 slots.set_status(RunStatus::Running);
             }
         }
@@ -575,13 +578,18 @@ fn resumable_wait(state: &State, run: &RunView) -> Option<ResumableWait> {
         return Some(ResumableWait::Question(question.question));
     }
     state.latest_approval(run.id).and_then(|approval| {
-        let ready = (approval.decided == Some(true) || approval.expired)
+        // A denial resumes the Run like an expired card: its call reads the
+        // denied result from the wait skips and the Model continues.
+        let answered =
+            approval.decided == Some(true) || approval.decided == Some(false) || approval.expired;
+        let ready = answered
             && !run
                 .actions
                 .iter()
                 .any(|action| action.id == approval.action)
             && !run.steps.iter().any(|step| step.index == approval.step)
             && (approval.expired
+                || approval.decided == Some(false)
                 || !state.wait_skips.get(&run.id).is_some_and(|skipped| {
                     skipped
                         .iter()
@@ -601,10 +609,15 @@ pub(crate) fn is_recovering(state: &State, run: &RunView) -> bool {
 /// Returns whether `run` sits in the denied-Approval half-state awaiting failure.
 #[must_use]
 fn is_denied(state: &State, run: &RunView) -> bool {
+    // Only the card the Run still waits on may end it. A denial resumed its
+    // Run, so a later Question keeps its wait and is not this half-state.
+    let Some(waiting) = run.approval else {
+        return false;
+    };
     run.status == RunStatus::Waiting
         && state
             .latest_approval(run.id)
-            .is_some_and(|approval| approval.decided == Some(false))
+            .is_some_and(|approval| approval.approval == waiting && approval.decided == Some(false))
 }
 
 /// Single authoritative classifier for how a Run continues on its Bot's pump.

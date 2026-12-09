@@ -186,10 +186,16 @@ impl State {
         }
     }
 
-    /// Whether the Bot and the acting User already ran one skill's script.
+    /// Whether the acting User already ran one skill's script on this machine.
+    ///
+    /// The query ignores the Bot: a User's first-run consent is about the
+    /// script on their machine, so their other Bots that enable the same skill
+    /// do not ask again. The projection keeps the Bot dimension, because every
+    /// historical `ActionStarted` wrote it.
     #[must_use]
-    pub fn script_run_allowed(&self, bot: Id, acting: Id, skill: Id, script: &str) -> bool {
-        self.script_runs
-            .contains(&(bot, acting, skill, script.to_owned()))
+    pub fn script_run_allowed(&self, acting: Id, skill: Id, script: &str) -> bool {
+        self.script_runs.iter().any(|(_, owner, skill_run, name)| {
+            *owner == acting && *skill_run == skill && name == script
+        })
     }
 }

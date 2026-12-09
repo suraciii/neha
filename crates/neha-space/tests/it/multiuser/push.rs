@@ -186,7 +186,10 @@ async fn wait_delivery_leases(fixture: &GroupFixture, user: Id, expected: usize)
 async fn delivery_space_mute_silences_every_device_and_leaves_waiting_state_alone() {
     let (mut fixture, _outsider) = group_fixture(
         &["Scout"],
-        vec![GroupReply::Tool(json!({"command": "echo ok"}))],
+        vec![
+            GroupReply::Tool(json!({"command": "echo ok"})),
+            GroupReply::Text("denied and done".to_owned()),
+        ],
     )
     .await;
     let first = push_device().await;
@@ -250,7 +253,7 @@ async fn delivery_space_mute_silences_every_device_and_leaves_waiting_state_alon
         },
     )
     .await;
-    group_run(&mut fixture.owner, run, "failed").await;
+    group_run(&mut fixture.owner, run, "succeeded").await;
     let last = fixture
         .running
         .test_fields()
@@ -410,8 +413,13 @@ async fn delivery_presence_suppresses_only_push_and_expires_without_sleep() {
         &["Scout"],
         vec![
             GroupReply::Tool(json!({"command": "echo ok"})),
+            GroupReply::Text("denied and done".to_owned()),
             GroupReply::Tool(json!({"command": "echo ok"})),
+            GroupReply::Text("denied and done".to_owned()),
             GroupReply::Tool(json!({"command": "echo ok"})),
+            GroupReply::Text("denied and done".to_owned()),
+            GroupReply::Tool(json!({"command": "echo ok"})),
+            GroupReply::Text("denied and done".to_owned()),
             GroupReply::Tool(json!({"command": "echo ok"})),
         ],
         Some(clock.clone()),
@@ -454,7 +462,7 @@ async fn delivery_presence_suppresses_only_push_and_expires_without_sleep() {
         },
     )
     .await;
-    group_run(&mut fixture.owner, run, "failed").await;
+    group_run(&mut fixture.owner, run, "succeeded").await;
     let last = fixture
         .running
         .test_fields()
@@ -497,7 +505,7 @@ async fn delivery_presence_suppresses_only_push_and_expires_without_sleep() {
         },
     )
     .await;
-    group_run(&mut fixture.owner, run, "failed").await;
+    group_run(&mut fixture.owner, run, "succeeded").await;
     let last = fixture
         .running
         .test_fields()
@@ -547,7 +555,7 @@ async fn delivery_presence_suppresses_only_push_and_expires_without_sleep() {
         },
     )
     .await;
-    group_run(&mut fixture.owner, run, "failed").await;
+    group_run(&mut fixture.owner, run, "succeeded").await;
     // Return to the Group and renew before testing expiry in that same Group.
     delivery_command(
         &fixture,
@@ -586,7 +594,7 @@ async fn delivery_presence_suppresses_only_push_and_expires_without_sleep() {
         },
     )
     .await;
-    group_run(&mut fixture.owner, run, "failed").await;
+    group_run(&mut fixture.owner, run, "succeeded").await;
     let last = fixture
         .running
         .test_fields()

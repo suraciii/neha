@@ -210,13 +210,23 @@ A Run that fails or stops, including one stopped at its Action or wall-clock lim
 
 Before an action, the loop asks whether to proceed. A File action asks like any other. The first use of a Local Computer is never covered by an Approval rule.
 
-The Space allows by default. It waits when the action is the first one on a Local Computer for the Bot and Acting User on that machine, or when a lasting Ask rule matches without a more specific Allow rule.
+The Space allows by default. It waits for the first action on a Local Computer for the Bot and Acting User on that machine. It waits for the first run of a skill's script for the Acting User there.
 
-It also waits before a screen action of a Bot on a Hosted Computer unless this run's consent or a lasting screen Allow rule covers it. The consent covers every later screen action of that run, and a lasting answer writes an Allow rule for every screen tool.
+It also waits when an MCP server's tool writes, when a Space management write needs the Acting User's answer, or when a lasting Ask rule matches without a more specific Allow rule.
 
-The Space also waits before the first call of a tool an MCP server gives the Bot and the Acting User, and before the first run of a skill's script for them. An Always allow there writes an Allow rule for that tool or that script alone.
+A Hosted Computer is the Space's own sandbox. Its shell, file, screen, and enabled skill-script actions run without asking, and a lasting Ask rule is the only thing that makes one wait. A Local Computer keeps its machine-owner gate: the first use of the machine for the Bot and Acting User asks, and an app-control action asks its owner.
+
+A read-only tool an MCP server gives the Bot runs without asking. The declaration's `readOnlyHint` and a conservative reading of the tool's name decide that together. A name that claims a write, or one the Space does not understand, is a write.
+
+A write asks until the Acting User gives a lasting answer. An Always allow writes an Allow rule for that server's tool, and every Bot the User owns that has the server enabled reuses it. An Ask rule for the current Bot still asks first.
+
+A skill's script asks before its first run for the Acting User and that script on a Local Computer, whatever Bot runs it. A Hosted Computer asks only for an Ask rule. An Always allow there writes an Allow rule for that script alone.
 
 Space management writes use `ApprovalReason::SpaceManagement`. Read calls bypass the Approval gate after the same authority check. A write records its ordinary Action and Approval before any command handler runs.
+
+In an attended Run, a reversible management write runs without asking. That covers creating a Bot or a Group, subscribing a Bot, changing a Bot's name, Model, or thinking level, and adding or removing the User's own Bots.
+
+A destructive write, a change to instructions, a Group grant change, and adding another human User to a Group always ask. An unattended Run asks for every management write.
 
 The management tools are conditional built-ins: `tools::specs()` keeps its ordinary default set, and an authorized Run extends that set once with the management schemas and the matching prompt guide. A Model call to an unoffered management tool is refused before dispatch.
 
@@ -226,7 +236,9 @@ A restart that lost `ActionFinished` records the committed result as the Action'
 
 The tools construct a `CommandContext` through the shared `CommandPlane` and call the same Bot and Group handlers as the command surface. They do not duplicate ownership checks, event validation, or lock ordering.
 
-A management Approval has no lasting scope for deletion or a Model, thinking, or instructions change. The command handler and projection both refuse `lasting=true` for those cards. Other writes MAY derive a tool-only Allow rule; `rule_add` refuses management tool names so a manual Approval rule cannot stand in for a one-shot answer.
+A management Approval has no lasting scope for deletion, a Model or thinking change, an instructions change, a Group grant change, or adding another human User. The command handler and projection both refuse `lasting=true` for those cards.
+
+Other writes MAY derive a tool-only Allow rule. A User MAY add an Ask or Allow rule for a management tool, and an Allow rule never covers deletion, a Group grant change, an instructions change, or a Model or thinking change.
 
 In a Group, only the Acting User or the Bot's owner MAY answer a management Approval. The projection enforces the same audience. Other Group writers retain the ordinary Approval rules for non-management actions.
 
@@ -244,15 +256,19 @@ Full access is turned on by the owner's answer at the consent version the Space 
 
 A shell that writes outside the range is refused by the Computer's fence instead of being asked about.
 
-An Always allow on that approval grants the action's folder for later runs. The first action of a Local Computer can ask with that reason and shows no Always allow. That grant needs the Bot's Computer to serve granted folders; a Computer that serves none, or that has not answered yet, refuses the answer and records no decision.
+An Always allow on that approval grants the action's folder for later runs. The first action of a Local Computer can ask with that reason; when its Acting User is the machine's owner, it offers Always allow. That answer grants the folder and records the first use together.
+
+That grant needs the Bot's Computer to serve granted folders. A Computer that serves none, or that has not answered yet, refuses the answer and records no decision.
+
+The first use of a Local Computer asks the machine's owner for the Bot and Acting User. Its Allow runs the action once and covers that Bot on that machine. When the Acting User owns the machine, an Always allow covers every Bot the User owns on that machine, so a later Bot does not ask again.
 
 A card whose folder no grant can store — a `..` climb, a relative form, or a NUL — also shows no Always allow, and the Space refuses `--always` for it; the action itself still runs once when allowed.
 
 An Ask or Allow rule names one tool. On a Computer it names `shell`, `read_file`, `write_file`, or `list_files`, with a command prefix for a shell and a path prefix for a file tool. A command prefix matches a command when its text, after leading whitespace, starts with the prefix.
 
-An Approval rule for a screen tool names that tool and carries no prefix. A lasting screen consent writes an Allow rule for every screen tool, and only such a rule covers a screen action.
+An Approval rule for a screen tool names that tool and carries no prefix. On a Hosted Computer only an Ask rule for that tool makes a screen action wait; an Allow rule for the tool, or a lasting screen consent a record written before this policy kept, lets it run.
 
-An Approval rule that merely shares a screen tool's name, such as a server's tool rule, covers no screen action.
+An MCP server's tool that shares a screen tool's name is the server's action, and no Approval rule for the built-in screen tool covers it.
 
 An Approval rule for `run_skill_script` names a skill and a script, and one for a server's tool names the server and the tool; neither carries a prefix.
 
@@ -266,7 +282,9 @@ When an Ask rule and an Allow rule both match, the longer prefix wins, and an Ap
 
 A shell command with `;`, `&`, `|`, `$`, a backtick, a parenthesis, `<`, `>`, or a line break is a form a prefix cannot judge. A file path with a `..` component, or an absolute/relative form unlike an Approval rule's prefix, is another.
 
-A form a prefix cannot judge asks when the Bot and User have any Approval rule for that tool. With no Approval rule for that tool, the action runs. Such an Approval names no rule: its `rule` field is empty, its `ambiguous` field is true, and its Always allow removes no Ask rule.
+A form a prefix cannot judge asks when the Bot and User have an Ask rule for that tool. An Allow rule alone never makes the action ask. With no Ask rule for that tool, the action runs.
+
+Such an Approval names no rule: its `rule` field is empty, its `ambiguous` field is true, and its Always allow removes no Ask rule.
 
 On a Computer, an Always allow writes an Allow rule from the action itself: the command's first word when the action has a command, or the path's parent directory when it has a path. A relative path at the Workspace root writes `.`.
 
@@ -284,11 +302,13 @@ Neha removes the Ask rule the approval named when the new Allow rule covers it. 
 
 The approval records the Computer when the action runs on one, otherwise the MCP server, and the call's index. An Allow resumes the run from the record: the step's reply and finished actions replay, the waiting action keeps its recorded id, and no action runs twice. The resumed step binds the answer to that call by index.
 
-A Deny fails the run, and the Bot says why.
+A Deny rejects that one action and does not end the Run. The resumed step records the call as not run with the result "The user denied this action. Do not retry the exact same action; continue without it or explain to the user.", and the Model continues.
+
+A later call in the same Run that repeats the denied action is refused before a card is written. A denied Watcher check ends that check without a Message.
 
 A Run that waits for an approval keeps no place in the Bot's queue, so Runs already queued behind it go on. A Message sent while it waits queues a new Run without ending the waiting Run, unless an authorized Group User answers it.
 
-A Space restart keeps an undecided approval waiting, resumes an allowed one, and fails a denied one.
+A Space restart keeps an undecided approval waiting, and resumes an allowed or denied one from the recorded answer.
 
 An unattended Approval's expiry is recorded with `expired` as the call's result. A replay returns that result, and the Run continues.
 
@@ -304,7 +324,7 @@ In a Group, the Acting User's Messages are instructions. The target Bot's own ol
 
 A skill that the Bot's owner enabled is an instruction. A skill adds no authority, and a script it carries runs only as one of the Bot's actions. A skill the Bot wrote itself becomes an instruction only when its owner approves it.
 
-A skill's script runs as the `run_skill_script` action, whose approval names the skill and the script. Its first run for the Bot and the Acting User waits for an Allow, and an Always allow covers that script alone.
+A skill's script runs as the `run_skill_script` action, whose approval names the skill and the script. On a Local Computer its first run for the Acting User and that script waits for an Allow; a Hosted Computer asks only for an Ask rule. An Always allow covers that script alone.
 
 ## Memory and context
 

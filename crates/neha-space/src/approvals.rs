@@ -295,13 +295,22 @@ pub(crate) fn decisive_rule(rules: &[RuleView]) -> Option<Decision> {
 /// second command cannot be judged by a prefix: an ask rule must not be
 /// bypassed with `echo hi; rm x`. A file path with a `..` component or one
 /// whose absolute/relative form differs from a rule's prefix is the same.
+///
+/// Only an ask rule can be bypassed. An Allow rule states that the action runs,
+/// so an action whose form a prefix cannot judge still runs when no ask rule is
+/// there to be defeated: an Allow rule never makes the Space stricter than no
+/// rule at all.
 pub(crate) fn ambiguous_rule_at(
     call: &LoopCall,
     rules: &[RuleView],
     cwd: Option<&str>,
     style: PathStyle,
 ) -> bool {
-    if rules.is_empty() {
+    let ask_rules: Vec<&RuleView> = rules
+        .iter()
+        .filter(|rule| rule.effect == RuleEffect::Ask)
+        .collect();
+    if ask_rules.is_empty() {
         return false;
     }
     match call.tool.as_str() {
@@ -316,7 +325,7 @@ pub(crate) fn ambiguous_rule_at(
             .arguments
             .get("path")
             .and_then(Value::as_str)
-            .is_some_and(|path| ambiguous_path_at_for(path, rules, cwd, style)),
+            .is_some_and(|path| ambiguous_path_at_for(path, &ask_rules, cwd, style)),
         _ => false,
     }
 }
@@ -334,12 +343,16 @@ fn ambiguous_shell(command: &str) -> bool {
 /// Returns whether a path is ambiguous for the rules that exist.
 #[cfg(test)]
 pub(crate) fn ambiguous_path(path: &str, rules: &[RuleView]) -> bool {
-    ambiguous_path_at_for(path, rules, None, PathStyle::Posix)
+    let asks: Vec<&RuleView> = rules
+        .iter()
+        .filter(|rule| rule.effect == RuleEffect::Ask)
+        .collect();
+    ambiguous_path_at_for(path, &asks, None, PathStyle::Posix)
 }
 
 pub(crate) fn ambiguous_path_at_for(
     path: &str,
-    rules: &[RuleView],
+    rules: &[&RuleView],
     cwd: Option<&str>,
     style: PathStyle,
 ) -> bool {
@@ -379,7 +392,11 @@ fn has_ambiguous_component(path: &str, style: PathStyle) -> bool {
 
 #[cfg(test)]
 pub(crate) fn ambiguous_path_at(path: &str, rules: &[RuleView], cwd: Option<&str>) -> bool {
-    ambiguous_path_at_for(path, rules, cwd, PathStyle::Posix)
+    let asks: Vec<&RuleView> = rules
+        .iter()
+        .filter(|rule| rule.effect == RuleEffect::Ask)
+        .collect();
+    ambiguous_path_at_for(path, &asks, cwd, PathStyle::Posix)
 }
 
 /// What an "Always allow" would cover, as the tests read it.
@@ -462,6 +479,175 @@ pub(crate) fn cautions(tool: &str) -> Vec<Caution> {
         | neha_loop::tools::RUN_SKILL_SCRIPT => vec![Caution::NotUndoable],
         _ => Vec::new(),
     }
+}
+
+/// The verbs that name an action changing something outside the reader.
+const WRITE_VERBS: [&str; 83] = [
+    "accept",
+    "add",
+    "append",
+    "apply",
+    "approve",
+    "archive",
+    "assign",
+    "buy",
+    "cancel",
+    "charge",
+    "checkout",
+    "clear",
+    "close",
+    "comment",
+    "commit",
+    "copy",
+    "create",
+    "delete",
+    "deploy",
+    "disable",
+    "disconnect",
+    "dismiss",
+    "drop",
+    "edit",
+    "enable",
+    "exec",
+    "execute",
+    "export",
+    "forward",
+    "grant",
+    "import",
+    "insert",
+    "install",
+    "invite",
+    "invoke",
+    "kill",
+    "launch",
+    "link",
+    "mark",
+    "merge",
+    "modify",
+    "move",
+    "mutate",
+    "open",
+    "patch",
+    "pay",
+    "post",
+    "publish",
+    "purchase",
+    "purge",
+    "push",
+    "put",
+    "register",
+    "reject",
+    "remove",
+    "rename",
+    "replace",
+    "reply",
+    "reset",
+    "restore",
+    "revoke",
+    "run",
+    "save",
+    "schedule",
+    "send",
+    "set",
+    "share",
+    "start",
+    "stop",
+    "submit",
+    "subscribe",
+    "sync",
+    "transfer",
+    "trigger",
+    "unassign",
+    "undo",
+    "uninstall",
+    "unlink",
+    "unsubscribe",
+    "update",
+    "upload",
+    "upsert",
+    "write",
+];
+
+/// The verbs that name an action reading without changing anything.
+const READ_VERBS: [&str; 23] = [
+    "check", "count", "describe", "diff", "explain", "fetch", "find", "get", "inspect", "list",
+    "lookup", "preview", "query", "read", "resolve", "search", "show", "stat", "status", "summary",
+    "validate", "verify", "view",
+];
+
+/// Returns whether a server's tool reads without changing anything.
+///
+/// The declaration is the server's promise, so it is read on both sides: a
+/// destructive or explicitly non-read-only tool is a write whatever its name
+/// says, and a write verb in the name is a write whatever the server claims.
+/// Only after both vetoes does `readOnlyHint: true` or a read verb make the
+/// tool read-only; an unknown name is a write, the cautious reading.
+pub(crate) fn mcp_tool_is_read_only(
+    tool_name: &str,
+    read_only_hint: Option<bool>,
+    destructive_hint: bool,
+) -> bool {
+    if destructive_hint || read_only_hint == Some(false) {
+        return false;
+    }
+    let tokens = tool_name_tokens(tool_name);
+    if tokens
+        .iter()
+        .any(|token| WRITE_VERBS.contains(&token.as_str()))
+    {
+        return false;
+    }
+    // A composite name joins two actions, and a prefix cannot judge the
+    // second: `get_or_create` reads and writes.
+    let composite = tokens.iter().enumerate().any(|(index, token)| {
+        matches!(token.as_str(), "and" | "or" | "then") && index > 0 && index + 1 < tokens.len()
+    });
+    if composite {
+        return false;
+    }
+    if read_only_hint == Some(true) {
+        return true;
+    }
+    tokens
+        .iter()
+        .any(|token| READ_VERBS.contains(&token.as_str()))
+}
+
+/// Splits a tool name into lowercase words.
+///
+/// `_`, `-`, `.`, `:`, `/`, and whitespace separate words, and a camelCase
+/// boundary separates them too: `getIssueDetails` is `get`, `issue`, and
+/// `details`, while an acronym keeps its own word (`API-post-page`).
+fn tool_name_tokens(name: &str) -> Vec<String> {
+    let characters: Vec<char> = name.chars().collect();
+    let mut tokens = Vec::new();
+    let mut current = String::new();
+    for (index, character) in characters.iter().copied().enumerate() {
+        if !character.is_ascii_alphanumeric() {
+            if !current.is_empty() {
+                tokens.push(std::mem::take(&mut current));
+            }
+            continue;
+        }
+        let boundary = character.is_ascii_uppercase()
+            && !current.is_empty()
+            && characters.get(index - 1).is_some_and(|previous| {
+                previous.is_ascii_lowercase()
+                    || previous.is_ascii_digit()
+                    || (previous.is_ascii_uppercase()
+                        && characters
+                            .get(index + 1)
+                            .is_some_and(|next| next.is_ascii_lowercase()))
+            });
+        if boundary {
+            tokens.push(std::mem::take(&mut current));
+        }
+        current.push(character.to_ascii_lowercase());
+    }
+    if !current.is_empty() {
+        tokens.push(current);
+    }
+    tokens
 }
 
 /// The skill and script a `run_skill_script` call names.
@@ -885,10 +1071,20 @@ mod tests {
     use neha::id::Id;
     use neha::record::RuleEffect;
     use neha::seq::Seq;
+    use neha_loop::RecordedCall as LoopCall;
+    use serde_json::json;
 
     use crate::state::RuleView;
 
-    use super::{DerivedRule, rule_covers};
+    use super::{DerivedRule, ambiguous_rule_at, mcp_tool_is_read_only, rule_covers};
+
+    fn call(tool: &str, arguments: serde_json::Value) -> LoopCall {
+        LoopCall {
+            tool: tool.to_owned(),
+            arguments,
+            ..LoopCall::default()
+        }
+    }
 
     fn ask(tool: &str, command_prefix: Option<&str>, path_prefix: Option<&str>) -> RuleView {
         RuleView {
@@ -1102,5 +1298,152 @@ mod tests {
         let mut other = ask("search", None, None);
         other.server = Some(Id::new());
         assert!(!rule_covers(&derived, &other));
+    }
+
+    #[test]
+    fn an_mcp_tool_name_is_read_only_only_when_nothing_names_a_write() {
+        // The three naming styles the official plugins use.
+        for name in [
+            "list_issues",
+            "get_issue",
+            "search_documentation",
+            "notion-search",
+            "notion-fetch",
+            "resolve-library-id",
+            "files.read",
+            "getIssueDetails",
+            "API-get-page",
+            "query-docs",
+        ] {
+            assert!(mcp_tool_is_read_only(name, None, false), "{name}");
+        }
+        for name in [
+            "create_issue",
+            "update_issue",
+            "API-post-page",
+            "API-patch-page",
+            "API-delete-page",
+            "createPullRequest",
+            "sendMessage",
+            "notion-create-pages",
+        ] {
+            assert!(!mcp_tool_is_read_only(name, None, false), "{name}");
+        }
+        // An unknown name declares nothing, so it is a write.
+        assert!(!mcp_tool_is_read_only("frobnicate", None, false));
+        assert!(mcp_tool_is_read_only("frobnicate", Some(true), false));
+
+        // The server's declarations are read on both sides.
+        assert!(mcp_tool_is_read_only("wipe", Some(true), false));
+        assert!(!mcp_tool_is_read_only("list_issues", Some(false), false));
+        assert!(!mcp_tool_is_read_only("list_issues", None, true));
+        assert!(!mcp_tool_is_read_only("list_issues", Some(true), true));
+
+        // A write verb vetoes even a declared read-only tool, and a compound
+        // name is a write because a prefix cannot judge its second action.
+        for name in [
+            "delete_all_records",
+            "sendMessage",
+            "get_or_create_issue",
+            "search_and_replace",
+            "list_then_remove",
+        ] {
+            assert!(!mcp_tool_is_read_only(name, Some(true), false), "{name}");
+        }
+    }
+
+    #[test]
+    fn an_allow_rule_never_makes_an_ambiguous_form_ask() {
+        let allow_shell = |prefix: &str| RuleView {
+            effect: RuleEffect::Allow,
+            tool: neha_loop::tools::SHELL.to_owned(),
+            command_prefix: Some(prefix.to_owned()),
+            ..ask(neha_loop::tools::SHELL, None, None)
+        };
+        let command = call(
+            neha_loop::tools::SHELL,
+            json!({"command": "git status && npm test"}),
+        );
+        assert!(
+            !ambiguous_rule_at(
+                &command,
+                std::slice::from_ref(&allow_shell("git")),
+                None,
+                neha::folder::PathStyle::Posix,
+            ),
+            "an Allow rule states the action runs; no ask rule can be bypassed"
+        );
+        let piped = call(
+            neha_loop::tools::SHELL,
+            json!({"command": "cat a | grep b"}),
+        );
+        assert!(!ambiguous_rule_at(
+            &piped,
+            &[allow_shell("cat")],
+            None,
+            neha::folder::PathStyle::Posix,
+        ));
+
+        // The same form asks again as soon as an ask rule exists to defeat.
+        let dangerous = call(
+            neha_loop::tools::SHELL,
+            json!({"command": "git status && rm -rf /"}),
+        );
+        let ask_shell = RuleView {
+            effect: RuleEffect::Ask,
+            tool: neha_loop::tools::SHELL.to_owned(),
+            command_prefix: None,
+            ..ask(neha_loop::tools::SHELL, None, None)
+        };
+        assert!(ambiguous_rule_at(
+            &dangerous,
+            &[allow_shell("git"), ask_shell],
+            None,
+            neha::folder::PathStyle::Posix,
+        ));
+        let ask_rm = RuleView {
+            effect: RuleEffect::Ask,
+            tool: neha_loop::tools::SHELL.to_owned(),
+            command_prefix: Some("rm".to_owned()),
+            ..ask(neha_loop::tools::SHELL, None, None)
+        };
+        assert!(ambiguous_rule_at(
+            &dangerous,
+            std::slice::from_ref(&ask_rm),
+            None,
+            neha::folder::PathStyle::Posix,
+        ));
+    }
+
+    #[test]
+    fn a_windows_non_ascii_path_asks_only_when_an_ask_rule_exists() {
+        let allow = RuleView {
+            effect: RuleEffect::Allow,
+            tool: neha_loop::tools::WRITE_FILE.to_owned(),
+            path_prefix: Some("docs".to_owned()),
+            ..ask(neha_loop::tools::WRITE_FILE, None, None)
+        };
+        let report = call(neha_loop::tools::WRITE_FILE, json!({"path": "报告.md"}));
+        assert!(
+            !ambiguous_rule_at(
+                &report,
+                std::slice::from_ref(&allow),
+                None,
+                neha::folder::PathStyle::Windows,
+            ),
+            "only an Allow rule is no rule an ambiguous form could circumvent"
+        );
+        let ask_write = RuleView {
+            effect: RuleEffect::Ask,
+            tool: neha_loop::tools::WRITE_FILE.to_owned(),
+            path_prefix: None,
+            ..ask(neha_loop::tools::WRITE_FILE, None, None)
+        };
+        assert!(ambiguous_rule_at(
+            &report,
+            &[allow, ask_write],
+            None,
+            neha::folder::PathStyle::Windows,
+        ));
     }
 }

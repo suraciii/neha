@@ -117,7 +117,7 @@ The Acting User sees the action, a redacted summary, and the cautions the Space 
 
 Other members see a read-only card with the Bot, tool, cautions, and the User the Approval waits for. They see no action arguments, command summary, directory, or working directory, and they get no answer controls.
 
-An Allow in a Group covers one action. A Group Approval offers no **Always allow** and creates no lasting Approval rule. Give a lasting Approval rule in a Chat instead. [Approvals](approvals.md#answer-in-the-chat) covers the answers.
+An Allow in a Group covers one action. A Group Approval offers no **Always allow** and creates no lasting Approval rule. Give a lasting Approval rule in a Chat instead. A Deny rejects that one action and the Run continues. [Approvals](approvals.md#answer-in-the-chat) covers the answers.
 
 ## Remove a member
 

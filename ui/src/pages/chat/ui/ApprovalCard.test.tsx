@@ -394,8 +394,35 @@ describe("ApprovalCard", () => {
     expect(allowed.container.querySelector(".approval__actions")).toBeNull();
 
     const denied = card({ ...firstUse, decided: false });
-    expect(element(denied.container, ".approval__outcome").textContent).toBe("Action denied");
+    expect(element(denied.container, ".approval__outcome").textContent).toBe(
+      "Action denied; the Bot continues",
+    );
     expect(denied.container.querySelector(".approval__actions")).toBeNull();
+  });
+
+  it("offers the owner a lasting answer for every Bot on the Computer", () => {
+    const owner = card({
+      ...firstUse,
+      lasting_scope: { local_computer: { computer: "c1" } },
+      lasting_scope_display: { local_computer: { computer: "c1" } },
+    });
+    expect(element(owner.container, ".approval__scope").textContent).toBe(
+      "Always allow covers: every Bot of yours on this Local Computer",
+    );
+    expect(buttons(owner.container).map((button) => button.textContent)).toEqual([
+      "Allow once",
+      "Always allow",
+      "Deny",
+    ]);
+
+    // A record written before the owner-wide answer states no scope, so the
+    // page must not derive one from the action.
+    const legacy = card({ ...firstUse });
+    expect(legacy.container.querySelector(".approval__scope")).toBeNull();
+    expect(buttons(legacy.container).map((button) => button.textContent)).toEqual([
+      "Allow once",
+      "Deny",
+    ]);
   });
 
   it("shows an offer that ended as expired and takes no answer", () => {

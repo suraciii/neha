@@ -12,6 +12,7 @@ async fn a_denied_approval_cannot_last() {
             tool("shell", json!({"command": "true"})),
             text("first"),
             tool("shell", json!({"command": "printf hi"})),
+            text("second done"),
         ],
     )
     .await;
@@ -62,7 +63,8 @@ async fn a_denied_approval_cannot_last() {
     decide_approval(&mut local.socket, approval, false, false).await;
     assert_eq!(
         wait_run(&mut local.socket, second).await["status"],
-        "failed"
+        "succeeded",
+        "a denial rejects the action and the Run continues"
     );
 
     local.device.close(None).await.unwrap();
@@ -253,7 +255,9 @@ async fn an_approval_card_escapes_control_characters_and_keeps_long_commands() {
             tool("shell", json!({"command": "printf hi"})),
             text("first"),
             tool("shell", json!({"command": evil})),
+            text("second done"),
             tool("read_file", json!({"path": "logs/a.txt"})),
+            text("third done"),
         ],
     )
     .await;
@@ -311,7 +315,8 @@ async fn an_approval_card_escapes_control_characters_and_keeps_long_commands() {
     decide_approval(&mut local.socket, approval_id, false, false).await;
     assert_eq!(
         wait_run(&mut local.socket, second).await["status"],
-        "failed"
+        "succeeded",
+        "a denial rejects the action and the Run continues"
     );
 
     command(
@@ -336,7 +341,10 @@ async fn an_approval_card_escapes_control_characters_and_keeps_long_commands() {
     assert_eq!(approval["cautions"], json!([]));
     let approval_id: Id = serde_json::from_value(approval["approval"].clone()).unwrap();
     decide_approval(&mut local.socket, approval_id, false, false).await;
-    assert_eq!(wait_run(&mut local.socket, third).await["status"], "failed");
+    assert_eq!(
+        wait_run(&mut local.socket, third).await["status"],
+        "succeeded"
+    );
 
     local.device.close(None).await.unwrap();
     local.provider_task.abort();

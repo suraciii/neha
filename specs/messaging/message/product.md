@@ -60,7 +60,7 @@ When an Approval rule asks and the action can make a lasting Approval rule, the 
 
 The client words that range in the reader's language. The recorded prefix, path, server name, or folder keeps the spelling the Space gave it.
 
-It offers Allow once, Always allow, and Deny. The first use of a Local Computer shows no Always allow.
+It offers Allow once, Always allow, and Deny. The first use of a Local Computer offers Always allow only to the machine's owner.
 
 An Approval in a Group offers Allow once and Deny to every User with `Post` or `Manage`. Every Group reader sees the same action details; Read-only Users receive no answer controls.
 

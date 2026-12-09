@@ -89,388 +89,69 @@ async fn a_process_local_hosted_computer_is_not_offered_the_screen_tools() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_first_screen_action_asks_before_it_runs() {
+async fn a_hosted_screen_action_runs_without_a_first_use_card() {
     let (_dir, running, invite, tokens, supervisor_task) = worker_running().await;
     let mut socket = admin_socket(&running, &invite).await;
     let (base, provider_task) =
         scripted_provider(vec![tool("screenshot", json!({})), text("done")]).await;
-    let (_bot, chat, device) = worker_bot(&mut socket, &running, &tokens, base, true).await;
+    let (_bot, chat, mut device) = worker_bot(&mut socket, &running, &tokens, base, true).await;
+
+    let run = run_of(&submit(&mut socket, chat, "look at the screen", None).await);
+    // The isolated Hosted sandbox runs the screenshot without a consent card.
+    answer_screen_picture(&mut device).await;
+    assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
+    assert!(
+        requested_approvals(&running, run).await.is_empty(),
+        "a Hosted screen action never asks its first use"
+    );
+    let actions = started_actions(&running, run).await;
+    assert_eq!(actions.len(), 1);
+    assert_eq!(actions[0].data["tool"], json!("screenshot"));
+
+    finish_worker(&mut socket, device, provider_task, supervisor_task, running).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_explicit_ask_rule_still_asks_for_a_screen_tool() {
+    let (_dir, running, invite, tokens, supervisor_task) = worker_running().await;
+    let mut socket = admin_socket(&running, &invite).await;
+    let (base, provider_task) =
+        scripted_provider(vec![tool("screenshot", json!({})), text("done")]).await;
+    let (bot, chat, device) = worker_bot(&mut socket, &running, &tokens, base, true).await;
+    // The command surface refuses a screen rule; a record written before that
+    // refusal can hold one, and it tightens the sandbox again.
+    seed_rule_with(&running, bot, "screenshot", neha::record::RuleEffect::Ask).await;
 
     let run = run_of(&submit(&mut socket, chat, "look at the screen", None).await);
     wait_status(&mut socket, run, "waiting").await;
     let approval = approval_for_run(&mut socket, run).await;
-    assert_eq!(approval["reason"], "first_screen_use");
+    assert_eq!(approval["reason"], "rule", "{approval}");
     assert_eq!(approval["tool"], "screenshot");
-    assert_eq!(
-        approval["lasting_scope"],
-        serde_json::json!({ "screen": {} }),
-        "the card says what Always allow would cover: {approval}"
-    );
     assert!(
         started_actions(&running, run).await.is_empty(),
         "no screen action reaches the Computer before the answer"
     );
 
+    // A denial rejects this one action; the Run continues without it.
     let approval_id: Id = serde_json::from_value(approval["approval"].clone()).unwrap();
     decide_approval(&mut socket, approval_id, false, false).await;
-    assert_eq!(wait_run(&mut socket, run).await["status"], "failed");
+    assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
+    assert_eq!(
+        last_message(&mut socket, chat).await["text"],
+        "done",
+        "the Model sees the denial and continues"
+    );
     assert!(
         started_actions(&running, run).await.is_empty(),
         "a denied screen action never runs"
     );
-
-    finish_worker(&mut socket, device, provider_task, supervisor_task, running).await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn an_allow_covers_every_later_screen_action_of_the_run() {
-    let (_dir, running, invite, tokens, supervisor_task) = worker_running().await;
-    let mut socket = admin_socket(&running, &invite).await;
-    let (base, provider_task) = scripted_provider(vec![
-        tool("screenshot", json!({})),
-        tool("left_click", json!({"x": 10, "y": 20})),
-        text("done"),
-    ])
-    .await;
-    let (_bot, chat, mut device) = worker_bot(&mut socket, &running, &tokens, base, true).await;
-
-    let run = run_of(&submit(&mut socket, chat, "click it", None).await);
-    let approval = approval_for_run(&mut socket, run).await;
-    let approval_id: Id = serde_json::from_value(approval["approval"].clone()).unwrap();
-    decide_approval(&mut socket, approval_id, true, false).await;
-
-    // The resumed run executes the recorded screenshot, then the click.
-    let screenshot = answer_screen_text(&mut device, "screenshot 1280x800 (4 bytes)").await;
-    assert!(
-        matches!(screenshot, WireAction::Screen { .. }),
-        "the Computer receives the screenshot the Model asked for"
-    );
-    answer_screen_text(&mut device, "done").await;
-    assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
-    let actions = started_actions(&running, run).await;
-    let tools: Vec<&str> = actions
-        .iter()
-        .map(|event| event.data["tool"].as_str().unwrap_or_default())
-        .collect();
-    assert_eq!(tools, ["screenshot", "left_click"], "{tools:?}");
     assert_eq!(
         requested_approvals(&running, run).await.len(),
         1,
-        "the allow covers the run's later screen actions"
+        "the explicit Ask rule asks once for the denied call"
     );
 
     finish_worker(&mut socket, device, provider_task, supervisor_task, running).await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_screen_consent_covers_only_the_run_it_was_given_in() {
-    let (_dir, running, invite, tokens, supervisor_task) = worker_running().await;
-    let mut socket = admin_socket(&running, &invite).await;
-    let (base, provider_task) = scripted_provider(vec![
-        tool("screenshot", json!({})),
-        text("first"),
-        tool("screenshot", json!({})),
-        text("second"),
-    ])
-    .await;
-    let (_bot, chat, mut device) = worker_bot(&mut socket, &running, &tokens, base, true).await;
-
-    let first = run_of(&submit(&mut socket, chat, "look at the screen", None).await);
-    let approval = approval_for_run(&mut socket, first).await;
-    let approval_id: Id = serde_json::from_value(approval["approval"].clone()).unwrap();
-    decide_approval(&mut socket, approval_id, true, false).await;
-    answer_screen_picture(&mut device).await;
-    assert_eq!(wait_run(&mut socket, first).await["status"], "succeeded");
-    assert_eq!(requested_approvals(&running, first).await.len(), 1);
-
-    // The next run is another consent question: the run's allow does not
-    // outlive its run.
-    let second = run_of(&submit(&mut socket, chat, "look again", None).await);
-    wait_status(&mut socket, second, "waiting").await;
-    let approval = approval_for_run(&mut socket, second).await;
-    assert_eq!(approval["reason"], "first_screen_use");
-    assert_eq!(approval["tool"], "screenshot");
-    assert!(
-        started_actions(&running, second).await.is_empty(),
-        "the second run's screen action waits for its own answer"
-    );
-    let approval_id: Id = serde_json::from_value(approval["approval"].clone()).unwrap();
-    decide_approval(&mut socket, approval_id, false, false).await;
-    assert_eq!(wait_run(&mut socket, second).await["status"], "failed");
-
-    finish_worker(&mut socket, device, provider_task, supervisor_task, running).await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_lasting_answer_covers_the_screen_tools_for_later_runs() {
-    let (_dir, running, invite, tokens, supervisor_task) = worker_running().await;
-    let mut socket = admin_socket(&running, &invite).await;
-    let (base, provider_task) = scripted_provider(vec![
-        tool("screenshot", json!({})),
-        text("first"),
-        tool("left_click", json!({"x": 1, "y": 2})),
-        text("second"),
-        tool("screenshot", json!({})),
-        text("third"),
-    ])
-    .await;
-    let (bot, chat, mut device) = worker_bot(&mut socket, &running, &tokens, base, true).await;
-
-    let first = run_of(&submit(&mut socket, chat, "look at the screen", None).await);
-    let approval = approval_for_run(&mut socket, first).await;
-    let approval_id: Id = serde_json::from_value(approval["approval"].clone()).unwrap();
-    decide_approval(&mut socket, approval_id, true, true).await;
-    answer_screen_picture(&mut device).await;
-    assert_eq!(wait_run(&mut socket, first).await["status"], "succeeded");
-
-    let rules = approvals_of(&mut socket, bot).await;
-    let screen_rules: Vec<&Value> = rules
-        .iter()
-        .filter(|rule| {
-            rule["tool"]
-                .as_str()
-                .is_some_and(neha_loop::tools::is_screen)
-        })
-        .collect();
-    assert_eq!(
-        screen_rules.len(),
-        neha_loop::tools::SCREEN_NAMES.len(),
-        "a lasting answer covers every screen tool: {rules:?}"
-    );
-    for rule in &screen_rules {
-        assert_eq!(rule["effect"], "allow", "{rule}");
-        assert_eq!(
-            rule["screen"], true,
-            "a screen rule is told apart from a rule that merely shares a tool name: {rule}"
-        );
-    }
-
-    let second = run_of(&submit(&mut socket, chat, "click it", None).await);
-    let click = answer_screen_text(&mut device, "done").await;
-    assert!(
-        matches!(click, WireAction::Screen { .. }),
-        "the lasting allow runs the next run's screen action without a card"
-    );
-    assert_eq!(wait_run(&mut socket, second).await["status"], "succeeded");
-    assert!(
-        requested_approvals(&running, second).await.is_empty(),
-        "a lasting allow asks nothing in a later run"
-    );
-    assert_eq!(
-        started_actions(&running, second).await.len(),
-        1,
-        "one screen action ran"
-    );
-
-    // Removing the lasting rules makes the next run ask again.
-    for rule in &screen_rules {
-        let rule: Id = serde_json::from_value(rule["rule"].clone()).unwrap();
-        command(&mut socket, Id::new(), CommandCall::RuleRemove { rule }).await;
-    }
-    let third = run_of(&submit(&mut socket, chat, "look once more", None).await);
-    wait_status(&mut socket, third, "waiting").await;
-    let approval = approval_for_run(&mut socket, third).await;
-    assert_eq!(
-        approval["reason"], "first_screen_use",
-        "with no lasting rule the run asks again: {approval}"
-    );
-    let approval_id: Id = serde_json::from_value(approval["approval"].clone()).unwrap();
-    decide_approval(&mut socket, approval_id, false, false).await;
-    assert_eq!(wait_run(&mut socket, third).await["status"], "failed");
-
-    finish_worker(&mut socket, device, provider_task, supervisor_task, running).await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn two_first_screen_consents_share_one_rule_per_screen_tool() {
-    let (_dir, running, invite, tokens, supervisor_task) = worker_running().await;
-    let mut socket = admin_socket(&running, &invite).await;
-    let (base, provider_task) = scripted_provider(vec![
-        tool("screenshot", json!({})),
-        text("first"),
-        tool("screenshot", json!({})),
-        text("second"),
-    ])
-    .await;
-    let (bot, chat, mut device) = worker_bot(&mut socket, &running, &tokens, base, true).await;
-
-    // The first use asks once for the run, and its Always allow covers the
-    // whole screen family.
-    let first = run_of(&submit(&mut socket, chat, "look once", None).await);
-    let first_card = approval_for_run(&mut socket, first).await;
-    assert_eq!(first_card["reason"], "first_screen_use");
-    let first_id: Id = serde_json::from_value(first_card["approval"].clone()).unwrap();
-    decide_approval(&mut socket, first_id, true, true).await;
-    answer_screen_picture(&mut device).await;
-    assert_eq!(wait_run(&mut socket, first).await["status"], "succeeded");
-    let rules = approvals_of(&mut socket, bot).await;
-    let screen_rules: Vec<Value> = rules
-        .iter()
-        .filter(|rule| {
-            rule["tool"]
-                .as_str()
-                .is_some_and(neha_loop::tools::is_screen)
-        })
-        .cloned()
-        .collect();
-    assert_eq!(
-        screen_rules.len(),
-        neha_loop::tools::SCREEN_NAMES.len(),
-        "one consent covers one rule per screen tool: {rules:?}"
-    );
-    let left_click = screen_rules
-        .iter()
-        .find(|rule| rule["tool"] == json!("left_click"))
-        .expect("the left_click rule")
-        .clone();
-    let left_click_rule: Id = serde_json::from_value(left_click["rule"].clone()).unwrap();
-
-    // Removing one tool's rule makes that tool's next use ask again; the
-    // second Always allow reuses the rule the first answer wrote for every
-    // other tool rather than duplicating it.
-    let screenshot: Id = serde_json::from_value(
-        screen_rules
-            .iter()
-            .find(|rule| rule["tool"] == json!("screenshot"))
-            .expect("the screenshot rule")["rule"]
-            .clone(),
-    )
-    .unwrap();
-    command(
-        &mut socket,
-        Id::new(),
-        CommandCall::RuleRemove { rule: screenshot },
-    )
-    .await;
-    let second = run_of(&submit(&mut socket, chat, "look again", None).await);
-    let second_card = approval_for_run(&mut socket, second).await;
-    assert_eq!(
-        second_card["reason"], "first_screen_use",
-        "the tool whose rule was removed asks again: {second_card}"
-    );
-    let second_id: Id = serde_json::from_value(second_card["approval"].clone()).unwrap();
-    let second_decision = decide_approval(&mut socket, second_id, true, true).await;
-    let named = second_decision["rules"]
-        .as_array()
-        .expect("the answer names the rules it keeps");
-    assert_eq!(
-        named.len(),
-        neha_loop::tools::SCREEN_NAMES.len(),
-        "the second answer names the whole family: {second_decision}"
-    );
-    assert!(
-        named.iter().any(|rule| rule == &json!(left_click_rule)),
-        "the second answer reuses the first answer's rule: {second_decision}"
-    );
-    answer_screen_picture(&mut device).await;
-    assert_eq!(wait_run(&mut socket, second).await["status"], "succeeded");
-
-    // The record still holds one consent per screen tool, the reused rule
-    // included.
-    let rules = approvals_of(&mut socket, bot).await;
-    let screen_rules: Vec<&Value> = rules
-        .iter()
-        .filter(|rule| {
-            rule["tool"]
-                .as_str()
-                .is_some_and(neha_loop::tools::is_screen)
-        })
-        .collect();
-    assert_eq!(
-        screen_rules.len(),
-        neha_loop::tools::SCREEN_NAMES.len(),
-        "two answers leave one consent per screen tool: {rules:?}"
-    );
-    let screenshot_rules = screen_rules
-        .iter()
-        .filter(|rule| rule["tool"] == json!("screenshot"))
-        .count();
-    assert_eq!(
-        screenshot_rules, 1,
-        "the removed rule came back once: {rules:?}"
-    );
-
-    finish_worker(&mut socket, device, provider_task, supervisor_task, running).await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_non_screen_allow_does_not_cover_a_screen_action() {
-    let (_dir, running, invite, tokens, supervisor_task) = worker_running().await;
-    let mut socket = admin_socket(&running, &invite).await;
-    let (base, provider_task) = scripted_provider(vec![
-        tool("shell", json!({"command": "true"})),
-        text("first"),
-        tool("screenshot", json!({})),
-        text("second"),
-    ])
-    .await;
-    let (bot, chat, mut device) = worker_bot(&mut socket, &running, &tokens, base, true).await;
-    // A Hosted Computer refuses a rule command about a Computer action; the
-    // record can still hold one from a Bot that used to live on a Local
-    // Computer. It allows the shell and is no screen consent.
-    seed_rule(&running, bot, "shell").await;
-
-    // A shell rule allows the shell: it is no screen consent.
-    let first = run_of(&submit(&mut socket, chat, "run true", None).await);
-    answer_next_action(&mut device, "done").await;
-    assert_eq!(wait_run(&mut socket, first).await["status"], "succeeded");
-    assert!(
-        requested_approvals(&running, first).await.is_empty(),
-        "the shell rule covers the shell action"
-    );
-
-    let second = run_of(&submit(&mut socket, chat, "look at the screen", None).await);
-    wait_status(&mut socket, second, "waiting").await;
-    let approval = approval_for_run(&mut socket, second).await;
-    assert_eq!(
-        approval["reason"], "first_screen_use",
-        "an ordinary Allow is no screen consent: {approval}"
-    );
-    assert!(
-        started_actions(&running, second).await.is_empty(),
-        "the screen action waits even with a same-tool rule absent"
-    );
-    let approval_id: Id = serde_json::from_value(approval["approval"].clone()).unwrap();
-    decide_approval(&mut socket, approval_id, false, false).await;
-    assert_eq!(wait_run(&mut socket, second).await["status"], "failed");
-
-    finish_worker(&mut socket, device, provider_task, supervisor_task, running).await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_same_named_rule_from_another_surface_is_no_screen_consent() {
-    let (_dir, running, invite, tokens, supervisor_task) = worker_running().await;
-    let mut socket = admin_socket(&running, &invite).await;
-    let (base, provider_task) =
-        scripted_provider(vec![tool("screenshot", json!({})), text("done")]).await;
-    let (bot, chat, _device) = worker_bot(&mut socket, &running, &tokens, base, true).await;
-    // A record can hold an Allow rule for a server's tool named `screenshot`.
-    // It shares the name but is no screen consent and covers no screen action.
-    seed_rule(&running, bot, "screenshot").await;
-
-    let run = run_of(&submit(&mut socket, chat, "look at the screen", None).await);
-    wait_status(&mut socket, run, "waiting").await;
-    let approval = approval_for_run(&mut socket, run).await;
-    assert_eq!(
-        approval["reason"], "first_screen_use",
-        "a same-named rule neither answers nor suppresses the first card: {approval}"
-    );
-    assert!(
-        started_actions(&running, run).await.is_empty(),
-        "the rule does not allow the action"
-    );
-    let approval_id: Id = serde_json::from_value(approval["approval"].clone()).unwrap();
-    decide_approval(&mut socket, approval_id, false, false).await;
-    assert_eq!(wait_run(&mut socket, run).await["status"], "failed");
-
-    finish_worker(
-        &mut socket,
-        _device,
-        provider_task,
-        supervisor_task,
-        running,
-    )
-    .await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -482,9 +163,6 @@ async fn a_worker_screenshot_reaches_the_record_as_a_picture() {
     let (_bot, chat, mut device) = worker_bot(&mut socket, &running, &tokens, base, true).await;
 
     let run = run_of(&submit(&mut socket, chat, "look at the screen", None).await);
-    let approval = approval_for_run(&mut socket, run).await;
-    let approval_id: Id = serde_json::from_value(approval["approval"].clone()).unwrap();
-    decide_approval(&mut socket, approval_id, true, false).await;
     let action = answer_screen_picture(&mut device).await;
     assert!(matches!(action, WireAction::Screen { .. }));
 
@@ -619,8 +297,9 @@ async fn a_text_only_model_never_reads_a_replayed_picture() {
     let (bot, chat, computer) = hosted_bot(&mut socket).await;
     let mut device = connect_worker(&running, &tokens, computer).await;
     wait_online(&mut socket, computer).await;
-    // The script's first run asks, so the second step waits after the
-    // screenshot ran and the Model can change before the resume.
+    // An explicit Ask rule makes the script's first run wait, so the second
+    // step waits after the screenshot ran and the Model can change before the
+    // resume.
     let added = command(
         &mut socket,
         Id::new(),
@@ -639,16 +318,13 @@ async fn a_text_only_model_never_reads_a_replayed_picture() {
     )
     .await;
 
+    seed_script_rule(&running, bot, skill, "hello.sh").await;
     let run = run_of(&submit(&mut socket, chat, "look around", None).await);
-    let approval = approval_for_run(&mut socket, run).await;
-    assert_eq!(approval["reason"], "first_screen_use", "{approval}");
-    let approval_id: Id = serde_json::from_value(approval["approval"].clone()).unwrap();
-    decide_approval(&mut socket, approval_id, true, false).await;
-    // The resumed run takes the screenshot, then asks the Model for the
-    // script's first run and waits on that card.
+    // The sandbox takes the screenshot, then asks the Model for the script's
+    // first run and waits on the Ask rule's card.
     answer_screen_picture(&mut device).await;
     let script = approval_for_run(&mut socket, run).await;
-    assert_eq!(script["reason"], "first_script_run", "{script}");
+    assert_eq!(script["reason"], "rule", "{script}");
     command(
         &mut socket,
         Id::new(),

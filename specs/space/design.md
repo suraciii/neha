@@ -476,7 +476,7 @@ The send takes the Bot's gate and reads the active Runs before it records the ne
 
 A User's preference, or the send's own override, chooses how the Message behaves while its Bot's Run works. In `steer`, the default, the Message joins the Bot's one working Run for the same Conversation, Thread, and Acting User at its next step.
 
-A Run whose approval was allowed while another Run works is `Running` without being the working Run, so the pump's own working-Run marker, not the status alone, names the steer target. A Message that finds no such target queues a Run behind the Bot's active Runs.
+A Run whose approval was allowed or denied while another Run works is `Running` without being the working Run, so the pump's own working-Run marker, not the status alone, names the steer target. A Message that finds no such target queues a Run behind the Bot's active Runs.
 
 A Working Directory, another Conversation, another Thread, another Acting User, or a Waiting Run queues too.
 

@@ -620,13 +620,19 @@ A row ends with `last used <timestamp> by <bot>` when a Bot used the entry, and 
 
 ## Approvals
 
-`neha approval list` shows the Approvals that wait for the User: their ids, Runs, Bots, tools, reasons, and summaries. A reason is the first use of a Local Computer or of a Screen, the first call of a server's tool, the first run of a Skill's script, an Approval rule, or a folder the owner has not granted.
+`neha approval list` shows the Approvals that wait for the User. Each row names ids, Runs, Bots, tools, reasons, and summaries.
+
+A reason is the first use of a Local Computer, an MCP write the User has not allowed for good, a Skill's first script run, an Approval rule, an ungranted folder, or a Space management write.
+
+A record written before the current policy can still name the first use of a Screen or the first call of a server's tool.
 
 `neha approval show <id>` prints the Action's step, call index, Action, Chat, whether the form was ambiguous, the Ask rule when the Approval names one, and full arguments.
 
-`neha approval allow <id>` or `neha approval deny <id>` answers one; `neha approval allow <id> --always` also makes a lasting Allow rule when the Action can make one. When the Action cannot make a lasting Allow rule, `--always` is refused.
+`neha approval allow <id>` or `neha approval deny <id>` answers one; `neha approval allow <id> --always` also makes a lasting Allow rule when the Action can make one. When the Action cannot make a lasting Allow rule, `--always` is refused. A Deny rejects that one Action and the Run continues without it.
 
 `neha rule list`, `neha rule add`, and `neha rule remove` manage lasting Approval rules. An Approval rule names a built-in Computer tool (`shell`, `read_file`, `write_file`, or `list_files`), a Skill's script, or an MCP server's tool. One that names a Record operation, such as a memory tool or `plan`, or an unknown tool is refused.
+
+A Space management tool MAY be named. An Allow rule about deletion or a Group grant is refused.
 
 An Approval rule naming a tool outside the loop MUST be offered by an MCP server enabled for the Bot and reachable by the Acting User (the named server, when the Approval rule names one). A name no such server lists is refused as unknown, so a misspelling is never recorded.
 

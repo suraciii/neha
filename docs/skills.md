@@ -97,7 +97,7 @@ and replaces them when the Plugin updates.
 
 A Bot runs a script a skill carries with the `run_skill_script` action on its Computer. The Space passes the script's exact bytes to the Computer, which runs them under the same fence as a shell command and returns their output. A fenced Computer mounts the bytes read-only inside its sandbox: no file in the Workspace holds the script, so the file a run executes is the one the Space recorded.
 
-The first run of one skill's script asks for approval, once for each Bot, acting User, skill, and script. Always allow makes a lasting Allow rule for that skill and script alone, so another script of the same skill asks on its first run. The reason on the card is `first_script_run`.
+On a Local Computer, the first run of one skill's script asks for approval, once for each acting User, skill, and script. A Hosted Computer runs an enabled skill's script without asking unless an Ask rule names it. Always allow makes a lasting Allow rule for that skill and script alone, so another script of the same skill asks on its first run. The reason on the card is `first_script_run`.
 
 A pending Approval card records the script's digest. If the script changes before
 the card is answered, the old card cannot run the new script.

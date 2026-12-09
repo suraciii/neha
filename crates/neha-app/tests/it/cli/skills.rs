@@ -69,7 +69,30 @@ async fn a_skill_runs_its_script_after_one_answer() {
     let for_bot = run(&home, &credential, &["skill", "list", "--bot", &bot]);
     assert!(for_bot.contains("weekly-report"), "{for_bot}");
 
-    // The first run of the script asks, whatever Computer runs it.
+    // A Hosted script runs by default; the User's explicit Ask rule is what
+    // asks before its first run here.
+    let asked = run(
+        &home,
+        &credential,
+        &[
+            "rule",
+            "add",
+            "--bot",
+            &bot,
+            "--effect",
+            "ask",
+            "--tool",
+            "run_skill_script",
+            "--skill",
+            "weekly-report",
+            "--script",
+            "collect.sh",
+        ],
+    );
+    assert!(
+        asked.contains("(skill \"weekly-report\", script \"collect.sh\")"),
+        "{asked}"
+    );
     script.call(
         "run_skill_script",
         serde_json::json!({
@@ -86,7 +109,7 @@ async fn a_skill_runs_its_script_after_one_answer() {
     );
     let (run_id, approval) = waiting_run(&sent);
     let listed = run(&home, &credential, &["approval", "list"]);
-    let row = format!("{approval}  {run_id}  {bot}  run_skill_script  first_script_run  ");
+    let row = format!("{approval}  {run_id}  {bot}  run_skill_script  rule  ");
     assert!(
         listed.lines().any(|line| line.starts_with(&row)),
         "the approval names the skill's script run:\n{listed}"

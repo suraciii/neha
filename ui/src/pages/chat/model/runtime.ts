@@ -2492,14 +2492,14 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         return;
       }
       if (approval && run) applyDecision(approval, run, data.allow === true, event.seq);
-      if (run && data.allow === true) setBackgroundStatus(run, "running");
-      // A granted approval lets its Run work again, wherever it runs; a denied
-      // one ends it. Either way the approval no longer waits for the User.
+      if (run) setBackgroundStatus(run, "running");
+      // An answer, allowed or denied, lets its Run work again: a deny rejects
+      // this one action and the Run continues without the User's consent. The
+      // approval no longer waits either way.
       if (run) {
         const owner = runChats.get(run);
         if (owner && !quietRuns.has(run) && !isSubagentRun(run)) {
-          if (data.allow === true) holdChatRun(owner, run, "running");
-          else endRun(owner, run, { failed: true, stopped: false, error: null });
+          holdChatRun(owner, run, "running");
         }
       }
       forgetAttention(setChatState, approval);
@@ -2694,14 +2694,13 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     }
   }
 
-  // Applies a decision the page heard about. A granted approval lets the Run
-  // work again; a denied one is over for this page, and the record finishes it.
+  // Applies a decision the page heard about. Either answer lets the Run work
+  // again: a deny rejects the waiting action alone, and the Run continues.
   function applyDecision(approval: string, run: string, allowed: boolean, seq?: string) {
     answerApproval(setChatState, approval, allowed, seq);
     answerGroupApproval(approval, allowed);
     if (!isFollowing(run)) return;
-    if (allowed) resumeRun(run);
-    else clearFollowed();
+    resumeRun(run);
   }
 
   function applyQuestionEvents() {

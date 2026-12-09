@@ -136,7 +136,7 @@ The runtime enforces these limits, and an action that breaks one returns an erro
 
 - A process-local Hosted Computer's sandbox is not an independent machine image: it has no Screen or browser and shares the Space machine's network.
 - A worker container has a minimal operating system. It has the shell and the tools the worker image installs, not the Space host's system directories; a package the Bot needs must be in the worker image or installed in its Workspace.
-- A Hosted Computer asks only before the first use of its Screen. [Approvals](approvals.md) covers the gate.
+- A Hosted Computer runs its sandbox actions, including screen actions, without asking unless an Ask rule names one. [Approvals](approvals.md) covers the gate.
 - A Local Computer runs the same tools in the Bot's own directory inside its Workspace on that machine. The file tools check write paths. In granted mode the shell runs in a sandbox that allows persistent writes only in the Bot's own directory, the folders its owner granted, and the run's `--cwd` directory; with full access the shell runs directly as the machine's user, with no sandbox. [Computers](computer.md#the-local-computers-workspace-and-the-write-fence) covers the range and [offline behavior](computer.md#while-the-machine-is-offline).
 
 ## Screen tools

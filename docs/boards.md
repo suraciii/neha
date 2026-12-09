@@ -69,4 +69,4 @@ Assigning a ready Task addresses the chosen Bot in the Task's Thread through the
 
 A claimed Task becomes `Blocked` when its Run waits for a person through a Question or Approval. The same Run stays bound while it waits. A User with Group `Post` or `Manage` can answer; a read-only member can read the request but cannot answer it.
 
-An answer or Allow resumes the bound Run. A Deny fails it. Stop clears the binding and returns the Task to `Ready`; Cancel ends the bound Run and cancels the Task.
+An answer or Allow resumes the bound Run. A Deny rejects that one action and the Run continues, so the Task keeps its binding. Stop clears the binding and returns the Task to `Ready`; Cancel ends the bound Run and cancels the Task.
