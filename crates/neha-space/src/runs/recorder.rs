@@ -3518,29 +3518,7 @@ fn management_reviewable(state: &State, acting: Id, call: &LoopCall) -> bool {
         return false;
     }
     // A member change on a Bot someone else owns is theirs to answer.
-    for key in ["bot", "bot_id"] {
-        if let Some(bot) = call
-            .arguments
-            .get(key)
-            .and_then(Value::as_str)
-            .and_then(|bot| bot.parse::<Id>().ok())
-            && state.owned_bot(bot, acting).is_none()
-        {
-            return false;
-        }
-    }
-    if let Some(bots) = call.arguments.get("bots").and_then(Value::as_array) {
-        for bot in bots.iter().filter_map(Value::as_str) {
-            let Some(bot) = bot.parse::<Id>().ok() else {
-                return false;
-            };
-            if state.owned_bot(bot, acting).is_none() {
-                return false;
-            }
-        }
-    }
-
-    true
+    named_bots_owned(state, acting, &call.arguments)
 }
 
 /// The user-facing summary of one Space management Approval.

@@ -244,10 +244,16 @@ pub(crate) async fn starting_taint(
         return true;
     }
     match crate::runs::prompt::load_history_snapshot(store, state, run).await {
-        Ok((snapshot, _state)) => snapshot
-            .messages
-            .iter()
-            .any(|message| message_from_another(message, snapshot.acting)),
+        Ok((snapshot, _state)) => {
+            // A compaction can hold a departed member's text after the
+            // original Messages left the window; without the reader of that
+            // summary, treat any compaction as untrusted.
+            !snapshot.compactions.is_empty()
+                || snapshot
+                    .messages
+                    .iter()
+                    .any(|message| message_from_another(message, snapshot.acting))
+        }
         Err(_) => true,
     }
 }
