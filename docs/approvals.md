@@ -214,7 +214,7 @@ At a terminal, `neha chat send` prints the waiting Question and these commands. 
 
 Settings → Personal → Preferences → Approvals offers two choices. **Standard** is the behavior this guide describes. **Minimal prompts** runs routine actions without asking: an MCP write you have not allowed, the first use of a Local Computer or its apps, and a Local skill's first script run.
 
-Minimal prompts never skips a folder grant or an Ask rule you set. Deleting a Bot, changing its instructions, changing Group permissions, and adding another person to a Group still ask.
+Minimal prompts never skips a folder grant or an Ask rule you set. Deleting a Bot, changing its instructions, changing Group permissions, and adding another person to a Group still ask. A Run nobody started always asks before it manages the Space.
 
 The choice belongs to you and applies to every client. Record it from a terminal instead:
 

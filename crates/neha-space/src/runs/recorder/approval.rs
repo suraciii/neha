@@ -108,6 +108,10 @@ pub(super) fn plan_approval(
         ));
     }
     let explicit_ask = matching.iter().any(|rule| rule.effect == RuleEffect::Ask);
+    // The User's global "minimal prompts" choice skips the routine first-use
+    // cards. A write-fence Grant, an explicit Ask rule, or an ambiguous form
+    // stays a card: those are boundaries the mode never removes.
+    let never_ask = state.approval_mode(log.acting) == neha::record::ApprovalMode::NeverAsk;
     // A form a prefix cannot judge must not slip through the Hosted early
     // allow: a compound command can miss the prefix of an Ask rule it must
     // still respect. The ordinary rule logic below answers it.
@@ -191,6 +195,22 @@ pub(super) fn plan_approval(
             }
         }
     };
+    if never_ask
+        && !explicit_ask
+        && !ambiguous
+        && grant.is_none()
+        && matches!(
+            reason,
+            ApprovalReason::FirstUseLocal
+                | ApprovalReason::FirstScriptRun
+                | ApprovalReason::FirstAppControl
+        )
+    {
+        return Ok(ApprovalPlan::Allow(Dispatched {
+            script: identity,
+            mcp: None,
+        }));
+    }
     let lasting_scope = match reason {
         ApprovalReason::Rule => lasting_scope_at(call, log.cwd.as_deref(), style),
         ApprovalReason::Grant => {

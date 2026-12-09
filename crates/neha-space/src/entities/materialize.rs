@@ -407,6 +407,21 @@ fn collect_simple_maps(
             }
         }
     }
+    for (user, change) in &delta.approval_modes.changes {
+        match change {
+            Change::Upsert(touch) => output.upsert(
+                &EntityPayload::UserApprovalMode(UserApprovalModeDto {
+                    user: *user,
+                    mode: touch.value,
+                }),
+                user.to_string(),
+                touch.seq,
+            )?,
+            Change::Delete { seq } => {
+                output.delete(EntityKindName::UserApprovalMode, user.to_string(), *seq)
+            }
+        }
+    }
     for (user, change) in &delta.primary_bots.changes {
         match change {
             Change::Upsert(touch) => output.upsert(

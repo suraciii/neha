@@ -897,6 +897,14 @@ pub(crate) struct InFlightModeDto {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct UserApprovalModeDto {
+    #[serde(default)]
+    pub(crate) user: Id,
+    #[serde(default)]
+    pub(crate) mode: neha::record::ApprovalMode,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct PrimaryBotDto {
     #[serde(default)]
     pub(crate) user: Id,
@@ -1064,6 +1072,7 @@ pub(crate) enum EntityKindName {
     VaultRequest,
     NotificationMute,
     InFlightMode,
+    UserApprovalMode,
     PrimaryBot,
     PrimaryBotInitialized,
     VaultUse,
@@ -1084,7 +1093,7 @@ pub(crate) enum EntityKindName {
 
 impl EntityKindName {
     #[allow(dead_code)]
-    pub(crate) const ALL: [Self; 46] = [
+    pub(crate) const ALL: [Self; 47] = [
         Self::SpaceSettings,
         Self::User,
         Self::Bot,
@@ -1115,6 +1124,7 @@ impl EntityKindName {
         Self::VaultRequest,
         Self::NotificationMute,
         Self::InFlightMode,
+        Self::UserApprovalMode,
         Self::PrimaryBot,
         Self::PrimaryBotInitialized,
         Self::VaultUse,
@@ -1165,6 +1175,7 @@ impl EntityKindName {
             Self::VaultRequest => "vault_request",
             Self::NotificationMute => "notification_mute",
             Self::InFlightMode => "in_flight_mode",
+            Self::UserApprovalMode => "user_approval_mode",
             Self::PrimaryBot => "primary_bot",
             Self::PrimaryBotInitialized => "primary_bot_initialized",
             Self::VaultUse => "vault_use",
@@ -1225,6 +1236,7 @@ pub(crate) enum EntityPayload {
     VaultRequest(VaultRequestDto),
     NotificationMute(NotificationMuteDto),
     InFlightMode(InFlightModeDto),
+    UserApprovalMode(UserApprovalModeDto),
     PrimaryBot(PrimaryBotDto),
     PrimaryBotInitialized(UserIdDto),
     VaultUse(VaultUseDto),
@@ -1276,6 +1288,7 @@ impl EntityPayload {
             Self::VaultRequest(_) => EntityKindName::VaultRequest,
             Self::NotificationMute(_) => EntityKindName::NotificationMute,
             Self::InFlightMode(_) => EntityKindName::InFlightMode,
+            Self::UserApprovalMode(_) => EntityKindName::UserApprovalMode,
             Self::PrimaryBot(_) => EntityKindName::PrimaryBot,
             Self::PrimaryBotInitialized(_) => EntityKindName::PrimaryBotInitialized,
             Self::VaultUse(_) => EntityKindName::VaultUse,
@@ -1360,6 +1373,9 @@ impl EntityPayload {
             }
             EntityKindName::InFlightMode => {
                 Self::InFlightMode(decode_json(kind, entity_id, data_json)?)
+            }
+            EntityKindName::UserApprovalMode => {
+                Self::UserApprovalMode(decode_json(kind, entity_id, data_json)?)
             }
             EntityKindName::PrimaryBot => {
                 Self::PrimaryBot(decode_json(kind, entity_id, data_json)?)
@@ -1517,6 +1533,7 @@ impl EntityPayload {
                 }
             }
             Self::InFlightMode(dto) => check_id(kind, entity_id, dto.user)?,
+            Self::UserApprovalMode(dto) => check_id(kind, entity_id, dto.user)?,
             Self::PrimaryBot(dto) => check_id(kind, entity_id, dto.user)?,
             Self::PrimaryBotInitialized(dto) => check_id(kind, entity_id, dto.user)?,
             Self::VaultUse(dto) => {

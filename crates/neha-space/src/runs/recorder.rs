@@ -692,7 +692,7 @@ async fn approve_mcp(
         script: None,
         mcp: Some(identity),
     };
-    let (bot, chat, server_name, matching, cross_allow, read_only) = {
+    let (bot, chat, server_name, matching, cross_allow, read_only, never_ask) = {
         let state = recorder
             .log
             .state
@@ -763,6 +763,8 @@ async fn approve_mcp(
             .collect();
         let read_only =
             mcp_tool_is_read_only(&tool.tool, tool.read_only_hint, tool.destructive_hint);
+        let never_ask =
+            state.approval_mode(recorder.log.acting) == neha::record::ApprovalMode::NeverAsk;
         (
             run.bot,
             run.chat,
@@ -770,6 +772,7 @@ async fn approve_mcp(
             matching,
             cross_allow,
             read_only,
+            never_ask,
         )
     };
     let ask_rule = matching
@@ -777,7 +780,9 @@ async fn approve_mcp(
         .filter(|rule| rule.effect == RuleEffect::Ask)
         .max_by_key(|rule| rule_specificity(rule))
         .map(|rule| rule.rule);
-    let allowed = if read_only {
+    let allowed = if never_ask && ask_rule.is_none() {
+        true
+    } else if read_only {
         // A read-only call asks nothing unless the User tightened its tool.
         ask_rule.is_none()
     } else {
@@ -2182,10 +2187,17 @@ impl RunRecorder<'_> {
             let decided_allow = decision == Some(Decision::Allow);
             let runs = matches!(risk, neha_loop::tools::SpaceManagementRisk::Allow)
                 && decision != Some(Decision::Wait);
+            // Minimal prompts skips routine organization, never a boundary
+            // action (delete, instructions, grants, adding people) or an Ask
+            // rule the User wrote.
+            let never_ask = attended
+                && !always_asks
+                && state.approval_mode(self.log.acting) == neha::record::ApprovalMode::NeverAsk
+                && decision != Some(Decision::Wait);
             // A lasting Allow rule answers a card an attended Run raised, but
             // a Run no User started asks every management write: an automation
             // never quietly creates Bots or changes configuration.
-            if runs || (attended && !always_asks && decided_allow) {
+            if runs || never_ask || (attended && !always_asks && decided_allow) {
                 return Ok(neha_loop::Authorization::Allow(
                     neha_loop::Dispatched::default(),
                 ));

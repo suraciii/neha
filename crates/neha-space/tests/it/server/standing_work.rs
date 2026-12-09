@@ -3062,6 +3062,14 @@ async fn an_unattended_management_write_asks() {
     ])
     .await;
     enable_management(&mut fixture.local).await;
+    command(
+        &mut fixture.local.socket,
+        Id::new(),
+        CommandCall::PreferenceApprovalModeSet {
+            approval_mode: neha::record::ApprovalMode::NeverAsk,
+        },
+    )
+    .await;
     let (_created, work, _) = create_work(&mut fixture).await;
     watch_twice(&mut fixture, work).await;
     let card = wait_management_card(&fixture, |_| true).await;
@@ -3126,32 +3134,39 @@ async fn watch_twice(fixture: &mut Fixture, work: Id) {
 
 /// Answers the watcher's first-use card for the machine's owner.
 async fn allow_first_check(fixture: &mut Fixture, work: Id) -> Id {
+    // A standard-mode first use raises a card; never-ask mode lets the check
+    // start straight away. Wait for either, then answer only the card.
     fixture
-        .wait_for("the check approval", || {
+        .wait_for("the check approval or action", || {
             let state = fixture.state();
             state.approvals.iter().any(|approval| {
                 state
                     .runs
                     .get(&approval.run)
                     .is_some_and(|run| run.quiet && run.standing_work == Some(work))
-            })
+            }) || state
+                .runs
+                .values()
+                .any(|run| run.quiet && run.standing_work == Some(work) && !run.actions.is_empty())
         })
         .await;
     let (run, approval) = {
         let state = fixture.state();
+        let run = state
+            .runs
+            .values()
+            .find(|run| run.quiet && run.standing_work == Some(work))
+            .unwrap();
         let approval = state
             .approvals
             .iter()
-            .find(|approval| {
-                state
-                    .runs
-                    .get(&approval.run)
-                    .is_some_and(|run| run.quiet && run.standing_work == Some(work))
-            })
-            .unwrap();
-        (approval.run, approval.approval)
+            .find(|approval| approval.run == run.id)
+            .map(|approval| approval.approval);
+        (run.id, approval)
     };
-    decide_approval(&mut fixture.local.socket, approval, true, true).await;
+    if let Some(approval) = approval {
+        decide_approval(&mut fixture.local.socket, approval, true, true).await;
+    }
     run
 }
 

@@ -18,12 +18,16 @@ use crate::schema;
 /// Spaces holding version 9 or earlier rebuild once so the new rows exist
 /// before the shadow parity check compares them.
 ///
+/// Version 11 adds `UserApprovalModeDto` so an entities-only cold open
+/// restores each User's approval mode. Upgraded Spaces holding version 10 or
+/// earlier rebuild once so the new rows exist.
+///
 /// The manifest is a writer contract, not a rollout phase: a Space starts with
-/// version 10 as soon as its schema 38 expansion includes every additive
+/// version 11 as soon as its schema 38 expansion includes every additive
 /// projection table. The v38 contract phase is separate and does not gate
-/// startup. An N-1 writer that meets version 10 refuses its own append and
+/// startup. An N-1 writer that meets version 11 refuses its own append and
 /// rebuilds from seq0, so a rolling restart after `--expand` is sufficient.
-pub(crate) const HOT_STATE_MANIFEST_VERSION: &str = "10";
+pub(crate) const HOT_STATE_MANIFEST_VERSION: &str = "11";
 
 /// The greatest authority schema version understood by the v37/1 writer.
 pub(crate) const MAX_AUTHORITY_KIND_VERSION: i64 = 36;
