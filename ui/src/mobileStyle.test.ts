@@ -144,6 +144,10 @@ describe("the phone Chat header", () => {
     const title = media(chat, PHONE, ".chat__titles h1");
     expect(declaration(title, "font-size")).toBe("var(--text-lg)");
     expect(declaration(title, "font-weight")).toBe("500");
+    // The heading is a flex row taller than its words when the identity pill
+    // grows; the unavailable Bot's static title centres instead of riding the
+    // top edge.
+    expect(declaration(title, "align-items")).toBe("center");
 
     // The wide header keeps the compact line it always drew: the wrapper
     // generates no box above the phone band.

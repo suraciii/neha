@@ -2069,6 +2069,7 @@
       display: flex;
       flex: 1;
       min-width: 0;
+      align-items: center;
       font-size: var(--text-lg);
       font-weight: 500;
     }
