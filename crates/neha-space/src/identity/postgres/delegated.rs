@@ -14,6 +14,9 @@ use sqlx::Row;
 use super::account::validate_display_name;
 use super::{IdentityError, PostgresIdentity, finish_transaction};
 
+/// Advisory-lock namespace for the one-Owner-per-Space rule.
+const FIRST_OWNER_LOCK: i32 = 734_220_105;
+
 impl PostgresIdentity {
     /// Returns the local Membership one delegated Account subject belongs to.
     pub async fn delegated_account(
@@ -72,6 +75,19 @@ impl PostgresIdentity {
         let display_name = validate_display_name(display_name)?;
         let (_identity_permit, mut transaction) = self.begin_permitted().await?;
         let result = async {
+            if role == Role::Owner {
+                // The insert below is SELECT ... WHERE NOT EXISTS under READ
+                // COMMITTED: two transactions can both see no Account and
+                // insert. Serialize per Space so the loser observes the
+                // winner's committed row and reports AlreadyInitialized. A
+                // repeated call for the same subject finds the winner's
+                // identity and returns it instead.
+                sqlx::query("SELECT pg_advisory_xact_lock($1, hashtext($2))")
+                    .bind(FIRST_OWNER_LOCK)
+                    .bind(self.space_id.to_string())
+                    .execute(&mut *transaction)
+                    .await?;
+            }
             if let Some(row) = space_query(self.space_id,
                 "SELECT a.id, a.display_name, a.is_admin, a.role \
                  FROM account_identities i JOIN accounts a ON a.id = i.account_id \
