@@ -516,28 +516,7 @@ async fn a_version_eleven_approval_scope_replays_after_the_upgrade() {
         .execute(&mut connection)
         .await
         .unwrap();
-    // A version 11 database has no invitation label, passkey binding, or name.
-    sqlx::query("ALTER TABLE sessions DROP COLUMN passkey_id")
-        .execute(&mut connection)
-        .await
-        .unwrap();
-    sqlx::query("ALTER TABLE passkeys DROP COLUMN name")
-        .execute(&mut connection)
-        .await
-        .unwrap();
-    sqlx::query("ALTER TABLE invitations DROP COLUMN label")
-        .execute(&mut connection)
-        .await
-        .unwrap();
     sqlx::query("DROP TABLE vault_values")
-        .execute(&mut connection)
-        .await
-        .unwrap();
-    sqlx::query("DROP INDEX IF EXISTS device_logins_unclaimed_code")
-        .execute(&mut connection)
-        .await
-        .unwrap();
-    sqlx::query("ALTER TABLE device_logins DROP COLUMN denied_at")
         .execute(&mut connection)
         .await
         .unwrap();
@@ -595,28 +574,7 @@ async fn a_version_twelve_record_replays_after_the_upgrade() {
         sqlx::SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(home.db_path()))
             .await
             .unwrap();
-    // A version 12 database has no invitation label or passkey name.
-    sqlx::query("ALTER TABLE sessions DROP COLUMN passkey_id")
-        .execute(&mut connection)
-        .await
-        .unwrap();
-    sqlx::query("ALTER TABLE passkeys DROP COLUMN name")
-        .execute(&mut connection)
-        .await
-        .unwrap();
-    sqlx::query("ALTER TABLE invitations DROP COLUMN label")
-        .execute(&mut connection)
-        .await
-        .unwrap();
     sqlx::query("DROP TABLE vault_values")
-        .execute(&mut connection)
-        .await
-        .unwrap();
-    sqlx::query("DROP INDEX IF EXISTS device_logins_unclaimed_code")
-        .execute(&mut connection)
-        .await
-        .unwrap();
-    sqlx::query("ALTER TABLE device_logins DROP COLUMN denied_at")
         .execute(&mut connection)
         .await
         .unwrap();

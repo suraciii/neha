@@ -2468,54 +2468,6 @@ mod projected_store_tests {
     }
 
     #[tokio::test]
-    async fn startup_cleanup_leaves_legacy_session_rows_untouched() {
-        let directory = tempfile::tempdir().unwrap();
-        let identity = Identity::open(&Home::open(directory.path()).unwrap())
-            .await
-            .unwrap();
-        let account = identity
-            .create_delegated_account(
-                crate::server::DELEGATED_ISSUER,
-                "unrecorded-subject",
-                "Unrecorded",
-                neha::role::Role::Member,
-            )
-            .await
-            .unwrap();
-        let session = Id::new();
-        sqlx::query(
-            "INSERT INTO sessions (id, token_hash, account_id, kind, name, created_at, last_seen) \
-             VALUES (?, ?, ?, 'browser', '', 0, 0)",
-        )
-        .bind(session.to_string())
-        .bind([7_u8; 32].as_slice())
-        .bind(account.id.to_string())
-        .execute(crate::identity::sqlite::test_support::pool(&identity))
-        .await
-        .unwrap();
-
-        reconcile_identity(&identity, &std::collections::HashMap::new())
-            .await
-            .unwrap();
-
-        assert!(identity.account_ids().await.unwrap().is_empty());
-        let sessions: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sessions")
-            .fetch_one(crate::identity::sqlite::test_support::pool(&identity))
-            .await
-            .unwrap();
-        assert_eq!(
-            sessions, 1,
-            "delegated cleanup must not touch Space Sessions"
-        );
-
-        let sessions_after: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sessions")
-            .fetch_one(crate::identity::sqlite::test_support::pool(&identity))
-            .await
-            .unwrap();
-        assert_eq!(sessions_after, sessions, "no new Session rows are written");
-    }
-
-    #[tokio::test]
     async fn the_command_plane_and_projected_store_share_one_state() {
         let directory = tempfile::tempdir().unwrap();
         let home = Home::open(directory.path()).unwrap();

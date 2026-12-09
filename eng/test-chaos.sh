@@ -7,7 +7,7 @@ root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$root"
 unset CARGO_TARGET_DIR
 
-old_ref=${NEHA_TEST_OLD_REF:-f11667dff7e08955c10dfbcada571e2dabfc0a47}
+old_ref=${NEHA_TEST_OLD_REF:-f221f40336e455781a00f00977fb8f4213727c77}
 old_target=${NEHA_TEST_OLD_CACHE_DIR:-$root/target/chaos-old}
 if [[ "$old_target" != /* ]]; then
   old_target=$caller_pwd/$old_target

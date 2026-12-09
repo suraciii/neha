@@ -464,13 +464,15 @@ async fn single_origin_routes_pages_and_apis_and_shares_the_host_cookie_without_
         )
         .await
         .expect("the Space database");
-    let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sessions")
-        .fetch_one(&pool)
-        .await
-        .expect("the Space Session count");
+    let sessions_table: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'sessions'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("check retired Space sessions table");
     assert_eq!(
-        rows, 0,
-        "SingleOrigin authentication writes no Space Session rows"
+        sessions_table, 0,
+        "SingleOrigin authentication uses Host Sessions and schema 39 has no Space sessions table"
     );
     pool.close().await;
 

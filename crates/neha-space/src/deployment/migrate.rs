@@ -36,12 +36,14 @@ use crate::hosting::store::{
 use crate::kek::{self, EnvKek, FileKek, KekProvider};
 use crate::postgres::{self, PostgresError};
 use crate::projection::ProjectionTrust;
-use crate::schema::{SCHEMA_VERSION, V37_TABLES, V38_PROJECTION_TABLES, V38_TABLES};
+use crate::schema::{
+    RETIRED_V39_TABLES, SCHEMA_VERSION, V37_TABLES, V38_PROJECTION_TABLES, V38_TABLES,
+};
 use crate::secrets::{self, SecretsError};
 use crate::state::{State, WakeupState};
 use crate::store::{Projection, StoreError, postgres as postgres_store, sqlite};
 
-const SPACE_SOURCE_TABLES: [&str; 19] = [
+const SPACE_SOURCE_TABLES: [&str; 13] = [
     "meta",
     "events",
     "commands",
@@ -50,21 +52,25 @@ const SPACE_SOURCE_TABLES: [&str; 19] = [
     "computer_tokens",
     "computer_tickets",
     "run_continuations",
-    "device_logins",
-    "invitations",
-    "invitation_notices",
-    "sessions",
-    "authenticators",
     "vault_values",
-    "passkeys",
     "account_identities",
     "push_subscriptions",
     "space_secrets",
     "space_master_keys",
 ];
 
-const SPACE_TARGET_ONLY_TABLES: [&str; 3] = ["tokens", "space_cursors", "space_next_wakeups"];
-const SPACE_SKIPPED_TABLES: [&str; 2] = ["space_snapshots", "space_leases"];
+const SPACE_TARGET_ONLY_TABLES: [&str; 2] = ["space_cursors", "space_next_wakeups"];
+const SPACE_SKIPPED_TABLES: [&str; 9] = [
+    "space_snapshots",
+    "space_leases",
+    RETIRED_V39_TABLES[0],
+    RETIRED_V39_TABLES[1],
+    RETIRED_V39_TABLES[2],
+    RETIRED_V39_TABLES[3],
+    RETIRED_V39_TABLES[4],
+    RETIRED_V39_TABLES[5],
+    RETIRED_V39_TABLES[6],
+];
 
 const HOST_TABLE_MAP: [(&str, &str); 21] = [
     ("accounts", "host_accounts"),
@@ -576,7 +582,7 @@ impl SourceSpace {
     }
 
     fn can_copy_v38(&self) -> bool {
-        self.schema_version == SCHEMA_VERSION
+        self.schema_version >= 38
     }
 }
 
@@ -753,18 +759,9 @@ impl SourceSpace {
             })?;
         }
         for table in V38_TABLES {
-            if schema_version == SCHEMA_VERSION {
-                require(tables.contains(table), || {
-                    format!("Space database is missing table {table}")
-                })?;
-            } else if tables.contains(table) {
-                let count = count_sqlite(&mut connection, table).await?;
-                require(count == 0, || {
-                    format!(
-                        "Space schema {schema_version} source table {table} must be empty before migration"
-                    )
-                })?;
-            }
+            require(tables.contains(table), || {
+                format!("Space database is missing table {table}")
+            })?;
         }
         // The File-scope projection is newer than the first schema 38 build.
         // An older source may lack it, or may carry rows from a build the
@@ -911,11 +908,10 @@ impl SourceSpace {
                     "cannot read source projection trust metadata: {error}"
                 ))
             })?;
-        // A schema 37 source predates the cache contract the target serves, so
-        // the target always replays its events instead of copying cache rows.
-        // A schema 38 source rebuilds when its marker is untrusted or when it
-        // predates the File-scope table.
-        let rebuild_projections = schema_version < SCHEMA_VERSION
+        // Accepted schema 38 and 39 sources share the v38 projection contract.
+        // Rebuild only when the source marker is untrusted or when an early
+        // schema 38 source predates either additive projection table.
+        let rebuild_projections = schema_version < 38
             || matches!(metadata.trust(), ProjectionTrust::Rebuild(_))
             || !file_scopes_present;
         Ok(Self {
@@ -1942,7 +1938,7 @@ async fn validate_resume_target(
     })?;
     for space in &source_ids {
         set_space_scope(connection, *space).await?;
-        for table in ["space_leases", "space_snapshots"] {
+        for table in SPACE_SKIPPED_TABLES {
             if table_exists(connection, table).await? {
                 let count = count_target_space(connection, table, *space).await?;
                 require(count == 0, || {
@@ -2585,11 +2581,12 @@ fn render_space(
     writeln!(report, "  space_next_wakeups: derived from replayed State").ok();
     for table in SPACE_SKIPPED_TABLES {
         let count = source.counts.get(table).copied().unwrap_or(0);
-        writeln!(
-            report,
-            "  {table}: skipped ({count} source rows; rebuilt or created at runtime)"
-        )
-        .ok();
+        let reason = if RETIRED_V39_TABLES.contains(&table) {
+            "retired Space identity table"
+        } else {
+            "rebuilt or created at runtime"
+        };
+        writeln!(report, "  {table}: skipped ({count} source rows; {reason})").ok();
     }
     writeln!(report).ok();
     Ok(())
@@ -2638,7 +2635,6 @@ fn render_source_only(report: &mut String, source: &SourceLayout) -> Result<(), 
             )
             .ok();
         }
-        writeln!(report, "  tokens: 0 -> -").ok();
         writeln!(report, "  space_cursors: 1 -> -").ok();
         writeln!(report, "  space_next_wakeups: derived -> -").ok();
         writeln!(report, "  max(seq): {} -> -", space.max_seq.as_i64()).ok();

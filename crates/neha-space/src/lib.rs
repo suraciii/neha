@@ -144,7 +144,9 @@ pub mod test_support {
             lease_for_test, next_wakeup, try_wake_scanner_lock,
         };
         pub use super::super::postgres::{control_pool_from, test_admin_pool, test_pool};
-        pub use super::super::schema::{V37_TABLES, V38_PROJECTION_TABLES, V38_TABLES};
+        pub use super::super::schema::{
+            RETIRED_V39_TABLES, V37_TABLES, V38_PROJECTION_TABLES, V38_TABLES,
+        };
     }
 
     /// The monotonic clock seam used by desktop presence tests.

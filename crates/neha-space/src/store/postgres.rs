@@ -394,7 +394,7 @@ impl PostgresStore {
 
     /// Returns whether any master-key-encrypted table holds a row.
     pub(crate) async fn has_encrypted_rows(&self) -> Result<bool, StoreError> {
-        for table in ["space_secrets", "vault_values", "authenticators"] {
+        for table in ["space_secrets", "vault_values"] {
             let exists: bool = space_query_scalar(
                 self.space_id,
                 &format!("SELECT EXISTS(SELECT 1 FROM {table})"),
@@ -1815,19 +1815,33 @@ impl PostgresStore {
         transaction: &mut sqlx::PgConnection,
         space_id: Id,
     ) -> Result<(), StoreError> {
-        for table in [
+        const RETIRED_CREDENTIAL_TABLES: [&str; 5] = [
             "sessions",
-            "computer_tokens",
-            "computer_codes",
-            "computer_tickets",
             "device_logins",
             "invitations",
             "invitation_notices",
             "tokens",
-        ] {
+        ];
+
+        for table in ["computer_tokens", "computer_codes", "computer_tickets"] {
             space_query(space_id, &format!("DELETE FROM {table}"))
                 .execute(&mut *transaction)
                 .await?;
+        }
+        let existing_retired =
+            crate::postgres::existing_tables(&mut *transaction, &RETIRED_CREDENTIAL_TABLES)
+                .await
+                .map_err(|error| StoreError::Corrupt(error.to_string()))?;
+        for table in RETIRED_CREDENTIAL_TABLES {
+            if existing_retired.iter().any(|name| name == table) {
+                space_raw_query(
+                    space_id,
+                    &format!("DELETE FROM {table} WHERE space_id = $1"),
+                )
+                .bind(*space_id.as_uuid())
+                .execute(&mut *transaction)
+                .await?;
+            }
         }
         space_query(
             space_id,
@@ -2148,17 +2162,22 @@ pub(crate) async fn purge(pool: &PgPool, space_id: Id) -> Result<(), StoreError>
             .execute(&mut *transaction)
             .await?;
     }
-    // Clear any legacy transitional snapshot row in `current_schema()` if
-    // purging during an expanded rollout before `--contract` drops
-    // `space_snapshots`.
-    if crate::postgres::table_exists(&mut transaction, "space_snapshots")
-        .await
-        .map_err(|error| StoreError::Corrupt(error.to_string()))?
-    {
-        space_raw_query(space_id, "DELETE FROM space_snapshots WHERE space_id = $1")
+    // Clear any retired Space tables in `current_schema()` if purging during an
+    // expanded rollout before `--contract` drops them.
+    let existing_retired =
+        crate::postgres::existing_tables(&mut transaction, &crate::postgres::RETIRED_SPACE_TABLES)
+            .await
+            .map_err(|error| StoreError::Corrupt(error.to_string()))?;
+    for table in crate::postgres::RETIRED_SPACE_TABLES {
+        if existing_retired.iter().any(|name| name == table) {
+            space_raw_query(
+                space_id,
+                &format!("DELETE FROM {table} WHERE space_id = $1"),
+            )
             .bind(*space_id.as_uuid())
             .execute(&mut *transaction)
             .await?;
+        }
     }
     transaction.commit().await?;
     Ok(())
@@ -7579,15 +7598,17 @@ mod tests {
             return;
         };
         let (pool, _schema) = test_pool(&url).await.unwrap();
-        let has_snapshots: bool =
-            sqlx::query_scalar("SELECT to_regclass('space_snapshots') IS NOT NULL")
+        for table in crate::postgres::RETIRED_SPACE_TABLES {
+            let present: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
+                .bind(table)
                 .fetch_one(&*pool)
                 .await
                 .unwrap();
-        assert!(
-            !has_snapshots,
-            "fresh schema 38 baseline must not create retired space_snapshots"
-        );
+            assert!(
+                !present,
+                "fresh schema 39 baseline must not create retired {table}"
+            );
+        }
 
         let space = Id::new();
         let record = Arc::new(

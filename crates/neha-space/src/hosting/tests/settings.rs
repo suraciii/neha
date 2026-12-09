@@ -627,13 +627,15 @@ async fn delegated_subdomain_sessions_are_host_only_and_other_space_ids_are_not_
         )
         .await
         .expect("the Space database");
-    let sessions: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sessions")
-        .fetch_one(&database)
-        .await
-        .expect("the Space Session count");
+    let sessions_table: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'sessions'",
+    )
+    .fetch_one(&database)
+    .await
+    .expect("check retired Space sessions table");
     assert_eq!(
-        sessions, 0,
-        "Subdomain HTTP and WS write no Space Session rows"
+        sessions_table, 0,
+        "Subdomain HTTP and WS use Host Sessions and schema 39 has no Space sessions table"
     );
     database.close().await;
 
@@ -966,12 +968,18 @@ async fn delegated_space_logout_never_reads_or_writes_the_local_sessions_table()
         .expect("Host Sessions")[0]
         .id;
     let mut revocations = runtime.server.revocations.subscribe();
-    sqlx::query("DROP TABLE sessions")
-        .execute(crate::identity::sqlite::test_support::pool(
-            &runtime.server.identity,
-        ))
-        .await
-        .expect("make the legacy local Sessions table unavailable");
+    let sessions_table: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'sessions'",
+    )
+    .fetch_one(crate::identity::sqlite::test_support::pool(
+        &runtime.server.identity,
+    ))
+    .await
+    .expect("check retired Space sessions table");
+    assert_eq!(
+        sessions_table, 0,
+        "schema 39 Space database has no local sessions table"
+    );
 
     let response = space_post(
         &fixture,

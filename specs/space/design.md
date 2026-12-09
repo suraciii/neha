@@ -155,7 +155,7 @@ A Space keeps its record in one database behind a storage seam: SQLite by defaul
 
 SQLite and PostgreSQL use separate backend implementations behind shared store traits. In PostgreSQL, Space tables scope every row by `space_id`, and each Space node shares one connection pool with per-Space concurrency limits.
 
-The Space runtime no longer reads or writes the legacy Space-local `sessions`, `tokens`, `passkeys`, `authenticators`, `device_logins`, `invitations`, or `invitation_notices` tables. Those tables and their columns remain as dead objects at Space schema 38 so rolling N-1/N deployments stay readable. A follow-up schema change contracts SQLite and performs the PostgreSQL expand-and-contract rollout; this protocol change does not bump the Space schema.
+Space schema 39 drops the 7 retired Space-local identity tables (`tokens`, `sessions`, `device_logins`, `invitations`, `invitation_notices`, `authenticators`, `passkeys`). SQLite drops them in place during the schema 39 migration; PostgreSQL preserves them across `--expand` for rolling N-1 compatibility and drops them during `--contract`. Fresh databases create none of them.
 
 Background singleton jobs (deleted-Space purge, member-cleanup retries, and wakeup scans) MUST use database lease rows or transaction-scoped locks (`pg_try_advisory_xact_lock`). A Space MUST NOT use session-scoped advisory locks, keeping compatibility with PgBouncer transaction pooling.
 
@@ -280,13 +280,13 @@ Setting both is a configuration error, and setting neither refuses startup. A st
 
 ## Schema version
 
-Protocol 25 removes the Space-local identity stack without a Space schema bump. The deprecated identity tables remain physically present and unused by runtime code until the follow-up schema change described under [Storage](#storage).
+Space schema 39 retires and drops the 7 unused Space-local identity tables (`tokens`, `sessions`, `device_logins`, `invitations`, `invitation_notices`, `authenticators`, `passkeys`) via SQLite migration and PostgreSQL expand-and-contract.
 
 The Space keeps `schema_version` (highest applied migration) and `min_reader_version` (oldest compatible build) inside the record's database, and each build writes the versions it knows.
 
-In Local and Standalone SQLite deployments, a Space migrates an older record in place in one transaction, and a failed migration leaves the version it found. A SQLite migration from schema 36 to 37 MUST set both `user_version` and `min_reader_version` to 37.
+In Local and Standalone SQLite deployments, a Space migrates an older record in place in one transaction, and a failed migration leaves the version it found. A SQLite migration from schema 38 to 39 MUST drop the 7 retired Space-local identity tables and set both `user_version` and `min_reader_version` to 39.
 
-PostgreSQL deployments initialize from the full baseline schema rather than replaying historical SQLite migrations. A fresh PostgreSQL baseline MUST set Space `version = 38` and `min_reader_version = 38`.
+PostgreSQL deployments initialize from the full baseline schema rather than replaying historical SQLite migrations. A fresh PostgreSQL baseline MUST set Space `version = 39` and `min_reader_version = 39` and MUST NOT create the retired Space-local identity tables or `space_snapshots`.
 
 SQLite start applies two gates in order. A Space MUST first refuse `user_version` newer than the build's `SCHEMA_VERSION`, because every reader MUST understand the physical schema.
 
@@ -561,23 +561,25 @@ Expand MUST add only backward-compatible objects. It MUST leave each physical sc
 
 Expand MUST preserve every global and per-Space minimum reader version. It MUST apply forced row-level security and configured role grants to every Space table.
 
-For Space schema 38, expand MUST accept Space versions 36 through 38 and Host versions 10 through 12. It MUST install missing schema 37 and schema 38 objects. It MUST preserve existing Spaces, rows, and any pre-contract legacy snapshot table until contract.
+For Space schema 39, expand MUST accept Space versions 37 through 39 and Host versions 10 through 12, installing any missing schema 37, schema 38, and Host schema 11 and 12 objects.
 
-| Space state | Schema 38 startup | Schema 37 rollback |
+Expand MUST preserve existing Spaces, rows, and any pre-contract retired Space tables (`space_snapshots` and the 7 retired Space-local identity tables) with forced row-level security and runtime grants until contract.
+
+| Space state | Schema 39 startup | Schema 38 rollback |
 | --- | --- | --- |
-| 36/36 with schema 37 and schema 38 objects | Accept | Accept |
 | 37/37 with schema 37 and schema 38 objects | Accept | Accept |
-| 38/38 with schema 37 and schema 38 objects | Accept | Refuse as too new |
+| 38/38 with schema 37 and schema 38 objects | Accept | Accept |
+| 39/39 with schema 37 and schema 38 objects | Accept | Refuse as too new |
 
-A schema 38 binary MUST refuse a supported physical baseline that lacks schema 37 objects, schema 38 objects, or required projection columns. The refusal MUST name `migrate-schema --expand`. A baseline older than Space 36 or Host 10 MUST be refused without an implicit rebaseline.
+A schema 39 binary MUST refuse a supported physical baseline that lacks schema 37 objects, schema 38 objects, or required projection columns. The refusal MUST name `migrate-schema --expand`. A baseline older than Space 37 or Host 10 MUST be refused without an implicit rebaseline.
 
-After schema 38 expand, a schema 37 binary MUST remain able to start on 36/36 or 37/37. It MUST refuse 38/38 as too new.
+After schema 39 expand, a schema 38 binary MUST remain able to start on 37/37 or 38/38. It MUST refuse 39/39 as too new.
 
 Space and Host minimum reader versions MUST advance independently during `--contract`:
 
 | Dimension | Expanded state | Contract state |
 | --- | --- | --- |
-| Space | `version = 36` or `37`, matching `min_reader_version` | `version = 38`, `min_reader_version = 38` |
+| Space | `version = 37` or `38`, matching `min_reader_version` | `version = 39`, `min_reader_version = 39` |
 | Host | `version = 10` or `11`, matching `min_reader_version` | `version = 12`, `min_reader_version = 12` |
 
 A Space-only upgrade MUST NOT require the Host to be below its target. A Host-only upgrade MUST NOT require the Space to be below its target.
@@ -588,9 +590,9 @@ Contract MUST accept each dimension only in a supported expanded or contracted s
 
 Contract that advances an expanded dimension MUST refuse while an active N-1 Space Pod heartbeats. Host Pods do not register in `cluster_nodes`, so the Operator MUST complete the Host rollout before contract.
 
-After the checks pass, contract MUST drop the retired transitional `space_snapshots` table and advance each expanded dimension and minimum reader version to its target. If both dimensions are already at their targets, contract MUST drop any remaining `space_snapshots` table and succeed idempotently.
+After the checks pass, contract MUST drop the 7 retired Space-local identity tables (`tokens`, `sessions`, `device_logins`, `invitations`, `invitation_notices`, `authenticators`, `passkeys`) and any lingering transitional `space_snapshots` table, then advance each expanded dimension and minimum reader version to its target. If both dimensions are already at their targets, contract MUST drop any remaining retired tables and succeed idempotently.
 
-A real N-1 binary started after contract MUST be refused as too new. Expand and contract MUST remain separate transactions. Schema 38 expand MUST NOT remove an old column or table.
+A real N-1 binary started after contract MUST be refused as too new. Expand and contract MUST remain separate transactions. Schema 39 expand MUST NOT remove an old column or table.
 
 ## Gaps
 

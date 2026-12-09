@@ -11,29 +11,42 @@ use sqlx::postgres::PgPool;
 use sqlx::{Connection, PgConnection};
 
 use crate::hosting::store::SCHEMA_VERSION as HOST_SCHEMA_VERSION;
-use crate::schema::{SCHEMA_VERSION, SchemaError, V37_TABLES, V38_PROJECTION_TABLES, V38_TABLES};
+use crate::schema::{
+    RETIRED_V39_TABLES, SCHEMA_VERSION, SchemaError, V37_TABLES, V38_PROJECTION_TABLES, V38_TABLES,
+};
 
 pub(crate) const OLDEST_SUPPORTED_SPACE_VERSION: i64 = SCHEMA_VERSION - 2;
 pub(crate) const OLDEST_SUPPORTED_HOST_VERSION: i64 = HOST_SCHEMA_VERSION - 2;
 pub(crate) const OLDEST_STARTUP_HOST_VERSION: i64 = HOST_SCHEMA_VERSION - 2;
 
-const BASELINE_V36_TABLE_NAMES: [&str; 23] = [
+/// Every retired Space table that may still exist on pre-contract v37 or v38
+/// databases.
+///
+/// Direct N-2 (`v37 -> v39`) rollouts can still carry `space_snapshots` alongside
+/// the 7 Space-local identity tables retired by schema 39. Pre-contract expand,
+/// security enforcement, and cold-Space purge cover all 8 until `--contract`
+/// drops them.
+pub(crate) const RETIRED_SPACE_TABLES: [&str; 8] = [
+    "space_snapshots",
+    RETIRED_V39_TABLES[0],
+    RETIRED_V39_TABLES[1],
+    RETIRED_V39_TABLES[2],
+    RETIRED_V39_TABLES[3],
+    RETIRED_V39_TABLES[4],
+    RETIRED_V39_TABLES[5],
+    RETIRED_V39_TABLES[6],
+];
+
+const BASELINE_V36_TABLE_NAMES: [&str; 16] = [
     "meta",
     "events",
     "commands",
     "accounts",
-    "tokens",
     "computer_codes",
     "computer_tokens",
     "computer_tickets",
     "run_continuations",
-    "device_logins",
-    "invitations",
-    "invitation_notices",
-    "sessions",
-    "authenticators",
     "vault_values",
-    "passkeys",
     "account_identities",
     "push_subscriptions",
     "space_secrets",
@@ -43,12 +56,19 @@ const BASELINE_V36_TABLE_NAMES: [&str; 23] = [
     "space_next_wakeups",
 ];
 
-/// The tables an issued PostgreSQL v36 baseline already contains (excluding the
-/// transitional `space_snapshots` table retired by schema 38 contract).
+/// The live core tables an issued PostgreSQL baseline already contains
+/// (excluding the transitional `space_snapshots` table and the 7 Space-local
+/// identity tables retired by schema 39 contract).
 pub(crate) const BASELINE_V36_TABLES: &[&str] = &BASELINE_V36_TABLE_NAMES;
 
-const fn all_space_tables() -> [&'static str; 45] {
-    let mut tables = [""; 45];
+const SPACE_TABLE_COUNT: usize = BASELINE_V36_TABLE_NAMES.len()
+    + V37_TABLES.len()
+    + V38_TABLES.len()
+    + V38_PROJECTION_TABLES.len()
+    + 1;
+
+const fn all_space_tables() -> [&'static str; SPACE_TABLE_COUNT] {
+    let mut tables = [""; SPACE_TABLE_COUNT];
     let mut index = 0;
     while index < BASELINE_V36_TABLE_NAMES.len() {
         tables[index] = BASELINE_V36_TABLE_NAMES[index];
@@ -93,26 +113,12 @@ const SPACE_SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS commands (space_id UUID NOT NULL, command_id TEXT NOT NULL, fingerprint TEXT NOT NULL, first_seq BIGINT NOT NULL, last_seq BIGINT NOT NULL, result TEXT, PRIMARY KEY(space_id, command_id))",
     "CREATE TABLE IF NOT EXISTS accounts (space_id UUID NOT NULL, id TEXT NOT NULL, display_name TEXT NOT NULL, password_hash TEXT NOT NULL, is_admin BIGINT NOT NULL, created_at BIGINT NOT NULL, role TEXT NOT NULL DEFAULT 'member', PRIMARY KEY(space_id, id))",
     "CREATE UNIQUE INDEX IF NOT EXISTS accounts_name ON accounts(space_id, lower(display_name))",
-    "CREATE TABLE IF NOT EXISTS tokens (space_id UUID NOT NULL, token_hash BYTEA NOT NULL, account_id TEXT NOT NULL, created_at BIGINT NOT NULL, PRIMARY KEY(space_id, token_hash))",
     "CREATE TABLE IF NOT EXISTS computer_codes (space_id UUID NOT NULL, device_id TEXT NOT NULL, code_hash BYTEA NOT NULL, poll_hash BYTEA NOT NULL, token_hash BYTEA NOT NULL, machine TEXT NOT NULL, workspace TEXT NOT NULL, owner TEXT, computer TEXT, created_at BIGINT NOT NULL, expires_at BIGINT NOT NULL, tries BIGINT NOT NULL, source TEXT NOT NULL DEFAULT '', PRIMARY KEY(space_id, device_id))",
     "CREATE UNIQUE INDEX IF NOT EXISTS computer_codes_unclaimed_code ON computer_codes(space_id, code_hash) WHERE owner IS NULL",
     "CREATE TABLE IF NOT EXISTS computer_tokens (space_id UUID NOT NULL, token_hash BYTEA NOT NULL, computer_id TEXT NOT NULL, created_at BIGINT NOT NULL, finalized BIGINT NOT NULL DEFAULT 1, PRIMARY KEY(space_id, token_hash))",
     "CREATE TABLE IF NOT EXISTS computer_tickets (space_id UUID NOT NULL, ticket_hash BYTEA NOT NULL, owner BYTEA NOT NULL, created_at BIGINT NOT NULL, expires_at BIGINT NOT NULL, PRIMARY KEY(space_id, ticket_hash))",
     "CREATE TABLE IF NOT EXISTS run_continuations (space_id UUID NOT NULL, run TEXT NOT NULL, step BIGINT NOT NULL, protocol TEXT NOT NULL, provider TEXT NOT NULL, model TEXT NOT NULL, state TEXT NOT NULL, PRIMARY KEY(space_id, run, step))",
-    "CREATE TABLE IF NOT EXISTS device_logins (space_id UUID NOT NULL, device_id TEXT NOT NULL, code_hash BYTEA NOT NULL, poll_hash BYTEA NOT NULL, token_hash BYTEA NOT NULL, client TEXT NOT NULL, source TEXT NOT NULL DEFAULT '', created_at BIGINT NOT NULL, expires_at BIGINT NOT NULL, tries BIGINT NOT NULL, owner TEXT, command TEXT, denied_at BIGINT, PRIMARY KEY(space_id, device_id))",
-    "CREATE UNIQUE INDEX IF NOT EXISTS device_logins_unclaimed_code_live ON device_logins(space_id, code_hash) WHERE owner IS NULL AND denied_at IS NULL",
-    "CREATE UNIQUE INDEX IF NOT EXISTS device_logins_command ON device_logins(space_id, command) WHERE command IS NOT NULL",
-    "CREATE TABLE IF NOT EXISTS invitations (space_id UUID NOT NULL, id TEXT NOT NULL, secret_hash BYTEA NOT NULL, created_by TEXT NOT NULL, created_at BIGINT NOT NULL, expires_at BIGINT NOT NULL, claimed_by TEXT, label TEXT NOT NULL DEFAULT '', PRIMARY KEY(space_id, id))",
-    "CREATE UNIQUE INDEX IF NOT EXISTS invitations_secret ON invitations(space_id, secret_hash)",
-    "CREATE INDEX IF NOT EXISTS invitations_expires_at ON invitations(space_id, expires_at)",
-    "CREATE TABLE IF NOT EXISTS invitation_notices (space_id UUID NOT NULL, command_id TEXT NOT NULL, event_command TEXT NOT NULL, author TEXT NOT NULL, created_at BIGINT NOT NULL, PRIMARY KEY(space_id, command_id))",
-    "CREATE TABLE IF NOT EXISTS sessions (space_id UUID NOT NULL, id TEXT NOT NULL, token_hash BYTEA NOT NULL, account_id TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, created_at BIGINT NOT NULL, last_seen BIGINT NOT NULL, passkey_id BYTEA, PRIMARY KEY(space_id, id))",
-    "CREATE UNIQUE INDEX IF NOT EXISTS sessions_token ON sessions(space_id, token_hash)",
-    "CREATE INDEX IF NOT EXISTS sessions_account ON sessions(space_id, account_id)",
-    "CREATE TABLE IF NOT EXISTS authenticators (space_id UUID NOT NULL, account_id TEXT NOT NULL, sealed BYTEA NOT NULL, confirmed BIGINT NOT NULL, last_step BIGINT NOT NULL DEFAULT -1, created_at BIGINT NOT NULL, PRIMARY KEY(space_id, account_id))",
     "CREATE TABLE IF NOT EXISTS vault_values (space_id UUID NOT NULL, entry TEXT NOT NULL, owner TEXT NOT NULL, sealed TEXT NOT NULL, ciphertext BYTEA NOT NULL, PRIMARY KEY(space_id, entry))",
-    "CREATE TABLE IF NOT EXISTS passkeys (space_id UUID NOT NULL, credential_id BYTEA NOT NULL, account_id TEXT NOT NULL, passkey TEXT NOT NULL, created_at BIGINT NOT NULL, name TEXT, PRIMARY KEY(space_id, credential_id))",
-    "CREATE INDEX IF NOT EXISTS passkeys_account ON passkeys(space_id, account_id)",
     "CREATE TABLE IF NOT EXISTS account_identities (space_id UUID NOT NULL, account_id TEXT NOT NULL, issuer TEXT NOT NULL, subject TEXT NOT NULL, created_at BIGINT NOT NULL, PRIMARY KEY(space_id, account_id))",
     "CREATE UNIQUE INDEX IF NOT EXISTS account_identities_subject ON account_identities(space_id, issuer, subject)",
     "CREATE TABLE IF NOT EXISTS push_subscriptions (space_id UUID NOT NULL, endpoint TEXT NOT NULL, account_id TEXT NOT NULL, session_id TEXT, p256dh TEXT NOT NULL, auth TEXT NOT NULL, created_at BIGINT NOT NULL, PRIMARY KEY(space_id, endpoint))",
@@ -454,6 +460,28 @@ pub(crate) async fn table_exists(
     .await?)
 }
 
+/// Returns which tables in `tables` exist and are visible to `current_user` in
+/// `current_schema()`, matching `information_schema.tables` privilege rules.
+pub(crate) async fn existing_tables(
+    connection: &mut PgConnection,
+    tables: &[&str],
+) -> Result<Vec<String>, SchemaError> {
+    Ok(sqlx::query_scalar(
+        "SELECT c.relname::text \
+         FROM pg_catalog.pg_class c \
+         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+         WHERE n.nspname = current_schema() \
+           AND c.relname = ANY($1) \
+           AND c.relkind IN ('r', 'p', 'v', 'f') \
+           AND (pg_catalog.pg_has_role(c.relowner, 'USAGE') \
+                OR pg_catalog.has_table_privilege(c.oid, 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER') \
+                OR pg_catalog.has_any_column_privilege(c.oid, 'SELECT, INSERT, UPDATE, REFERENCES'))",
+    )
+    .bind(tables)
+    .fetch_all(&mut *connection)
+    .await?)
+}
+
 async fn existing_table_count(
     connection: &mut PgConnection,
     tables: &[&str],
@@ -727,7 +755,6 @@ pub(super) async fn initialize_connection(
                     .await?;
                 ensure_cluster_schema(&mut transaction).await?;
                 ensure_host_schema(&mut transaction).await?;
-                ensure_device_login_schema(&mut transaction).await?;
                 // Existing baselines keep their physical version and minimum reader
                 // versions. The presence gates above prevent startup from installing
                 // missing rollout tables or columns.
@@ -765,7 +792,6 @@ async fn initialize_convergence(connection: &mut PgConnection) -> Result<(), Sch
     }
     ensure_host_schema(connection).await?;
     ensure_cluster_schema(connection).await?;
-    ensure_device_login_schema(connection).await?;
     check_version(connection, "neha_schema", SCHEMA_VERSION).await?;
     check_version(connection, "host_schema", HOST_SCHEMA_VERSION).await?;
     ensure_migrate_reader(connection).await?;
@@ -1081,22 +1107,6 @@ pub(super) async fn ensure_v37_entity_index(
     Ok(())
 }
 
-/// Gives `device_logins` the column a denial needs, once.
-///
-/// The code index keeps a place unique only while the code is unclaimed, so a
-/// denied row must not hold one: the replacement index ignores it, and the old
-/// index is dropped after the new one exists.
-async fn ensure_device_login_schema(connection: &mut PgConnection) -> Result<(), SchemaError> {
-    sqlx::raw_sql(
-        "ALTER TABLE device_logins ADD COLUMN IF NOT EXISTS denied_at BIGINT;\n\
-         CREATE UNIQUE INDEX IF NOT EXISTS device_logins_unclaimed_code_live ON device_logins(space_id, code_hash) WHERE owner IS NULL AND denied_at IS NULL;\n\
-         DROP INDEX IF EXISTS device_logins_unclaimed_code;\n",
-    )
-    .execute(&mut *connection)
-    .await?;
-    Ok(())
-}
-
 /// Adds the Cluster placement tables without rewriting an existing baseline.
 pub(super) async fn ensure_cluster_schema(
     connection: &mut PgConnection,
@@ -1358,22 +1368,28 @@ async fn check_version(
 pub(super) async fn enable_space_security(
     connection: &mut PgConnection,
 ) -> Result<(), SchemaError> {
-    if table_exists(connection, "space_snapshots").await? {
-        // Drop any legacy assignment trigger on `space_snapshots` BEFORE
+    let existing_retired = existing_tables(connection, &RETIRED_SPACE_TABLES).await?;
+    if !existing_retired.is_empty() {
+        // Drop any legacy assignment triggers on retired Space tables BEFORE
         // `SPACE_SECURITY_SQL` drops `neha_assign_space_id()`, and keep forced
-        // RLS on pre-contract v36/v37 databases until `--contract` drops the
-        // retired transitional table.
-        sqlx::raw_sql(
-            "ALTER TABLE space_snapshots ENABLE ROW LEVEL SECURITY;\n\
-             ALTER TABLE space_snapshots FORCE ROW LEVEL SECURITY;\n\
-             DROP POLICY IF EXISTS neha_space_isolation ON space_snapshots;\n\
-             CREATE POLICY neha_space_isolation ON space_snapshots \
-             USING (space_id = neha_current_space_id()) \
-             WITH CHECK (space_id = neha_current_space_id());\n\
-             DROP TRIGGER IF EXISTS neha_assign_space_id ON space_snapshots;\n",
-        )
-        .execute(&mut *connection)
-        .await?;
+        // RLS on pre-contract v37/v38 databases until `--contract` drops them.
+        let mut retired_sql = String::new();
+        for table in RETIRED_SPACE_TABLES {
+            if existing_retired.iter().any(|name| name == table) {
+                retired_sql.push_str(&format!(
+                    "ALTER TABLE {table} ENABLE ROW LEVEL SECURITY;\n\
+                     ALTER TABLE {table} FORCE ROW LEVEL SECURITY;\n\
+                     DROP POLICY IF EXISTS neha_space_isolation ON {table};\n\
+                     CREATE POLICY neha_space_isolation ON {table} \
+                     USING (space_id = neha_current_space_id()) \
+                     WITH CHECK (space_id = neha_current_space_id());\n\
+                     DROP TRIGGER IF EXISTS neha_assign_space_id ON {table};\n"
+                ));
+            }
+        }
+        sqlx::raw_sql(sqlx::AssertSqlSafe(retired_sql))
+            .execute(&mut *connection)
+            .await?;
     }
     sqlx::raw_sql(sqlx::AssertSqlSafe(SPACE_SECURITY_SQL.as_str()))
         .execute(&mut *connection)
@@ -1386,8 +1402,8 @@ mod tests {
     use std::collections::BTreeMap;
 
     use super::{
-        HOST_SCHEMA, SPACE_SCHEMA, SPACE_TABLES, V37_ENTITY_INDEX, V37_EVENT_INDEX, V37_SCHEMA,
-        V37_SEARCH_INDEX, V38_SCHEMA,
+        BASELINE_V36_TABLE_NAMES, HOST_SCHEMA, RETIRED_SPACE_TABLES, SPACE_SCHEMA, SPACE_TABLES,
+        V37_ENTITY_INDEX, V37_EVENT_INDEX, V37_SCHEMA, V37_SEARCH_INDEX, V38_SCHEMA,
     };
     use crate::schema::{
         SCHEMA_VERSION, V37_EVENT_INDEX as SQLITE_V37_EVENT_INDEX,
@@ -1424,11 +1440,26 @@ mod tests {
         assert!(SPACE_TABLES.contains(&"space_worker_cleanups"));
         assert!(SPACE_TABLES.contains(&"space_next_wakeups"));
         assert!(!SPACE_TABLES.contains(&"cluster_nodes"));
-        assert!(!SPACE_TABLES.contains(&"space_snapshots"));
-        assert_eq!(&SPACE_TABLES[23..37], V37_TABLES);
-        assert_eq!(&SPACE_TABLES[37..37 + V38_TABLES.len()], V38_TABLES);
+        for retired in RETIRED_SPACE_TABLES {
+            assert!(
+                !SPACE_TABLES.contains(&retired),
+                "retired table {retired} must not be in SPACE_TABLES"
+            );
+            let create = format!("CREATE TABLE IF NOT EXISTS {retired} (");
+            assert!(
+                SPACE_SCHEMA
+                    .iter()
+                    .all(|statement| !statement.starts_with(&create)),
+                "fresh SPACE_SCHEMA must not create retired table {retired}"
+            );
+        }
+        let v37_start = BASELINE_V36_TABLE_NAMES.len();
+        let v38_start = v37_start + V37_TABLES.len();
+        let v38_proj_start = v38_start + V38_TABLES.len();
+        assert_eq!(&SPACE_TABLES[v37_start..v38_start], V37_TABLES);
+        assert_eq!(&SPACE_TABLES[v38_start..v38_proj_start], V38_TABLES);
         assert_eq!(
-            &SPACE_TABLES[37 + V38_TABLES.len()..SPACE_TABLES.len() - 1],
+            &SPACE_TABLES[v38_proj_start..SPACE_TABLES.len() - 1],
             V38_PROJECTION_TABLES
         );
         assert!(

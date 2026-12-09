@@ -918,6 +918,14 @@ async fn version_one_database(path: &std::path::Path, token: &str) -> Account {
             .await
             .unwrap();
     }
+    sqlx::query(
+        "CREATE TABLE tokens (\
+            token_hash BLOB PRIMARY KEY, account_id TEXT NOT NULL, \
+            created_at INTEGER NOT NULL)",
+    )
+    .execute(&mut connection)
+    .await
+    .unwrap();
     sqlx::query("PRAGMA user_version = 1")
         .execute(&mut connection)
         .await
@@ -954,7 +962,7 @@ async fn version_one_database(path: &std::path::Path, token: &str) -> Account {
 }
 
 #[tokio::test]
-async fn opening_a_version_one_database_keeps_legacy_tables_and_accounts() {
+async fn opening_a_version_one_database_drops_retired_tables_and_keeps_accounts() {
     let dir = tempfile::tempdir().unwrap();
     let home = Home::open(dir.path()).unwrap();
     let account = version_one_database(&home.db_path(), "legacy-token").await;
@@ -962,14 +970,18 @@ async fn opening_a_version_one_database_keeps_legacy_tables_and_accounts() {
     let identity = Identity::open(&home).await.unwrap();
 
     assert!(identity.account_ids().await.unwrap().contains(&account.id));
-    let legacy_sessions: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sessions")
-        .fetch_one(pool(&identity))
-        .await
-        .unwrap();
-    assert_eq!(
-        legacy_sessions, 1,
-        "the dead table keeps its preexisting row"
-    );
+    for retired in ["tokens", "sessions"] {
+        let present: Option<i64> =
+            sqlx::query_scalar("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?")
+                .bind(retired)
+                .fetch_optional(pool(&identity))
+                .await
+                .unwrap();
+        assert!(
+            present.is_none(),
+            "schema 39 migration must drop retired {retired} table"
+        );
+    }
 }
 
 #[tokio::test]

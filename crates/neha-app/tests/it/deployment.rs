@@ -30,15 +30,7 @@ const HOST_TABLES: [&str; 7] = [
     "account_invitations",
     "space_invitations",
 ];
-const SPACE_TABLES: [&str; 7] = [
-    "sessions",
-    "computer_tokens",
-    "computer_codes",
-    "computer_tickets",
-    "device_logins",
-    "invitations",
-    "invitation_notices",
-];
+const SPACE_TABLES: [&str; 3] = ["computer_tokens", "computer_codes", "computer_tickets"];
 
 struct Fixture {
     _root: TempDir,
@@ -323,12 +315,23 @@ async fn restore_migrates_a_legacy_space_database_and_rejects_its_old_token() {
     assert!(space.join("db/neha.sqlite3").is_file());
     assert_eq!(mode(&space.join("db/neha.sqlite3")), 0o600);
     let mut database = connect(&space.join("db/neha.sqlite3")).await;
-    assert_eq!(count(&mut database, "sessions").await, 0);
+    for retired in ["tokens", "sessions"] {
+        let present: Option<i64> =
+            sqlx::query_scalar("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?")
+                .bind(retired)
+                .fetch_optional(&mut database)
+                .await
+                .expect("check retired legacy table");
+        assert!(
+            present.is_none(),
+            "schema 39 restore migration must drop retired {retired} table"
+        );
+    }
     assert_eq!(count(&mut database, "accounts").await, 1);
     database.close().await.expect("close the migrated database");
 
-    // Legacy Space sessions are not part of the migrated layout; the
-    // session count above proves none survive the restore.
+    // Legacy Space tokens and sessions are dropped during v1 -> v39 migration;
+    // the assertions above prove neither table survives the restore.
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

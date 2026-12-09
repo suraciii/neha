@@ -614,7 +614,7 @@ pub mod test_support {
     pub const CODE_ALPHABET: &[u8] = super::CODE_ALPHABET;
 
     /// The statements that create a version-one record.
-    pub const VERSION_ONE_STATEMENTS: [&str; 7] = crate::schema::VERSION_ONE_STATEMENTS;
+    pub const VERSION_ONE_STATEMENTS: [&str; 6] = crate::schema::VERSION_ONE_STATEMENTS;
 
     /// The statements that upgrade a version-one record to version two.
     pub const VERSION_TWO_STATEMENTS: [&str; 2] = crate::schema::VERSION_TWO_STATEMENTS;
