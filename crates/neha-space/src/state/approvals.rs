@@ -11,6 +11,7 @@ use neha::record::{
 };
 
 use super::access::Lookup;
+use super::waits::{self, WaitTransition};
 use super::*;
 
 /// Records an Approval card and parks the Run on it.
@@ -33,7 +34,7 @@ where
         state.run(&data.run),
         "an approval must belong to a started run",
     )?;
-    if !matches!(run.status, RunStatus::Queued | RunStatus::Running) {
+    if !waits::can_enter_request_status(run.status) {
         return Err("an approval must belong to a working run".to_owned());
     }
     let target = data.server.is_some() || run.computer == Some(data.computer);
@@ -53,8 +54,7 @@ where
         state.run_mut(&data.run),
         "an approval must belong to a started run",
     )?;
-    run.status = RunStatus::Waiting;
-    run.approval = Some(data.approval);
+    waits::transition(run, WaitTransition::EnterApproval(data.approval))?;
     // The card shows the directory the run works in, so the User answers
     // knowing where the action lands. A record written before runs named a
     // directory has none to project.
@@ -133,22 +133,14 @@ where
         return Err("an approval expires as its run's Bot".to_owned());
     }
     let run = required(
-        state.run(&data.run),
+        state.run_mut(&data.run),
         "an expired approval must belong to a started run",
     )?;
-    if run.status != RunStatus::Waiting || run.approval != Some(data.approval) {
-        return Err("an approval expires only while its run waits for it".to_owned());
-    }
+    waits::transition(run, WaitTransition::ExpireApproval(data.approval))?;
     state
         .approval_mut(&data.approval)
         .ok_or("an expired approval must have been requested")?
         .expired = true;
-    let run = required(
-        state.run_mut(&data.run),
-        "an expired approval must belong to a started run",
-    )?;
-    run.approval = None;
-    run.status = RunStatus::Running;
     super::board::apply_run_waiting(state, data.run, false);
     // The action never ran. Its resumed step reads this exact tool result and
     // records the call as skipped, so no replay can execute it later.
@@ -224,12 +216,13 @@ where
         state.run_mut(&data.run),
         "a decided approval must belong to a started run",
     )?;
-    if run.approval == Some(data.approval) {
-        run.approval = None;
-    }
-    if allow {
-        run.status = RunStatus::Running;
-    }
+    waits::transition(
+        run,
+        WaitTransition::DecideApproval {
+            approval: data.approval,
+            allow,
+        },
+    )?;
     // Consent sets are written only after the Run lookup succeeds, matching
     // the legacy reducer's observable partial-update order.
     if allow {
@@ -356,24 +349,11 @@ impl State {
 
     /// Returns whether a run's source Message was written by a User.
     ///
-    /// Attendance is not stored state: a Bot-authored handoff is unattended,
-    /// and every other source is unattended too. This projection derivation is
-    /// the one authority for request expiry.
+    /// Delegates to `waits::run_is_attended`; request expiry uses
+    /// `waits::WaitExpiryPolicy::for_run`, which also exempts Board Tasks.
     #[must_use]
     pub fn attended(&self, run: &RunView) -> bool {
-        if matches!(
-            run.origin,
-            neha::record::RunOrigin::StandingWork
-                | neha::record::RunOrigin::Subagent
-                | neha::record::RunOrigin::SubagentDelivery
-        ) {
-            return false;
-        }
-        if self.attended_runs.contains(&run.id) {
-            return true;
-        }
-        self.message(run.message, run.chat)
-            .is_some_and(|message| matches!(message.author, Author::User(_)))
+        waits::run_is_attended(self, run)
     }
 
     /// Returns the approvals that still wait for their acting User.

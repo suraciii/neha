@@ -80,8 +80,7 @@ pub(crate) async fn approval_decide(
         crate::expiry::due_request(
             &state,
             &context.expiry,
-            crate::expiry::ExpiryKind::Approval,
-            approval,
+            crate::state::waits::ExpirableWait::Approval(approval),
         )
     };
     if let Some(due) = due {

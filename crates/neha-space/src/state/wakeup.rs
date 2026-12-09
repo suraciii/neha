@@ -22,7 +22,8 @@ use neha::time::Timestamp;
 
 use crate::model::Usage;
 use crate::standing;
-use crate::state::{RunWaitView, State};
+use crate::state::State;
+use crate::state::waits::{self, ExpirableWait, RunWaitState, WaitTransition};
 
 const MAX_OCCURRENCE_INTERVALS: usize = 256;
 const MAX_STARTED_RUNS_PER_WORK: usize = 256;
@@ -44,7 +45,7 @@ pub(crate) struct WakeupState {
     /// Known private Chats. An absent entry means unknown metadata, not a Chat
     /// owned by the Run's acting User.
     chats: HashMap<Id, ChatWakeup>,
-    expiries: HashMap<ExpiryKey, PendingExpiry>,
+    expiries: HashMap<ExpirableWait, PendingExpiry>,
     groups: HashMap<Id, Option<GroupRole>>,
     standing_work_paused: bool,
 }
@@ -137,22 +138,15 @@ struct RunWakeup {
     bot: Id,
     acting: Id,
     origin: RunOrigin,
-    status: RunStatus,
+    wait: RunWaitState,
     started: bool,
     /// Mirrors the active Run's start instant for late-answer revival semantics.
     started_at: Option<Timestamp>,
     /// Mirrors the active Run's usage snapshot without retaining Run history.
     usage: Option<Usage>,
-    /// Mirrors takeover state so a revived Run follows the same wait lifecycle.
-    waiting: Option<RunWaitView>,
     standing_work: Option<Id>,
     standing_scheduled_at: Option<Timestamp>,
     quiet: bool,
-    approval: Option<Id>,
-    vault_request: Option<Id>,
-    vault_step: Option<u32>,
-    vault_call: Option<String>,
-    question: Option<Id>,
     revivable: BTreeSet<RevivableKey>,
 }
 
@@ -185,30 +179,11 @@ struct ChatWakeup {
     bot: Id,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum ExpiryKey {
-    Approval(Id),
-    Credential(Id),
-    Question(Id),
-}
-
-impl ExpiryKey {
-    fn matches(self, run: &RunWakeup) -> bool {
-        match self {
-            Self::Approval(id) => run.approval == Some(id),
-            Self::Credential(id) => run.vault_request == Some(id),
-            Self::Question(id) => run.question == Some(id),
-        }
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct PendingExpiry {
     at: Timestamp,
     run: Id,
     bot: Id,
-    step: Option<u32>,
-    call: Option<String>,
 }
 
 impl WakeupState {
@@ -394,30 +369,18 @@ impl WakeupState {
                 return Ok(());
             }
             let run_id = run.id;
-            let (vault_step, vault_call) = run
-                .vault_request
-                .and_then(|request| state.vault_requests.get(&request))
-                .map_or((None, None), |request| {
-                    (Some(request.step), Some(request.call.clone()))
-                });
             let run = RunWakeup {
                 chat: run.chat,
                 bot: run.bot,
                 acting: run.acting,
                 origin: run.origin,
-                status: run.status,
+                wait: RunWaitState::from_run(run, state),
                 started: run.started.is_some(),
                 started_at: run.started_at,
                 usage: run.usage,
-                waiting: run.waiting.clone(),
                 standing_work: run.standing_work,
                 standing_scheduled_at: run.standing_scheduled_at,
                 quiet: run.quiet,
-                approval: run.approval,
-                vault_request: run.vault_request,
-                vault_step,
-                vault_call,
-                question: run.question,
                 revivable,
             };
             if active {
@@ -437,29 +400,13 @@ impl WakeupState {
                 }
             }
         }
-        for (at, request) in crate::expiry::pending_expiries(state) {
-            let key = match request.kind() {
-                crate::expiry::ExpiryKind::Approval => ExpiryKey::Approval(request.id()),
-                crate::expiry::ExpiryKind::Credential => ExpiryKey::Credential(request.id()),
-                crate::expiry::ExpiryKind::Question => ExpiryKey::Question(request.id()),
-            };
-            let (step, call) = match key {
-                ExpiryKey::Credential(id) => state
-                    .vault_requests
-                    .get(&id)
-                    .map_or((None, None), |request| {
-                        (Some(request.step), Some(request.call.clone()))
-                    }),
-                ExpiryKey::Approval(_) | ExpiryKey::Question(_) => (None, None),
-            };
+        for (at, meta) in ExpirableWait::all_pending(state) {
             wakeup.expiries.insert(
-                key,
+                meta.wait,
                 PendingExpiry {
                     at,
-                    run: request.run(),
-                    bot: request.bot(),
-                    step,
-                    call,
+                    run: meta.run,
+                    bot: meta.bot,
                 },
             );
         }
@@ -719,26 +666,20 @@ impl WakeupState {
                         bot: data.bot,
                         acting: event.acting.ok_or("a run names the User it acts for")?,
                         origin: data.origin,
-                        status: RunStatus::Queued,
+                        wait: RunWaitState::new(RunStatus::Queued),
                         started: false,
                         started_at: None,
                         usage: Some(Usage::default()),
-                        waiting: None,
                         standing_work: data.standing_work,
                         standing_scheduled_at: data.standing_scheduled_at,
                         quiet: data.quiet,
-                        approval: None,
-                        vault_request: None,
-                        vault_step: None,
-                        vault_call: None,
-                        question: None,
                         revivable: BTreeSet::new(),
                     },
                 );
             }
             EventData::RunStarted(data) => {
                 if let Some(mut run) = self.terminal_runs.remove(&data.run) {
-                    run.status = RunStatus::Running;
+                    run.wait.status = RunStatus::Running;
                     run.started = true;
                     run.started_at = Some(event.at);
                     self.runs.insert(data.run, run);
@@ -748,22 +689,16 @@ impl WakeupState {
                         bot: data.bot,
                         acting: event.acting.expect("validated start names its User"),
                         origin: RunOrigin::User,
-                        status: RunStatus::Running,
+                        wait: RunWaitState::new(RunStatus::Running),
                         started: true,
                         started_at: Some(event.at),
                         usage: Some(Usage::default()),
-                        waiting: None,
                         standing_work: None,
                         standing_scheduled_at: None,
                         quiet: false,
-                        approval: None,
-                        vault_request: None,
-                        vault_step: None,
-                        vault_call: None,
-                        question: None,
                         revivable: BTreeSet::new(),
                     });
-                    run.status = RunStatus::Running;
+                    run.wait.status = RunStatus::Running;
                     run.started = true;
                     run.started_at = Some(event.at);
                 }
@@ -773,40 +708,22 @@ impl WakeupState {
                     .runs
                     .get_mut(&data.run)
                     .ok_or("wakeup run wait names an active run")?;
-                run.status = if data.answer == Some(neha::record::TakeoverAnswer::NotNow) {
-                    RunStatus::Running
-                } else {
-                    RunStatus::Waiting
-                };
-                match data.answer {
-                    None => {
-                        run.waiting = Some(RunWaitView {
-                            reason: data.reason,
-                            text: data.text,
-                            answer: None,
-                            request: data.request,
-                        });
-                    }
-                    Some(answer) => {
-                        if let Some(waiting) = run.waiting.as_mut() {
-                            waiting.answer = Some(answer);
-                            if answer == neha::record::TakeoverAnswer::TakeControl
-                                && data.reason == neha::record::RunWaitReason::Control
-                            {
-                                waiting.reason = neha::record::RunWaitReason::Control;
-                                waiting.text = None;
-                            }
-                        }
-                    }
-                }
+                waits::transition(
+                    &mut run.wait,
+                    WaitTransition::ScreenWait {
+                        reason: data.reason,
+                        text: data.text,
+                        answer: data.answer,
+                        request: data.request,
+                    },
+                )?;
             }
             EventData::RunResumed(data) => {
                 let run = self
                     .runs
                     .get_mut(&data.run)
                     .ok_or("wakeup run resume names an active run")?;
-                run.status = RunStatus::Running;
-                run.waiting = None;
+                waits::transition(&mut run.wait, WaitTransition::ScreenResume(data.reason))?;
             }
             EventData::RunFinished(data) => {
                 let started_work = self
@@ -841,8 +758,7 @@ impl WakeupState {
             }
             EventData::ApprovalRequested(data) => {
                 let run = self.run_mut(data.run)?;
-                run.status = RunStatus::Waiting;
-                run.approval = Some(data.approval);
+                waits::transition(&mut run.wait, WaitTransition::EnterApproval(data.approval))?;
                 self.register_revivable(
                     RevivableKey::Approval(data.approval),
                     RevivableRequest {
@@ -855,42 +771,50 @@ impl WakeupState {
                 );
                 if let Some(at) = data.expires_at {
                     self.expiries.insert(
-                        ExpiryKey::Approval(data.approval),
+                        ExpirableWait::Approval(data.approval),
                         PendingExpiry {
                             at,
                             run: data.run,
                             bot: data.bot,
-                            step: None,
-                            call: None,
                         },
                     );
                 }
             }
             EventData::ApprovalDecided(data) => {
-                self.expiries.remove(&ExpiryKey::Approval(data.approval));
+                self.expiries
+                    .remove(&ExpirableWait::Approval(data.approval));
                 self.resolve_revivable(RevivableKey::Approval(data.approval));
                 let run = self.run_any_mut(data.run)?;
-                run.approval = None;
+                waits::transition(
+                    &mut run.wait,
+                    WaitTransition::DecideApproval {
+                        approval: data.approval,
+                        allow: data.allow,
+                    },
+                )?;
                 if data.allow {
-                    run.status = RunStatus::Running;
                     self.revive_run(data.run)?;
                 } else {
                     self.cleanup_terminal_run(data.run);
                 }
             }
             EventData::ApprovalExpired(data) => {
-                self.expiries.remove(&ExpiryKey::Approval(data.approval));
+                self.expiries
+                    .remove(&ExpirableWait::Approval(data.approval));
                 self.resolve_revivable(RevivableKey::Approval(data.approval));
                 let run = self.run_mut(data.run)?;
-                run.approval = None;
-                run.status = RunStatus::Running;
+                waits::transition(&mut run.wait, WaitTransition::ExpireApproval(data.approval))?;
             }
             EventData::VaultRequested(data) => {
                 let run = self.run_mut(data.run)?;
-                run.status = RunStatus::Waiting;
-                run.vault_request = Some(data.request);
-                run.vault_step = Some(data.step);
-                run.vault_call = Some(data.call.clone());
+                waits::transition(
+                    &mut run.wait,
+                    WaitTransition::EnterVaultRequest {
+                        request: data.request,
+                        step: data.step,
+                        call: data.call.clone(),
+                    },
+                )?;
                 self.register_revivable(
                     RevivableKey::Credential(data.request),
                     RevivableRequest {
@@ -903,86 +827,82 @@ impl WakeupState {
                 );
                 if let Some(at) = data.expires_at {
                     self.expiries.insert(
-                        ExpiryKey::Credential(data.request),
+                        ExpirableWait::Credential(data.request),
                         PendingExpiry {
                             at,
                             run: data.run,
                             bot: data.bot,
-                            step: Some(data.step),
-                            call: Some(data.call.clone()),
                         },
                     );
                 }
             }
             EventData::VaultSaved(data) => {
                 if let Some(request) = data.request {
-                    self.expiries.remove(&ExpiryKey::Credential(request));
+                    self.expiries.remove(&ExpirableWait::Credential(request));
                     let revivable = self
                         .resolve_revivable(RevivableKey::Credential(request))
                         .ok_or("wakeup Vault save names a revivable request")?;
-                    self.run_any_mut(revivable.run)?.status = RunStatus::Running;
+                    let run = self.run_any_mut(revivable.run)?;
+                    waits::transition(&mut run.wait, WaitTransition::SaveVault(request))?;
                     self.revive_run(revivable.run)?;
                 }
             }
             EventData::VaultDeclined(data) => {
-                self.expiries.remove(&ExpiryKey::Credential(data.request));
+                self.expiries
+                    .remove(&ExpirableWait::Credential(data.request));
                 self.resolve_revivable(RevivableKey::Credential(data.request));
-                if let Ok(run) = self.run_any_mut(data.run)
-                    && run.vault_request == Some(data.request)
-                {
-                    run.vault_request = None;
-                    run.vault_step = None;
-                    run.vault_call = None;
+                if let Ok(run) = self.run_any_mut(data.run) {
+                    waits::transition(&mut run.wait, WaitTransition::DeclineVault(data.request))?;
                 }
                 self.cleanup_terminal_run(data.run);
             }
             EventData::VaultAnswered(data) => {
-                if let Ok(run) = self.run_any_mut(data.run)
-                    && run.vault_step == Some(data.step)
-                    && run.vault_call.as_deref() == Some(data.call.as_str())
-                {
-                    run.vault_request = None;
-                    run.vault_step = None;
-                    run.vault_call = None;
+                if let Ok(run) = self.run_any_mut(data.run) {
+                    waits::transition(
+                        &mut run.wait,
+                        WaitTransition::AnswerVault {
+                            request: None,
+                            step: data.step,
+                            call: &data.call,
+                        },
+                    )?;
                 }
             }
             EventData::CredentialExpired(data) => {
-                self.expiries.remove(&ExpiryKey::Credential(data.request));
+                self.expiries
+                    .remove(&ExpirableWait::Credential(data.request));
                 self.resolve_revivable(RevivableKey::Credential(data.request));
                 let run = self.run_mut(data.run)?;
-                run.vault_request = None;
-                run.vault_step = None;
-                run.vault_call = None;
-                run.status = RunStatus::Running;
+                waits::transition(
+                    &mut run.wait,
+                    WaitTransition::ExpireCredential(data.request),
+                )?;
             }
             EventData::QuestionRequested(data) => {
                 let run = self.run_mut(data.run)?;
-                run.status = RunStatus::Waiting;
-                run.question = Some(data.question);
+                waits::transition(&mut run.wait, WaitTransition::EnterQuestion(data.question))?;
                 if let Some(at) = data.expires_at {
                     self.expiries.insert(
-                        ExpiryKey::Question(data.question),
+                        ExpirableWait::Question(data.question),
                         PendingExpiry {
                             at,
                             run: data.run,
                             bot: data.bot,
-                            step: None,
-                            call: None,
                         },
                     );
                 }
             }
             EventData::QuestionDecided(data) => {
-                self.expiries.remove(&ExpiryKey::Question(data.question));
+                self.expiries
+                    .remove(&ExpirableWait::Question(data.question));
                 let run = self.run_mut(data.run)?;
-                run.question = None;
-                run.status = RunStatus::Running;
+                waits::transition(&mut run.wait, WaitTransition::DecideQuestion(data.question))?;
             }
             EventData::QuestionExpired(data) => {
-                self.expiries.remove(&ExpiryKey::Question(data.question));
+                self.expiries
+                    .remove(&ExpirableWait::Question(data.question));
                 let run = self.run_mut(data.run)?;
-                run.question = None;
-                run.status = RunStatus::Running;
+                waits::transition(&mut run.wait, WaitTransition::ExpireQuestion(data.question))?;
             }
             EventData::BotDeleted(data) => {
                 let bot_chats = self
@@ -1058,7 +978,7 @@ impl WakeupState {
             .min();
         for run in self.runs.values() {
             if run.origin == RunOrigin::StandingWork
-                && run.status == RunStatus::Queued
+                && run.wait.status == RunStatus::Queued
                 && !run.started
                 && let Some(at) = run.standing_scheduled_at
             {
@@ -1077,12 +997,11 @@ impl WakeupState {
     /// Returns the earliest durable wakeup represented by this cache.
     pub(crate) fn next_wakeup_at(&self, now: Timestamp) -> Option<Timestamp> {
         let mut next = self.next_standing_wake(now);
-        for (key, expiry) in &self.expiries {
-            if self
-                .runs
-                .get(&expiry.run)
-                .is_some_and(|run| run.status == RunStatus::Waiting && key.matches(run))
-            {
+        for (wait, expiry) in &self.expiries {
+            if self.runs.get(&expiry.run).is_some_and(|run| {
+                run.wait.status == RunStatus::Waiting
+                    && wait.matches_active_wait(run.wait.active.as_ref())
+            }) {
                 next = Some(next.map_or(expiry.at, |current| current.min(expiry.at)));
             }
         }
@@ -1243,7 +1162,7 @@ impl WakeupState {
 
     fn revive_run(&mut self, run: Id) -> Result<&mut RunWakeup, String> {
         if let Some(mut metadata) = self.terminal_runs.remove(&run) {
-            metadata.status = RunStatus::Running;
+            metadata.wait.status = RunStatus::Running;
             self.runs.insert(run, metadata);
         }
         self.run_mut(run)
@@ -1268,13 +1187,8 @@ impl WakeupState {
             self.expiries.retain(|_, expiry| expiry.run != run);
             return;
         };
-        metadata.status = status;
-        metadata.approval = None;
-        metadata.vault_request = None;
-        metadata.vault_step = None;
-        metadata.vault_call = None;
-        metadata.question = None;
-        metadata.waiting = None;
+        waits::transition(&mut metadata.wait, WaitTransition::Finish(status))
+            .expect("RunFinished wait transition never fails");
         self.expiries.retain(|_, expiry| expiry.run != run);
         if !metadata.revivable.is_empty() {
             self.terminal_runs.insert(run, metadata);
@@ -1314,7 +1228,8 @@ impl WakeupState {
     #[cfg(test)]
     pub(crate) fn vault_request_meta(&self, run: Id) -> Option<(Id, u32, String)> {
         let run = self.runs.get(&run)?;
-        Some((run.vault_request?, run.vault_step?, run.vault_call.clone()?))
+        let pending = run.wait.pending_vault_answer.as_ref()?;
+        Some((pending.request, pending.step, pending.call.clone()))
     }
 
     /// Returns the number of retained occurrences for one Standing Work.

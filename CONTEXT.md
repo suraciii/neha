@@ -68,7 +68,7 @@ One Control Plane and one or more Spaces, run either locally on a User's machine
 _Avoid_: installation, instance, site
 
 **Control Plane**:
-The authority that owns a Deployment's Accounts, credentials, Sessions, invitations, Space directory, Deployment Providers, Space credit balances, and Deployment usage ledger. Each Space owns its business data and delegates identity, Membership changes, and Deployment Model execution and debits to the Control Plane.
+The authority that owns a Deployment's Accounts, credentials, Sessions, invitations, admission policy, Space directory, Deployment Providers, Space credit balances, and Deployment usage ledger. Each Space owns its business data and delegates identity, Membership changes, and Deployment Model execution and debits to the Control Plane.
 _Avoid_: host server, identity service, deployment root
 
 **Account**:
@@ -136,7 +136,7 @@ A User who belongs to a Space without administering it: uses the Space, reads it
 _Avoid_: regular user, participant, non-admin
 
 **Operator**:
-The party that runs a Deployment: supplies its infrastructure and origin, disables or resumes Accounts and Spaces, manages Accounts and Space lifecycle, and administers Deployment Providers, published Models, and Space credit balances. A single-Space Deployment's Space Owner is its Operator, and ownership transfer transfers Operator; a multi-Space Deployment's Operator is separate from Space ownership. Only an Operator may reset another User's Authenticator, never their own.
+The party that runs a Deployment: supplies its infrastructure and origin, configures its admission policy, disables or resumes Accounts and Spaces, manages Accounts and Space lifecycle, and administers Deployment Providers, published Models, and Space credit balances. A single-Space Deployment's Space Owner is its Operator, and ownership transfer transfers Operator; a multi-Space Deployment's Operator is separate from Space ownership. Only an Operator may reset another User's Authenticator, never their own.
 _Avoid_: sysadmin, system administrator, deployment owner
 
 **Space quota**:
@@ -152,7 +152,7 @@ A one-time link an Operator makes on a multi-Space Deployment to admit one Accou
 _Avoid_: quota invitation, quota link, deployment invitation, invite, invite link, referral
 
 **Space invitation**:
-A one-time link a Space Owner or Admin makes to admit one Account—existing or new—as a Member of that Space. Every Deployment offers it in the Space's Settings, and it grants no Space quota.
+A link a Space Owner or Admin makes to admit one Account by default—or up to a configured use limit, including unlimited until expiry or revocation—as a Member of that Space. Every Deployment offers it in the Space's Settings, and it grants no Space quota.
 _Avoid_: invitation (unqualified), member invite, join link, invite, invite link, referral
 
 **Local ticket**:
@@ -244,7 +244,7 @@ One thing a Bot does outside its own loop: a command, file, or screen operation 
 _Avoid_: call, command, tool call
 
 **Record operation**:
-A call on the built-in loop's memory, `plan`, Vault, `thread_reply`, or `task_*` tools. It reaches no Computer or MCP server, asks no Approval, and no Approval rule covers it.
+A call on the built-in loop's memory, history (`search_history`, `read_history`), Group-context, `plan`, Vault, `thread_reply`, or `task_*` tools. It reaches no Computer or MCP server, asks no Approval, and no Approval rule covers it.
 _Avoid_: internal action, loop action
 
 **Approval**:

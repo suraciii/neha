@@ -4,6 +4,7 @@ use neha::record::{
     Author, Event, QUESTION_CARD_KIND, QuestionDecided, QuestionExpired, QuestionRequested,
 };
 
+use super::waits::{self, WaitTransition};
 use super::*;
 
 /// Records a Bot's Question and parks its Run until the acting User answers.
@@ -19,7 +20,7 @@ where
         state.run(&data.run),
         "a Question must belong to an existing run",
     )?;
-    if !matches!(run.status, RunStatus::Queued | RunStatus::Running) {
+    if !waits::can_enter_request_status(run.status) {
         return Err("a Question belongs to a working run".to_owned());
     }
     if data.bot != run.bot || data.chat != run.chat || data.acting != run.acting {
@@ -54,8 +55,7 @@ where
         state.run_mut(&data.run),
         "a Question must belong to an existing run",
     )?;
-    run.status = RunStatus::Waiting;
-    run.question = Some(data.question);
+    waits::transition(run, WaitTransition::EnterQuestion(data.question))?;
     super::board::apply_run_waiting(state, data.run, true);
     state.insert_question(
         data.question,
@@ -141,24 +141,16 @@ where
         }
     }
     let run = required(
-        state.run(&data.run),
+        state.run_mut(&data.run),
         "a decided Question must belong to a run",
     )?;
-    if run.status != RunStatus::Waiting || run.question != Some(data.question) {
-        return Err("a Question is decided only while its run waits for it".to_owned());
-    }
+    waits::transition(run, WaitTransition::DecideQuestion(data.question))?;
     let question = required(
         state.question_mut(&data.question),
         "a decided Question must have been requested",
     )?;
     question.decision = Some(data.decision);
     question.answer = data.message;
-    let run = required(
-        state.run_mut(&data.run),
-        "a decided Question must belong to a run",
-    )?;
-    run.question = None;
-    run.status = RunStatus::Running;
     super::board::apply_run_waiting(state, data.run, false);
     state.follow_run(data.run)?;
     Ok(())
@@ -190,23 +182,15 @@ where
         return Err("a Question expires as its run's Bot".to_owned());
     }
     let run = required(
-        state.run(&data.run),
+        state.run_mut(&data.run),
         "an expired Question must belong to a run",
     )?;
-    if run.status != RunStatus::Waiting || run.question != Some(data.question) {
-        return Err("a Question expires only while its run waits for it".to_owned());
-    }
+    waits::transition(run, WaitTransition::ExpireQuestion(data.question))?;
     required(
         state.question_mut(&data.question),
         "an expired Question must have been requested",
     )?
     .expired = true;
-    let run = required(
-        state.run_mut(&data.run),
-        "an expired Question must belong to a run",
-    )?;
-    run.question = None;
-    run.status = RunStatus::Running;
     super::board::apply_run_waiting(state, data.run, false);
     state.follow_run(data.run)?;
     Ok(())

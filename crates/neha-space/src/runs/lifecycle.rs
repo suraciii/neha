@@ -852,8 +852,8 @@ mod tests {
     use neha::record::RunOrigin;
 
     use super::*;
+    use crate::clock::{Clock, ManualClock};
     use crate::config::LimitsConfig;
-    use crate::expiry::{Clock, ManualClock};
     use crate::state::{AccessView, ChatView, ConversationView};
 
     fn pending(origin: RunOrigin) -> PendingRun {

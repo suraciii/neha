@@ -13,6 +13,7 @@ use neha::record::{
 
 use neha::time::Timestamp;
 
+use super::waits::{self, WaitTransition};
 use super::{
     RunStatus, State, StateAccess, StateCollections, VaultRequestView, VaultView, optional,
     present, required,
@@ -31,7 +32,7 @@ where
         state.run(&data.run),
         "a Vault request must belong to an existing run",
     )?;
-    if !matches!(run.status, RunStatus::Queued | RunStatus::Running) {
+    if !waits::can_enter_request_status(run.status) {
         return Err("a Vault request belongs to a working run".to_owned());
     }
     if data.bot != run.bot || data.chat != run.chat || data.acting != run.acting {
@@ -61,8 +62,14 @@ where
         state.run_mut(&data.run),
         "a Vault request must belong to an existing run",
     )?;
-    run.status = RunStatus::Waiting;
-    run.vault_request = Some(data.request);
+    waits::transition(
+        run,
+        WaitTransition::EnterVaultRequest {
+            request: data.request,
+            step: data.step,
+            call: data.call.clone(),
+        },
+    )?;
     super::board::apply_run_waiting(state, data.run, true);
     state.insert_vault_request(
         data.request,
@@ -173,7 +180,7 @@ where
             view.saved = true;
         }
         if let Some(run) = optional(state.run_mut(&request.run))? {
-            run.status = RunStatus::Running;
+            waits::transition(run, WaitTransition::SaveVault(request.request))?;
         }
         super::board::apply_run_waiting(state, request.run, false);
         state.follow_run(request.run)?;
@@ -215,6 +222,8 @@ where
         }
     }
     let request = waited.map(|view| view.request);
+    let step = data.step;
+    let call = data.call.clone();
     if state
         .insert_vault_answer((data.run, data.step, data.call), data.answer)
         .is_some()
@@ -225,10 +234,15 @@ where
         if let Some(view) = optional(state.vault_request_mut(&request))? {
             view.answered = true;
         }
-        if let Some(run) = optional(state.run_mut(&data.run))?
-            && run.vault_request == Some(request)
-        {
-            run.vault_request = None;
+        if let Some(run) = optional(state.run_mut(&data.run))? {
+            waits::transition(
+                run,
+                WaitTransition::AnswerVault {
+                    request: Some(request),
+                    step,
+                    call: &call,
+                },
+            )?;
         }
     }
     Ok(())
@@ -260,23 +274,15 @@ where
         return Err("a credential request expires as its run's Bot".to_owned());
     }
     let run = required(
-        state.run(&data.run),
+        state.run_mut(&data.run),
         "an expired credential request must belong to a run",
     )?;
-    if run.status != RunStatus::Waiting || run.vault_request != Some(data.request) {
-        return Err("a credential request expires only while its run waits for it".to_owned());
-    }
+    waits::transition(run, WaitTransition::ExpireCredential(data.request))?;
     required(
         state.vault_request_mut(&data.request),
         "an expired credential request must exist",
     )?
     .expired = true;
-    let run = required(
-        state.run_mut(&data.run),
-        "an expired credential request must belong to a run",
-    )?;
-    run.vault_request = None;
-    run.status = RunStatus::Running;
     super::board::apply_run_waiting(state, data.run, false);
     state.follow_run(data.run)?;
     Ok(())
@@ -311,10 +317,8 @@ where
     if let Some(view) = optional(state.vault_request_mut(&data.request))? {
         view.declined = true;
     }
-    if let Some(run) = optional(state.run_mut(&data.run))?
-        && run.vault_request == Some(data.request)
-    {
-        run.vault_request = None;
+    if let Some(run) = optional(state.run_mut(&data.run))? {
+        waits::transition(run, WaitTransition::DeclineVault(data.request))?;
     }
     Ok(())
 }

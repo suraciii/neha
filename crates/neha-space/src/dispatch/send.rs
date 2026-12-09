@@ -841,8 +841,7 @@ async fn plan_send(
             crate::expiry::due_request(
                 &state,
                 &context.expiry,
-                crate::expiry::ExpiryKind::Question,
-                question.question,
+                crate::state::waits::ExpirableWait::Question(question.question),
             )
         };
         if let Some(due) = due {

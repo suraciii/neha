@@ -27,13 +27,14 @@ use super::{
 /// The runs one Chat follows, for the state the projection shows.
 ///
 /// The index holds what the state needs and nothing per run that ended: the
-/// oldest run waiting for an approval, the oldest queued or working run, and
+/// oldest waiting run (Approval, Question, Credential request, or screen wait),
+/// the oldest queued or working run, and
 /// whether the last run event that ended a run ended it in failure. A Space
 /// with a long record therefore keeps one index entry per Chat, not one per
 /// run, and projecting an event reads no earlier run.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub(crate) struct ChatRuns {
-    /// The runs that wait for an approval, oldest first.
+    /// The runs currently waiting on a User response or screen control, oldest first.
     pub(crate) waiting: BTreeSet<(Seq, Id)>,
     /// The runs that are queued or working, oldest first.
     pub(crate) working: BTreeSet<(Seq, Id)>,

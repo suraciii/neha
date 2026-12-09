@@ -444,28 +444,48 @@ fn pruning_finished_replay_state_keeps_active_runs_and_history() {
         }
 
         // A finished Run can still own historical Cards. Build them while the
-        // Run works, then leave them beside its terminal snapshot state.
+        // Run works, settling each wait before opening the next, then leave
+        // them beside its terminal snapshot state.
         if status == RunStatus::Succeeded {
+            let approval = Id::new();
             apply_run(
                 &mut state,
                 EventKind::ApprovalRequested,
                 bot,
                 owner,
-                approval_requested(chat, bot, computer, owner, run, Id::new()),
+                approval_requested(chat, bot, computer, owner, run, approval),
                 seq,
             );
             seq += 1;
-            state.runs.get_mut(&run).unwrap().status = RunStatus::Running;
+            state
+                .apply(&acted_event(
+                    EventKind::ApprovalDecided,
+                    Author::User(owner),
+                    owner,
+                    approval_decided(run, approval, true, owner),
+                    seq,
+                ))
+                .unwrap();
+            seq += 1;
+            let vault_req = Id::new();
             apply_run(
                 &mut state,
                 EventKind::VaultRequested,
                 bot,
                 owner,
-                vault_requested(Id::new(), run, chat, bot, owner, "site-api-key", None),
+                vault_requested(vault_req, run, chat, bot, owner, "site-api-key", None),
                 seq,
             );
             seq += 1;
-            state.runs.get_mut(&run).unwrap().status = RunStatus::Running;
+            apply_run(
+                &mut state,
+                EventKind::CredentialExpired,
+                bot,
+                owner,
+                serde_json::json!({"request": vault_req, "run": run}),
+                seq,
+            );
+            seq += 1;
             let question = Id::new();
             let card_message = Id::new();
             apply_run(

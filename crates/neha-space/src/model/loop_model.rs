@@ -504,7 +504,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let home = crate::home::Home::open(dir.path()).unwrap();
         let store = Arc::new(crate::store::Store::open(&home).await.unwrap());
-        let clock: Arc<dyn crate::expiry::Clock> = Arc::new(crate::expiry::SystemClock);
+        let clock: Arc<dyn crate::clock::Clock> = Arc::new(crate::clock::SystemClock);
         let reservations = Arc::new(QuotaReservations::default());
         let user_id = Id::new();
 
@@ -660,7 +660,7 @@ mod tests {
         let user_id = Id::new();
         let meter = Arc::new(RunUsageMeter::new(
             Arc::clone(&store),
-            Arc::new(crate::expiry::SystemClock),
+            Arc::new(crate::clock::SystemClock),
             None,
             None,
             user_id,

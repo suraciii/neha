@@ -842,13 +842,7 @@ impl RunQueue {
                 .values()
                 .filter(|run| {
                     run.status == RunStatus::Queued
-                        || state.is_recovering(run)
-                        || state
-                            .resumable_run(run.bot)
-                            .is_some_and(|view| view.id == run.id)
-                        || state
-                            .denied_run(run.bot)
-                            .is_some_and(|view| view.id == run.id)
+                        || state.resume_kind(run).is_some()
                         // A finished Subagent with no delivery Run is the
                         // crash-recovery case: the main pump reconciles it.
                         || (run.subagent.is_some()
@@ -1203,10 +1197,10 @@ struct QueuedSweep {
 
 /// The work one Bot's pump takes next, in the order the record decides.
 ///
-/// An allowed run that can run now resumes first. One whose Computer is away
-/// is skipped instead of holding the Bot: a later move, a new run, or another
-/// run's denial must still make progress. It resumes when its Computer
-/// reconnects, because the run keeps the Computer it began with.
+/// A resumable or recovering run that can run now resumes first. One whose
+/// Computer is away is skipped instead of holding the Bot: a later move, a new
+/// run, or another run's denial must still make progress. It resumes when its
+/// Computer reconnects, because the run keeps the Computer it began with.
 fn next_work(
     state: &crate::state::State,
     links: &crate::computer_link::ComputerLinks,
@@ -2128,7 +2122,7 @@ fn terminal_status(status: RunStatus) -> Option<&'static str> {
 
 /// The work one turn of a pump does.
 enum Work {
-    /// Continue a run whose approval was allowed.
+    /// Continue a run ready to resume after a settled wait or interruption.
     Resume(RunView),
     /// Fail a run whose approval was denied.
     Deny(RunView),
@@ -2136,7 +2130,8 @@ enum Work {
     Queued(RunView),
 }
 
-/// Returns the earliest allowed run of a Bot whose Computer is online.
+/// Returns the earliest resumable or recovering run of a Bot whose Computer is
+/// online.
 fn next_resumable(
     state: &crate::state::State,
     links: &crate::computer_link::ComputerLinks,
@@ -2147,11 +2142,7 @@ fn next_resumable(
     state
         .runs
         .values()
-        .filter(|run| {
-            run.bot == bot
-                && lane.holds(run)
-                && (state.is_resumable(run) || state.is_recovering(run))
-        })
+        .filter(|run| run.bot == bot && lane.holds(run) && state.ready_to_resume(run))
         .filter(|run| computer_online(state, links, runtime, run))
         .min_by_key(|run| run.seq)
         .cloned()
@@ -2680,7 +2671,7 @@ mod tests {
         assert_eq!(
             terminal_status(RunStatus::Waiting),
             None,
-            "a run waiting for an approval is not finished"
+            "a waiting run is not finished"
         );
     }
 

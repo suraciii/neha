@@ -72,6 +72,7 @@ mod skills;
 mod standing;
 mod users;
 mod vault;
+pub(crate) mod waits;
 pub(crate) mod wakeup;
 pub(crate) use providers::{LEGACY_THINKING_LEVELS, legacy_thinking_levels};
 pub(crate) use runtime::SharedRuntime;
@@ -565,7 +566,8 @@ pub enum ChatStatus {
     Idle,
     /// A run is queued or running.
     Working,
-    /// A run waits for its acting User to allow or deny an action.
+    /// A run waits on a User response (Approval, Question, or Credential
+    /// request) or screen control.
     Waiting,
     /// The Chat's latest run failed.
     Failed,
@@ -696,8 +698,9 @@ pub struct ChatView {
     /// Why the followed run stands aside, when it does: its screen is held by
     /// a User, or it asked the User to take control.
     ///
-    /// A run waiting for an approval names none: the approval list carries
-    /// its card. A ChatView from an older Space has none.
+    /// A run waiting on an Approval, Question, or Credential request names
+    /// none: those requests carry their own Cards. A ChatView from an older
+    /// Space has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting: Option<RunWaitView>,
     /// Subagents working in this Chat.
@@ -1181,7 +1184,7 @@ pub struct AccessView {
 }
 
 /// Why a run stands aside, as a client reads it.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export_to = "state.ts")]
 pub struct RunWaitView {
     /// Why it stands aside.
@@ -1320,8 +1323,9 @@ pub struct RunView {
     pub error: Option<String>,
     /// The approval the run waits on, while it is undecided.
     pub approval: Option<Id>,
-    /// The credential request the run waits to resume from, while its entry is
-    /// saved and its tool call not yet answered.
+    /// The Credential request the run is waiting on while pending, and then
+    /// holding after `VaultSaved` until `VaultAnswered` records the tool
+    /// result.
     pub vault_request: Option<Id>,
     /// The Question the run waits on, while it is undecided.
     #[serde(default)]

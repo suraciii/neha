@@ -255,9 +255,9 @@ fn screen_declaration(
     }
 }
 
-/// Whether the Space operator explicitly accepted an unsandboxed Local
-/// Computer. The Windows desktop sets this for its bundled Space; a remote
-/// Space operator must set it deliberately.
+/// Whether the Space operator explicitly opted in to an unsandboxed Local
+/// Computer via `NEHA_ALLOW_UNSANDBOXED_COMPUTERS`. Kept only as an explicit
+/// operator escape hatch for legacy binaries without an OS sandbox.
 fn unsandboxed_computers_allowed() -> bool {
     std::env::var("NEHA_ALLOW_UNSANDBOXED_COMPUTERS")
         .ok()

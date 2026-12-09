@@ -236,7 +236,7 @@ impl Drop for AcceptedSocket {
 pub async fn start_with_presence_clock(
     home: Home,
     port: u16,
-    expiry_clock: Arc<dyn crate::expiry::Clock>,
+    expiry_clock: Arc<dyn crate::clock::Clock>,
     presence_clock: Box<dyn crate::presence::Clock>,
 ) -> Result<Running, ServerError> {
     let startup = prepare_start_with(port, None, None).await?;
@@ -1071,7 +1071,7 @@ pub mod test_support {
         pool: sqlx::PgPool,
         control_pool: sqlx::PgPool,
         space_id: neha::id::Id,
-        clock: Arc<dyn crate::expiry::Clock>,
+        clock: Arc<dyn crate::clock::Clock>,
     ) -> Result<SpaceServer, ServerError> {
         super::SpaceServer::open_postgres_for_test_with_clock(
             home,

@@ -40,6 +40,7 @@ use crate::server::ApiError;
 #[cfg(test)]
 use crate::server::FanoutRouter;
 use crate::state::State;
+use crate::state::waits::ResumeKind;
 use crate::store::ProjectedStore;
 #[cfg(test)]
 use crate::store::read::HistoryRequest;
@@ -49,12 +50,13 @@ use super::execution::{FinishInput, finish_quiet_run, finish_run_with, offered_t
 #[cfg(test)]
 use super::redaction::Scrubbed;
 
-/// Continues a run whose waited-for action the acting User allowed.
+/// Continues a run ready to resume after a settled wait (Approval, Question,
+/// Credential request, or screen control) or crash recovery.
 ///
 /// The reply, the call identifiers, and the completed actions come from the
 /// record, so the Model continues where it stopped and no recorded action runs
 /// again. A structure the record cannot resume fails the run instead of
-/// guessing: only the action the User allowed has no result yet.
+/// guessing.
 pub(crate) async fn resume_run(
     deps: &RunDeps,
     run: &crate::state::RunView,
@@ -117,12 +119,11 @@ pub(crate) async fn resume_run(
         .await?;
         return finish_quiet_run(deps, pending).await;
     }
-    let (resumable, recovering) = {
+    let resume_kind = {
         let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
-        (state.is_resumable(run), state.is_recovering(run))
+        state.resume_kind(run)
     };
-    let recovering = recovering || recovered_at_takeover;
-    if resumable {
+    if matches!(resume_kind, Some(ResumeKind::Resumable(_))) {
         // The run's Model is resolved once, before its tools are chosen: the
         // offer and the adapter must name the same Model.
         let pending = {
@@ -203,6 +204,7 @@ pub(crate) async fn resume_run(
         )
         .await;
     }
+    let recovering = matches!(resume_kind, Some(ResumeKind::Recovering)) || recovered_at_takeover;
     if !recovering {
         tracing::warn!(
             target: "neha::runs",

@@ -296,7 +296,7 @@ async fn a_completed_one_time_update_is_refused_before_it_writes() {
     let runs = crate::runs::RunQueue::new();
     let links = crate::computer_link::ComputerLinks::new();
     let expiry = Expiry::with_clock(
-        Arc::new(crate::expiry::ManualClock::default()),
+        Arc::new(crate::clock::ManualClock::default()),
         Duration::from_secs(30 * 60),
     );
     let control = StandingControl::new(LimitsConfig::default());
@@ -381,7 +381,7 @@ async fn a_historical_pause_of_completed_work_still_replays() {
     let runs = crate::runs::RunQueue::new();
     let links = crate::computer_link::ComputerLinks::new();
     let expiry = Expiry::with_clock(
-        Arc::new(crate::expiry::ManualClock::default()),
+        Arc::new(crate::clock::ManualClock::default()),
         Duration::from_secs(30 * 60),
     );
     let control = StandingControl::new(LimitsConfig::default());
@@ -503,7 +503,7 @@ async fn changing_a_paused_trigger_keeps_next_due_empty() {
     let runs = crate::runs::RunQueue::new();
     let links = crate::computer_link::ComputerLinks::new();
     let expiry = Expiry::with_clock(
-        Arc::new(crate::expiry::ManualClock::default()),
+        Arc::new(crate::clock::ManualClock::default()),
         Duration::from_secs(30 * 60),
     );
     let control = StandingControl::new(LimitsConfig::default());
@@ -581,7 +581,7 @@ async fn admission_rechecks_pause_global_membership_overlap_and_quota() {
     let runs = crate::runs::RunQueue::new();
     let links = crate::computer_link::ComputerLinks::new();
     let expiry = Expiry::with_clock(
-        Arc::new(crate::expiry::ManualClock::default()),
+        Arc::new(crate::clock::ManualClock::default()),
         Duration::from_secs(30 * 60),
     );
     let control = StandingControl::new(LimitsConfig::default());
@@ -699,7 +699,7 @@ async fn offline_replacement_reuses_the_occupied_concurrency_slot() {
         let runs = crate::runs::RunQueue::new();
         let links = crate::computer_link::ComputerLinks::new();
         let expiry = Expiry::with_clock(
-            Arc::new(crate::expiry::ManualClock::default()),
+            Arc::new(crate::clock::ManualClock::default()),
             Duration::from_secs(30 * 60),
         );
         let control = StandingControl::new(LimitsConfig {
@@ -775,7 +775,7 @@ async fn the_fifty_item_limit_is_enforced_at_creation() {
     let runs = crate::runs::RunQueue::new();
     let links = crate::computer_link::ComputerLinks::new();
     let expiry = Expiry::with_clock(
-        Arc::new(crate::expiry::ManualClock::default()),
+        Arc::new(crate::clock::ManualClock::default()),
         Duration::from_secs(30 * 60),
     );
     let control = StandingControl::new(LimitsConfig::default());
@@ -897,7 +897,7 @@ async fn concurrency_and_hourly_limits_skip_without_moving_the_due_time() {
     let runs = crate::runs::RunQueue::new();
     let links = crate::computer_link::ComputerLinks::new();
     let expiry = Expiry::with_clock(
-        Arc::new(crate::expiry::ManualClock::default()),
+        Arc::new(crate::clock::ManualClock::default()),
         Duration::from_secs(30 * 60),
     );
     let control = StandingControl::new(LimitsConfig::default());
@@ -993,7 +993,7 @@ async fn a_watcher_reserves_the_last_hourly_slot_before_it_runs() {
     let runs = crate::runs::RunQueue::new();
     let links = crate::computer_link::ComputerLinks::new();
     let expiry = Expiry::with_clock(
-        Arc::new(crate::expiry::ManualClock::default()),
+        Arc::new(crate::clock::ManualClock::default()),
         Duration::from_secs(30 * 60),
     );
     let control = StandingControl::new(LimitsConfig::default());
@@ -1082,7 +1082,7 @@ async fn a_changed_check_uses_the_sixtieth_slot_and_throttling_keeps_its_baselin
     let runs = crate::runs::RunQueue::new();
     let links = crate::computer_link::ComputerLinks::new();
     let expiry = Expiry::with_clock(
-        Arc::new(crate::expiry::ManualClock::default()),
+        Arc::new(crate::clock::ManualClock::default()),
         Duration::from_secs(30 * 60),
     );
     let control = StandingControl::new(LimitsConfig::default());
@@ -1315,7 +1315,7 @@ async fn complete_check_uses_projected_baseline_and_legacy_or_malformed_rows_fal
         let runs = crate::runs::RunQueue::new();
         let links = crate::computer_link::ComputerLinks::new();
         let expiry = Expiry::with_clock(
-            Arc::new(crate::expiry::ManualClock::default()),
+            Arc::new(crate::clock::ManualClock::default()),
             Duration::from_secs(30 * 60),
         );
         let control = StandingControl::new(LimitsConfig::default());
@@ -1402,7 +1402,7 @@ async fn complete_check_does_not_let_an_older_complete_row_hide_a_newer_legacy_b
     let runs = crate::runs::RunQueue::new();
     let links = crate::computer_link::ComputerLinks::new();
     let expiry = Expiry::with_clock(
-        Arc::new(crate::expiry::ManualClock::default()),
+        Arc::new(crate::clock::ManualClock::default()),
         Duration::from_secs(30 * 60),
     );
     let control = StandingControl::new(LimitsConfig::default());
@@ -1534,7 +1534,7 @@ async fn complete_check_propagates_projection_read_errors_without_writing() {
     let runs = crate::runs::RunQueue::new();
     let links = crate::computer_link::ComputerLinks::new();
     let expiry = Expiry::with_clock(
-        Arc::new(crate::expiry::ManualClock::default()),
+        Arc::new(crate::clock::ManualClock::default()),
         Duration::from_secs(30 * 60),
     );
     let control = StandingControl::new(LimitsConfig::default());
@@ -1569,7 +1569,7 @@ async fn five_failed_started_runs_auto_pause_and_explain_once() {
     let runs = crate::runs::RunQueue::new();
     let links = crate::computer_link::ComputerLinks::new();
     let expiry = Expiry::with_clock(
-        Arc::new(crate::expiry::ManualClock::default()),
+        Arc::new(crate::clock::ManualClock::default()),
         Duration::from_secs(30 * 60),
     );
     let control = StandingControl::new(LimitsConfig::default());

@@ -133,7 +133,7 @@ impl TestSpace {
             roles: tokio::sync::Mutex::new(()),
             runs: RunQueue::new(),
             expiry: crate::expiry::Expiry::with_clock(
-                std::sync::Arc::new(crate::expiry::SystemClock),
+                std::sync::Arc::new(crate::clock::SystemClock),
                 std::time::Duration::from_secs(30 * 60),
             ),
             standing: crate::standing::StandingControl::new(crate::config::LimitsConfig::default()),

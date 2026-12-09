@@ -10,6 +10,7 @@ pub mod authenticator;
 pub mod billing;
 pub mod blobs;
 pub mod builtin_plugins;
+pub(crate) mod clock;
 pub mod commands;
 mod commit;
 pub mod computer_link;
@@ -116,7 +117,7 @@ pub mod test_support {
 
     /// The clock seam used by expiry integration tests.
     pub mod expiry {
-        pub use super::super::expiry::{Clock, ManualClock};
+        pub use super::super::clock::{Clock, ManualClock};
     }
 
     pub mod legacy {
