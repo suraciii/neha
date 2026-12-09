@@ -1868,6 +1868,7 @@ pub(crate) async fn execute_run<R: RunActionRuntime>(
     .with_budget_guard(&budget);
     let mut compactor = Compactor::new(model, &pending, provider_protocol(&pending.provider)?)
         .with_budget_guard(&budget);
+    let review_meter = meter.clone();
     if let Some(meter) = meter {
         let compaction_meter: Arc<dyn crate::billing::UsageMeter> = meter.for_compaction();
         let step_meter: Arc<dyn crate::billing::UsageMeter> = meter;
@@ -1888,6 +1889,7 @@ pub(crate) async fn execute_run<R: RunActionRuntime>(
         pending_takeover: None,
         recorded_takeover_wait: false,
         compactor,
+        meter: review_meter,
         tainted,
     };
     let (tools, skills) = (offered.tools, offered.skills);

@@ -245,7 +245,7 @@ A Space with no `review_model`, or one whose Model or Provider key is unavailabl
 
 A Run is tainted once it reads text it did not write: an MCP tool's answer, a shell command's output, a file read, a skill's script, a screen or app snapshot, or another person's Message in a Group. A tainted Run reviews its durable writes even when Standard would run them without asking: a memory write, a standing-work write, and an MCP call no lasting Allow covers.
 
-A review that does not allow a durable write fails closed. The write does not happen, and the Bot reads a fixed sentence saying so; a memory write records that answer as its result. A tainted Run's MCP call that Standard would run is refused the same way instead of raising a card.
+A review that does not allow a durable memory or Standing Work write raises a Review card. Allow runs that one write; Deny records the refusal as its result and the Run continues. A tainted Run's MCP call that Standard would run raises the same Review card instead of running.
 
 The reviewer sees only your original Message, the Bot's name and role, and the action's tool, server, and arguments. The arguments have credential-like values masked and Vault secrets removed, and they keep their beginning, end, and URLs when they are long. The reviewer never sees a tool result, a file, a webpage, or another person's Message.
 

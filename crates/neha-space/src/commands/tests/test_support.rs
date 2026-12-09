@@ -517,6 +517,7 @@ pub(super) fn vault_recorder<'a>(
         identities: HashMap::new(),
         pending_takeover: None,
         recorded_takeover_wait: false,
+        meter: None,
         compactor: super::super::Compactor::new(
             model,
             &request,

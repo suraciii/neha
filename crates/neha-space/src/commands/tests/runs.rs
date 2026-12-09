@@ -3666,6 +3666,7 @@ async fn a_finished_actions_picture_is_stored_and_named_by_its_digest() {
         identities: HashMap::new(),
         pending_takeover: None,
         recorded_takeover_wait: false,
+        meter: None,
         compactor: super::super::Compactor {
             client: &model,
             base_url: "http://127.0.0.1:1/v1".to_owned(),

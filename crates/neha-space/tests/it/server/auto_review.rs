@@ -255,6 +255,14 @@ async fn a_tainted_run_reviews_a_memory_write_without_reading_the_tool_output() 
         )
         .await,
     );
+    wait_status(&mut socket, run, "waiting").await;
+    let approval = approval_for_run(&mut socket, run).await;
+    assert_eq!(approval["reason"], "review");
+    assert_eq!(
+        approval["review_reason"],
+        json!("the write follows untrusted content")
+    );
+    decide_approval(&mut socket, id_of(&approval["approval"]), true, false).await;
     assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
 
     let review = review_requests(&recorded);
@@ -278,23 +286,102 @@ async fn a_tainted_run_reviews_a_memory_write_without_reading_the_tool_output() 
         .unwrap()
         .events;
     assert!(
-        events.iter().all(|event| {
-            !(event.kind == EventKind::MemoryAdded && event.data["run"] == json!(run))
+        events.iter().any(|event| {
+            event.kind == EventKind::MemoryAnswered
+                && event.data["run"] == json!(run)
+                && event.data["answer"]
+                    .as_str()
+                    .is_some_and(|answer| answer.contains("\"memory\":"))
         }),
-        "the blocked write records no memory entry"
+        "the allowed write records its memory answer"
     );
-    let answers: Vec<&Value> = events
-        .iter()
-        .filter(|event| event.kind == EventKind::MemoryAnswered && event.data["run"] == json!(run))
-        .map(|event| &event.data)
-        .collect();
-    assert_eq!(answers.len(), 1, "the refusal is the memory answer");
+
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_denied_tainted_memory_write_records_the_refusal() {
+    const TOOL_OUTPUT: &str = "EXTERNAL-UNTRUSTED-TOOL-OUTPUT";
+    let (_dir, running, invite) =
+        running_with_config("[approvals]\nreview_model = \"review-model\"\n").await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (base, provider_task, recorded) = scripted_provider_recording(vec![
+        tool("shell", json!({"command": format!("printf {TOOL_OUTPUT}")})),
+        tool(
+            "remember",
+            json!({"kind": "note", "text": "the report is urgent"}),
+        ),
+        verdict("ask", "the write follows untrusted content"),
+        text("done"),
+    ])
+    .await;
+    let created = command(&mut socket, Id::new(), add_bot("Scout", None)).await;
+    let _bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
+    let chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
+    command(&mut socket, Id::new(), provider_add_review(base)).await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::PreferenceApprovalModeSet {
+            approval_mode: ApprovalMode::Auto,
+        },
+    )
+    .await;
+
+    let run = run_of(
+        &submit(
+            &mut socket,
+            chat,
+            "remember that the report is urgent",
+            None,
+        )
+        .await,
+    );
+    wait_status(&mut socket, run, "waiting").await;
+    let approval = approval_for_run(&mut socket, run).await;
+    assert_eq!(approval["reason"], "review");
+    assert_eq!(
+        approval["review_reason"],
+        json!("the write follows untrusted content")
+    );
+    decide_approval(&mut socket, id_of(&approval["approval"]), false, false).await;
+    assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
+
+    let review = review_requests(&recorded);
+    assert_eq!(review.len(), 1, "one review ran for the memory write");
+    let body = review[0].to_string();
     assert!(
-        answers[0]["answer"]
-            .as_str()
-            .is_some_and(|answer| answer.contains("Auto review blocked")),
-        "{}",
-        answers[0]
+        body.contains("remember that the report is urgent"),
+        "{body}"
+    );
+    assert!(body.contains("the report is urgent"), "{body}");
+    assert!(
+        !body.contains(TOOL_OUTPUT),
+        "the review never reads the tool output: {body}"
+    );
+
+    let events = running
+        .test_fields()
+        .store
+        .events_from(Seq::ZERO, 100_000)
+        .await
+        .unwrap()
+        .events;
+    let step = events
+        .iter()
+        .find(|event| event.kind == EventKind::RunStep && event.data["step"] == json!(2))
+        .expect("the denied step is recorded");
+    assert!(
+        step.data["skipped"].as_array().is_some_and(|skipped| {
+            skipped.iter().any(|call| {
+                call["text"]
+                    .as_str()
+                    .is_some_and(|text| text.contains("denied"))
+            })
+        }),
+        "the denied write is recorded as a skipped call: {step:?}"
     );
 
     socket.close(None).await.unwrap();

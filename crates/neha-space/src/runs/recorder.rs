@@ -640,6 +640,9 @@ pub(crate) struct RunRecorder<'a> {
     pub(crate) recorded_takeover_wait: bool,
     /// The Model calls a compaction makes, on the run's own Provider.
     pub(crate) compactor: Compactor<'a>,
+    /// The meter for this Run's Model calls, when billing is available. Auto
+    /// review prices its own Model through it.
+    pub(crate) meter: Option<std::sync::Arc<crate::billing::RunUsageMeter>>,
     /// Whether the Run already read text it did not write.
     ///
     /// A resumed Run rebuilds this flag from its recorded Actions, so a
@@ -837,6 +840,7 @@ async fn approve_mcp(
                 &recorder.log,
                 recorder.reasoning_redactor,
                 &target,
+                recorder.meter.as_deref(),
                 &tool.tool,
                 Some(&server_name),
                 &call.arguments,
@@ -1255,9 +1259,11 @@ impl Recorder for RunRecorder<'_> {
             // A Run that read untrusted text asks before it can plant work the
             // User did not ask for. A listing changes nothing and asks nobody.
             if call.tool != neha_loop::tools::STANDING_WORK_LIST
-                && let Some(refusal) = self.tainted_refusal(call, &call.tool, None).await?
+                && let Some(wait) = self
+                    .tainted_standing_wait(step, call, action, skipped, handoff)
+                    .await?
             {
-                return Ok(refusal);
+                return Ok(wait);
             }
             return Ok(neha_loop::Authorization::Allow(
                 neha_loop::Dispatched::default(),
@@ -1676,46 +1682,6 @@ impl Recorder for RunRecorder<'_> {
             }
             return self.history(step, call, request).await;
         }
-        // A Run that read untrusted text reviews a memory write before it can
-        // plant a lasting instruction. A refused write records the same
-        // answer a replay reads, so the review never runs twice for one call.
-        if self.tainted
-            && matches!(
-                request,
-                MemoryCall::Remember { .. } | MemoryCall::Forget { .. }
-            )
-        {
-            if let Some(answer) = self.recorded_answer(step, call)? {
-                return Ok(ToolOutput::full(answer));
-            }
-            if let Some(deps) = self.log.deps.as_ref()
-                && let ApprovalGate::Auto(target) = crate::runs::auto_review::effective_gate(
-                    self.log.deps.as_ref(),
-                    self.log.acting,
-                )
-                .await
-            {
-                let decision = crate::runs::auto_review::review_call(
-                    deps,
-                    &self.log,
-                    self.reasoning_redactor,
-                    &target,
-                    &call.tool,
-                    None,
-                    &call.arguments,
-                )
-                .await;
-                if !decision.allows() {
-                    return self
-                        .memory_refused(
-                            step,
-                            call,
-                            crate::runs::auto_review::REVIEW_BLOCKED.to_owned(),
-                        )
-                        .await;
-                }
-            }
-        }
         // The plan, the write, and its answer hold the Space's write lock, the
         // same one the command surface takes for a memory removal. Two calls
         // that plan from one projection must not both write: the record would
@@ -1776,6 +1742,66 @@ impl Recorder for RunRecorder<'_> {
         memory_pause::after_append(self.log.bot).await;
 
         Ok(ToolOutput::full(output))
+    }
+
+    async fn memory_approval(
+        &mut self,
+        step: u32,
+        call: &LoopCall,
+        action: Id,
+    ) -> Result<neha_loop::Authorization, LoopError> {
+        if !self.tainted
+            || !matches!(
+                call.tool.as_str(),
+                neha_loop::tools::REMEMBER | neha_loop::tools::FORGET
+            )
+        {
+            return Ok(neha_loop::Authorization::Allow(
+                neha_loop::Dispatched::default(),
+            ));
+        }
+        let denied = self.log.state.read().is_ok_and(|state| {
+            state.was_denied_in_run(self.log.run, &call.tool, None, &call.arguments)
+        });
+        if denied {
+            return Ok(neha_loop::Authorization::Refuse(
+                "The user denied this action. Do not retry it; continue without it.".to_owned(),
+            ));
+        }
+        let Some(deps) = self.log.deps.as_ref() else {
+            return Ok(neha_loop::Authorization::Allow(
+                neha_loop::Dispatched::default(),
+            ));
+        };
+        let ApprovalGate::Auto(target) =
+            crate::runs::auto_review::effective_gate(Some(deps), self.log.acting).await
+        else {
+            return Ok(neha_loop::Authorization::Allow(
+                neha_loop::Dispatched::default(),
+            ));
+        };
+        let decision = crate::runs::auto_review::review_call(
+            deps,
+            &self.log,
+            self.reasoning_redactor,
+            &target,
+            self.meter.as_deref(),
+            &call.tool,
+            None,
+            &call.arguments,
+        )
+        .await;
+        if decision.allows() {
+            return Ok(neha_loop::Authorization::Allow(
+                neha_loop::Dispatched::default(),
+            ));
+        }
+
+        self.write_review_card(step, call, action, &[], false, decision.reason())
+            .await?;
+        Ok(neha_loop::Authorization::Wait(
+            neha_loop::Dispatched::default(),
+        ))
     }
 
     async fn memory_refused(
@@ -2181,25 +2207,31 @@ pub(crate) fn deliveries_in_thread(
 }
 
 impl RunRecorder<'_> {
-    /// Reviews one call a tainted Run would otherwise run without asking.
-    ///
-    /// A review that does not allow the call refuses it with one fixed
-    /// sentence: a Record operation has no card to raise, so failing closed
-    /// means the write never happens and the Model reads why.
-    async fn tainted_refusal(
-        &self,
+    /// Reviews a tainted Standing Work write and waits when review asks.
+    async fn tainted_standing_wait(
+        &mut self,
+        step: u32,
         call: &LoopCall,
-        tool: &str,
-        server: Option<&str>,
+        action: Id,
+        skipped: &[neha::record::SkippedCall],
+        handoff: bool,
     ) -> Result<Option<neha_loop::Authorization>, LoopError> {
         if !self.tainted {
             return Ok(None);
+        }
+        let denied = self.log.state.read().is_ok_and(|state| {
+            state.was_denied_in_run(self.log.run, &call.tool, None, &call.arguments)
+        });
+        if denied {
+            return Ok(Some(neha_loop::Authorization::Refuse(
+                "The user denied this action. Do not retry it; continue without it.".to_owned(),
+            )));
         }
         let Some(deps) = self.log.deps.as_ref() else {
             return Ok(None);
         };
         let ApprovalGate::Auto(target) =
-            crate::runs::auto_review::effective_gate(self.log.deps.as_ref(), self.log.acting).await
+            crate::runs::auto_review::effective_gate(Some(deps), self.log.acting).await
         else {
             return Ok(None);
         };
@@ -2208,8 +2240,9 @@ impl RunRecorder<'_> {
             &self.log,
             self.reasoning_redactor,
             &target,
-            tool,
-            server,
+            self.meter.as_deref(),
+            &call.tool,
+            None,
             &call.arguments,
         )
         .await;
@@ -2217,9 +2250,78 @@ impl RunRecorder<'_> {
             return Ok(None);
         }
 
-        Ok(Some(neha_loop::Authorization::Refuse(
-            crate::runs::auto_review::REVIEW_BLOCKED.to_owned(),
+        self.write_review_card(step, call, action, skipped, handoff, decision.reason())
+            .await?;
+        Ok(Some(neha_loop::Authorization::Wait(
+            neha_loop::Dispatched::default(),
         )))
+    }
+
+    /// Writes one Auto review card for a call the reviewer wants the User to
+    /// answer, so a durable memory write can still run after an explicit yes.
+    async fn write_review_card(
+        &mut self,
+        step: u32,
+        call: &LoopCall,
+        action: Id,
+        skipped: &[neha::record::SkippedCall],
+        handoff: bool,
+        reason: Option<&str>,
+    ) -> Result<(), LoopError> {
+        let (bot, computer, path_style) = {
+            let state = self
+                .log
+                .state
+                .read()
+                .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
+            let run = state
+                .runs
+                .get(&self.log.run)
+                .ok_or_else(|| LoopError::Record("the run is gone".to_owned()))?;
+            let bot = state
+                .bots
+                .get(&run.bot)
+                .ok_or_else(|| LoopError::Record("the Bot is gone".to_owned()))?;
+            let computer = run.computer.unwrap_or(bot.computer);
+            (bot.id, computer, self.log.links.path_style(computer))
+        };
+        let index = self.call_index(step, call)?;
+        let approval = Id::new();
+        let mut data = json!({
+            "approval": approval,
+            "run": self.log.run,
+            "bot": bot,
+            "computer": computer,
+            "chat": self.log.chat,
+            "acting": self.log.acting,
+            "action": action,
+            "index": index,
+            "step": step,
+            "call": call.call,
+            "tool": call.tool,
+            "arguments": call.arguments,
+            "summary": call.tool,
+            "reason": neha::record::ApprovalReason::Review,
+            "ambiguous": false,
+            "rule": null,
+            "lasting_scope": null,
+            "lasting_scope_display": null,
+            "grant_folder": null,
+            "cwd": self.log.cwd,
+            "path_style": path_style,
+            "cautions": Vec::<neha::record::Caution>::new(),
+            "decision": self.log.decision(),
+            "expires_at": self.log.expires_at()?,
+        });
+        if let Some(reason) = reason {
+            data["review_reason"] = json!(reason);
+        }
+        add_approval_skips(&mut data, skipped, handoff);
+        self.log
+            .append(vec![self.log.bot_draft(EventKind::ApprovalRequested, data)])
+            .await?;
+
+        Ok(())
     }
 
     /// Answers one read-only history or Group call from the record.
@@ -2421,6 +2523,7 @@ impl RunRecorder<'_> {
                 &self.log,
                 self.reasoning_redactor,
                 &target,
+                self.meter.as_deref(),
                 &call.tool,
                 None,
                 &call.arguments,

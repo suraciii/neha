@@ -357,7 +357,9 @@ A Run is tainted once it reads text it did not write: a server's tool answer, sh
 
 A tainted Run MUST review a durable write before it runs: a memory write, a Standing Work write, and an MCP call no lasting Allow covers.
 
-The review MUST read only the User's original Message, the Bot's name and role, and the call's scrubbed arguments. It MUST NOT read a tool result, a file, or another Message. A failed review of a durable write MUST refuse the write and record the refusal as its result.
+The review MUST read only the User's original Message, the Bot's name and role, and the call's scrubbed arguments. It MUST NOT read a tool result, a file, or another Message.
+
+A review that asks about a durable write MUST raise a Review card. Allow runs that one write, and Deny records the refusal as its result.
 
 A Run whose request waits for an answer keeps no place in the queue, so runs already queued behind it go on. A Message sent to the Chat queues a new Run without stopping the waiting Run, unless it answers an open Question.
 

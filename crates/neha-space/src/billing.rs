@@ -1241,6 +1241,39 @@ impl RunUsageMeter {
         self
     }
 
+    /// Clones this meter for one Auto review call, priced as the reviewer
+    /// Model and Provider rather than the Run's own.
+    #[must_use]
+    pub(crate) fn for_review(
+        &self,
+        scope: ProviderScope,
+        provider_id: Id,
+        provider_name: String,
+        model_id: Id,
+        model_name: String,
+        pricing: Option<ModelPricing>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            store: Arc::clone(&self.store),
+            clock: Arc::clone(&self.clock),
+            delegated_models: self.delegated_models.clone(),
+            space_id: self.space_id,
+            reservations: self.reservations.clone(),
+            acting_user_id: self.acting_user_id,
+            bot_id: self.bot_id,
+            bot_name: self.bot_name.clone(),
+            run_id: self.run_id,
+            call_kind: UsageCallKind::Compaction,
+            scope,
+            provider_id,
+            provider_name,
+            model_id,
+            model_name,
+            pricing,
+            sequence: Arc::clone(&self.sequence),
+        })
+    }
+
     /// Clones this meter with `UsageCallKind::Compaction` for silent compaction calls.
     #[must_use]
     pub fn for_compaction(&self) -> Arc<Self> {

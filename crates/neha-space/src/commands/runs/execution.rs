@@ -283,6 +283,7 @@ pub(crate) async fn finish_quiet_run(
         identities: HashMap::new(),
         pending_takeover: None,
         recorded_takeover_wait: false,
+        meter: None,
         compactor: Compactor::new(model, &pending, provider_protocol(&pending.provider)?),
         tainted,
     };

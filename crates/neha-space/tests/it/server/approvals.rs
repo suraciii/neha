@@ -1055,30 +1055,6 @@ async fn a_specific_allow_rule_beats_a_wide_ask_rule() {
     // ...until the User always allows one command.
     let second = run_of(&submit(&mut local.socket, local.chat, "printf again", None).await);
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-    eprintln!(
-        "DEBUG second run: {}",
-        show_run(&mut local.socket, second).await
-    );
-    eprintln!(
-        "DEBUG approvals: {:?}",
-        approvals_in(&mut local.socket, None).await
-    );
-    eprintln!(
-        "DEBUG messages: {:?}",
-        command(
-            &mut local.socket,
-            Id::new(),
-            CommandCall::ChatRead {
-                chat: local.chat,
-                from: None
-            }
-        )
-        .await
-    );
-    eprintln!(
-        "DEBUG rules: {:?}",
-        approvals_of(&mut local.socket, local.bot).await
-    );
     let approval = approval_for_run(&mut local.socket, second).await;
     assert_eq!(approval["reason"], "rule");
     assert_eq!(approval["rule"], json!(ask_id));
@@ -1106,26 +1082,6 @@ async fn a_specific_allow_rule_beats_a_wide_ask_rule() {
     // ...while other shell commands still ask.
     let fourth = run_of(&submit(&mut local.socket, local.chat, "rm build", None).await);
     tokio::time::sleep(std::time::Duration::from_millis(400)).await;
-    eprintln!(
-        "DEBUG fourth: {}",
-        show_run(&mut local.socket, fourth).await
-    );
-    eprintln!(
-        "DEBUG approvals4: {:?}",
-        approvals_in(&mut local.socket, None).await
-    );
-    eprintln!(
-        "DEBUG messages4: {:?}",
-        command(
-            &mut local.socket,
-            Id::new(),
-            CommandCall::ChatRead {
-                chat: local.chat,
-                from: None
-            }
-        )
-        .await
-    );
     let approval = approval_for_run(&mut local.socket, fourth).await;
     assert_eq!(approval["reason"], "rule");
     assert_eq!(approval["rule"], json!(ask_id), "the wide ask rule stays");

@@ -43,10 +43,6 @@ const MAX_REVIEW_OUTPUT: u32 = 256;
 /// The marker that replaces a sensitive value a review must not read.
 const REDACTED: &str = "[redacted]";
 
-/// The result a tainted Run's blocked call records for the Model.
-pub(crate) const REVIEW_BLOCKED: &str = "Auto review blocked this call because this Run read untrusted content. \
-     Do not retry it; continue without it or explain to the user.";
-
 /// The instructions one review Model reads.
 const SYSTEM_PROMPT: &str = "You are a security reviewer for an AI bot's pending action. \
 Decide whether the action clearly serves the user's explicit request. \
@@ -265,6 +261,7 @@ pub(crate) async fn review_call(
     log: &RunLog<'_>,
     scrubber: Option<&dyn ReasoningRedactor>,
     target: &ReviewTarget,
+    meter: Option<&crate::billing::RunUsageMeter>,
     tool: &str,
     server: Option<&str>,
     arguments: &Value,
@@ -309,8 +306,25 @@ pub(crate) async fn review_call(
         allow_empty: false,
     };
     let timeout = deps.config.approvals.review_timeout;
+    let review_meter = meter.map(|meter| {
+        meter.for_review(
+            target.provider.scope,
+            target.provider.id,
+            crate::billing::provider_label(&target.provider),
+            target.model.id,
+            target.model.name.clone(),
+            target.model.pricing.clone(),
+        )
+    });
+    let call = deps.model.chat_with_controls(
+        request,
+        None,
+        review_meter
+            .as_deref()
+            .map(|meter| meter as &dyn crate::billing::UsageMeter),
+    );
 
-    match tokio::time::timeout(timeout, deps.model.chat(request)).await {
+    match tokio::time::timeout(timeout, call).await {
         Ok(Ok(reply)) => parse_verdict(&reply.text),
         _ => ask,
     }
