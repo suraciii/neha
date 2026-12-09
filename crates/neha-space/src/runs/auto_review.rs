@@ -217,15 +217,29 @@ pub(crate) async fn starting_taint(
     state: crate::state::StateRef<'_>,
     run: Id,
 ) -> bool {
-    let (recorded, group) = match state.read() {
+    let (recorded, group, other_member) = match state.read() {
         Ok(state) => match state.runs.get(&run) {
-            Some(view) => (run_tainted(view), state.groups.contains_key(&view.chat)),
+            Some(view) => {
+                let group = state.groups.get(&view.chat);
+                let other_member = group.is_some_and(|group| {
+                    group.members.iter().any(|member| match member.member {
+                        neha::record::GroupMemberRef::User { id } => id != view.acting,
+                        neha::record::GroupMemberRef::Bot { id } => id != view.bot,
+                    })
+                });
+                (run_tainted(view), group.is_some(), other_member)
+            }
             None => return true,
         },
         Err(_) => return true,
     };
     if recorded || !group {
         return recorded;
+    }
+    // Another member can have written into a Thread or a compaction this Run
+    // reads even when the current window holds only its own Messages.
+    if other_member {
+        return true;
     }
     match crate::runs::prompt::load_history_snapshot(store, state, run).await {
         Ok((snapshot, _state)) => snapshot
@@ -309,13 +323,14 @@ pub(crate) async fn review_call(
 /// is a point read from the record, because the Hot projection keeps no
 /// Message text.
 async fn review_context(log: &RunLog<'_>) -> Option<(String, String, String)> {
-    let (chat, message, bot_name, bot_role) = {
+    let (chat, message, acting, bot_name, bot_role) = {
         let state = log.state.read().ok()?;
         let run = state.runs.get(&log.run)?;
         let bot = state.bots.get(&run.bot)?;
         (
             run.chat,
             run.message,
+            run.acting,
             bot.name.clone(),
             bot.instructions.clone().unwrap_or_default(),
         )
@@ -326,15 +341,17 @@ async fn review_context(log: &RunLog<'_>) -> Option<(String, String, String)> {
         .steer_messages(chat, vec![message])
         .await
         .ok()?;
-    let text = read
-        .messages
-        .get(&message)
-        .map(|message| read.model_text(message))
-        .unwrap_or_default();
+    let source = read.messages.get(&message)?;
+    // Only a Message this User wrote may authorize the action. A Bot's
+    // handoff, another person's Message, or a missing one is not the request.
+    if source.author != Author::User(acting) {
+        return None;
+    }
+    let text = clip_chars(&source.text, MAX_USER_MESSAGE_CHARS);
 
     Some((
-        clip_chars(&text, MAX_USER_MESSAGE_CHARS),
-        bot_name,
+        text,
+        clip_chars(&bot_name, MAX_BOT_ROLE_CHARS),
         clip_chars(&bot_role, MAX_BOT_ROLE_CHARS),
     ))
 }
@@ -444,33 +461,34 @@ fn request_text(message: &str, bot_name: &str, bot_role: &str, action: &str) -> 
 /// ask, so a malformed answer never widens the approval.
 pub(crate) fn parse_verdict(text: &str) -> ReviewDecision {
     let trimmed = text.trim();
-    let parsed = serde_json::from_str::<Value>(trimmed)
-        .ok()
-        .or_else(|| {
-            trimmed
-                .lines()
-                .filter_map(|line| serde_json::from_str::<Value>(line.trim()).ok())
-                .next()
-        })
-        .or_else(|| {
-            let start = trimmed.find('{')?;
-            let end = trimmed.rfind('}')?;
-            (start < end)
-                .then(|| serde_json::from_str::<Value>(&trimmed[start..=end]).ok())
-                .flatten()
-        });
-    let Some(parsed) = parsed else {
+    // The contract is one complete JSON object and nothing else. A reply with
+    // prose, two objects, or an object embedded in a sentence is an ask.
+    if trimmed.lines().count() != 1 {
+        return ReviewDecision::Ask { reason: None };
+    }
+    let Some(parsed) = serde_json::from_str::<Value>(trimmed).ok() else {
         return ReviewDecision::Ask { reason: None };
     };
-    match parsed.get("decision").and_then(Value::as_str) {
-        Some("allow") => ReviewDecision::Allow,
-        Some("ask") => ReviewDecision::Ask {
-            reason: parsed
-                .get("reason")
-                .and_then(Value::as_str)
-                .map(clean_reason)
-                .filter(|reason| !reason.is_empty()),
-        },
+    let Some(object) = parsed.as_object() else {
+        return ReviewDecision::Ask { reason: None };
+    };
+    if object.len() > 2
+        || object
+            .keys()
+            .any(|key| key != "decision" && key != "reason")
+    {
+        return ReviewDecision::Ask { reason: None };
+    }
+    let reason = object
+        .get("reason")
+        .and_then(Value::as_str)
+        .map(clean_reason)
+        .filter(|reason| !reason.is_empty());
+    match object.get("decision").and_then(Value::as_str) {
+        // Both answers carry the reviewer's sentence: a bare allow is not the
+        // contracted answer and may not widen an approval.
+        Some("allow") if reason.is_some() => ReviewDecision::Allow,
+        Some("ask") => ReviewDecision::Ask { reason },
         _ => ReviewDecision::Ask { reason: None },
     }
 }
@@ -556,13 +574,12 @@ mod tests {
             parse_verdict("{\"decision\":\"allow\",\"reason\":\"fits the request\"}"),
             ReviewDecision::Allow
         );
+        // Prose around the object is not the contracted one-line answer.
         assert_eq!(
             parse_verdict(
                 "here you go\n{\"decision\":\"ask\",\"reason\":\"  a\\nnew   project  \"}"
             ),
-            ReviewDecision::Ask {
-                reason: Some("a new project".to_owned())
-            }
+            ReviewDecision::Ask { reason: None }
         );
         for text in ["allow", "{\"decision\":\"maybe\"}", "", "{\"decision\":"] {
             assert_eq!(

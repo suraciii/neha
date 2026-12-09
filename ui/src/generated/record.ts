@@ -217,7 +217,7 @@ export type ApprovalMode = "standard" | "never_ask" | "auto";
 /**
  * Why a run asks its acting User for an approval.
  */
-export type ApprovalReason = "first_use_local" | "first_screen_use" | "first_app_control" | "rule" | "grant" | "first_script_run" | "first_mcp_call" | "space_management";
+export type ApprovalReason = "first_use_local" | "first_screen_use" | "first_app_control" | "rule" | "grant" | "first_script_run" | "first_mcp_call" | "space_management" | "review";
 
 /**
  * The data of `neha.approval.requested`.

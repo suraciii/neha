@@ -61,6 +61,9 @@ pub enum ApprovalReason {
     FirstMcpCall,
     /// A Space management write asked for by a Bot acting for its owner.
     SpaceManagement,
+    /// Auto review asked about a call Standard would have run, because the
+    /// Run had read untrusted text first.
+    Review,
 }
 
 /// A caution the User reads before allowing an action.

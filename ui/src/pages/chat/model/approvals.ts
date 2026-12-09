@@ -179,6 +179,8 @@ export function approvalRequested(event: RecordEvent): Approval | null {
   // The request cursor. A later decision overwrites the card's own seq for
   // stale-event arbitration; approvalSeqs keeps this first value for placement.
   card.seq = event.seq;
+  // The sentence Auto review gave for asking; a card it did not judge has none.
+  card.review_reason = text("review_reason") ?? undefined;
 
   return card;
 }

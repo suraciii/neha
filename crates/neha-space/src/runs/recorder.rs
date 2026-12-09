@@ -815,6 +815,7 @@ async fn approve_mcp(
         trusted
     };
     let mut review_reason = None;
+    let mut review_card = false;
     // An Ask rule the User wrote stays their decision: neither a routine
     // review nor a tainted Run's review may answer it.
     if approval_mode == neha::record::ApprovalMode::Auto && ask_rule.is_none() {
@@ -842,15 +843,30 @@ async fn approve_mcp(
             )
             .await;
             if decision.allows() {
-                allowed = true;
+                // The review ran off the state read before the call. A User
+                // who added an Ask rule or left Auto meanwhile wins over the
+                // stale answer, so recheck both before allowing.
+                let stale = recorder.log.state.read().map_or(true, |state| {
+                    state.approval_mode(recorder.log.acting) != neha::record::ApprovalMode::Auto
+                        || state.rules_of(bot).iter().any(|rule| {
+                            rule.user == recorder.log.acting
+                                && rule.tool == tool.tool
+                                && (rule.server.is_none() || rule.server == Some(tool.server))
+                                && rule.effect == RuleEffect::Ask
+                        })
+                });
+                if !stale {
+                    allowed = true;
+                }
             } else if would_ask {
                 // The card still asks; the reviewer's sentence says why.
                 review_reason = decision.reason().map(str::to_owned);
             } else {
-                // A tainted Run's call that Standard would run fails closed.
-                return Ok(neha_loop::Authorization::Refuse(
-                    crate::runs::auto_review::REVIEW_BLOCKED.to_owned(),
-                ));
+                // A tainted Run's call that Standard would run needs the
+                // User's answer: the card names Auto review as why.
+                allowed = false;
+                review_card = true;
+                review_reason = decision.reason().map(str::to_owned);
             }
         }
     }
@@ -859,6 +875,7 @@ async fn approve_mcp(
     }
     let (reason, rule) = match ask_rule {
         Some(rule) => (neha::record::ApprovalReason::Rule, Some(rule)),
+        None if review_card => (neha::record::ApprovalReason::Review, None),
         None => (neha::record::ApprovalReason::FirstMcpCall, None),
     };
     let index = recorder.call_index(step, call)?;
@@ -884,8 +901,9 @@ async fn approve_mcp(
         "script": null,
         "script_sha256": null,
         "rule": rule,
-        "lasting_scope": { "server": { "server": server_name } },
-        "lasting_scope_display": { "server": { "server": server_name } },
+        "lasting_scope": (!review_card).then(|| json!({ "server": { "server": server_name } })),
+        "lasting_scope_display": (!review_card)
+            .then(|| json!({ "server": { "server": server_name } })),
         "grant_folder": null,
         "cwd": null,
         "path_style": neha::folder::PathStyle::Posix,
@@ -1646,6 +1664,14 @@ impl Recorder for RunRecorder<'_> {
                 | MemoryCall::GroupRead(_)
                 | MemoryCall::GroupSearch(_)
         ) {
+            // A Group read may return another person's Thread or Message, so
+            // the answer is untrusted text even though it is Space-served.
+            if matches!(
+                request,
+                MemoryCall::GroupRead(_) | MemoryCall::GroupSearch(_)
+            ) {
+                self.tainted = true;
+            }
             return self.history(step, call, request).await;
         }
         // A Run that read untrusted text reviews a memory write before it can
@@ -2367,10 +2393,11 @@ impl RunRecorder<'_> {
                 .iter()
                 .find(|rule| rule.effect == RuleEffect::Ask)
                 .map(|rule| rule.rule);
-            // Auto may judge a routine management write. A boundary action and
-            // an Ask rule the User wrote stay human, so the reviewer never
-            // overrides them.
-            let reviewable = !always_asks && ask_rule.is_none();
+            // Auto may judge a routine management write only in a Run no User
+            // started. A boundary action, a write that adds people or widens
+            // access, and an Ask rule the User wrote stay human.
+            let reviewable =
+                !attended && !always_asks && ask_rule.is_none() && management_reviewable(call);
             (
                 run,
                 bot,
@@ -2398,11 +2425,22 @@ impl RunRecorder<'_> {
             )
             .await;
             if decision.allows() {
-                return Ok(neha_loop::Authorization::Allow(
-                    neha_loop::Dispatched::default(),
-                ));
+                let stale = self.log.state.read().map_or(true, |state| {
+                    state.approval_mode(self.log.acting) != neha::record::ApprovalMode::Auto
+                        || state.rules_of(bot.id).iter().any(|rule| {
+                            rule.user == self.log.acting
+                                && rule.tool == call.tool
+                                && rule.effect == RuleEffect::Ask
+                        })
+                });
+                if !stale {
+                    return Ok(neha_loop::Authorization::Allow(
+                        neha_loop::Dispatched::default(),
+                    ));
+                }
+            } else {
+                review_reason = decision.reason().map(str::to_owned);
             }
-            review_reason = decision.reason().map(str::to_owned);
         }
         let index = self.call_index(step, call)?;
         let approval = Id::new();
@@ -3340,6 +3378,37 @@ fn named_bots_owned(state: &State, acting: Id, arguments: &Value) -> bool {
     {
         return false;
     }
+    true
+}
+
+/// Returns whether Auto review may judge one management write.
+///
+/// Creating a Group with people or as public, or widening a Bot's access,
+/// changes who can reach what; those stay with the User even unattended.
+fn management_reviewable(call: &LoopCall) -> bool {
+    if call.tool == neha_loop::tools::SPACE_CREATE_GROUP {
+        let adds_people = call
+            .arguments
+            .get("users")
+            .and_then(Value::as_array)
+            .is_some_and(|users| !users.is_empty());
+        let public = call
+            .arguments
+            .get("public")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if adds_people || public {
+            return false;
+        }
+    }
+    if call.tool == neha_loop::tools::SPACE_UPDATE_BOT
+        && ["full_access", "grants", "manage_bots"]
+            .iter()
+            .any(|key| call.arguments.get(*key).is_some())
+    {
+        return false;
+    }
+
     true
 }
 

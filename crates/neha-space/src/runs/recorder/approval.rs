@@ -252,6 +252,7 @@ pub(super) fn plan_approval(
         ApprovalReason::FirstScriptRun => lasting_scope_at(call, log.cwd.as_deref(), style),
         ApprovalReason::FirstMcpCall => None,
         ApprovalReason::SpaceManagement => None,
+        ApprovalReason::Review => None,
     };
 
     let lasting_scope_display = lasting_scope.as_ref().map(display_scope);
