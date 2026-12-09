@@ -2617,3 +2617,147 @@ async fn confirmed_host_authenticator_requires_a_fresh_host_twelve_target() {
         target.cleanup().await;
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pre_watermark_v12_host_sqlite_migrates_and_backfills_subjects_on_postgres() {
+    let Some(target) = PgTarget::new().await else {
+        eprintln!("skipping migrate-db: NEHA_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("deployment");
+    let fixture_space = seed_space(&directory.path().join("fixture"), Id::new()).await;
+    let host = HostStore::open(&root).await.unwrap();
+    let owner = host
+        .create_account(
+            "legacy-owner@example.com",
+            "Legacy Owner",
+            &fixture_space.password_hash,
+            true,
+            2,
+        )
+        .await
+        .unwrap();
+    let space_id = Id::new();
+    host.insert_space(space_id, "legacy-mig", "Legacy Mig", owner.id)
+        .await
+        .unwrap();
+    host.activate_space(space_id).await.unwrap();
+    host.ensure_space_member(space_id, owner.id, "owner")
+        .await
+        .unwrap();
+    seed_space(&root.join("spaces").join(space_id.to_string()), space_id).await;
+    drop(host);
+
+    // Strip the additive N5-3 PR 2 columns and indexes from the stopped SQLite
+    // Host DB to simulate a real pre-PR2 v12 deployment source.
+    {
+        let mut source = open_sqlite(&root.join("host").join("host.db")).await;
+        for stmt in [
+            "DROP INDEX IF EXISTS space_members_space_subject",
+            "DROP INDEX IF EXISTS space_members_subject",
+            "ALTER TABLE spaces DROP COLUMN directory_synced_seq",
+            "ALTER TABLE space_members DROP COLUMN subject",
+        ] {
+            sqlx::query(stmt).execute(&mut source).await.unwrap();
+        }
+        source.close().await.unwrap();
+    }
+
+    let migrated = migrate(&target, &root, false, false, &[]);
+    assert_success(&migrated);
+
+    // Migrated rows arrive cleanly in PostgreSQL with NULL watermark and subject.
+    let synced_seq: Option<i64> =
+        sqlx::query_scalar("SELECT directory_synced_seq FROM host_spaces WHERE id = $1")
+            .bind(space_id.to_string())
+            .fetch_one(&target.admin)
+            .await
+            .unwrap();
+    assert_eq!(synced_seq, None);
+    let subject_before: Option<String> = sqlx::query_scalar(
+        "SELECT subject FROM space_members WHERE space_id = $1 AND account_id = $2",
+    )
+    .bind(space_id.to_string())
+    .bind(owner.id.to_string())
+    .fetch_one(&target.admin)
+    .await
+    .unwrap();
+    assert_eq!(subject_before, None);
+
+    // Boot the real Host server against PostgreSQL, sign in, and call
+    // `GET /api/host/spaces` to verify live migration + subject/watermark backfill.
+    let host_key_path = root.join("host").join("host.key");
+    fs::write(&host_key_path, [0x55_u8; 32]).unwrap();
+    fs::set_permissions(&host_key_path, fs::Permissions::from_mode(0o600)).unwrap();
+    let mut host_server = Server::start_host(
+        &root,
+        &[
+            ("NEHA_DEPLOYMENT_MODE".to_owned(), "standalone".to_owned()),
+            ("NEHA_DATABASE_URL".to_owned(), target.runtime_url.clone()),
+            ("NEHA_PUBLIC_URL".to_owned(), "http://localhost".to_owned()),
+        ],
+    );
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let signed_in = client
+        .post(format!("{}/api/host/login", host_server.url))
+        .header(reqwest::header::HOST, "localhost")
+        .header(reqwest::header::ORIGIN, "http://localhost")
+        .json(&json!({"identifier": "legacy-owner@example.com", "password": PASSWORD}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(signed_in.status(), reqwest::StatusCode::OK);
+    let cookie = signed_in
+        .headers()
+        .get_all(reqwest::header::SET_COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .filter_map(|v| v.split(';').next())
+        .collect::<Vec<_>>()
+        .join("; ");
+    let listed = client
+        .get(format!("{}/api/host/spaces", host_server.url))
+        .header(reqwest::header::HOST, "localhost")
+        .header(reqwest::header::COOKIE, cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(listed.status(), reqwest::StatusCode::OK);
+    let body: serde_json::Value = listed.json().await.unwrap();
+    let spaces = body["spaces"].as_array().expect("spaces array");
+    assert_eq!(spaces.len(), 1);
+    assert_eq!(spaces[0]["id"], json!(space_id));
+    assert!(spaces[0].get("directory_synced_seq").is_none());
+    host_server.stop();
+
+    // After the first live sync, both `space_members.subject` and
+    // `host_spaces.directory_synced_seq` are populated in PostgreSQL.
+    let subject_after: Option<String> = sqlx::query_scalar(
+        "SELECT subject FROM space_members WHERE space_id = $1 AND account_id = $2",
+    )
+    .bind(space_id.to_string())
+    .bind(owner.id.to_string())
+    .fetch_one(&target.admin)
+    .await
+    .unwrap();
+    assert!(
+        subject_after.as_deref().is_some_and(|s| !s.is_empty()),
+        "space_members.subject must be populated on PostgreSQL after live sync"
+    );
+    let synced_after: Option<i64> =
+        sqlx::query_scalar("SELECT directory_synced_seq FROM host_spaces WHERE id = $1")
+            .bind(space_id.to_string())
+            .fetch_one(&target.admin)
+            .await
+            .unwrap();
+    assert!(
+        synced_after.is_some_and(|seq| seq > 0),
+        "host_spaces.directory_synced_seq must be populated on PostgreSQL after live sync"
+    );
+
+    target.cleanup().await;
+}

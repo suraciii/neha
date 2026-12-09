@@ -2595,7 +2595,7 @@ async fn steady_state_sync_directory_performs_zero_redundant_writes() {
     use sqlx::{Connection as _, SqliteConnection};
 
     let fixture = SingleFixture::start(crate::config::DeploymentMode::Local, false).await;
-    let _owner_cookie = fixture.set_up(false).await;
+    let owner_cookie = fixture.set_up(false).await;
     let space_id = fixture.space_id().await;
     let (member, _) = fixture.add_member("Member").await;
     let owner = fixture
@@ -2618,13 +2618,27 @@ async fn steady_state_sync_directory_performs_zero_redundant_writes() {
         .cloned()
         .expect("the open default Space");
 
-    // Ensure steady-state baseline is already synchronized.
+    // Ensure steady-state baseline is synchronized and watermark is persisted.
     fixture
         ._running
         .hosting
         .sync_space_id(space_id)
         .await
         .expect("initial sync");
+    let baseline_seq = runtime.server.roster_seq();
+    assert!(baseline_seq > neha::seq::Seq::ZERO);
+    assert_eq!(
+        fixture
+            ._running
+            .hosting
+            .store()
+            .space(space_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .directory_synced_seq,
+        Some(baseline_seq)
+    );
 
     // Install write-counting triggers on BOTH Space DB (`accounts`) and Host DB
     // (`accounts`, `spaces`, `space_members`).
@@ -2668,13 +2682,16 @@ async fn steady_state_sync_directory_performs_zero_redundant_writes() {
         sqlx::query(stmt).execute(&mut space_conn).await.unwrap();
     }
 
-    // 1. Steady-state sync hits the roster watermark cache: 0 writes on Space & Host DB.
+    // 1. Steady-state sync + real `GET /api/space/members` hit the persisted
+    //    `directory_synced_seq` watermark: 0 writes on Space & Host DB.
     fixture
         ._running
         .hosting
         .sync_space_id(space_id)
         .await
         .expect("watermark hit sync");
+    let members_resp = fixture.get("/api/space/members", Some(&owner_cookie)).await;
+    assert_eq!(members_resp.status(), reqwest::StatusCode::OK);
     let host_writes: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM _sync_writes")
         .fetch_one(&mut host_conn)
         .await
@@ -2689,33 +2706,86 @@ async fn steady_state_sync_directory_performs_zero_redundant_writes() {
         "watermark hit must do zero Space DB writes"
     );
 
-    // 2. Even with the watermark cache invalidated, diff-sync must do 0 writes
-    //    when roles, owner, and operator are already in step.
-    fixture._running.hosting.invalidate_synced_roster(space_id);
+    // 2. Cross-Pod persistent watermark verification: a brand-new Hosting
+    //    instance with empty in-memory caches and no open runtime skips cold
+    //    sync via `host_spaces.directory_synced_seq` with 0 writes and 0 syncs.
+    let fresh_store = crate::hosting::HostStore::open(fixture._running.hosting.root())
+        .await
+        .expect("fresh host store");
+    let mut fresh_hosting =
+        crate::hosting::Hosting::for_test(fixture._running.hosting.config.clone(), fresh_store);
+    let fresh_mut = Arc::get_mut(&mut fresh_hosting).expect("unique fresh hosting");
+    fresh_mut.key = fixture._running.hosting.key;
+    fresh_mut
+        .store
+        .set_subject_key(fixture._running.hosting.key);
+    fresh_mut.space_backend = Arc::new(crate::space_backend::SqliteSpaceBackend::new(
+        fixture._running.hosting.root().join("spaces"),
+    ));
+    let space_row = fresh_hosting
+        .store()
+        .space(space_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        !fresh_hosting
+            .sync_space_checked(&space_row)
+            .await
+            .expect("cross-pod cold watermark skip"),
+        "a fresh Hosting instance with empty in-memory state must skip via persisted directory_synced_seq"
+    );
+    let host_writes: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM _sync_writes")
+        .fetch_one(&mut host_conn)
+        .await
+        .unwrap();
+    assert_eq!(
+        host_writes, 0,
+        "cross-pod cold watermark hit must perform zero Host DB writes"
+    );
+
+    // 3. Clearing `directory_synced_seq` (simulating an N-1 / pre-upgrade row)
+    //    backfills ONLY `spaces.directory_synced_seq`, with zero writes to
+    //    `accounts` or `space_members`.
+    sqlx::query("UPDATE spaces SET directory_synced_seq = NULL WHERE id = ?")
+        .bind(space_id.to_string())
+        .execute(&mut host_conn)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM _sync_writes")
+        .execute(&mut host_conn)
+        .await
+        .unwrap();
     fixture
         ._running
         .hosting
         .sync_space_id(space_id)
         .await
-        .expect("full diff-sync");
-    let host_writes: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM _sync_writes")
-        .fetch_one(&mut host_conn)
+        .expect("watermark backfill diff-sync");
+    let changed_tables: Vec<String> = sqlx::query_scalar("SELECT tbl FROM _sync_writes")
+        .fetch_all(&mut host_conn)
         .await
         .unwrap();
+    assert_eq!(
+        changed_tables,
+        vec!["spaces".to_owned()],
+        "backfilling NULL directory_synced_seq must write only spaces, not accounts or space_members"
+    );
     let space_writes: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM _sync_writes")
         .fetch_one(&mut space_conn)
         .await
         .unwrap();
     assert_eq!(
-        host_writes, 0,
-        "steady-state diff-sync must do zero Host DB writes"
-    );
-    assert_eq!(
         space_writes, 0,
         "steady-state diff-sync must do zero Space accounts writes"
     );
+    sqlx::query("DELETE FROM _sync_writes")
+        .execute(&mut host_conn)
+        .await
+        .unwrap();
 
-    // 3. A real role change writes ONLY the changed member row (no Host accounts/spaces writes).
+    // 4. A real role change writes ONLY `spaces` (advancing `directory_synced_seq`)
+    //    and the changed `space_members` row, never `accounts`.
     super::execute_test_command(
         &runtime.server,
         &owner_local,
@@ -2732,16 +2802,99 @@ async fn steady_state_sync_directory_performs_zero_redundant_writes() {
         .unwrap();
     assert_eq!(
         changed_tables,
-        vec!["space_members".to_owned()],
-        "promoting one Member must update only that space_members row, not accounts or spaces"
+        vec!["spaces".to_owned(), "space_members".to_owned()],
+        "promoting one Member must update only spaces.directory_synced_seq and that space_members row"
+    );
+    let promoted_seq = runtime.server.roster_seq();
+    assert!(promoted_seq > baseline_seq);
+    assert_eq!(
+        fixture
+            ._running
+            .hosting
+            .store()
+            .space(space_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .directory_synced_seq,
+        Some(promoted_seq)
+    );
+
+    // 5. Durable background drift recovery: if a Pod crashes between Record
+    //    commit and Host sync (losing in-memory `pending_directory_syncs`),
+    //    `maintenance_round` detects `directory_synced_seq < roster_seq` and
+    //    converges the Host directory automatically.
+    crate::hosting::test_support::fail_next_directory_sync_for_test(space_id);
+    let err = super::execute_test_command(
+        &runtime.server,
+        &owner_local,
+        CommandCall::UserSetRole {
+            user: member_local.id,
+            role: neha::role::Role::Member,
+        },
+    )
+    .await
+    .expect_err("simulated sync failure");
+    assert_eq!(err.test_code(), neha::error::ErrorCode::Unavailable);
+    // Simulate a Pod crash wiping in-memory pending retries.
+    fixture
+        ._running
+        .hosting
+        .clear_directory_sync_pending(space_id);
+    assert_eq!(
+        fixture
+            ._running
+            .hosting
+            .store()
+            .space_role(space_id, member.id)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("admin"),
+        "Host DB still has the pre-crash role before drift recovery"
+    );
+    assert!(
+        fixture
+            ._running
+            .maintenance_round_for_test()
+            .await
+            .expect("drift recovery maintenance round")
+    );
+    assert_eq!(
+        fixture
+            ._running
+            .hosting
+            .store()
+            .space_role(space_id, member.id)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("member"),
+        "durable watermark drift recovery must converge the demoted role without pending_directory_syncs"
+    );
+    assert_eq!(
+        fixture
+            ._running
+            .hosting
+            .store()
+            .space(space_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .directory_synced_seq,
+        Some(runtime.server.roster_seq())
     );
 }
 
 #[tokio::test]
-async fn orphaned_account_identity_does_not_repeat_full_account_scans_at_unchanged_roster_seq() {
+async fn indexed_subject_lookup_resolves_directory_and_backfills_legacy_null_subjects() {
+    use crate::server::SessionAuthority as _;
+    use sqlx::{Connection as _, SqliteConnection};
+
     let fixture = SingleFixture::start(crate::config::DeploymentMode::Local, false).await;
     let _owner_cookie = fixture.set_up(false).await;
     let space_id = fixture.space_id().await;
+    let (member, _) = fixture.add_member("Member").await;
     let owner = fixture
         ._running
         .hosting
@@ -2751,75 +2904,194 @@ async fn orphaned_account_identity_does_not_repeat_full_account_scans_at_unchang
         .unwrap()
         .unwrap();
     let owner_local = fixture.local_account(space_id, owner.id).await;
+    let member_local = fixture.local_account(space_id, member.id).await;
     let orphan_local = Id::new();
 
+    let owner_subject = fixture._running.hosting.subject(space_id, owner.id);
+    let member_subject = fixture._running.hosting.subject(space_id, member.id);
+
+    // Clear `space_members.subject` to simulate pre-upgrade v12 rows.
+    let host_db = fixture
+        ._running
+        .hosting
+        .root()
+        .join("host")
+        .join(crate::hosting::store::DATABASE_FILE);
+    let mut host_conn = SqliteConnection::connect_with(
+        &sqlx::sqlite::SqliteConnectOptions::new().filename(&host_db),
+    )
+    .await
+    .unwrap();
+    sqlx::query("UPDATE space_members SET subject = NULL WHERE space_id = ?")
+        .bind(space_id.to_string())
+        .execute(&mut host_conn)
+        .await
+        .unwrap();
+
+    // 1. `resolve_space_directory` backfills NULL subjects, resolves known
+    //    members via the subject index, and cleanly ignores orphaned subjects.
     let roles = vec![
         (owner_local.id, neha::role::Role::Owner),
+        (member_local.id, neha::role::Role::Member),
         (orphan_local, neha::role::Role::Member),
     ];
     let delegated = std::collections::HashMap::from([
-        (
-            fixture._running.hosting.subject(space_id, owner.id),
-            owner_local.id,
-        ),
+        (owner_subject.clone(), owner_local.id),
+        (member_subject.clone(), member_local.id),
         ("orphaned-unresolvable-subject".to_owned(), orphan_local),
     ]);
-
-    let seq_two = neha::seq::Seq::from_i64(2).unwrap();
-    let seq_three = neha::seq::Seq::from_i64(3).unwrap();
-
-    // First resolution at seq 2 scans all_account_ids() once and caches the orphan subject.
-    let (resolved_owner, resolved_roles) = fixture
+    let (resolved_owner, mut resolved_roles) = fixture
         ._running
         .hosting
-        .resolve_space_directory(space_id, Some(seq_two), &roles, &delegated)
+        .resolve_space_directory(space_id, Some(owner.id), &roles, &delegated)
         .await
-        .expect("first resolve");
+        .expect("indexed directory resolve");
+    resolved_roles.sort_by_key(|(id, _)| *id);
+    let mut expected_roles = vec![(owner.id, "owner"), (member.id, "member")];
+    expected_roles.sort_by_key(|(id, _)| *id);
     assert_eq!(resolved_owner, Some(owner.id));
-    assert_eq!(resolved_roles, vec![(owner.id, "owner")]);
-    assert_eq!(
+    assert_eq!(resolved_roles, expected_roles);
+    assert!(
         fixture
             ._running
             .hosting
-            .orphan_fallback_scans
-            .load(std::sync::atomic::Ordering::Relaxed),
-        1
-    );
-
-    // Repeated resolutions at the same roster_seq skip all_account_ids() completely.
-    for _ in 0..3 {
-        let (resolved_owner, resolved_roles) = fixture
-            ._running
-            .hosting
-            .resolve_space_directory(space_id, Some(seq_two), &roles, &delegated)
+            .store()
+            .unbackfilled_space_member_accounts(space_id)
             .await
-            .expect("cached orphan resolve");
-        assert_eq!(resolved_owner, Some(owner.id));
-        assert_eq!(resolved_roles, vec![(owner.id, "owner")]);
-    }
-    assert_eq!(
+            .unwrap()
+            .is_empty()
+    );
+
+    // 2. Clear `subject` again and verify `member_active`, `live_sessions`, and
+    //    `revoke_all` each work via the subject index and lazily backfill NULL rows.
+    sqlx::query("UPDATE space_members SET subject = NULL WHERE space_id = ?")
+        .bind(space_id.to_string())
+        .execute(&mut host_conn)
+        .await
+        .unwrap();
+    let space_str = space_id.to_string();
+    assert!(
         fixture
             ._running
             .hosting
-            .orphan_fallback_scans
-            .load(std::sync::atomic::Ordering::Relaxed),
-        1,
-        "an orphaned subject must not trigger repeated all_account_ids() scans at unchanged roster_seq"
+            .member_active(&space_str, &member_subject)
+            .await
+            .expect("member_active backfill")
     );
-
-    // Advancing roster_seq invalidates the orphan cache and allows a fresh scan.
-    let _ = fixture
+    assert!(
+        !fixture
+            ._running
+            .hosting
+            .member_active(&space_str, "unknown-subject")
+            .await
+            .expect("unknown member_active")
+    );
+    let member_session = fixture
         ._running
         .hosting
-        .resolve_space_directory(space_id, Some(seq_three), &roles, &delegated)
+        .store()
+        .create_session(member.id, "web", "Browser", &[77; 32])
         .await
-        .expect("new roster_seq resolve");
-    assert_eq!(
+        .unwrap();
+    let live = fixture
+        ._running
+        .hosting
+        .live_sessions(&space_str, &member_subject)
+        .await
+        .expect("live_sessions");
+    assert!(live.contains(&member_session.id));
+
+    sqlx::query("UPDATE space_members SET subject = NULL WHERE space_id = ?")
+        .bind(space_id.to_string())
+        .execute(&mut host_conn)
+        .await
+        .unwrap();
+    let revoked = fixture
+        ._running
+        .hosting
+        .revoke_all(&member_subject, member_session.id)
+        .await
+        .expect("revoke_all backfill")
+        .expect("revoked session list");
+    assert!(revoked.contains(&member_session.id));
+    assert!(
         fixture
             ._running
             .hosting
-            .orphan_fallback_scans
-            .load(std::sync::atomic::Ordering::Relaxed),
-        2
+            .store()
+            .unbackfilled_space_member_accounts(space_id)
+            .await
+            .unwrap()
+            .is_empty()
     );
+
+    // 3. Concurrent lazy backfill race: many simultaneous `member_active`,
+    //    `live_sessions`, and `revoke_all` calls against `subject IS NULL`
+    //    must ALL succeed even when only one caller's UPDATE affects rows and
+    //    every concurrent loser receives `0` updated rows.
+    let race_session = fixture
+        ._running
+        .hosting
+        .store()
+        .create_session(member.id, "web", "Race Browser", &[78; 32])
+        .await
+        .unwrap();
+    for _ in 0..4 {
+        sqlx::query("UPDATE space_members SET subject = NULL WHERE space_id = ?")
+            .bind(space_id.to_string())
+            .execute(&mut host_conn)
+            .await
+            .unwrap();
+        let active_futs = (0..8).map(|_| {
+            let hosting = Arc::clone(&fixture._running.hosting);
+            let space_str = space_str.clone();
+            let member_subject = member_subject.clone();
+            async move { hosting.member_active(&space_str, &member_subject).await }
+        });
+        let session_futs = (0..4).map(|_| {
+            let hosting = Arc::clone(&fixture._running.hosting);
+            let space_str = space_str.clone();
+            let member_subject = member_subject.clone();
+            async move { hosting.live_sessions(&space_str, &member_subject).await }
+        });
+        let (actives, sessions) = tokio::join!(
+            futures_util::future::join_all(active_futs),
+            futures_util::future::join_all(session_futs),
+        );
+        for active in actives {
+            assert!(
+                active.expect("concurrent member_active"),
+                "every concurrent member_active loser must retry and observe true"
+            );
+        }
+        for live in sessions {
+            assert!(
+                live.expect("concurrent live_sessions")
+                    .contains(&race_session.id),
+                "every concurrent live_sessions loser must retry and observe the live session"
+            );
+        }
+    }
+
+    // Race `revoke_all` against a concurrent backfill winning the UPDATE first.
+    sqlx::query("UPDATE space_members SET subject = NULL WHERE space_id = ?")
+        .bind(space_id.to_string())
+        .execute(&mut host_conn)
+        .await
+        .unwrap();
+    let (backfill_res, revoke_res) = tokio::join!(
+        fixture
+            ._running
+            .hosting
+            .ensure_space_member_subjects(space_id),
+        fixture
+            ._running
+            .hosting
+            .revoke_all(&member_subject, race_session.id),
+    );
+    backfill_res.expect("concurrent backfill");
+    let revoked = revoke_res
+        .expect("concurrent revoke_all")
+        .expect("revoke_all must never falsely miss when another task wins backfill");
+    assert!(revoked.contains(&race_session.id));
 }

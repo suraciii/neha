@@ -1965,3 +1965,137 @@ async fn a_local_space_invitation_creates_a_username_account_and_membership() {
         Err(HostError::UsernameTaken)
     ));
 }
+
+#[tokio::test]
+async fn v12_host_db_without_directory_watermark_and_subject_columns_upgrades_idempotently() {
+    use sqlx::Connection as _;
+
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let host_dir = directory.path().join("host");
+    std::fs::create_dir_all(&host_dir).expect("the host directory");
+    let db_path = host_dir.join(super::DATABASE_FILE);
+    let options = sqlx::sqlite::SqliteConnectOptions::new()
+        .filename(&db_path)
+        .create_if_missing(true);
+    let mut conn = sqlx::SqliteConnection::connect_with(&options)
+        .await
+        .expect("a raw sqlite connection");
+    // Simulate a pre-N5-3-PR2 v12 Host SQLite DB (missing spaces.directory_synced_seq,
+    // space_members.subject, and the two partial subject indexes).
+    for statement in super::SCHEMA {
+        let legacy = statement
+            .replace(", directory_synced_seq INTEGER", "")
+            .replace(", subject TEXT", "");
+        sqlx::query(sqlx::AssertSqlSafe(legacy))
+            .execute(&mut conn)
+            .await
+            .expect("the legacy v12 schema");
+    }
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "PRAGMA user_version = {}",
+        super::SCHEMA_VERSION
+    )))
+    .execute(&mut conn)
+    .await
+    .expect("user_version = 12");
+    let owner_id = neha::id::Id::new();
+    let space_id = neha::id::Id::new();
+    let now = neha::time::Timestamp::now().as_microseconds();
+    sqlx::query(
+        "INSERT INTO accounts (id, email, display_name, password_hash, is_operator, space_quota, \
+         email_verified, created_at) VALUES (?, 'legacy@example.com', 'Legacy', 'hash', 1, 1, 1, ?)",
+    )
+    .bind(owner_id.to_string())
+    .bind(now)
+    .execute(&mut conn)
+    .await
+    .expect("legacy account");
+    sqlx::query(
+        "INSERT INTO spaces (id, address, name, owner_account_id, status, created_at) \
+         VALUES (?, 'legacy', 'Legacy', ?, 'active', ?)",
+    )
+    .bind(space_id.to_string())
+    .bind(owner_id.to_string())
+    .bind(now)
+    .execute(&mut conn)
+    .await
+    .expect("legacy space");
+    sqlx::query(
+        "INSERT INTO space_members (space_id, account_id, role, created_at) \
+         VALUES (?, ?, 'owner', ?)",
+    )
+    .bind(space_id.to_string())
+    .bind(owner_id.to_string())
+    .bind(now)
+    .execute(&mut conn)
+    .await
+    .expect("legacy membership");
+    conn.close().await.expect("close legacy conn");
+
+    // Re-opening via SqliteHostStore must add both columns and both partial indexes
+    // idempotently while keeping SCHEMA_VERSION = 12 and preserving existing rows.
+    let store = SqliteHostStore::open(directory.path())
+        .await
+        .expect("upgraded v12 host store");
+    let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+        .fetch_one(&store.pool)
+        .await
+        .unwrap();
+    assert_eq!(version, super::SCHEMA_VERSION);
+    let indexes: Vec<String> = sqlx::query_scalar(
+        "SELECT name FROM sqlite_master WHERE type = 'index' \
+         AND name IN ('space_members_space_subject', 'space_members_subject') ORDER BY name",
+    )
+    .fetch_all(&store.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        indexes,
+        vec![
+            "space_members_space_subject".to_owned(),
+            "space_members_subject".to_owned(),
+        ]
+    );
+    let space = store
+        .space(space_id)
+        .await
+        .unwrap()
+        .expect("preserved space");
+    assert_eq!(space.directory_synced_seq, None);
+    assert_eq!(
+        store
+            .unbackfilled_space_member_accounts(space_id)
+            .await
+            .unwrap(),
+        vec![owner_id]
+    );
+    let key = [11_u8; 32];
+    store.set_subject_key(key);
+    let subject = crate::hosting::store::pairwise_subject(&key, space_id, owner_id);
+    assert_eq!(
+        store
+            .set_space_member_subjects(space_id, &[(owner_id, subject.clone())])
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        store
+            .member_active_by_subject(space_id, &subject)
+            .await
+            .unwrap(),
+        Some(true)
+    );
+    // Re-opening a second time is a clean idempotent no-op.
+    drop(store);
+    let reopened = SqliteHostStore::open(directory.path())
+        .await
+        .expect("reopened v12 host store");
+    assert_eq!(
+        reopened
+            .account_by_space_subject(space_id, &subject)
+            .await
+            .unwrap(),
+        Some(owner_id)
+    );
+}

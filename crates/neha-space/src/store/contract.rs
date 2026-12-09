@@ -1770,15 +1770,170 @@ async fn hosting_enforces_accounts_memberships_quota_and_retention<F: ContractFi
         fixture.host.space_member_accounts(space.id).await.unwrap(),
         vec![owner.id]
     );
-    let candidates = fixture
+    // Pre-key Space rows start with `subject IS NULL` and backfill lazily.
+    let unbackfilled = fixture
         .host
-        .space_directory_candidates(space.id)
+        .unbackfilled_space_member_accounts(space.id)
         .await
         .unwrap();
-    assert_eq!(candidates.len(), 2);
-    assert!(candidates.contains(&owner.id));
-    assert!(candidates.contains(&member.id));
-    assert!(!candidates.contains(&invited.id));
+    assert_eq!(unbackfilled.len(), 2);
+    assert!(unbackfilled.contains(&owner.id));
+    assert!(unbackfilled.contains(&member.id));
+    assert!(
+        fixture
+            .host
+            .spaces_with_unbackfilled_subjects()
+            .await
+            .unwrap()
+            .contains(&space.id)
+    );
+    let subject_key = [42_u8; 32];
+    fixture.host.set_subject_key(subject_key);
+    let owner_subject = crate::hosting::store::pairwise_subject(&subject_key, space.id, owner.id);
+    let member_subject = crate::hosting::store::pairwise_subject(&subject_key, space.id, member.id);
+    assert_eq!(
+        fixture
+            .host
+            .set_space_member_subjects(
+                space.id,
+                &[
+                    (owner.id, owner_subject.clone()),
+                    (member.id, member_subject.clone()),
+                ],
+            )
+            .await
+            .unwrap(),
+        2
+    );
+    assert_eq!(
+        fixture
+            .host
+            .set_space_member_subjects(space.id, &[(owner.id, owner_subject.clone())])
+            .await
+            .unwrap(),
+        0,
+        "backfilling already-populated subjects must be an idempotent no-op"
+    );
+    assert!(
+        fixture
+            .host
+            .unbackfilled_space_member_accounts(space.id)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        fixture
+            .host
+            .member_active_by_subject(space.id, &owner_subject)
+            .await
+            .unwrap(),
+        Some(true)
+    );
+    assert_eq!(
+        fixture
+            .host
+            .member_active_by_subject(space.id, &member_subject)
+            .await
+            .unwrap(),
+        Some(false)
+    );
+    assert_eq!(
+        fixture
+            .host
+            .member_active_by_subject(space.id, "missing-subject")
+            .await
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        fixture
+            .host
+            .account_by_space_subject(space.id, &owner_subject)
+            .await
+            .unwrap(),
+        Some(owner.id)
+    );
+    assert_eq!(
+        fixture
+            .host
+            .account_by_space_subject(space.id, &member_subject)
+            .await
+            .unwrap(),
+        None
+    );
+    let batch = fixture
+        .host
+        .accounts_by_space_subjects(
+            space.id,
+            &[owner_subject.as_str(), member_subject.as_str(), "unknown"],
+        )
+        .await
+        .unwrap();
+    assert_eq!(batch.len(), 2);
+    assert_eq!(batch.get(&owner_subject), Some(&owner.id));
+    assert_eq!(batch.get(&member_subject), Some(&member.id));
+    assert!(
+        fixture
+            .host
+            .accounts_by_space_subjects(space.id, &[])
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        fixture
+            .host
+            .spaces_by_subject(&owner_subject)
+            .await
+            .unwrap(),
+        vec![(space.id, owner.id)]
+    );
+    assert!(
+        fixture
+            .host
+            .spaces_by_subject(&member_subject)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        fixture
+            .host
+            .space_members(space.id)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|row| row.account_id == owner.id)
+            .and_then(|row| row.subject),
+        Some(owner_subject.clone())
+    );
+    let owner_session = fixture
+        .host
+        .create_session(owner.id, "web", "Browser", &[88; 32])
+        .await
+        .unwrap();
+    let _space_token = fixture
+        .host
+        .issue_space_session(space.id, owner.id, owner_session.id)
+        .await
+        .unwrap();
+    assert_eq!(
+        fixture
+            .host
+            .live_space_sessions_for_account(space.id, owner.id)
+            .await
+            .unwrap(),
+        vec![owner_session.id]
+    );
+    assert!(
+        fixture
+            .host
+            .live_space_sessions_for_account(space.id, member.id)
+            .await
+            .unwrap()
+            .is_empty()
+    );
     assert_eq!(
         fixture
             .host
@@ -1803,6 +1958,56 @@ async fn hosting_enforces_accounts_memberships_quota_and_retention<F: ContractFi
             .is_empty()
     );
 
+    let seq5 = Seq::from_i64(5).unwrap();
+    let seq3 = Seq::from_i64(3).unwrap();
+    let seq7 = Seq::from_i64(7).unwrap();
+    fixture
+        .host
+        .apply_space_directory(space.id, owner.id, &[(owner.id, "owner")], None, Some(seq5))
+        .await
+        .unwrap();
+    assert_eq!(
+        fixture
+            .host
+            .space(space.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .directory_synced_seq,
+        Some(seq5)
+    );
+    // Watermark advances monotonically and never regresses.
+    fixture
+        .host
+        .apply_space_directory(space.id, owner.id, &[(owner.id, "owner")], None, Some(seq3))
+        .await
+        .unwrap();
+    assert_eq!(
+        fixture
+            .host
+            .space(space.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .directory_synced_seq,
+        Some(seq5)
+    );
+    fixture
+        .host
+        .apply_space_directory(space.id, owner.id, &[(owner.id, "owner")], None, Some(seq7))
+        .await
+        .unwrap();
+    assert_eq!(
+        fixture
+            .host
+            .space(space.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .directory_synced_seq,
+        Some(seq7)
+    );
+
     let now = Timestamp::now().as_microseconds();
     let deleted = fixture
         .host
@@ -1810,8 +2015,10 @@ async fn hosting_enforces_accounts_memberships_quota_and_retention<F: ContractFi
         .await
         .unwrap();
     assert_eq!(deleted.status, "deleted");
+    assert_eq!(deleted.directory_synced_seq, None);
     let restored = fixture.host.restore_deleted_space(space.id).await.unwrap();
     assert_eq!(restored.status, "active");
+    assert_eq!(restored.directory_synced_seq, None);
     assert_eq!(fixture.host.active_owned(owner.id).await.unwrap(), 1);
 
     let retention = i64::try_from(crate::hosting::SPACE_RETENTION.as_micros()).unwrap_or(i64::MAX);
@@ -1877,6 +2084,46 @@ async fn hosting_enforces_accounts_memberships_quota_and_retention<F: ContractFi
         .ensure_space_member(transfer.id, member.id, "member")
         .await
         .unwrap();
+    // Newly created membership rows automatically receive `subject` once key is configured.
+    assert!(
+        fixture
+            .host
+            .unbackfilled_space_member_accounts(transfer.id)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let transfer_member_subject =
+        crate::hosting::store::pairwise_subject(&subject_key, transfer.id, member.id);
+    assert_eq!(
+        fixture
+            .host
+            .account_by_space_subject(transfer.id, &transfer_member_subject)
+            .await
+            .unwrap(),
+        Some(member.id)
+    );
+    // Re-setting the subject key updates subsequent derived subjects rather than
+    // silently keeping the first key (guards against OnceLock regression).
+    let rotated_key = [99_u8; 32];
+    fixture.host.set_subject_key(rotated_key);
+    let rotated_space = fixture
+        .host
+        .reserve_space(Id::new(), "rotated-key", "Rotated", owner.id, 10, None)
+        .await
+        .unwrap();
+    let rotated_owner_subject =
+        crate::hosting::store::pairwise_subject(&rotated_key, rotated_space.id, owner.id);
+    assert_eq!(
+        fixture
+            .host
+            .account_by_space_subject(rotated_space.id, &rotated_owner_subject)
+            .await
+            .unwrap(),
+        Some(owner.id)
+    );
+    fixture.host.forget_space(rotated_space.id).await.unwrap();
+    fixture.host.set_subject_key(subject_key);
     fixture
         .host
         .apply_space_directory(
@@ -1884,19 +2131,13 @@ async fn hosting_enforces_accounts_memberships_quota_and_retention<F: ContractFi
             member.id,
             &[(owner.id, "admin"), (member.id, "owner")],
             Some(member.id),
+            Some(seq5),
         )
         .await
         .unwrap();
-    assert_eq!(
-        fixture
-            .host
-            .space(transfer.id)
-            .await
-            .unwrap()
-            .unwrap()
-            .owner_account_id,
-        member.id
-    );
+    let synced_transfer = fixture.host.space(transfer.id).await.unwrap().unwrap();
+    assert_eq!(synced_transfer.owner_account_id, member.id);
+    assert_eq!(synced_transfer.directory_synced_seq, Some(seq5));
     assert!(
         !fixture
             .host
@@ -1924,20 +2165,6 @@ async fn hosting_enforces_accounts_memberships_quota_and_retention<F: ContractFi
             .map(|account| account.id),
         Some(member.id)
     );
-    let mut all_ids = fixture.host.all_account_ids().await.unwrap();
-    all_ids.sort_unstable();
-    let mut expected_ids: Vec<Id> = fixture
-        .host
-        .all_accounts()
-        .await
-        .unwrap()
-        .into_iter()
-        .map(|account| account.id)
-        .collect();
-    expected_ids.sort_unstable();
-    assert_eq!(all_ids, expected_ids);
-    assert!(all_ids.contains(&owner.id));
-    assert!(all_ids.contains(&member.id));
     assert!(
         fixture
             .host
@@ -1968,6 +2195,7 @@ async fn hosting_enforces_accounts_memberships_quota_and_retention<F: ContractFi
             member.id,
             &[(owner.id, "admin"), (member.id, "owner")],
             Some(member.id),
+            Some(seq5),
         )
         .await
         .unwrap();
@@ -1996,6 +2224,7 @@ async fn hosting_enforces_accounts_memberships_quota_and_retention<F: ContractFi
             member.id,
             &[(owner.id, "admin"), (member.id, "owner")],
             Some(member.id),
+            Some(seq7),
             Some(owner.id),
             member.id,
             false,
@@ -2006,6 +2235,16 @@ async fn hosting_enforces_accounts_memberships_quota_and_retention<F: ContractFi
         outcome,
         crate::hosting::store::DepartLockedOutcome::TargetIsOwner
     ));
+    assert_eq!(
+        fixture
+            .host
+            .space(transfer.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .directory_synced_seq,
+        Some(seq7)
+    );
     assert!(
         fixture
             .host

@@ -1,6 +1,6 @@
 //! PostgreSQL offline Space access for Hosting.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -124,6 +124,40 @@ struct DirectDirectory {
     roster_seq: Option<Seq>,
 }
 
+const ROSTER_WATERMARK_SQL: &str = "SELECT \
+       c.last_seq, \
+       (SELECT value FROM meta WHERE space_id = c.space_id AND key = 'projection_seq') AS projection_seq, \
+       (SELECT value FROM meta WHERE space_id = c.space_id AND key = 'hot_state_manifest_version') AS manifest_version, \
+       (SELECT value FROM meta WHERE space_id = c.space_id AND key = 'max_authority_kind_version') AS max_authority_kind_version, \
+       GREATEST( \
+         COALESCE((SELECT MAX(updated_seq) FROM space_entities WHERE space_id = c.space_id AND kind = 'user'), 0), \
+         COALESCE((SELECT MAX(updated_seq) FROM space_entities WHERE space_id = c.space_id AND kind = 'space_settings'), 0) \
+       ) AS roster_seq \
+     FROM space_cursors c \
+     WHERE c.space_id = $1";
+
+fn parse_roster_watermark_row(row: &PgRow) -> Result<Option<Seq>, sqlx::Error> {
+    let Some(last_seq) = Seq::from_i64(row.try_get("last_seq")?) else {
+        return Ok(None);
+    };
+    let metadata = ProjectionMetadata {
+        last_seq,
+        projection_seq: row.try_get("projection_seq")?,
+        manifest_version: row.try_get("manifest_version")?,
+        max_authority_kind_version: row.try_get("max_authority_kind_version")?,
+        additive_projections_present: true,
+        entities: None,
+        has_projection_rows: None,
+    };
+    if offline_marker_seq(&metadata) != Some(last_seq) {
+        return Ok(None);
+    }
+    let Some(roster_seq) = Seq::from_i64(row.try_get("roster_seq")?) else {
+        return Ok(None);
+    };
+    Ok((roster_seq > Seq::ZERO && roster_seq <= last_seq).then_some(roster_seq))
+}
+
 impl PgSpaceBackend {
     pub(crate) fn new(pool: PgPool, control_pool: PgPool) -> Self {
         Self {
@@ -148,45 +182,50 @@ impl PgSpaceBackend {
         if !self.ensure_additive_projections_present().await? {
             return Ok(None);
         }
-        let row = space_raw_query(
-            space_id,
-            "SELECT \
-               c.last_seq, \
-               (SELECT value FROM meta WHERE space_id = c.space_id AND key = 'projection_seq') AS projection_seq, \
-               (SELECT value FROM meta WHERE space_id = c.space_id AND key = 'hot_state_manifest_version') AS manifest_version, \
-               (SELECT value FROM meta WHERE space_id = c.space_id AND key = 'max_authority_kind_version') AS max_authority_kind_version, \
-               GREATEST( \
-                 COALESCE((SELECT MAX(updated_seq) FROM space_entities WHERE space_id = c.space_id AND kind = 'user'), 0), \
-                 COALESCE((SELECT MAX(updated_seq) FROM space_entities WHERE space_id = c.space_id AND kind = 'space_settings'), 0) \
-               ) AS roster_seq \
-             FROM space_cursors c \
-             WHERE c.space_id = $1",
-        )
-        .bind(*space_id.as_uuid())
-        .fetch_optional(&self.pool)
-        .await?;
+        let row = space_raw_query(space_id, ROSTER_WATERMARK_SQL)
+            .bind(*space_id.as_uuid())
+            .fetch_optional(&self.pool)
+            .await?;
         let Some(row) = row else {
             return Ok(None);
         };
-        let Some(last_seq) = Seq::from_i64(row.try_get("last_seq")?) else {
-            return Ok(None);
-        };
-        let metadata = ProjectionMetadata {
-            last_seq,
-            projection_seq: row.try_get("projection_seq")?,
-            manifest_version: row.try_get("manifest_version")?,
-            max_authority_kind_version: row.try_get("max_authority_kind_version")?,
-            additive_projections_present: true,
-            entities: None,
-            has_projection_rows: None,
-        };
-        if offline_marker_seq(&metadata) != Some(last_seq) {
-            return Ok(None);
+        Ok(parse_roster_watermark_row(&row)?)
+    }
+
+    /// Reads certified roster watermarks for a batch of Spaces inside one
+    /// read-only transaction while enforcing forced per-Space RLS on every row.
+    async fn read_roster_watermarks(
+        &self,
+        spaces: Vec<Id>,
+    ) -> Result<HashMap<Id, Seq>, SpaceBackendError> {
+        if spaces.is_empty() || !self.ensure_additive_projections_present().await? {
+            return Ok(HashMap::new());
         }
-        let Some(roster_seq) = Seq::from_i64(row.try_get("roster_seq")?) else {
-            return Ok(None);
-        };
-        Ok((roster_seq > Seq::ZERO && roster_seq <= last_seq).then_some(roster_seq))
+        let mut unique = Vec::with_capacity(spaces.len());
+        let mut seen = HashSet::with_capacity(spaces.len());
+        for space_id in spaces {
+            if seen.insert(space_id) {
+                unique.push(space_id);
+            }
+        }
+        let mut transaction = self.pool.begin().await?;
+        sqlx::query("SET TRANSACTION READ ONLY")
+            .execute(&mut *transaction)
+            .await?;
+        let mut watermarks = HashMap::with_capacity(unique.len());
+        for space_id in unique {
+            let row = space_raw_query(space_id, ROSTER_WATERMARK_SQL)
+                .bind(*space_id.as_uuid())
+                .fetch_optional(&mut *transaction)
+                .await?;
+            if let Some(row) = row
+                && let Some(seq) = parse_roster_watermark_row(&row)?
+            {
+                watermarks.insert(space_id, seq);
+            }
+        }
+        transaction.commit().await?;
+        Ok(watermarks)
     }
 
     async fn read_directory_direct(
@@ -536,6 +575,15 @@ impl SpaceBackend for PgSpaceBackend {
     ) -> BoxFuture<'static, Result<Option<Seq>, SpaceBackendError>> {
         let this = self.clone();
         Box::pin(async move { this.read_roster_watermark(space_id).await })
+    }
+
+    fn roster_watermarks(
+        &self,
+        spaces: &[Id],
+    ) -> BoxFuture<'static, Result<HashMap<Id, Seq>, SpaceBackendError>> {
+        let this = self.clone();
+        let spaces = spaces.to_vec();
+        Box::pin(async move { this.read_roster_watermarks(spaces).await })
     }
 
     fn departure_impact(
@@ -1823,6 +1871,89 @@ mod tests {
                 .unwrap(),
             Some(updated_seq)
         );
+        fixture.close().await;
+    }
+
+    #[tokio::test]
+    async fn postgres_roster_watermarks_batches_multiple_spaces_under_forced_rls() {
+        let Some(fixture) = fixture().await else {
+            return;
+        };
+        let space_a = fixture.space;
+        let seq_a = fixture.projected.seq();
+
+        // Create a second Space in the same schema with a higher roster sequence.
+        let space_b = Id::new();
+        let record_b = Arc::new(
+            Store::open_postgres((*fixture.pool).clone(), space_b)
+                .await
+                .unwrap(),
+        );
+        let projected_b = ProjectedStore::open(Arc::clone(&record_b)).await.unwrap();
+        let owner_b = Id::new();
+        let member_b = Id::new();
+        projected_b
+            .append(AppendRequest::new(
+                Id::new(),
+                "batch:b:join".to_owned(),
+                vec![
+                    joined(owner_b, "Owner B", true),
+                    joined(member_b, "Member B", false),
+                ],
+            ))
+            .await
+            .unwrap();
+        projected_b
+            .append(AppendRequest::new(
+                Id::new(),
+                "batch:b:promote".to_owned(),
+                vec![EventDraft::new(
+                    EventKind::UserUpdated,
+                    Author::User(owner_b),
+                    json!({"user": member_b, "role": "admin"}),
+                )],
+            ))
+            .await
+            .unwrap();
+        let seq_b = projected_b.seq();
+        assert!(seq_b > seq_a);
+
+        let missing_space = Id::new();
+        assert!(
+            fixture
+                .backend
+                .roster_watermarks(&[])
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        let batch = fixture
+            .backend
+            .roster_watermarks(&[space_a, space_b, missing_space, space_a])
+            .await
+            .unwrap();
+        assert_eq!(batch.len(), 2);
+        assert_eq!(batch.get(&space_a), Some(&seq_a));
+        assert_eq!(batch.get(&space_b), Some(&seq_b));
+        assert!(!batch.contains_key(&missing_space));
+
+        // Untrusted projection marker on space_a omits only space_a under RLS isolation.
+        set_marker(&fixture.pool, space_a, "projection_seq", None).await;
+        let partial = fixture
+            .backend
+            .roster_watermarks(&[space_a, space_b])
+            .await
+            .unwrap();
+        assert_eq!(partial.len(), 1);
+        assert_eq!(partial.get(&space_b), Some(&seq_b));
+
+        drop(projected_b);
+        Arc::try_unwrap(record_b)
+            .ok()
+            .expect("second record unshared")
+            .close()
+            .await
+            .unwrap();
         fixture.close().await;
     }
 }
