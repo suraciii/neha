@@ -198,8 +198,11 @@ jobs:
           if (Test-Path $stdout) { Get-Content $stdout | Write-Host }
           if ($process.ExitCode -ne 0) { throw "the local desktop launch exited $($process.ExitCode)" }
           if (-not (Test-Path $env:NEHA_DESKTOP_CAPTURE)) { throw "the local launch did not write a screenshot" }
-          if (-not (Select-String -Path $stdout -Pattern "Invite:" -Quiet)) {
-            throw "the local Space did not open its invitation page"
+          # A fresh local home has no Account, so the bundled CLI prints
+          # `Setup: <url>` (crates/neha-app/src/cli/space.rs) and the desktop
+          # opens it; the screenshot above proves that setup page rendered.
+          if (-not (Select-String -Path $stdout -Pattern "Setup: http://" -Quiet)) {
+            throw "the local Space did not print its setup URL"
           }
           if (Select-String -Path $stderr -Pattern "started the Local Computer" -Quiet) {
             throw "the local Computer must wait for the in-launcher checkbox and a signed-in session"
@@ -494,7 +497,11 @@ jobs:
           mkdir -p "$local_home"
           printf '%s\n' '{"version":1,"mode":"local","localComputer":false}' \
             > "$local_home/desktop-space.json"
-          run_smoke local "$local_home" "Invite:" "" "started the Local Computer"
+          # A fresh local home has no Account, so the bundled CLI prints
+          # `Setup: <url>` (crates/neha-app/src/cli/space.rs) and the desktop
+          # loads it; the screenshot proves that setup page rendered. #654
+          # removed the Local invite page this used to assert.
+          run_smoke local "$local_home" "Setup: http://" "" "started the Local Computer"
 
           remote_home="$RUNNER_TEMP/neha-remote-space"
           desktop_home="$RUNNER_TEMP/neha-desktop-remote"
