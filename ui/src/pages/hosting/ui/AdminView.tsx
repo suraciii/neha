@@ -124,15 +124,16 @@ export default function AdminView(props: AdminViewProps) {
       <Show when={props.adminTab === "invitations"}>
         <div
           id="host-admin-panel-invitations"
+          class="host__admin-stack"
           role="tabpanel"
           aria-labelledby="host-admin-tab-invitations"
           tabindex={0}
         >
-          <section class="host__section" aria-labelledby="host-admin-admission-title">
+          <section class="host__card" aria-labelledby="host-admin-admission-title">
             <h2 id="host-admin-admission-title">{t("host.admin.admission.title")}</h2>
             <p class="host__muted">{t("host.admin.admission.hint")}</p>
-            <form class="form" onSubmit={submitAdmission}>
-              <label class="field">
+            <form class="host__admission-form" onSubmit={submitAdmission}>
+              <label class="field host__admission-field">
                 <span class="field__label">{t("host.admin.admission.mode")}</span>
                 <select
                   class="input"
@@ -145,7 +146,7 @@ export default function AdminView(props: AdminViewProps) {
                 </select>
               </label>
               <Show when={draftMode() === "open"}>
-                <label class="field">
+                <label class="field host__admission-quota">
                   <span class="field__label">{t("host.admin.admission.quota")}</span>
                   <input
                     class="input"
@@ -158,11 +159,9 @@ export default function AdminView(props: AdminViewProps) {
                   />
                 </label>
               </Show>
-              <div class="host__billing-actions">
-                <button class="btn btn--primary" type="submit" disabled={props.busy}>
-                  {t("host.admin.admission.save")}
-                </button>
-              </div>
+              <button class="btn btn--primary" type="submit" disabled={props.busy}>
+                {t("host.admin.admission.save")}
+              </button>
             </form>
           </section>
           <section class="host__section host__operator">

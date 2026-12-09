@@ -136,7 +136,12 @@ export default function HostAccountPage(props: {
 
   return (
     <section class="host__card host__account">
-      <h1>{t("settings.section.account")}</h1>
+      <div class="host__account-head">
+        <h1>{t("settings.section.account")}</h1>
+        <a class="btn btn--quiet" href="/">
+          {t("host.admin.back")}
+        </a>
+      </div>
       <Show when={identityStatus() === "loading"}>
         <p class="host__muted" role="status">
           {t("settings.account.identity.loading")}
@@ -144,6 +149,7 @@ export default function HostAccountPage(props: {
       </Show>
       <AccountSection
         shown
+        hideTitle
         state={state}
         account={account()}
         identity={identity().email ?? identity().username}

@@ -2,8 +2,8 @@
 // floors, the socket's corner, the one set of contract breakpoints, and the
 // typographic and colour limits. It reads the stylesheets themselves, so a
 // quiet number that slips below the floor fails without a browser.
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { readdirSync, readFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import type { Declaration } from "postcss";
 import { describe, expect, it } from "vitest";
 
@@ -185,5 +185,55 @@ describe("the static style audit", () => {
     expect(rules.every((rule) => layerOf(rule) === "overrides")).toBe(true);
     // The reset layer is too early: a page's own tracking would reopen the gap.
     expect(findRules(/^html\[lang="zh-CN"\]/, { path: "shared/styles/reset.css" })).toEqual([]);
+  });
+
+  it("imports every stylesheet in src from at least one production module", () => {
+    const srcRoot = resolve(process.cwd(), "src");
+    const testDir = resolve(srcRoot, "test");
+    const importedPaths = new Set<string>();
+    const stripComments = (text: string, isCss: boolean) =>
+      isCss
+        ? text.replace(/\/\*[\s\S]*?\*\//g, "")
+        : text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:\\])\/\/[^\n]*/g, "$1");
+    const resolveSpecifier = (fromFile: string, specifier: string) => {
+      if (specifier.startsWith("@/")) return resolve(srcRoot, specifier.slice(2));
+      if (specifier.startsWith(".")) return resolve(dirname(fromFile), specifier);
+      return null;
+    };
+
+    const walk = (dir: string) => {
+      if (dir === testDir) return;
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const full = join(dir, entry.name);
+        if (entry.isDirectory()) {
+          walk(full);
+          continue;
+        }
+        if (/\.(?:test|spec)\.[cm]?[jt]sx?$/.test(entry.name)) continue;
+        const isCss = entry.name.endsWith(".css");
+        if (!isCss && !/\.[cm]?[jt]sx?$/.test(entry.name)) continue;
+        const text = stripComments(readFileSync(full, "utf8"), isCss);
+        const patterns = isCss
+          ? [/@import\s+(?:url\(\s*)?["']([^"']+\.css)["']/g]
+          : [
+              /\bimport\s+(?:[^"'`]+?\s+from\s+)?["']([^"']+\.css)["']/g,
+              /\bimport\s*\(\s*["']([^"']+\.css)["']\s*\)/g,
+            ];
+        for (const pattern of patterns) {
+          for (const match of text.matchAll(pattern)) {
+            const specifier = match[1];
+            if (!specifier) continue;
+            const target = resolveSpecifier(full, specifier);
+            if (target !== null && target !== full) importedPaths.add(target);
+          }
+        }
+      }
+    };
+    walk(srcRoot);
+
+    const orphans = all
+      .filter(({ path }) => !importedPaths.has(resolve(srcRoot, path)))
+      .map(({ path }) => path);
+    expect(orphans).toEqual([]);
   });
 });

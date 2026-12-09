@@ -1,6 +1,6 @@
 //! Operator invitation controls shared by the home and the administrator view.
 
-import { For, Show } from "solid-js";
+import { createUniqueId, For, Show } from "solid-js";
 import { t } from "@/shared/i18n";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import { invitationTime } from "../model/hostFormat";
@@ -30,6 +30,7 @@ export interface OperatorInvitationControlsProps {
 }
 
 export default function OperatorInvitationControls(props: OperatorInvitationControlsProps) {
+  const quotaHintId = createUniqueId();
   return (
     <>
       <form
@@ -46,13 +47,16 @@ export default function OperatorInvitationControls(props: OperatorInvitationCont
             max="100"
             step="1"
             inputmode="numeric"
+            aria-describedby={quotaHintId}
             value={props.invitationQuota}
             onInput={(event) => props.setInvitationQuota(event.currentTarget.value)}
             required
           />
-          <span class="field__hint">{t("host.operator.quota_hint")}</span>
         </label>
-        <button class="btn btn--primary" type="submit" disabled={props.busy}>
+        <span id={quotaHintId} class="field__hint host__invite-hint">
+          {t("host.operator.quota_hint")}
+        </span>
+        <button class="btn btn--primary host__invite-submit" type="submit" disabled={props.busy}>
           {props.busy ? t("host.operator.generating") : t("host.operator.generate")}
         </button>
       </form>
