@@ -2317,6 +2317,13 @@ const en = {
   "host.admin.accounts.disabled":
     "{email} was disabled. Its Runs were canceled and its Automations are skipped until resumed.",
   "host.admin.accounts.resumed": "{email} was resumed.",
+  "host.admin.accounts.authenticator_on": "Authenticator on",
+  "host.admin.accounts.reset_authenticator": "Reset Authenticator",
+  "host.admin.accounts.reset_authenticator_armed": "Confirm reset",
+  "host.admin.accounts.reset_authenticator_aria": "Reset Authenticator for {email}",
+  "host.admin.accounts.reset_authenticator_hint":
+    "Remove {email}'s Authenticator? They can add one again from Account.",
+  "host.admin.accounts.authenticator_reset": "Authenticator reset for {email}.",
   "host.admin.spaces.title": "Spaces",
   "host.admin.spaces.hint":
     "Disabling a Space stops it. It stays unavailable until an Operator resumes it.",
@@ -4790,6 +4797,13 @@ const zh: Record<MessageKey, string> = {
   "host.admin.accounts.protected": "Operator 账号不能被停用。",
   "host.admin.accounts.disabled": "已停用 {email}；其运行已取消，自动化会跳过，直到恢复。",
   "host.admin.accounts.resumed": "已恢复 {email}。",
+  "host.admin.accounts.authenticator_on": "已开启验证器",
+  "host.admin.accounts.reset_authenticator": "重置验证器",
+  "host.admin.accounts.reset_authenticator_armed": "确认重置",
+  "host.admin.accounts.reset_authenticator_aria": "重置 {email} 的验证器",
+  "host.admin.accounts.reset_authenticator_hint":
+    "移除 {email} 的验证器？他们可以在账号中重新添加。",
+  "host.admin.accounts.authenticator_reset": "已重置 {email} 的验证器。",
   "host.admin.spaces.title": "Spaces",
   "host.admin.spaces.hint": "停用 Space 会将其停止，并在 Operator 恢复之前保持不可用。",
   "host.admin.spaces.empty": "还没有 Space。",

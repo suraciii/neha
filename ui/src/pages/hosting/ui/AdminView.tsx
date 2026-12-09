@@ -29,11 +29,14 @@ export interface AdminViewProps {
   domain: string | undefined;
   accountId: string | undefined;
   armedAccount: string | null;
+  armedResetAuthenticator: string | null;
   armedSpace: string | null;
   onCancelAccount: () => void;
+  onCancelResetAuthenticator: () => void;
   onCancelSpace: () => void;
   protectedAccount: (value: AdminAccount) => boolean;
   toggleAccount: (value: AdminAccount) => Promise<void>;
+  resetAccountAuthenticator: (value: AdminAccount) => Promise<void>;
   toggleSpace: (value: AdminSpace) => Promise<void>;
   restoreSpace: (value: AdminSpace) => Promise<void>;
   invitationControls: (space: boolean) => JSX.Element;
@@ -143,13 +146,14 @@ export default function AdminView(props: AdminViewProps) {
                     <For each={props.adminAccounts}>
                       {(entry) => {
                         const resuming = entry.status === "disabled";
+                        const identifier = entry.email ?? entry.username ?? "";
                         return (
                           <tr>
                             <td data-label={t("host.admin.accounts.id")}>
                               <code class="host__id">{entry.id}</code>
                             </td>
                             <td data-label={t("host.admin.accounts.email")}>
-                              <span class="host__email">{entry.email}</span>
+                              <span class="host__email">{identifier}</span>
                             </td>
                             <td data-label={t("host.admin.accounts.name")}>{entry.display_name}</td>
                             <td data-label={t("host.admin.accounts.role")}>
@@ -160,64 +164,104 @@ export default function AdminView(props: AdminViewProps) {
                               )}
                             </td>
                             <td data-label={t("host.admin.accounts.status")}>
-                              <span class={`host__status host__status--${entry.status}`}>
-                                {statusLabel(entry.status)}
-                              </span>
+                              <div>
+                                <span class={`host__status host__status--${entry.status}`}>
+                                  {statusLabel(entry.status)}
+                                </span>
+                                <Show when={entry.has_authenticator === true}>
+                                  <span class="host__account-auth">
+                                    {t("host.admin.accounts.authenticator_on")}
+                                  </span>
+                                </Show>
+                              </div>
                             </td>
                             <td data-label={t("host.admin.accounts.quota")}>{entry.space_quota}</td>
                             <td data-label={t("host.admin.accounts.action")}>
-                              <Show
-                                when={props.protectedAccount(entry)}
-                                fallback={
-                                  <Show
-                                    when={entry.status === "active" || entry.status === "disabled"}
-                                  >
-                                    <InlineConfirm
-                                      armed={props.armedAccount === entry.id}
-                                      label={t(
-                                        resuming
-                                          ? "host.admin.accounts.resume"
-                                          : "host.admin.accounts.disable",
-                                      )}
-                                      ariaLabel={t(
-                                        resuming
-                                          ? "host.admin.accounts.resume_aria"
-                                          : "host.admin.accounts.disable_aria",
-                                        { email: entry.email ?? entry.username ?? "" },
-                                      )}
-                                      confirmLabel={t(
-                                        resuming
-                                          ? "host.admin.accounts.resume_armed"
-                                          : "host.admin.accounts.disable_armed",
-                                      )}
-                                      hint={t(
-                                        resuming
-                                          ? "host.admin.accounts.resume_hint"
-                                          : "host.admin.accounts.disable_hint",
-                                        { email: entry.email ?? entry.username ?? "" },
-                                      )}
-                                      tone={resuming ? "neutral" : "danger"}
-                                      disabled={props.busy}
-                                      fallback={() =>
-                                        document.querySelector<HTMLElement>(
-                                          `#host-admin-panel-${props.adminTab}`,
-                                        )
+                              <div class="host__account-actions">
+                                <Show
+                                  when={props.protectedAccount(entry)}
+                                  fallback={
+                                    <Show
+                                      when={
+                                        entry.status === "active" || entry.status === "disabled"
                                       }
-                                      onArm={() => void props.toggleAccount(entry)}
-                                      onCancel={props.onCancelAccount}
-                                      onConfirm={() => props.toggleAccount(entry)}
-                                    />
-                                  </Show>
-                                }
-                              >
-                                <span class="host__protected">
-                                  {t(
-                                    entry.id === props.accountId
-                                      ? "host.admin.accounts.protected_self"
-                                      : "host.admin.accounts.protected",
-                                  )}
-                                </span>
-                              </Show>
+                                    >
+                                      <InlineConfirm
+                                        armed={props.armedAccount === entry.id}
+                                        label={t(
+                                          resuming
+                                            ? "host.admin.accounts.resume"
+                                            : "host.admin.accounts.disable",
+                                        )}
+                                        ariaLabel={t(
+                                          resuming
+                                            ? "host.admin.accounts.resume_aria"
+                                            : "host.admin.accounts.disable_aria",
+                                          { email: identifier },
+                                        )}
+                                        confirmLabel={t(
+                                          resuming
+                                            ? "host.admin.accounts.resume_armed"
+                                            : "host.admin.accounts.disable_armed",
+                                        )}
+                                        hint={t(
+                                          resuming
+                                            ? "host.admin.accounts.resume_hint"
+                                            : "host.admin.accounts.disable_hint",
+                                          { email: identifier },
+                                        )}
+                                        tone={resuming ? "neutral" : "danger"}
+                                        disabled={props.busy}
+                                        fallback={() =>
+                                          document.querySelector<HTMLElement>(
+                                            `#host-admin-panel-${props.adminTab}`,
+                                          )
+                                        }
+                                        onArm={() => void props.toggleAccount(entry)}
+                                        onCancel={props.onCancelAccount}
+                                        onConfirm={() => props.toggleAccount(entry)}
+                                      />
+                                    </Show>
+                                  }
+                                >
+                                  <span class="host__protected">
+                                    {t(
+                                      entry.id === props.accountId
+                                        ? "host.admin.accounts.protected_self"
+                                        : "host.admin.accounts.protected",
+                                    )}
+                                  </span>
+                                </Show>
+                                <Show
+                                  when={
+                                    entry.id !== props.accountId && entry.has_authenticator === true
+                                  }
+                                >
+                                  <InlineConfirm
+                                    armed={props.armedResetAuthenticator === entry.id}
+                                    label={t("host.admin.accounts.reset_authenticator")}
+                                    ariaLabel={t("host.admin.accounts.reset_authenticator_aria", {
+                                      email: identifier,
+                                    })}
+                                    confirmLabel={t(
+                                      "host.admin.accounts.reset_authenticator_armed",
+                                    )}
+                                    hint={t("host.admin.accounts.reset_authenticator_hint", {
+                                      email: identifier,
+                                    })}
+                                    tone="neutral"
+                                    disabled={props.busy}
+                                    fallback={() =>
+                                      document.querySelector<HTMLElement>(
+                                        `#host-admin-panel-${props.adminTab}`,
+                                      )
+                                    }
+                                    onArm={() => void props.resetAccountAuthenticator(entry)}
+                                    onCancel={props.onCancelResetAuthenticator}
+                                    onConfirm={() => props.resetAccountAuthenticator(entry)}
+                                  />
+                                </Show>
+                              </div>
                             </td>
                           </tr>
                         );

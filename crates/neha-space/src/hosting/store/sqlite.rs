@@ -78,6 +78,8 @@ impl HostSpaceMember {
             display_name: row.try_get("display_name")?,
             role: row.try_get("role")?,
             joined_at: row.try_get("joined_at")?,
+            is_operator: row.try_get::<i64, _>("is_operator")? != 0,
+            has_authenticator: row.try_get::<i64, _>("has_authenticator")? != 0,
         })
     }
 }
@@ -2027,7 +2029,11 @@ impl SqliteHostStore {
                        WHERE m.space_id = s.id AND m.account_id = s.owner_account_id \
                          AND m.left_at IS NULL)) \
               SELECT members.account_id, a.email, a.username, a.display_name, members.role, \
-                     members.joined_at \
+                     members.joined_at, a.is_operator, \
+                     EXISTS (\
+                         SELECT 1 FROM authenticators auth \
+                         WHERE auth.account_id = members.account_id AND auth.confirmed = 1\
+                     ) AS has_authenticator \
              FROM members JOIN accounts a ON a.id = members.account_id \
              ORDER BY CASE WHEN members.account_id = members.owner_account_id THEN 0 ELSE 1 END, \
                       members.joined_at, members.account_id",
@@ -2047,6 +2053,27 @@ impl SqliteHostStore {
     pub async fn space_member_accounts(&self, space_id: Id) -> Result<Vec<Id>, HostError> {
         let rows = sqlx::query_scalar::<_, String>(
             "SELECT account_id FROM space_members WHERE space_id = ? AND left_at IS NULL \
+             UNION \
+             SELECT owner_account_id FROM spaces WHERE id = ?",
+        )
+        .bind(space_id.to_string())
+        .bind(space_id.to_string())
+        .fetch_all(&self.pool)
+        .await?;
+        rows.into_iter()
+            .map(|id| {
+                id.parse()
+                    .map_err(|_| HostError::Invalid("bad account id".to_owned()))
+            })
+            .collect()
+    }
+
+    /// Returns every Account historically or currently associated with one
+    /// Space (including departed Members and the Owner) as directory sync
+    /// candidates.
+    pub async fn space_directory_candidates(&self, space_id: Id) -> Result<Vec<Id>, HostError> {
+        let rows = sqlx::query_scalar::<_, String>(
+            "SELECT account_id FROM space_members WHERE space_id = ? \
              UNION \
              SELECT owner_account_id FROM spaces WHERE id = ?",
         )
@@ -4544,6 +4571,12 @@ impl HostBackend for SqliteHostStore {
     }
     fn space_member_accounts(&self, space_id: Id) -> BoxFuture<'_, Result<Vec<Id>, HostError>> {
         Box::pin(self.space_member_accounts(space_id))
+    }
+    fn space_directory_candidates(
+        &self,
+        space_id: Id,
+    ) -> BoxFuture<'_, Result<Vec<Id>, HostError>> {
+        Box::pin(self.space_directory_candidates(space_id))
     }
     fn ensure_space_member<'a>(
         &'a self,

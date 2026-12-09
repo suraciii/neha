@@ -533,6 +533,19 @@ function mockHostApi(options: {
     }
     if (path === "/api/host/invitations") return answer({ invitations: [] });
     if (path === "/api/host/admin/accounts") return answer({ accounts });
+    if (
+      path.startsWith("/api/host/admin/accounts/") &&
+      path.endsWith("/reset-authenticator") &&
+      method === "POST"
+    ) {
+      const id = decodeURIComponent(
+        path.slice("/api/host/admin/accounts/".length, -"/reset-authenticator".length),
+      );
+      accounts = accounts.map((entry) =>
+        entry.id === id ? { ...entry, has_authenticator: false } : entry,
+      );
+      return new Response(null, { status: 204 });
+    }
     if (path.startsWith("/api/host/admin/accounts/") && method === "PATCH") {
       const id = decodeURIComponent(path.slice("/api/host/admin/accounts/".length));
       const current = accounts.find((entry) => entry.id === id);
@@ -1785,6 +1798,70 @@ describe("HostApp administration", () => {
       "the Disable action is missing",
     );
     expect(again.textContent?.trim()).toBe("Disable");
+  });
+
+  it("confirms Authenticator resets for other Accounts and updates the row", async () => {
+    window.history.replaceState(null, "", "/admin");
+    const otherOperator = {
+      id: "operator-2",
+      email: "other-operator@example.test",
+      email_verified: true,
+      display_name: "Other Operator",
+      is_operator: true,
+      space_quota: 1,
+      status: "active",
+      has_authenticator: true,
+    };
+    const fetchSpy = mockHostApi({
+      account: operator,
+      quota: 1,
+      accounts: [
+        { ...operator, status: "active", has_authenticator: true },
+        otherOperator,
+        { ...member, has_authenticator: true },
+      ],
+    });
+    const view = render(() => <HostApp />);
+
+    await waitFor(() => expect(view.getByRole("tab", { name: "Accounts" })).toBeTruthy());
+    flush(() => fireEvent.click(view.getByRole("tab", { name: "Accounts" })));
+    await waitFor(() => expect(view.container.textContent).toContain(member.email));
+
+    const selfRow = rowByText(view.container, operator.email);
+    expect(selfRow.textContent).toContain("Authenticator on");
+    expect(selfRow.querySelector("button")).toBeNull();
+
+    const otherOperatorRow = rowByText(view.container, otherOperator.email);
+    expect(otherOperatorRow.textContent).toContain("Operator Accounts cannot be disabled");
+    expect(buttonByText(otherOperatorRow, "Reset Authenticator")).toBeDefined();
+
+    const memberRow = rowByText(view.container, member.email);
+    expect(memberRow.textContent).toContain("Authenticator on");
+    const resetButton = required(
+      buttonByText(memberRow, "Reset Authenticator"),
+      "the Reset Authenticator action is missing",
+    );
+    flush(() => fireEvent.click(resetButton));
+    const confirmReset = required(
+      buttonByText(memberRow, "Confirm reset"),
+      "the reset confirmation is missing",
+    );
+    expect(fetchSpy.mock.calls.some(([url]) => String(url).includes("/reset-authenticator"))).toBe(
+      false,
+    );
+
+    flush(() => fireEvent.click(confirmReset));
+    await waitFor(() =>
+      expect(rowByText(view.container, member.email).textContent).not.toContain("Authenticator on"),
+    );
+    expect(view.container.textContent).toContain(`Authenticator reset for ${member.email}.`);
+    expect(
+      buttonByText(rowByText(view.container, member.email), "Reset Authenticator"),
+    ).toBeUndefined();
+    expect(fetchSpy).toHaveBeenCalledWith(
+      `/api/host/admin/accounts/${member.id}/reset-authenticator`,
+      expect.objectContaining({ method: "POST" }),
+    );
   });
 
   it("confirms Space disable and resume PATCHes and updates the row", async () => {

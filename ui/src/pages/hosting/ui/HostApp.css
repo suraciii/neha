@@ -653,12 +653,19 @@
     overflow-wrap: anywhere;
   }
 
-  .host__delete-time {
+  .host__delete-time,
+  .host__account-auth {
     display: block;
     margin-top: 4px;
     color: var(--ink-3);
     font-size: var(--text-sm);
     line-height: 1.4;
+  }
+
+  .host__account-actions {
+    display: grid;
+    justify-items: end;
+    gap: var(--sp-2);
   }
 
   .host__table .host__address {
@@ -1018,6 +1025,10 @@
 
     .host__protected {
       max-width: none;
+    }
+
+    .host__account-actions {
+      justify-items: stretch;
     }
 
     .host__billing-grid,

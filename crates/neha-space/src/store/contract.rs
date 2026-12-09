@@ -1125,6 +1125,36 @@ async fn hosting_enforces_accounts_memberships_quota_and_retention<F: ContractFi
             .await
             .unwrap()
     );
+    let auth_time = Timestamp::now().as_microseconds();
+    assert!(
+        fixture
+            .host
+            .put_authenticator(owner.id, b"owner-pending-seed", auth_time)
+            .await
+            .unwrap()
+    );
+    assert!(
+        fixture
+            .host
+            .put_authenticator(member.id, b"member-confirmed-seed", auth_time)
+            .await
+            .unwrap()
+    );
+    assert!(
+        fixture
+            .host
+            .confirm_authenticator(member.id, b"member-confirmed-seed", 1, auth_time + 1)
+            .await
+            .unwrap()
+    );
+    let members = fixture.host.space_members(space.id).await.unwrap();
+    assert_eq!(members.len(), 2);
+    assert_eq!(members[0].account_id, owner.id);
+    assert_eq!(members[0].is_operator, owner.is_operator);
+    assert!(!members[0].has_authenticator);
+    assert_eq!(members[1].account_id, member.id);
+    assert_eq!(members[1].is_operator, member.is_operator);
+    assert!(members[1].has_authenticator);
 
     let leave = fixture.host.leave_space(space.id, member.id).await.unwrap();
     assert!(!leave.cleaned);
@@ -1135,6 +1165,19 @@ async fn hosting_enforces_accounts_memberships_quota_and_retention<F: ContractFi
             .await
             .unwrap()
     );
+    assert_eq!(
+        fixture.host.space_member_accounts(space.id).await.unwrap(),
+        vec![owner.id]
+    );
+    let candidates = fixture
+        .host
+        .space_directory_candidates(space.id)
+        .await
+        .unwrap();
+    assert_eq!(candidates.len(), 2);
+    assert!(candidates.contains(&owner.id));
+    assert!(candidates.contains(&member.id));
+    assert!(!candidates.contains(&invited.id));
     assert_eq!(
         fixture
             .host

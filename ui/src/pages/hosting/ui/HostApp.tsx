@@ -139,6 +139,8 @@ export default function HostApp() {
     adminTab,
     armedAccount,
     setArmedAccount,
+    armedResetAuthenticator,
+    setArmedResetAuthenticator,
     armedSpace,
     setArmedSpace,
     loadAdminAccounts,
@@ -146,6 +148,7 @@ export default function HostApp() {
     selectAdminTab,
     protectedAccount,
     toggleAccount,
+    resetAccountAuthenticator,
     toggleSpace,
     restoreSpace,
   } = createAdminActions({
@@ -439,6 +442,7 @@ export default function HostApp() {
       setAdminSpaces([]);
       adminBilling.resetAdminBilling();
       setArmedAccount(null);
+      setArmedResetAuthenticator(null);
       setArmedSpace(null);
     });
   }
@@ -843,11 +847,14 @@ export default function HostApp() {
                     domain={known().domain}
                     accountId={account()?.id}
                     armedAccount={armedAccount()}
+                    armedResetAuthenticator={armedResetAuthenticator()}
                     armedSpace={armedSpace()}
                     onCancelAccount={() => setArmedAccount(null)}
+                    onCancelResetAuthenticator={() => setArmedResetAuthenticator(null)}
                     onCancelSpace={() => setArmedSpace(null)}
                     protectedAccount={protectedAccount}
                     toggleAccount={toggleAccount}
+                    resetAccountAuthenticator={resetAccountAuthenticator}
                     toggleSpace={toggleSpace}
                     restoreSpace={restoreSpace}
                     invitationControls={invitationControls}
