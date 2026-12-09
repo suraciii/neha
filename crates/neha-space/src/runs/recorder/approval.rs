@@ -187,6 +187,10 @@ pub(super) fn plan_approval(
         (ApprovalReason::FirstUseLocal, None, false)
     } else if script_first && !ask_rule_names_it {
         (ApprovalReason::FirstScriptRun, None, false)
+    } else if ambiguous_form {
+        // After every more specific consent, a form the Ask prefix cannot
+        // judge still goes to the User rather than running unasked.
+        (ApprovalReason::Rule, None, true)
     } else {
         match decisive_rule(&matching) {
             Some(Decision::Wait) => {
