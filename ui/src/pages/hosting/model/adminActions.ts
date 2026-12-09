@@ -19,6 +19,7 @@ export function createAdminActions(deps: AdminActionsDeps) {
   const [adminSpaces, setAdminSpaces] = createSignal<AdminSpace[]>([]);
   const [adminTab, setAdminTab] = createSignal<AdminTab>("invitations");
   const [armedAccount, setArmedAccount] = createSignal<string | null>(null);
+  const [armedResetAuthenticator, setArmedResetAuthenticator] = createSignal<string | null>(null);
   const [armedSpace, setArmedSpace] = createSignal<string | null>(null);
 
   async function loadAdminAccounts() {
@@ -34,6 +35,7 @@ export function createAdminActions(deps: AdminActionsDeps) {
   function selectAdminTab(tab: AdminTab) {
     setAdminTab(tab);
     setArmedAccount(null);
+    setArmedResetAuthenticator(null);
     setArmedSpace(null);
   }
 
@@ -41,9 +43,14 @@ export function createAdminActions(deps: AdminActionsDeps) {
     return value.is_operator || value.id === deps.account()?.id;
   }
 
+  function canResetAuthenticator(value: AdminAccount): boolean {
+    return value.id !== deps.account()?.id && value.has_authenticator === true;
+  }
+
   async function toggleAccount(value: AdminAccount): Promise<void> {
     if (deps.busy() || protectedAccount(value)) return;
     if (armedAccount() !== value.id) {
+      setArmedResetAuthenticator(null);
       setArmedAccount(value.id);
       return;
     }
@@ -61,6 +68,32 @@ export function createAdminActions(deps: AdminActionsDeps) {
       deps.setNotice(
         t(disabled ? "host.admin.accounts.disabled" : "host.admin.accounts.resumed", {
           email: updated.email ?? updated.username ?? "",
+        }),
+      );
+    });
+  }
+
+  async function resetAccountAuthenticator(value: AdminAccount): Promise<void> {
+    if (deps.busy() || !canResetAuthenticator(value)) return;
+    if (armedResetAuthenticator() !== value.id) {
+      setArmedAccount(null);
+      setArmedResetAuthenticator(value.id);
+      return;
+    }
+    await deps.withBusy(async () => {
+      await call(
+        "POST",
+        `/api/host/admin/accounts/${encodeURIComponent(value.id)}/reset-authenticator`,
+      );
+      setArmedResetAuthenticator(null);
+      setAdminAccounts((current) =>
+        current.map((entry) =>
+          entry.id === value.id ? { ...entry, has_authenticator: false } : entry,
+        ),
+      );
+      deps.setNotice(
+        t("host.admin.accounts.authenticator_reset", {
+          email: value.email ?? value.username ?? value.display_name,
         }),
       );
     });
@@ -138,6 +171,8 @@ export function createAdminActions(deps: AdminActionsDeps) {
     adminTab,
     armedAccount,
     setArmedAccount,
+    armedResetAuthenticator,
+    setArmedResetAuthenticator,
     armedSpace,
     setArmedSpace,
     loadAdminAccounts,
@@ -145,6 +180,7 @@ export function createAdminActions(deps: AdminActionsDeps) {
     selectAdminTab,
     protectedAccount,
     toggleAccount,
+    resetAccountAuthenticator,
     toggleSpace,
     restoreSpace,
   };

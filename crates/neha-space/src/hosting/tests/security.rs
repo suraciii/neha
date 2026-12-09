@@ -107,6 +107,19 @@ impl LocalFixture {
         request.send().await.expect("a response")
     }
 
+    async fn patch(&self, path: &str, cookie: Option<&str>, body: Value) -> reqwest::Response {
+        let mut request = self
+            .client
+            .patch(format!("{}{path}", self.base))
+            .header(reqwest::header::HOST, "localhost")
+            .header(reqwest::header::ORIGIN, &self.origin)
+            .json(&body);
+        if let Some(cookie) = cookie {
+            request = request.header(reqwest::header::COOKIE, cookie);
+        }
+        request.send().await.expect("a response")
+    }
+
     async fn set_up(&self) -> (String, Value) {
         let setup = self
             .post(
@@ -794,6 +807,38 @@ async fn only_an_operator_can_reset_another_accounts_authenticator() {
         )
         .await;
     assert_eq!(unknown.status(), StatusCode::NOT_FOUND);
+    let listed_before: Value = fixture
+        .get("/api/host/admin/accounts", Some(&operator_cookie))
+        .await
+        .json()
+        .await
+        .expect("admin accounts before reset");
+    let before_accounts = listed_before["accounts"]
+        .as_array()
+        .expect("accounts array");
+    let before_member = before_accounts
+        .iter()
+        .find(|entry| entry["id"] == member_id)
+        .expect("member in admin accounts");
+    let before_operator = before_accounts
+        .iter()
+        .find(|entry| entry["id"] == operator_id)
+        .expect("operator in admin accounts");
+    assert_eq!(before_member["has_authenticator"], json!(true));
+    assert_eq!(before_operator["has_authenticator"], json!(false));
+
+    let patched_before: Value = fixture
+        .patch(
+            &format!("/api/host/admin/accounts/{member_id}"),
+            Some(&operator_cookie),
+            json!({ "disabled": false }),
+        )
+        .await
+        .json()
+        .await
+        .expect("patched account before reset");
+    assert_eq!(patched_before["has_authenticator"], json!(true));
+
     let reset = fixture
         .post(
             &format!("/api/host/admin/accounts/{member_id}/reset-authenticator"),
@@ -802,6 +847,19 @@ async fn only_an_operator_can_reset_another_accounts_authenticator() {
         )
         .await;
     assert_eq!(reset.status(), StatusCode::NO_CONTENT);
+    let listed_after: Value = fixture
+        .get("/api/host/admin/accounts", Some(&operator_cookie))
+        .await
+        .json()
+        .await
+        .expect("admin accounts after reset");
+    let after_member = listed_after["accounts"]
+        .as_array()
+        .expect("accounts array")
+        .iter()
+        .find(|entry| entry["id"] == member_id)
+        .expect("member in admin accounts");
+    assert_eq!(after_member["has_authenticator"], json!(false));
     let me: Value = fixture
         .get("/api/host/me", Some(&member_cookie))
         .await
@@ -809,6 +867,17 @@ async fn only_an_operator_can_reset_another_accounts_authenticator() {
         .await
         .expect("me");
     assert_eq!(me["has_authenticator"], json!(false));
+    let patched_after: Value = fixture
+        .patch(
+            &format!("/api/host/admin/accounts/{member_id}"),
+            Some(&operator_cookie),
+            json!({ "disabled": true }),
+        )
+        .await
+        .json()
+        .await
+        .expect("patched account after reset");
+    assert_eq!(patched_after["has_authenticator"], json!(false));
 }
 
 #[tokio::test]

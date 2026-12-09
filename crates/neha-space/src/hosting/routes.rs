@@ -1,5 +1,6 @@
 //! The root domain: setup, sign-in, Your Spaces, and the files that render it.
 
+use std::collections::HashSet;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
@@ -1522,7 +1523,20 @@ async fn admin_accounts(
     authed: HostAuthed,
 ) -> Result<Json<Value>, HostApiError> {
     let accounts = hosting.admin_accounts(&authed.account).await?;
-    let accounts: Vec<Value> = accounts.iter().map(account_json).collect();
+    let confirmed: HashSet<Id> = hosting
+        .store()
+        .confirmed_authenticators()
+        .await?
+        .into_iter()
+        .collect();
+    let accounts: Vec<Value> = accounts
+        .iter()
+        .map(|account| {
+            let mut value = account_json(account);
+            value["has_authenticator"] = json!(confirmed.contains(&account.id));
+            value
+        })
+        .collect();
     Ok(Json(json!({"accounts": accounts})))
 }
 
@@ -1540,7 +1554,10 @@ async fn set_account_disabled(
     let account = hosting
         .set_account_disabled(&authed.account, id, request.disabled)
         .await?;
-    Ok(Json(account_json(&account)))
+    let has_authenticator = hosting.has_authenticator(account.id).await?;
+    let mut value = account_json(&account);
+    value["has_authenticator"] = json!(has_authenticator);
+    Ok(Json(value))
 }
 
 async fn admin_spaces(
@@ -2057,7 +2074,6 @@ async fn list_space_members(
         .map_err(|_| HostApiError::not_found("no such Space"))?;
     hosting.sync_space_id(id).await?;
     let members = hosting.space_members(&authed.account, id).await?;
-    let confirmed = hosting.store().confirmed_authenticators().await?;
     let members: Vec<Value> = members
         .into_iter()
         .map(|member| {
@@ -2068,7 +2084,7 @@ async fn list_space_members(
                 "display_name": member.display_name,
                 "role": member.role,
                 "joined_at": member.joined_at,
-                "has_authenticator": confirmed.contains(&member.account_id),
+                "has_authenticator": member.has_authenticator,
             })
         })
         .collect();

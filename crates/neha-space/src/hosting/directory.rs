@@ -1,6 +1,5 @@
 //! The Hosting implementation of Space-scoped Settings directory operations.
 
-use std::collections::HashSet;
 use std::sync::Arc;
 
 use neha::id::Id;
@@ -276,20 +275,6 @@ impl SpaceDirectory for HostingDirectory {
             {
                 return Err(SpaceDirectoryError::not_found("no such Member"));
             }
-            let confirmed = self
-                .store
-                .confirmed_authenticators()
-                .await
-                .map_err(directory_error)?;
-            let operators = self
-                .store
-                .all_accounts()
-                .await
-                .map_err(directory_error)?
-                .into_iter()
-                .filter(|account| account.is_operator)
-                .map(|account| account.id)
-                .collect::<HashSet<_>>();
             Ok(self
                 .directory_mappings(space.id)
                 .await?
@@ -301,8 +286,8 @@ impl SpaceDirectory for HostingDirectory {
                     email: member.email,
                     username: member.username,
                     is_owner: member.role == "owner",
-                    is_operator: operators.contains(&member.account_id),
-                    has_authenticator: confirmed.contains(&member.account_id),
+                    is_operator: member.is_operator,
+                    has_authenticator: member.has_authenticator,
                     role: member.role,
                     joined_at: member.joined_at,
                 })

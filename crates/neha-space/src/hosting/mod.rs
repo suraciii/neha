@@ -1295,6 +1295,69 @@ impl Hosting {
         Ok(())
     }
 
+    /// Matches Space-local roles against delegated host Account subjects.
+    ///
+    /// Checks Accounts already associated with this Space first; only when a
+    /// delegated local Member in `roles` has no match among those candidates
+    /// does it fall back to scanning all deployment Accounts in memory.
+    async fn resolve_space_directory(
+        &self,
+        space: Id,
+        roles: &[(Id, neha::role::Role)],
+        delegated: &HashMap<String, Id>,
+    ) -> Result<(Option<Id>, Vec<(Id, &'static str)>), HostingError> {
+        let role_by_local: HashMap<Id, neha::role::Role> = roles.iter().copied().collect();
+        let expected_locals: HashSet<Id> = delegated
+            .values()
+            .copied()
+            .filter(|local_id| role_by_local.contains_key(local_id))
+            .collect();
+        if expected_locals.is_empty() {
+            return Ok((None, Vec::new()));
+        }
+
+        let mut matched_locals = HashSet::with_capacity(expected_locals.len());
+        let mut directory = Vec::with_capacity(expected_locals.len());
+        let mut owner = None;
+
+        let mut match_accounts = |account_ids: Vec<Id>| -> usize {
+            for account_id in account_ids {
+                let subject = self.subject(space, account_id);
+                let Some(local_id) = delegated.get(&subject) else {
+                    continue;
+                };
+                let Some(role) = role_by_local.get(local_id) else {
+                    continue;
+                };
+                if !matched_locals.insert(*local_id) {
+                    continue;
+                }
+                if role.owns() {
+                    owner = Some(account_id);
+                }
+                directory.push((account_id, role.as_str()));
+                if matched_locals.len() == expected_locals.len() {
+                    break;
+                }
+            }
+            matched_locals.len()
+        };
+
+        let candidates = self.store.space_directory_candidates(space).await?;
+        if match_accounts(candidates) < expected_locals.len() {
+            let fallback: Vec<Id> = self
+                .store
+                .all_accounts()
+                .await?
+                .into_iter()
+                .map(|account| account.id)
+                .collect();
+            match_accounts(fallback);
+        }
+
+        Ok((owner, directory))
+    }
+
     /// Writes one Space's current Owner and roles from its Record into the
     /// host database. The delegated subject is the only local-to-host key.
     async fn sync_directory(
@@ -1334,26 +1397,13 @@ impl Hosting {
                 .await
                 .map_err(HostingError::Identity)?;
         }
-        let accounts = self.store.all_accounts().await?;
-        let mut directory = Vec::new();
-        let mut owner = None;
-        for account in accounts {
-            let subject = self.subject(space, account.id);
-            let Some(local) = server
-                .identity
-                .delegated_account(crate::server::DELEGATED_ISSUER, &subject)
-                .await?
-            else {
-                continue;
-            };
-            let Some((_, role)) = roles.iter().find(|(id, _)| *id == local.id) else {
-                continue;
-            };
-            if role.owns() {
-                owner = Some(account.id);
-            }
-            directory.push((account.id, role.as_str()));
-        }
+        let delegated = server
+            .identity
+            .delegated_accounts(crate::server::DELEGATED_ISSUER)
+            .await?;
+        let (owner, directory) = self
+            .resolve_space_directory(space, &roles, &delegated)
+            .await?;
         let Some(owner) = owner else {
             return Err(HostingError::Message(
                 "the Space Record has no Owner".to_owned(),
@@ -1398,22 +1448,9 @@ impl Hosting {
             Err(error) => return Err(error.into()),
         };
         let roles = offline.roles;
-        let accounts = self.store.all_accounts().await?;
-        let mut directory = Vec::new();
-        let mut owner = None;
-        for account in accounts {
-            let subject = self.subject(space.id, account.id);
-            let Some(local) = offline.accounts.get(&subject) else {
-                continue;
-            };
-            let Some((_, role)) = roles.iter().find(|(id, _)| *id == *local) else {
-                continue;
-            };
-            if role.owns() {
-                owner = Some(account.id);
-            }
-            directory.push((account.id, role.as_str()));
-        }
+        let (owner, mut directory) = self
+            .resolve_space_directory(space.id, &roles, &offline.accounts)
+            .await?;
         let Some(owner) = owner.or_else(|| {
             // A Space created and owned by the deployment root may not have a
             // delegated local Account yet. Only when no Member mapped at all

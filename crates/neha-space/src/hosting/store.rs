@@ -424,6 +424,10 @@ pub struct HostSpaceMember {
     pub role: String,
     /// When this Membership began.
     pub joined_at: i64,
+    /// Whether this Member's host Account is a deployment Operator.
+    pub is_operator: bool,
+    /// Whether this Member's host Account has a confirmed Authenticator.
+    pub has_authenticator: bool,
 }
 
 /// One invitation to join a Space, without its token.
@@ -914,6 +918,8 @@ pub trait HostBackend: Send + Sync {
     fn space_members(&self, space_id: Id)
     -> BoxFuture<'_, Result<Vec<HostSpaceMember>, HostError>>;
     fn space_member_accounts(&self, space_id: Id) -> BoxFuture<'_, Result<Vec<Id>, HostError>>;
+    fn space_directory_candidates(&self, space_id: Id)
+    -> BoxFuture<'_, Result<Vec<Id>, HostError>>;
     fn ensure_space_member<'a>(
         &'a self,
         space_id: Id,

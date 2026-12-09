@@ -92,91 +92,15 @@ pub(super) async fn run(command: Serve) -> Result<()> {
     {
         bail!("--domain takes a host[:port], not a URL or path");
     }
-    let public_url = match &domain {
-        Some(domain) => Some(format!("https://{domain}")),
-        None => match std::env::var("NEHA_PUBLIC_URL") {
-            Ok(value) => Some(value),
-            Err(std::env::VarError::NotPresent) => None,
-            Err(error) => bail!("NEHA_PUBLIC_URL is not usable: {error}"),
-        },
+    let env_public_url = match std::env::var("NEHA_PUBLIC_URL") {
+        Ok(value) => Some(value),
+        Err(std::env::VarError::NotPresent) => None,
+        Err(error) => bail!("NEHA_PUBLIC_URL is not usable: {error}"),
     };
     let multi_space =
         multi_space || std::env::var("NEHA_MULTI_SPACE").is_ok_and(|value| value == "1");
-    if multi_space {
-        let Some(domain) = domain.clone() else {
-            bail!("a multi-Space deployment needs --domain or NEHA_DOMAIN");
-        };
-        let home = Home::resolve_from_env()
-            .context("NEHA_HOME is not set; set it to the deployment's data directory")?;
-        let deployment = neha_space::DeploymentMode::from_env()?;
-        let storage = neha_space::config::deployment_storage(home.root())?;
-        neha_space::validate_startup_config_with_resources(
-            deployment,
-            Some(&storage),
-            role != Role::Host,
-        )
-        .context("the multi-Space configuration is invalid")?;
-        let root = home.root().to_path_buf();
-        let bind = std::env::var("NEHA_BIND").unwrap_or_else(|_| "127.0.0.1".to_owned());
-        let listener = TcpListener::bind((bind.as_str(), port))
-            .await
-            .context("the multi-Space listener cannot bind")?;
-        let addr = listener.local_addr()?;
-        let origin = match std::env::var("NEHA_PUBLIC_URL") {
-            Ok(value) => value,
-            Err(std::env::VarError::NotPresent) => public_url
-                .clone()
-                .unwrap_or_else(|| format!("https://{domain}")),
-            Err(error) => bail!("NEHA_PUBLIC_URL is not usable: {error}"),
-        };
-        let host = domain.split(':').next().unwrap_or(&domain).to_owned();
-        let mailer = mailer_from_env(&host);
-        let hosting_role = match role {
-            Role::All => neha_space::hosting::Role::All,
-            Role::Host => neha_space::hosting::Role::Host,
-            Role::Space => neha_space::hosting::Role::Space,
-            Role::Gateway => unreachable!("the Gateway role returned above"),
-        };
-        let running = neha_space::hosting::Hosting::start_with_role_and_private_roots(
-            neha_space::hosting::Config {
-                root,
-                storage,
-                domain: host,
-                origin,
-                ui,
-                multi_space: true,
-                worker_config: neha_space::workers::WorkerConfig::from_env(),
-                mailer,
-            },
-            listener,
-            hosting_role,
-            private_roots.clone(),
-        )
-        .await
-        .context("the multi-Space deployment cannot start")?;
-        println!("Neha is listening on http://{addr}");
-        match role {
-            Role::All => println!(
-                "Root domain: https://{} (spaces at https://<address>.{})",
-                running.domain(),
-                running.domain()
-            ),
-            Role::Host => println!("Root domain: https://{}", running.domain()),
-            Role::Space => println!("Spaces: https://<address>.{}", running.domain()),
-            Role::Gateway => unreachable!("the Gateway role returned above"),
-        }
-        let reason = stop
-            .wait()
-            .await
-            .context("cannot listen for a stop signal")?;
-        tracing::info!(
-            target: "neha::space",
-            event = "space.stop",
-            reason = %reason,
-            "the multi-Space deployment is stopping"
-        );
-        running.shutdown().await;
-        return Ok(());
+    if multi_space && domain.is_none() {
+        bail!("a multi-Space deployment needs --domain or NEHA_DOMAIN");
     }
     // Every topology starts the same Deployment runtime. SingleOrigin is the
     // default; --multi-space selects the subdomain router and directory UX.
@@ -197,9 +121,9 @@ pub(super) async fn run(command: Serve) -> Result<()> {
         .await
         .context("the deployment listener cannot bind")?;
     let addr = listener.local_addr()?;
-    let domain = match domain {
-        Some(domain) => domain.split(':').next().unwrap_or(&domain).to_owned(),
-        None => match &public_url {
+    let host = match &domain {
+        Some(raw) => raw.split(':').next().unwrap_or(raw).to_owned(),
+        None => match &env_public_url {
             Some(origin) => {
                 let url = reqwest::Url::parse(origin)
                     .context("NEHA_PUBLIC_URL must be one http or https origin")?;
@@ -217,18 +141,12 @@ pub(super) async fn run(command: Serve) -> Result<()> {
             }
         },
     };
-    let origin = match std::env::var("NEHA_PUBLIC_URL") {
-        Ok(value) => value,
-        Err(std::env::VarError::NotPresent) => public_url.unwrap_or_else(|| {
-            if deployment == neha_space::DeploymentMode::Local
-                && std::env::var("NEHA_DOMAIN").is_err()
-            {
-                format!("http://{domain}:{}", addr.port())
-            } else {
-                format!("https://{domain}")
-            }
-        }),
-        Err(error) => bail!("NEHA_PUBLIC_URL is not usable: {error}"),
+    let origin = match env_public_url {
+        Some(value) => value,
+        None => match &domain {
+            Some(raw) => format!("https://{raw}"),
+            None => format!("http://{host}:{}", addr.port()),
+        },
     };
     if deployment.is_cluster() && !multi_space {
         let url = reqwest::Url::parse(&origin)
@@ -237,7 +155,7 @@ pub(super) async fn run(command: Serve) -> Result<()> {
             bail!("a Cluster SingleOrigin deployment needs a public domain and HTTPS");
         }
     }
-    let mailer = mailer_from_env(&domain);
+    let mailer = mailer_from_env(&host);
     let hosting_role = match role {
         Role::All => neha_space::hosting::Role::All,
         Role::Host => neha_space::hosting::Role::Host,
@@ -248,10 +166,10 @@ pub(super) async fn run(command: Serve) -> Result<()> {
         neha_space::hosting::Config {
             root: home.root().to_path_buf(),
             storage,
-            domain,
+            domain: host,
             origin: origin.clone(),
             ui,
-            multi_space: false,
+            multi_space,
             worker_config: neha_space::workers::WorkerConfig::from_env(),
             mailer,
         },
@@ -263,20 +181,33 @@ pub(super) async fn run(command: Serve) -> Result<()> {
     .context("the deployment cannot start")?;
     let running_since = Instant::now();
     println!("Neha is listening on http://{addr}");
-    if let Some(setup) = running.setup_url() {
-        println!("Setup: {setup}");
-    } else if deployment == neha_space::DeploymentMode::Local {
-        println!("Pair this PC: neha computer pair");
+    if multi_space {
+        match role {
+            Role::All => println!(
+                "Root domain: https://{} (spaces at https://<address>.{})",
+                running.domain(),
+                running.domain()
+            ),
+            Role::Host => println!("Root domain: https://{}", running.domain()),
+            Role::Space => println!("Spaces: https://<address>.{}", running.domain()),
+            Role::Gateway => unreachable!("the Gateway role returned above"),
+        }
+    } else {
+        if let Some(setup) = running.setup_url() {
+            println!("Setup: {setup}");
+        } else if deployment == neha_space::DeploymentMode::Local {
+            println!("Pair this PC: neha computer pair");
+        }
+        match role {
+            Role::All => {}
+            Role::Host => println!("Control Plane: {origin}"),
+            Role::Space => println!("Default Space: {origin}"),
+            Role::Gateway => unreachable!("the Gateway role returned above"),
+        }
+        println!("Open in a browser: {origin}");
+        println!("Files are stored in {}", running.storage());
+        println!("Press Ctrl-C to stop.");
     }
-    match role {
-        Role::All => {}
-        Role::Host => println!("Control Plane: {origin}"),
-        Role::Space => println!("Default Space: {origin}"),
-        Role::Gateway => unreachable!("the Gateway role returned above"),
-    }
-    println!("Open in a browser: {origin}");
-    println!("Files are stored in {}", running.storage());
-    println!("Press Ctrl-C to stop.");
     let reason = stop
         .wait()
         .await
