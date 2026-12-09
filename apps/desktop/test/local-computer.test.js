@@ -384,8 +384,10 @@ test("the native menu follows the daemon and Stop closes every viewer", { timeou
     require(name) {
       if (name === "electron") return electron;
       if (name === "./logs") return { redactText: String, configure: () => ({ info() {}, scope: () => ({ error() {} }) }) };
-      if (name === "node:child_process") return { ...childProcess, spawn(_binary, args, options) {
-        assert.deepEqual([...args.slice(0, 2)], ["computer", "run"]);
+      if (name === "node:child_process") return { ...childProcess, spawn(binary, args, options) {
+        assert.equal(binary, process.execPath, "the configured script runs under this Node");
+        assert.equal(args[0], FAKE_CLI);
+        assert.deepEqual([...args.slice(1, 3)], ["computer", "run"]);
         assert.equal(options.env.NEHA_LOG_FORMAT, "json");
         assert.match(options.env.NEHA_LOG, /neha::computer::status=debug/);
         assert.equal(options.env.NEHA_DESKTOP_STOP_ON_EOF, "1");

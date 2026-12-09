@@ -3,6 +3,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { createHash, randomBytes } = require("node:crypto");
 const { spawn, spawnSync } = require("node:child_process");
+const { cliInvocation } = require("./cli-process");
 
 const PAIRINGS_VERSION = 2;
 const PAIRING_COMMAND_TIMEOUT_MS = 15_000;
@@ -149,9 +150,14 @@ function tableStamp(configFile) {
 /** Asks the CLI for the validated pairing table saved at `configFile`. */
 function loadPairings(binaryPath, configFile) {
   let result;
+  const invocation = cliInvocation(binaryPath, ["computer", "pairings", "--json"]);
   try {
-    result = spawnSync(binaryPath, ["computer", "pairings", "--json"], {
-      env: { ...process.env, NEHA_COMPUTER_HOME: path.dirname(configFile) },
+    result = spawnSync(invocation.command, invocation.args, {
+      env: {
+        ...process.env,
+        NEHA_COMPUTER_HOME: path.dirname(configFile),
+        ...invocation.env,
+      },
       encoding: "utf8",
       timeout: PAIRING_COMMAND_TIMEOUT_MS,
       maxBuffer: 1 << 20,
@@ -228,10 +234,11 @@ function localComputerId(binaryPath, configFile, spaceUrl) {
 /** Runs the bundled CLI's hidden pairing-table command with a bounded wait. */
 function runPairingCommand(binaryPath, computerHome, args, { input = null, timeoutMs = 15_000 } = {}) {
   return new Promise((resolve, reject) => {
+    const invocation = cliInvocation(binaryPath, args);
     let child;
     try {
-      child = spawn(binaryPath, args, {
-        env: { ...process.env, NEHA_COMPUTER_HOME: computerHome },
+      child = spawn(invocation.command, invocation.args, {
+        env: { ...process.env, NEHA_COMPUTER_HOME: computerHome, ...invocation.env },
         stdio: ["pipe", "pipe", "pipe"],
         windowsHide: true,
       });

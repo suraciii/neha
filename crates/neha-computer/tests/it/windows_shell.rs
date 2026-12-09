@@ -443,7 +443,13 @@ async fn windows_outputs_utf8_and_preserves_exit_codes() {
             "Set-Alias report.ps1 cmd.exe; & 'report.ps1' /d /c exit 42",
             42,
         ),
-        ("& 'missing-neha-script.ps1'", 1),
+        // Path-qualified on purpose. A bare unknown command name makes
+        // PowerShell analyze every module on PSModulePath, which on a cold
+        // runner can outlast the shell's 30s limit (this case once failed as
+        // TimedOut). The path is relative to this test's fresh workspace, so
+        // no external file can satisfy it, and it still covers a failed
+        // command that has no native exit code.
+        ("& '.\\missing-neha-script.ps1'", 1),
     ] {
         let result = runtime
             .execute(Action::Shell {

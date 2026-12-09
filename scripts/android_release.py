@@ -145,7 +145,11 @@ def is_newest(version: str, released: list[str]) -> bool:
 
 
 def read_badging(path: Path) -> tuple[str, int, str, int]:
-    """Read the package identity and minSdk from `aapt2 dump badging` output."""
+    """Read the package identity and minSdk from `aapt2 dump badging` output.
+
+    build-tools 36 writes `minSdkVersion:'N'`; older releases wrote
+    `sdkVersion:'N'`. Both name the same min-SDK contract.
+    """
     try:
         text = path.read_text(encoding="utf-8")
     except OSError as error:
@@ -157,9 +161,9 @@ def read_badging(path: Path) -> tuple[str, int, str, int]:
     )
     if package is None:
         raise ReleaseError(f"badging {path} has no package identity line")
-    sdk = re.search(r"^sdkVersion:'([0-9]+)'", text, re.MULTILINE)
+    sdk = re.search(r"^(?:minSdkVersion|sdkVersion):'([0-9]+)'", text, re.MULTILINE)
     if sdk is None:
-        raise ReleaseError(f"badging {path} has no sdkVersion line")
+        raise ReleaseError(f"badging {path} has no sdkVersion or minSdkVersion line")
     return package.group(1), int(package.group(2)), package.group(3), int(sdk.group(1))
 
 
