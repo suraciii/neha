@@ -1485,6 +1485,13 @@ describe("ChatView Group Canvas", () => {
     return found;
   }
 
+  // Let one resolved or refused command finish its await chain and its DOM
+  // update before a test reads the state it left behind.
+  async function settle() {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    flush();
+  }
+
   it("opens the Canvas from its tab, marks the tab, and Back returns to the view", async () => {
     // The list entry names presence, not the body; the body comes with the read.
     const listed = canvasGroup(undefined, true);
@@ -1572,9 +1579,25 @@ describe("ChatView Group Canvas", () => {
     openCanvas(screen);
     expect(element(screen.container, "section.chat").classList.contains("chat--canvas")).toBe(true);
     expect(screen.container.querySelector(".group-canvas__back")).toBeNull();
-    // The selected Stream stays mounted beside the panel; only the composer
-    // gives the Canvas the room it was asked for.
+    // The selected Stream stays mounted beside the panel and keeps its
+    // composer: a wide reader can watch the Canvas and still post.
     expect(element(screen.container, "#group-stream-panel")).toBeTruthy();
+    expect(screen.container.querySelector("form.composer")).toBeTruthy();
+  });
+
+  it("hides the composer when the Canvas opens beside the Board on a wide viewport", () => {
+    wideViewport();
+    localStorage.setItem("neha.group_view.g1", "board");
+    const group = { ...canvasGroup(canvasOf(1, "wide notes")), board_id: "b1" };
+    const screen = view({
+      group,
+      commands: canvasCommands(
+        () => ({}),
+        () => group,
+      ),
+    });
+    openCanvas(screen);
+    expect(element(screen.container, "#group-board-panel")).toBeTruthy();
     expect(screen.container.querySelector("form.composer")).toBeNull();
   });
 
@@ -1800,5 +1823,180 @@ describe("ChatView Group Canvas", () => {
     );
     await canvasBody(screen, "Newer");
     expect(element(screen.container, ".group-canvas__revision").textContent).toBe("v3");
+  });
+
+  it("keeps B's pending save when A's save settles after the reader switches", async () => {
+    const [group, setGroup] = createSignal<Group>(canvasGroup(undefined, true));
+    let resolveA: (value: NonNullable<Group["canvas"]>) => void = () => undefined;
+    let resolveB: (value: NonNullable<Group["canvas"]>) => void = () => undefined;
+    let saveCalls = 0;
+    const command = vi.fn(async (name: string, args?: unknown) => {
+      if (name === "group_show") {
+        const asked = args as { group: string };
+        return asked.group === "g1"
+          ? canvasGroup(canvasOf(2, "# A body"))
+          : canvasGroup(canvasOf(5, "# B body"));
+      }
+      if (name === "group_canvas_save") {
+        saveCalls += 1;
+        return await new Promise<NonNullable<Group["canvas"]>>((resolve) => {
+          if (saveCalls === 1) resolveA = resolve;
+          else resolveB = resolve;
+        });
+      }
+      if (name === "group_threads_list" || name === "task_list") return [];
+      if (name === "quota_status") return null;
+      return undefined;
+    });
+    // B already prefers Canvas, so the switch keeps this view mounted while
+    // its Group changes instead of closing and reopening it.
+    localStorage.setItem("neha.group_view.g2", "canvas");
+    const screen = view({ group, commands: { command } as unknown as Commands });
+    openCanvas(screen);
+    await canvasBody(screen, "A body");
+    const canvasNode = screen.container.querySelector(".group-canvas");
+    flush(() => fireEvent.click(canvasButton(screen, "Edit")));
+    const editor = element<HTMLTextAreaElement>(screen.container, ".group-canvas__textarea");
+    flush(() => fireEvent.input(editor, { target: { value: "# A mine" } }));
+    flush(() => fireEvent.click(canvasButton(screen, "Save")));
+    expect(command).toHaveBeenCalledWith("group_canvas_save", {
+      group: "g1",
+      expected_revision: 2,
+      content: "# A mine",
+    });
+
+    flush(() => setGroup({ ...canvasGroup(canvasOf(5, "# B body")), id: "g2", name: "Other" }));
+    await canvasBody(screen, "B body");
+    expect(screen.container.querySelector(".group-canvas")).toBe(canvasNode);
+
+    // B starts clean: A's editor, conflict, and error belong to A.
+    expect(screen.container.querySelector(".group-canvas__textarea")).toBeNull();
+    expect(screen.container.querySelector(".group-canvas__conflict")).toBeNull();
+    expect(screen.container.querySelector(".group-canvas__error")).toBeNull();
+
+    // B starts its own save before A answers. A's answer must not replace B's
+    // body, show a conflict, or clear B's saving mark.
+    flush(() => fireEvent.click(canvasButton(screen, "Edit")));
+    const bEditor = element<HTMLTextAreaElement>(screen.container, ".group-canvas__textarea");
+    expect(bEditor.value).toBe("# B body");
+    flush(() => fireEvent.input(bEditor, { target: { value: "# B mine" } }));
+    flush(() => fireEvent.click(canvasButton(screen, "Save")));
+    await waitFor(() => expect(saveCalls).toBe(2));
+    expect(
+      element<HTMLButtonElement>(screen.container, ".group-canvas__actions .btn--primary").disabled,
+    ).toBe(true);
+
+    // A's save carries a revision newer than B's. If the answer were applied
+    // to the wrong Group it would replace B's body and revision.
+    resolveA(canvasOf(6, "# A saved"));
+    await settle();
+
+    const stillB = element<HTMLTextAreaElement>(screen.container, ".group-canvas__textarea");
+    expect(stillB.value).toBe("# B mine");
+    expect(screen.container.querySelector(".group-canvas__conflict")).toBeNull();
+    expect(element(screen.container, ".group-canvas__revision").textContent).toBe("v5");
+    expect(
+      element<HTMLButtonElement>(screen.container, ".group-canvas__actions .btn--primary").disabled,
+    ).toBe(true);
+
+    // B's own answer completes normally with B's revision and Group id.
+    resolveB(canvasOf(6, "# B saved"));
+    await canvasBody(screen, "B saved");
+    expect(element(screen.container, ".group-canvas__revision").textContent).toBe("v6");
+    expect(command).toHaveBeenCalledWith("group_canvas_save", {
+      group: "g2",
+      expected_revision: 5,
+      content: "# B mine",
+    });
+  });
+
+  it("ignores a refused save that lands after the reader switches Groups", async () => {
+    const [group, setGroup] = createSignal<Group>(canvasGroup(undefined, true));
+    let rejectSave: (reason: unknown) => void = () => undefined;
+    const command = vi.fn(async (name: string, args?: unknown) => {
+      if (name === "group_show") {
+        const asked = args as { group: string };
+        return asked.group === "g1"
+          ? canvasGroup(canvasOf(2, "# A body"))
+          : canvasGroup(canvasOf(5, "# B body"));
+      }
+      if (name === "group_canvas_save") {
+        return await new Promise<NonNullable<Group["canvas"]>>((_, reject) => {
+          rejectSave = reject;
+        });
+      }
+      if (name === "group_threads_list" || name === "task_list") return [];
+      if (name === "quota_status") return null;
+      return undefined;
+    });
+    localStorage.setItem("neha.group_view.g2", "canvas");
+    const screen = view({ group, commands: { command } as unknown as Commands });
+    openCanvas(screen);
+    await canvasBody(screen, "A body");
+    flush(() => fireEvent.click(canvasButton(screen, "Edit")));
+    const editor = element<HTMLTextAreaElement>(screen.container, ".group-canvas__textarea");
+    flush(() => fireEvent.input(editor, { target: { value: "# A mine" } }));
+    flush(() => fireEvent.click(canvasButton(screen, "Save")));
+
+    flush(() => setGroup({ ...canvasGroup(canvasOf(5, "# B body")), id: "g2", name: "Other" }));
+    await canvasBody(screen, "B body");
+
+    // B is already editing when A's refusal lands, so a misplaced banner
+    // would be visible in B's editor.
+    flush(() => fireEvent.click(canvasButton(screen, "Edit")));
+    const bEditor = element<HTMLTextAreaElement>(screen.container, ".group-canvas__textarea");
+    expect(bEditor.value).toBe("# B body");
+
+    rejectSave(
+      Object.assign(new Error("stale revision"), {
+        code: "conflict",
+        message:
+          "the Canvas is at (revision 4, updated_by user u2); expected revision 2. Reload the Canvas and retry.",
+      }),
+    );
+    await settle();
+
+    // A's refusal is not shown on B, whose body still stands.
+    expect(screen.container.querySelector(".group-canvas__conflict")).toBeNull();
+    expect(screen.container.querySelector(".group-canvas__error")).toBeNull();
+    expect(element(screen.container, ".group-canvas__textarea")).toBe(bEditor);
+    expect(
+      (screen.container.querySelector(".group-canvas__textarea") as HTMLTextAreaElement).value,
+    ).toBe("# B body");
+    expect(element(screen.container, ".group-canvas__revision").textContent).toBe("v5");
+  });
+
+  it("drops a pending save when the reader closes the Canvas", async () => {
+    const group = canvasGroup(canvasOf(2, "# Plan"));
+    let resolveSave: (value: NonNullable<Group["canvas"]>) => void = () => undefined;
+    const command = vi.fn(async (name: string) => {
+      if (name === "group_show") return group;
+      if (name === "group_canvas_save") {
+        return await new Promise<NonNullable<Group["canvas"]>>((resolve) => {
+          resolveSave = resolve;
+        });
+      }
+      if (name === "group_threads_list" || name === "task_list") return [];
+      if (name === "quota_status") return null;
+      return undefined;
+    });
+    const screen = view({ group, commands: { command } as unknown as Commands });
+    openCanvas(screen);
+    await canvasBody(screen, "Plan");
+    flush(() => fireEvent.click(canvasButton(screen, "Edit")));
+    const editor = element<HTMLTextAreaElement>(screen.container, ".group-canvas__textarea");
+    flush(() => fireEvent.input(editor, { target: { value: "# Late" } }));
+    flush(() => fireEvent.click(canvasButton(screen, "Save")));
+    flush(() =>
+      fireEvent.click(element<HTMLButtonElement>(screen.container, ".group-canvas__back")),
+    );
+    await waitFor(() => expect(screen.container.querySelector(".group-canvas")).toBeNull());
+
+    // The save answers after the surface that started it is gone; it belongs
+    // to no Group and must not touch the Chat that remains.
+    resolveSave(canvasOf(3, "# Late"));
+    await settle();
+    expect(screen.container.querySelector(".group-canvas")).toBeNull();
+    expect(element(screen.container, "#group-stream-panel")).toBeTruthy();
   });
 });

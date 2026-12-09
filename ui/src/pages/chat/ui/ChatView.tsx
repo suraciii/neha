@@ -895,7 +895,10 @@ export default function ChatView(props: ChatViewProps) {
           )}
         </Show>
 
-        <Show when={groupView() !== "board" && groupView() !== "canvas"}>
+        {/* The composer follows the conversation view beside the Canvas: a
+            wide window keeps Stream or Threads usable while the Canvas is
+            open, while a narrow Canvas hides the whole conversation column. */}
+        <Show when={shownGroupView() !== "board" && (groupView() !== "canvas" || canvasWide())}>
           <Show
             when={unavailable()}
             fallback={
