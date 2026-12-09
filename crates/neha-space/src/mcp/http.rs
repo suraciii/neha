@@ -59,6 +59,9 @@ pub struct McpClient {
     timeout: Duration,
     /// Fixed headers a package configures for this server.
     headers: reqwest::header::HeaderMap,
+    /// Precompiled scrubber covering the bearer token, server URL, and
+    /// configured headers.
+    scrubber: crate::vault::SecretSet,
 }
 
 impl McpClient {
@@ -111,11 +114,13 @@ impl McpClient {
             .build()
             .map_err(|_| unreachable_error("the HTTP client could not be built"))?;
 
+        let credential = credential
+            .filter(|token| !token.is_empty())
+            .map(str::to_owned);
+        let scrubber = build_http_scrubber(credential.as_deref(), url.as_str(), &HeaderMap::new());
         Ok(Self {
             url,
-            credential: credential
-                .filter(|token| !token.is_empty())
-                .map(str::to_owned),
+            credential,
             http,
             next_id: 1,
             session_id: None,
@@ -123,6 +128,7 @@ impl McpClient {
             opened: false,
             timeout: REQUEST_TIMEOUT,
             headers: reqwest::header::HeaderMap::new(),
+            scrubber,
         })
     }
 
@@ -145,6 +151,8 @@ impl McpClient {
                 self.headers.insert(name, value);
             }
         }
+        self.scrubber =
+            build_http_scrubber(self.credential.as_deref(), self.url.as_str(), &self.headers);
         self
     }
 
@@ -464,13 +472,34 @@ impl McpClient {
         object.get("result").cloned().ok_or_else(malformed)
     }
 
-    /// Removes the credential from text a server supplied.
+    /// Removes the credential, URL, and configured headers from text a server
+    /// supplied.
     fn redact(&self, text: &str) -> String {
-        match &self.credential {
-            Some(credential) => text.replace(credential.as_str(), "[redacted]"),
-            None => text.to_owned(),
+        let scrubbed = self.scrubber.scrub_text(text);
+        if self.scrubber.contains_unredacted_in_text(&scrubbed) {
+            crate::vault::REDACTED.to_owned()
+        } else {
+            scrubbed
         }
     }
+}
+
+fn build_http_scrubber(
+    credential: Option<&str>,
+    url: &str,
+    headers: &HeaderMap,
+) -> crate::vault::SecretSet {
+    let mut builder = crate::vault::SecretSet::builder();
+    if let Some(credential) = credential {
+        builder.add_secret(credential);
+    }
+    builder.add_secret(url);
+    for value in headers.values() {
+        if let Ok(value) = value.to_str() {
+            builder.add_secret(value);
+        }
+    }
+    builder.build()
 }
 
 /// The answer to one JSON-RPC request.

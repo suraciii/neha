@@ -17,7 +17,7 @@ Owned by plugin. [Bot](../bot/product.md) depends on this topic for Plugin-provi
 7. Only an Admin installs, updates, removes, enables, or disables a Plugin.
 8. Neha records an installed Plugin's contributions only through the Command surface and only with the kinds the Kernel defines.
 9. A Plugin holds no Record of its own.
-10. An MCP server's credential lives in the Vault and never reaches a Bot, the Record, or a Computer. A Vault entry of kind secret is not an MCP server's credential and follows the [Vault](../vault/design.md) instead.
+10. An MCP server's credential lives in the Vault and never reaches a Bot, the Record, a Card, an `app_context` entry, or a Computer. A Vault entry of kind secret follows the [Vault](../vault/design.md) instead, and both share the Vault's [scrubbing](../vault/design.md#scrub) boundary.
 11. A tool a Plugin brings meets the same [Approval](../bot/design.md#approvals) as a built-in tool.
 12. An update reuses identities only for components whose identity matches and preserves their credentials, Bot bindings, and Approval rules.
 
@@ -226,6 +226,10 @@ An App with a server MAY hand the host its latest state through `ui/update-model
 The Space records the state on that Message under the newer version of `neha.message.added`, so a reader that predates it takes the upgrade path.
 
 The state is bounded to four entries, 4 KiB each and 16 KiB total. The Model reads it as context for that Run, never as visible Chat text.
+
+Every `ui://` document, Card payload, and relayed App answer passes through the Vault's [scrubbing](../vault/design.md#scrub) boundary, and a Card whose document, policy, or payload still hides a secret is refused.
+
+Each `app_context` entry MUST name an `app` Card with a recorded server and is scrubbed of visible MCP credentials, sender Vault values, and Provider keys. An entry with an unreadable server credential, a residual secret, empty text, or over 4 KiB is dropped without rejecting the Message.
 
 The Card's frame shares no origin with the Space and holds no Session access or credential.
 

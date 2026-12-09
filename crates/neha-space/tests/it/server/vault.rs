@@ -3437,3 +3437,268 @@ async fn a_version_fifteen_database_upgrades_with_writable_vault_values() {
     socket.close(None).await.unwrap();
     restarted.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn run_token_encoded_forms_and_bot_page_saves_are_scrubbed() {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+
+    let (_dir, running, invite) = running().await;
+    let mut local = local_bot(
+        &running,
+        &invite,
+        vec![
+            tool("shell", json!({"command": "echo run token forms"})),
+            tool("shell", json!({"command": "echo after corrupt"})),
+            text("done"),
+        ],
+    )
+    .await;
+    let vault_secret = "vault/page+secret-42";
+    let page_entry = save_secret(
+        &mut local.socket,
+        "page-secret",
+        "Page secret",
+        "Secret for page test",
+        vault_secret,
+    )
+    .await;
+
+    let run = run_of(&submit(&mut local.socket, local.chat, "run", None).await);
+    let approval = id_of(&approval_for_run(&mut local.socket, run).await["approval"]);
+    decide_approval(&mut local.socket, approval, true, false).await;
+
+    let (id, _action, env) = match next_host_frame(&mut local.device).await {
+        HostFrame::Action {
+            id, action, env, ..
+        } => (id, action, env),
+        other => panic!("expected an action, got {other:?}"),
+    };
+    let bot_token = env
+        .iter()
+        .find(|(k, _)| k == "NEHA_BOT_TOKEN")
+        .map(|(_, v)| v.clone())
+        .expect("NEHA_BOT_TOKEN is delivered to the shell action");
+
+    // While the run is live, exercise the `NEHA_BOT_TOKEN`-authenticated Page
+    // save endpoint with both `NEHA_BOT_TOKEN` and the Vault secret in plain
+    // and encoded forms.
+    let token_b64 = STANDARD.encode(&bot_token);
+    let token_embedded = STANDARD.encode(format!("x:{bot_token}"));
+    let token_urlsafe = URL_SAFE_NO_PAD.encode(&bot_token);
+    // `NEHA_BOT_TOKEN` is URL-safe base64 (all RFC 3986 unreserved chars), so
+    // also exercise arbitrary lowercase `%xx` encoding of every byte on
+    // `bot_page_create` (which must deterministically refuse the unredactable
+    // residual encoding) alongside lowercase `%xx` scrubbing of `vault_secret`.
+    let token_hex_all: String = bot_token
+        .bytes()
+        .map(|byte| format!("%{byte:02x}"))
+        .collect();
+    let vault_pct = percent_encoded(vault_secret).to_ascii_lowercase();
+
+    let refused_page = reqwest::Client::new()
+        .post(format!("{}/api/bot/pages", running.url()))
+        .query(&[
+            ("command", Id::new().to_string()),
+            ("title", "Bad".to_owned()),
+        ])
+        .bearer_auth(&bot_token)
+        .body(format!("<h1>{token_hex_all}</h1>"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        refused_page.status(),
+        reqwest::StatusCode::BAD_REQUEST,
+        "arbitrary %xx-encoded NEHA_BOT_TOKEN must be refused on bot page save"
+    );
+
+    let page_resp: serde_json::Value = reqwest::Client::new()
+        .post(format!("{}/api/bot/pages", running.url()))
+        .query(&[
+            ("command", Id::new().to_string()),
+            ("title", format!("Report {vault_secret}")),
+        ])
+        .bearer_auth(&bot_token)
+        .body(format!(
+            "<h1>Page {bot_token} {token_b64} {vault_secret} {vault_pct}</h1>"
+        ))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let page_id: Id = serde_json::from_value(page_resp["page"].clone()).unwrap();
+
+    // Now finish the shell action returning `NEHA_BOT_TOKEN` in plain,
+    // standard base64, embedded base64, and URL-safe base64, plus `vault_secret`
+    // in lowercase `%xx`.
+    let output = format!(
+        "plain={bot_token} b64={token_b64} emb={token_embedded} url={token_urlsafe} vpct={vault_pct}"
+    );
+    reply_action(&mut local.device, id, ActionStatus::Succeeded, &output).await;
+
+    // On the second action, corrupt the already-delivered Vault entry and
+    // verify `bot_write_scrubber` fails closed (503) on Bot HTTP writes rather
+    // than silently writing unverified content.
+    let (id2, env2) = match next_host_frame(&mut local.device).await {
+        HostFrame::Action { id, env, .. } => (id, env),
+        other => panic!("expected second action, got {other:?}"),
+    };
+    let bot_token2 = env2
+        .iter()
+        .find(|(k, _)| k == "NEHA_BOT_TOKEN")
+        .map(|(_, v)| v.clone())
+        .expect("second action carries NEHA_BOT_TOKEN");
+    corrupt_named_generation(&running, page_entry).await;
+
+    let failed_page = reqwest::Client::new()
+        .post(format!("{}/api/bot/pages", running.url()))
+        .query(&[
+            ("command", Id::new().to_string()),
+            ("title", "Unverified".to_owned()),
+        ])
+        .bearer_auth(&bot_token2)
+        .body("<h1>hello</h1>")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        failed_page.status(),
+        reqwest::StatusCode::SERVICE_UNAVAILABLE,
+        "unreadable delivered Vault entry must fail closed on bot page create"
+    );
+
+    let failed_message = reqwest::Client::new()
+        .post(format!("{}/api/bot/messages", running.url()))
+        .bearer_auth(&bot_token2)
+        .json(&json!({"text": "unverified message"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        failed_message.status(),
+        reqwest::StatusCode::SERVICE_UNAVAILABLE,
+        "unreadable delivered Vault entry must fail closed on bot message post"
+    );
+
+    reply_action(&mut local.device, id2, ActionStatus::Succeeded, "done").await;
+
+    let finished = wait_run(&mut local.socket, run).await;
+    assert_eq!(finished["status"], "succeeded");
+
+    let events = live_record(&running).await;
+    let recorded = serde_json::to_string(&events).unwrap();
+    for secret in [
+        bot_token.as_str(),
+        &token_b64,
+        &token_embedded,
+        &token_urlsafe,
+        &token_hex_all,
+        vault_secret,
+        &vault_pct,
+    ] {
+        assert!(
+            !recorded.contains(secret),
+            "secret {secret:?} leaked into Record"
+        );
+    }
+    let finished_actions = events_of_run(&events, EventKind::ActionFinished, run);
+    let recorded_output = finished_actions[0].data["output"].as_str().unwrap();
+    assert!(recorded_output.contains("[redacted]"), "{recorded_output}");
+
+    // Download the saved Page HTML and confirm zero secret bytes survived.
+    let page_html = reqwest::Client::new()
+        .get(format!("{}/api/pages/{page_id}/content", running.url()))
+        .bearer_auth(&local.token)
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(page_html.contains("[redacted]"), "{page_html}");
+    assert!(!page_html.contains(&bot_token), "{page_html}");
+    assert!(!page_html.contains(&token_b64), "{page_html}");
+    assert!(!page_html.contains(vault_secret), "{page_html}");
+    assert!(!page_html.contains(&vault_pct), "{page_html}");
+
+    local.device.close(None).await.unwrap();
+    local.provider_task.abort();
+    local.socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn space_provider_http_400_scrubs_api_key_before_record_and_chat() {
+    use axum::http::StatusCode;
+    use axum::routing::post;
+
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let api_key = "sk-space-provider-echo-987654";
+
+    let app = axum::Router::new().route(
+        "/v1/chat/completions",
+        post(move || async move {
+            (
+                StatusCode::BAD_REQUEST,
+                format!("{{\"error\":{{\"message\":\"invalid api key {api_key}\"}}}}"),
+            )
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}/v1", listener.local_addr().unwrap());
+    let provider_task = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let created = command(&mut socket, Id::new(), add_bot("Scout", None)).await;
+    let chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ProviderAdd(ProviderAdd {
+            selected_models: Vec::new(),
+            declarations: Vec::new(),
+            metadata_vendor: None,
+            protocol: ProviderProtocol::ChatCompletions,
+            base_url: base,
+            api_key: api_key.to_owned(),
+            models: vec![ModelSpec {
+                name: "test-model".to_owned(),
+                context_limit: 128_000,
+                max_output: 8_192,
+                reads_images: false,
+                thinks: false,
+                tools: true,
+                thinking: None,
+                thinking_levels: Vec::new(),
+            }],
+            default_model: Some("test-model".to_owned()),
+            thinking: None,
+            vendor: None,
+            discover: false,
+            personal: false,
+        }),
+    )
+    .await;
+
+    let run = run_of(&submit(&mut socket, chat, "hello", None).await);
+    let finished = wait_run(&mut socket, run).await;
+    assert_eq!(finished["status"], "failed");
+
+    let reply = last_message(&mut socket, chat).await;
+    let reply_text = reply["text"].as_str().unwrap();
+    assert!(!reply_text.contains(api_key), "{reply_text}");
+    assert!(reply_text.contains("[redacted]"), "{reply_text}");
+
+    let events = live_record(&running).await;
+    let record = serde_json::to_string(&events).unwrap();
+    assert!(!record.contains(api_key), "API key leaked into Record");
+
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    running.shutdown().await;
+}

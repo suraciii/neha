@@ -292,6 +292,27 @@ impl Secrets {
             .map_err(|_| SecretsError::Corrupt)
     }
 
+    /// Opens a batch of named auxiliary secrets in one database query.
+    ///
+    /// Absent rows are omitted from the returned map; present rows carry
+    /// `Ok(plaintext)` or `Err(SecretsError)` so callers can tell an absent
+    /// secret apart from a corrupt or undecryptable one.
+    pub(crate) async fn open_secrets_batch(
+        &self,
+        names: &[String],
+    ) -> Result<std::collections::HashMap<String, Result<String, SecretsError>>, SecretsError> {
+        self.ensure_secrets_ready()?;
+        let rows = self.store.secrets_for(names).await?;
+        let mut opened = std::collections::HashMap::with_capacity(rows.len());
+        for (name, sealed) in rows {
+            let plain = self
+                .open_named(&name, &sealed)
+                .and_then(|bytes| String::from_utf8(bytes).map_err(|_| SecretsError::Corrupt));
+            opened.insert(name, plain);
+        }
+        Ok(opened)
+    }
+
     /// Returns the VAPID signing key, creating it on first use.
     ///
     /// The insert-only first use makes concurrent calls converge on one key.
@@ -462,11 +483,11 @@ fn vault_aad(entry: Id, owner: Id, sealed: Id) -> Vec<u8> {
     aad
 }
 
-fn provider_name(provider: Id) -> String {
+pub(crate) fn provider_name(provider: Id) -> String {
     format!("provider:{provider}")
 }
 
-fn mcp_name(server: Id, user: Option<Id>) -> String {
+pub(crate) fn mcp_name(server: Id, user: Option<Id>) -> String {
     match user {
         Some(user) => format!("mcp:{server}:{user}"),
         None => format!("mcp:{server}:space"),

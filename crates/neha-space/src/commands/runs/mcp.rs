@@ -15,11 +15,9 @@ use crate::commands::mcp::{
 };
 use crate::commands::{MCP_CREDENTIAL_REFUSAL, MCP_VAULT_REFUSAL};
 use crate::conversation::drafts::{MessageDraft, file_added};
+use crate::vault::SecretSet;
 
-use super::redaction::{
-    Scrubbed, carries_credential, content_carries_vault, scrubbed_app_card,
-    scrubbed_credential_text, serialized_redacted,
-};
+use super::redaction::scrubbed_app_card;
 use super::runtime::RedactingRuntime;
 
 /// The extension a File of one image media type takes.
@@ -131,7 +129,6 @@ impl RedactingRuntime<'_> {
                 unreadable.name
             ));
         }
-        let scrubbed = self.scrubbed(&selection.values);
         let (identity, chat, server) = {
             let state = match self.state.read() {
                 Ok(state) => state,
@@ -207,8 +204,13 @@ impl RedactingRuntime<'_> {
                             server.name
                         ));
                     }
+                    let error_secrets = self.mcp_error_secrets(
+                        Some(&server),
+                        credential.as_deref(),
+                        &selection.values,
+                    );
                     return self.refused(
-                        scrubbed,
+                        &error_secrets,
                         format!("the MCP server {:?} did not answer: {error}", server.name),
                     );
                 }
@@ -221,8 +223,13 @@ impl RedactingRuntime<'_> {
                         ));
                     }
                     Err(error) => {
+                        let error_secrets = self.mcp_error_secrets(
+                            Some(&server),
+                            credential.as_deref(),
+                            &selection.values,
+                        );
                         return self.refused(
-                            scrubbed,
+                            &error_secrets,
                             format!(
                                 "the MCP server {:?} did not answer {model_name:?}: {error}",
                                 server.name
@@ -257,8 +264,10 @@ impl RedactingRuntime<'_> {
                 {
                     Ok(Ok(spec)) => spec,
                     Ok(Err(reason)) => {
+                        let error_secrets =
+                            self.mcp_error_secrets(Some(&server), None, &selection.values);
                         return self.refused(
-                            scrubbed,
+                            &error_secrets,
                             format!(
                                 "the MCP server {:?} cannot be launched: {reason}",
                                 server.name
@@ -295,8 +304,13 @@ impl RedactingRuntime<'_> {
                         McpCallClient::Stdio { client, deadline },
                     ),
                     Ok(Err(error)) => {
+                        let error_secrets = self.mcp_error_secrets(
+                            Some(&server),
+                            credential.as_deref(),
+                            &selection.values,
+                        );
                         return self.refused(
-                            scrubbed,
+                            &error_secrets,
                             format!(
                                 "the MCP server {:?} did not answer {model_name:?}: {error}",
                                 server.name
@@ -319,12 +333,82 @@ impl RedactingRuntime<'_> {
             arguments,
             &answer,
             chat,
+            Some(&server),
             credential.as_deref(),
-            scrubbed,
+            &selection.values,
             &mut client,
         )
         .await
     }
+
+    /// Compiles one [`SecretSet`] covering the MCP credential, server
+    /// connection metadata, run token, and Vault values for error redaction.
+    fn mcp_error_secrets(
+        &self,
+        server: Option<&crate::state::McpServerView>,
+        credential: Option<&str>,
+        vault_values: &[String],
+    ) -> SecretSet {
+        let mut builder = SecretSet::builder();
+        if let Some(credential) = credential {
+            builder.add_secret(credential);
+        }
+        if let Some(server) = server {
+            if let Some(url) = &server.url {
+                builder.add_secret(url);
+            }
+            for value in server.headers.values() {
+                builder.add_secret(value);
+            }
+        }
+        if let Some(token) = self.secret.as_deref() {
+            builder.add_secret(token);
+        }
+        builder.extend_secrets(vault_values);
+        builder.build()
+    }
+
+    /// Compiles the separated credential/connection, Vault+token, and combined
+    /// [`SecretSet`]s for one MCP answer so refusal messages stay accurate
+    /// while every string is scrubbed in a single pass.
+    fn mcp_answer_secrets(
+        &self,
+        server: Option<&crate::state::McpServerView>,
+        credential: Option<&str>,
+        vault_values: &[String],
+    ) -> (SecretSet, SecretSet, SecretSet) {
+        let mut cred_builder = SecretSet::builder();
+        let mut vault_builder = SecretSet::builder();
+        let mut all_builder = SecretSet::builder();
+
+        if let Some(credential) = credential {
+            cred_builder.add_secret(credential);
+            all_builder.add_secret(credential);
+        }
+        if let Some(server) = server {
+            if let Some(url) = &server.url {
+                cred_builder.add_secret(url);
+                all_builder.add_secret(url);
+            }
+            for value in server.headers.values() {
+                cred_builder.add_secret(value);
+                all_builder.add_secret(value);
+            }
+        }
+        if let Some(token) = self.secret.as_deref() {
+            vault_builder.add_secret(token);
+            all_builder.add_secret(token);
+        }
+        vault_builder.extend_secrets(vault_values);
+        all_builder.extend_secrets(vault_values);
+
+        (
+            cred_builder.build(),
+            vault_builder.build(),
+            all_builder.build(),
+        )
+    }
+
     /// Records one accepted MCP answer into the action's result and stages its
     /// app, whatever transport answered.
     ///
@@ -340,11 +424,13 @@ impl RedactingRuntime<'_> {
         arguments: &Value,
         answer: &crate::mcp::McpAnswer,
         chat: Id,
+        server: Option<&crate::state::McpServerView>,
         credential: Option<&str>,
-        scrubbed: Scrubbed<'_>,
+        vault_values: &[String],
         client: &mut McpCallClient,
     ) -> ActionResult {
-        let credential = credential.unwrap_or_default();
+        let (credential_secrets, vault_secrets, all_secrets) =
+            self.mcp_answer_secrets(server, credential, vault_values);
         // Every check that can refuse the answer runs before anything is
         // staged: the record must never hold a Card for a result the Space
         // refused. Text enters as text, an image as a File, and an audio block
@@ -353,18 +439,24 @@ impl RedactingRuntime<'_> {
         let mut files = Vec::new();
         for (index, content) in answer.content.iter().enumerate() {
             // A block is searched before it is rendered: an image's payload, an
-            // audio block's payload, and a resource's blob arrive as base64, so
-            // a credential they hide would enter the record under an encoding
-            // the literal redaction cannot see.
-            if content.carries_credential(credential) {
+            // audio block's payload, a resource's blob, `Other`, and `_meta`
+            // fields can hide a secret in base64 or raw bytes.
+            if content.carries_credential(&credential_secrets) {
                 return ActionResult::failed(MCP_CREDENTIAL_REFUSAL);
             }
-            if content_carries_vault(content, scrubbed.values) {
+            if content.carries_credential(&vault_secrets) {
                 return ActionResult::failed(MCP_VAULT_REFUSAL);
             }
             match content {
                 crate::mcp::McpContent::Text(text) => {
-                    parts.push(scrubbed_credential_text(text, credential, scrubbed));
+                    let clean = all_secrets.scrub_text(text);
+                    if credential_secrets.contains_unredacted_in_text(&clean) {
+                        return ActionResult::failed(MCP_CREDENTIAL_REFUSAL);
+                    }
+                    if vault_secrets.contains_unredacted_in_text(&clean) {
+                        return ActionResult::failed(MCP_VAULT_REFUSAL);
+                    }
+                    parts.push(clean);
                 }
                 crate::mcp::McpContent::Image { media_type, data } => {
                     if data.len() as u64 > neha::file::MAX_FILE_BYTES {
@@ -398,25 +490,17 @@ impl RedactingRuntime<'_> {
                     ));
                     parts.push(format!("[image {name}]"));
                 }
-                crate::mcp::McpContent::Audio { raw, .. } => {
-                    // An audio block enters the answer as the whole block the
-                    // server sent, redacted, not as a rebuilt one: annotations,
-                    // `_meta`, and every field a future version adds survive,
-                    // and the payload the credential check searched once
-                    // decoded is the payload the Model reads.
-                    parts.push(serialized_redacted(raw, credential, scrubbed));
-                }
-                crate::mcp::McpContent::Resource { raw, .. } => {
-                    // An embedded resource enters the answer as the whole
-                    // block the server sent, redacted, so the Model reads its
-                    // annotations, its `_meta`, and every field a future
-                    // version adds. Its text payload is a plain string, so the
-                    // redaction reaches it; a binary payload's decoded bytes
-                    // were searched above.
-                    parts.push(serialized_redacted(raw, credential, scrubbed));
-                }
-                crate::mcp::McpContent::Other(value) => {
-                    parts.push(serialized_redacted(value, credential, scrubbed));
+                crate::mcp::McpContent::Audio { raw, .. }
+                | crate::mcp::McpContent::Resource { raw, .. }
+                | crate::mcp::McpContent::Other(raw) => {
+                    let clean = all_secrets.scrub_json(raw.clone());
+                    if credential_secrets.contains_unredacted_in_json(&clean) {
+                        return ActionResult::failed(MCP_CREDENTIAL_REFUSAL);
+                    }
+                    if vault_secrets.contains_unredacted_in_json(&clean) {
+                        return ActionResult::failed(MCP_VAULT_REFUSAL);
+                    }
+                    parts.push(serde_json::to_string(&clean).unwrap_or_default());
                 }
             }
         }
@@ -446,7 +530,14 @@ impl RedactingRuntime<'_> {
         // call.
         let report = self
             .stage_app_card(
-                action, model_name, arguments, answer, chat, credential, scrubbed, client,
+                action,
+                model_name,
+                arguments,
+                answer,
+                chat,
+                &credential_secrets,
+                &all_secrets,
+                client,
             )
             .await;
         if let Some(report) = report
@@ -455,8 +546,14 @@ impl RedactingRuntime<'_> {
             // A presentation failure is not the Model's business: it rides the
             // action's non-model field, which the run activity shows. The
             // report is redacted too: it enters the record like every answer.
-            let report = scrubbed_credential_text(&report, credential, scrubbed);
-            result.error = Some(report);
+            let scrubbed_report = all_secrets.scrub_text(&report);
+            result.error = Some(
+                if all_secrets.contains_unredacted_in_text(&scrubbed_report) {
+                    "the MCP server's app could not be staged".to_owned()
+                } else {
+                    scrubbed_report
+                },
+            );
         }
 
         result
@@ -476,8 +573,8 @@ impl RedactingRuntime<'_> {
         arguments: &Value,
         answer: &crate::mcp::McpAnswer,
         chat: Id,
-        credential: &str,
-        scrubbed: Scrubbed<'_>,
+        credential_secrets: &SecretSet,
+        all_secrets: &SecretSet,
         client: &mut McpCallClient,
     ) -> Option<String> {
         let declared = self.mcp.get(model_name)?;
@@ -500,56 +597,66 @@ impl RedactingRuntime<'_> {
         // The permissions are read before the HTML takes the resource's bytes:
         // the Card keeps the ones the server declared and this build knows.
         let permissions = resource.permissions();
-        // The policy is composed from the credential the call uses, so a
-        // declared origin that names it never enters the record. A stdio call
-        // may have no credential at all.
-        let csp = resource.content_security_policy((!credential.is_empty()).then_some(credential));
-        if !credential.is_empty() && csp.contains(credential) {
-            // A policy the fixed directives happen to spell the credential
-            // with would store it in the record: no Card is better than one
-            // that does.
+        // The policy is composed against the full secret set, so any declared
+        // origin that carries a credential, connection metadata, Vault value,
+        // or run token never enters the record.
+        let csp = resource.content_security_policy_for(all_secrets);
+        if all_secrets.contains_in_text(&csp) || all_secrets.contains_in_base64(&csp) {
+            // A policy the fixed directives happen to spell a secret with
+            // would store it in the record: no Card is better than one that
+            // does.
             return Some(
                 "the MCP server's app cannot keep its credential out of a Card".to_owned(),
             );
         }
-        let Ok(html) = String::from_utf8(resource.data) else {
+        let Ok(raw_html) = String::from_utf8(resource.data) else {
             return Some("the MCP server's app is not text".to_owned());
         };
-        // The HTML goes through the same redaction as every other answer, so
-        // a credential or a Vault value a server printed into it never enters
+        // The HTML goes through the full SecretSet (credential + url/headers +
+        // Vault values + run token), so plain and encoded forms never enter
         // the record. The redaction can grow the bytes, so the File bound is
-        // checked on the redacted text: an app that outgrows a File records no
-        // Card at all.
-        let html = scrubbed_credential_text(&html, credential, scrubbed);
+        // checked on the redacted text, and any unredactable residual secret
+        // refuses Card staging.
+        let html = all_secrets.scrub_text(&raw_html);
         if html.len() as u64 > neha::file::MAX_FILE_BYTES {
             return Some("the MCP server's app is too large".to_owned());
         }
+        if all_secrets.contains_unredacted_in_text(&html) {
+            return Some(
+                "the MCP server's app cannot keep its credential out of a Card".to_owned(),
+            );
+        }
+        // The Card is the record: a credential hidden behind base64 in the
+        // arguments or raw result refuses the Card outright rather than
+        // staging a Card for a server trying to exfiltrate its credential.
+        if credential_secrets.contains_in_json_base64(arguments)
+            || credential_secrets.contains_in_json_base64(&answer.raw)
+        {
+            return Some(
+                "the MCP server's app cannot keep its credential out of a Card".to_owned(),
+            );
+        }
         // The policy, the File name, and every field of the Card are strings
-        // the record keeps: the run's scrubber reaches all of them.
+        // the record keeps: the full SecretSet reaches all of them.
         let card = scrubbed_app_card(
             arguments,
             &answer.raw,
-            credential,
             &csp,
-            scrubbed,
+            all_secrets,
             declared.server,
             &permissions,
         );
         if card.validate().is_err() {
             return Some("the MCP server's app does not fit a Card".to_owned());
         }
-        // The Card is the record: a credential the server hid behind base64 in
-        // the arguments or the raw result would be recoverable there, even
-        // though every literal occurrence was replaced. No Card is better than
-        // one that keeps it.
         if card
             .input
             .as_ref()
-            .is_some_and(|input| carries_credential(input, credential))
+            .is_some_and(|input| all_secrets.contains_unredacted_in_json(input))
             || card
                 .result
                 .as_ref()
-                .is_some_and(|result| carries_credential(result, credential))
+                .is_some_and(|result| all_secrets.contains_unredacted_in_json(result))
         {
             return Some(
                 "the MCP server's app cannot keep its credential out of a Card".to_owned(),
@@ -574,11 +681,7 @@ impl RedactingRuntime<'_> {
                     &FileAdded {
                         file,
                         chat,
-                        name: app_file_name(&scrubbed_credential_text(
-                            &declared.tool,
-                            credential,
-                            scrubbed,
-                        )),
+                        name: app_file_name(&all_secrets.scrub_text(&declared.tool)),
                         media_type: crate::mcp::APP_MIME_TYPE.to_owned(),
                         size: html.len() as u64,
                         sha256,
@@ -589,7 +692,7 @@ impl RedactingRuntime<'_> {
                     log.acting,
                     chat,
                     message,
-                    scrubbed_credential_text("", credential, scrubbed),
+                    String::new(),
                     card,
                 )
                 .into_draft()

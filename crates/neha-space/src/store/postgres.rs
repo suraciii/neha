@@ -299,6 +299,35 @@ impl PostgresStore {
         .await?)
     }
 
+    /// Returns the stored ciphertexts for a batch of auxiliary secret names.
+    pub(crate) async fn secrets_for(
+        &self,
+        names: &[String],
+    ) -> Result<HashMap<String, Vec<u8>>, StoreError> {
+        let mut secrets = HashMap::new();
+        for batch in names.chunks(500) {
+            let placeholders = std::iter::repeat_n("?", batch.len())
+                .collect::<Vec<_>>()
+                .join(",");
+            let mut query = space_query(
+                self.space_id,
+                &format!(
+                    "SELECT name, ciphertext FROM space_secrets WHERE name IN ({placeholders})"
+                ),
+            );
+            for name in batch {
+                query = query.bind(name);
+            }
+            let rows = query.fetch_all(&self.pool).await?;
+            for row in rows {
+                let name: String = row.try_get("name")?;
+                let ciphertext: Vec<u8> = row.try_get("ciphertext")?;
+                secrets.insert(name, ciphertext);
+            }
+        }
+        Ok(secrets)
+    }
+
     /// Returns the stored master-key ciphertext for this Space.
     pub(crate) async fn master_key(
         &self,
@@ -5445,6 +5474,13 @@ impl RecordBackend for PostgresStore {
 
     fn secret<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<Option<Vec<u8>>, StoreError>> {
         Box::pin(self.secret(name))
+    }
+
+    fn secrets_for<'a>(
+        &'a self,
+        names: &'a [String],
+    ) -> BoxFuture<'a, Result<HashMap<String, Vec<u8>>, StoreError>> {
+        Box::pin(self.secrets_for(names))
     }
 
     fn master_key<'a>(

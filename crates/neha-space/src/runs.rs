@@ -84,14 +84,14 @@ pub use runtime::Finished;
 pub(crate) use runtime::{
     ActionScrubber, McpCredentialFuture, OfferedTools, RunActionRuntime, RunExecution,
     RunMcpCapabilities, RunRecoveryPlanner, RunRuntime, StdioSpecFuture, bot_environment,
-    compact_history, declaration_carries, discover_tools, execute_run, finish_completion,
-    finish_recovered_final, load_resume_continuation, maybe_settle_legacy_command,
-    mcp_tool_fits_run, replay_pictures, run_access, screens_offered,
+    compact_history, discover_tools, execute_run, finish_completion, finish_recovered_final,
+    load_resume_continuation, maybe_settle_legacy_command, mcp_tool_fits_run, replay_pictures,
+    run_access, screens_offered, server_secret_set,
 };
 #[cfg(test)]
 pub(crate) use runtime::{
-    MAX_MCP_DESCRIPTION_BYTES, MAX_MCP_SCHEMA_BYTES, mcp_declaration_fits, record_recovered_action,
-    recorded_pictures, screens_offered_in, unrecoverable_action_reply,
+    MAX_MCP_DESCRIPTION_BYTES, MAX_MCP_SCHEMA_BYTES, declaration_carries, mcp_declaration_fits,
+    record_recovered_action, recorded_pictures, screens_offered_in, unrecoverable_action_reply,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use runtime::{

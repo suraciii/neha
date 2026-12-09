@@ -7,6 +7,12 @@
 
 use std::collections::HashMap;
 
+mod scrub;
+
+pub(crate) use scrub::{REDACTED, SecretSet};
+#[cfg(test)]
+pub(crate) use scrub::{distinct_forms, percent_encoded, redaction_spans};
+
 use neha::id::Id;
 use neha::vault::{VaultBots, VaultKind, secret_variable};
 use serde_json::{Value, json};

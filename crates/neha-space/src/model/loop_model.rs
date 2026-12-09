@@ -205,17 +205,31 @@ impl neha_loop::Model for SpaceModel<'_> {
                 Err(error) => {
                     let failure_usage = error.usage().unwrap_or_default();
                     let raw_detail = error.to_string();
+                    let key_secrets = if self.api_key.is_empty() {
+                        crate::vault::SecretSet::empty()
+                    } else {
+                        crate::vault::SecretSet::single(self.api_key)
+                    };
+                    let scrubbed_detail = {
+                        let scrubbed = key_secrets.scrub_text(&raw_detail);
+                        if key_secrets.contains_unredacted_in_text(&scrubbed) {
+                            "the Model provider returned an error".to_owned()
+                        } else {
+                            scrubbed
+                        }
+                    };
                     let is_deployment = self
                         .meter
                         .as_ref()
                         .is_some_and(|meter| meter.scope() == ProviderScope::Deployment);
                     let (code, detail) = if is_deployment && !is_safe_deployment_model_error(&error)
                     {
+                        let safe_log = crate::diagnostics::scrub_error(&scrubbed_detail);
                         tracing::warn!(
                             target: "neha::billing",
                             event = "billing.deployment_upstream_error",
                             upstream_code = error.code().as_str(),
-                            upstream_detail = %raw_detail,
+                            upstream_detail = %safe_log,
                             "sanitized upstream Deployment hosted Model error"
                         );
                         (
@@ -223,7 +237,7 @@ impl neha_loop::Model for SpaceModel<'_> {
                             DEPLOYMENT_MODEL_UNAVAILABLE_MESSAGE.to_owned(),
                         )
                     } else {
-                        (error.code(), raw_detail)
+                        (error.code(), scrubbed_detail)
                     };
                     return Err(neha_loop::ModelFailure {
                         code,
@@ -688,6 +702,162 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].cost_micro_usd, 12_300);
         assert_eq!(rows[0].pricing_status, neha::usage::PricingStatus::Reported);
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn space_provider_http_400_scrubs_echoed_api_key_in_plain_and_encoded_forms() {
+        use axum::http::StatusCode;
+        use base64::Engine as _;
+
+        let api_key = "sk-space/key+echo-99";
+        let b64 = base64::engine::general_purpose::STANDARD.encode(format!("user:{api_key}"));
+        let pct = crate::vault::percent_encoded(api_key).to_ascii_lowercase();
+        let body =
+            format!("{{\"error\":{{\"message\":\"bad key {api_key} b64={b64} pct={pct}\"}}}}");
+        let app = Router::new().route(
+            "/v1/chat/completions",
+            post(move || {
+                let body = body.clone();
+                async move { (StatusCode::BAD_REQUEST, body) }
+            }),
+        );
+        let (base, task) = provider(app).await;
+        let client = ModelClient::fast_retry().unwrap();
+        let model = SpaceModel::new(
+            &client,
+            &base,
+            api_key,
+            "test-model",
+            "test-provider",
+            ProviderProtocol::ChatCompletions,
+            None,
+        );
+
+        let failure = neha_loop::Model::complete(&model, request())
+            .await
+            .expect_err("HTTP 400 fails the Model call");
+        assert!(!failure.detail.contains(api_key), "{}", failure.detail);
+        assert!(!failure.detail.contains(&b64), "{}", failure.detail);
+        assert!(!failure.detail.contains(&pct), "{}", failure.detail);
+        assert!(failure.detail.contains("[redacted]"), "{}", failure.detail);
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn deployment_provider_warn_log_scrubs_upstream_detail() {
+        use std::sync::Mutex;
+
+        use axum::http::StatusCode;
+        use neha::usage::{ProviderScope, Usage};
+        use tracing::field::{Field, Visit};
+        use tracing_subscriber::layer::SubscriberExt as _;
+
+        struct StubDeploymentMeter;
+
+        impl crate::billing::UsageMeter for StubDeploymentMeter {
+            fn scope(&self) -> ProviderScope {
+                ProviderScope::Deployment
+            }
+
+            fn begin_attempt(
+                &self,
+                _estimate: crate::billing::CallEstimate,
+            ) -> crate::billing::BoxMeterFuture<
+                '_,
+                Result<Option<crate::billing::ReservationGuard>, String>,
+            > {
+                Box::pin(async { Ok(None) })
+            }
+
+            fn record_attempt(
+                &self,
+                _attempt: u32,
+                _usage: Usage,
+                _reported_cost_micro_usd: Option<u64>,
+            ) -> crate::billing::BoxMeterFuture<'_, ()> {
+                Box::pin(async {})
+            }
+        }
+
+        struct CaptureLayer(Arc<Mutex<Vec<String>>>);
+
+        struct FieldVisitor(Vec<String>);
+        impl Visit for FieldVisitor {
+            fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+                if field.name() == "upstream_detail" {
+                    self.0.push(format!("{value:?}"));
+                }
+            }
+
+            fn record_str(&mut self, field: &Field, value: &str) {
+                if field.name() == "upstream_detail" {
+                    self.0.push(value.to_owned());
+                }
+            }
+        }
+
+        impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for CaptureLayer {
+            fn on_event(
+                &self,
+                event: &tracing::Event<'_>,
+                _ctx: tracing_subscriber::layer::Context<'_, S>,
+            ) {
+                let mut visitor = FieldVisitor(Vec::new());
+                event.record(&mut visitor);
+                if !visitor.0.is_empty() {
+                    self.0.lock().unwrap().extend(visitor.0);
+                }
+            }
+        }
+
+        let api_key = "sk-deploy-operator-secret-42";
+        let body = format!(
+            "{{\"error\":{{\"message\":\"rejected {api_key} at https://user:secretpass@api.example.com/v1?token=rawtok\"}}}}"
+        );
+        let app = Router::new().route(
+            "/v1/chat/completions",
+            post(move || {
+                let body = body.clone();
+                async move { (StatusCode::BAD_REQUEST, body) }
+            }),
+        );
+        let (base, task) = provider(app).await;
+        let client = ModelClient::fast_retry().unwrap();
+        let model = SpaceModel::new(
+            &client,
+            &base,
+            api_key,
+            "test-model",
+            "test-provider",
+            ProviderProtocol::ChatCompletions,
+            None,
+        )
+        .with_usage_meter(Arc::new(StubDeploymentMeter));
+
+        let captured = Arc::new(Mutex::new(Vec::new()));
+        let subscriber = tracing_subscriber::registry().with(CaptureLayer(Arc::clone(&captured)));
+        let _guard = tracing::subscriber::set_default(subscriber);
+
+        let failure = neha_loop::Model::complete(&model, request())
+            .await
+            .expect_err("HTTP 400 fails the Model call");
+        assert_eq!(
+            failure.detail,
+            crate::billing::DEPLOYMENT_MODEL_UNAVAILABLE_MESSAGE
+        );
+
+        let logs = captured.lock().unwrap();
+        assert_eq!(
+            logs.len(),
+            1,
+            "expected one upstream_detail warning: {logs:?}"
+        );
+        let detail = &logs[0];
+        assert!(!detail.contains(api_key), "{detail}");
+        assert!(!detail.contains("secretpass"), "{detail}");
+        assert!(!detail.contains("rawtok"), "{detail}");
+        assert!(detail.contains("[redacted]"), "{detail}");
         task.abort();
     }
 }

@@ -73,6 +73,11 @@ pub(crate) async fn message_send(
         .groups
         .contains_key(&arguments.chat);
     check_send_rules(context, &arguments, account.id, is_group)?;
+    let mut arguments = arguments;
+    if !arguments.app_context.is_empty() {
+        arguments.app_context =
+            scrub_app_context(context, account.id, arguments.chat, &arguments.app_context).await?;
+    }
     let initial_bots = if is_group {
         let state = context
             .state
@@ -322,7 +327,7 @@ fn validate_app_context(
         if !named
             .card
             .as_ref()
-            .is_some_and(|card| card.kind == neha::record::APP_CARD_KIND)
+            .is_some_and(|card| card.kind == neha::record::APP_CARD_KIND && card.server.is_some())
         {
             return Err(ApiError::invalid_argument(
                 "an app context Message carries no app Card",
@@ -334,6 +339,218 @@ fn validate_app_context(
         .map_err(|_| ApiError::invalid_argument("a Message's app context is too large"))?;
 
     Ok(())
+}
+
+/// Scrubs interactive `app_context` entries against visible MCP credentials,
+/// sender Vault `secret` values (`len >= MIN_SCRUB_BYTES`), and Space/Personal
+/// Provider keys (`len >= MIN_SCRUB_BYTES`).
+///
+/// Runs only when `entries` is non-empty so ordinary Messages pay zero
+/// overhead. Any entry whose referenced MCP server credential cannot be read,
+/// or whose scrubbed text still carries a residual secret, becomes empty, or
+/// exceeds `MAX_APP_CONTEXT_ENTRY_BYTES`, is dropped instead of rejecting
+/// `message_send` so a poisoned App Card cannot DoS the Conversation.
+async fn scrub_app_context(
+    context: &CommandContext<'_>,
+    account: Id,
+    conversation: Id,
+    entries: &[neha::record::AppContextEntry],
+) -> Result<Vec<neha::record::AppContextEntry>, ApiError> {
+    use neha::record::McpScope;
+    use neha::usage::ProviderScope;
+    use neha::vault::{MIN_SCRUB_BYTES, VaultKind};
+
+    let (entry_servers, mcp_servers, secret_names, connection_values, vault_entries) = {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let entry_servers: Vec<Option<Id>> = entries
+            .iter()
+            .map(|entry| {
+                state
+                    .message(entry.message, conversation)
+                    .and_then(|message| message.card.as_ref())
+                    .filter(|card| card.kind == neha::record::APP_CARD_KIND)
+                    .and_then(|card| card.server)
+            })
+            .collect();
+        let referenced_servers: HashSet<Id> = entry_servers.iter().flatten().copied().collect();
+        let mut mcp_servers: HashSet<Id> = state
+            .mcps
+            .iter()
+            .filter(|view| match view.scope {
+                McpScope::Space => true,
+                McpScope::User => view.user == Some(account),
+            })
+            .map(|view| view.server)
+            .collect();
+        mcp_servers.extend(referenced_servers.iter().copied());
+
+        let mut connection_values = Vec::new();
+        for server in &referenced_servers {
+            if let Some(view) = state.mcp(*server) {
+                if let Some(url) = &view.url
+                    && url.len() >= MIN_SCRUB_BYTES
+                {
+                    connection_values.push(url.clone());
+                }
+                for value in view.headers.values() {
+                    if value.len() >= MIN_SCRUB_BYTES {
+                        connection_values.push(value.clone());
+                    }
+                }
+            }
+        }
+
+        let mut secret_names = Vec::with_capacity(mcp_servers.len() * 2 + state.providers.len());
+        for server in &mcp_servers {
+            secret_names.push(crate::secrets::mcp_name(*server, Some(account)));
+            secret_names.push(crate::secrets::mcp_name(*server, None));
+        }
+        for provider in state.providers.values() {
+            if provider.scope == ProviderScope::Space
+                || (provider.scope == ProviderScope::Personal && provider.owner == Some(account))
+            {
+                secret_names.push(crate::secrets::provider_name(provider.id));
+            }
+        }
+        secret_names.sort_unstable();
+        secret_names.dedup();
+
+        let vault_entries: Vec<(Id, Id, Option<Id>)> = state
+            .vault_entries_of(account)
+            .into_iter()
+            .filter(|entry| entry.kind == VaultKind::Secret)
+            .map(|entry| (entry.entry, entry.owner, entry.sealed))
+            .collect();
+
+        (
+            entry_servers,
+            mcp_servers,
+            secret_names,
+            connection_values,
+            vault_entries,
+        )
+    };
+
+    let opened_secrets = match context.secrets.open_secrets_batch(&secret_names).await {
+        Ok(opened) => opened,
+        Err(error) => {
+            tracing::warn!(
+                target: "neha::vault",
+                event = "app_context.dropped",
+                reason = "secrets_unreadable",
+                error = %crate::diagnostics::scrub_error(&error.to_string()),
+                "dropping app_context entries because Space secrets cannot be read"
+            );
+            return Ok(Vec::new());
+        }
+    };
+
+    let mut builder = crate::vault::SecretSet::builder();
+    let mut unreadable_servers = HashSet::new();
+    for server in &mcp_servers {
+        for slot in [Some(account), None] {
+            let key = crate::secrets::mcp_name(*server, slot);
+            match opened_secrets.get(&key) {
+                Some(Ok(value)) => {
+                    builder.add_secret(value);
+                }
+                Some(Err(_)) => {
+                    unreadable_servers.insert(*server);
+                }
+                None => {}
+            }
+        }
+    }
+    for (name, opened) in &opened_secrets {
+        if name.starts_with("provider:") {
+            match opened {
+                Ok(value) if value.len() >= MIN_SCRUB_BYTES => {
+                    builder.add_secret(value);
+                }
+                Ok(_) => {}
+                Err(_) => {
+                    tracing::warn!(
+                        target: "neha::vault",
+                        event = "app_context.provider_unreadable",
+                        "skipping an unreadable Provider key while scrubbing app_context"
+                    );
+                }
+            }
+        }
+    }
+    for value in &connection_values {
+        builder.add_plain_only(value);
+    }
+
+    if !vault_entries.is_empty() {
+        let ids: Vec<Id> = vault_entries.iter().map(|(id, _, _)| *id).collect();
+        let rows = match context.store.record().vault_values_for(&ids).await {
+            Ok(rows) => rows,
+            Err(error) => {
+                tracing::warn!(
+                    target: "neha::vault",
+                    event = "app_context.dropped",
+                    reason = "vault_unreadable",
+                    error = %crate::diagnostics::scrub_error(&error.to_string()),
+                    "dropping app_context entries because Vault values cannot be read"
+                );
+                return Ok(Vec::new());
+            }
+        };
+        for (entry, owner, sealed) in vault_entries {
+            if let Ok(value) =
+                crate::vault::open_stored_vault_value(context.secrets, entry, owner, sealed, &rows)
+                && value.len() >= MIN_SCRUB_BYTES
+            {
+                builder.add_secret(&value);
+            }
+        }
+    }
+
+    let secret_set = builder.build();
+    let mut sanitized = Vec::with_capacity(entries.len());
+    for (entry, server) in entries.iter().zip(entry_servers) {
+        let Some(server) = server else {
+            tracing::warn!(
+                target: "neha::vault",
+                event = "app_context.dropped",
+                reason = "missing_server",
+                "dropped an app_context entry whose Card server is absent"
+            );
+            continue;
+        };
+        if unreadable_servers.contains(&server) {
+            tracing::warn!(
+                target: "neha::vault",
+                event = "app_context.dropped",
+                reason = "unreadable_credential",
+                "dropped an app_context entry because its MCP server credential could not be read"
+            );
+            continue;
+        }
+        let scrubbed = secret_set.scrub_text(&entry.text);
+        if secret_set.contains_unredacted_in_text(&scrubbed)
+            || scrubbed.trim().is_empty()
+            || scrubbed.len() > neha::record::MAX_APP_CONTEXT_ENTRY_BYTES
+        {
+            tracing::warn!(
+                target: "neha::vault",
+                event = "app_context.dropped",
+                reason = "secret_or_bound",
+                "dropped an app_context entry after secret scrubbing"
+            );
+            continue;
+        }
+        sanitized.push(neha::record::AppContextEntry {
+            message: entry.message,
+            text: scrubbed,
+        });
+    }
+
+    Ok(sanitized)
 }
 
 /// Takes the locks a send holds until it commits, waiting for the Questions

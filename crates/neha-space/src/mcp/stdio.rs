@@ -584,7 +584,7 @@ pub struct StdioClient {
     /// The child's standard output: one JSON-RPC message per line.
     stdout: BufReader<ChildStdout>,
     /// The token the server may use, when the Space has one.
-    credential: Option<String>,
+    scrubber: crate::vault::SecretSet,
     /// The next JSON-RPC request id.
     next_id: u64,
     /// Whether the handshake completed.
@@ -629,11 +629,19 @@ impl StdioClient {
             drain_stderr(stderr);
         }
 
+        let scrubber = spec
+            .credential
+            .as_deref()
+            .filter(|credential| !credential.is_empty())
+            .map_or_else(
+                crate::vault::SecretSet::empty,
+                crate::vault::SecretSet::single,
+            );
         Ok(Self {
             process,
             stdin,
             stdout: BufReader::new(stdout),
-            credential: spec.credential.filter(|credential| !credential.is_empty()),
+            scrubber,
             next_id: 1,
             opened: false,
             failed: false,
@@ -943,9 +951,11 @@ impl StdioClient {
 
     /// Removes the credential from text a server supplied.
     fn redact(&self, text: &str) -> String {
-        match &self.credential {
-            Some(credential) => text.replace(credential.as_str(), "[redacted]"),
-            None => text.to_owned(),
+        let scrubbed = self.scrubber.scrub_text(text);
+        if self.scrubber.contains_unredacted_in_text(&scrubbed) {
+            crate::vault::REDACTED.to_owned()
+        } else {
+            scrubbed
         }
     }
 

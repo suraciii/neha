@@ -2727,11 +2727,7 @@ fn a_credential_request_is_checked_against_the_vault() {
 
 /// Runs the run's own redaction rule over one text, without a run token.
 fn scrubbed_values(text: &str, values: &[String]) -> String {
-    super::super::Scrubbed {
-        token: None,
-        values,
-    }
-    .text(text)
+    super::super::Scrubbed::new(None, values).text(text)
 }
 
 #[test]
@@ -2838,10 +2834,7 @@ fn an_action_result_never_keeps_a_vault_value() {
     result.error = Some(format!("the shell printed {value}"));
     let result = super::super::redacted_result(
         result,
-        super::super::Scrubbed {
-            token: Some("run-token"),
-            values: std::slice::from_ref(&value.to_owned()),
-        },
+        &super::super::Scrubbed::new(Some("run-token"), std::slice::from_ref(&value.to_owned())),
     );
 
     assert!(!result.output.text.contains(value), "{:?}", result.output);
@@ -2881,12 +2874,9 @@ fn shell_stdout_is_redacted_before_its_fingerprint_is_recorded() {
         },
         error: None,
     };
-    let scrubbed = super::super::Scrubbed {
-        token: None,
-        values: &[secret.to_owned()],
-    };
-    let first = super::super::redacted_result(make(), scrubbed);
-    let second = super::super::redacted_result(make(), scrubbed);
+    let scrubbed = super::super::Scrubbed::new(None, &[secret.to_owned()]);
+    let first = super::super::redacted_result(make(), &scrubbed);
+    let second = super::super::redacted_result(make(), &scrubbed);
     let shell = first.output.shell.as_ref().unwrap();
     assert!(!shell.stdout.contains(secret));
     assert!(!first.output.text.contains(secret));
@@ -2900,7 +2890,7 @@ fn shell_stdout_is_redacted_before_its_fingerprint_is_recorded() {
     let mut incomplete = make();
     incomplete.output.shell.as_mut().unwrap().stdout_complete = false;
     assert!(
-        super::super::redacted_result(incomplete, scrubbed)
+        super::super::redacted_result(incomplete, &scrubbed)
             .output
             .shell
             .is_none()

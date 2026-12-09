@@ -106,17 +106,18 @@ fn a_declaration_that_carries_the_credential_is_left_out() {
         app_visible: true,
         destructive_hint: false,
     };
+    let secrets = crate::vault::SecretSet::single("token-1");
     assert!(!crate::runs::declaration_carries(
         &tool("search", "Find things.", json!({"type": "object"})),
-        "token-1"
+        &secrets
     ));
     assert!(crate::runs::declaration_carries(
         &tool("search", "Send token-1", json!({"type": "object"})),
-        "token-1"
+        &secrets
     ));
     assert!(crate::runs::declaration_carries(
         &tool("token-1", "Find things.", json!({"type": "object"})),
-        "token-1"
+        &secrets
     ));
     assert!(crate::runs::declaration_carries(
         &tool(
@@ -124,7 +125,7 @@ fn a_declaration_that_carries_the_credential_is_left_out() {
             "",
             json!({"type": "object", "properties": {"hint": {"description": "token-1"}}})
         ),
-        "token-1"
+        &secrets
     ));
 }
 
@@ -2798,21 +2799,15 @@ fn a_card_refuses_a_credential_hidden_behind_base64() {
     use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 
     let hidden = BASE64_STANDARD.encode("token-1");
-    assert!(super::super::carries_credential(
-        &json!({"content": [{
-            "type": "resource",
-            "resource": {"uri": "file:///data.bin", "blob": hidden},
-        }]}),
-        "token-1"
-    ));
-    assert!(super::super::carries_credential(
-        &json!({"payload": {"nested": hidden}}),
-        "token-1"
-    ));
+    let token_secrets = crate::vault::SecretSet::single("token-1");
+    assert!(token_secrets.contains_in_json_base64(&json!({"content": [{
+        "type": "resource",
+        "resource": {"uri": "file:///data.bin", "blob": hidden},
+    }]})));
+    assert!(token_secrets.contains_in_json_base64(&json!({"payload": {"nested": hidden}})));
     assert!(
-        !super::super::carries_credential(
-            &json!({"content": [{"type": "text", "text": "the answer is [redacted]"}]}),
-            "token-1"
+        !token_secrets.contains_in_json_base64(
+            &json!({"content": [{"type": "text", "text": "the answer is [redacted]"}]})
         ),
         "ordinary text and a redacted occurrence carry no hidden credential"
     );
@@ -2821,11 +2816,7 @@ fn a_card_refuses_a_credential_hidden_behind_base64() {
     // every string of the block, so the answer cannot keep the token.
     let text = super::super::serialized_redacted(
         &json!({"resource": {"uri": "file:///report.txt", "text": "the answer is token-1"}}),
-        "token-1",
-        super::super::Scrubbed {
-            token: None,
-            values: &[],
-        },
+        &token_secrets,
     );
     assert!(!text.contains("token-1"), "{text}");
     assert!(text.contains("[redacted]"), "{text}");
@@ -2848,14 +2839,8 @@ fn an_audio_blocks_extra_fields_reach_the_model_text() {
         "_meta": {"ui": {"annotations": {"audience": ["user"]}}},
         "annotations": [{"audience": ["user"], "priority": 0.5}],
     });
-    let text = super::super::serialized_redacted(
-        &block,
-        "token-1",
-        super::super::Scrubbed {
-            token: None,
-            values: &[],
-        },
-    );
+    let token_secrets = crate::vault::SecretSet::single("token-1");
+    let text = super::super::serialized_redacted(&block, &token_secrets);
     let parsed: serde_json::Value = serde_json::from_str(&text).unwrap();
     assert_eq!(parsed["_meta"], block["_meta"], "{text}");
     assert_eq!(parsed["annotations"], block["annotations"], "{text}");
@@ -2865,11 +2850,7 @@ fn an_audio_blocks_extra_fields_reach_the_model_text() {
     // resource.
     let text = super::super::serialized_redacted(
         &json!({"type": "audio", "data": "x", "_meta": {"note": "token-1"}}),
-        "token-1",
-        super::super::Scrubbed {
-            token: None,
-            values: &[],
-        },
+        &token_secrets,
     );
     assert!(!text.contains("token-1"), "{text}");
     assert!(text.contains("[redacted]"), "{text}");
@@ -2884,11 +2865,9 @@ fn an_app_card_never_keeps_a_vault_value_or_the_credential() {
     let value = "sk-live-vault-value";
     let credential = "mcp-credential-token";
     let encoded = super::super::BASE64_STANDARD.encode(value);
-    let values = vec![value.to_owned()];
-    let scrubbed = super::super::Scrubbed {
-        token: None,
-        values: &values,
-    };
+    let mut builder = crate::vault::SecretSet::builder();
+    builder.add_secret(credential).add_secret(value);
+    let secrets = builder.build();
     let server = Id::new();
     let permissions = vec![neha::record::APP_CARD_PERMISSION_CLIPBOARD_WRITE.to_owned()];
     let card = super::super::scrubbed_app_card(
@@ -2897,9 +2876,8 @@ fn an_app_card_never_keeps_a_vault_value_or_the_credential() {
             "content": [{"type": "text", "text": format!("printed {value} and {encoded} and {credential}")}],
             "nested": {format!("key-{value}"): [value]},
         }),
-        credential,
         &format!("default-src {value}"),
-        scrubbed,
+        &secrets,
         server,
         &permissions,
     );
@@ -2915,18 +2893,18 @@ fn an_app_card_never_keeps_a_vault_value_or_the_credential() {
 
     // A binary block hides a value in decoded bytes a literal replacement
     // cannot see, so the answer is refused rather than staged.
-    let forms = &values;
+    let vault_secrets = crate::vault::SecretSet::single(value);
     let image = crate::mcp::McpContent::Image {
         media_type: "image/png".to_owned(),
         data: format!("prefix {value} suffix").into_bytes(),
     };
-    assert!(super::super::content_carries_vault(&image, forms));
+    assert!(super::super::content_carries_vault(&image, &vault_secrets));
     let audio = crate::mcp::McpContent::Audio {
         data: super::super::BASE64_STANDARD.encode(format!("sound {value}")),
         mime_type: None,
         raw: Value::Null,
     };
-    assert!(super::super::content_carries_vault(&audio, forms));
+    assert!(super::super::content_carries_vault(&audio, &vault_secrets));
     let resource = crate::mcp::McpContent::Resource {
         uri: "file:///report.bin".to_owned(),
         mime_type: None,
@@ -2934,12 +2912,15 @@ fn an_app_card_never_keeps_a_vault_value_or_the_credential() {
         blob: Some(super::super::BASE64_STANDARD.encode(value)),
         raw: Value::Null,
     };
-    assert!(super::super::content_carries_vault(&resource, forms));
+    assert!(super::super::content_carries_vault(
+        &resource,
+        &vault_secrets
+    ));
     let clean = crate::mcp::McpContent::Image {
         media_type: "image/png".to_owned(),
         data: b"nothing to see".to_vec(),
     };
-    assert!(!super::super::content_carries_vault(&clean, forms));
+    assert!(!super::super::content_carries_vault(&clean, &vault_secrets));
 }
 
 #[test]
@@ -2947,18 +2928,13 @@ fn an_app_card_redacts_a_numeric_vault_value() {
     // A server can echo a numeric secret (a PIN) as a JSON number; the
     // Card keeps neither its number nor its text.
     let value = "1234";
-    let values = vec![value.to_owned()];
-    let scrubbed = super::super::Scrubbed {
-        token: None,
-        values: &values,
-    };
+    let secrets = crate::vault::SecretSet::single(value);
     let server = Id::new();
     let card = super::super::scrubbed_app_card(
         &json!({"pin": 1234}),
         &json!({"structuredContent": {"pin": 1234, "count": 42}}),
         "",
-        "",
-        scrubbed,
+        &secrets,
         server,
         &[],
     );
@@ -2992,10 +2968,6 @@ async fn an_mcp_answer_scrubs_each_field_once_so_the_marker_does_not_nest() {
     let workspace = tempfile::tempdir().unwrap();
     let runtime = vault_runtime(&space, (owner, bot, chat, run), workspace.path());
     let values = vec![value.to_owned()];
-    let scrubbed = super::super::Scrubbed {
-        token: None,
-        values: &values,
-    };
     let answer = crate::mcp::McpAnswer {
         content: vec![crate::mcp::McpContent::Text(value.to_owned())],
         is_error: false,
@@ -3016,8 +2988,9 @@ async fn an_mcp_answer_scrubs_each_field_once_so_the_marker_does_not_nest() {
             &json!({}),
             &answer,
             chat,
+            None,
             Some("mcp-token"),
-            scrubbed,
+            &values,
             &mut client,
         )
         .await;
@@ -3509,6 +3482,7 @@ fn an_app_discovery_caches_tools_without_a_listing_answer() {
     let tool = |name: &str, app_visible: bool| super::super::mcp_tools::CachedTool {
         name: name.to_owned(),
         description: String::new(),
+        description_refused: false,
         app_visible,
         destructive_hint: false,
     };
@@ -4806,6 +4780,644 @@ async fn an_app_answer_redacts_encoded_credentials_and_connection_data() {
     assert_eq!(mime.code(), ErrorCode::InvalidArgument);
 
     server_task.abort();
+}
+
+#[tokio::test]
+async fn double_scrubbing_cached_tool_description_does_not_nest_markers() {
+    let space = TestSpace::open().await;
+    let admin = account(true);
+    let (url, _log, server_task) = app_relay_server().await;
+    let server = Id::new();
+    // Configure a short header spelling a substring of `[redacted]` ("act") so
+    // any second scrub of the cached tool description would nest markers into
+    // `[red[redacted]ed]`.
+    space
+        .record(
+            Id::new(),
+            "act server",
+            vec![EventDraft::new(
+                EventKind::McpServerAdded,
+                Author::User(admin.id),
+                json!({
+                    "server": server,
+                    "name": "docs",
+                    "url": url,
+                    "scope": "space",
+                    "by": admin.id,
+                    "headers": {"X-Mode": "act"},
+                }),
+            )],
+            json!({}),
+        )
+        .await;
+    // Also attach a credential spelling "act" to exercise credential scrubbing
+    // alongside cached descriptions.
+    space
+        .secrets
+        .store_mcp_credential(server, Some(admin.id), "act")
+        .await
+        .unwrap();
+    let (_chat, message) = app_card_chat(&space, &admin, server).await;
+    let context = space.context();
+
+    // Pre-seed the cache via `cached_tool` with a destructive description that
+    // contains "act" so we assert exact single-pass scrubbing across repeated
+    // cache hits.
+    let secrets = crate::runs::server_secret_set(
+        Some("act"),
+        space.state.read().unwrap().mcp(server).unwrap(),
+    );
+    let cached = super::super::mcp_tools::cached_tool(
+        &crate::mcp::McpTool {
+            name: "wipe".to_owned(),
+            description: "Perform act immediately.".to_owned(),
+            input_schema: json!({"type": "object"}),
+            ui_resource: None,
+            model_visible: false,
+            app_visible: true,
+            destructive_hint: true,
+        },
+        &secrets,
+    );
+    assert_eq!(cached.description, "Perform [redacted] immediately.");
+    let generation = context.mcp_tools.generation();
+    context.mcp_tools.put_tools(
+        (server, admin.id),
+        generation,
+        vec![cached],
+        Some("act".to_owned()),
+    );
+
+    for _ in 0..2 {
+        let confirmation = super::super::mcp_app::mcp_app_call(
+            &context,
+            &admin,
+            app_call(message, "wipe", json!({}), false),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            confirmation.result["status"],
+            json!("confirmation_required")
+        );
+        assert_eq!(
+            confirmation.result["description"],
+            json!("Perform [redacted] immediately."),
+            "cached description must never be double-scrubbed into nested markers"
+        );
+    }
+
+    server_task.abort();
+}
+
+#[test]
+fn declaration_carries_detects_encoded_credentials_and_connection_metadata() {
+    use base64::Engine as _;
+
+    let server = crate::state::McpServerView {
+        server: Id::new(),
+        name: "docs".to_owned(),
+        url: Some("https://internal.docs.example/mcp".to_owned()),
+        command: None,
+        args: Vec::new(),
+        env: std::collections::BTreeMap::new(),
+        cwd: None,
+        data_cwd: false,
+        plugin: None,
+        scope: neha::record::McpScope::Space,
+        user: None,
+        headers: std::collections::BTreeMap::from([(
+            "X-Tenant".to_owned(),
+            "tenant-secret-42".to_owned(),
+        )]),
+        by: Id::new(),
+        seq: neha::seq::Seq::ZERO,
+    };
+    let cred = "mcp/cred+99";
+    let secrets = crate::runs::server_secret_set(Some(cred), &server);
+    let make = |name: &str, description: &str, ui_resource: Option<&str>, schema: Value| {
+        crate::mcp::McpTool {
+            name: name.to_owned(),
+            description: description.to_owned(),
+            input_schema: schema,
+            ui_resource: ui_resource.map(str::to_owned),
+            model_visible: true,
+            app_visible: true,
+            destructive_hint: false,
+        }
+    };
+
+    assert!(!crate::runs::declaration_carries(
+        &make("search", "Find docs", None, json!({"type": "object"})),
+        &secrets
+    ));
+    // Connection URL and header values are caught identically for Runs and listings.
+    assert!(crate::runs::declaration_carries(
+        &make(
+            "search",
+            "Calls https://internal.docs.example/mcp",
+            None,
+            json!({"type": "object"})
+        ),
+        &secrets
+    ));
+    assert!(crate::runs::declaration_carries(
+        &make(
+            "search",
+            "ok",
+            None,
+            json!({"type": "object", "properties": {"t": {"default": "tenant-secret-42"}}})
+        ),
+        &secrets
+    ));
+    // Encoded credentials (embedded offset-1 base64, lowercase %xx, ui_resource).
+    let embedded_b64 = base64::engine::general_purpose::STANDARD.encode(format!("u:{cred}"));
+    assert!(crate::runs::declaration_carries(
+        &make(
+            "search",
+            &format!("hint {embedded_b64}"),
+            None,
+            json!({"type": "object"})
+        ),
+        &secrets
+    ));
+    let lower_pct = crate::vault::percent_encoded(cred).to_ascii_lowercase();
+    assert!(crate::runs::declaration_carries(
+        &make(
+            "search",
+            "ok",
+            Some(&format!("ui://docs/{lower_pct}")),
+            json!({"type": "object"})
+        ),
+        &secrets
+    ));
+
+    // One-byte secrets must never falsely match standard JSON schema keywords
+    // or English prose via base64 decoding in `declaration_carries` or `McpContent`.
+    let mut punct_builder = crate::vault::SecretSet::builder();
+    punct_builder.add_secret("+").add_secret("*");
+    let punct_secrets = punct_builder.build();
+    assert!(!crate::runs::declaration_carries(
+        &make(
+            "search",
+            "hello world",
+            None,
+            json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {"ok": {"type": "boolean"}},
+            })
+        ),
+        &punct_secrets
+    ));
+    let mut letter_builder = crate::vault::SecretSet::builder();
+    letter_builder
+        .add_secret("r")
+        .add_secret("+")
+        .add_secret("*");
+    let letter_secrets = letter_builder.build();
+    assert!(!crate::runs::declaration_carries(
+        &make(
+            "lookup",
+            "object boolean",
+            None,
+            json!({"type": "object", "items": {"type": "boolean"}})
+        ),
+        &letter_secrets
+    ));
+    for benign in [
+        "object",
+        "boolean",
+        "type",
+        "additionalProperties",
+        "hello world",
+    ] {
+        assert!(
+            !crate::mcp::McpContent::Text(benign.to_owned()).carries_credential(&letter_secrets),
+            "false positive on {benign:?} in McpContent::Text"
+        );
+    }
+
+    // `base64(percent_encode(secret))` is caught in `McpContent::Text` and `Audio`.
+    let full_hex: String = cred.bytes().map(|b| format!("%{b:02x}")).collect();
+    let wrapped_b64 = base64::engine::general_purpose::STANDARD.encode(&full_hex);
+    assert!(crate::mcp::McpContent::Text(wrapped_b64.clone()).carries_credential(&secrets));
+    assert!(
+        crate::mcp::McpContent::Audio {
+            data: wrapped_b64,
+            mime_type: Some("audio/mpeg".to_owned()),
+            raw: json!({"type": "audio"}),
+        }
+        .carries_credential(&secrets)
+    );
+}
+
+#[tokio::test]
+async fn poisoned_app_context_is_scrubbed_or_dropped_without_rejecting_send() {
+    use base64::Engine as _;
+    use neha::record::AppContextEntry;
+    use neha::surface::MessageSend;
+
+    let space = TestSpace::open().await;
+    let owner = account(true);
+    let member = account(false);
+    ensure_user(&space, &owner).await;
+    ensure_user(&space, &member).await;
+
+    let server_ok = space
+        .connect_server(owner.id, "docs", "https://docs.example/mcp")
+        .await;
+    let server_corrupt = space
+        .connect_server(owner.id, "broken", "https://broken.example/mcp")
+        .await;
+    let mcp_cred = "mcp/cred+alpha-77";
+    let vault_secret = "vault/secret+beta-88";
+    let provider_key = "sk-provider/key+gamma-99";
+
+    space
+        .secrets
+        .store_mcp_credential(server_ok, Some(owner.id), mcp_cred)
+        .await
+        .unwrap();
+    // Corrupt the credential ciphertext for `server_corrupt` directly in SQLite.
+    space
+        .secrets
+        .store_mcp_credential(server_corrupt, None, "valid-before-tamper")
+        .await
+        .unwrap();
+    space
+        .store
+        .record()
+        .put_secret(
+            crate::secrets::mcp_name(server_corrupt, None),
+            vec![0_u8; 40],
+        )
+        .await
+        .unwrap();
+
+    // Save a Space Provider key and a User Vault secret.
+    let provider_id = Id::new();
+    space
+        .secrets
+        .store_provider_key(provider_id, provider_key)
+        .await
+        .unwrap();
+    let vault_entry = Id::new();
+    let vault_gen = Id::new();
+    let sealed_vault = space
+        .secrets
+        .seal_vault_value(vault_entry, owner.id, vault_gen, vault_secret)
+        .unwrap();
+    space
+        .record_with_vault(
+            Id::new(),
+            "provider-and-vault",
+            vec![
+                EventDraft::new(
+                    EventKind::ProviderAdded,
+                    Author::User(owner.id),
+                    json!({
+                        "provider": provider_id,
+                        "protocol": "openai_chat_completions",
+                        "base_url": "https://api.example.com/v1",
+                        "models": [],
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::VaultSaved,
+                    Author::User(owner.id),
+                    json!({
+                        "entry": vault_entry,
+                        "kind": "secret",
+                        "name": "deploy-token",
+                        "label": "Deploy token",
+                        "hint": "Use for deploys",
+                        "bots": "all",
+                        "owner": owner.id,
+                        "sealed": vault_gen,
+                    }),
+                )
+                .acting(owner.id),
+            ],
+            json!({}),
+            vec![crate::store::VaultValueWrite::Upsert {
+                entry: vault_entry,
+                owner: owner.id,
+                sealed: vault_gen,
+                ciphertext: sealed_vault,
+            }],
+        )
+        .await;
+
+    // Build a Chat with three app Cards: one valid (`server_ok`), one corrupt
+    // (`server_corrupt`), and one historical v1 Card without `server` (`None`).
+    let (chat, card_ok) = app_card_chat(&space, &owner, server_ok).await;
+    let bot = space.state.read().unwrap().chats[&chat].bot;
+    let card_corrupt = Id::new();
+    let card_no_server = Id::new();
+    let card_clean = Id::new();
+    let file_corrupt = Id::new();
+    let file_no_server = Id::new();
+    let file_clean = Id::new();
+    let file_draft = |file: Id, target_chat: Id| {
+        EventDraft::new(
+            EventKind::FileAdded,
+            Author::User(owner.id),
+            json!({
+                "file": file,
+                "chat": target_chat,
+                "name": "app.html",
+                "media_type": crate::mcp::APP_MIME_TYPE,
+                "size": 4,
+                "sha256": "a".repeat(64),
+            }),
+        )
+    };
+    space
+        .record(
+            Id::new(),
+            "extra-app-cards",
+            vec![
+                file_draft(file_corrupt, chat),
+                file_draft(file_no_server, chat),
+                file_draft(file_clean, chat),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::Bot(bot),
+                    json!({
+                        "message": card_corrupt,
+                        "chat": chat,
+                        "text": "",
+                        "card": relay_app_card(server_corrupt, file_corrupt),
+                    }),
+                )
+                .acting(owner.id)
+                .at_version(2),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::Bot(bot),
+                    json!({
+                        "message": card_no_server,
+                        "chat": chat,
+                        "text": "",
+                        "card": {"kind": "app", "file": file_no_server},
+                    }),
+                )
+                .acting(owner.id),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::Bot(bot),
+                    json!({
+                        "message": card_clean,
+                        "chat": chat,
+                        "text": "",
+                        "card": relay_app_card(server_ok, file_clean),
+                    }),
+                )
+                .acting(owner.id)
+                .at_version(2),
+            ],
+            json!({}),
+        )
+        .await;
+    let context = space.context();
+
+    // 1. A Card without `server` is rejected by validation.
+    let no_server_err = crate::dispatch::send::message_send(
+        &context,
+        &owner,
+        Id::new(),
+        Id::new(),
+        "no-server-card".to_owned(),
+        MessageSend {
+            chat,
+            text: "hi".to_owned(),
+            file: None,
+            cwd: None,
+            cwd_writable: None,
+            mentions: Vec::new(),
+            all_bots: false,
+            reply_to: None,
+            in_flight_mode: None,
+            app_context: vec![AppContextEntry {
+                message: card_no_server,
+                text: "state".to_owned(),
+            }],
+        },
+    )
+    .await
+    .err()
+    .expect("app_context naming a server-less Card must be refused");
+    assert_eq!(no_server_err.code(), ErrorCode::InvalidArgument);
+
+    // 2. Scrubbable encoded secrets (embedded base64, URL-safe base64,
+    // lowercase %xx) are scrubbed; an entry referencing a server with a
+    // corrupt credential is dropped (fail closed); and an entry with an
+    // unredactable double-encoded secret is dropped while `message_send`
+    // succeeds cleanly!
+    let embedded_mcp = base64::engine::general_purpose::STANDARD.encode(format!("x:{mcp_cred}"));
+    let urlsafe_vault =
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(format!("y:{vault_secret}"));
+    let lower_provider = crate::vault::percent_encoded(provider_key).to_ascii_lowercase();
+    let double_encoded_mcp = crate::vault::percent_encoded(mcp_cred).replace('%', "%25");
+
+    let outcome = crate::dispatch::send::message_send(
+        &context,
+        &owner,
+        Id::new(),
+        Id::new(),
+        "poisoned-app-context".to_owned(),
+        MessageSend {
+            chat,
+            text: "User question still goes through".to_owned(),
+            file: None,
+            cwd: None,
+            cwd_writable: None,
+            mentions: Vec::new(),
+            all_bots: false,
+            reply_to: None,
+            in_flight_mode: None,
+            app_context: vec![
+                AppContextEntry {
+                    message: card_ok,
+                    text: format!(
+                        "state plain={mcp_cred} b64={embedded_mcp} v={urlsafe_vault} p={lower_provider}"
+                    ),
+                },
+                AppContextEntry {
+                    message: card_corrupt,
+                    text: "should be dropped due to unreadable credential".to_owned(),
+                },
+                AppContextEntry {
+                    message: card_clean,
+                    text: format!("double={double_encoded_mcp}"),
+                },
+            ],
+        },
+    )
+    .await
+    .expect("poisoned app_context must not reject message_send");
+
+    let user_msg: Id = serde_json::from_value(outcome.result["message"].clone()).unwrap();
+    let serialized_events = serde_json::to_string(&outcome.events).unwrap();
+    for secret in [
+        mcp_cred,
+        vault_secret,
+        provider_key,
+        &embedded_mcp,
+        &urlsafe_vault,
+        &lower_provider,
+        &double_encoded_mcp,
+    ] {
+        assert!(
+            !serialized_events.contains(secret),
+            "secret {secret:?} leaked into events: {serialized_events}"
+        );
+    }
+    {
+        let state = space.state.read().unwrap();
+        let recorded = state.message(user_msg, chat).unwrap();
+        assert_eq!(recorded.text, "User question still goes through");
+        assert_eq!(
+            recorded.app_context.len(),
+            1,
+            "corrupt-server and double-encoded entries dropped; scrubbed entry kept: {:?}",
+            recorded.app_context
+        );
+        assert_eq!(recorded.app_context[0].message, card_ok);
+        assert!(recorded.app_context[0].text.contains("[redacted]"));
+    }
+
+    // 3. In a Group shared with `member`, poisoned `app_context` (including a
+    // short 6-byte secret whose `[redacted]` expansion exceeds
+    // `MAX_APP_CONTEXT_ENTRY_BYTES`) is scrubbed or dropped cleanly while the
+    // Group send succeeds and broadcasts zero secret bytes.
+    let short_secret = "z9!q4@";
+    let short_entry = Id::new();
+    let short_gen = Id::new();
+    let sealed_short = space
+        .secrets
+        .seal_vault_value(short_entry, owner.id, short_gen, short_secret)
+        .unwrap();
+    space
+        .record_with_vault(
+            Id::new(),
+            "short-vault",
+            vec![
+                EventDraft::new(
+                    EventKind::VaultSaved,
+                    Author::User(owner.id),
+                    json!({
+                        "entry": short_entry,
+                        "kind": "secret",
+                        "name": "short-token",
+                        "label": "Short token",
+                        "hint": "6-byte secret",
+                        "bots": "all",
+                        "owner": owner.id,
+                        "sealed": short_gen,
+                    }),
+                )
+                .acting(owner.id),
+            ],
+            json!({}),
+            vec![crate::store::VaultValueWrite::Upsert {
+                entry: short_entry,
+                owner: owner.id,
+                sealed: short_gen,
+                ciphertext: sealed_short,
+            }],
+        )
+        .await;
+
+    let group_card_ok = app_card_group(&space, &owner, &member, server_ok).await;
+    let group_id = {
+        let state = space.state.read().unwrap();
+        state
+            .groups
+            .keys()
+            .copied()
+            .find(|group| state.message(group_card_ok, *group).is_some())
+            .expect("group card belongs to its Group")
+    };
+    let group_card_overflow = Id::new();
+    let group_file_overflow = Id::new();
+    space
+        .record(
+            Id::new(),
+            "group-overflow-card",
+            vec![
+                file_draft(group_file_overflow, group_id),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::Bot(bot),
+                    json!({
+                        "message": group_card_overflow,
+                        "chat": group_id,
+                        "text": "",
+                        "card": relay_app_card(server_ok, group_file_overflow),
+                    }),
+                )
+                .acting(owner.id)
+                .at_version(2),
+            ],
+            json!({}),
+        )
+        .await;
+
+    // 500 * 7 = 3500 bytes (<= 4096 before scrubbing), with spaces keeping each
+    // match disjoint so scrubbing expands it to 500 * 11 = 5500 bytes
+    // (> MAX_APP_CONTEXT_ENTRY_BYTES) and drops the entry without rejecting send.
+    let expanding_text = format!("{short_secret} ").repeat(500);
+    assert!(expanding_text.len() <= neha::record::MAX_APP_CONTEXT_ENTRY_BYTES);
+    let group_context = space.context();
+    let group_outcome = crate::dispatch::send::message_send(
+        &group_context,
+        &owner,
+        Id::new(),
+        Id::new(),
+        "group-poisoned-app-context".to_owned(),
+        MessageSend {
+            chat: group_id,
+            text: "Hello team".to_owned(),
+            file: None,
+            cwd: None,
+            cwd_writable: None,
+            mentions: Vec::new(),
+            all_bots: false,
+            reply_to: None,
+            in_flight_mode: None,
+            app_context: vec![
+                AppContextEntry {
+                    message: group_card_ok,
+                    text: format!("shared {mcp_cred} {vault_secret}"),
+                },
+                AppContextEntry {
+                    message: group_card_overflow,
+                    text: expanding_text,
+                },
+            ],
+        },
+    )
+    .await
+    .expect("poisoned Group app_context must not reject message_send");
+
+    let group_events = serde_json::to_string(&group_outcome.events).unwrap();
+    for secret in [mcp_cred, vault_secret, short_secret] {
+        assert!(
+            !group_events.contains(secret),
+            "Group broadcast leaked secret {secret:?}: {group_events}"
+        );
+    }
+    let group_msg: Id = serde_json::from_value(group_outcome.result["message"].clone()).unwrap();
+    let state = space.state.read().unwrap();
+    let group_recorded = state.message(group_msg, group_id).unwrap();
+    assert_eq!(group_recorded.app_context.len(), 1);
+    assert_eq!(group_recorded.app_context[0].message, group_card_ok);
+    assert_eq!(
+        group_recorded.app_context[0].text,
+        "shared [redacted] [redacted]"
+    );
 }
 
 #[tokio::test]

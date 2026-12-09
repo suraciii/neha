@@ -29,18 +29,18 @@ pub(crate) use self::recovery::resume_run;
 pub(super) use self::recovery::{
     prepare_resume_for_test as prepare_resume, record_recovered_action,
 };
-pub(crate) use self::redaction::carries_credential;
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) use self::redaction::Scrubbed;
 #[cfg(test)]
 pub(crate) use self::redaction::reasoning_row;
 #[cfg(any(test, feature = "test-support"))]
 pub(super) use self::redaction::redacted_result;
-pub(crate) use self::redaction::{Scrubbed, scrubbed_credential_text, serialized_redacted};
 #[cfg(test)]
-pub(super) use self::redaction::{
-    content_carries_vault, distinct_forms, percent_encoded, redaction_spans, scrubbed_app_card,
-};
+pub(super) use self::redaction::{content_carries_vault, scrubbed_app_card, serialized_redacted};
 #[cfg(test)]
 pub(super) use self::runtime::{RedactingRuntime, VaultReasoningRedactor};
+#[cfg(test)]
+pub(super) use crate::vault::{distinct_forms, percent_encoded, redaction_spans};
 
 #[cfg(test)]
 pub(super) use crate::approvals::{

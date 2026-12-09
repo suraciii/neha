@@ -43,6 +43,10 @@ static PG_CONTRACT_LOCK: std::sync::LazyLock<Arc<tokio::sync::Mutex<()>>> =
 pub(super) trait ContractFixture {
     async fn open() -> ContractStores;
 
+    /// Opens two distinct Spaces on the same backend (and same PostgreSQL
+    /// schema/pool) to verify cross-Space isolation and RLS.
+    async fn open_pair() -> (ContractStores, ContractStores);
+
     /// Returns why this backend cannot run in the current environment.
     fn skip_reason() -> Option<&'static str> {
         None
@@ -617,6 +621,110 @@ async fn auxiliary_secrets_bind_space_and_row_names<F: ContractFixture>() {
         other_secrets.provider_key(same_row).await,
         Err(SecretsError::Decrypt)
     ));
+}
+
+async fn secrets_for_batches_duplicates_chunks_and_isolates_spaces<F: ContractFixture>() {
+    let (first, second) = F::open_pair().await;
+    assert_ne!(first.store.space_scope(), second.store.space_scope());
+
+    // 1. Empty slice returns an empty map without error.
+    let empty = first.store.secrets_for(&[]).await.unwrap();
+    assert!(empty.is_empty());
+
+    // 2. Batch with present, absent, and duplicate names returns exact ciphertexts.
+    first
+        .store
+        .put_secret("mcp:a".to_owned(), b"cipher-a".to_vec())
+        .await
+        .unwrap();
+    first
+        .store
+        .put_secret("mcp:b".to_owned(), b"cipher-b".to_vec())
+        .await
+        .unwrap();
+    let batch = first
+        .store
+        .secrets_for(&[
+            "mcp:a".to_owned(),
+            "mcp:missing".to_owned(),
+            "mcp:a".to_owned(),
+            "mcp:b".to_owned(),
+            "mcp:b".to_owned(),
+        ])
+        .await
+        .unwrap();
+    assert_eq!(batch.len(), 2);
+    assert_eq!(
+        batch.get("mcp:a").map(Vec::as_slice),
+        Some(&b"cipher-a"[..])
+    );
+    assert_eq!(
+        batch.get("mcp:b").map(Vec::as_slice),
+        Some(&b"cipher-b"[..])
+    );
+
+    // 3. Cross-Space isolation (proving `space_query` and PostgreSQL RLS on the
+    // same `space_secrets` table).
+    first
+        .store
+        .put_secret("mcp:shared".to_owned(), b"space-1-secret".to_vec())
+        .await
+        .unwrap();
+    second
+        .store
+        .put_secret("mcp:shared".to_owned(), b"space-2-secret".to_vec())
+        .await
+        .unwrap();
+    second
+        .store
+        .put_secret("mcp:only-second".to_owned(), b"second-only".to_vec())
+        .await
+        .unwrap();
+
+    let first_view = first
+        .store
+        .secrets_for(&["mcp:shared".to_owned(), "mcp:only-second".to_owned()])
+        .await
+        .unwrap();
+    assert_eq!(first_view.len(), 1);
+    assert_eq!(
+        first_view.get("mcp:shared").map(Vec::as_slice),
+        Some(&b"space-1-secret"[..])
+    );
+
+    let second_view = second
+        .store
+        .secrets_for(&["mcp:shared".to_owned(), "mcp:a".to_owned()])
+        .await
+        .unwrap();
+    assert_eq!(second_view.len(), 1);
+    assert_eq!(
+        second_view.get("mcp:shared").map(Vec::as_slice),
+        Some(&b"space-2-secret"[..])
+    );
+
+    // 4. Multi-chunk batch (> 500 names) retrieves rows from both chunks.
+    first
+        .store
+        .put_secret("chunk:0000".to_owned(), b"first-chunk".to_vec())
+        .await
+        .unwrap();
+    first
+        .store
+        .put_secret("chunk:0504".to_owned(), b"second-chunk".to_vec())
+        .await
+        .unwrap();
+    let chunk_names: Vec<String> = (0..505).map(|i| format!("chunk:{i:04}")).collect();
+    let chunked = first.store.secrets_for(&chunk_names).await.unwrap();
+    assert_eq!(chunked.len(), 2);
+    assert_eq!(
+        chunked.get("chunk:0000").map(Vec::as_slice),
+        Some(&b"first-chunk"[..])
+    );
+    assert_eq!(
+        chunked.get("chunk:0504").map(Vec::as_slice),
+        Some(&b"second-chunk"[..])
+    );
 }
 
 async fn master_key_first_write_converges<F: ContractFixture>() {
@@ -2379,6 +2487,16 @@ macro_rules! contract_tests {
                     return;
                 }
                 super::auxiliary_secrets_bind_space_and_row_names::<$fixture>().await;
+            }
+
+            #[tokio::test]
+            async fn secrets_for_batches_duplicates_chunks_and_isolates_spaces() {
+                if let Some(reason) = skip_reason() {
+                    eprintln!("skipping PostgreSQL contract: {reason}");
+                    return;
+                }
+                super::secrets_for_batches_duplicates_chunks_and_isolates_spaces::<$fixture>()
+                    .await;
             }
 
             #[tokio::test]

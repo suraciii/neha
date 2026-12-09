@@ -529,7 +529,7 @@ pub(crate) async fn record_recovered_action(
     output: String,
     error: Option<String>,
     status: RecordedActionStatus,
-    scrubbed: Scrubbed<'_>,
+    scrubbed: Scrubbed,
 ) -> Result<(), ApiError> {
     record_recovered_action_with(
         store, state, events, fanout, pending, action, output, error, status, scrubbed,
