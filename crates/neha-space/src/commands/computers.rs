@@ -902,6 +902,9 @@ pub(super) async fn computer_reset(
     }
 
     if let Some(worker) = context.worker {
+        // A manager reconcile for this Computer may be in flight; a reset must
+        // not interleave with its create/start/stop on the Supervisor.
+        let _lifecycle = worker.lock_lifecycle(computer).await;
         if let Err(error) = worker.reset(computer).await {
             if !error.is_unknown() {
                 let _ = end_reset(context, computer);
@@ -1102,6 +1105,10 @@ pub(super) async fn computer_stop(
             "this Space keeps Desktops awake",
         ));
     }
+    // A manager reconcile may be starting this Desktop right now. Wait for it
+    // before deciding whether the Desktop is still idle: a Run or a viewer
+    // that appears while this command waits must refuse the Stop.
+    let _lifecycle = worker.lock_lifecycle(computer).await;
     {
         let state = context
             .state
@@ -1278,6 +1285,7 @@ pub(super) async fn computer_admin_stop(
             "this Space keeps Desktops awake",
         ));
     }
+    let _lifecycle = worker.lock_lifecycle(computer).await;
     worker
         .stop(computer)
         .await
@@ -1403,14 +1411,21 @@ async fn computer_delete_with_space(
         .secrets
         .delete_worker_token_write(computer)
         .map_err(|_| ApiError::internal("cannot remove the Worker token"))?;
-    if let Some(worker) = context.worker {
+    // The manager may have queued a reconcile for this Computer behind this
+    // lock. Keep it until the deletion is committed: a task that acquires it
+    // afterwards must read the record, find no Computer, and create nothing.
+    let _lifecycle = if let Some(worker) = context.worker {
+        let lifecycle = worker.lock_lifecycle(computer).await;
         worker
             .delete(computer, context.runtime)
             .await
             .map_err(|error| {
                 ApiError::unavailable(format!("the Desktop could not be deleted: {error}"))
             })?;
-    }
+        Some(lifecycle)
+    } else {
+        None
+    };
     let workspace = hosted_workspace(context, computer)?;
     if context.worker.is_none() && remove_workspace_first {
         remove_computer_workspace(&workspace).map_err(|error| {

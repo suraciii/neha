@@ -7,6 +7,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::OnceLock;
 use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -41,6 +42,14 @@ pub(super) struct DesktopActivity {
     in_flight: usize,
     /// Whether an idle check already waits for this desktop.
     reaping: bool,
+    /// Which idle-check epoch owns this desktop.
+    ///
+    /// Each scheduled check captures the value it began with. A check whose
+    /// captured value no longer matches must not stop the desktop: an eviction
+    /// or a newer check has replaced the epoch it was waiting on. Without it a
+    /// timer that slept through an eviction could kill the replacement desktop
+    /// by name.
+    generation: u64,
 }
 
 /// The state that serializes acquiring one Bot's desktop with retiring it.
@@ -63,6 +72,204 @@ pub(super) struct ScreenSession {
 }
 
 pub(super) type Screens = Arc<Mutex<HashMap<String, ScreenSession>>>;
+
+/// The most desktops one Shared Worker keeps running at once.
+///
+/// One Xvnc, openbox, and Chromium set costs roughly 400-600 MiB, and a Worker
+/// container is 2 GiB: Bots taking turns on screens without a bound would end
+/// with the kernel killing one. Two keeps one or two Bots' screens warm without
+/// that risk; a deployment can tune it with `NEHA_SCREEN_MAX_DESKTOPS`.
+const MAX_DESKTOPS: usize = 2;
+
+/// What a start answers when no idle desktop can make room for it.
+///
+/// The text is stable: it reaches the Space and the Bot as an ordinary failure,
+/// so it names the condition rather than sounding like a crash.
+const MAX_DESKTOPS_REACHED: &str =
+    "this Computer is holding as many screens as it can; retry once another screen is idle";
+
+/// What starting one desktop consults to keep the running count bounded.
+///
+/// The policy lives here, beside the viewer, hold, and activity state it reads;
+/// `neha-computer` only reports which desktops run and stops the one it is told.
+#[derive(Clone, Copy)]
+struct DesktopCapacity<'a> {
+    desktops: &'a Desktops,
+    activities: &'a Activities,
+    screens: &'a Screens,
+    controls: &'a Controls,
+    /// One channel-wide lock: two starts cannot both pass the count check.
+    starts: &'a tokio::sync::Mutex<()>,
+}
+
+/// One running desktop, as the eviction policy sees it.
+#[derive(Debug)]
+struct DesktopCandidate {
+    bot: String,
+    /// When a viewer or a screen action last touched it; `None` is the oldest.
+    last_active: Option<std::time::Instant>,
+    watched: bool,
+    held: bool,
+    in_flight: usize,
+}
+
+/// What the channel does before starting one desktop.
+#[derive(Debug, PartialEq, Eq)]
+enum Admission {
+    /// The desktop fits under the limit.
+    Start,
+    /// Stopping this idle desktop makes room for it.
+    Evict(String),
+    /// Every desktop is busy: refuse instead of risking the container.
+    Refuse,
+}
+
+/// Decides how to make room for one desktop among the running ones.
+///
+/// The only desktop that may be stopped is the least recently active one that
+/// no viewer watches, no User holds, and no screen action uses. The requested
+/// desktop is never its own victim.
+fn admission(
+    running: usize,
+    limit: usize,
+    wanted: &str,
+    candidates: &[DesktopCandidate],
+) -> Admission {
+    if running < limit {
+        return Admission::Start;
+    }
+    let victim = candidates
+        .iter()
+        .filter(|candidate| {
+            candidate.bot != wanted
+                && !candidate.watched
+                && !candidate.held
+                && candidate.in_flight == 0
+        })
+        .min_by_key(|candidate| candidate.last_active)
+        .map(|candidate| candidate.bot.clone());
+    match victim {
+        Some(bot) => Admission::Evict(bot),
+        None => Admission::Refuse,
+    }
+}
+
+impl DesktopCapacity<'_> {
+    /// Starts `bot`'s desktop, first making room under the desktop limit.
+    ///
+    /// The channel-wide lock covers the check and the start, so two viewers or
+    /// actions that arrive together cannot both find room and then both start.
+    /// A Bot whose desktop already runs keeps it.
+    async fn admit(&self, bot: &str) -> Result<(), String> {
+        let _one_start = self.starts.lock().await;
+        if self.desktops.address(bot).is_some() {
+            return Ok(());
+        }
+        let running = self.desktops.running_bots();
+        let candidates = self.candidates(&running, bot);
+        match admission(running.len(), max_desktops(), bot, &candidates) {
+            Admission::Start => {}
+            Admission::Evict(victim) => self.evict(&victim).await?,
+            Admission::Refuse => return Err(MAX_DESKTOPS_REACHED.to_owned()),
+        }
+        self.desktops
+            .display(bot)
+            .await
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+    }
+
+    /// Reads the state eviction needs for every other running desktop.
+    fn candidates(&self, running: &[String], wanted: &str) -> Vec<DesktopCandidate> {
+        running
+            .iter()
+            .filter(|other| other.as_str() != wanted)
+            .map(|other| {
+                let (last_active, in_flight) = self.activity(other);
+                DesktopCandidate {
+                    bot: other.clone(),
+                    last_active,
+                    watched: self.watched(other),
+                    held: self.held(other),
+                    in_flight,
+                }
+            })
+            .collect()
+    }
+
+    /// Returns one desktop's last activity and in-flight count.
+    ///
+    /// A state another task holds is not provably idle, so it reports one
+    /// in-flight action and is never chosen as a victim.
+    fn activity(&self, bot: &str) -> (Option<std::time::Instant>, usize) {
+        let state = self
+            .activities
+            .lock()
+            .ok()
+            .and_then(|activities| activities.get(bot).cloned());
+        match state {
+            Some(state) => match state.try_lock() {
+                Ok(activity) => (activity.last, activity.in_flight),
+                Err(_) => (None, 1),
+            },
+            None => (None, 0),
+        }
+    }
+
+    /// Whether a viewer is watching one desktop.
+    fn watched(&self, bot: &str) -> bool {
+        self.screens
+            .lock()
+            .map(|screens| screens.values().any(|session| session.bot == bot))
+            .unwrap_or(true)
+    }
+
+    /// Whether a User holds one desktop, including its reconnect grace.
+    fn held(&self, bot: &str) -> bool {
+        self.controls
+            .lock()
+            .map(|controls| controls.is_held(bot))
+            .unwrap_or(true)
+    }
+
+    /// Stops one idle desktop and clears its activity.
+    ///
+    /// The state lock is held across the stop, so a viewer or action that
+    /// arrives meanwhile waits and then starts a fresh desktop under a later
+    /// admission instead of using one that is being retired. The state is
+    /// re-checked under the lock: a desktop that became busy is refused rather
+    /// than killed.
+    async fn evict(&self, bot: &str) -> Result<(), String> {
+        let state = desktop_state(self.activities, bot);
+        let Ok(mut activity) = state.try_lock() else {
+            return Err(MAX_DESKTOPS_REACHED.to_owned());
+        };
+        if activity.in_flight > 0 || self.watched(bot) || self.held(bot) {
+            return Err(MAX_DESKTOPS_REACHED.to_owned());
+        }
+        self.desktops.stop(bot).await;
+        // The entry stays authoritative for this Bot: an idle check that was
+        // sleeping on the old epoch must still observe the bump and retire
+        // without stopping whatever desktop runs next. Removing the entry would
+        // leave that timer holding a stale state it could act on.
+        reset_after_eviction(&mut activity);
+        drop(activity);
+        Ok(())
+    }
+}
+
+impl super::channel::FrameContext<'_> {
+    /// The desktop-capacity view one screen action may consult.
+    fn capacity(&self) -> DesktopCapacity<'_> {
+        DesktopCapacity {
+            desktops: self.desktops,
+            activities: self.activities,
+            screens: self.screens,
+            controls: self.controls,
+            starts: self.desktop_starts,
+        }
+    }
+}
 
 /// The machine's one physical screen, owned by one Space's User at a time.
 ///
@@ -767,6 +974,19 @@ pub(super) async fn execute_screen_action(
     // it acquires the desktop and until after it is done.
     reclaim_screen_tasks(context.draining);
     let activity = ScreenActionGuard::begin(context, bot).await;
+    // The action counts as in flight before admission, so its own desktop is
+    // never the one evicted to make room for it.
+    if context.worker
+        && let Err(reason) = context.capacity().admit(bot).await
+    {
+        activity.finish().await;
+        return DeviceFrame::Result {
+            id,
+            status: ActionStatus::Failed,
+            output: ToolOutput::full(reason),
+            picture: None,
+        };
+    }
     let (result, picture) = screen_action(context, bot, command).await;
     activity.finish().await;
     DeviceFrame::Result {
@@ -800,6 +1020,7 @@ pub(super) fn open_screen(
     let desktops = Arc::clone(context.desktops);
     let activities = Arc::clone(context.activities);
     let controls = Arc::clone(context.controls);
+    let starts = Arc::clone(context.desktop_starts);
     let screens = Arc::clone(screens);
     let draining = Arc::clone(draining);
     let answers = answers.clone();
@@ -817,10 +1038,17 @@ pub(super) fn open_screen(
             if worker {
                 touch_desktop(&activities, &bot).await;
             }
+            let capacity = DesktopCapacity {
+                desktops: &desktops,
+                activities: &activities,
+                screens: &screens,
+                controls: &controls,
+                starts: &starts,
+            };
             let outcome = serve_screen(
                 &config,
                 (!worker).then_some(&controls),
-                &desktops,
+                &capacity,
                 &session,
                 &bot,
                 cancelled,
@@ -868,21 +1096,71 @@ pub(super) fn open_screen(
             }
         }
     };
+    // Register the viewer before its task runs: the capacity policy protects a
+    // watched desktop from eviction, so the entry must exist before the task
+    // can start or acquire one.
+    if let Ok(mut screens) = screens.lock()
+        && let Some(previous) = screens.insert(session.clone(), ScreenSession { bot, cancel })
+    {
+        let _ = previous.cancel.send(true);
+    }
     let handle = tokio::spawn(serving);
     // The channel keeps every screen task until it joins them, so a task can
     // never outlive the channel that owns its desktop. A handle for a task that
     // already ended is reclaimed here, so a channel that served many views does
     // not keep a dead handle per view until the channel ends.
     retain_screen_task(&draining, handle);
-    if let Ok(mut screens) = screens.lock()
-        && let Some(previous) = screens.insert(session.clone(), ScreenSession { bot, cancel })
-    {
-        let _ = previous.cancel.send(true);
-    }
 }
 
 /// How long a Bot's desktop stays up after its last viewer or screen action.
-const SCREEN_IDLE_STOP: Duration = Duration::from_secs(60);
+///
+/// Five minutes keeps a desktop warm when somebody closes a screen and reopens
+/// it shortly after; `NEHA_SCREEN_IDLE_SECONDS` can tune it for tests.
+const SCREEN_IDLE_STOP: Duration = Duration::from_secs(300);
+
+/// Returns how long an idle desktop stays up, read once per process.
+fn screen_idle_stop() -> Duration {
+    static VALUE: OnceLock<Duration> = OnceLock::new();
+    *VALUE.get_or_init(|| {
+        std::env::var("NEHA_SCREEN_IDLE_SECONDS")
+            .ok()
+            .and_then(|value| idle_seconds(&value))
+            .unwrap_or(SCREEN_IDLE_STOP)
+    })
+}
+
+/// Returns the most desktops this process keeps, read once per process.
+fn max_desktops() -> usize {
+    static VALUE: OnceLock<usize> = OnceLock::new();
+    *VALUE.get_or_init(|| {
+        std::env::var("NEHA_SCREEN_MAX_DESKTOPS")
+            .ok()
+            .and_then(|value| desktop_limit(&value))
+            .unwrap_or(MAX_DESKTOPS)
+    })
+}
+
+/// Parses a positive number of seconds; zero and unusable values keep the default.
+///
+/// Zero is rejected because an idle check that sleeps for no time would spin
+/// while a viewer or a held screen keeps the desktop up.
+fn idle_seconds(value: &str) -> Option<Duration> {
+    value
+        .trim()
+        .parse::<u64>()
+        .ok()
+        .filter(|seconds| *seconds > 0)
+        .map(Duration::from_secs)
+}
+
+/// Parses a positive desktop limit; zero and unusable values keep the default.
+fn desktop_limit(value: &str) -> Option<usize> {
+    value
+        .trim()
+        .parse::<usize>()
+        .ok()
+        .filter(|limit| *limit > 0)
+}
 
 /// Whether a desktop may stop now.
 ///
@@ -906,7 +1184,7 @@ fn desktop_may_stop(
     activity.in_flight == 0
         && activity
             .last
-            .is_none_or(|last| now.saturating_duration_since(last) >= SCREEN_IDLE_STOP)
+            .is_none_or(|last| now.saturating_duration_since(last) >= screen_idle_stop())
 }
 
 /// Returns one Bot's desktop state, creating it when the Bot first touches its
@@ -1037,6 +1315,43 @@ async fn end_screen_action(state: &DesktopState) {
     activity.last = Some(std::time::Instant::now());
 }
 
+/// What one idle-check pass decided.
+#[derive(Debug, PartialEq, Eq)]
+enum IdleCheck {
+    /// The desktop was idle and has been stopped.
+    Retired,
+    /// The desktop is busy, or the interval has not passed; look again later.
+    Wait,
+    /// A newer check or an eviction owns this desktop's epoch now.
+    Stale,
+}
+
+/// Starts one idle-check epoch and returns its generation.
+///
+/// One check per desktop is enough: `reaping` stays set while the check waits,
+/// and a second caller only records that it arrived. A desktop whose entry was
+/// cleared by an eviction starts a fresh epoch here.
+fn begin_idle_check(activity: &mut DesktopActivity) -> Option<u64> {
+    if activity.reaping {
+        return None;
+    }
+    activity.reaping = true;
+    activity.generation = activity.generation.wrapping_add(1);
+    Some(activity.generation)
+}
+
+/// Resets one desktop's activity after an eviction and starts a new epoch.
+///
+/// The bump is what retires a check that was already sleeping on the old
+/// epoch: its captured generation no longer matches, so it exits without
+/// stopping the desktop that replaced the evicted one.
+fn reset_after_eviction(activity: &mut DesktopActivity) {
+    activity.last = None;
+    activity.in_flight = 0;
+    activity.reaping = false;
+    activity.generation = activity.generation.wrapping_add(1);
+}
+
 /// Retires one Bot's desktop when it is idle, if `stop` ends it.
 ///
 /// The state lock is held from the stop decision through the stop itself: a
@@ -1044,20 +1359,33 @@ async fn end_screen_action(state: &DesktopState) {
 /// only after the old one is gone and starts a fresh one instead of having the
 /// running one stopped underneath it. The entry is reset before the lock is
 /// released, so the fresh desktop starts its own idle interval.
-async fn retire_desktop_if_idle<F>(state: &DesktopState, watched: bool, held: bool, stop: F) -> bool
+///
+/// A check whose captured epoch was replaced by an eviction or a newer check
+/// is stale: it stops nothing, because the desktop under this Bot is no longer
+/// the one it was waiting to retire.
+async fn retire_desktop_if_idle<F>(
+    state: &DesktopState,
+    generation: u64,
+    watched: bool,
+    held: bool,
+    stop: F,
+) -> IdleCheck
 where
     F: std::future::Future<Output = ()>,
 {
     let mut activity = state.lock().await;
+    if activity.generation != generation {
+        return IdleCheck::Stale;
+    }
     if !desktop_may_stop(Some(&activity), watched, held, std::time::Instant::now()) {
-        return false;
+        return IdleCheck::Wait;
     }
     stop.await;
     activity.last = None;
     activity.in_flight = 0;
     activity.reaping = false;
 
-    true
+    IdleCheck::Retired
 }
 
 /// Schedules the idle check of one desktop, unless one already waits.
@@ -1074,13 +1402,13 @@ async fn schedule_idle_stop(
     stop: &watch::Receiver<bool>,
 ) {
     let state = desktop_state(activities, bot);
-    {
+    let generation = {
         let mut activity = state.lock().await;
-        if activity.reaping {
+        let Some(generation) = begin_idle_check(&mut activity) else {
             return;
-        }
-        activity.reaping = true;
-    }
+        };
+        generation
+    };
     let desktops = Arc::clone(desktops);
     let screens = Arc::clone(screens);
     let controls = Arc::clone(controls);
@@ -1090,7 +1418,7 @@ async fn schedule_idle_stop(
         loop {
             tokio::select! {
                 _ = stop.changed() => return,
-                _ = tokio::time::sleep(SCREEN_IDLE_STOP) => {}
+                _ = tokio::time::sleep(screen_idle_stop()) => {}
             }
             let watched = screens
                 .lock()
@@ -1103,8 +1431,9 @@ async fn schedule_idle_stop(
                 .map(|controls| controls.is_held(&bot))
                 .unwrap_or(false);
             let stopping = desktops.stop(&bot);
-            if retire_desktop_if_idle(&state, watched, held, stopping).await {
-                return;
+            match retire_desktop_if_idle(&state, generation, watched, held, stopping).await {
+                IdleCheck::Retired | IdleCheck::Stale => return,
+                IdleCheck::Wait => {}
             }
         }
     });
@@ -1373,7 +1702,7 @@ pub(super) async fn shutdown_screens(
 async fn serve_screen(
     config: &Config,
     local: Option<&Controls>,
-    desktops: &Desktops,
+    capacity: &DesktopCapacity<'_>,
     session: &str,
     bot: &str,
     mut cancelled: watch::Receiver<bool>,
@@ -1381,7 +1710,10 @@ async fn serve_screen(
 ) -> Result<(), String> {
     let worker = local.is_none();
     let desktop: Box<dyn ScreenStream + Send> = if worker {
-        Box::new(desktops.watch(bot).await?)
+        // The lookup and start stay under the channel's capacity lock, so two
+        // viewers arriving together cannot both start a desktop.
+        capacity.admit(bot).await?;
+        Box::new(capacity.desktops.watch(bot).await?)
     } else {
         Box::new(
             neha_computer::screen_backend::LocalScreen::from_environment()
@@ -1535,8 +1867,11 @@ mod tests {
     use neha_computer::{ControlEvent, DesktopSettings, Desktops, HostFrame};
 
     use super::{
-        DesktopActivity, Draining, SCREEN_IDLE_STOP, ScreenSession, Screens, close_screen,
-        desktop_may_stop, retain_screen_task, retire_desktop_if_idle,
+        Admission, DesktopActivity, DesktopCandidate, Draining, IdleCheck, MAX_DESKTOPS,
+        MAX_DESKTOPS_REACHED, SCREEN_IDLE_STOP, ScreenSession, Screens, admission,
+        begin_idle_check, close_screen, desktop_limit, desktop_may_stop, idle_seconds,
+        max_desktops, reset_after_eviction, retain_screen_task, retire_desktop_if_idle,
+        screen_idle_stop,
     };
 
     /// The Space a status-event test's channel serves.
@@ -1671,10 +2006,12 @@ mod tests {
     #[test]
     fn a_desktop_stops_only_when_idle_and_unwatched() {
         let now = std::time::Instant::now();
+        let idle = screen_idle_stop();
         let activity = |last, in_flight| DesktopActivity {
             last,
             in_flight,
             reaping: false,
+            generation: 0,
         };
         assert!(
             desktop_may_stop(None, false, false, now),
@@ -1685,12 +2022,7 @@ mod tests {
             "a viewer keeps the desktop up"
         );
         assert!(
-            !desktop_may_stop(
-                Some(&activity(Some(now - SCREEN_IDLE_STOP), 0)),
-                false,
-                true,
-                now
-            ),
+            !desktop_may_stop(Some(&activity(Some(now - idle), 0)), false, true, now),
             "a screen a User holds stays up through the reconnect grace"
         );
         assert!(
@@ -1702,20 +2034,12 @@ mod tests {
             "recent activity keeps the desktop up"
         );
         assert!(
-            desktop_may_stop(
-                Some(&activity(Some(now - SCREEN_IDLE_STOP), 0)),
-                false,
-                false,
-                now
-            ),
+            desktop_may_stop(Some(&activity(Some(now - idle), 0)), false, false, now),
             "no viewer, no in-flight action, and a full idle interval stops it"
         );
         assert!(
             !desktop_may_stop(
-                Some(&activity(
-                    Some(now - SCREEN_IDLE_STOP + Duration::from_millis(1)),
-                    0
-                )),
+                Some(&activity(Some(now - idle + Duration::from_millis(1)), 0)),
                 false,
                 false,
                 now
@@ -1724,12 +2048,138 @@ mod tests {
         );
     }
 
+    #[test]
+    fn the_screen_limits_parse_with_stable_defaults() {
+        assert_eq!(SCREEN_IDLE_STOP, Duration::from_secs(300));
+        assert_eq!(MAX_DESKTOPS, 2);
+        assert_eq!(idle_seconds("5"), Some(Duration::from_secs(5)));
+        assert_eq!(
+            idle_seconds("0"),
+            None,
+            "zero would spin the idle check while a screen stays busy"
+        );
+        assert_eq!(idle_seconds("soon"), None);
+        assert_eq!(desktop_limit("3"), Some(3));
+        assert_eq!(desktop_limit("0"), None);
+        assert_eq!(desktop_limit("many"), None);
+        // The process reads its override once; without one, the default is
+        // what every idle check and admission sees.
+        match std::env::var("NEHA_SCREEN_IDLE_SECONDS") {
+            Ok(value) => assert_eq!(
+                screen_idle_stop(),
+                idle_seconds(&value).unwrap_or(SCREEN_IDLE_STOP)
+            ),
+            Err(_) => assert_eq!(screen_idle_stop(), SCREEN_IDLE_STOP),
+        }
+        match std::env::var("NEHA_SCREEN_MAX_DESKTOPS") {
+            Ok(value) => assert_eq!(
+                max_desktops(),
+                desktop_limit(&value).unwrap_or(MAX_DESKTOPS)
+            ),
+            Err(_) => assert_eq!(max_desktops(), MAX_DESKTOPS),
+        }
+    }
+
+    /// Builds a running desktop's eviction view for the table below.
+    fn candidate(
+        bot: &str,
+        seconds_ago: Option<u64>,
+        watched: bool,
+        held: bool,
+        in_flight: usize,
+    ) -> DesktopCandidate {
+        DesktopCandidate {
+            bot: bot.to_owned(),
+            last_active: seconds_ago
+                .map(|seconds| std::time::Instant::now() - Duration::from_secs(seconds)),
+            watched,
+            held,
+            in_flight,
+        }
+    }
+
+    #[test]
+    fn a_new_desktop_evicts_the_least_recent_idle_one_and_refuses_when_all_are_busy() {
+        use Admission::{Evict, Refuse, Start};
+
+        let cases = [
+            // Below the limit nothing is stopped, even with running desktops.
+            (
+                1,
+                2,
+                vec![candidate("bot-a", Some(5), false, false, 0)],
+                Start,
+            ),
+            // At the limit the least recently active idle desktop gives way.
+            (
+                2,
+                2,
+                vec![
+                    candidate("bot-b", Some(1), false, false, 0),
+                    candidate("bot-a", Some(5), false, false, 0),
+                ],
+                Evict("bot-a".to_owned()),
+            ),
+            // A watched desktop is never stopped, even when it is the oldest.
+            (
+                2,
+                2,
+                vec![candidate("bot-a", Some(9), true, false, 0)],
+                Refuse,
+            ),
+            // A held screen (including its reconnect grace) is never stopped.
+            (
+                2,
+                2,
+                vec![candidate("bot-a", Some(9), false, true, 0)],
+                Refuse,
+            ),
+            // A screen action in flight is never stopped.
+            (
+                2,
+                2,
+                vec![candidate("bot-a", Some(9), false, false, 1)],
+                Refuse,
+            ),
+            // The requested desktop is not its own victim.
+            (
+                2,
+                2,
+                vec![candidate("wanted", Some(9), false, false, 0)],
+                Refuse,
+            ),
+            // A desktop with no recorded activity is the oldest of all.
+            (
+                2,
+                2,
+                vec![
+                    candidate("bot-a", None, false, false, 0),
+                    candidate("bot-b", Some(1), false, false, 0),
+                ],
+                Evict("bot-a".to_owned()),
+            ),
+        ];
+        for (running, limit, candidates, expected) in cases {
+            assert_eq!(
+                admission(running, limit, "wanted", &candidates),
+                expected,
+                "running={running} limit={limit}"
+            );
+        }
+        // The refusal text is what the Space and the Bot see, so it stays put.
+        assert_eq!(
+            MAX_DESKTOPS_REACHED,
+            "this Computer is holding as many screens as it can; retry once another screen is idle"
+        );
+    }
+
     #[tokio::test]
     async fn an_acquisition_waits_for_the_retirement_of_the_desktop_it_raced() {
         let state = Arc::new(tokio::sync::Mutex::new(DesktopActivity {
-            last: Some(std::time::Instant::now() - SCREEN_IDLE_STOP),
+            last: Some(std::time::Instant::now() - screen_idle_stop()),
             in_flight: 0,
             reaping: true,
+            generation: 1,
         }));
         // The idle check holds the state lock from its decision through the
         // stop; the stop is a gate the test releases, never a sleep.
@@ -1743,7 +2193,7 @@ mod tests {
                     let _ = retiring.send(());
                     gate.notified().await;
                 };
-                retire_desktop_if_idle(&state, false, false, stop).await
+                retire_desktop_if_idle(&state, 1, false, false, stop).await
             }
         });
         retired
@@ -1770,7 +2220,11 @@ mod tests {
         );
 
         gate.notify_one();
-        assert!(reaper.await.unwrap(), "the idle desktop is retired");
+        assert_eq!(
+            reaper.await.unwrap(),
+            IdleCheck::Retired,
+            "the idle desktop is retired"
+        );
         viewer.await.unwrap();
         assert!(
             touched.load(Ordering::SeqCst),
@@ -1781,6 +2235,72 @@ mod tests {
             !desktop_may_stop(Some(&activity), false, false, std::time::Instant::now()),
             "the fresh desktop starts its own idle interval"
         );
+    }
+
+    #[test]
+    fn one_idle_check_owns_the_epoch_at_a_time_and_an_eviction_starts_the_next() {
+        let mut activity = DesktopActivity {
+            last: None,
+            in_flight: 0,
+            reaping: false,
+            generation: 7,
+        };
+        assert_eq!(begin_idle_check(&mut activity), Some(8));
+        assert!(
+            activity.reaping,
+            "the check owns the desktop while it waits"
+        );
+        assert_eq!(
+            begin_idle_check(&mut activity),
+            None,
+            "a second scheduler joins the check that waits"
+        );
+        reset_after_eviction(&mut activity);
+        assert_eq!(activity.generation, 9, "the eviction retires the old check");
+        assert!(!activity.reaping, "the next desktop starts its own check");
+        assert_eq!(begin_idle_check(&mut activity), Some(10));
+    }
+
+    #[tokio::test]
+    async fn an_idle_check_from_a_replaced_epoch_never_stops_the_new_desktop() {
+        let now = std::time::Instant::now();
+        // An idle check captured epoch 1, and while it slept the capacity
+        // policy evicted that desktop and another action acquired the
+        // replacement.
+        let mut activity = DesktopActivity {
+            last: Some(now - screen_idle_stop()),
+            in_flight: 0,
+            reaping: true,
+            generation: 1,
+        };
+        reset_after_eviction(&mut activity);
+        activity.last = Some(now);
+        activity.in_flight = 1;
+        let state = Arc::new(tokio::sync::Mutex::new(activity));
+        let stopped = Arc::new(AtomicBool::new(false));
+        let stop = {
+            let stopped = Arc::clone(&stopped);
+            async move {
+                stopped.store(true, Ordering::SeqCst);
+            }
+        };
+        let decision = retire_desktop_if_idle(&state, 1, false, false, stop).await;
+        assert_eq!(decision, IdleCheck::Stale, "the old epoch was replaced");
+        assert!(
+            !stopped.load(Ordering::SeqCst),
+            "an old timer never stops the desktop that replaced its own"
+        );
+
+        // The same check against the current epoch still retires an idle
+        // desktop, so the guard does not disable retirement altogether.
+        let state = Arc::new(tokio::sync::Mutex::new(DesktopActivity {
+            last: Some(now - screen_idle_stop()),
+            in_flight: 0,
+            reaping: true,
+            generation: 2,
+        }));
+        let decision = retire_desktop_if_idle(&state, 2, false, false, async {}).await;
+        assert_eq!(decision, IdleCheck::Retired);
     }
 
     #[tokio::test]
@@ -2526,6 +3046,7 @@ mod tests {
         let local_apps = neha_computer::screen_backend::LocalApps::default();
         let screens = Arc::new(Mutex::new(HashMap::new()));
         let activities = Arc::new(Mutex::new(HashMap::new()));
+        let desktop_starts = Arc::new(tokio::sync::Mutex::new(()));
         let draining = Arc::new(Mutex::new(Vec::new()));
         let context = super::FrameContext {
             config: &config,
@@ -2538,6 +3059,7 @@ mod tests {
             screens: &screens,
             controls: &controls,
             activities: &activities,
+            desktop_starts: &desktop_starts,
             draining: &draining,
             stop: None,
             worker: false,

@@ -7,7 +7,7 @@ import {
   onCleanup,
   Show,
 } from "solid-js";
-import { type ChatStatus, type Commands, computerOffersScreen, type RunStatus } from "@/shared/api";
+import type { ChatStatus, Commands, RunStatus } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { botStateOf } from "@/shared/lib/botState";
 import { dateTimeLabel } from "@/shared/lib/format";
@@ -15,7 +15,7 @@ import BotAvatar from "@/shared/ui/BotAvatar";
 import Icon from "@/shared/ui/Icon";
 import MemberPictures from "@/shared/ui/MemberPictures";
 import Popover from "@/shared/ui/Popover";
-import { computerCanControl, localComputerCanWatch } from "../../model/computer";
+import { computerCanControl } from "../../model/computer";
 import type { GroupView } from "../../model/groupView";
 import type { createNotificationMuteToggle } from "../../model/notifications";
 import {
@@ -25,6 +25,7 @@ import {
   stopSubagent,
 } from "../../model/runtime";
 import type { GroupAction } from "../GroupActionDialog";
+import { preloadScreenPanel, screenAvailable } from "../preloadScreenPanel";
 import { backgroundItem, backgroundStatus } from "./background";
 import type { ChatViewProps } from "./props";
 import type { ChatStatusView } from "./status";
@@ -460,11 +461,16 @@ export default function ChatHeader(props: ChatHeaderProps) {
       status: projection(),
       waiting: status.failed() ? false : pending(),
     });
-  const hosted = () => computerOffersScreen(props.computer);
-  const localWatch = () =>
-    localComputerCanWatch(props.computer, props.bot, props.account.id, props.localComputerId);
+  const screenReady = () =>
+    screenAvailable(props.computer, props.bot, props.account.id, props.localComputerId);
   const readOnly = () =>
     !computerCanControl(props.computer, props.bot, props.account.id, props.localComputerId);
+  // A pointer or keyboard on the Screen control is about to open the panel:
+  // warm its chunk while the press is still coming. The local-here Computer
+  // shows no such control, so its screen stays on this device.
+  const warmScreen = () => {
+    if (screenReady()) preloadScreenPanel();
+  };
   const screenLabel = () => {
     if (props.screenOpen) return readOnly() ? t("chat.screen.hideReadOnly") : t("chat.screen.hide");
     return readOnly() ? t("chat.screen.watch") : t("chat.screen");
@@ -735,11 +741,13 @@ export default function ChatHeader(props: ChatHeaderProps) {
           </button>
         </Show>
       </Show>
-      <Show when={available() && props.bot && (hosted() || localWatch())}>
+      <Show when={available() && props.bot && screenReady()}>
         <button
           class={props.screenOpen ? "chat__screen chat__screen--open" : "chat__screen"}
           type="button"
           onClick={props.onScreenToggle}
+          onPointerEnter={warmScreen}
+          onFocus={warmScreen}
           aria-pressed={props.screenOpen ? "true" : "false"}
           aria-label={screenAria()}
           title={screenAria()}

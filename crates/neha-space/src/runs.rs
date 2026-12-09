@@ -152,11 +152,24 @@ pub(crate) struct RunDeps {
     pub(crate) standing: Arc<crate::standing::StandingControl>,
     pub(crate) plane: Arc<crate::commands::plane::CommandPlane>,
     pub(crate) closed: Arc<AtomicBool>,
+    /// The worker manager a Hosted Desktop's wake belongs to, when this Space
+    /// runs its Desktops in worker containers.
+    pub(crate) worker: Option<Arc<crate::workers::WorkerRuntime>>,
 }
 
 impl RunDeps {
     pub(crate) fn is_closed(&self) -> bool {
         self.closed.load(Ordering::SeqCst)
+    }
+
+    /// Wakes the worker manager: queued Run work is demand for its Desktop.
+    ///
+    /// The manager otherwise reconciles once a second; a Run that wakes a
+    /// sleeping worker reaches it without that delay.
+    fn notify_worker_demand(&self) {
+        if let Some(worker) = &self.worker {
+            worker.notify_demand();
+        }
     }
 }
 
@@ -676,6 +689,7 @@ impl RunQueue {
     /// The record already holds the run, so a lost wake-up, or a pump that
     /// ended after a store failure, is healed by the next wake or start.
     pub(crate) fn enqueue_deps(&self, deps: &RunDeps, bot: Id) {
+        deps.notify_worker_demand();
         self.wake_main(deps, bot);
         self.wake_subagents_from_projection(deps, bot, None, false);
     }
@@ -795,6 +809,7 @@ impl RunQueue {
 
     /// Wakes one Subagent lane, starting its pump when it is not running.
     fn enqueue_subagent_deps(&self, deps: &RunDeps, bot: Id, subagent: Id) {
+        deps.notify_worker_demand();
         let (admit, gate) = {
             let mut bots = self.bots.lock().expect("run queue lock");
             if *self.stop.borrow() || deps.is_closed() {
@@ -833,6 +848,7 @@ impl RunQueue {
     /// pumps then work the record in its own order, so no wake-up has to be
     /// remembered.
     pub(crate) fn wake_all_deps(&self, deps: &RunDeps) {
+        deps.notify_worker_demand();
         if *self.stop.borrow() || deps.is_closed() {
             return;
         }

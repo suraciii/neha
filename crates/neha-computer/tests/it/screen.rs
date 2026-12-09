@@ -85,6 +85,28 @@ async fn a_desktop_serves_a_view_only_vnc_screen() {
     let address = desktops.ensure("bot-1").await.expect("the desktop starts");
     assert_eq!(address, ScreenAddress::of(93));
 
+    // The screen is a private Unix socket, not a network port: only this
+    // user's process can connect, and nothing listens on the display's old
+    // TCP port.
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&address.vnc_socket)
+            .expect("the RFB socket exists")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600, "only this user may connect to the screen");
+        let port = 5900 + address.display;
+        assert!(
+            std::net::TcpStream::connect_timeout(
+                &format!("127.0.0.1:{port}").parse().expect("an address"),
+                Duration::from_millis(200),
+            )
+            .is_err(),
+            "the desktop opens no TCP port"
+        );
+    }
+
     // Use this disposable display as the Local daemon's session. No process
     // environment is changed, and no input reaches the developer's desktop.
     assert!(!LocalScreen::new(None).supports_screen());
@@ -105,11 +127,13 @@ async fn a_desktop_serves_a_view_only_vnc_screen() {
             .is_err()
     );
 
-    // The VNC server speaks first: a screen that hovers is a screen a viewer
-    // can watch.
-    let mut stream = tokio::net::TcpStream::connect(address.vnc)
+    // The daemon's own stream proves the socket belongs to the Xvnc it
+    // started, and the VNC server speaks first: a screen that hovers is a
+    // screen a viewer can watch.
+    let mut stream = desktops
+        .watch("bot-1")
         .await
-        .expect("the VNC port answers");
+        .expect("the picture stream opens");
     let mut banner = [0u8; 12];
     tokio::io::AsyncReadExt::read_exact(&mut stream, &mut banner)
         .await
@@ -129,11 +153,13 @@ async fn a_desktop_serves_a_view_only_vnc_screen() {
         "a stopped desktop leaves no display lock"
     );
     assert!(
-        !std::path::Path::new(&format!("/tmp/.X11-unix/X{}", address.display)).exists(),
-        "a stopped desktop leaves no display socket"
+        !address.vnc_socket.exists(),
+        "a stopped desktop leaves no RFB socket"
     );
     assert!(
-        tokio::net::TcpStream::connect(address.vnc).await.is_err(),
+        tokio::net::UnixStream::connect(&address.vnc_socket)
+            .await
+            .is_err(),
         "a stopped desktop serves nothing"
     );
 }
@@ -698,34 +724,51 @@ async fn a_screenshot_waits_for_its_browser_window() {
         eprintln!("skipped: this machine has no X client to delay");
         return;
     }
+    // The browser waits for this gate before it maps a window. A file, not a
+    // sleep, makes the ordering deterministic: the test decides exactly when
+    // the window can appear.
+    let gate = root.path().join("browser-gate");
     let browser = root.path().join("delayed-browser.sh");
     script(
         &browser,
-        "#!/bin/sh\nsleep 2\nexec xterm -bg white -fg black -e sleep 600\n",
+        &format!(
+            "#!/bin/sh\nwhile [ ! -f '{}' ]; do sleep 0.02; done\nexec xterm -bg white -fg black -e sleep 600\n",
+            gate.display()
+        ),
     );
     let mut settings = settings(92, &programs);
     settings.browser = browser.to_string_lossy().into_owned();
     let desktops = Desktops::new(root.path(), settings);
 
     let address = desktops.ensure("bot-1").await.expect("the desktop starts");
-    let started = std::time::Instant::now();
-    let picture = neha_computer::screen_driver::picture_when_ready(
-        &format!(":{}", address.display),
-        Duration::from_secs(20),
-    )
-    .await
-    .expect("a painted browser frame appears");
+    let display = format!(":{}", address.display);
+    let mut capture = tokio::spawn(async move {
+        neha_computer::screen_driver::picture_when_ready(&display, Duration::from_secs(20)).await
+    });
+    // The window has not mapped yet, so the capture must not return: a
+    // screenshot of the empty root would be a blank picture the Bot cannot use.
+    let early = tokio::time::timeout(Duration::from_millis(500), &mut capture).await;
     assert!(
-        started.elapsed() >= Duration::from_secs(1),
-        "the screenshot waits for the browser window"
+        early.is_err(),
+        "the screenshot returned before the browser window was mapped"
     );
+    // Let the browser map its window; the capture now finishes with a painted
+    // frame instead of the blank root.
+    std::fs::write(&gate, b"go").expect("the gate opens");
+    let picture = tokio::time::timeout(Duration::from_secs(20), capture)
+        .await
+        .expect("the capture finishes once the window maps")
+        .expect("the capture task did not panic")
+        .expect("a painted browser frame appears");
     assert!(!picture.is_blank(), "the screenshot is not the empty frame");
     assert!(root.path().join("bot-1").is_dir());
 
     desktops.stop("bot-1").await;
     assert!(desktops.address("bot-1").is_none());
     assert!(
-        tokio::net::TcpStream::connect(address.vnc).await.is_err(),
+        tokio::net::UnixStream::connect(&address.vnc_socket)
+            .await
+            .is_err(),
         "a stopped desktop serves nothing"
     );
 }
@@ -1000,7 +1043,7 @@ fn test_window(
 
 /// Focuses the desktop's client, so the keys the driver sends reach its shell.
 ///
-/// The desktop answers as soon as its VNC port is up, so the client may still
+/// The desktop answers as soon as its RFB socket is up, so the client may still
 /// be being mapped; this waits until the client is viewable before focusing
 /// it, because a focus request for an unmapped window is refused.
 fn focus_client(display: &str) {

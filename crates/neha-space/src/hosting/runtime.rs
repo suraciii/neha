@@ -1652,6 +1652,9 @@ impl Hosting {
             return Ok(());
         };
         for computer in computers {
+            // This pass runs after the Space closed, but a reconcile task may
+            // still be finishing a Supervisor call for this Computer.
+            let _lifecycle = workers.lock_lifecycle(computer).await;
             workers.stop(computer).await.map_err(|error| {
                 tracing::warn!(
                     target: "neha::hosting",

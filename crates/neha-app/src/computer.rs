@@ -1107,6 +1107,7 @@ pub mod test_support {
         ));
         let screens = Arc::new(Mutex::new(std::collections::HashMap::new()));
         let activities = Arc::new(Mutex::new(std::collections::HashMap::new()));
+        let desktop_starts = Arc::new(tokio::sync::Mutex::new(()));
         let draining = Arc::new(Mutex::new(Vec::new()));
         let context = super::channel::FrameContext {
             config: &config.0,
@@ -1119,6 +1120,7 @@ pub mod test_support {
             screens: &screens,
             controls: &controls.0,
             activities: &activities,
+            desktop_starts: &desktop_starts,
             draining: &draining,
             stop: None,
             worker,

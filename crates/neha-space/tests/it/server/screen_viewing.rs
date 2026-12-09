@@ -52,6 +52,9 @@ async fn a_screen_is_relayed_between_a_viewer_and_its_computer() {
         .await
         .unwrap();
 
+    // The worker-backed watch is told that the desktop is starting before any
+    // picture can arrive.
+    assert_eq!(next_viewer_phase(&mut viewer).await, "starting_desktop");
     let seen = viewer.next().await.unwrap().unwrap();
     assert_eq!(seen, Message::Binary(vec![1, 2, 3].into()));
 
@@ -309,6 +312,77 @@ async fn a_worker_backed_hosted_computer_declares_a_screen() {
     drop(worker);
     drop(viewer);
 
+    socket.close(None).await.unwrap();
+    supervisor_task.abort();
+    running.shutdown().await;
+}
+
+// A worker-backed watch names the startup stage it waits in: waking while the
+// worker's channel is down, then starting the desktop once the channel carries
+// the screen request. The request follows the connected channel, and a picture
+// follows both phases.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_worker_watch_reports_its_phases_before_the_picture() {
+    let (_dir, running, invite, tokens, supervisor_task) = worker_running().await;
+    let (mut socket, owner) = admin(&running, &invite).await;
+    let (bot, _chat, computer) = hosted_bot(&mut socket).await;
+
+    // The watch is accepted while the worker sleeps; waking it is the phase.
+    let mut viewer = open_viewer(&running, bot, &owner).await;
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(5), next_viewer_phase(&mut viewer))
+            .await
+            .expect("the watch announces that it wakes the Computer"),
+        "waking"
+    );
+
+    // The channel connects, and the Space asks it for the screen.
+    let mut worker = connect_worker_with_screen(&running, &tokens, computer, Some(true)).await;
+    let asked = tokio::time::timeout(Duration::from_secs(5), next_host_frame(&mut worker))
+        .await
+        .expect("the screen request follows the connected channel");
+    let (session, asked_bot) = match asked {
+        HostFrame::ScreenOpen { session, bot } => (session, bot),
+        other => panic!("expected a screen request, got {other:?}"),
+    };
+    assert_eq!(asked_bot, bot.to_string());
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(5), next_viewer_phase(&mut viewer))
+            .await
+            .expect("the viewer is told that the desktop is starting"),
+        "starting_desktop"
+    );
+
+    // The picture is relayed only after both phases.
+    let mut worker_request = format!(
+        "ws://{}/api/computer/screen?session={session}",
+        running.addr
+    )
+    .into_client_request()
+    .unwrap();
+    worker_request.headers_mut().insert(
+        "authorization",
+        format!("Bearer {}", worker_token(&tokens, computer))
+            .parse()
+            .unwrap(),
+    );
+    let (mut picture, _) = tokio_tungstenite::connect_async(worker_request)
+        .await
+        .unwrap();
+    picture
+        .send(Message::Binary(vec![7, 8, 9].into()))
+        .await
+        .unwrap();
+    let seen = tokio::time::timeout(Duration::from_secs(5), viewer.next())
+        .await
+        .expect("the picture follows the phases")
+        .unwrap()
+        .unwrap();
+    assert_eq!(seen, Message::Binary(vec![7, 8, 9].into()));
+
+    picture.close(None).await.ok();
+    worker.close(None).await.ok();
+    viewer.close(None).await.ok();
     socket.close(None).await.unwrap();
     supervisor_task.abort();
     running.shutdown().await;
@@ -763,17 +837,57 @@ async fn a_screen_needs_a_signed_in_owner_and_an_online_computer() {
     let (mut offline, _) = tokio_tungstenite::connect_async(request)
         .await
         .expect("a watch is accepted while the Computer wakes");
-    // The watch waits for the Computer instead of refusing it: the socket stays
+    // The watch names the wait before any picture: it is waking the worker.
+    let phase = tokio::time::timeout(Duration::from_secs(5), next_viewer_phase(&mut offline))
+        .await
+        .expect("the watch announces that it wakes the Computer");
+    assert_eq!(phase, "waking");
+    // Then it waits for the Computer instead of refusing it: the socket stays
     // open, which is what lets a sleeping worker be woken by this demand.
     assert!(
         tokio::time::timeout(std::time::Duration::from_millis(600), offline.next())
             .await
             .is_err(),
-        "the watch waits for the Computer"
+        "no picture arrives while the Computer is offline"
     );
     offline.close(None).await.unwrap();
 
     finish_worker(&mut socket, device, provider_task, supervisor_task, running).await;
+}
+
+// A watch waiting for a sleeping Computer must not hold the Space through its
+// 30s attach limit: stopping the Space ends the wait with the answer it has.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stopping_space_ends_a_watch_waiting_for_its_computer() {
+    let (_dir, running, invite, _tokens, supervisor_task) = worker_running().await;
+    let (mut socket, owner) = admin(&running, &invite).await;
+    let (bot, _chat, _computer) = hosted_bot(&mut socket).await;
+
+    // The watch is accepted and waits for a channel that never connects.
+    let mut viewer = open_viewer(&running, bot, &owner).await;
+    let phase = tokio::time::timeout(Duration::from_secs(5), next_viewer_phase(&mut viewer))
+        .await
+        .expect("the watch announces that it wakes the Computer");
+    assert_eq!(phase, "waking");
+
+    running.shutdown().await;
+
+    // The stop ends the wait with the reason it has instead of the attach
+    // limit, and the Space's side of the connection ends.
+    let told = tokio::time::timeout(Duration::from_secs(5), next_viewer_text(&mut viewer))
+        .await
+        .expect("the stopping Space answers the watch");
+    assert_eq!(told["code"], "offline");
+    let ended = tokio::time::timeout(Duration::from_secs(5), viewer.next())
+        .await
+        .expect("the watch ends with the Space");
+    assert!(
+        matches!(ended, None | Some(Ok(Message::Close(_))) | Some(Err(_))),
+        "the watch ends with the Space, got {ended:?}"
+    );
+
+    socket.close(None).await.ok();
+    supervisor_task.abort();
 }
 
 // A Computer whose bounded queue is full cannot take a new watch: the viewer

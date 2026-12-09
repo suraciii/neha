@@ -10,27 +10,52 @@
 //! inside the Workspace, so a sign-in survives the run, the desktop's stop, and
 //! the container's restart.
 
+// A Hosted desktop does not run on Windows: the Xvnc path there is compiled
+// only so the crate and its channel types stay cross-platform.
+#![cfg_attr(windows, allow(dead_code))]
+
 use std::collections::HashMap;
-use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Mutex;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use tokio::process::{Child, Command};
 
-/// How long a desktop gets to answer on its VNC port by default.
+/// How long a desktop gets to answer on its VNC socket by default.
 const READY_LIMIT: Duration = Duration::from_secs(20);
-/// How often the wait for a starting desktop looks at its VNC port.
-const READY_INTERVAL: Duration = Duration::from_millis(100);
-/// How long a browser gets to prove it stays up.
-const BROWSER_SETTLE: Duration = Duration::from_millis(400);
+/// How soon the wait for a starting desktop first looks at its VNC socket.
+///
+/// Xvnc answers measured in single-digit milliseconds, so the first look is
+/// early; a slower machine backs off instead of asking at a fixed slow rate.
+const READY_POLL_START: Duration = Duration::from_millis(10);
+/// The longest the wait for a starting desktop sleeps between looks.
+const READY_POLL_CAP: Duration = Duration::from_millis(50);
+/// How often the browser check looks for a mapped window.
+const BROWSER_POLL: Duration = Duration::from_millis(20);
+/// How long a browser gets to map a window before the desktop is served anyway.
+///
+/// A real browser maps its window in about half a second, and the desktop is
+/// served as soon as it does. Waiting the full window is what a browser that
+/// cannot map (no display session, a crashed renderer) costs, and this bound
+/// is measured against that: 1200ms added most of a second to every start on
+/// a worker whose browser stayed unmapped, while 600ms still lets a healthy
+/// browser prove itself before the first picture.
+const BROWSER_WINDOW_LIMIT: Duration = Duration::from_millis(600);
+/// How long a browser must stay up when there is no X server to ask.
+///
+/// Unit tests run desktop programs as scripts with no display; a short
+/// confirmation replaces the window check there instead of waiting for a
+/// window that can never appear.
+const BROWSER_LIVENESS: Duration = Duration::from_millis(75);
 /// The only environment a desktop's programs see.
 const DESKTOP_PATH: &str = "/usr/local/bin:/usr/bin:/bin";
 /// The displays one Computer hands out by default.
 const DISPLAYS: std::ops::RangeInclusive<u16> = 10..=99;
-/// The VNC port offset from a display number, as X does it.
-const VNC_PORT_BASE: u16 = 5900;
+/// What a Hosted desktop reports where this platform cannot run one.
+#[cfg(windows)]
+const UNSUPPORTED: &str = "this platform cannot run a Hosted desktop";
 
 /// The programs and size a desktop starts with.
 #[derive(Clone, Debug)]
@@ -93,24 +118,42 @@ impl DesktopSettings {
 }
 
 /// Where a desktop's frame stream is reached.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScreenAddress {
     /// The X display number the desktop runs on.
     pub display: u16,
-    /// The loopback address of its VNC server.
-    pub vnc: SocketAddr,
+    /// The private Unix socket its VNC server listens on.
+    pub vnc_socket: PathBuf,
 }
 
 impl ScreenAddress {
-    /// Returns the address for a display number on this machine's loopback.
+    /// Returns the address for a display number on this machine.
     #[must_use]
     pub fn of(display: u16) -> Self {
         Self {
             display,
-            vnc: SocketAddr::from((Ipv4Addr::LOCALHOST, VNC_PORT_BASE + display)),
+            vnc_socket: vnc_socket_path(display),
         }
     }
 }
+
+/// The private RFB socket of one display.
+///
+/// The path names the display so a start, a display probe, and a cleanup can
+/// all derive it from the number alone.
+fn vnc_socket_path(display: u16) -> PathBuf {
+    PathBuf::from(format!("/tmp/neha-vnc-{display}.sock"))
+}
+
+/// The byte stream a viewer receives for one desktop.
+///
+/// A Hosted desktop serves RFB on a private Unix socket, so nothing it sends
+/// crosses a network port. Windows cannot run a Hosted desktop; the placeholder
+/// keeps the channel's `Stream` associated type total.
+#[cfg(unix)]
+pub type DesktopStream = tokio::net::UnixStream;
+#[cfg(windows)]
+pub type DesktopStream = tokio::net::TcpStream;
 
 /// Why a desktop could not be served.
 #[derive(Debug, thiserror::Error)]
@@ -126,8 +169,11 @@ pub enum ScreenError {
     Bot(String),
 }
 
-/// Decides whether a starting desktop's VNC port answers for it.
-type ReadyProbe = std::sync::Arc<dyn Fn(u32, SocketAddr) -> bool + Send + Sync>;
+/// Decides whether a starting desktop's VNC socket answers for it.
+///
+/// The real check is [`desktop_ready`]; a unit test injects its own answer so
+/// the desktop lifecycle needs no X server.
+type ReadyProbe = std::sync::Arc<dyn Fn(u32, &ScreenAddress) -> bool + Send + Sync>;
 
 /// One Bot's desktop.
 struct Desktop {
@@ -155,8 +201,10 @@ pub struct Desktops {
     /// Set once the channel that owns these desktops is over: nothing may be
     /// started afterwards.
     closed: std::sync::atomic::AtomicBool,
-    /// Whether a port answers as the desktop's own server.
-    ready: ReadyProbe,
+    /// Whether a socket answers as the desktop's own server.
+    ///
+    /// `None` uses the real peer-credential check; a unit test replaces it.
+    ready_override: Option<ReadyProbe>,
 }
 
 impl Desktops {
@@ -169,7 +217,7 @@ impl Desktops {
             inner: Mutex::new(HashMap::new()),
             starting: tokio::sync::Mutex::new(()),
             closed: std::sync::atomic::AtomicBool::new(false),
-            ready: std::sync::Arc::new(owns_listener),
+            ready_override: None,
         }
     }
 
@@ -187,7 +235,7 @@ impl Desktops {
         ready: ReadyProbe,
     ) -> Self {
         let mut manager = Self::new(root, settings);
-        manager.ready = ready;
+        manager.ready_override = Some(ready);
         manager
     }
 
@@ -197,8 +245,6 @@ impl Desktops {
     /// second caller for the same Bot waits for the same start. A manager that
     /// was shut down starts nothing: the channel that owned it is over.
     pub async fn ensure(&self, bot: &str) -> Result<ScreenAddress, ScreenError> {
-        use std::sync::atomic::Ordering;
-
         if !one_component(bot) {
             return Err(ScreenError::Bot(bot.to_owned()));
         }
@@ -207,27 +253,37 @@ impl Desktops {
                 "this Computer stopped serving screens".to_owned(),
             ));
         }
+        #[cfg(unix)]
+        return self.ensure_started(bot).await;
+        // A Hosted desktop needs Xvnc and its private Unix socket, which
+        // Windows does not run; it fails closed instead of starting one.
+        #[cfg(windows)]
+        Err(ScreenError::Unavailable(UNSUPPORTED.to_owned()))
+    }
+
+    /// Starts or returns one Bot's desktop on a platform that can run Xvnc.
+    #[cfg(unix)]
+    async fn ensure_started(&self, bot: &str) -> Result<ScreenAddress, ScreenError> {
         // Two viewers of one Bot wait for the same start instead of racing to
         // start two desktops for it.
         let _one_start = self.starting.lock().await;
         // A desktop whose X server is gone serves nobody: its display may now
         // belong to another process, so it is replaced instead of cached.
-        let stale = {
+        let cached = {
             let inner = self
                 .inner
                 .lock()
                 .expect("the desktop table is not poisoned");
             inner
                 .get(bot)
-                .map(|desktop| desktop.address)
-                .filter(|address| {
-                    let pid = inner.get(bot).map(|desktop| desktop.x_pid);
-                    pid.is_none_or(|pid| !(self.ready)(pid, address.vnc))
-                })
+                .map(|desktop| (desktop.address.clone(), desktop.x_pid))
         };
-        if let Some(stale) = stale {
+        let stale = match cached {
+            Some((address, pid)) => !self.ready(pid, &address).await,
+            None => false,
+        };
+        if stale {
             self.stop(bot).await;
-            let _ = stale;
         } else if let Some(address) = self.address(bot) {
             // A desktop keeps its display while its X server answers. The
             // window manager or the browser may have quit under it (OOM, a
@@ -256,10 +312,10 @@ impl Desktops {
             .await
             .map_err(|error| ScreenError::Starting(format!("{}: {error}", folder.display())))?;
         let address = ScreenAddress::of(display);
-        let (server, manager, browser, x_pid) = match self.spawn(bot, &folder, address).await {
+        let (server, manager, browser, x_pid) = match self.spawn(bot, &folder, &address).await {
             Ok(started) => started,
             Err(error) => {
-                clean_display(display);
+                clean_display(display).await;
                 return Err(error);
             }
         };
@@ -279,7 +335,7 @@ impl Desktops {
         inner.insert(
             bot.to_owned(),
             Desktop {
-                address,
+                address: address.clone(),
                 server,
                 manager,
                 browser,
@@ -287,6 +343,19 @@ impl Desktops {
             },
         );
         Ok(address)
+    }
+
+    /// Returns whether a socket belongs to the X server this Computer started.
+    ///
+    /// The real rule connects to the display's private socket and asks the
+    /// kernel who accepted: `SO_PEERCRED` names the peer's process at connect
+    /// time, so a display left by an earlier channel cannot answer for this
+    /// one. A unit test supplies its own answer.
+    async fn ready(&self, pid: u32, address: &ScreenAddress) -> bool {
+        match &self.ready_override {
+            Some(probe) => probe(pid, address),
+            None => desktop_ready(pid, address).await,
+        }
     }
 
     /// Replaces a desktop's window manager or browser that quit.
@@ -345,11 +414,13 @@ impl Desktops {
         Ok(())
     }
 
-    /// Returns the first display whose number is free and whose port is quiet.
+    /// Returns the first display whose number is free.
     ///
-    /// A port that already answers belongs to a desktop this manager does not
-    /// hold: a display left by an earlier channel. Serving it would show
-    /// another Bot's screen, so that display is skipped.
+    /// A display whose lock names a live process, or whose RFB socket already
+    /// answers, belongs to a server this manager does not hold: a desktop left
+    /// by an earlier channel. Serving it would show another Bot's screen, so
+    /// that display is skipped. A socket file no server answers on is stale,
+    /// and is removed so a crashed run cannot make its display unusable.
     async fn free_display(&self) -> Result<u16, ScreenError> {
         let taken = {
             let inner = self
@@ -365,10 +436,7 @@ impl Desktops {
             if taken.contains(&display) {
                 continue;
             }
-            if tokio::net::TcpStream::connect(ScreenAddress::of(display).vnc)
-                .await
-                .is_ok()
-            {
+            if !claim_display(&display_files(display)).await {
                 continue;
             }
             return Ok(display);
@@ -383,13 +451,11 @@ impl Desktops {
     /// The stream is opened here, not by the caller: the manager checks that
     /// the endpoint belongs to the X server it started *while its own
     /// connection to it is open*, so a later reconnect cannot land on another
-    /// process that took the port in between.
-    pub async fn attach(
-        &self,
-        bot: &str,
-    ) -> Result<(ScreenAddress, tokio::net::TcpStream), ScreenError> {
+    /// process that took the socket in between.
+    #[cfg(unix)]
+    pub async fn attach(&self, bot: &str) -> Result<(ScreenAddress, DesktopStream), ScreenError> {
         let address = self.ensure(bot).await?;
-        let stream = tokio::net::TcpStream::connect(address.vnc)
+        let stream = tokio::net::UnixStream::connect(&address.vnc_socket)
             .await
             .map_err(|error| {
                 ScreenError::Starting(format!("the screen did not answer: {error}"))
@@ -405,19 +471,19 @@ impl Desktops {
                 .expect("the desktop table is not poisoned");
             inner.get(bot).map(|desktop| desktop.x_pid)
         };
-        let peer = stream
-            .peer_addr()
-            .map_err(|error| ScreenError::Starting(format!("the screen is unusable: {error}")))?;
-        let verified = owner.is_some_and(|pid| (self.ready)(pid, peer));
+        let verified = owner.is_some_and(|pid| stream_is_from(pid, &stream));
         if !verified {
             return Err(ScreenError::Starting(
                 "the screen is no longer this Computer's".to_owned(),
             ));
         }
-        stream
-            .set_nodelay(true)
-            .map_err(|error| ScreenError::Starting(format!("the screen is unusable: {error}")))?;
         Ok((address, stream))
+    }
+
+    /// A Hosted desktop needs Xvnc, which Windows does not run.
+    #[cfg(windows)]
+    pub async fn attach(&self, _bot: &str) -> Result<(ScreenAddress, DesktopStream), ScreenError> {
+        Err(ScreenError::Unavailable(UNSUPPORTED.to_owned()))
     }
 
     /// Returns the display a Bot's desktop is on, starting it when it is not
@@ -436,7 +502,21 @@ impl Desktops {
             .lock()
             .expect("the desktop table is not poisoned")
             .get(bot)
-            .map(|desktop| desktop.address)
+            .map(|desktop| desktop.address.clone())
+    }
+
+    /// Returns the Bots whose desktops are running now, without starting any.
+    ///
+    /// The channel that owns this manager decides how many it keeps; this is
+    /// the count and the candidate set it needs, and it holds no policy.
+    #[must_use]
+    pub fn running_bots(&self) -> Vec<String> {
+        self.inner
+            .lock()
+            .expect("the desktop table is not poisoned")
+            .keys()
+            .cloned()
+            .collect()
     }
 
     /// Returns the X server's and the browser's process ids, for a test.
@@ -454,6 +534,23 @@ impl Desktops {
             })
     }
 
+    /// Returns the X server's, the manager's, and the browser's process ids,
+    /// for a test.
+    #[cfg(test)]
+    fn group_pids(&self, bot: &str) -> Option<[u32; 3]> {
+        self.inner
+            .lock()
+            .expect("the desktop table is not poisoned")
+            .get(bot)
+            .map(|desktop| {
+                [
+                    desktop.server.id().unwrap_or_default(),
+                    desktop.manager.id().unwrap_or_default(),
+                    desktop.browser.id().unwrap_or_default(),
+                ]
+            })
+    }
+
     /// Stops a Bot's desktop and everything it started.
     pub async fn stop(&self, bot: &str) {
         let desktop = self
@@ -463,8 +560,13 @@ impl Desktops {
             .remove(bot);
         if let Some(desktop) = desktop {
             let display = desktop.address.display;
+            // The desktop is already out of the table, so a cancelled stop (an
+            // eviction dropped inside an action) must still kill its groups:
+            // otherwise Xvnc, openbox, and Chromium outlive the bound by name.
+            let mut guard = StopGuard::watch(&desktop);
             end(vec![desktop.server, desktop.manager, desktop.browser]).await;
-            clean_display(display);
+            guard.disarm();
+            clean_display(display).await;
         }
     }
 
@@ -489,10 +591,26 @@ impl Desktops {
             .drain()
             .map(|(_, desktop)| desktop)
             .collect();
-        for desktop in desktops {
-            let display = desktop.address.display;
-            end(vec![desktop.server, desktop.manager, desktop.browser]).await;
-            clean_display(display);
+        // Every drained desktop is guarded before the first await: a cancelled
+        // shutdown must still kill the groups of the desktops the loop has not
+        // reached yet, not only the one it is tearing down now.
+        let guarded: Vec<(u16, StopGuard, Child, Child, Child)> = desktops
+            .into_iter()
+            .map(|desktop| {
+                let guard = StopGuard::watch(&desktop);
+                (
+                    desktop.address.display,
+                    guard,
+                    desktop.server,
+                    desktop.manager,
+                    desktop.browser,
+                )
+            })
+            .collect();
+        for (display, mut guard, server, manager, browser) in guarded {
+            end(vec![server, manager, browser]).await;
+            guard.disarm();
+            clean_display(display).await;
         }
     }
 
@@ -505,7 +623,7 @@ impl Desktops {
         &self,
         bot: &str,
         folder: &Path,
-        address: ScreenAddress,
+        address: &ScreenAddress,
     ) -> Result<(Child, Child, Child, u32), ScreenError> {
         let display = format!(":{}", address.display);
         let mut server = Command::new(&self.settings.server);
@@ -515,9 +633,14 @@ impl Desktops {
             .arg(&display)
             .args(["-geometry", &self.settings.geometry])
             .args(["-depth", "24"])
-            .args(["-rfbport", &address.vnc.port().to_string()])
+            // The desktop serves RFB on a private Unix socket instead of a
+            // network port. `-rfbport -1` keeps the TCP listener shut, and the
+            // mode lets only this user's process connect.
+            .args(["-rfbport", "-1"])
+            .arg("-rfbunixpath")
+            .arg(&address.vnc_socket)
+            .args(["-rfbunixmode", "0600"])
             .args(["-SecurityTypes", "None"])
-            .arg("-localhost")
             .arg("-AlwaysShared")
             // The desktop serves pictures only. A client cannot type or point
             // through it, which is what keeps control in one place.
@@ -537,14 +660,9 @@ impl Desktops {
         let x_pid = x_server.id().unwrap_or_default();
         // A desktop's clients wait for their X server: a window manager that
         // starts before it retries, and a browser may simply quit. Readiness
-        // is the X server this Computer started binding its own port.
-        if let Err(error) = wait_ready(
-            address.vnc,
-            self.settings.ready_limit,
-            &mut x_server,
-            &self.ready,
-        )
-        .await
+        // is the X server this Computer started binding its own socket.
+        if let Err(error) =
+            wait_ready(address, self.settings.ready_limit, &mut x_server, self).await
         {
             end(vec![x_server]).await;
             return Err(error);
@@ -582,26 +700,61 @@ impl Desktops {
             }
         };
         // A browser that starts and quits leaves a desktop with nothing on it;
-        // say so instead of serving an empty screen.
-        tokio::time::sleep(BROWSER_SETTLE).await;
-        match browser.try_wait() {
-            Ok(Some(status)) => {
-                end(vec![x_server, manager, browser]).await;
-                Err(ScreenError::Starting(format!(
-                    "the browser exited at once ({status})"
-                )))
-            }
-            Ok(None) => {
+        // say so instead of serving an empty screen. A browser that maps its
+        // first window is served at once, and one that is simply slow is served
+        // after a bounded wait: a screenshot waits for the window itself.
+        match settle_browser(&display, &mut browser).await {
+            Ok(()) => {
                 guard.disarm();
                 Ok((x_server, manager, browser, x_pid))
             }
             Err(error) => {
                 end(vec![x_server, manager, browser]).await;
-                Err(ScreenError::Starting(format!(
-                    "the browser could not be watched: {error}"
-                )))
+                Err(error)
             }
         }
+    }
+}
+
+/// Waits briefly for a started browser to stay up and show its window.
+///
+/// The check returns as soon as a mapped window exists, which is what keeps a
+/// viewer from being handed an empty screen. A machine with no X server (a unit
+/// test's stand-in scripts) confirms the browser is still running instead.
+async fn settle_browser(display: &str, browser: &mut Child) -> Result<(), ScreenError> {
+    let started = std::time::Instant::now();
+    let mut unreachable_since: Option<std::time::Instant> = None;
+    loop {
+        match browser.try_wait() {
+            Ok(Some(status)) => {
+                return Err(ScreenError::Starting(format!(
+                    "the browser exited at once ({status})"
+                )));
+            }
+            Ok(None) => {}
+            Err(error) => {
+                return Err(ScreenError::Starting(format!(
+                    "the browser could not be watched: {error}"
+                )));
+            }
+        }
+        match crate::screen_driver::has_mapped_window_on(display) {
+            Ok(true) => return Ok(()),
+            Ok(false) => unreachable_since = None,
+            // No X server answers: a unit test's stand-in desktop cannot show a
+            // window. Real X servers answer here within milliseconds, so this
+            // only bounds a machine whose display never became reachable.
+            Err(_) => {
+                let since = *unreachable_since.get_or_insert_with(std::time::Instant::now);
+                if since.elapsed() >= BROWSER_LIVENESS {
+                    return Ok(());
+                }
+            }
+        }
+        if started.elapsed() >= BROWSER_WINDOW_LIMIT {
+            return Ok(());
+        }
+        tokio::time::sleep(BROWSER_POLL).await;
     }
 }
 
@@ -646,6 +799,53 @@ impl Drop for StartGuard {
             unsafe {
                 libc::kill(-(*pid as i32), libc::SIGKILL);
             }
+        }
+    }
+}
+
+/// Owns a removed desktop's process groups until its teardown has finished.
+///
+/// `stop` takes the desktop out of the table before it awaits the graceful
+/// shutdown, so a cancelled caller (an eviction dropped inside a screen action)
+/// would otherwise drop the child handles and leave Xvnc, openbox, and Chromium
+/// running outside both the table and the capacity bound. An armed guard kills
+/// the three groups synchronously when it is dropped; a completed teardown
+/// disarms it first.
+struct StopGuard {
+    pids: Vec<u32>,
+    armed: bool,
+}
+
+impl StopGuard {
+    /// Copies the process groups of one stopped desktop's programs.
+    fn watch(desktop: &Desktop) -> Self {
+        Self {
+            pids: [&desktop.server, &desktop.manager, &desktop.browser]
+                .into_iter()
+                .filter_map(Child::id)
+                .collect(),
+            armed: true,
+        }
+    }
+
+    /// The graceful teardown finished: the groups are already gone.
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for StopGuard {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        for pid in &self.pids {
+            #[cfg(unix)]
+            unsafe {
+                libc::kill(-(*pid as i32), libc::SIGKILL);
+            }
+            #[cfg(not(unix))]
+            let _ = pid;
         }
     }
 }
@@ -752,17 +952,21 @@ fn start(mut process: Command, what: &str) -> Result<Child, ScreenError> {
     unreachable!("the loop returns on every path")
 }
 
-/// Waits until a desktop's VNC server answers, then drops the probe.
+/// Waits until a desktop's VNC server answers.
+///
+/// The wait starts early and backs off: Xvnc answers in milliseconds, so a
+/// fine-grained first look serves the screen sooner than a fixed slow poll.
 async fn wait_ready(
-    vnc: SocketAddr,
+    address: &ScreenAddress,
     limit: Duration,
     server: &mut Child,
-    ready: &ReadyProbe,
+    desktops: &Desktops,
 ) -> Result<(), ScreenError> {
     let started = std::time::Instant::now();
+    let mut wait = READY_POLL_START;
     loop {
         // A server that exited cannot have answered. Polling it here is what
-        // makes an occupied port fail instead of serving a desktop this
+        // makes an occupied display fail instead of serving a desktop this
         // Computer does not own.
         match server.try_wait() {
             Ok(Some(status)) => {
@@ -777,128 +981,169 @@ async fn wait_ready(
             }
             Ok(None) => {}
         }
-        // The port answers only when the socket belongs to this X server. A
-        // display left by an earlier channel answers too, and serving it would
-        // show another Bot's screen.
+        // The socket answers only when the peer that accepted it is this X
+        // server. A display left by an earlier channel answers too, and serving
+        // it would show another Bot's screen.
         if let Some(pid) = server.id()
-            && ready(pid, vnc)
+            && desktops.ready(pid, address).await
         {
             return Ok(());
         }
         if started.elapsed() > limit {
             return Err(ScreenError::Starting(format!(
-                "it did not answer on {vnc} within {:?}",
+                "it did not answer on {} within {:?}",
+                address.vnc_socket.display(),
                 limit
             )));
         }
-        tokio::time::sleep(READY_INTERVAL).await;
+        tokio::time::sleep(wait).await;
+        wait = (wait * 2).min(READY_POLL_CAP);
     }
 }
 
-/// Whether a process holds the listening socket on `vnc`.
+/// Whether a socket at `address` answers as the process with `pid` does.
 ///
-/// The kernel knows which socket inode belongs to a listening port and which
-/// file descriptors a process holds, so this asks both instead of trusting
-/// that a port which answers belongs to the server just started.
-#[cfg(target_os = "linux")]
-fn owns_listener(pid: u32, peer: SocketAddr) -> bool {
-    let inodes = listener_inodes(peer);
-    if inodes.is_empty() {
-        return false;
-    }
-    let Ok(entries) = std::fs::read_dir(format!("/proc/{pid}/fd")) else {
+/// `SO_PEERCRED` (through tokio's `peer_cred`) names the accepting process at
+/// connect time in one syscall, which replaces both a `/proc` walk and any
+/// trust that a port which answers belongs to the server just started.
+#[cfg(unix)]
+async fn desktop_ready(pid: u32, address: &ScreenAddress) -> bool {
+    let Ok(stream) = tokio::net::UnixStream::connect(&address.vnc_socket).await else {
         return false;
     };
-    entries.flatten().any(|entry| {
-        let Ok(target) = std::fs::read_link(entry.path()) else {
-            return false;
-        };
-        let text = target.to_string_lossy();
-        text.strip_prefix("socket:[")
-            .and_then(|rest| rest.strip_suffix(']'))
-            .and_then(|inode| inode.parse::<u64>().ok())
-            .is_some_and(|inode| inodes.contains(&inode))
-    })
+    stream_is_from(pid, &stream)
 }
 
-/// Returns the socket inodes that listen on a port.
-#[cfg(target_os = "linux")]
-fn listener_inodes(peer: SocketAddr) -> Vec<u64> {
-    let mut inodes = Vec::new();
-    // Only the table of the connection's own family is read, and only a
-    // listener bound to the address the connection reached counts.
-    let table = if peer.is_ipv6() {
-        "/proc/net/tcp6"
-    } else {
-        "/proc/net/tcp"
-    };
-    let Ok(text) = std::fs::read_to_string(table) else {
-        return inodes;
-    };
-    for line in text.lines().skip(1) {
-        let columns: Vec<&str> = line.split_whitespace().collect();
-        // local_address is `ADDR:PORT` in hex, and state 0A is LISTEN.
-        let (Some(address), Some(state), Some(inode)) =
-            (columns.get(1), columns.get(3), columns.get(9))
-        else {
-            continue;
-        };
-        if *state != "0A" {
-            continue;
-        }
-        let Some((address_hex, port_hex)) = address.rsplit_once(':') else {
-            continue;
-        };
-        if u16::from_str_radix(port_hex, 16) != Ok(peer.port()) {
-            continue;
-        }
-        if decode_address(address_hex, peer) != Some(peer.ip()) {
-            continue;
-        }
-        if let Ok(inode) = inode.parse::<u64>() {
-            inodes.push(inode);
-        }
-    }
-    inodes
+/// A platform without a Hosted desktop has no socket to answer.
+#[cfg(windows)]
+async fn desktop_ready(_pid: u32, _address: &ScreenAddress) -> bool {
+    false
 }
 
-/// Decodes one `/proc/net/tcp{,6}` address and returns it in the shape of the
-/// connection's own family, so a port shared by another family never matches.
-#[cfg(target_os = "linux")]
-fn decode_address(address_hex: &str, peer: SocketAddr) -> Option<std::net::IpAddr> {
-    let bytes = address_hex.as_bytes();
-    if peer.is_ipv4() {
-        // 8 hex digits, the address in network order, reversed per word.
-        if bytes.len() != 8 {
-            return None;
-        }
-        let word = |index: usize| -> Option<u32> {
-            u32::from_str_radix(std::str::from_utf8(&bytes[index..index + 8]).ok()?, 16).ok()
-        };
-        let raw = word(0)?;
-        let octets = raw.to_le_bytes();
-        Some(std::net::IpAddr::V4(std::net::Ipv4Addr::from(octets)))
-    } else {
-        // 32 hex digits in four 32-bit words; the last two words are the
-        // address in network order.
-        if bytes.len() != 32 {
-            return None;
-        }
-        let mut octets = [0u8; 16];
-        for (word, chunk) in octets.chunks_mut(4).enumerate() {
-            let text = std::str::from_utf8(&bytes[word * 8..word * 8 + 8]).ok()?;
-            let value = u32::from_str_radix(text, 16).ok()?;
-            chunk.copy_from_slice(&value.to_le_bytes());
-        }
-        Some(std::net::IpAddr::V6(std::net::Ipv6Addr::from(octets)))
+/// Whether an open desktop stream was accepted by the process with `pid`.
+#[cfg(unix)]
+fn stream_is_from(pid: u32, stream: &tokio::net::UnixStream) -> bool {
+    stream
+        .peer_cred()
+        .is_ok_and(|cred| cred.pid() == Some(pid as i32))
+}
+
+/// The files one display number owns on this machine.
+struct DisplayFiles {
+    /// The X server's lock; its pid names the live server.
+    lock: PathBuf,
+    /// The X server's own Unix socket, where a platform provides one.
+    x11: PathBuf,
+    /// This Computer's private RFB socket.
+    vnc: PathBuf,
+}
+
+/// Returns the files one display number owns.
+fn display_files(display: u16) -> DisplayFiles {
+    DisplayFiles {
+        lock: PathBuf::from(format!("/tmp/.X{display}-lock")),
+        x11: PathBuf::from(format!("/tmp/.X11-unix/X{display}")),
+        vnc: vnc_socket_path(display),
     }
 }
 
-/// A machine without `/proc` cannot prove who owns a port, so a desktop there
-/// trusts the readiness of the programs it started.
-#[cfg(not(target_os = "linux"))]
-fn owns_listener(_pid: u32, vnc: SocketAddr) -> bool {
-    std::net::TcpStream::connect_timeout(&vnc, Duration::from_millis(200)).is_ok()
+/// Whether a display's lock file names a process that is still running.
+///
+/// A lock being written by a starting server is treated as held; a lock whose
+/// process is gone is left to Xvnc, which removes stale locks itself.
+fn lock_is_held(lock: &Path) -> bool {
+    match std::fs::read_to_string(lock) {
+        Ok(contents) => match contents.trim().parse::<i32>() {
+            Ok(pid) => process_is_alive(pid),
+            // A lock that is present but not yet a pid belongs to a server
+            // that is still starting: skip the display rather than steal it.
+            Err(_) => true,
+        },
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        // A lock this process cannot read cannot prove the display is free.
+        Err(_) => true,
+    }
+}
+
+/// What connecting to a display's socket proved.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SocketProbe {
+    /// A server accepted the connection.
+    Answers,
+    /// The error proves that nothing listens there any more.
+    Absent,
+    /// The connect failed for a reason that proves nothing; fail closed.
+    Unknown,
+}
+
+/// Probes one Unix socket without treating an unexplained error as stale.
+///
+/// Only a missing path or a refused connection proves that no server can be
+/// listening; any other error (for example `EAGAIN` or `EIO`) means the display
+/// may still be held, so its files must never be removed.
+async fn probe_socket(path: &Path) -> SocketProbe {
+    #[cfg(unix)]
+    {
+        match tokio::net::UnixStream::connect(path).await {
+            Ok(_) => SocketProbe::Answers,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
+                ) =>
+            {
+                SocketProbe::Absent
+            }
+            Err(_) => SocketProbe::Unknown,
+        }
+    }
+    #[cfg(windows)]
+    {
+        let _ = path;
+        SocketProbe::Absent
+    }
+}
+
+/// Whether a process id names a live process this machine can see.
+#[cfg(unix)]
+fn process_is_alive(pid: i32) -> bool {
+    if pid <= 0 {
+        return false;
+    }
+    if unsafe { libc::kill(pid, 0) } == 0 {
+        return true;
+    }
+    // A process owned by another user answers EPERM, which still means it
+    // exists.
+    std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+
+/// A platform without Unix processes has no live X server to find.
+#[cfg(windows)]
+fn process_is_alive(_pid: i32) -> bool {
+    false
+}
+
+/// Claims one display, removing an RFB socket proven to be stale.
+///
+/// A live lock, an answering X11 or RFB socket, or any unexplained connect
+/// failure means the display belongs to somebody else (or cannot be proven
+/// free). Only a missing or refused RFB socket is stale; that file would make
+/// the next Xvnc fail to bind, so it is removed here.
+async fn claim_display(files: &DisplayFiles) -> bool {
+    if lock_is_held(&files.lock) {
+        return false;
+    }
+    if probe_socket(&files.x11).await != SocketProbe::Absent {
+        return false;
+    }
+    match probe_socket(&files.vnc).await {
+        SocketProbe::Answers | SocketProbe::Unknown => false,
+        SocketProbe::Absent => {
+            let _ = std::fs::remove_file(&files.vnc);
+            true
+        }
+    }
 }
 
 /// Ends a desktop's programs and everything in their process groups.
@@ -960,10 +1205,27 @@ async fn end(mut children: Vec<Child>) {
     }
 }
 
-/// Removes the display files a stopped X server may leave behind.
-fn clean_display(display: u16) {
-    let _ = std::fs::remove_file(format!("/tmp/.X{display}-lock"));
-    let _ = std::fs::remove_file(format!("/tmp/.X11-unix/X{display}"));
+/// Removes the display files a stopped X server left behind.
+async fn clean_display(display: u16) {
+    clean_display_files(&display_files(display)).await;
+}
+
+/// Removes one display's files after a stop, but never a live server's.
+///
+/// A lock naming a live pid, an answering socket, or any connect failure that
+/// proves nothing leaves every path alone: deleting a live endpoint would let
+/// the next desktop bind a display another server still owns, or unlink the
+/// lock it programmed.
+async fn clean_display_files(files: &DisplayFiles) {
+    if lock_is_held(&files.lock)
+        || probe_socket(&files.x11).await != SocketProbe::Absent
+        || probe_socket(&files.vnc).await != SocketProbe::Absent
+    {
+        return;
+    }
+    for path in [&files.lock, &files.x11, &files.vnc] {
+        let _ = std::fs::remove_file(path);
+    }
 }
 
 /// Whether a name is one path component a directory can be made from.
@@ -992,7 +1254,7 @@ mod tests {
             browser: script.to_owned(),
             geometry: "640x480".to_owned(),
             frame_rate: 5,
-            displays: 90..=90,
+            displays: 40..=40,
             ready_limit: Duration::from_millis(300),
         }
     }
@@ -1069,21 +1331,50 @@ mod tests {
         script(&format!("echo start >> {}; sleep 60", starts.display()))
     }
 
-    #[test]
-    fn only_the_process_holding_the_port_owns_it() {
-        // The test process holds a listening socket: it owns that port, and a
-        // child that holds no such socket does not.
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port");
-        let address = listener.local_addr().expect("an address");
-        assert!(super::owns_listener(std::process::id(), address));
-        let mut child = std::process::Command::new("sleep")
-            .arg("60")
-            .spawn()
-            .expect("a child that holds no socket");
-        assert!(!super::owns_listener(child.id(), address));
-        let _ = child.kill();
-        let _ = child.wait();
-        drop(listener);
+    /// Binds a listening RFB socket for one test display.
+    ///
+    /// Each test names its own display: tests run in parallel, so two of them
+    /// must never share a socket path. A file left by a crashed run is removed
+    /// only after a connect proves that no live server answers on it.
+    #[cfg(unix)]
+    fn listen_on(display: u16) -> (ScreenAddress, tokio::net::UnixListener) {
+        let address = ScreenAddress::of(display);
+        let listener = match tokio::net::UnixListener::bind(&address.vnc_socket) {
+            Ok(listener) => listener,
+            Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => {
+                if std::os::unix::net::UnixStream::connect(&address.vnc_socket).is_ok() {
+                    panic!("display {} is held by a live server", address.display);
+                }
+                let _ = std::fs::remove_file(&address.vnc_socket);
+                tokio::net::UnixListener::bind(&address.vnc_socket)
+                    .expect("the stale test socket is gone")
+            }
+            Err(error) => panic!("display {} is not bindable: {error}", address.display),
+        };
+        (address, listener)
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn only_the_server_that_accepted_the_socket_is_trusted() {
+        // The kernel's peer credentials name the process that accepted the
+        // connection, so a socket someone else answers on is never trusted.
+        // The socket lives in this test's own directory, so the test cannot
+        // unlink a live endpoint on the machine.
+        let directory = tempfile::tempdir().expect("a temporary folder");
+        let address = ScreenAddress {
+            display: 48,
+            vnc_socket: directory.path().join("vnc.sock"),
+        };
+        let _listener = tokio::net::UnixListener::bind(&address.vnc_socket).expect("a test socket");
+        assert!(super::desktop_ready(std::process::id(), &address).await);
+        assert!(!super::desktop_ready(std::process::id() + 1, &address).await);
+        drop(_listener);
+        std::fs::remove_file(&address.vnc_socket).expect("the test socket is removed");
+        assert!(
+            !super::desktop_ready(std::process::id(), &address).await,
+            "a socket no server answers on is never ready"
+        );
     }
 
     #[test]
@@ -1096,11 +1387,15 @@ mod tests {
     }
 
     #[test]
-    fn each_desktop_gets_its_own_display_and_port() {
+    fn each_desktop_gets_its_own_display_and_socket() {
         assert_eq!(ScreenAddress::of(10).display, 10);
-        assert_eq!(ScreenAddress::of(10).vnc.to_string(), "127.0.0.1:5910");
+        assert_eq!(
+            ScreenAddress::of(10).vnc_socket,
+            std::path::PathBuf::from("/tmp/neha-vnc-10.sock")
+        );
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_desktop_that_never_answers_is_refused_and_leaves_nothing_behind() {
         let root = tempfile::tempdir().expect("a temporary root");
@@ -1118,12 +1413,13 @@ mod tests {
         assert!(matches!(error, ScreenError::Bot(_)), "{error}");
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_started_desktop_is_served_and_stops_with_its_bot() {
         let root = tempfile::tempdir().expect("a temporary root");
-        // The lifecycle is what is under test; whether a port answers for the
+        // The lifecycle is what is under test; whether a socket answers for the
         // right server is the integration test's business.
-        let address = ScreenAddress::of(91);
+        let address = ScreenAddress::of(41);
         let idle = script("sleep 60");
         let settings = DesktopSettings {
             server: idle.clone(),
@@ -1138,18 +1434,21 @@ mod tests {
             .ensure("bot-1")
             .await
             .unwrap_or_else(|error| panic!("the desktop did not start: {error}"));
-        assert_eq!(served.vnc, address.vnc);
+        assert_eq!(served.vnc_socket, address.vnc_socket);
         assert_eq!(desktops.address("bot-1"), Some(served));
+        assert_eq!(desktops.running_bots(), ["bot-1".to_owned()]);
         // The Bot's own directory is where its desktop works.
         assert!(root.path().join("bot-1").is_dir());
         desktops.stop("bot-1").await;
         assert!(desktops.address("bot-1").is_none());
+        assert!(desktops.running_bots().is_empty());
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_desktop_whose_x_server_gone_is_replaced_for_the_next_viewer() {
         let root = tempfile::tempdir().expect("a temporary root");
-        let address = ScreenAddress::of(96);
+        let address = ScreenAddress::of(42);
         let idle = script("sleep 60");
         let settings = DesktopSettings {
             server: idle.clone(),
@@ -1161,7 +1460,7 @@ mod tests {
         let probes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let ready = {
             let probes = Arc::clone(&probes);
-            std::sync::Arc::new(move |_: u32, _: std::net::SocketAddr| {
+            std::sync::Arc::new(move |_: u32, _: &ScreenAddress| {
                 // The first start answers; the second watch's cached check is
                 // told the endpoint is gone; the replacement start answers
                 // again.
@@ -1183,6 +1482,29 @@ mod tests {
         desktops.stop("bot-1").await;
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_browser_that_quits_at_once_fails_the_start_instead_of_serving_a_blank_screen() {
+        let root = tempfile::tempdir().expect("a temporary root");
+        let settings = DesktopSettings {
+            server: script("sleep 60"),
+            window_manager: script("sleep 60"),
+            browser: script("exit 3"),
+            displays: 49..=49,
+            ..settings(&script("sleep 60"))
+        };
+        let desktops = Desktops::new_with_ready(root.path(), settings, Arc::new(|_, _| true));
+        let error = desktops
+            .ensure("bot-1")
+            .await
+            .expect_err("a browser that quit is not a desktop");
+        assert!(
+            matches!(&error, ScreenError::Starting(reason) if reason.contains("at once")),
+            "{error}"
+        );
+        assert!(desktops.address("bot-1").is_none());
+    }
+
     #[cfg(target_os = "linux")]
     fn wait_until_exited(pid: u32) {
         // `WNOWAIT` reports the exit without reaping it, so the desktop's own
@@ -1199,7 +1521,7 @@ mod tests {
         assert_eq!(result, 0, "the browser did not exit");
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     fn process_exists(pid: u32) -> bool {
         unsafe { libc::kill(pid as i32, 0) == 0 }
     }
@@ -1208,7 +1530,7 @@ mod tests {
     #[tokio::test]
     async fn a_desktop_whose_browser_quit_starts_a_new_one_on_the_same_display() {
         let root = tempfile::tempdir().expect("a temporary root");
-        let address = ScreenAddress::of(94);
+        let address = ScreenAddress::of(43);
         let starts = root.path().join("starts");
         let idle = script("sleep 60");
         let settings = DesktopSettings {
@@ -1256,10 +1578,11 @@ mod tests {
         desktops.stop("bot-1").await;
     }
 
+    #[cfg(unix)]
     #[tokio::test]
-    async fn attaching_returns_a_stream_to_the_desktop_it_verified() {
+    async fn attaching_refuses_a_socket_this_computer_cannot_attribute() {
         let root = tempfile::tempdir().expect("a temporary root");
-        let address = ScreenAddress::of(95);
+        let address = ScreenAddress::of(44);
         let idle = script("sleep 60");
         let settings = DesktopSettings {
             server: idle.clone(),
@@ -1270,62 +1593,29 @@ mod tests {
         };
         let desktops =
             Desktops::new_with_ready(root.path(), settings, std::sync::Arc::new(|_, _| true));
-        // The desktop is up as far as the manager knows; its picture stream
-        // is the one the manager opens, so the endpoint is provided here.
         desktops.ensure("bot-1").await.expect("the desktop starts");
-        let listener = tokio::net::TcpListener::bind(address.vnc)
-            .await
-            .expect("the port is free");
-        let accepting = tokio::spawn(async move {
-            let (stream, _) = listener.accept().await.expect("one viewer");
-            drop(stream);
-        });
-        let (served, stream) = desktops.attach("bot-1").await.expect("attached");
-        assert_eq!(served, address);
-        drop(stream);
-        accepting.abort();
-        desktops.stop("bot-1").await;
-
-        // A peer this Computer cannot verify is refused instead of served.
-        let address = ScreenAddress::of(98);
-        let idle = script("sleep 60");
-        let unverified = DesktopSettings {
-            server: idle.clone(),
-            window_manager: idle.clone(),
-            browser: idle,
-            displays: address.display..=address.display,
-            ..super::tests::settings(&script("sleep 60"))
-        };
-        let dead = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let ready = {
-            let dead = Arc::clone(&dead);
-            std::sync::Arc::new(move |_: u32, _: std::net::SocketAddr| {
-                !dead.load(std::sync::atomic::Ordering::SeqCst)
-            })
-        };
-        let desktops = Desktops::new_with_ready(root.path(), unverified, ready);
-        desktops.ensure("bot-2").await.expect("the desktop starts");
-        let listener = tokio::net::TcpListener::bind(address.vnc)
-            .await
-            .expect("the port is free");
-        let accepting = tokio::spawn(async move {
-            let _ = listener.accept().await;
-        });
-        // The desktop's endpoint no longer answers for it: attach refuses
-        // rather than handing the caller a stream it could not verify.
-        dead.store(true, std::sync::atomic::Ordering::SeqCst);
-        desktops
-            .attach("bot-2")
+        // This test process answers on the Bot's socket: the stream is real,
+        // but its peer is not the X server this Computer started.
+        let stranger =
+            tokio::net::UnixListener::bind(&address.vnc_socket).expect("the path is free");
+        let error = desktops
+            .attach("bot-1")
             .await
             .expect_err("an unverifiable screen is refused");
-        accepting.abort();
-        desktops.stop("bot-2").await;
+        assert!(matches!(error, ScreenError::Starting(_)), "{error}");
+        drop(stranger);
+        desktops.stop("bot-1").await;
+        assert!(
+            !address.vnc_socket.exists(),
+            "the refused stream's test socket is cleaned up"
+        );
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn two_viewers_of_one_bot_start_one_desktop() {
         let root = tempfile::tempdir().expect("a temporary root");
-        let address = ScreenAddress::of(94);
+        let address = ScreenAddress::of(45);
         // Every start appends a line, so a second desktop for the same Bot
         // would show up here.
         let starts = root.path().join("starts");
@@ -1356,16 +1646,13 @@ mod tests {
         desktops.stop("bot-1").await;
     }
 
+    #[cfg(unix)]
     #[tokio::test]
-    async fn a_display_another_process_listens_on_is_never_served() {
+    async fn a_display_another_server_listens_on_is_never_served() {
         let root = tempfile::tempdir().expect("a temporary root");
-        let Some(address) = free_port(97) else {
-            return;
-        };
-        // Something else holds the display's port and stays up. The VNC
-        // server this Computer starts cannot bind it, so the start fails
-        // instead of serving the stranger's picture.
-        let stranger = std::net::TcpListener::bind(address.vnc).expect("the port is free");
+        // Something else holds the display and stays up, so the display is
+        // skipped instead of serving the stranger's picture.
+        let (address, stranger) = listen_on(46);
         let settings = DesktopSettings {
             displays: address.display..=address.display,
             ready_limit: Duration::from_millis(300),
@@ -1375,15 +1662,237 @@ mod tests {
         let error = desktops
             .ensure("bot-1")
             .await
-            .expect_err("another process holds the display");
-        assert!(
-            matches!(
-                error,
-                ScreenError::Unavailable(_) | ScreenError::Starting(_)
-            ),
-            "{error}"
-        );
+            .expect_err("another server holds the display");
+        assert!(matches!(error, ScreenError::Unavailable(_)), "{error}");
         drop(stranger);
+        std::fs::remove_file(&address.vnc_socket).expect("the test socket is removed");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_stale_rfb_socket_is_removed_and_its_display_reused() {
+        let root = tempfile::tempdir().expect("a temporary root");
+        let address = ScreenAddress::of(47);
+        // A server that crashed leaves its socket file behind. It must not make
+        // the display unusable forever. A dropped listener leaves exactly that:
+        // an AF_UNIX socket nothing answers on.
+        {
+            let (_stale, listener) = listen_on(47);
+            drop(listener);
+        }
+        let settings = DesktopSettings {
+            displays: address.display..=address.display,
+            ..settings(&script("sleep 60"))
+        };
+        let desktops =
+            Desktops::new_with_ready(root.path(), settings, std::sync::Arc::new(|_, _| true));
+        let served = desktops
+            .ensure("bot-1")
+            .await
+            .expect("the stale display is reused");
+        assert_eq!(served.vnc_socket, address.vnc_socket);
+        assert!(
+            !address.vnc_socket.exists(),
+            "the stale socket file is removed before the start"
+        );
+        desktops.stop("bot-1").await;
+    }
+
+    /// Builds a display's files inside one test's own directory.
+    #[cfg(unix)]
+    fn display_in(directory: &std::path::Path) -> super::DisplayFiles {
+        super::DisplayFiles {
+            lock: directory.join("X-lock"),
+            x11: directory.join("X11.sock"),
+            vnc: directory.join("vnc.sock"),
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_display_is_never_claimed_while_anything_still_answers_on_it() {
+        let directory = tempfile::tempdir().expect("a temporary folder");
+        let files = display_in(directory.path());
+
+        // A lock naming a live process holds the display.
+        std::fs::write(&files.lock, std::process::id().to_string()).expect("a live lock");
+        assert!(
+            !super::claim_display(&files).await,
+            "a live lock is never ignored"
+        );
+        std::fs::remove_file(&files.lock).expect("the test lock is removed");
+
+        // An answering X11 socket holds the display, even when the RFB socket
+        // is quiet.
+        let x11 = tokio::net::UnixListener::bind(&files.x11).expect("a test X11 socket");
+        assert!(
+            !super::claim_display(&files).await,
+            "a live X11 socket holds the display"
+        );
+        drop(x11);
+        std::fs::remove_file(&files.x11).expect("the test X11 socket is removed");
+
+        // An answering RFB socket holds the display.
+        let vnc = tokio::net::UnixListener::bind(&files.vnc).expect("a test RFB socket");
+        assert!(
+            !super::claim_display(&files).await,
+            "a live RFB socket holds the display"
+        );
+
+        // A quiet display is claimed, and a stale RFB file is cleared for it.
+        drop(vnc);
+        assert!(
+            super::claim_display(&files).await,
+            "a display nothing answers on is free"
+        );
+        assert!(
+            !files.vnc.exists(),
+            "the proven-stale RFB socket file is gone"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn cleanup_never_removes_the_files_of_a_live_server() {
+        let directory = tempfile::tempdir().expect("a temporary folder");
+        let files = display_in(directory.path());
+        let x11 = tokio::net::UnixListener::bind(&files.x11).expect("a test X11 socket");
+        let vnc = tokio::net::UnixListener::bind(&files.vnc).expect("a test RFB socket");
+        std::fs::write(&files.lock, std::process::id().to_string()).expect("a live lock");
+
+        super::clean_display_files(&files).await;
+        assert!(files.lock.exists(), "a live lock is never unlinked");
+        assert!(files.x11.exists(), "a live X11 socket is never unlinked");
+        assert!(
+            files.vnc.exists(),
+            "nothing is removed while the display is held"
+        );
+
+        // A dead server's lock and quiet paths are the stopped desktop's own
+        // remains, so a cleanup removes them. Dropped listeners leave exactly
+        // the socket files a crashed server would.
+        drop(x11);
+        drop(vnc);
+        let mut dead = tokio::process::Command::new("true")
+            .spawn()
+            .expect("a child");
+        let dead_pid = dead.id().expect("a pid");
+        dead.wait().await.expect("the child exits");
+        std::fs::write(&files.lock, dead_pid.to_string()).expect("a dead lock");
+        super::clean_display_files(&files).await;
+        assert!(!files.lock.exists(), "the dead lock is removed");
+        assert!(!files.x11.exists(), "the stale X11 socket is removed");
+        assert!(!files.vnc.exists(), "the stale RFB socket is removed");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_cancelled_stop_kills_the_process_groups_it_removed() {
+        let mut child = tokio::process::Command::new("sleep")
+            .arg("60")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .process_group(0)
+            .spawn()
+            .expect("a child that leads its own group");
+        let pid = child.id().expect("a pid");
+        {
+            // The teardown future is dropped, as a cancelled eviction would
+            // drop it, so only the armed guard can end the group.
+            let _guard = super::StopGuard {
+                pids: vec![pid],
+                armed: true,
+            };
+        }
+        let status = tokio::time::timeout(Duration::from_secs(5), child.wait())
+            .await
+            .expect("the guard kills the process group")
+            .expect("the child is reaped");
+        assert!(!status.success(), "the killed child did not exit cleanly");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_disarmed_stop_guard_leaves_the_graceful_teardown_in_charge() {
+        let mut child = tokio::process::Command::new("sleep")
+            .arg("60")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .process_group(0)
+            .spawn()
+            .expect("a child that leads its own group");
+        let pid = child.id().expect("a pid");
+        {
+            let mut guard = super::StopGuard {
+                pids: vec![pid],
+                armed: true,
+            };
+            guard.disarm();
+        }
+        assert!(
+            child.try_wait().expect("the child is watched").is_none(),
+            "a disarmed guard does not kill the programs it handed over"
+        );
+        let _ = child.start_kill();
+        let _ = child.wait().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_cancelled_shutdown_kills_every_drained_desktop_group() {
+        let root = tempfile::tempdir().expect("a temporary root");
+        // The programs ignore SIGTERM, so tearing down the first desktop still
+        // waits when the shutdown future is cancelled.
+        let stubborn = script("trap '' TERM; sleep 60");
+        let settings = DesktopSettings {
+            server: stubborn.clone(),
+            window_manager: stubborn.clone(),
+            browser: stubborn,
+            displays: 50..=51,
+            ready_limit: Duration::from_millis(300),
+            ..settings(&script("sleep 60"))
+        };
+        let desktops = Desktops::new_with_ready(root.path(), settings, Arc::new(|_, _| true));
+        desktops.ensure("bot-1").await.expect("the first desktop");
+        desktops.ensure("bot-2").await.expect("the second desktop");
+        // Every program of both desktops leads its own process group.
+        let groups: Vec<u32> = desktops
+            .group_pids("bot-1")
+            .expect("the first desktop runs")
+            .into_iter()
+            .chain(
+                desktops
+                    .group_pids("bot-2")
+                    .expect("the second desktop runs"),
+            )
+            .filter(|pid| *pid != 0)
+            .collect();
+        assert_eq!(groups.len(), 6, "three process groups per desktop");
+
+        // Cancel the shutdown while the first desktop's graceful teardown
+        // waits on programs that ignore SIGTERM.
+        let cancelled = tokio::time::timeout(Duration::from_millis(100), desktops.shutdown()).await;
+        assert!(
+            cancelled.is_err(),
+            "the teardown outlives the cancellation, as the test requires"
+        );
+        for pid in groups {
+            await_group_gone(pid).await;
+        }
+    }
+
+    /// Waits until a process id is gone and reaped.
+    #[cfg(unix)]
+    async fn await_group_gone(pid: u32) {
+        for _ in 0..300 {
+            if !process_exists(pid) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("process {pid} survived a cancelled shutdown");
     }
 
     #[tokio::test]
@@ -1394,16 +1903,5 @@ mod tests {
         desktops.shutdown().await;
         let error = desktops.ensure("bot-1").await.expect_err("closed");
         assert!(matches!(error, ScreenError::Unavailable(_)), "{error}");
-    }
-
-    /// Returns `display` when its VNC port is free here.
-    ///
-    /// Each test names its own display: tests run in parallel, and two of them
-    /// must never start a stand-in server for the same port.
-    fn free_port(display: u16) -> Option<ScreenAddress> {
-        let address = ScreenAddress::of(display);
-        std::net::TcpListener::bind(address.vnc)
-            .is_ok()
-            .then_some(address)
     }
 }

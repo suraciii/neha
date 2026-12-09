@@ -7,13 +7,14 @@ import {
   Show,
   untrack,
 } from "solid-js";
+import { type Computer, computerOffersScreen } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { holdFocusIn } from "@/shared/lib/focusTrap";
 import { openShortcutLayer } from "@/shared/lib/shortcuts";
 import Icon from "@/shared/ui/Icon";
 import StatePill from "@/shared/ui/StatePill";
 import { attachInput } from "../model/input";
-import { openScreen, type Screen, type ScreenState } from "../model/screen";
+import { openScreen, type Screen, type ScreenPhase, type ScreenState } from "../model/screen";
 import {
   clampScale,
   clampTransform,
@@ -73,6 +74,10 @@ export interface ScreenPanelProps {
   // attaches remote input or asks the Space for control, but the reader still
   // zooms and moves the picture.
   readOnly?: boolean;
+  // The Computer the Chat holds. A Hosted Computer's state names the wait
+  // before the Space reports a phase of its own; a Local Computer's display
+  // already runs on that machine, so the panel keeps the generic note there.
+  computer?: Computer | null;
 }
 
 // One Bot's screen: a live picture of its desktop, the keyboard and mouse while
@@ -89,6 +94,9 @@ export interface ScreenPanelProps {
 export default function ScreenPanel(props: ScreenPanelProps) {
   const readOnly = () => props.readOnly === true;
   const [state, setState] = createSignal<ScreenState>("starting");
+  // The Space's latest stage while the picture has not arrived. The Space's
+  // phase frames replace the state the Computer itself suggested.
+  const [phase, setPhase] = createSignal<ScreenPhase | null>(null);
   const [attempt, setAttempt] = createSignal(0);
   const [controlled, setControlled] = createSignal(false);
   const [claiming, setClaiming] = createSignal(false);
@@ -147,6 +155,18 @@ export default function ScreenPanel(props: ScreenPanelProps) {
     if (readOnly()) return t("screen.hint.readOnly");
     if (controlled()) return t("screen.hint.control");
     return t("screen.hint.watch");
+  };
+
+  // The wait the Computer's own record names before the Space reports a phase.
+  // Only a Hosted Computer is started by the Space, so only its state names
+  // these stages: a Local Computer's display already runs on that machine, and
+  // the watch has no Hosted wake to describe. A panel opened without the Chat's
+  // Computer keeps the generic starting note rather than guessing which stage
+  // it is in.
+  const startingPhase = (): ScreenPhase | null => {
+    const computer = props.computer;
+    if (!computer || !computerOffersScreen(computer)) return null;
+    return computer.asleep || computer.starting ? "waking" : "starting_desktop";
   };
 
   // The canvas is the frame buffer's own; the panel adds the input adapter to
@@ -310,6 +330,7 @@ export default function ScreenPanel(props: ScreenPanelProps) {
       if (!element) return;
       closeScreen();
       setState("starting");
+      setPhase(startingPhase());
       setControlled(false);
       setClaiming(false);
       setError(null);
@@ -347,6 +368,7 @@ export default function ScreenPanel(props: ScreenPanelProps) {
             setReleasing(false);
             autoClaim = "done";
           },
+          onPhase: (next) => setPhase(next),
         },
         { readOnly: locked },
       );
@@ -459,7 +481,14 @@ export default function ScreenPanel(props: ScreenPanelProps) {
 
   const note = () => {
     if (error()) return error();
-    if (state() === "starting" && readOnly()) return t("screen.note.startingReadOnly");
+    if (state() === "starting") {
+      // A read-only Local watch never starts a Computer of the viewer's, so it
+      // keeps its own note instead of the Hosted wakes.
+      if (readOnly()) return t("screen.note.startingReadOnly");
+      if (phase() === "waking") return t("screen.note.waking");
+      if (phase() === "starting_desktop") return t("screen.note.startingDesktop");
+      if (phase() === "pulling_image") return t("screen.note.pullingImage");
+    }
     return t(`screen.note.${state()}`);
   };
 

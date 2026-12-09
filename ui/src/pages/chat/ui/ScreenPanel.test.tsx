@@ -5,6 +5,7 @@ import { fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import type { Computer } from "@/shared/api";
 import type { ScreenCallbacks, ScreenOptions } from "../model/screen";
 import ScreenPanel from "./ScreenPanel";
 
@@ -77,6 +78,10 @@ function control(view: ReturnType<typeof render>): HTMLButtonElement {
   const found = view.container.querySelector<HTMLButtonElement>(".screen__action");
   if (!found) throw new Error("no control button in the panel");
   return found;
+}
+
+function note(view: ReturnType<typeof render>): string {
+  return view.container.querySelector(".screen__note")?.textContent ?? "";
 }
 
 beforeEach(() => {
@@ -261,6 +266,86 @@ describe("the screen panel's controls", () => {
     const view = render(() => <ScreenPanel bot="b1" onClose={onClose} />);
     fireEvent.click(button(view, "screen__close"));
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+});
+
+// The wait before the picture: the panel first names what the Chat's Computer
+// record says, then what the Space reports as it brings the screen up.
+describe("the screen panel's starting note", () => {
+  const asleep = { kind: "hosted", screen: true, asleep: true, starting: false } as Computer;
+  const awake = { kind: "hosted", screen: true, asleep: false, starting: false } as Computer;
+  // A Local Computer's display already runs on that machine; its watch has no
+  // Hosted wake to describe, whether or not the daemon allows control.
+  const local = {
+    kind: "local",
+    screen: true,
+    supports_local_control: true,
+    asleep: false,
+    starting: false,
+  } as Computer;
+
+  it("names the stage the Space reports before the picture arrives", () => {
+    const view = render(() => <ScreenPanel bot="b1" onClose={() => {}} />);
+    // Without the Chat's Computer, the panel keeps one honest generic note.
+    expect(note(view)).toBe("The screen is starting…");
+    flush(() => current().callbacks.onPhase?.("waking"));
+    expect(note(view)).toBe("Waking up the computer…");
+    flush(() => current().callbacks.onPhase?.("starting_desktop"));
+    expect(note(view)).toBe("Starting the desktop and browser…");
+    flush(() => current().callbacks.onPhase?.("pulling_image"));
+    expect(note(view)).toBe("Downloading the computer runtime image for the first time…");
+
+    // The picture replaces the note entirely.
+    live();
+    expect(view.container.querySelector(".screen__note")).toBeNull();
+  });
+
+  it("starts from the Computer's own state before any phase frame", () => {
+    const sleeping = render(() => <ScreenPanel bot="b1" onClose={() => {}} computer={asleep} />);
+    expect(note(sleeping)).toBe("Waking up the computer…");
+    sleeping.unmount();
+
+    const running = render(() => <ScreenPanel bot="b1" onClose={() => {}} computer={awake} />);
+    expect(note(running)).toBe("Starting the desktop and browser…");
+    running.unmount();
+  });
+
+  it("keeps the generic note for a Local Computer's own running display", () => {
+    const view = render(() => <ScreenPanel bot="b1" onClose={() => {}} computer={local} />);
+    // A controllable remote Local watch attaches to a display that is already
+    // up, so it must not claim the Hosted desktop is starting.
+    expect(note(view)).toBe("The screen is starting…");
+
+    // A Space that does report a stage still updates the note, whatever kind of
+    // Computer the panel watches.
+    flush(() => current().callbacks.onPhase?.("starting_desktop"));
+    expect(note(view)).toBe("Starting the desktop and browser…");
+
+    live();
+    expect(view.container.querySelector(".screen__overlay")).toBeNull();
+    expect(view.container.querySelector(".screen__state")?.textContent).toBe("Live");
+  });
+
+  it("returns to the Computer's state when the panel reconnects", async () => {
+    const view = render(() => <ScreenPanel bot="b1" onClose={() => {}} computer={asleep} />);
+    flush(() => current().callbacks.onPhase?.("starting_desktop"));
+    expect(note(view)).toBe("Starting the desktop and browser…");
+
+    flush(() => current().callbacks.onState("failed", "the screen did not start"));
+    fireEvent.click(button(view, "screen__retry"));
+    await waitFor(() => expect(opened.screens).toHaveLength(2));
+    expect(note(view)).toBe("Waking up the computer…");
+  });
+
+  it("keeps the read-only note for a Local watch that starts", () => {
+    const view = render(() => (
+      <ScreenPanel bot="b1" onClose={() => {}} readOnly computer={local} />
+    ));
+    expect(note(view)).toBe("Starting read-only viewing…");
+    // A Local watch never wakes a Computer of the viewer's, so the Hosted
+    // stages do not replace its own note.
+    flush(() => current().callbacks.onPhase?.("waking"));
+    expect(note(view)).toBe("Starting read-only viewing…");
   });
 });
 

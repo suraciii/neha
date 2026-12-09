@@ -1,10 +1,18 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Bot, Chat, Commands, Computer } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import { botUsageOf } from "@/test/fakeSpace";
 import ComputerPanel from "./ComputerPanel";
+import { preloadScreenPanel } from "./preloadScreenPanel";
+
+// The preload is a chunk download, not the panel's own work: the tests check
+// when the panel asks for it, and leave the download to the browser.
+vi.mock("./preloadScreenPanel", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./preloadScreenPanel")>()),
+  preloadScreenPanel: vi.fn(),
+}));
 
 const bot: Bot = {
   id: "b1",
@@ -95,6 +103,10 @@ function element<T extends Element>(container: HTMLElement, selector: string): T
 afterEach(() => {
   cleanup();
   flush(() => setLocale("en-US"));
+});
+
+beforeEach(() => {
+  vi.mocked(preloadScreenPanel).mockClear();
 });
 
 describe("ComputerPanel screen capability", () => {
@@ -241,6 +253,46 @@ describe("ComputerPanel screen capability", () => {
       ["桌面录制", "未知"],
       ["屏幕访问", "未知"],
     ]);
+  });
+});
+
+// A pointer or a keyboard on a screen entry is the moment to warm the Screen
+// panel's chunk: the press that follows then mounts it from memory.
+describe("ComputerPanel screen preload", () => {
+  it("warms the chunk from the preview card's pointer and focus", () => {
+    const preview = view({ kind: "hosted", screen: true });
+    const frame = element<HTMLButtonElement>(preview.container, "button.computer__screen--button");
+    fireEvent(frame, new Event("pointerenter"));
+    expect(preloadScreenPanel).toHaveBeenCalledTimes(1);
+    frame.focus();
+    expect(preloadScreenPanel).toHaveBeenCalledTimes(2);
+    // The warm-up is not the open: the reader still presses to see the Screen.
+    expect(preview.onWatch).not.toHaveBeenCalled();
+  });
+
+  it("warms the chunk from the remote Local Watch control", () => {
+    const local = view(
+      { kind: "local", screen: true, supports_local_viewing: true, screen_viewers: 1 },
+      null,
+    );
+    const watch = element<HTMLButtonElement>(local.container, ".computer__watch");
+    fireEvent(watch, new Event("pointerenter"));
+    expect(preloadScreenPanel).toHaveBeenCalledTimes(1);
+    watch.focus();
+    expect(preloadScreenPanel).toHaveBeenCalledTimes(2);
+    expect(local.onWatch).not.toHaveBeenCalled();
+  });
+
+  it("offers nothing to warm for this device's own Local screen", () => {
+    const here = view({ kind: "local", screen: true, supports_local_viewing: true }, "p1");
+    expect(here.container.querySelector(".computer__screen--button")).toBeNull();
+    expect(here.container.querySelector(".computer__watch")).toBeNull();
+    expect(preloadScreenPanel).not.toHaveBeenCalled();
+
+    // A Local screen this browser may not watch is unavailable to it too.
+    const unwatchable = view({ kind: "local", screen: true }, null);
+    expect(unwatchable.container.querySelector(".computer__watch")).toBeNull();
+    expect(preloadScreenPanel).not.toHaveBeenCalled();
   });
 });
 

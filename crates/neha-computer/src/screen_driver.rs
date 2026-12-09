@@ -1049,10 +1049,19 @@ pub async fn wait_for_window(_display: &str, _limit: Duration) -> Result<(), Dri
     ))
 }
 
+/// How soon the wait for a window manager first looks.
+#[cfg(target_os = "linux")]
+const WINDOW_MANAGER_POLL_START: Duration = Duration::from_millis(10);
+/// The longest interval the wait for a window manager sleeps.
+#[cfg(target_os = "linux")]
+const WINDOW_MANAGER_POLL_CAP: Duration = Duration::from_millis(50);
+
 /// Waits until a window manager owns the display.
 ///
 /// A browser that maps before the window manager has initialized can be left
 /// unmapped forever. Waiting for the manager's root property avoids that race.
+/// The wait starts at ten milliseconds and backs off to fifty: openbox answers
+/// in about ten milliseconds, so a fixed slow poll only delays the screen.
 #[cfg(target_os = "linux")]
 pub async fn wait_for_window_manager(display: &str, limit: Duration) -> Result<(), DriverError> {
     use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _};
@@ -1072,6 +1081,7 @@ pub async fn wait_for_window_manager(display: &str, limit: Duration) -> Result<(
         .map_err(|error| DriverError::Unavailable(format!("{display}: {error}")))?
         .atom;
     let deadline = Instant::now() + limit;
+    let mut wait = WINDOW_MANAGER_POLL_START;
     loop {
         let owned = connection
             .get_property(false, root, atom, AtomEnum::WINDOW, 0, 1)
@@ -1087,7 +1097,8 @@ pub async fn wait_for_window_manager(display: &str, limit: Duration) -> Result<(
                 limit.as_secs()
             )));
         }
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        tokio::time::sleep(wait).await;
+        wait = (wait * 2).min(WINDOW_MANAGER_POLL_CAP);
     }
 }
 
@@ -1182,6 +1193,32 @@ fn has_mapped_window(
         }
     }
     Ok(false)
+}
+
+/// Whether a display currently shows a viewable client window.
+///
+/// The desktop's settle loop reuses this: a browser whose window is already
+/// mapped is served at once instead of after a fixed sleep. A display that
+/// cannot be opened reports an error rather than "no window".
+#[cfg(target_os = "linux")]
+pub(crate) fn has_mapped_window_on(display: &str) -> Result<bool, DriverError> {
+    let (connection, screen) = x11rb::connect(Some(display))
+        .map_err(|error| DriverError::Unavailable(format!("{display}: {error}")))?;
+    let root = connection
+        .setup()
+        .roots
+        .get(screen)
+        .map(|root| root.root)
+        .ok_or_else(|| DriverError::Unavailable(format!("{display} has no screen")))?;
+    has_mapped_window(&connection, root)
+}
+
+/// A machine without an X server has no window to find.
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn has_mapped_window_on(_display: &str) -> Result<bool, DriverError> {
+    Err(DriverError::Unavailable(
+        "this platform has no X server".to_owned(),
+    ))
 }
 
 /// Converts one X image to tightly packed RGB.

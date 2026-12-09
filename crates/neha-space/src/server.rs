@@ -386,6 +386,9 @@ impl SpaceServer {
                 .map(|computer| computer.id)
                 .collect::<Vec<_>>();
             for computer in computers {
+                // The manager may be starting this Computer right now; a
+                // departure must not interleave with that lifecycle call.
+                let _lifecycle = workers.lock_lifecycle(computer).await;
                 workers
                     .stop(computer)
                     .await

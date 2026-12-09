@@ -2886,11 +2886,42 @@ async fn send_viewer(viewer: &mut Socket, message: serde_json::Value) {
 }
 
 /// Returns the next JSON text frame a viewer receives.
+///
+/// Startup phases are additive hints about a wait that already existed, not
+/// part of the control protocol: a reader of the protocol skips them, exactly
+/// as an older page ignores a frame type it does not know.
 async fn next_viewer_text(viewer: &mut Socket) -> serde_json::Value {
     loop {
         match viewer.next().await.unwrap().unwrap() {
-            Message::Text(text) => return serde_json::from_str(text.as_str()).unwrap(),
+            Message::Text(text) => {
+                let value: serde_json::Value = serde_json::from_str(text.as_str()).unwrap();
+                if value.get("type") == Some(&json!("phase")) {
+                    continue;
+                }
+                return value;
+            }
             Message::Binary(bytes) => panic!("a viewer received a picture, not words: {bytes:?}"),
+            _ => continue,
+        }
+    }
+}
+
+/// Returns the next startup phase a worker-backed viewer is told.
+async fn next_viewer_phase(viewer: &mut Socket) -> String {
+    loop {
+        match viewer.next().await.unwrap().unwrap() {
+            Message::Text(text) => {
+                let value: serde_json::Value = serde_json::from_str(text.as_str()).unwrap();
+                if value.get("type") == Some(&json!("phase")) {
+                    return value["phase"]
+                        .as_str()
+                        .expect("a phase frame names its phase")
+                        .to_owned();
+                }
+            }
+            Message::Binary(bytes) => {
+                panic!("a viewer received a picture, not a phase: {bytes:?}")
+            }
             _ => continue,
         }
     }

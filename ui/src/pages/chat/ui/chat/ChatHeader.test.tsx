@@ -1,12 +1,29 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import type { Account, Approval, Bot, Chat, ChatStatus, Commands, Group } from "@/shared/api";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type {
+  Account,
+  Approval,
+  Bot,
+  Chat,
+  ChatStatus,
+  Commands,
+  Computer,
+  Group,
+} from "@/shared/api";
 import { setLocale, t } from "@/shared/i18n";
 import { closeShortcutLayer, shortcutLayerCount } from "@/shared/lib/shortcuts";
+import { preloadScreenPanel } from "../preloadScreenPanel";
 import ChatHeader from "./ChatHeader";
 import { createChatIdentity } from "./identity";
 import { createChatStatus } from "./status";
+
+// The preload is a chunk download, not the header's own work: the tests check
+// when the header asks for it, and leave the download to the browser.
+vi.mock("../preloadScreenPanel", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../preloadScreenPanel")>()),
+  preloadScreenPanel: vi.fn(),
+}));
 
 const account = { id: "u1", display_name: "Ada", is_admin: true, role: "owner" } as Account;
 const bot = {
@@ -80,6 +97,8 @@ function header(
     group?: Group;
     groupView?: HeaderProps["groupView"];
     onGroupView?: HeaderProps["onGroupView"];
+    computer?: Computer | null;
+    localComputerId?: string | null;
   } = {},
 ) {
   const command = vi.fn(async (name: string, args?: { subagent?: string }) => {
@@ -116,8 +135,8 @@ function header(
     bot,
     chat: shownChat,
     group: options.group ?? null,
-    computer: null,
-    localComputerId: null,
+    computer: options.computer ?? null,
+    localComputerId: options.localComputerId ?? null,
     busy: options.busy ?? false,
     canStop: options.canStop ?? false,
     stopping: false,
@@ -176,6 +195,10 @@ function header(
 afterEach(() => {
   cleanup();
   flush(() => setLocale("en-US"));
+});
+
+beforeEach(() => {
+  vi.mocked(preloadScreenPanel).mockClear();
 });
 
 describe("ChatHeader Subagent panel", () => {
@@ -360,6 +383,33 @@ describe("ChatHeader state precedence", () => {
     expect(failed.textContent).toContain("Failed");
     expect(view.container.querySelector(".chat__attention")).toBeNull();
     expect(view.container.querySelector(".chat__state:not(.chat__state--failed)")).toBeNull();
+  });
+});
+
+describe("ChatHeader Screen preload", () => {
+  const hosted = { kind: "hosted", screen: true, online: true } as unknown as Computer;
+  const localHere = {
+    id: "p1",
+    owner: "u1",
+    kind: "local",
+    screen: true,
+    online: true,
+    supports_local_viewing: true,
+  } as unknown as Computer;
+
+  it("warms the Screen chunk from the Screen control's pointer and focus", () => {
+    const view = header({ computer: hosted });
+    const screen = element<HTMLButtonElement>(view.container, ".chat__screen");
+    fireEvent(screen, new Event("pointerenter"));
+    expect(preloadScreenPanel).toHaveBeenCalledTimes(1);
+    screen.focus();
+    expect(preloadScreenPanel).toHaveBeenCalledTimes(2);
+  });
+
+  it("shows no Screen control, and warms nothing, for the Local Computer paired here", () => {
+    const view = header({ computer: localHere, localComputerId: "p1" });
+    expect(view.container.querySelector(".chat__screen")).toBeNull();
+    expect(preloadScreenPanel).not.toHaveBeenCalled();
   });
 });
 
