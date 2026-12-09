@@ -334,7 +334,10 @@
       visibility: hidden;
     }
 
-    .roster__item:hover .roster__top:not(:has(.roster__time)),
+    /* Only a row that actually draws the `…` needs the wider name slot: an
+     unavailable Chat keeps no row menu, and reserving the action's room on
+     hover would clip its name for nothing. */
+    .roster__item:hover:has(> .roster__row-more) .roster__top:not(:has(.roster__time)),
     .roster__item:has(> .roster__row-more:focus-visible) .roster__top:not(:has(.roster__time)),
     .roster__item:has(> .roster__row-more[aria-expanded="true"])
       .roster__top:not(:has(.roster__time)) {

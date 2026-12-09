@@ -82,7 +82,10 @@ export function firstName(name: string): string {
 // compact roster previews without mutating the recorded source text.
 export function plainPreview(text: string): string {
   const cleaned = text
-    .replace(/```[^\n]*\n?/g, " ")
+    // Only a fence that opens a line is a fence: a triple backtick inside a
+    // paragraph is inline code, and clipping from it to the line's end would
+    // drop the rest of the preview.
+    .replace(/^[ \t]*```[^\n]*\n?/gm, " ")
     .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
     .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
     .replace(
@@ -90,7 +93,7 @@ export function plainPreview(text: string): string {
       "",
     )
     .replace(/(\*\*\*|___|\*\*|__|~~)(.*?)\1/g, "$2")
-    .replace(/`([^`]+)`/g, "$1")
+    .replace(/`{1,3}([^`\n]+)`{1,3}/g, "$1")
     .replace(/\s+/g, " ")
     .trim();
   return cleaned || text.trim();

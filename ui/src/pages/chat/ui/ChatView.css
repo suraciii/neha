@@ -698,11 +698,11 @@
     flex: 1;
   }
 
+  /* The heading wraps the focusable identity control, so it clips nothing: a
+   hidden overflow would cut the focus ring off the button. The name's own
+   span carries the ellipsis. */
   .chat__titles h1 {
     min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
     font-size: var(--text-md);
     line-height: 1.25;
     font-weight: 500;

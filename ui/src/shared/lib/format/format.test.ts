@@ -87,4 +87,11 @@ describe("plainPreview", () => {
     );
     expect(plainPreview("- [x] Done\n> Quoted line")).toBe("Done Quoted line");
   });
+
+  it("keeps the text around inline triple backticks and drops a real fence line", () => {
+    // A fence only opens a line: three backticks inside a sentence are inline
+    // code, and the words after them must survive the preview.
+    expect(plainPreview("准备 ```inline``` 继续")).toBe("准备 inline 继续");
+    expect(plainPreview("```js\nconst ready = true;\n```\nDone")).toBe("const ready = true; Done");
+  });
 });

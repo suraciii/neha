@@ -668,9 +668,11 @@ A failed Run leaves a Bot Message that states the failure. The Chat keeps the Me
 
 ### The Computer panel
 
-On a viewport 1280 CSS pixels or wider, a Chat shows its Bot's Computer in a third column beside the roster and the conversation. The panel states the Computer's name, kind, online state, sharing, and its Workspace when the Space knows one.
+On a viewport 1280 CSS pixels or wider, a Chat shows its Bot's Computer in a collapsible third column beside the roster and the conversation. The panel states the Computer's name, kind, online state, sharing, and its Workspace when the Space knows one.
 
-The panel states the Chat's current work: its state, the Run's step and tool or the Plan's progress, and the Bot the work belongs to.
+The User hides the panel with its Close control and restores it from the Chat header's panel control.
+
+The panel states the Chat's current work: its state, and the Run's step and tool or the Plan's progress. The panel belongs to the Chat's Bot; the Chat header beside it names that Bot.
 
 The panel places the screen status beneath its header and the Computer's details below it. The panel reserves a preview frame for a Computer that offers a screen; choosing the preview frame opens the Screen, and the preview collapses while the Screen is open.
 
