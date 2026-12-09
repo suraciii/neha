@@ -3464,3 +3464,700 @@ async fn postgres_rebuild_failure_leaves_no_marker_and_retry_converges() {
         .unwrap();
     admin.close().await;
 }
+
+/// Appends active-run metadata, decided active-run Approval/Question, answered
+/// VaultRequest on a finished run, and Standing Work / revivable-approval
+/// wakeup fixtures on top of the parity corpus.
+async fn append_hot_hydration_edge_cases(projected: &ProjectedStore) -> (Id, Id, Id, Id) {
+    let _ids = append_parity_corpus(projected).await;
+    let (owner, bot, chat, computer) = {
+        let shared = projected.shared_state();
+        let state = shared.read().unwrap();
+        let chat = state.chats.values().next().expect("a parity chat");
+        let bot_view = &state.bots[&chat.bot];
+        (chat.owner, chat.bot, chat.id, bot_view.computer)
+    };
+    let active_msg = Id::new();
+    let steer_msg = Id::new();
+    let active_run = Id::new();
+    let decided_approval = Id::new();
+    let decided_question = Id::new();
+    let question_answer = Id::new();
+    let finished_vault_msg = Id::new();
+    let finished_vault_run = Id::new();
+    let answered_vault_req = Id::new();
+    let revivable_msg = Id::new();
+    let revivable_run = Id::new();
+    let revivable_approval = Id::new();
+    let app_ctx = json!([{
+        "message": active_msg,
+        "text": "active-app-context",
+    }]);
+    let steer_ctx = json!([{
+        "message": steer_msg,
+        "text": "steer-app-context",
+    }]);
+
+    // 1. Active run with app_context, steer app_context, decided Approval, and
+    //    decided Question — both cards must remain in space_entities while
+    //    `active_run` is active.
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "hydrate:active-run-cards".to_owned(),
+            vec![
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({
+                        "message": active_msg,
+                        "chat": chat,
+                        "text": "start active",
+                        "runs": [active_run],
+                        "app_context": app_ctx,
+                    }),
+                )
+                .at_version(3),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({
+                        "run": active_run,
+                        "chat": chat,
+                        "bot": bot,
+                        "command": active_run,
+                        "message": active_msg,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({
+                        "run": active_run,
+                        "chat": chat,
+                        "bot": bot,
+                        "command": active_run,
+                        "message": active_msg,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({
+                        "message": steer_msg,
+                        "chat": chat,
+                        "text": "steer active",
+                        "app_context": steer_ctx,
+                    }),
+                )
+                .at_version(3),
+                EventDraft::new(
+                    EventKind::RunSteered,
+                    Author::User(owner),
+                    json!({
+                        "run": active_run,
+                        "message": steer_msg,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::ApprovalRequested,
+                    Author::Bot(bot),
+                    json!({
+                        "approval": decided_approval,
+                        "run": active_run,
+                        "bot": bot,
+                        "computer": computer,
+                        "chat": chat,
+                        "acting": owner,
+                        "action": Id::new(),
+                        "index": 0,
+                        "step": 1,
+                        "call": "c-approve",
+                        "tool": "shell",
+                        "arguments": {"command": "echo hi"},
+                        "summary": "echo hi",
+                        "reason": "rule",
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::ApprovalDecided,
+                    Author::User(owner),
+                    json!({
+                        "approval": decided_approval,
+                        "run": active_run,
+                        "allow": true,
+                        "lasting": false,
+                        "user": owner,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::Bot(bot),
+                    json!({
+                        "message": decided_question,
+                        "chat": chat,
+                        "text": "Pick one",
+                        "run": active_run,
+                        "card": {
+                            "kind": "question",
+                            "question": decided_question,
+                            "input": {"text": "Pick one"},
+                        },
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::QuestionRequested,
+                    Author::Bot(bot),
+                    json!({
+                        "question": decided_question,
+                        "message": decided_question,
+                        "run": active_run,
+                        "chat": chat,
+                        "bot": bot,
+                        "acting": owner,
+                        "step": 1,
+                        "index": 1,
+                        "call": "c-question",
+                        "input": {"text": "Pick one"},
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({
+                        "message": question_answer,
+                        "chat": chat,
+                        "text": "Option A",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::QuestionDecided,
+                    Author::User(owner),
+                    json!({
+                        "question": decided_question,
+                        "run": active_run,
+                        "user": owner,
+                        "message": question_answer,
+                        "decision": {"kind": "answered", "text": "Option A"},
+                    }),
+                )
+                .acting(owner),
+            ],
+        ))
+        .await
+        .unwrap();
+
+    // 2. Finished Run with an answered VaultRequest (must stay resident in
+    //    space_entities) and a second finished Run with an unresolved pending
+    //    Approval (exercises `revivable_terminal_runs` in WakeupHydration).
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "hydrate:vault-and-revivable".to_owned(),
+            vec![
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({
+                        "message": finished_vault_msg,
+                        "chat": chat,
+                        "text": "need key",
+                        "runs": [finished_vault_run],
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({
+                        "run": finished_vault_run,
+                        "chat": chat,
+                        "bot": bot,
+                        "command": finished_vault_run,
+                        "message": finished_vault_msg,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({
+                        "run": finished_vault_run,
+                        "chat": chat,
+                        "bot": bot,
+                        "command": finished_vault_run,
+                        "message": finished_vault_msg,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::VaultRequested,
+                    Author::Bot(bot),
+                    json!({
+                        "request": answered_vault_req,
+                        "run": finished_vault_run,
+                        "chat": chat,
+                        "bot": bot,
+                        "acting": owner,
+                        "step": 1,
+                        "index": 0,
+                        "call": "c-vault",
+                        "kind": "secret",
+                        "name": "api-key",
+                        "label": "API Key",
+                        "purpose": "test",
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::CredentialExpired,
+                    Author::Bot(bot),
+                    json!({
+                        "request": answered_vault_req,
+                        "run": finished_vault_run,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::VaultAnswered,
+                    Author::Bot(bot),
+                    json!({
+                        "run": finished_vault_run,
+                        "step": 1,
+                        "call": "c-vault",
+                        "answer": "expired",
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunFinished,
+                    Author::Bot(bot),
+                    json!({
+                        "run": finished_vault_run,
+                        "status": "succeeded",
+                        "usage": null,
+                        "reply": null,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({
+                        "message": revivable_msg,
+                        "chat": chat,
+                        "text": "revivable run",
+                        "runs": [revivable_run],
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({
+                        "run": revivable_run,
+                        "chat": chat,
+                        "bot": bot,
+                        "command": revivable_run,
+                        "message": revivable_msg,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({
+                        "run": revivable_run,
+                        "chat": chat,
+                        "bot": bot,
+                        "command": revivable_run,
+                        "message": revivable_msg,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::ApprovalRequested,
+                    Author::Bot(bot),
+                    json!({
+                        "approval": revivable_approval,
+                        "run": revivable_run,
+                        "bot": bot,
+                        "computer": computer,
+                        "chat": chat,
+                        "acting": owner,
+                        "action": Id::new(),
+                        "index": 0,
+                        "step": 1,
+                        "call": "c-revivable",
+                        "tool": "shell",
+                        "arguments": {"command": "echo revivable"},
+                        "summary": "echo revivable",
+                        "reason": "rule",
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunFinished,
+                    Author::Bot(bot),
+                    json!({
+                        "run": revivable_run,
+                        "status": "cancelled",
+                        "usage": null,
+                        "reply": null,
+                    }),
+                )
+                .acting(owner),
+            ],
+        ))
+        .await
+        .unwrap();
+
+    (
+        active_run,
+        decided_approval,
+        decided_question,
+        answered_vault_req,
+    )
+}
+
+#[tokio::test]
+async fn sqlite_trusted_reopen_hydrates_hot_control_state_and_wakeup_identically_to_replay() {
+    let (_directory, home, record, projected) = sqlite_fixture().await;
+    let (active_run, decided_approval, decided_question, answered_vault_req) =
+        append_hot_hydration_edge_cases(&projected).await;
+    close_sqlite(record, projected).await;
+
+    let record = Arc::new(Store::open(&home).await.unwrap());
+    let metadata = record.projection_metadata().await.unwrap();
+    assert_eq!(
+        metadata.trust(),
+        crate::projection::ProjectionTrust::Trusted
+    );
+    let rows = metadata.entities.as_deref().unwrap();
+    let hydrated = crate::entities::hydrate_hot_state(rows).unwrap();
+    assert!(hydrated.messages.is_empty());
+    assert!(hydrated.files.is_empty());
+    assert!(hydrated.pages.is_empty());
+    assert!(hydrated.standing_firings.is_empty());
+    assert!(hydrated.attended_runs.contains(&active_run));
+    assert!(hydrated.run_app_contexts.contains_key(&active_run));
+    assert!(
+        hydrated
+            .approvals
+            .iter()
+            .any(|a| a.approval == decided_approval),
+        "decided approval on active run must stay hydrated until the run ends"
+    );
+    assert!(
+        hydrated.questions.contains_key(&decided_question),
+        "decided question on active run must stay hydrated until the run ends"
+    );
+    assert!(
+        hydrated.vault_requests.contains_key(&answered_vault_req),
+        "answered VaultRequest must stay resident in space_entities"
+    );
+
+    // Reopen runs shadow parity for both Hot State and WakeupState.
+    let reopened = ProjectedStore::open(Arc::clone(&record)).await.unwrap();
+    let (bot, owner) = {
+        let state = reopened.shared_state();
+        let guard = state.read().unwrap();
+        let run = &guard.runs[&active_run];
+        (run.bot, run.acting)
+    };
+    // Finishing the active run must drop its decided Approval & Question from
+    // space_entities while keeping the answered VaultRequest resident.
+    reopened
+        .append(AppendRequest::new(
+            Id::new(),
+            "hydrate:finish-active".to_owned(),
+            vec![
+                EventDraft::new(
+                    EventKind::RunFinished,
+                    Author::Bot(bot),
+                    json!({
+                        "run": active_run,
+                        "status": "succeeded",
+                        "usage": null,
+                        "reply": null,
+                    }),
+                )
+                .acting(owner),
+            ],
+        ))
+        .await
+        .unwrap();
+    close_sqlite(record, reopened).await;
+
+    let record = Arc::new(Store::open(&home).await.unwrap());
+    let metadata = record.projection_metadata().await.unwrap();
+    assert_eq!(
+        metadata.trust(),
+        crate::projection::ProjectionTrust::Trusted
+    );
+    let after = crate::entities::hydrate_hot_state(metadata.entities.as_deref().unwrap()).unwrap();
+    assert!(
+        !after
+            .approvals
+            .iter()
+            .any(|a| a.approval == decided_approval),
+        "decided approval must be evicted once its run finishes"
+    );
+    assert!(
+        !after.questions.contains_key(&decided_question),
+        "decided question must be evicted once its run finishes"
+    );
+    assert!(after.vault_requests.contains_key(&answered_vault_req));
+    let reopened_again = ProjectedStore::open(Arc::clone(&record)).await.unwrap();
+    close_sqlite(record, reopened_again).await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn postgres_trusted_reopen_hydrates_hot_control_state_and_wakeup_identically_to_replay() {
+    let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+        return;
+    };
+    let (pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();
+    let space = Id::new();
+    let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
+    let projected = ProjectedStore::open(Arc::clone(&record)).await.unwrap();
+    let (active_run, decided_approval, decided_question, answered_vault_req) =
+        append_hot_hydration_edge_cases(&projected).await;
+    drop(projected);
+    Arc::try_unwrap(record)
+        .ok()
+        .expect("record released")
+        .close()
+        .await
+        .unwrap();
+
+    let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
+    let metadata = record.projection_metadata().await.unwrap();
+    assert_eq!(
+        metadata.trust(),
+        crate::projection::ProjectionTrust::Trusted
+    );
+    let hydrated =
+        crate::entities::hydrate_hot_state(metadata.entities.as_deref().unwrap()).unwrap();
+    assert!(hydrated.attended_runs.contains(&active_run));
+    assert!(
+        hydrated
+            .approvals
+            .iter()
+            .any(|a| a.approval == decided_approval)
+    );
+    assert!(hydrated.questions.contains_key(&decided_question));
+    assert!(hydrated.vault_requests.contains_key(&answered_vault_req));
+    // Trusted open verifies full 55-field Hot State + WakeupState parity on PG.
+    let reopened = ProjectedStore::open(Arc::clone(&record)).await.unwrap();
+    reopened.checkpoint().await.unwrap();
+    drop(reopened);
+    Arc::try_unwrap(record)
+        .ok()
+        .expect("record released")
+        .close()
+        .await
+        .unwrap();
+
+    // Downgrade the persisted snapshot to state_format_version 4 (pre-manifest-5)
+    // while keeping manifest 5 + space_entities intact. Reopen must discard the
+    // stale v4 snapshot and pass full Hot/Wakeup parity on the active attended Run.
+    crate::postgres::space_raw_query(
+        space,
+        "UPDATE space_snapshots SET state_format_version = 4 WHERE space_id = $1",
+    )
+    .bind(*space.as_uuid())
+    .execute(&*pool)
+    .await
+    .unwrap();
+    let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
+    let metadata = record.projection_metadata().await.unwrap();
+    assert_eq!(
+        metadata.trust(),
+        crate::projection::ProjectionTrust::Trusted
+    );
+    let reopened_after_v4 = ProjectedStore::open(Arc::clone(&record)).await.unwrap();
+    assert!(
+        reopened_after_v4
+            .shared_state()
+            .read()
+            .unwrap()
+            .attended_runs
+            .contains(&active_run)
+    );
+    reopened_after_v4.checkpoint().await.unwrap();
+    drop(reopened_after_v4);
+    Arc::try_unwrap(record)
+        .ok()
+        .expect("record released")
+        .close()
+        .await
+        .unwrap();
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn sqlite_deleted_groups_after_failed_runs_clear_chat_runs_and_pass_trusted_reopen() {
+    let (_directory, home, record, projected) = sqlite_fixture().await;
+    let owner = Id::new();
+    let member = Id::new();
+    let bot = Id::new();
+    let computer = Id::new();
+    let chat = Id::new();
+    let group_deleted = Id::new();
+    let group_sole_user = Id::new();
+    let (msg_a, run_a, msg_b, run_b) = (Id::new(), Id::new(), Id::new(), Id::new());
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "hydrate:failed-group-deletes".to_owned(),
+            vec![
+                EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(owner),
+                    json!({"display_name": "Owner", "is_admin": true}),
+                ),
+                joined(member, "Member"),
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(owner),
+                    json!({
+                        "computer": computer,
+                        "owner": owner,
+                        "kind": "hosted",
+                        "workspace": "/tmp/ws",
+                        "name": "Box",
+                        "space": true,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(owner),
+                    json!({
+                        "bot": bot,
+                        "owner": owner,
+                        "name": "Bot",
+                        "computer": computer,
+                        "chat": chat,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotAccessChanged,
+                    Author::User(owner),
+                    json!({"bot": bot, "access": {"kind": "everyone"}}),
+                ),
+                EventDraft::new(
+                    EventKind::ChatCreated,
+                    Author::User(owner),
+                    json!({"chat": chat, "owner": owner, "bot": bot}),
+                ),
+                EventDraft::new(
+                    EventKind::GroupCreated,
+                    Author::User(owner),
+                    json!({"group": group_deleted, "owner": owner, "name": "Deleted"}),
+                ),
+                EventDraft::new(
+                    EventKind::GroupGrantSet,
+                    Author::User(owner),
+                    json!({
+                        "group": group_deleted,
+                        "principal": {"kind": "bot", "id": bot},
+                        "role": "post",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({"message": msg_a, "chat": group_deleted, "text": "fail a", "runs": [run_a]}),
+                ),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({"run": run_a, "chat": group_deleted, "bot": bot, "command": run_a, "message": msg_a}),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({"run": run_a, "chat": group_deleted, "bot": bot, "command": run_a, "message": msg_a}),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunFinished,
+                    Author::Bot(bot),
+                    json!({"run": run_a, "status": "failed", "error": "boom", "usage": null, "reply": null}),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::GroupDeleted,
+                    Author::User(owner),
+                    json!({"group": group_deleted, "deleted_by": owner, "members": [owner], "was_public": false}),
+                ),
+                EventDraft::new(
+                    EventKind::GroupCreated,
+                    Author::User(member),
+                    json!({"group": group_sole_user, "owner": member, "name": "Solo"}),
+                ),
+                EventDraft::new(
+                    EventKind::GroupGrantSet,
+                    Author::User(member),
+                    json!({
+                        "group": group_sole_user,
+                        "principal": {"kind": "bot", "id": bot},
+                        "role": "post",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(member),
+                    json!({"message": msg_b, "chat": group_sole_user, "text": "fail b", "runs": [run_b]}),
+                ),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({"run": run_b, "chat": group_sole_user, "bot": bot, "command": run_b, "message": msg_b}),
+                )
+                .acting(member),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({"run": run_b, "chat": group_sole_user, "bot": bot, "command": run_b, "message": msg_b}),
+                )
+                .acting(member),
+                EventDraft::new(
+                    EventKind::RunFinished,
+                    Author::Bot(bot),
+                    json!({"run": run_b, "status": "failed", "error": "boom", "usage": null, "reply": null}),
+                )
+                .acting(member),
+                EventDraft::new(
+                    EventKind::UserRemoved,
+                    Author::User(member),
+                    json!({"user": member, "owner": owner}),
+                ),
+            ],
+        ))
+        .await
+        .unwrap();
+    {
+        let shared = projected.shared_state();
+        let state = shared.read().unwrap();
+        assert!(!state.chat_runs.contains_key(&group_deleted));
+        assert!(!state.chat_runs.contains_key(&group_sole_user));
+    }
+    close_sqlite(record, projected).await;
+
+    let record = Arc::new(Store::open(&home).await.unwrap());
+    let metadata = record.projection_metadata().await.unwrap();
+    assert_eq!(
+        metadata.trust(),
+        crate::projection::ProjectionTrust::Trusted
+    );
+    let reopened = ProjectedStore::open(Arc::clone(&record)).await.unwrap();
+    close_sqlite(record, reopened).await;
+}

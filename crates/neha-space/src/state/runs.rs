@@ -62,8 +62,20 @@ where
             state.push_standing_admission((data.run, event.at));
         }
     }
-    let thread_id =
-        optional(state.message(data.message, data.chat))?.and_then(|message| message.thread_id);
+    let source_message = optional(state.message(data.message, data.chat))?;
+    let thread_id = source_message.and_then(|message| message.thread_id);
+    let attended = !matches!(
+        data.origin,
+        neha::record::RunOrigin::StandingWork
+            | neha::record::RunOrigin::Subagent
+            | neha::record::RunOrigin::SubagentDelivery
+    ) && source_message
+        .is_some_and(|message| matches!(message.author, Author::User(_)));
+    let app_context = source_message.and_then(|message| {
+        ((message.run == Some(data.run) || message.runs.contains(&data.run))
+            && !message.app_context.is_empty())
+        .then(|| (message.seq, message.app_context.clone()))
+    });
     state.insert_run(
         data.run,
         RunView {
@@ -116,6 +128,12 @@ where
             waiting: None,
         },
     );
+    if attended {
+        state.insert_attended_run(data.run);
+    }
+    if let Some(context) = app_context {
+        state.insert_run_app_context(data.run, context);
+    }
     state.begin_run(data.run)?;
     Ok(())
 }
@@ -136,8 +154,15 @@ where
     } else {
         // A record this version wrote before it queued runs holds only
         // the start event; it still creates the run it started.
-        let thread_id =
-            optional(state.message(data.message, data.chat))?.and_then(|message| message.thread_id);
+        let source_message = optional(state.message(data.message, data.chat))?;
+        let thread_id = source_message.and_then(|message| message.thread_id);
+        let attended =
+            source_message.is_some_and(|message| matches!(message.author, Author::User(_)));
+        let app_context = source_message.and_then(|message| {
+            ((message.run == Some(data.run) || message.runs.contains(&data.run))
+                && !message.app_context.is_empty())
+            .then(|| (message.seq, message.app_context.clone()))
+        });
         state.insert_run(
             data.run,
             RunView {
@@ -190,6 +215,12 @@ where
                 waiting: None,
             },
         );
+        if attended {
+            state.insert_attended_run(data.run);
+        }
+        if let Some(context) = app_context {
+            state.insert_run_app_context(data.run, context);
+        }
     }
     state.begin_run(data.run)?;
     Ok(())
@@ -635,11 +666,16 @@ where
     if message.chat != run.chat || message.author != Author::User(sender) {
         return Err("a steer's Message belongs to its Run and its User".to_owned());
     }
+    let steer_context =
+        (!message.app_context.is_empty()).then(|| (message.seq, message.app_context.clone()));
     let steers = state.run_steer_entry(data.run);
     if steers.contains(&data.message) {
         return Err("a Message steers a Run once".to_owned());
     }
     steers.push(data.message);
+    if let Some(context) = steer_context {
+        state.insert_run_steer_context((data.run, data.message), context);
+    }
     Ok(())
 }
 
@@ -907,9 +943,11 @@ impl State {
     /// Returns whether a Run has handed work to another Bot and may end silently.
     #[must_use]
     pub fn run_may_finish_silently(&self, run: Id) -> bool {
-        self.messages
-            .iter()
-            .any(|message| message.run == Some(run) && message.handoff.is_some())
+        self.handed_off_runs.contains(&run)
+            || self
+                .messages
+                .iter()
+                .any(|message| message.run == Some(run) && message.handoff.is_some())
     }
 
     /// Records one billed Model reply. Retries are distinct calls even when

@@ -91,6 +91,24 @@ impl ProjectedStore {
                 })?;
                 crate::entities::verify_page_acl_parity(rows, &state)
                     .map_err(StoreError::Corrupt)?;
+                let hydrated =
+                    crate::entities::hydrate_hot_state(rows).map_err(StoreError::Corrupt)?;
+                crate::entities::verify_hot_state_parity(&hydrated, &state)
+                    .map_err(StoreError::Corrupt)?;
+                let wakeup_request =
+                    crate::store::read::WakeupHydrationRequest::from_hot_state(&hydrated);
+                let wakeup_data = record.reader().wakeup_hydration(wakeup_request).await?;
+                let hydrated_wakeup =
+                    WakeupState::from_hot_and_projections(&hydrated, &wakeup_data)
+                        .map_err(StoreError::Corrupt)?;
+                let replayed_wakeup =
+                    WakeupState::from_state(&state).map_err(StoreError::Corrupt)?;
+                if hydrated_wakeup != replayed_wakeup {
+                    return Err(StoreError::Corrupt(
+                        "entities-hydrated WakeupState disagrees with replayed WakeupState"
+                            .to_owned(),
+                    ));
+                }
                 Self::from_state(record, state, seq)
             }
             ProjectionTrust::Rebuild(reason) => {

@@ -139,6 +139,7 @@ where
             state.remove_group(&group);
             state.retain_group_order(|known| *known != group);
             state.remove_group_threads(group);
+            state.remove_chat_runs(&group);
         }
     }
 
@@ -189,6 +190,12 @@ where
         state.retain_runs(|id, _| !removed_runs.contains(id));
         for run in &removed_runs {
             state.remove_run_usage(run);
+            state.remove_attended_run(run);
+            state.remove_handed_off_run(run);
+            state.remove_run_app_context(run);
+        }
+        if !removed_runs.is_empty() {
+            state.retain_run_steer_contexts(|(run_id, _), _| !removed_runs.contains(run_id));
         }
     }
     for chat in chats {

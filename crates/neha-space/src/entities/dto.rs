@@ -149,27 +149,13 @@ fn empty_skipped_call() -> neha::record::SkippedCall {
 }
 
 /// Copies a wire shape into a named internal DTO while assigning independent,
-/// field-appropriate serde defaults. Extra fields default from `Default`.
+/// field-appropriate serde defaults. Extra DTO fields (`+ ...`) default from
+/// `Default` when converting from the view; omitted view-only fields (`; ...`)
+/// default from `Default` when hydrating back to the view.
 macro_rules! copy_dto {
-    ($name:ident, $source:ty { $($field:ident: $ty:ty $(= $default:literal)?),* $(,)? }) => {
-        #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-        pub(crate) struct $name {
-            $(
-                #[serde(default $(= $default)?)]
-                pub(crate) $field: $ty,
-            )*
-        }
-
-        impl From<&$source> for $name {
-            fn from(source: &$source) -> Self {
-                Self {
-                    $($field: source.$field.clone(),)*
-                }
-            }
-        }
-    };
-    ($name:ident, $source:ty { $($field:ident: $ty:ty $(= $default:literal)?),* $(,)? }
-        + $($extra:ident: $extra_ty:ty),* $(,)?) => {
+    (@emit $name:ident, $source:ty { $($field:ident: $ty:ty $(= $default:literal)?),* $(,)? }
+        [$($extra:ident: $extra_ty:ty),*]
+        [$($omitted:ident),*]) => {
         #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
         pub(crate) struct $name {
             $(
@@ -190,6 +176,30 @@ macro_rules! copy_dto {
                 }
             }
         }
+
+        impl From<$name> for $source {
+            fn from(dto: $name) -> Self {
+                Self {
+                    $($field: dto.$field,)*
+                    $($omitted: Default::default(),)*
+                }
+            }
+        }
+    };
+    ($name:ident, $source:ty { $($field:ident: $ty:ty $(= $default:literal)?),* $(,)? }) => {
+        copy_dto!(@emit $name, $source { $($field: $ty $(= $default)?),* } [] []);
+    };
+    ($name:ident, $source:ty { $($field:ident: $ty:ty $(= $default:literal)?),* $(,)? }
+        ; $($omitted:ident),* $(,)?) => {
+        copy_dto!(@emit $name, $source { $($field: $ty $(= $default)?),* } [] [$($omitted),*]);
+    };
+    ($name:ident, $source:ty { $($field:ident: $ty:ty $(= $default:literal)?),* $(,)? }
+        + $($extra:ident: $extra_ty:ty),* $(,)?) => {
+        copy_dto!(@emit $name, $source { $($field: $ty $(= $default)?),* } [$($extra: $extra_ty),*] []);
+    };
+    ($name:ident, $source:ty { $($field:ident: $ty:ty $(= $default:literal)?),* $(,)? }
+        + $($extra:ident: $extra_ty:ty),* ; $($omitted:ident),* $(,)?) => {
+        copy_dto!(@emit $name, $source { $($field: $ty $(= $default)?),* } [$($extra: $extra_ty),*] [$($omitted),*]);
     };
 }
 
@@ -244,7 +254,7 @@ copy_dto!(BotDto, BotView {
     mcps: Vec<Id> = "Default::default",
     picture: Option<neha::surface::BotPicture> = "Default::default",
     response_mode: neha::surface::BotResponseMode = "Default::default",
-});
+} ; usage);
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct ComputerDto {
@@ -287,7 +297,7 @@ copy_dto!(ChatDto, ChatView {
     active_run: Option<Id> = "Default::default",
     plan: Option<crate::state::PlanProgress> = "Default::default",
     waiting: Option<crate::state::RunWaitView> = "Default::default",
-} + failed: bool);
+} + failed: bool ; background);
 
 copy_dto!(GroupDto, GroupView {
     id: Id = "Default::default",
@@ -300,7 +310,7 @@ copy_dto!(GroupDto, GroupView {
     active_runs: Vec<crate::state::GroupRunSummary> = "Default::default",
     deleted_bots: Vec<crate::state::BotTombstone> = "Default::default",
     board_id: Option<Id> = "Default::default",
-});
+} + failed: bool ; background);
 
 copy_dto!(ProviderDto, ProviderView {
     id: Id = "Default::default",
@@ -487,6 +497,10 @@ pub(crate) struct PageAclDto {
     pub(crate) access: PageAccess,
     #[serde(default)]
     pub(crate) source_chat: Id,
+    #[serde(default)]
+    pub(crate) bot: Id,
+    #[serde(default)]
+    pub(crate) read_only: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -549,6 +563,8 @@ pub(crate) struct ActiveRunDto {
     pub(crate) budget_deadline: Option<Timestamp>,
     #[serde(default)]
     pub(crate) message: Id,
+    #[serde(default)]
+    pub(crate) thread_id: Option<Id>,
     #[serde(default)]
     pub(crate) subagent: Option<Id>,
     #[serde(default)]
@@ -613,6 +629,20 @@ pub(crate) struct ActiveRunDto {
     pub(crate) handoff_since: Option<Seq>,
     #[serde(default)]
     pub(crate) handoff_observed: bool,
+    #[serde(default)]
+    pub(crate) attended: bool,
+    #[serde(default)]
+    pub(crate) handed_off: bool,
+    #[serde(default)]
+    pub(crate) usage_total: Option<Usage>,
+    #[serde(default)]
+    pub(crate) usage_replies: Vec<u32>,
+    #[serde(default)]
+    pub(crate) usage_steps: Vec<u32>,
+    #[serde(default)]
+    pub(crate) message_app_context_seq: Option<Seq>,
+    #[serde(default)]
+    pub(crate) message_app_context: Vec<neha::record::AppContextEntry>,
 }
 
 impl From<&RunView> for ActiveRunDto {
@@ -637,6 +667,7 @@ impl From<&RunView> for ActiveRunDto {
             session_time_zone: source.session_time_zone.clone(),
             budget_deadline: source.budget_deadline,
             message: source.message,
+            thread_id: source.thread_id,
             subagent: source.subagent,
             subagent_title: source.subagent_title.clone(),
             subagent_parent: source.subagent_parent,
@@ -668,6 +699,13 @@ impl From<&RunView> for ActiveRunDto {
             handoff: false,
             handoff_since: None,
             handoff_observed: false,
+            attended: false,
+            handed_off: false,
+            usage_total: None,
+            usage_replies: Vec::new(),
+            usage_steps: Vec::new(),
+            message_app_context_seq: None,
+            message_app_context: Vec::new(),
         }
     }
 }
@@ -696,7 +734,7 @@ copy_dto!(ActionDto, ActionView {
     omitted_bytes: u64 = "Default::default",
     error: Option<String> = "Default::default",
     image: Option<String> = "Default::default",
-} + run: Id, screenshot_generation: Option<u64>);
+} + run: Id, screenshot_generation: Option<u64>, ordinal: u32);
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct RunReplyDto {
@@ -716,6 +754,10 @@ pub(crate) struct RunSteerDto {
     pub(crate) ordinal: u32,
     #[serde(default)]
     pub(crate) message: Id,
+    #[serde(default)]
+    pub(crate) message_seq: Option<Seq>,
+    #[serde(default)]
+    pub(crate) app_context: Vec<neha::record::AppContextEntry>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -969,6 +1011,8 @@ pub(crate) struct StandingAdmissionDto {
     pub(crate) run: Id,
     #[serde(default = "unix_epoch")]
     pub(crate) admitted_at: Timestamp,
+    #[serde(default)]
+    pub(crate) ordinal: u32,
 }
 
 copy_dto!(StandingWorkDto, StandingWorkView {

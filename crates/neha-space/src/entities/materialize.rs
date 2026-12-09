@@ -325,16 +325,6 @@ fn collect_simple_maps(
             Change::Delete { seq } => output.delete(EntityKindName::Computer, id.to_string(), *seq),
         }
     }
-    for (id, change) in &delta.groups.changes {
-        match change {
-            Change::Upsert(touch) => output.upsert(
-                &EntityPayload::Group(GroupDto::from(&touch.value)),
-                id.to_string(),
-                touch.seq,
-            )?,
-            Change::Delete { seq } => output.delete(EntityKindName::Group, id.to_string(), *seq),
-        }
-    }
     for (id, change) in &delta.tasks.changes {
         match change {
             Change::Upsert(touch) => output.upsert(
@@ -381,14 +371,16 @@ fn collect_simple_maps(
             }
         }
     }
-    for (id, change) in &delta.pages.changes {
+    for (id, change) in &delta.page_acls.changes {
         match change {
             Change::Upsert(touch) => output.upsert(
                 &EntityPayload::PageAcl(PageAclDto {
                     page: *id,
-                    owner: touch.value.view.owner,
-                    access: touch.value.view.access.clone(),
-                    source_chat: touch.value.view.chat,
+                    owner: touch.value.owner,
+                    access: touch.value.access.clone(),
+                    source_chat: touch.value.source_chat,
+                    bot: touch.value.bot,
+                    read_only: touch.value.read_only,
                 }),
                 id.to_string(),
                 touch.seq,
@@ -501,44 +493,72 @@ fn collect_chats(
     state: &State,
     output: &mut MutationBuilder,
 ) -> Result<(), EntityMaterializeError> {
-    let mut touched = BTreeMap::<Id, Seq>::new();
+    let failed_for = |id: Id| match delta
+        .chat_runs
+        .changes
+        .iter()
+        .find(|(known, _)| *known == id)
+        .map(|(_, change)| change)
+    {
+        Some(Change::Upsert(touch)) => touch.value.failed,
+        Some(Change::Delete { .. }) => false,
+        None => state.chat_runs.get(&id).is_some_and(|runs| runs.failed),
+    };
+
+    let mut touched_chats = BTreeMap::<Id, Seq>::new();
+    let mut touched_groups = BTreeMap::<Id, Seq>::new();
     for (id, change) in &delta.chats.changes {
         let seq = match change {
             Change::Upsert(touch) => touch.seq,
             Change::Delete { seq } => *seq,
         };
-        touched.insert(*id, seq);
+        touched_chats.insert(*id, seq);
+    }
+    for (id, change) in &delta.groups.changes {
+        let seq = match change {
+            Change::Upsert(touch) => touch.seq,
+            Change::Delete { seq } => *seq,
+        };
+        touched_groups.insert(*id, seq);
     }
     for (id, change) in &delta.chat_runs.changes {
         let seq = match change {
             Change::Upsert(touch) => touch.seq,
             Change::Delete { seq } => *seq,
         };
-        touched
-            .entry(*id)
-            .and_modify(|old| *old = (*old).max(seq))
-            .or_insert(seq);
+        if changed_value(state.chats.get(id), &delta.chats.changes, id).is_some()
+            || state.chats.contains_key(id)
+        {
+            touched_chats
+                .entry(*id)
+                .and_modify(|old| *old = (*old).max(seq))
+                .or_insert(seq);
+        } else if changed_value(state.groups.get(id), &delta.groups.changes, id).is_some()
+            || state.groups.contains_key(id)
+        {
+            touched_groups
+                .entry(*id)
+                .and_modify(|old| *old = (*old).max(seq))
+                .or_insert(seq);
+        }
     }
-    for (id, seq) in touched {
+    for (id, seq) in touched_chats {
         let Some(chat) = changed_value(state.chats.get(&id), &delta.chats.changes, &id) else {
             output.delete(EntityKindName::Chat, id.to_string(), seq);
             continue;
         };
-        let failed = match delta
-            .chat_runs
-            .changes
-            .iter()
-            .find(|(known, _)| *known == id)
-            .map(|(_, change)| change)
-        {
-            Some(Change::Upsert(touch)) => touch.value.failed,
-            Some(Change::Delete { .. }) | None => {
-                state.chat_runs.get(&id).is_some_and(|runs| runs.failed)
-            }
-        };
         let mut dto = ChatDto::from(&chat);
-        dto.failed = failed;
+        dto.failed = failed_for(id);
         output.upsert(&EntityPayload::Chat(dto), id.to_string(), seq)?;
+    }
+    for (id, seq) in touched_groups {
+        let Some(group) = changed_value(state.groups.get(&id), &delta.groups.changes, &id) else {
+            output.delete(EntityKindName::Group, id.to_string(), seq);
+            continue;
+        };
+        let mut dto = GroupDto::from(&group);
+        dto.failed = failed_for(id);
+        output.upsert(&EntityPayload::Group(dto), id.to_string(), seq)?;
     }
     Ok(())
 }
@@ -638,10 +658,11 @@ fn collect_vec_entities(
         EntityKindName::StandingAdmission,
         |(run, _)| *run,
         |_| Seq::ZERO,
-        |(run, admitted_at), _| {
+        |(run, admitted_at), ordinal| {
             EntityPayload::StandingAdmission(StandingAdmissionDto {
                 run: *run,
                 admitted_at: *admitted_at,
+                ordinal,
             })
         },
         |_| true,
@@ -946,10 +967,18 @@ fn collect_run_children(
         &state.run_steers,
         EntityKindName::RunSteer,
         |run, ordinal, message| {
+            let (message_seq, app_context) = changed_value(
+                state.run_steer_contexts.get(&(run, *message)),
+                &delta.run_steer_contexts.changes,
+                &(run, *message),
+            )
+            .map_or((None, Vec::new()), |(seq, entries)| (Some(seq), entries));
             EntityPayload::RunSteer(RunSteerDto {
                 run,
                 ordinal,
                 message: *message,
+                message_seq,
+                app_context,
             })
         },
         output,
@@ -1217,6 +1246,62 @@ fn collect_runs(
                 .iter()
                 .map(|(id, _, seq)| (*id, *seq)),
         )
+        .chain(delta.resume_notes.changes.iter().map(|(id, change)| {
+            let seq = match change {
+                Change::Upsert(touch) => touch.seq,
+                Change::Delete { seq } => *seq,
+            };
+            (*id, seq)
+        }))
+        .chain(
+            delta
+                .handoff_runs
+                .changes
+                .iter()
+                .map(|(id, _, seq)| (*id, *seq)),
+        )
+        .chain(delta.handoff_since.changes.iter().map(|(id, change)| {
+            let seq = match change {
+                Change::Upsert(touch) => touch.seq,
+                Change::Delete { seq } => *seq,
+            };
+            (*id, seq)
+        }))
+        .chain(
+            delta
+                .handoff_observed
+                .changes
+                .iter()
+                .map(|(id, _, seq)| (*id, *seq)),
+        )
+        .chain(delta.run_usage.changes.iter().map(|(id, change)| {
+            let seq = match change {
+                Change::Upsert(touch) => touch.seq,
+                Change::Delete { seq } => *seq,
+            };
+            (*id, seq)
+        }))
+        .chain(
+            delta
+                .attended_runs
+                .changes
+                .iter()
+                .map(|(id, _, seq)| (*id, *seq)),
+        )
+        .chain(
+            delta
+                .handed_off_runs
+                .changes
+                .iter()
+                .map(|(id, _, seq)| (*id, *seq)),
+        )
+        .chain(delta.run_app_contexts.changes.iter().map(|(id, change)| {
+            let seq = match change {
+                Change::Upsert(touch) => touch.seq,
+                Change::Delete { seq } => *seq,
+            };
+            (*id, seq)
+        }))
         .fold(BTreeMap::<Id, Seq>::new(), |mut touched, (id, seq)| {
             touched
                 .entry(id)
@@ -1308,6 +1393,27 @@ fn collect_runs(
             Some(required) => required,
             None => state.observation_required(id),
         };
+        dto.attended = set_contains(&state.attended_runs, &delta.attended_runs.changes, &id);
+        dto.handed_off = set_contains(&state.handed_off_runs, &delta.handed_off_runs.changes, &id);
+        if let Some(ledger) =
+            changed_value(state.run_usage_ledger(&id), &delta.run_usage.changes, &id)
+        {
+            let mut replies: Vec<u32> = ledger.replies.iter().copied().collect();
+            replies.sort_unstable();
+            let mut steps: Vec<u32> = ledger.steps.iter().copied().collect();
+            steps.sort_unstable();
+            dto.usage_total = Some(ledger.total);
+            dto.usage_replies = replies;
+            dto.usage_steps = steps;
+        }
+        if let Some((context_seq, entries)) = changed_value(
+            state.run_app_contexts.get(&id),
+            &delta.run_app_contexts.changes,
+            &id,
+        ) {
+            dto.message_app_context_seq = Some(context_seq);
+            dto.message_app_context = entries;
+        }
         output.upsert(
             &EntityPayload::ActiveRun(Box::new(dto)),
             id.to_string(),
@@ -1339,7 +1445,7 @@ fn collect_runs(
                 }
             }
         }
-        for action in &run.actions {
+        for (position, action) in run.actions.iter().enumerate() {
             let generation = changed_value(
                 state.screenshot_generations.get(&action.id),
                 &delta.screenshot_generations.changes,
@@ -1348,6 +1454,8 @@ fn collect_runs(
             let mut payload = ActionDto::from(action);
             payload.run = run.id;
             payload.screenshot_generation = generation;
+            payload.ordinal = u32::try_from(position)
+                .map_err(|_| EntityMaterializeError::Ordinal { ordinal: position })?;
             output.upsert(
                 &EntityPayload::RunAction(payload),
                 action.id.to_string(),
@@ -1421,9 +1529,11 @@ fn collect_pending_and_run_references(
             }
         }
     }
-    // A run tombstone also expires references that were already decided in an
-    // earlier batch. Pending cards keep their independent pending lifetime.
-    let mut approval_refs = BTreeMap::<Id, Seq>::new();
+    // A run tombstone expires every decided/expired Approval and Question that
+    // was retained only for that Run's active lifetime. Pending cards keep
+    // their independent pending lifetime, and Vault requests stay resident
+    // until explicit User/Bot removal.
+    let mut finished_runs = BTreeMap::<Id, Seq>::new();
     for (run, change) in &delta.runs.changes {
         if is_active_run(state, runs, *run) {
             continue;
@@ -1432,41 +1542,48 @@ fn collect_pending_and_run_references(
             Change::Upsert(touch) => touch.seq,
             Change::Delete { seq } => *seq,
         };
-        let Some(base) = state.runs.get(run) else {
-            continue;
-        };
-        if let Some(id) = base.approval {
-            approval_refs
-                .entry(id)
-                .and_modify(|known| *known = (*known).max(seq))
-                .or_insert(seq);
-        }
-        if let Some(id) = base.question {
-            let retained = state
-                .questions
-                .get(&id)
-                .is_some_and(|question| question_retained(state, runs, question));
-            if !retained {
-                output.delete(EntityKindName::Question, id.to_string(), seq);
-            }
-        }
-        if let Some(id) = base.vault_request {
-            let retained = state
-                .vault_requests
-                .get(&id)
-                .is_some_and(|request| vault_request_retained(state, runs, request));
-            if !retained {
-                output.delete(EntityKindName::VaultRequest, id.to_string(), seq);
-            }
-        }
+        finished_runs
+            .entry(*run)
+            .and_modify(|known| *known = (*known).max(seq))
+            .or_insert(seq);
     }
-    if !approval_refs.is_empty() {
+    if !finished_runs.is_empty() {
         for approval in &state.approvals {
-            let Some(seq) = approval_refs.get(&approval.approval).copied() else {
+            let Some(seq) = finished_runs.get(&approval.run).copied() else {
                 continue;
             };
-            if !approval_retained(state, runs, approval) {
+            let current = delta
+                .approvals
+                .base
+                .iter()
+                .find(|change| change.id == approval.approval)
+                .map(|change| &change.change);
+            let final_approval = match current {
+                Some(Change::Upsert(touch)) => &touch.value,
+                Some(Change::Delete { .. }) => continue,
+                None => approval,
+            };
+            if !approval_retained(state, runs, final_approval) {
                 output.delete(EntityKindName::Approval, approval.approval.to_string(), seq);
+            }
+        }
+        for question in state.questions.values() {
+            let Some(seq) = finished_runs.get(&question.run).copied() else {
+                continue;
+            };
+            let current = delta
+                .questions
+                .changes
+                .iter()
+                .find(|(id, _)| *id == question.question)
+                .map(|(_, change)| change);
+            let final_question = match current {
+                Some(Change::Upsert(touch)) => &touch.value,
+                Some(Change::Delete { .. }) => continue,
+                None => question,
+            };
+            if !question_retained(state, runs, final_question) {
+                output.delete(EntityKindName::Question, question.question.to_string(), seq);
             }
         }
     }
@@ -1474,28 +1591,19 @@ fn collect_pending_and_run_references(
 }
 
 fn approval_retained(state: &State, runs: &RunChangeMap<'_>, approval: &ApprovalView) -> bool {
-    approval.decided.is_none() && !approval.expired
-        || final_run(state, runs, approval.run)
-            .filter(|run| is_active(run))
-            .is_some_and(|run| run.approval == Some(approval.approval))
+    approval.decided.is_none() && !approval.expired || is_active_run(state, runs, approval.run)
 }
 
 fn question_retained(state: &State, runs: &RunChangeMap<'_>, question: &QuestionView) -> bool {
-    question.pending()
-        || final_run(state, runs, question.run)
-            .filter(|run| is_active(run))
-            .is_some_and(|run| run.question == Some(question.question))
+    question.pending() || is_active_run(state, runs, question.run)
 }
 
 fn vault_request_retained(
-    state: &State,
-    runs: &RunChangeMap<'_>,
-    request: &VaultRequestView,
+    _state: &State,
+    _runs: &RunChangeMap<'_>,
+    _request: &VaultRequestView,
 ) -> bool {
-    request.pending()
-        || final_run(state, runs, request.run)
-            .filter(|run| is_active(run))
-            .is_some_and(|run| run.vault_request == Some(request.request))
+    true
 }
 
 /// One point lookup per Run in the batch instead of a linear scan per entry.

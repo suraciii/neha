@@ -1774,7 +1774,7 @@ async fn an_old_v38_source_without_additive_projections_rebuilds_every_table() {
     .fetch_one(&target.admin)
     .await
     .unwrap();
-    assert_eq!(manifest, "5");
+    assert_eq!(manifest, "6");
     assert_success(&migrate(&target, &seed.root, true, false, &[]));
     target.cleanup().await;
 }
@@ -1860,7 +1860,7 @@ async fn an_empty_v38_source_without_file_scopes_reads_dry_runs_and_migrates() {
     .fetch_one(&target.admin)
     .await
     .unwrap();
-    assert_eq!(manifest, "5");
+    assert_eq!(manifest, "6");
     assert_success(&migrate(&target, &root, true, false, &[]));
     target.cleanup().await;
 }

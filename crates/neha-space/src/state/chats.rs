@@ -34,9 +34,9 @@ use super::{
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub(crate) struct ChatRuns {
     /// The runs that wait for an approval, oldest first.
-    pub(super) waiting: BTreeSet<(Seq, Id)>,
+    pub(crate) waiting: BTreeSet<(Seq, Id)>,
     /// The runs that are queued or working, oldest first.
-    pub(super) working: BTreeSet<(Seq, Id)>,
+    pub(crate) working: BTreeSet<(Seq, Id)>,
     /// Whether the latest event that ended a run in this Chat failed it.
     ///
     /// The flag follows the record's order, not a run's place in the queue:
@@ -272,6 +272,17 @@ where
     };
     // Every MessageAdded applies its Thread update, even when a retried write
     // reuses an ID: the direct replay and a split batch must agree.
+    if message.handoff.is_some()
+        && let Some(run_id) = message.run
+        && optional(state.run(&run_id))?.is_some_and(|run| {
+            matches!(
+                run.status,
+                RunStatus::Queued | RunStatus::Running | RunStatus::Waiting
+            )
+        })
+    {
+        state.insert_handed_off_run(run_id);
+    }
     state.push_message(message.clone());
     apply_thread_message(state, &message)?;
     Ok(())

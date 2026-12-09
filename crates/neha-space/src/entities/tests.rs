@@ -537,6 +537,8 @@ fn dto_defaults_tuple_keys_and_ephemeral_exclusions_are_explicit() {
         run: Id::new(),
         ordinal: 2,
         message: Id::new(),
+        message_seq: None,
+        app_context: Vec::new(),
     };
     let tuple = tuple_json(&[json!(steer.run), json!(2)]);
     let encoded = EntityPayload::RunSteer(steer.clone())

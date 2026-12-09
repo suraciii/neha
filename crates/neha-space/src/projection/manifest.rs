@@ -11,19 +11,21 @@ use crate::schema;
 /// The entity/projection writer manifest. Bump this whenever the entity kind
 /// catalog, DTO layout, or fifteen-table writer contract changes.
 ///
-/// Version 5 certifies that `proj_tasks` reflects the updated Board Task
-/// blocking reducer rules (passive `RunWaiting(Control)` stays `claimed`,
-/// `RunResumed` clears `blocked`, and `VaultRequested`/`VaultSaved` project
-/// `blocked`/`claimed`). Upgraded Spaces holding version 4 or earlier rebuild
-/// projections once from seq0 so any Task previously stuck in `blocked` is
-/// healed before serving.
+/// Version 6 certifies the complete Hot-hydration entity DTO layout on top of
+/// version 5's Board Task blocking rules: `PageAclDto` carries `bot` and
+/// `read_only`, `GroupDto` carries `failed`, `ActiveRunDto` carries
+/// `thread_id`, attendance, handoff, usage ledger, and `app_context`,
+/// `ActionDto`/`StandingAdmissionDto` carry ordinals, active-run
+/// Approvals/Questions stay retained until Run completion, and Vault requests
+/// stay resident. Upgraded Spaces holding version 5 or earlier rebuild once
+/// from seq0 to populate the complete entity set.
 ///
 /// The manifest is a writer contract, not a rollout phase: a Space starts with
-/// version 5 as soon as its schema 38 expansion includes every additive
+/// version 6 as soon as its schema 38 expansion includes every additive
 /// projection table. The deferred v38 contract phase is separate and does not
-/// gate startup. An N-1 writer that meets version 5 refuses its own append and
+/// gate startup. An N-1 writer that meets version 6 refuses its own append and
 /// rebuilds from seq0, so a rolling restart after `--expand` is sufficient.
-pub(crate) const HOT_STATE_MANIFEST_VERSION: &str = "5";
+pub(crate) const HOT_STATE_MANIFEST_VERSION: &str = "6";
 
 /// The greatest authority schema version understood by the v37/1 writer.
 pub(crate) const MAX_AUTHORITY_KIND_VERSION: i64 = 36;

@@ -499,6 +499,7 @@ where
     state.remove_group(&data.group);
     state.retain_group_order(|known| *known != data.group);
     state.remove_group_threads(data.group);
+    state.remove_chat_runs(&data.group);
     state.update_standing_work_where(
         |_, work| work.conversation == data.group,
         |_, work| {
