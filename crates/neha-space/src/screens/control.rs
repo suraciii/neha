@@ -2298,7 +2298,7 @@ mod operation_tests {
         ClaimOutcome, ControlRefusal, InheritOutcome, ReleaseOutcome, claim_control_with_pause,
         inherit_control_with_pause, release_control,
     };
-    use crate::expiry::ManualClock;
+    use crate::clock::ManualClock;
     use crate::home::Home;
     use crate::server::{start_with_clock, test_support::server_for_test};
 

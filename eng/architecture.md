@@ -9,15 +9,15 @@ Neha is one Rust codebase that runs in several forms. A Deployment has one Contr
 | Form | Processes | How it reaches the Deployment |
 | --- | --- | --- |
 | Server, `neha serve` | One Control Plane and one or more Space runtimes | Listens on loopback, or on an origin its Operator binds behind a TLS proxy |
-| Desktop app | An Electron shell, a `neha serve` child for a Local Deployment, and a `neha computer` child for a Local Computer | The window loads the Local Space or a Hosted Space; closing the window hides the app, and the Deployment keeps running unless the User set the app to exit |
+| Desktop app | An Electron shell, a `neha serve` child for a Local Deployment, an optional local `neha supervisor` child when isolated Hosted Computers are enabled, and a `neha computer` child for a Local Computer | The window loads the Local Space or a Hosted Space; closing the window hides the app, and the Deployment keeps running unless the User set the app to exit |
 | Web | None | Any browser; the Control Plane or Space serves the client |
 | Android app | A Capacitor shell | Connects to a Space; the same UI runs in the system WebView |
 | CLI, `neha <command>` | A client | Account operations reach the Control Plane; Space work uses the command surface |
 | Local Computer | `neha computer`, a resident process on a machine a User controls | An outbound connection it initiates |
-| Worker | One process per Hosted Computer in a Docker container (Standalone) or Kubernetes Pod (Cluster) | An outbound Computer channel it initiates |
+| Worker | One process per Hosted Computer in a Docker container (Local Space with the local Supervisor, or Standalone) or Kubernetes Pod (Cluster) | An outbound Computer channel it initiates |
 | Hosted Deployment | A Control Plane and its Space runtimes on a server (Standalone) or Kubernetes cluster (Cluster) | Direct proxy (Standalone) or Deployment-aware Gateway (Cluster) |
 | Gateway | A stateless HTTP and WebSocket routing proxy in a Cluster deployment (`neha-gateway`) | Routes Control Plane traffic to stateless host handlers and Space traffic to each Space's owner Pod |
-| Supervisor | An internal control process for Docker (Standalone) or Kubernetes via `kube-rs` (Cluster) | Internal HTTP from a Space; never public |
+| Supervisor | An internal control process for Docker (`neha-supervisor-docker` via `neha supervisor` for a Local Space, or Standalone) or Kubernetes via `kube-rs` (Cluster) | Internal HTTP from a Space; never public |
 
 A Deployment runs in one of three topologies: **Local** (personal computer), **Standalone** (single host, native or Docker Compose), or **Cluster** (multi-node Kubernetes high availability). Every topology has one Control Plane and one or more Spaces.
 
@@ -27,7 +27,7 @@ SingleOrigin uses one Host Session cookie for the Control Plane and the default 
 
 | Topology | Control Plane database | Space database and store | Keys | Single-writer ownership | Worker runtime |
 | --- | --- | --- | --- | --- | --- |
-| Local | SQLite under `$NEHA_HOME/host/` | One SQLite database under each `$NEHA_HOME/spaces/<space_id>/`; local directory or S3 for bytes | One master key per Space | Space file lock; one process serves the Control Plane | Process-local (`bubblewrap`) |
+| Local | SQLite under `$NEHA_HOME/host/` | One SQLite database under each `$NEHA_HOME/spaces/<space_id>/`; local directory or S3 for bytes | One master key per Space | Space file lock; one process serves the Control Plane | Process-local (`bubblewrap`) or optional local Docker Supervisor (`neha-supervisor-docker`) |
 | Standalone | SQLite under the Deployment root, or PostgreSQL | One database per Space; local directory or S3 for bytes | One master key per Space, optionally KEK-sealed | Each Space's file lock or PostgreSQL lease | Process-local (`bubblewrap`) or Docker Supervisor ([Container deployment](container-deployment.md)) |
 | Cluster | PostgreSQL (mandatory) | PostgreSQL and S3 (mandatory) | One master key per Space, KEK-sealed | PostgreSQL Space leases with fencing | Kubernetes Supervisor (`kube-rs`) |
 
@@ -122,11 +122,11 @@ Stateless Cluster Control Plane replicas keep sign-in budgets, email codes, WebA
 
 ## Plugin kernel
 
-The [Kernel](../CONTEXT.md) is fixed. Everything else registers on a seam, which is one Rust trait and a registry. A Plugin is built in, an installed archive that follows Agent Plugins, or an MCP server added directly; installing a Plugin runs no code. [Plugin](../specs/plugin/design.md) states the seams, the Plugin archive format, and what an installed Plugin can write.
+The [Kernel](../CONTEXT.md) and Neha's built-in components stay fixed; internal extension points ("seams") are Rust traits and registries inside Neha's own implementation. A Plugin is an installable Agent Plugins archive (from the built-in official index, an external index, a pinned repository, or a local directory) that adds MCP servers and Skills to Bots without executing code on install; an Admin or User may also connect an MCP server directly. [Plugin](../specs/plugin/design.md) states the internal seams, the Plugin archive format, and what an installed Plugin can contribute.
 
 ## Where authority is enforced
 
-Two gates govern a Bot's Actions: the Computer's owner grants what it can do, and the Acting User approves each Action that needs an Approval, including a tool an MCP server gives. [Bot](../specs/bot/design.md) states which text is an instruction and which is data. [Space](../specs/space/design.md) states what the Space checks before it authenticates a request.
+Multiple gates govern a Bot's Runs and Actions: the Computer's owner grants what the Bot can reach on that machine, and Approval stays with the work—in a Chat the Acting User answers Approvals and Questions, while in a Group any User with `Post` or `Manage` may answer them. Credential requests are always answered only by the Acting User, and Space management Approvals follow Space management authority (only the Acting User or the Bot's owner may answer). Before a Run calls a Model, the Space also enforces Model-scope and spend gates: Personal Models are restricted to private Bots owned by the Acting User, and Space or Deployment Models enforce Space Member monthly quotas and Deployment credit balances. [Bot](../specs/bot/design.md) states which text is an instruction and which is data, [Model](../specs/model/product.md) states Model-scope and quota rules, and [Space](../specs/space/design.md) states what the Space checks before it authenticates a request.
 
 ## Repository layout
 
@@ -136,9 +136,10 @@ crates/
   neha-loop/      the built-in Bot loop
   neha-space/     the server: HTTP, command surface, storage, MCP client
   neha-gateway/   stateless Cluster HTTP and WebSocket router
-  neha-supervisor-k8s/  Kubernetes Worker lifecycle Supervisor
+  neha-supervisor-docker/  local Docker Worker lifecycle Supervisor for Local Spaces
+  neha-supervisor-k8s/     Kubernetes Worker lifecycle Supervisor
   neha-computer/  the resident Computer
-  neha-app/       the `neha` binary: serve, computer, and the CLI subcommands
+  neha-app/       the `neha` binary: serve, computer, supervisor, and the CLI subcommands
   neha-wire/      generates the client's TypeScript wire types
 apps/
   desktop/        the Electron shell, outside the core workspace
@@ -177,7 +178,7 @@ Shared dependency versions are declared once in the root `[workspace.dependencie
 
 A Standalone Hosted Deployment can run in Docker containers on one host. A Space container keeps no bwrap and no Docker socket; a Docker Supervisor creates one Worker per Hosted Computer, and each connects out over the Computer channel. [Container deployment](container-deployment.md) states the Standalone Docker topology, trust boundaries, storage, and lifecycle.
 
-A Cluster Hosted Deployment runs its Control Plane and partitioned single-writer Space Virtual Actors behind `neha-gateway`, backed by PostgreSQL, S3, a deployment KEK, and a `kube-rs` Supervisor managing Workers in an isolated namespace. [Space](../specs/space/design.md#cluster-routing) and [Computer](../specs/computer/design.md#lifecycle) state the Cluster contracts. A Local Deployment and a Local Computer stay outside both containerized shapes.
+A Cluster Hosted Deployment runs its Control Plane and partitioned single-writer Space Virtual Actors behind `neha-gateway`, backed by PostgreSQL, S3, a deployment KEK, and a `kube-rs` Supervisor managing Workers in an isolated namespace. [Space](../specs/space/design.md#cluster-routing) and [Computer](../specs/computer/design.md#lifecycle) state the Cluster contracts. A Local Space may optionally pair with its own local Docker Supervisor (`neha-supervisor-docker`) to run isolated Hosted Computer Workers on the User's machine, while a Local Computer always stays outside containerized shapes.
 
 ## Cross-cutting conventions
 
@@ -201,7 +202,7 @@ A Cluster Hosted Deployment runs its Control Plane and partitioned single-writer
 | CLI | [product](../specs/cli/product.md) | [design](../specs/cli/design.md) |
 | Board | [product](../specs/board/product.md) | [design](../specs/board/design.md) |
 | Library | [product](../specs/library/product.md) | |
-| Messaging | [product](../specs/messaging/product.md): [chat](../specs/messaging/chat/product.md), [group](../specs/messaging/group/product.md), [message](../specs/messaging/message/product.md), [notification](../specs/messaging/notification/product.md), [search](../specs/messaging/search/product.md) | |
+| Messaging | [product](../specs/messaging/product.md): [chat](../specs/messaging/chat/product.md), [group](../specs/messaging/group/product.md), [message](../specs/messaging/message/product.md), [notification](../specs/messaging/notification/product.md), [search](../specs/messaging/search/product.md) | [group design](../specs/messaging/group/design.md) |
 | Client | [product](../specs/client/product.md) | [design](../specs/client/design.md), [design system](../specs/client/design-system.md) |
 
 ## Ownership

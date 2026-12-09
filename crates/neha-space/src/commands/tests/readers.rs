@@ -51,7 +51,7 @@ impl Fixture {
         let running = crate::test_support::server::start_with_clock(
             home.clone(),
             0,
-            Arc::new(crate::expiry::ManualClock::default()),
+            Arc::new(crate::clock::ManualClock::default()),
         )
         .await
         .unwrap();
@@ -78,7 +78,7 @@ impl Fixture {
                 (*pool).clone(),
                 control,
                 space,
-                Arc::new(crate::expiry::ManualClock::default()),
+                Arc::new(crate::clock::ManualClock::default()),
             )
             .await
             .unwrap(),

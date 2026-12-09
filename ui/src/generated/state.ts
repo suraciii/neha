@@ -544,8 +544,9 @@ plan: PlanProgress | null,
  * Why the followed run stands aside, when it does: its screen is held by
  * a User, or it asked the User to take control.
  *
- * A run waiting for an approval names none: the approval list carries
- * its card. A ChatView from an older Space has none.
+ * A run waiting on an Approval, Question, or Credential request names
+ * none: those requests carry their own Cards. A ChatView from an older
+ * Space has none.
  */
 waiting?: RunWaitView | null, 
 /**
@@ -1293,8 +1294,9 @@ error: string | null,
  */
 approval: string | null, 
 /**
- * The credential request the run waits to resume from, while its entry is
- * saved and its tool call not yet answered.
+ * The Credential request the run is waiting on while pending, and then
+ * holding after `VaultSaved` until `VaultAnswered` records the tool
+ * result.
  */
 vault_request: string | null, 
 /**

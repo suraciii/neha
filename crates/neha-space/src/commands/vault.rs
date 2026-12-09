@@ -487,8 +487,7 @@ pub(super) async fn vault_submit(
         crate::expiry::due_request(
             &state,
             &context.expiry,
-            crate::expiry::ExpiryKind::Credential,
-            request.request,
+            crate::state::waits::ExpirableWait::Credential(request.request),
         )
     };
     if let Some(due) = due {
@@ -685,8 +684,7 @@ pub(super) async fn vault_decline(
         let due = crate::expiry::due_request(
             &state,
             &context.expiry,
-            crate::expiry::ExpiryKind::Credential,
-            request.request,
+            crate::state::waits::ExpirableWait::Credential(request.request),
         );
         (request, run, due)
     };

@@ -110,6 +110,8 @@ A loop stops a run when the Bot's Computer goes offline and resumes it when the 
 
 A run stops between two actions when it waits for an Approval, a Question, or a Credential request, when its Computer goes offline, or when a User takes control of its screen. It resumes after the last recorded action, and a recorded action never runs again.
 
+A Run MUST wait on at most one request at a time, and one rule decides when a waiting Run expires or resumes.
+
 A run resumes after the User submits a Credential request, replaying recorded answers and never running an action twice.
 
 A run that yields to a User's control records `neha.run.waiting` with reason `control`. A Control request records it with reason `takeover`, the sentence the User reads, and a request identity. Neither records a start for the action the run stood before, so the resumed step meets that action as new work.

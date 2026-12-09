@@ -364,7 +364,7 @@ impl SpaceServer {
             public_url,
             worker_config,
             proxy,
-            Arc::new(crate::expiry::SystemClock),
+            Arc::new(crate::clock::SystemClock),
             Box::new(crate::presence::SystemClock),
             crate::config::PrivateRoots::default(),
         )
@@ -397,7 +397,7 @@ impl SpaceServer {
             public_url,
             worker_config,
             proxy,
-            Arc::new(crate::expiry::SystemClock),
+            Arc::new(crate::clock::SystemClock),
             Box::new(crate::presence::SystemClock),
             auth,
             directory,
@@ -478,7 +478,7 @@ impl SpaceServer {
             public_url,
             worker_config,
             proxy,
-            Arc::new(crate::expiry::SystemClock),
+            Arc::new(crate::clock::SystemClock),
             Box::new(crate::presence::SystemClock),
             auth,
             directory,
@@ -517,7 +517,7 @@ impl SpaceServer {
             pool,
             control_pool,
             space_id,
-            Arc::new(crate::expiry::SystemClock),
+            Arc::new(crate::clock::SystemClock),
         )
         .await
     }
@@ -529,7 +529,7 @@ impl SpaceServer {
         pool: sqlx::PgPool,
         control_pool: sqlx::PgPool,
         space_id: Id,
-        clock: Arc<dyn crate::expiry::Clock>,
+        clock: Arc<dyn crate::clock::Clock>,
     ) -> Result<Self, ServerError> {
         let proxy = ProxyConfig::local_for_test();
         let pools = Arc::new(crate::postgres::PgPools {
@@ -601,7 +601,7 @@ impl SpaceServer {
         public_url: Option<String>,
         worker_config: Option<crate::workers::WorkerConfig>,
         proxy: ProxyConfig,
-        clock: Arc<dyn crate::expiry::Clock>,
+        clock: Arc<dyn crate::clock::Clock>,
         presence_clock: Box<dyn crate::presence::Clock>,
         private_roots: crate::config::PrivateRoots,
     ) -> Result<Self, ServerError> {
@@ -657,7 +657,7 @@ impl SpaceServer {
         public_url: Option<String>,
         worker_config: Option<crate::workers::WorkerConfig>,
         proxy: ProxyConfig,
-        clock: Arc<dyn crate::expiry::Clock>,
+        clock: Arc<dyn crate::clock::Clock>,
         presence_clock: Box<dyn crate::presence::Clock>,
         authority: Arc<dyn super::SessionAuthority>,
         directory: Arc<dyn super::SpaceDirectory>,
@@ -1433,7 +1433,7 @@ pub async fn start_with_worker_config(
 pub async fn start_with_clock(
     home: Home,
     port: u16,
-    clock: Arc<dyn crate::expiry::Clock>,
+    clock: Arc<dyn crate::clock::Clock>,
 ) -> Result<Running, ServerError> {
     let startup = prepare_start_with(port, None, None).await?;
     start_prepared_with_clock(
@@ -1544,7 +1544,7 @@ async fn start_prepared(
         ui,
         tool_timeout,
         startup,
-        Arc::new(crate::expiry::SystemClock),
+        Arc::new(crate::clock::SystemClock),
         Box::new(crate::presence::SystemClock),
     )
     .await
@@ -1555,7 +1555,7 @@ pub(super) async fn start_prepared_with_clock(
     ui: Option<PathBuf>,
     tool_timeout: Duration,
     startup: Startup,
-    clock: Arc<dyn crate::expiry::Clock>,
+    clock: Arc<dyn crate::clock::Clock>,
     presence_clock: Box<dyn crate::presence::Clock>,
 ) -> Result<Running, ServerError> {
     crate::diagnostics::install_propagator();
@@ -2190,10 +2190,7 @@ async fn recover_interrupted(
         state
             .runs
             .values()
-            .filter(|run| {
-                run.status == crate::state::RunStatus::Running || resume_reason(run).is_some()
-            })
-            .filter(|run| !state.is_resumable(run))
+            .filter(|run| crate::state::waits::needs_startup_recovery(&state, run))
             .cloned()
             .collect()
     };
@@ -2215,7 +2212,7 @@ async fn recover_interrupted(
         // waited for: control is live state and the previous Space process is
         // gone. Its first request reads the sentence the wait implies, and the
         // resume is recorded so a later restart reads the run as working.
-        let resume = resume_reason(&run);
+        let resume = crate::state::waits::startup_screen_resume(&run);
         #[cfg(test)]
         let plan = crate::runs::prepare_recovery_snapshot(
             store,
@@ -2289,34 +2286,6 @@ async fn record_startup_events(
         .append(AppendRequest::new(Id::new(), key, drafts))
         .await?;
     Ok(!appended.events.is_empty())
-}
-
-/// Why a run that stood aside resumes when the Space starts, and the sentence
-/// its first request reads.
-///
-/// A wait for control is over at a start because control is live state; a
-/// takeover the User declined resumes with the sentence that says so. A
-/// takeover nobody answered stays waiting.
-fn resume_reason(
-    run: &crate::state::RunView,
-) -> Option<(neha::record::RunResumeReason, &'static str)> {
-    let waiting = run.waiting.as_ref()?;
-    match waiting.reason {
-        neha::record::RunWaitReason::Control => Some((
-            if waiting.answer == Some(neha::record::TakeoverAnswer::TakeControl) {
-                neha::record::RunResumeReason::TakeoverAccepted
-            } else {
-                neha::record::RunResumeReason::Control
-            },
-            crate::state::AFTER_CONTROL_NOTE,
-        )),
-        neha::record::RunWaitReason::Takeover => {
-            (waiting.answer == Some(neha::record::TakeoverAnswer::NotNow)).then_some((
-                neha::record::RunResumeReason::TakeoverDeclined,
-                crate::state::TAKEOVER_DECLINED_NOTE,
-            ))
-        }
-    }
 }
 
 /// Records an interrupted run the record cannot replay as failed.

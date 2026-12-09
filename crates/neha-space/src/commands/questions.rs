@@ -110,8 +110,7 @@ pub(super) async fn question_decide(
             crate::expiry::due_request(
                 &state,
                 &context.expiry,
-                crate::expiry::ExpiryKind::Question,
-                question,
+                crate::state::waits::ExpirableWait::Question(question),
             ),
         )
     };

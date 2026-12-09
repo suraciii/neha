@@ -1174,7 +1174,7 @@ pub trait UsageMeter: Send + Sync {
 /// Concrete `UsageMeter` bound to one Run (or one Compaction context).
 pub struct RunUsageMeter {
     store: Arc<Store>,
-    clock: Arc<dyn crate::expiry::Clock>,
+    clock: Arc<dyn crate::clock::Clock>,
     delegated_models: Option<Arc<dyn DelegatedModels>>,
     space_id: Option<Id>,
     reservations: Option<Arc<QuotaReservations>>,
@@ -1198,7 +1198,7 @@ impl RunUsageMeter {
     #[must_use]
     pub fn new(
         store: Arc<Store>,
-        clock: Arc<dyn crate::expiry::Clock>,
+        clock: Arc<dyn crate::clock::Clock>,
         delegated_models: Option<Arc<dyn DelegatedModels>>,
         space_id: Option<Id>,
         acting_user_id: Id,
@@ -1638,7 +1638,7 @@ mod tests {
                 .await
                 .expect("sqlite store"),
         );
-        let clock: Arc<dyn crate::expiry::Clock> = Arc::new(crate::expiry::SystemClock);
+        let clock: Arc<dyn crate::clock::Clock> = Arc::new(crate::clock::SystemClock);
         let user_id = Id::new();
         let bot_id = Id::new();
         let run_id = Id::new();

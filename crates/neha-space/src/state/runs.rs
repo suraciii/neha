@@ -12,6 +12,7 @@ use neha::record::{
     ScreenControl, ScreenControlAction,
 };
 
+use super::waits::{self, ResumeKind, WaitTransition};
 use super::*;
 
 /// Projects one `RunQueued` event into its Run and Conversation state.
@@ -303,17 +304,13 @@ where
     state.record_run_finished_usage(data.run, data.usage);
     let projected_usage = Some(state.run_usage(data.run));
     let run = required(state.run_mut(&data.run), "a finished run must have started")?;
-    run.status = data.status;
+    waits::transition(run, WaitTransition::Finish(data.status))?;
     run.reply = data.reply;
     run.usage = projected_usage;
     run.usage_seq = event.seq;
     run.finished_at = Some(event.at);
     let error = data.error.clone();
     run.error = data.error;
-    run.approval = None;
-    run.vault_request = None;
-    run.question = None;
-    run.waiting = None;
     state.update_questions_where(
         |_, question| question.run == data.run && question.pending(),
         |_, question| question.closed = true,
@@ -703,76 +700,15 @@ where
             return Err("a wait is written by the run's Bot or answered by its User".to_owned());
         }
     }
-    match data.answer {
-        None => {
-            if run.status != RunStatus::Running || run.waiting.is_some() {
-                return Err("a working run stands aside once".to_owned());
-            }
-            run.waiting = Some(RunWaitView {
-                reason: data.reason,
-                text: data.text,
-                answer: None,
-                request: data.request,
-            });
-            run.status = RunStatus::Waiting;
-        }
-        Some(TakeoverAnswer::NotNow) => {
-            // The User declined, or withdrew an acceptance. The
-            // request is answered, and the resume event that
-            // follows clears the wait.
-            let Some(waiting) = run.waiting.as_mut() else {
-                return Err("a declined takeover answers a request".to_owned());
-            };
-            if waiting.reason != RunWaitReason::Takeover
-                || waiting.answer == Some(TakeoverAnswer::NotNow)
-            {
-                return Err("only an answered takeover request is declined".to_owned());
-            }
-            if waiting.request != data.request {
-                return Err("a decline answers the request it names".to_owned());
-            }
-            waiting.answer = Some(TakeoverAnswer::NotNow);
-            run.status = RunStatus::Running;
-        }
-        Some(TakeoverAnswer::TakeControl) => {
-            if data.reason == RunWaitReason::Control {
-                // The User's claim took the screen: the accepted
-                // request becomes a wait for that screen. An old
-                // record converted the wait at the answer itself,
-                // with no request and no second event.
-                let Some(waiting) = run.waiting.as_mut() else {
-                    return Err("an accepted takeover answers a request".to_owned());
-                };
-                if waiting.reason != RunWaitReason::Takeover
-                    || waiting.answer == Some(TakeoverAnswer::NotNow)
-                {
-                    return Err("only an accepted takeover becomes a wait for control".to_owned());
-                }
-                if waiting.request != data.request {
-                    return Err("a claim names the request it answers".to_owned());
-                }
-                waiting.reason = RunWaitReason::Control;
-                waiting.text = None;
-                waiting.answer = Some(TakeoverAnswer::TakeControl);
-                run.status = RunStatus::Waiting;
-            } else {
-                // The User accepted: the request stays answerable
-                // and visible until a claim for that User takes
-                // the screen.
-                let Some(waiting) = run.waiting.as_mut() else {
-                    return Err("an accepted takeover answers a request".to_owned());
-                };
-                if waiting.reason != RunWaitReason::Takeover || waiting.answer.is_some() {
-                    return Err("only an unanswered takeover request is accepted".to_owned());
-                }
-                if waiting.request != data.request {
-                    return Err("an answer names the request it answers".to_owned());
-                }
-                waiting.answer = Some(TakeoverAnswer::TakeControl);
-                run.status = RunStatus::Waiting;
-            }
-        }
-    }
+    waits::transition(
+        run,
+        WaitTransition::ScreenWait {
+            reason: data.reason,
+            text: data.text,
+            answer: data.answer,
+            request: data.request,
+        },
+    )?;
     // The wait records the calls its step skipped before it, so
     // the resume reads them at their positions.
     if !data.skipped.is_empty() {
@@ -810,27 +746,7 @@ where
     {
         return Err("a resume is written by the run's Bot acting for its User".to_owned());
     }
-    let Some(waiting) = run.waiting.clone() else {
-        return Err("a resumed run stood aside".to_owned());
-    };
-    let fits = match data.reason {
-        RunResumeReason::Control => {
-            waiting.reason == RunWaitReason::Control && waiting.answer.is_none()
-        }
-        RunResumeReason::TakeoverAccepted => {
-            waiting.reason == RunWaitReason::Control
-                && waiting.answer == Some(TakeoverAnswer::TakeControl)
-        }
-        RunResumeReason::TakeoverDeclined => {
-            waiting.reason == RunWaitReason::Takeover
-                && waiting.answer == Some(TakeoverAnswer::NotNow)
-        }
-    };
-    if !fits {
-        return Err("a resume names the wait it ends".to_owned());
-    }
-    run.waiting = None;
-    run.status = RunStatus::Running;
+    waits::transition(run, WaitTransition::ScreenResume(data.reason))?;
     // The resumed run continues through the interrupted-run path:
     // the pump must pick it up, and its first request reads the
     // sentence the resume recorded.
@@ -1211,8 +1127,8 @@ impl State {
     }
 
     /// Returns the runs of a Bot that wait in its queue or work, in the
-    /// record's order. A run waiting for an approval is not active: it does
-    /// not hold the queue.
+    /// record's order. A waiting run (for an Approval, Question, Credential
+    /// request, or screen wait) is not active: it does not hold the queue.
     #[must_use]
     pub fn active_runs(&self, bot: Id) -> Vec<&RunView> {
         let mut runs: Vec<&RunView> = self
@@ -1254,41 +1170,30 @@ impl State {
         self.final_recovered_runs.contains(&run)
     }
 
+    /// Classifies how a Run is ready to continue (or fail) on its Bot's pump.
+    #[must_use]
+    pub(crate) fn resume_kind(&self, run: &RunView) -> Option<ResumeKind> {
+        waits::classify_resume(self, run)
+    }
+
     /// Returns whether this Space start recovered the run.
     #[must_use]
     pub fn is_recovering(&self, run: &RunView) -> bool {
-        run.status == RunStatus::Running && self.recovered_runs.contains(&run.id)
+        waits::is_recovering(self, run)
     }
 
-    /// Returns whether a run may resume: its approval was allowed or expired,
-    /// the approved action has not started, and the step it waits in has not
-    /// completed; its credential request was saved or expired and the record
-    /// does not hold the answer yet; or its Question was answered or expired.
-    ///
-    /// An answer the run stood aside under no longer selects the approval
-    /// path: the wait recorded its call as skipped, and the step's own record
-    /// keeps that skip once `RunStep` removed the wait's interim list. The run
-    /// then continues through the handoff recovery like any other resume of
-    /// that wait, and a later start never dispatches the approved action.
+    /// Returns whether a run may resume from a settled Approval, Question, or
+    /// Credential request (distinct from interruption recovery).
     #[must_use]
     pub fn is_resumable(&self, run: &RunView) -> bool {
-        run.status == RunStatus::Running
-            && (self.resumable_vault_request(run.id).is_some()
-                || self.resumable_question(run.id).is_some()
-                || self.latest_approval(run.id).is_some_and(|approval| {
-                    (approval.decided == Some(true) || approval.expired)
-                        && !run
-                            .actions
-                            .iter()
-                            .any(|action| action.id == approval.action)
-                        && !run.steps.iter().any(|step| step.index == approval.step)
-                        && (approval.expired
-                            || !self.wait_skips.get(&run.id).is_some_and(|skipped| {
-                                skipped
-                                    .iter()
-                                    .any(|skip| skip.answers(approval.index, &approval.call))
-                            }))
-                }))
+        waits::is_resumable(self, run)
+    }
+
+    /// Returns whether a run is ready to continue on its pump, either from a
+    /// settled request wait or from recovery.
+    #[must_use]
+    pub(crate) fn ready_to_resume(&self, run: &RunView) -> bool {
+        waits::ready_to_resume(self, run)
     }
 
     /// Returns the runs of one Bot that wait for the screen of one Computer,
@@ -1500,9 +1405,10 @@ impl State {
         self.resume_notes.get(&run).map(String::as_str)
     }
 
-    /// Returns a run of one Bot whose approved action has not started yet.
+    /// Returns the earliest run of one Bot ready to resume after a settled
+    /// Approval, Question, or Credential request.
     ///
-    /// Such a run is ready to resume; see [`State::is_resumable`].
+    /// See [`State::is_resumable`].
     #[must_use]
     pub fn resumable_run(&self, bot: Id) -> Option<&RunView> {
         self.runs
@@ -1523,10 +1429,8 @@ impl State {
     pub fn denied_run_in(&self, bot: Id, keep: impl Fn(&RunView) -> bool) -> Option<&RunView> {
         self.runs
             .values()
-            .filter(|run| run.bot == bot && run.status == RunStatus::Waiting && keep(run))
             .filter(|run| {
-                self.latest_approval(run.id)
-                    .is_some_and(|approval| approval.decided == Some(false))
+                run.bot == bot && keep(run) && self.resume_kind(run) == Some(ResumeKind::Denied)
             })
             .min_by_key(|run| run.seq)
     }
