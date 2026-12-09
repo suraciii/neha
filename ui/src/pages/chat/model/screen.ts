@@ -5,6 +5,20 @@ import type { ControlEvent } from "./input";
 // What the panel shows about one screen.
 export type ScreenState = "starting" | "live" | "failed" | "closed";
 
+// The stage the Space reports while a screen has no picture yet: waking its
+// Computer, starting that Computer's desktop, or pulling the runtime image the
+// desktop first needs. An older Space reports none of these, so a phase is only
+// ever an extra detail about the wait.
+export type ScreenPhase = "waking" | "starting_desktop" | "pulling_image";
+
+const SCREEN_PHASES: readonly ScreenPhase[] = ["waking", "starting_desktop", "pulling_image"];
+
+function screenPhase(value: unknown): ScreenPhase | null {
+  return typeof value === "string" && (SCREEN_PHASES as readonly string[]).includes(value)
+    ? (value as ScreenPhase)
+    : null;
+}
+
 // What the panel needs from a remote frame buffer client. The panel's tests
 // stand in a fake, so the states it shows are checked without a browser.
 export interface ScreenViewer {
@@ -50,6 +64,9 @@ export interface ScreenCallbacks {
   onControl: (controlled: boolean) => void;
   // The Space refused the screen, or ended it with a reason.
   onError: (message: string, code?: string) => void;
+  // The stage the Space reports before the picture arrives. A client that does
+  // not know a phase ignores it, and an older Space sends none at all.
+  onPhase?: (phase: ScreenPhase) => void;
 }
 
 // The clients a test stands in; the browser uses the real ones.
@@ -144,7 +161,7 @@ const defaultViewer: ScreenViewerFactory = (target, channel) =>
 // One text frame from the Space, when it belongs to the control protocol.
 function spaceReply(
   text: string,
-): { controlled: boolean } | { error: string; code?: string } | null {
+): { controlled: boolean } | { error: string; code?: string } | { phase: ScreenPhase } | null {
   let value: unknown;
   try {
     value = JSON.parse(text);
@@ -153,6 +170,12 @@ function spaceReply(
   }
   if (typeof value !== "object" || value === null) return null;
   const frame = value as Record<string, unknown>;
+  if (frame.type === "phase") {
+    // A phase this client does not know yet is ignored like any other unknown
+    // frame: it neither names a control nor reports an error.
+    const phase = screenPhase(frame.phase);
+    return phase === null ? null : { phase };
+  }
   if (frame.type === "control" && typeof frame.controlled === "boolean") {
     return { controlled: frame.controlled };
   }
@@ -194,6 +217,7 @@ export function openScreen(
       const reply = spaceReply(text);
       if (!reply) return;
       if ("error" in reply) callbacks.onError(reply.error, reply.code);
+      else if ("phase" in reply) callbacks.onPhase?.(reply.phase);
       else callbacks.onControl(reply.controlled);
     });
     viewer = create(target, transport.channel);

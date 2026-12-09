@@ -4,6 +4,7 @@ import {
   openScreen,
   type ScreenFrame,
   type ScreenOptions,
+  type ScreenPhase,
   type ScreenState,
   type ScreenTransport,
   type ScreenViewer,
@@ -64,6 +65,7 @@ function open(options: ScreenOptions = {}) {
   const details: (string | null)[] = [];
   const controls: boolean[] = [];
   const errors: string[] = [];
+  const phases: ScreenPhase[] = [];
   let viewer: FakeViewer | null = null;
   let transport: FakeTransport | null = null;
   const screen = openScreen(
@@ -76,6 +78,7 @@ function open(options: ScreenOptions = {}) {
       },
       onControl: (controlled) => controls.push(controlled),
       onError: (message) => errors.push(message),
+      onPhase: (phase) => phases.push(phase),
     },
     {
       ...options,
@@ -96,6 +99,7 @@ function open(options: ScreenOptions = {}) {
     details,
     controls,
     errors,
+    phases,
     screen,
     viewer: () => viewer!,
     transport: () => transport!,
@@ -167,6 +171,32 @@ describe("one Bot's screen", () => {
     transport().receive('{"type":"heartbeat"}');
     expect(controls).toEqual([true, false]);
     expect(errors).toEqual(["another viewer is using this screen"]);
+  });
+
+  it("reports the startup phases it knows and ignores the rest", () => {
+    const { phases, controls, errors, transport } = open();
+    // The Space names the wait before the picture: waking the Computer,
+    // starting its desktop, and pulling the runtime image the desktop needs.
+    transport().receive('{"type":"phase","phase":"waking"}');
+    transport().receive('{"type":"phase","phase":"starting_desktop"}');
+    transport().receive('{"type":"phase","phase":"pulling_image"}');
+    // A phase this client does not know yet, a frame with no phase, and a
+    // phase that is not a string are not the panel's business.
+    transport().receive('{"type":"phase","phase":"compacting"}');
+    transport().receive('{"type":"phase"}');
+    transport().receive('{"type":"phase","phase":7}');
+    expect(phases).toEqual(["waking", "starting_desktop", "pulling_image"]);
+    // A phase is not a control answer and not an error.
+    expect(controls).toEqual([]);
+    expect(errors).toEqual([]);
+  });
+
+  it("keeps reporting a screen for a Space that sends no phase", () => {
+    const { phases, states, viewer, transport } = open();
+    transport().receive('{"type":"control","controlled":false}');
+    viewer().emit("connect");
+    expect(states.at(-1)).toBe("live");
+    expect(phases).toEqual([]);
   });
 
   it("keeps the Space's stable error code beside its message", () => {

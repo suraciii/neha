@@ -1,11 +1,15 @@
 import type { Component } from "solid-js";
 import { createEffect, createSignal, createUniqueId, onCleanup, Show } from "solid-js";
-import { computerOffersScreen } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { holdFocusIn } from "@/shared/lib/focusTrap";
 import { openShortcutLayer } from "@/shared/lib/shortcuts";
 import Icon from "@/shared/ui/Icon";
-import { computerCanControl, localComputerCanWatch } from "../../model/computer";
+import { computerCanControl } from "../../model/computer";
+import {
+  loadScreenPanel,
+  preloadScreenPanelWhenIdle,
+  screenAvailable,
+} from "../preloadScreenPanel";
 import type { ScreenPanelProps } from "../ScreenPanel";
 import type { ChatViewProps } from "./props";
 
@@ -100,15 +104,34 @@ function ChunkFallback(props: {
 export default function ChatScreen(props: ChatScreenProps) {
   const [screenPanel, setScreenPanel] = createSignal<ScreenPanelComponent | null>(null);
   const [screenPanelFailed, setScreenPanelFailed] = createSignal(false);
-  const hosted = () => computerOffersScreen(props.computer);
+  // The conditions under which this client may open a screen: a Hosted
+  // Computer, or a remote Local Computer this browser may watch. The Local
+  // Computer paired to this device keeps its screen here and never opens a
+  // viewer.
   const available = () =>
-    hosted() ||
-    localComputerCanWatch(props.computer, props.bot, props.account.id, props.localComputerId);
+    screenAvailable(props.computer, props.bot, props.account.id, props.localComputerId);
   // Hosted Computers keep the existing watch-and-control surface. A remote
   // Local Computer can use it only when its daemon advertises control; an
   // older or watch-only daemon keeps the same viewer locked read-only.
   const readOnly = () =>
     !computerCanControl(props.computer, props.bot, props.account.id, props.localComputerId);
+
+  // A Chat whose Bot has a screen warms the panel's chunk while the browser is
+  // idle, so the press that opens the Screen mounts it from memory instead of
+  // downloading it before the Space hears about the screen at all. A Local
+  // Computer paired to this device has nothing this client may open, so it
+  // warms nothing.
+  createEffect(
+    () => {
+      const bot = props.bot;
+      if (!bot || props.retiring || !available()) return null;
+      return bot.id;
+    },
+    (bot) => {
+      if (bot === null) return;
+      return preloadScreenPanelWhenIdle();
+    },
+  );
 
   // A phone's screen is a history step of its own, above the Chat. The step
   // lives here rather than in the lazy panel: the loading and failure
@@ -207,7 +230,7 @@ export default function ChatScreen(props: ChatScreenProps) {
     (request) => {
       if (!request) return;
       setScreenPanelFailed(false);
-      void import("../ScreenPanel")
+      void loadScreenPanel()
         .then((module) => {
           setScreenPanel(() => module.default);
         })
@@ -244,6 +267,7 @@ export default function ChatScreen(props: ChatScreenProps) {
                   claim={props.claim}
                   onClaimed={props.onClaimed}
                   readOnly={readOnly()}
+                  computer={props.computer}
                 />
               )}
             </Show>

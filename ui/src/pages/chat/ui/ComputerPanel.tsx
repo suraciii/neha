@@ -18,6 +18,7 @@ import {
 import { planProgress, runningTool } from "../model/runs";
 import { listSubagents, type SubagentItem, type SubagentListItem } from "../model/runtime";
 import { SubagentList } from "./chat/ChatHeader";
+import { preloadScreenPanel, screenAvailable } from "./preloadScreenPanel";
 import "./ComputerPanel.css";
 
 // The viewport that gives the Chat its third column: the roster and the panel
@@ -202,6 +203,15 @@ export default function ComputerPanel(props: ComputerPanelProps) {
   const previewAction = (): string =>
     desktopState() === "asleep" ? t("computer.panel.wakeAction") : t("computer.panel.openAction");
 
+  // A reader whose pointer or keyboard is on a screen entry is about to open the
+  // Screen: warm its chunk while the press is still coming. The local-here
+  // Computer keeps its screen on this device, so it stays out of the gate.
+  const warmScreen = () => {
+    if (screenAvailable(props.computer, props.bot, props.accountId, props.localComputerId)) {
+      preloadScreenPanel();
+    }
+  };
+
   return (
     <aside class="computer" aria-labelledby="computer-panel-title">
       <div class="computer__head">
@@ -230,6 +240,8 @@ export default function ComputerPanel(props: ComputerPanelProps) {
           class="computer__screen computer__screen--button"
           type="button"
           onClick={props.onWatch}
+          onPointerEnter={warmScreen}
+          onFocus={warmScreen}
         >
           <span class="computer__screen-meta">
             <span class="computer__screen-title">
@@ -278,7 +290,13 @@ export default function ComputerPanel(props: ComputerPanelProps) {
           </p>
         </Show>
         <Show when={localWatchable()}>
-          <button class="btn btn--quiet computer__watch" type="button" onClick={props.onWatch}>
+          <button
+            class="btn btn--quiet computer__watch"
+            type="button"
+            onClick={props.onWatch}
+            onPointerEnter={warmScreen}
+            onFocus={warmScreen}
+          >
             <Icon name="monitor" size="sm" />
             {t("computer.panel.watch")}
           </button>
