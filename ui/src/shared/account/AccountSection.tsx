@@ -53,6 +53,7 @@ function sessionStamp(microseconds: number): string {
 
 export default function AccountSection(props: {
   shown: boolean;
+  hideTitle?: boolean;
   onNote: (note: Parameters<typeof t>[0] | null) => void;
   state: ReturnType<typeof createAccountSectionState>;
   account: Account;
@@ -260,7 +261,9 @@ export default function AccountSection(props: {
   return (
     <Show when={props.shown}>
       <section class="settings-section settings-account">
-        <h2 class="settings-section__title">{t("settings.section.account")}</h2>
+        <Show when={!props.hideTitle}>
+          <h2 class="settings-section__title">{t("settings.section.account")}</h2>
+        </Show>
         <p class="settings-section__meta">
           {props.account.display_name} · {props.identity || roleLabel(props.account.role)}
         </p>

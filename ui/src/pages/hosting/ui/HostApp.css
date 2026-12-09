@@ -396,13 +396,57 @@
   }
 
   .host__invite-form {
+    display: grid;
+    grid-template-columns: 200px auto;
+    justify-content: start;
+    align-items: end;
+    gap: var(--sp-1) var(--sp-3);
+  }
+
+  .host__invite-hint {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+
+  .host__invite-submit {
+    grid-column: 2;
+    grid-row: 1;
+  }
+
+  .host__quota {
+    width: 100%;
+  }
+
+  .host__account-head {
     display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: var(--sp-3);
+  }
+
+  .host__admin-stack {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-5);
+  }
+
+  form.host__admission-form {
+    display: flex;
+    flex-direction: row;
+    flex-wrap: wrap;
     align-items: flex-end;
     gap: var(--sp-3);
   }
 
-  .host__quota {
-    width: 200px;
+  .host__admission-field {
+    flex: 0 1 260px;
+    min-width: 200px;
+  }
+
+  .host__admission-quota {
+    flex: 0 1 260px;
+    min-width: 180px;
   }
 
   .host__generated {
@@ -550,6 +594,10 @@
     font-weight: 500;
   }
 
+  .host__table .host__status {
+    white-space: nowrap;
+  }
+
   .host__status--pending {
     color: var(--ink);
   }
@@ -660,6 +708,10 @@
     color: var(--ink-3);
     font-size: var(--text-sm);
     line-height: 1.4;
+  }
+
+  .host__table .host__account-auth {
+    white-space: nowrap;
   }
 
   .host__account-actions {
@@ -823,7 +875,7 @@
   }
 
   .host__credit-amount {
-    width: 96px;
+    width: 116px;
   }
 
   .host__credit-note {
@@ -897,8 +949,27 @@
     }
 
     .host__invite-form {
+      grid-template-columns: minmax(0, 1fr);
+      justify-content: stretch;
+      gap: var(--sp-2);
+    }
+
+    .host__invite-hint,
+    .host__invite-submit {
+      grid-column: auto;
+      grid-row: auto;
+    }
+
+    form.host__admission-form {
       align-items: stretch;
       flex-direction: column;
+    }
+
+    .host__admission-field,
+    .host__admission-quota {
+      flex: 1 1 auto;
+      min-width: 0;
+      width: 100%;
     }
 
     form.host__join-form {
@@ -910,8 +981,8 @@
       align-self: flex-start;
     }
 
-    .host__quota {
-      width: 100%;
+    .host__table .host__account-auth {
+      white-space: normal;
     }
 
     .host__generated-actions .btn {

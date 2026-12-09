@@ -41,6 +41,7 @@ import { createJoinFlow, type JoinRefs } from "../model/joinFlow";
 import { createOperatorInvitations, type OperatorRefs } from "../model/operatorInvitations";
 import { createSpaceActions, type SpaceActionRefs } from "../model/spaceActions";
 import AdminView from "./AdminView";
+import "./HostApp.css";
 import HostAccountPage from "./HostAccountPage";
 import JoinView from "./JoinView";
 import OperatorInvitationControls from "./OperatorInvitationControls";
