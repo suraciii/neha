@@ -149,12 +149,16 @@ fi
 
 if [[ ${SKIP_BUILD:-0} != 1 ]]; then
   unset CARGO_TARGET_DIR
-  echo "==> build neha-space:dev"
-  "$docker_bin" build -f "$repo/deploy/space.Dockerfile" -t neha-space:dev "$repo"
-  echo "==> build neha-worker:dev"
-  "$docker_bin" build -f "$repo/deploy/worker.Dockerfile" -t neha-worker:dev "$repo"
-  echo "==> build neha-supervisor-k8s:dev"
-  "$docker_bin" build -f "$root/supervisor.Dockerfile" -t neha-supervisor-k8s:dev "$repo"
+  cargo_profile=${CARGO_PROFILE:-release-fast}
+  echo "==> build neha-space:dev (profile=${cargo_profile})"
+  "$docker_bin" build -f "$repo/deploy/space.Dockerfile" \
+    --build-arg "CARGO_PROFILE=${cargo_profile}" -t neha-space:dev "$repo"
+  echo "==> build neha-worker:dev (profile=${cargo_profile})"
+  "$docker_bin" build -f "$repo/deploy/space.Dockerfile" --target worker \
+    --build-arg "CARGO_PROFILE=${cargo_profile}" -t neha-worker:dev "$repo"
+  echo "==> build neha-supervisor-k8s:dev (profile=${cargo_profile})"
+  "$docker_bin" build -f "$root/supervisor.Dockerfile" \
+    --build-arg "CARGO_PROFILE=${cargo_profile}" -t neha-supervisor-k8s:dev "$repo"
   echo "==> build neha-smoke-model:dev"
   "$docker_bin" build -f "$root/smoke-model/Dockerfile" -t neha-smoke-model:dev "$root/smoke-model"
 fi

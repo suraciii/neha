@@ -33,14 +33,22 @@ The Space trusts the `caddy` service as its TLS proxy (`NEHA_TRUSTED_PROXIES=cad
 From the repository root:
 
 ```bash
+docker buildx bake -f deploy/docker-bake.hcl
+```
+
+The bake file compiles Rust once in `release-fast` mode and tags `neha-space:dev`, `neha-supervisor:dev`, and `neha-worker:dev` in parallel. Pass `CARGO_PROFILE=release` for full ThinLTO optimization, or build each target separately with `docker build`:
+
+```bash
 docker build -f deploy/space.Dockerfile -t neha-space:dev .
-docker build -f deploy/worker.Dockerfile -t neha-worker:dev .
+docker build -f deploy/space.Dockerfile --target worker -t neha-worker:dev .
 docker build -f deploy/space.Dockerfile --target supervisor -t neha-supervisor:dev .
 ```
 
-The Space and worker images run as UID 10001. The `supervisor` target of `deploy/space.Dockerfile` shares the Rust build stage, skips the browser client build, and runs `neha supervisor --mode standalone` as `root` for Docker socket and Workspace management. The build needs network access for the Rust and browser dependencies. The first build takes several minutes; later builds reuse the layer cache.
+The Space and worker images run as UID 10001. The `supervisor`, `worker`, and default `space` targets of `deploy/space.Dockerfile` share one `rust-build` stage backed by BuildKit Cargo cache mounts. Direct `docker build` defaults to `CARGO_PROFILE=release`; `deploy/compose.yml` and `deploy/docker-bake.hcl` default to `release-fast` and honor `CARGO_PROFILE=release`.
 
-Both Dockerfiles build natively on `linux/amd64` and `linux/arm64`. `docker build` on an Apple Silicon Mac produces an arm64 image; publish a multi-architecture manifest with `docker buildx build --platform linux/amd64,linux/arm64` when one registry tag must serve both. The worker's `uv` download selects its architecture from BuildKit's `TARGETARCH`, falling back to `dpkg --print-architecture` when BuildKit does not set it, and refuses any architecture other than `amd64` or `arm64`.
+The `supervisor` target skips the browser client build and runs `neha supervisor --mode standalone` as `root` for Docker socket and Workspace management. The build needs network access for the Rust and browser dependencies. The first build takes a few minutes; later builds reuse the BuildKit layer and Cargo caches.
+
+Every target builds natively on `linux/amd64` and `linux/arm64`. `docker build` on an Apple Silicon Mac produces an arm64 image; publish a multi-architecture manifest with `docker buildx build --platform linux/amd64,linux/arm64` when one registry tag must serve both. The worker's `uv` download selects its architecture from BuildKit's `TARGETARCH`, falling back to `dpkg --print-architecture` when BuildKit does not set it, and refuses any architecture other than `amd64` or `arm64`.
 
 The tags are local names. A release can publish the same images under registry names and change `NEHA_WORKER_IMAGE` and the `build:` entries in `deploy/compose.yml`; this guide uses local images.
 
@@ -505,17 +513,22 @@ The volume names above are the explicit `name:` values in `compose.macos.yml`, n
 
 ## Upgrade
 
-Build the new images first:
+Build the new images from the repository root first:
+
+```bash
+docker buildx bake -f deploy/docker-bake.hcl
+cd deploy
+```
+
+Pass `CARGO_PROFILE=release` for full ThinLTO optimization, or build each target individually from the repository root before `cd deploy`:
 
 ```bash
 docker build -f deploy/space.Dockerfile -t neha-space:dev .
-docker build -f deploy/worker.Dockerfile -t neha-worker:dev .
+docker build -f deploy/space.Dockerfile --target worker -t neha-worker:dev .
 docker build -f deploy/space.Dockerfile --target supervisor -t neha-supervisor:dev .
-cd deploy
-# The fixed services use the tags named in compose.yml. `up` alone does not
-# rebuild an image from a changed Dockerfile; `build` does.
-docker compose build space supervisor
 ```
+
+If you rebuild only the fixed Compose services instead of running `docker buildx bake`, run `docker compose build space supervisor` inside `deploy/` (with `CARGO_PROFILE=release` when desired) and build the worker target separately. `up` alone does not rebuild an image from a changed Dockerfile.
 
 On macOS, run every `docker compose` command in this section as the full pair `docker compose -f compose.yml -f compose.macos.yml ...`. `compose.macos.yml` alone is not a stack: it has no `init` image and omits the base services, so a command that names only that file fails during `config` and `up`.
 

@@ -161,6 +161,7 @@ def classify_paths(paths: list[str]) -> dict[str, bool]:
             domains["platform"] = True
             domains["desktop"] = True
             domains["android"] = True
+            domains["deploy"] = True
             continue
 
         if path == "rust-toolchain.toml":
