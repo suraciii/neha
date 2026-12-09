@@ -10,7 +10,7 @@ use thiserror::Error;
 
 use crate::projection::RunScope;
 use crate::state::{
-    ApprovalView, Change, OrderDelta, QuestionView, RunView, State, StateCollections, StateDelta,
+    Change, OrderDelta, QuestionView, RunView, State, StateCollections, StateDelta,
     VaultRequestView, VecDelta,
 };
 
@@ -151,36 +151,16 @@ impl MutationBuilder {
         }
     }
 
-    fn delete_run_children(
-        &mut self,
-        run: Id,
-        action_ids: Vec<Id>,
-        updated_seq: Seq,
-    ) -> Result<(), EntityMaterializeError> {
-        let mut unique = BTreeSet::new();
-        for action in &action_ids {
-            if !unique.insert(*action) {
-                return Err(EntityMaterializeError::Duplicate {
-                    kind: EntityKindName::RunAction,
-                    entity_id: action.to_string(),
-                    message: "a run contains the same action id more than once".to_owned(),
-                });
-            }
-        }
+    fn delete_run_children(&mut self, run: Id, updated_seq: Seq) {
         self.run_deletes.insert(
             run,
             EntityMutation {
                 kind: EntityKindName::ActiveRun,
                 entity_id: run.to_string(),
                 dto_version: ENTITY_DTO_VERSION,
-                change: EntityChange::DeleteRunChildren {
-                    run,
-                    action_ids,
-                    updated_seq,
-                },
+                change: EntityChange::DeleteRunChildren { run, updated_seq },
             },
         );
-        Ok(())
     }
 
     fn delete_run_scope(&mut self, scope: &RunScope) {
@@ -298,7 +278,7 @@ fn collect_simple_maps(
     for (id, change) in &delta.models.changes {
         match change {
             Change::Upsert(touch) => output.upsert(
-                &EntityPayload::Model(ModelDto::from(&touch.value)),
+                &EntityPayload::Model(Box::new(ModelDto::from(&touch.value))),
                 id.to_string(),
                 touch.seq,
             )?,
@@ -325,16 +305,6 @@ fn collect_simple_maps(
             Change::Delete { seq } => output.delete(EntityKindName::Computer, id.to_string(), *seq),
         }
     }
-    for (id, change) in &delta.tasks.changes {
-        match change {
-            Change::Upsert(touch) => output.upsert(
-                &EntityPayload::Task(TaskDto::from(&touch.value)),
-                id.to_string(),
-                touch.seq,
-            )?,
-            Change::Delete { seq } => output.delete(EntityKindName::Task, id.to_string(), *seq),
-        }
-    }
     for (id, change) in &delta.boards.changes {
         match change {
             Change::Upsert(touch) => output.upsert(
@@ -355,23 +325,6 @@ fn collect_simple_maps(
             Change::Delete { seq } => {
                 output.delete(EntityKindName::StandingWork, id.to_string(), *seq)
             }
-        }
-    }
-    for (id, change) in &delta.page_acls.changes {
-        match change {
-            Change::Upsert(touch) => output.upsert(
-                &EntityPayload::PageAcl(PageAclDto {
-                    page: *id,
-                    owner: touch.value.owner,
-                    access: touch.value.access.clone(),
-                    source_chat: touch.value.source_chat,
-                    bot: touch.value.bot,
-                    read_only: touch.value.read_only,
-                }),
-                id.to_string(),
-                touch.seq,
-            )?,
-            Change::Delete { seq } => output.delete(EntityKindName::PageAcl, id.to_string(), *seq),
         }
     }
     for ((user, scope), change) in &delta.notification_mutes.changes {
@@ -1363,8 +1316,8 @@ fn collect_runs(
         });
     for (id, seq) in touched {
         let change = runs.get(&id).copied();
-        let (run, active, run_changed) = match change {
-            Some(Change::Upsert(touch)) => (&touch.value, is_active(&touch.value), true),
+        let (run, active) = match change {
+            Some(Change::Upsert(touch)) => (&touch.value, is_active(&touch.value)),
             Some(Change::Delete { .. }) => {
                 let Some(run) = state.runs.get(&id) else {
                     continue;
@@ -1374,26 +1327,18 @@ fn collect_runs(
                 if scopes.iter().any(|scope| scope.covers(run.bot, run.chat)) {
                     continue;
                 }
-                (run, false, true)
+                (run, false)
             }
             None => {
                 let Some(run) = state.runs.get(&id) else {
                     continue;
                 };
-                (run, is_active(run), false)
+                (run, is_active(run))
             }
         };
         if !active {
             output.delete(EntityKindName::ActiveRun, id.to_string(), seq);
-            let mut action_ids = run
-                .actions
-                .iter()
-                .map(|action| action.id)
-                .collect::<BTreeSet<_>>();
-            if let Some(previous) = state.runs.get(&id) {
-                action_ids.extend(previous.actions.iter().map(|action| action.id));
-            }
-            output.delete_run_children(id, action_ids.into_iter().collect(), seq)?;
+            output.delete_run_children(id, seq);
             continue;
         }
         let mut dto = ActiveRunDto::from(run);
@@ -1476,99 +1421,6 @@ fn collect_runs(
             id.to_string(),
             seq,
         )?;
-        if !run_changed {
-            continue;
-        }
-        // Only diff against a previously active Run: finishing a Run cascades
-        // away its `RunStep` and `RunAction` rows, so a revived Run must
-        // re-emit every step and action fresh. Iterate in reverse with a seen
-        // set so duplicate `step.index` / `action.id` entries evaluate only the
-        // latest authoritative value and never revert to an earlier duplicate.
-        let previous_active = state.runs.get(&id).filter(|previous| is_active(previous));
-        let mut seen_steps = HashSet::new();
-        for step in run.steps.iter().rev() {
-            if !seen_steps.insert(step.index) {
-                continue;
-            }
-            let unchanged = previous_active.is_some_and(|previous| {
-                previous.steps.iter().rfind(|old| old.index == step.index) == Some(step)
-            });
-            if unchanged {
-                continue;
-            }
-            let step_id = tuple_json(&[
-                serde_json::to_value(run.id).expect("id serializes"),
-                serde_json::to_value(step.index).expect("number serializes"),
-            ]);
-            let mut payload = StepDto::from(step);
-            payload.run = run.id;
-            let step_seq = delta
-                .run_step_touches
-                .get(&(run.id, step.index))
-                .copied()
-                .unwrap_or(seq);
-            output.upsert(&EntityPayload::RunStep(payload), step_id, step_seq)?;
-        }
-        if let Some(previous) = previous_active {
-            for step in &previous.steps {
-                if !run.steps.iter().any(|current| current.index == step.index) {
-                    output.delete(
-                        EntityKindName::RunStep,
-                        tuple_json(&[
-                            serde_json::to_value(run.id).expect("id serializes"),
-                            serde_json::to_value(step.index).expect("number serializes"),
-                        ]),
-                        seq,
-                    );
-                }
-            }
-        }
-        let mut seen_actions = HashSet::new();
-        for (position, action) in run.actions.iter().enumerate().rev() {
-            if !seen_actions.insert(action.id) {
-                continue;
-            }
-            let generation = changed_value(
-                state.screenshot_generations.get(&action.id),
-                &delta.screenshot_generations.changes,
-                &action.id,
-            );
-            let prev_generation = state.screenshot_generations.get(&action.id).copied();
-            let unchanged = previous_active.is_some_and(|previous| {
-                previous
-                    .actions
-                    .iter()
-                    .enumerate()
-                    .rfind(|(_, old)| old.id == action.id)
-                    == Some((position, action))
-                    && prev_generation == generation
-            });
-            if unchanged {
-                continue;
-            }
-            let mut payload = ActionDto::from(action);
-            payload.run = run.id;
-            payload.screenshot_generation = generation;
-            payload.ordinal = u32::try_from(position)
-                .map_err(|_| EntityMaterializeError::Ordinal { ordinal: position })?;
-            let action_seq = delta
-                .run_action_touches
-                .get(&action.id)
-                .copied()
-                .unwrap_or(seq);
-            output.upsert(
-                &EntityPayload::RunAction(payload),
-                action.id.to_string(),
-                action_seq,
-            )?;
-        }
-        if let Some(previous) = previous_active {
-            for action in &previous.actions {
-                if !run.actions.iter().any(|current| current.id == action.id) {
-                    output.delete(EntityKindName::RunAction, action.id.to_string(), seq);
-                }
-            }
-        }
     }
     Ok(())
 }
@@ -1579,20 +1431,6 @@ fn collect_pending_and_run_references(
     runs: &RunChangeMap<'_>,
     output: &mut MutationBuilder,
 ) -> Result<(), EntityMaterializeError> {
-    collect_vec(
-        &state.approvals,
-        &delta.approvals,
-        EntityKindName::Approval,
-        |approval| approval.approval,
-        |approval| approval.seq,
-        |approval, ordinal| {
-            let mut dto = ApprovalDto::from(approval);
-            dto.ordinal = ordinal;
-            EntityPayload::Approval(dto)
-        },
-        |approval| approval_retained(state, runs, approval),
-        output,
-    )?;
     for (id, change) in &delta.questions.changes {
         match change {
             Change::Upsert(touch) => {
@@ -1636,10 +1474,10 @@ fn collect_pending_and_run_references(
             }
         }
     }
-    // A run tombstone expires every decided/expired Approval and Question that
-    // was retained only for that Run's active lifetime. Pending cards keep
-    // their independent pending lifetime, and Vault requests stay resident
-    // until explicit User/Bot removal.
+    // A run tombstone expires every decided/expired Question that was retained
+    // only for that Run's active lifetime. Pending cards keep their independent
+    // pending lifetime, and Vault requests stay resident until explicit
+    // User/Bot removal.
     let mut finished_runs = BTreeMap::<Id, Seq>::new();
     for (run, change) in &delta.runs.changes {
         if is_active_run(state, runs, *run) {
@@ -1655,25 +1493,6 @@ fn collect_pending_and_run_references(
             .or_insert(seq);
     }
     if !finished_runs.is_empty() {
-        for approval in &state.approvals {
-            let Some(seq) = finished_runs.get(&approval.run).copied() else {
-                continue;
-            };
-            let current = delta
-                .approvals
-                .base
-                .iter()
-                .find(|change| change.id == approval.approval)
-                .map(|change| &change.change);
-            let final_approval = match current {
-                Some(Change::Upsert(touch)) => &touch.value,
-                Some(Change::Delete { .. }) => continue,
-                None => approval,
-            };
-            if !approval_retained(state, runs, final_approval) {
-                output.delete(EntityKindName::Approval, approval.approval.to_string(), seq);
-            }
-        }
         for question in state.questions.values() {
             let Some(seq) = finished_runs.get(&question.run).copied() else {
                 continue;
@@ -1695,10 +1514,6 @@ fn collect_pending_and_run_references(
         }
     }
     Ok(())
-}
-
-fn approval_retained(state: &State, runs: &RunChangeMap<'_>, approval: &ApprovalView) -> bool {
-    approval.decided.is_none() && !approval.expired || is_active_run(state, runs, approval.run)
 }
 
 fn question_retained(state: &State, runs: &RunChangeMap<'_>, question: &QuestionView) -> bool {

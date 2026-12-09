@@ -2069,6 +2069,22 @@ fn next_wake(server: &SpaceServer, now: Timestamp) -> Option<Timestamp> {
     server.store.next_standing_wake(now).ok().flatten()
 }
 
+/// Returns the stale-run expiry deadline for an unstarted queued Standing Work Run.
+pub(crate) fn queued_stale_deadline(run: &crate::state::RunView) -> Option<Timestamp> {
+    if run.origin == RunOrigin::StandingWork
+        && run.status == RunStatus::Queued
+        && run.started.is_none()
+        && let Some(at) = run.standing_scheduled_at
+    {
+        Some(
+            Timestamp::from_microseconds(at.as_microseconds().saturating_add(STALE_MICROS))
+                .unwrap_or(Timestamp::UNIX_EPOCH),
+        )
+    } else {
+        None
+    }
+}
+
 /// Returns the earliest durable wakeup represented by one projection.
 #[cfg(any(feature = "postgres", test))]
 pub(crate) fn next_wakeup_at(state: &State, now: Timestamp) -> Option<Timestamp> {
@@ -2079,17 +2095,10 @@ pub(crate) fn next_wakeup_at(state: &State, now: Timestamp) -> Option<Timestamp>
         .filter_map(|work| next_unhandled(state, work))
         .min();
     for run in state.runs.values() {
-        if run.origin == RunOrigin::StandingWork
-            && run.status == RunStatus::Queued
-            && run.started.is_none()
-            && let Some(at) = run.standing_scheduled_at
+        if let Some(stale) = queued_stale_deadline(run)
+            && stale > now
         {
-            let stale =
-                Timestamp::from_microseconds(at.as_microseconds().saturating_add(STALE_MICROS))
-                    .unwrap_or(Timestamp::UNIX_EPOCH);
-            if stale > now {
-                next = Some(next.map_or(stale, |current| current.min(stale)));
-            }
+            next = Some(next.map_or(stale, |current| current.min(stale)));
         }
     }
     for (at, _) in crate::expiry::pending_expiries(state) {
@@ -2108,14 +2117,7 @@ pub(crate) fn next_wakeup_at_including_overdue(state: &State, now: Timestamp) ->
     let mut next = next_wakeup_at(state, now);
     let mut overdue = false;
     for run in state.runs.values() {
-        if run.origin == RunOrigin::StandingWork
-            && run.status == RunStatus::Queued
-            && run.started.is_none()
-            && let Some(at) = run.standing_scheduled_at
-        {
-            let stale =
-                Timestamp::from_microseconds(at.as_microseconds().saturating_add(STALE_MICROS))
-                    .unwrap_or(Timestamp::UNIX_EPOCH);
+        if let Some(stale) = queued_stale_deadline(run) {
             overdue |= stale <= now;
             next = Some(next.map_or(stale, |current| current.min(stale)));
         }

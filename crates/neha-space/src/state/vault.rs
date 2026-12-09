@@ -179,31 +179,8 @@ where
         if let Some(view) = optional(state.vault_request_mut(&request.request))? {
             view.saved = true;
         }
-        let revived_children = if let Some(run) = optional(state.run_mut(&request.run))? {
-            let was_terminal = !matches!(
-                run.status,
-                RunStatus::Queued | RunStatus::Running | RunStatus::Waiting
-            );
+        if let Some(run) = optional(state.run_mut(&request.run))? {
             waits::transition(run, WaitTransition::SaveVault(request.request))?;
-            (was_terminal
-                && matches!(
-                    run.status,
-                    RunStatus::Queued | RunStatus::Running | RunStatus::Waiting
-                ))
-            .then(|| {
-                (
-                    run.steps.iter().map(|step| step.index).collect::<Vec<_>>(),
-                    run.actions
-                        .iter()
-                        .map(|action| action.id)
-                        .collect::<Vec<_>>(),
-                )
-            })
-        } else {
-            None
-        };
-        if let Some((steps, actions)) = revived_children {
-            state.touch_revived_run_children(request.run, &steps, &actions);
         }
         super::board::apply_run_waiting(state, request.run, false);
         state.follow_run(request.run)?;

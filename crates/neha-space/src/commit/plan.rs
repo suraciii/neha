@@ -272,7 +272,7 @@ impl CommitPlan {
             })?;
             if let Some(next_wakeup) = next_wakeup.as_mut() {
                 next_wakeup
-                    .apply_event(event)
+                    .apply_event(event, &overlay)
                     .map_err(|message| CommitPlanError::Wakeup {
                         kind: event.kind,
                         seq: event.seq,
@@ -280,7 +280,10 @@ impl CommitPlan {
                     })?;
             }
         }
-        let next_wakeup_at = next_wakeup.as_ref().unwrap_or(wakeup).next_wakeup_at(now);
+        let next_wakeup_at = next_wakeup
+            .as_ref()
+            .unwrap_or(wakeup)
+            .next_wakeup_at(&overlay, now);
         let state_delta = overlay.into_delta();
         let routing_meta = capture_routing_meta(base, preloaded.as_ref(), &state_delta, &events);
         // Both read models state the same cascade deletion, so derive it once

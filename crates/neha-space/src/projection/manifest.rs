@@ -7,27 +7,24 @@ use crate::schema;
 /// The entity/projection writer manifest. Bump this whenever the entity kind
 /// catalog, DTO layout, or fifteen-table writer contract changes.
 ///
-/// Version 9 adds `GroupDto.canvas` on top of version 8, which adds
-/// `ActiveRunDto::last_activity` and `QuestionDto::answer_app_context*` so an
-/// entities-only cold open restores active Run staleness clocks and Question
-/// answer app contexts identically to full replay. Version 7 removed
-/// `EntityKindName::RemovedMcp` (`removed_mcp`) from the entity kind catalog.
-///
-/// Version 10 adds the machine-owner Local Computer consent, the Run-scoped
-/// Local first-use consent, and the denied-call keys a Run keeps. Upgraded
-/// Spaces holding version 9 or earlier rebuild once so the new rows exist
-/// before the shadow parity check compares them.
-///
-/// Version 11 adds `UserApprovalModeDto` so an entities-only cold open
-/// restores each User's approval mode. Upgraded Spaces holding version 10 or
-/// earlier rebuild once so the new rows exist.
+/// Version 12 removes the five 1:1 duplicated entity kinds (`task`, `page_acl`,
+/// `approval`, `run_step`, `run_action`) from `space_entities` and hydrates
+/// `tasks`, `page_acls`, retained `approvals`, and active-run `steps`/`actions`
+/// directly from their authoritative projection tables (`proj_tasks`,
+/// `proj_pages`, `proj_approvals`, and active `proj_runs`) inside the same
+/// repeatable-read cold-open snapshot. Version 11 added `UserApprovalModeDto`
+/// on top of version 10 (machine-owner Local Computer consent, Run-scoped
+/// Local first-use consent, and denied-call keys), version 9
+/// (`GroupDto.canvas`), and version 8 (`ActiveRunDto::last_activity` and
+/// `QuestionDto::answer_app_context*`). Upgraded Spaces holding version 11 or
+/// earlier rebuild projections once from seq0 before serving.
 ///
 /// The manifest is a writer contract, not a rollout phase: a Space starts with
-/// version 11 as soon as its schema 38 expansion includes every additive
+/// version 12 as soon as its schema 38 expansion includes every additive
 /// projection table. The v38 contract phase is separate and does not gate
-/// startup. An N-1 writer that meets version 11 refuses its own append and
+/// startup. An N-1 writer that meets version 12 refuses its own append and
 /// rebuilds from seq0, so a rolling restart after `--expand` is sufficient.
-pub(crate) const HOT_STATE_MANIFEST_VERSION: &str = "11";
+pub(crate) const HOT_STATE_MANIFEST_VERSION: &str = "12";
 
 /// The greatest authority schema version understood by the v37/1 writer.
 pub(crate) const MAX_AUTHORITY_KIND_VERSION: i64 = 36;
@@ -49,6 +46,68 @@ pub(crate) struct StoredEntityRow {
     pub(crate) updated_seq: i64,
 }
 
+/// One stored `proj_tasks` row read for Hot `State::tasks` hydration.
+#[derive(Clone, Debug)]
+pub(crate) struct StoredTaskRow {
+    pub(crate) task_id: String,
+    pub(crate) group_id: String,
+    pub(crate) root_message_id: String,
+    pub(crate) thread_id: String,
+    pub(crate) owner_id: String,
+    pub(crate) assignee_id: Option<String>,
+    pub(crate) state: String,
+    pub(crate) active_run_id: Option<String>,
+    pub(crate) claimed_by_id: Option<String>,
+    pub(crate) created: i64,
+    pub(crate) changed_seq: i64,
+    pub(crate) tags_json: String,
+    pub(crate) needs_json: String,
+}
+
+/// One stored `proj_pages` row read for Hot `State::page_acls` hydration.
+#[derive(Clone, Debug)]
+pub(crate) struct StoredPageAclRow {
+    pub(crate) page_id: String,
+    pub(crate) owner_id: String,
+    pub(crate) access: String,
+    pub(crate) chat_id: String,
+    pub(crate) bot_id: String,
+    pub(crate) read_only: i64,
+    pub(crate) seq: i64,
+}
+
+/// One stored `proj_approvals` row read for Hot `State::approvals` hydration.
+#[derive(Clone, Debug)]
+pub(crate) struct StoredApprovalRow {
+    pub(crate) approval_id: String,
+    pub(crate) run_id: String,
+    pub(crate) decided: Option<i64>,
+    pub(crate) expired: i64,
+    pub(crate) seq: i64,
+    pub(crate) card_json: String,
+}
+
+/// One active `proj_runs` row read for Hot active-run `steps`, `actions`, and
+/// `screenshot_generations` hydration.
+#[derive(Clone, Debug)]
+pub(crate) struct StoredActiveRunChildrenRow {
+    pub(crate) run_id: String,
+    pub(crate) status: String,
+    pub(crate) seq: i64,
+    pub(crate) steps_json: String,
+    pub(crate) actions_json: String,
+}
+
+/// Authoritative projection rows read inside the same cold-open snapshot as
+/// `space_entities` to hydrate the Hot collections without entity duplication.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct HotProjectionRows {
+    pub(crate) tasks: Vec<StoredTaskRow>,
+    pub(crate) pages: Vec<StoredPageAclRow>,
+    pub(crate) approvals: Vec<StoredApprovalRow>,
+    pub(crate) active_runs: Vec<StoredActiveRunChildrenRow>,
+}
+
 /// A consistent snapshot of the cursor, trust markers, and required DTO rows.
 #[derive(Clone, Debug)]
 pub(crate) struct ProjectionMetadata {
@@ -59,6 +118,7 @@ pub(crate) struct ProjectionMetadata {
     /// Whether this database has the schema 38 additive projection tables.
     pub(crate) additive_projections_present: bool,
     pub(crate) entities: Option<Vec<StoredEntityRow>>,
+    pub(crate) hot_projections: Option<HotProjectionRows>,
     pub(crate) has_projection_rows: Option<bool>,
 }
 
@@ -124,7 +184,16 @@ impl ProjectionMetadata {
                 "required entity DTO rows were not loaded".to_owned(),
             );
         };
-        match crate::entities::hydrate_hot_state_checked(entities, Some(self.last_seq)) {
+        let Some(hot_projections) = &self.hot_projections else {
+            return HydratedProjectionTrust::Rebuild(
+                "required hot projection rows were not loaded".to_owned(),
+            );
+        };
+        match crate::entities::hydrate_hot_state_checked(
+            entities,
+            hot_projections,
+            Some(self.last_seq),
+        ) {
             Ok(state) => HydratedProjectionTrust::Trusted(Box::new(state)),
             Err(reason) => HydratedProjectionTrust::Rebuild(reason),
         }
@@ -136,6 +205,12 @@ impl ProjectionMetadata {
     pub(crate) fn needs_cache_validation(&self) -> bool {
         self.additive_projections_present
             && (self.is_fresh_candidate() || self.marker_failure().is_none())
+    }
+
+    /// Whether the cold-open snapshot must read the four Hot projection tables
+    /// (`proj_tasks`, `proj_pages`, `proj_approvals`, active `proj_runs`).
+    pub(crate) fn needs_hot_projections(&self) -> bool {
+        self.needs_cache_validation() && !self.is_fresh_candidate()
     }
 
     pub(crate) fn needs_projection_presence(&self) -> bool {
@@ -283,13 +358,13 @@ mod tests {
     }
 
     #[test]
-    fn a_manifest_six_writer_refuses_a_manifest_seven_marker() {
+    fn a_manifest_nine_writer_refuses_a_manifest_ten_marker() {
         let one = Seq::from_i64(1).unwrap();
         assert!(
-            validate_append_marker_at_version(Some("1"), Some("7"), one, "6").is_err(),
+            validate_append_marker_at_version(Some("1"), Some("10"), one, "9").is_err(),
             "the N-1 writer must refuse the append and rebuild"
         );
-        assert!(validate_append_marker_at_version(Some("1"), Some("6"), one, "6").is_ok());
+        assert!(validate_append_marker_at_version(Some("1"), Some("9"), one, "9").is_ok());
     }
 
     #[test]
@@ -303,6 +378,9 @@ mod tests {
             Some("4"),
             Some("5"),
             Some("6"),
+            Some("7"),
+            Some("8"),
+            Some("9"),
         ] {
             assert!(
                 validate_append_marker(Some("1"), manifest, one).is_err(),
@@ -324,9 +402,11 @@ mod tests {
                 max_authority_kind_version: Some(MAX_AUTHORITY_KIND_VERSION.to_string()),
                 additive_projections_present: true,
                 entities: None,
+                hot_projections: None,
                 has_projection_rows: None,
             };
             assert!(!metadata.needs_cache_validation(), "{marker:?}");
+            assert!(!metadata.needs_hot_projections(), "{marker:?}");
             assert!(
                 matches!(metadata.trust(), ProjectionTrust::Rebuild(_)),
                 "{marker:?}"
@@ -351,18 +431,20 @@ mod tests {
             data_json: data_json.clone(),
             updated_seq,
         };
-        let make_metadata = |rows: Vec<StoredEntityRow>| ProjectionMetadata {
-            last_seq: Seq::from_i64(5).unwrap(),
-            projection_seq: Some("5".to_owned()),
-            manifest_version: Some(HOT_STATE_MANIFEST_VERSION.to_owned()),
-            max_authority_kind_version: Some(MAX_AUTHORITY_KIND_VERSION.to_string()),
-            additive_projections_present: true,
-            entities: Some(rows),
-            has_projection_rows: Some(true),
-        };
+        let make_metadata =
+            |rows: Vec<StoredEntityRow>, hot_projections: HotProjectionRows| ProjectionMetadata {
+                last_seq: Seq::from_i64(5).unwrap(),
+                projection_seq: Some("5".to_owned()),
+                manifest_version: Some(HOT_STATE_MANIFEST_VERSION.to_owned()),
+                max_authority_kind_version: Some(MAX_AUTHORITY_KIND_VERSION.to_string()),
+                additive_projections_present: true,
+                entities: Some(rows),
+                hot_projections: Some(hot_projections),
+                has_projection_rows: Some(true),
+            };
 
         // Valid singleton settings row hydrates directly in a single pass.
-        let valid = make_metadata(vec![settings_row(5)]);
+        let valid = make_metadata(vec![settings_row(5)], HotProjectionRows::default());
         assert!(matches!(
             valid.trust_and_hydrate(),
             HydratedProjectionTrust::Trusted(_)
@@ -370,43 +452,63 @@ mod tests {
         assert_eq!(valid.trust(), ProjectionTrust::Trusted);
 
         // Missing space_settings forces Rebuild.
-        let missing_settings = make_metadata(Vec::new());
+        let missing_settings = make_metadata(Vec::new(), HotProjectionRows::default());
         assert!(matches!(
             missing_settings.trust_and_hydrate(),
             HydratedProjectionTrust::Rebuild(ref reason) if reason.contains("space_settings")
         ));
 
         // Ahead-of-cursor updated_seq forces Rebuild.
-        let ahead = make_metadata(vec![settings_row(6)]);
+        let ahead = make_metadata(vec![settings_row(6)], HotProjectionRows::default());
         assert!(matches!(
             ahead.trust_and_hydrate(),
             HydratedProjectionTrust::Rebuild(ref reason)
                 if reason.contains("updated_seq is ahead of projection_seq")
         ));
 
-        // Orphaned RunStep child forces Rebuild.
+        // Retired entity kinds in space_entities fail closed as unknown kinds.
+        for retired in ["task", "page_acl", "approval", "run_step", "run_action"] {
+            let stale = StoredEntityRow {
+                kind: retired.to_owned(),
+                entity_id: neha::id::Id::new().to_string(),
+                dto_version: i64::from(ENTITY_DTO_VERSION),
+                data_json: "{}".to_owned(),
+                updated_seq: 5,
+            };
+            let meta = make_metadata(vec![settings_row(5), stale], HotProjectionRows::default());
+            assert!(
+                matches!(
+                    meta.trust_and_hydrate(),
+                    HydratedProjectionTrust::Rebuild(ref reason)
+                        if reason.contains("unknown entity kind")
+                ),
+                "retired kind {retired} must trigger rebuild"
+            );
+        }
+
+        // Orphaned RunReply child forces Rebuild.
         let orphan_run = neha::id::Id::new();
-        let orphan_step = StoredEntityRow {
-            kind: "run_step".to_owned(),
-            entity_id: serde_json::json!([orphan_run, 1]).to_string(),
+        let orphan_reply = StoredEntityRow {
+            kind: "run_reply".to_owned(),
+            entity_id: serde_json::json!([orphan_run, 0]).to_string(),
             dto_version: i64::from(ENTITY_DTO_VERSION),
             data_json: serde_json::json!({
+                "entity": "run_reply",
                 "run": orphan_run,
-                "index": 1,
-                "usage": {
-                    "uncached_input": 0,
-                    "cache_read": 0,
-                    "cache_write": 0,
-                    "output": 0,
-                    "reasoning": 0
-                },
-                "tool_calls": 0,
-                "skipped": []
+                "ordinal": 0,
+                "reply": {
+                    "run": orphan_run,
+                    "step": 1,
+                    "calls": []
+                }
             })
             .to_string(),
             updated_seq: 5,
         };
-        let orphan = make_metadata(vec![settings_row(5), orphan_step]);
+        let orphan = make_metadata(
+            vec![settings_row(5), orphan_reply],
+            HotProjectionRows::default(),
+        );
         assert!(matches!(
             orphan.trust_and_hydrate(),
             HydratedProjectionTrust::Rebuild(ref reason) if reason.contains("parent active_run")
@@ -504,10 +606,192 @@ mod tests {
             })
             .expect("RunQueued emits an ActiveRun entity");
 
-        let valid_with_run = make_metadata(vec![settings_row(5), active_run_row.clone()]);
+        let matching_proj_run = StoredActiveRunChildrenRow {
+            run_id: active_run_id.to_string(),
+            status: "queued".to_owned(),
+            seq: 5,
+            steps_json: "[]".to_owned(),
+            actions_json: "[]".to_owned(),
+        };
+        let valid_with_run = make_metadata(
+            vec![settings_row(5), active_run_row.clone()],
+            HotProjectionRows {
+                active_runs: vec![matching_proj_run.clone()],
+                ..HotProjectionRows::default()
+            },
+        );
         assert!(matches!(
             valid_with_run.trust_and_hydrate(),
             HydratedProjectionTrust::Trusted(_)
+        ));
+
+        // ActiveRun entity missing from active proj_runs fails closed.
+        let missing_proj_run = make_metadata(
+            vec![settings_row(5), active_run_row.clone()],
+            HotProjectionRows::default(),
+        );
+        assert!(matches!(
+            missing_proj_run.trust_and_hydrate(),
+            HydratedProjectionTrust::Rebuild(ref reason)
+                if reason.contains("missing from active proj_runs")
+        ));
+
+        // Active proj_runs status mismatch against ActiveRun entity fails closed.
+        let mut wrong_status = matching_proj_run.clone();
+        wrong_status.status = "running".to_owned();
+        let status_mismatch = make_metadata(
+            vec![settings_row(5), active_run_row.clone()],
+            HotProjectionRows {
+                active_runs: vec![wrong_status],
+                ..HotProjectionRows::default()
+            },
+        );
+        assert!(matches!(
+            status_mismatch.trust_and_hydrate(),
+            HydratedProjectionTrust::Rebuild(ref reason)
+                if reason.contains("disagrees with active_run")
+        ));
+
+        // Extra active proj_runs row without matching ActiveRun entity fails closed.
+        let extra_proj_run = make_metadata(
+            vec![settings_row(5)],
+            HotProjectionRows {
+                active_runs: vec![matching_proj_run.clone()],
+                ..HotProjectionRows::default()
+            },
+        );
+        assert!(matches!(
+            extra_proj_run.trust_and_hydrate(),
+            HydratedProjectionTrust::Rebuild(ref reason) if reason.contains("parent active_run")
+        ));
+
+        // Corrupt steps_json / mismatched step.run / duplicate action ID fail closed.
+        let mut bad_steps = matching_proj_run.clone();
+        bad_steps.steps_json = "{not-json".to_owned();
+        assert!(matches!(
+            make_metadata(
+                vec![settings_row(5), active_run_row.clone()],
+                HotProjectionRows {
+                    active_runs: vec![bad_steps],
+                    ..HotProjectionRows::default()
+                },
+            )
+            .trust_and_hydrate(),
+            HydratedProjectionTrust::Rebuild(ref reason) if reason.contains("steps_json")
+        ));
+        let mut wrong_step_run = matching_proj_run.clone();
+        wrong_step_run.steps_json =
+            serde_json::json!([{"run": neha::id::Id::new(), "index": 1, "tool_calls": 0}])
+                .to_string();
+        assert!(matches!(
+            make_metadata(
+                vec![settings_row(5), active_run_row.clone()],
+                HotProjectionRows {
+                    active_runs: vec![wrong_step_run],
+                    ..HotProjectionRows::default()
+                },
+            )
+            .trust_and_hydrate(),
+            HydratedProjectionTrust::Rebuild(ref reason) if reason.contains("step run")
+        ));
+        let dup_action = neha::id::Id::new();
+        let mut dup_actions = matching_proj_run.clone();
+        dup_actions.actions_json = serde_json::json!([
+            {"id": dup_action, "run": active_run_id, "step": 1, "tool": "shell"},
+            {"id": dup_action, "run": active_run_id, "step": 1, "tool": "shell"}
+        ])
+        .to_string();
+        assert!(matches!(
+            make_metadata(
+                vec![settings_row(5), active_run_row.clone()],
+                HotProjectionRows {
+                    active_runs: vec![dup_actions],
+                    ..HotProjectionRows::default()
+                },
+            )
+            .trust_and_hydrate(),
+            HydratedProjectionTrust::Rebuild(ref reason) if reason.contains("duplicate action id")
+        ));
+
+        // Ahead-of-cursor proj_tasks, proj_pages, proj_approvals, and column/JSON
+        // mismatch on proj_approvals all fail closed to Rebuild.
+        let ahead_task = StoredTaskRow {
+            task_id: neha::id::Id::new().to_string(),
+            group_id: neha::id::Id::new().to_string(),
+            root_message_id: neha::id::Id::new().to_string(),
+            thread_id: neha::id::Id::new().to_string(),
+            owner_id: owner.to_string(),
+            assignee_id: None,
+            state: "ready".to_owned(),
+            active_run_id: None,
+            claimed_by_id: None,
+            created: 0,
+            changed_seq: 6,
+            tags_json: "[]".to_owned(),
+            needs_json: "[]".to_owned(),
+        };
+        assert!(matches!(
+            make_metadata(
+                vec![settings_row(5)],
+                HotProjectionRows {
+                    tasks: vec![ahead_task],
+                    ..HotProjectionRows::default()
+                },
+            )
+            .trust_and_hydrate(),
+            HydratedProjectionTrust::Rebuild(ref reason)
+                if reason.contains("proj_tasks") && reason.contains("ahead of projection_seq")
+        ));
+
+        let ahead_page = StoredPageAclRow {
+            page_id: neha::id::Id::new().to_string(),
+            owner_id: owner.to_string(),
+            access: serde_json::json!({"kind": "space"}).to_string(),
+            chat_id: chat.to_string(),
+            bot_id: bot.to_string(),
+            read_only: 0,
+            seq: 6,
+        };
+        assert!(matches!(
+            make_metadata(
+                vec![settings_row(5)],
+                HotProjectionRows {
+                    pages: vec![ahead_page],
+                    ..HotProjectionRows::default()
+                },
+            )
+            .trust_and_hydrate(),
+            HydratedProjectionTrust::Rebuild(ref reason)
+                if reason.contains("proj_pages") && reason.contains("ahead of projection_seq")
+        ));
+
+        let approval_id = neha::id::Id::new();
+        let mismatched_approval = StoredApprovalRow {
+            approval_id: approval_id.to_string(),
+            run_id: active_run_id.to_string(),
+            decided: None,
+            expired: 0,
+            seq: 5,
+            card_json: serde_json::json!({
+                "approval": approval_id,
+                "run": active_run_id,
+                "decided": true,
+                "expired": false,
+                "seq": "5"
+            })
+            .to_string(),
+        };
+        assert!(matches!(
+            make_metadata(
+                vec![settings_row(5)],
+                HotProjectionRows {
+                    approvals: vec![mismatched_approval],
+                    ..HotProjectionRows::default()
+                },
+            )
+            .trust_and_hydrate(),
+            HydratedProjectionTrust::Rebuild(ref reason)
+                if reason.contains("proj_approvals") && reason.contains("disagrees")
         ));
 
         let corrupt_answer = StoredEntityRow {
@@ -524,7 +808,13 @@ mod tests {
             .to_string(),
             updated_seq: 5,
         };
-        let bad_answer = make_metadata(vec![settings_row(5), active_run_row, corrupt_answer]);
+        let bad_answer = make_metadata(
+            vec![settings_row(5), active_run_row, corrupt_answer],
+            HotProjectionRows {
+                active_runs: vec![matching_proj_run],
+                ..HotProjectionRows::default()
+            },
+        );
         assert!(matches!(
             bad_answer.trust_and_hydrate(),
             HydratedProjectionTrust::Rebuild(ref reason)

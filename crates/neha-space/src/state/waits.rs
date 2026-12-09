@@ -1,10 +1,8 @@
 //! Single authoritative owner of Run wait, resume, and expiry rules.
 //!
 //! A Run waits on at most one request at a time: an Approval, a Question, a
-//! Credential request, or a screen control/takeover wait. Both the full
-//! projection ([`RunView`] in [`State`]) and the compact wakeup index
-//! ([`RunWaitState`] in [`super::WakeupState`]) execute [`transition`] through
-//! [`WaitSlots`] so both state machines enforce the exact same lifecycle rules.
+//! Credential request, or a screen control/takeover wait. Every wait transition
+//! executes [`transition`] against [`RunView`] through [`WaitSlots`].
 //!
 //! A saved Credential request whose tool result (`neha.vault.answered`) has not
 //! landed yet is tracked separately as [`PendingVaultAnswer`] rather than as an
@@ -21,7 +19,7 @@ use neha::record::{
 use neha::time::Timestamp;
 
 use super::{
-    AFTER_CONTROL_NOTE, RunView, RunWaitView, State, TAKEOVER_DECLINED_NOTE, VaultRequestView,
+    AFTER_CONTROL_NOTE, RunView, RunWaitView, State, StateCollections, TAKEOVER_DECLINED_NOTE,
 };
 
 /// The one active wait a Run is parked on, if any.
@@ -51,62 +49,7 @@ pub(crate) struct PendingVaultAnswer {
     pub(crate) call: String,
 }
 
-/// Compact wait state stored in [`super::WakeupState`].
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct RunWaitState {
-    pub(crate) status: RunStatus,
-    pub(crate) active: Option<ActiveWait>,
-    pub(crate) pending_vault_answer: Option<PendingVaultAnswer>,
-}
-
-impl RunWaitState {
-    /// Creates an empty wait state for a freshly queued or started Run.
-    #[must_use]
-    pub(crate) const fn new(status: RunStatus) -> Self {
-        Self {
-            status,
-            active: None,
-            pending_vault_answer: None,
-        }
-    }
-
-    /// Projects the compact wait state of one [`RunView`] from full [`State`].
-    #[must_use]
-    pub(crate) fn from_run(run: &RunView, state: &State) -> Self {
-        let pending_vault_answer = run
-            .vault_request
-            .and_then(|request| state.vault_requests.get(&request))
-            .map(|request| PendingVaultAnswer {
-                request: request.request,
-                step: request.step,
-                call: request.call.clone(),
-            });
-        let active = if let Some(id) = run.approval {
-            Some(ActiveWait::Approval(id))
-        } else if let Some(id) = run.question {
-            Some(ActiveWait::Question(id))
-        } else if let Some(wait) = &run.waiting {
-            Some(ActiveWait::Screen(wait.clone()))
-        } else if run.status == RunStatus::Waiting
-            && let Some(id) = run.vault_request
-            && state
-                .vault_requests
-                .get(&id)
-                .is_none_or(VaultRequestView::pending)
-        {
-            Some(ActiveWait::VaultRequest(id))
-        } else {
-            None
-        };
-        Self {
-            status: run.status,
-            active,
-            pending_vault_answer,
-        }
-    }
-}
-
-/// Shared wait-slot surface implemented by [`RunView`] and [`RunWaitState`].
+/// Wait-slot surface implemented by [`RunView`].
 ///
 /// Keeping [`RunView`]'s existing wire-serialized fields untouched preserves
 /// exact `RunView` JSON, TypeScript wire types, snapshots, and `proj_runs`
@@ -206,53 +149,6 @@ impl WaitSlots for RunView {
         self.vault_request = None;
         self.question = None;
         self.waiting = None;
-    }
-}
-
-impl WaitSlots for RunWaitState {
-    fn status(&self) -> RunStatus {
-        self.status
-    }
-
-    fn set_status(&mut self, status: RunStatus) {
-        self.status = status;
-    }
-
-    fn active_wait(&self) -> Option<ActiveWait> {
-        self.active.clone()
-    }
-
-    fn set_active_wait(&mut self, wait: Option<ActiveWait>) {
-        self.active = wait;
-    }
-
-    fn set_pending_vault_answer(&mut self, pending: Option<PendingVaultAnswer>) {
-        self.pending_vault_answer = pending;
-    }
-
-    fn clear_pending_vault_answer_by_request(&mut self, request: Id) {
-        if self
-            .pending_vault_answer
-            .as_ref()
-            .is_some_and(|pending| pending.request == request)
-        {
-            self.pending_vault_answer = None;
-        }
-    }
-
-    fn clear_pending_vault_answer_by_call(&mut self, request: Option<Id>, step: u32, call: &str) {
-        if self.pending_vault_answer.as_ref().is_some_and(|pending| {
-            pending.step == step
-                && pending.call == call
-                && request.is_none_or(|id| pending.request == id)
-        }) {
-            self.pending_vault_answer = None;
-        }
-    }
-
-    fn clear_all_waits(&mut self) {
-        self.active = None;
-        self.pending_vault_answer = None;
     }
 }
 
@@ -878,9 +774,11 @@ impl ExpirableWait {
     /// Returns every still-waiting request with an expiry deadline across all
     /// expirable wait kinds in one linear scan.
     #[must_use]
-    pub(crate) fn all_pending(state: &State) -> Vec<(Timestamp, ExpirableWaitMeta)> {
+    pub(crate) fn all_pending<S: StateCollections>(
+        state: &S,
+    ) -> Vec<(Timestamp, ExpirableWaitMeta)> {
         let mut due = Vec::new();
-        for approval in &state.approvals {
+        for approval in state.approvals() {
             if let Some(entry) = pending_meta(
                 state,
                 Self::Approval(approval.approval),
@@ -893,7 +791,7 @@ impl ExpirableWait {
                 due.push(entry);
             }
         }
-        for request in state.vault_requests.values() {
+        for request in state.vault_requests() {
             if let Some(entry) = pending_meta(
                 state,
                 Self::Credential(request.request),
@@ -906,7 +804,7 @@ impl ExpirableWait {
                 due.push(entry);
             }
         }
-        for question in state.questions.values() {
+        for question in state.questions() {
             if let Some(entry) = pending_meta(
                 state,
                 Self::Question(question.question),
@@ -946,8 +844,8 @@ impl ExpirableWait {
     }
 }
 
-fn pending_meta(
-    state: &State,
+fn pending_meta<S: StateCollections>(
+    state: &S,
     wait: ExpirableWait,
     pending: bool,
     run: Id,
@@ -959,7 +857,7 @@ fn pending_meta(
         return None;
     }
     let at = expires_at?;
-    let run_view = state.runs.get(&run)?;
+    let run_view = state.resident_run(&run)?;
     if run_view.status != RunStatus::Waiting
         || !wait.matches_active_wait(run_view.active_wait().as_ref())
     {
@@ -1145,28 +1043,14 @@ mod tests {
                 let second_id = Id::new();
 
                 let mut view = blank_run(RunStatus::Running);
-                let mut compact = RunWaitState::new(RunStatus::Running);
                 transition(&mut view, enter_event(first, first_id)).unwrap();
-                transition(&mut compact, enter_event(first, first_id)).unwrap();
                 assert_eq!(view.status, RunStatus::Waiting);
-                assert_eq!(compact.status, RunStatus::Waiting);
-                assert_eq!(view.active_wait(), compact.active_wait());
+                assert!(view.active_wait().is_some());
 
                 let view_before = view.clone();
-                let compact_before = compact.clone();
-                let err_view = transition(&mut view, enter_event(second, second_id))
+                transition(&mut view, enter_event(second, second_id))
                     .expect_err("second wait must be rejected on RunView");
-                let err_compact = transition(&mut compact, enter_event(second, second_id))
-                    .expect_err("second wait must be rejected on RunWaitState");
-                assert_eq!(
-                    err_view, err_compact,
-                    "pair ({first:?}, {second:?}) must fail with identical reason"
-                );
                 assert_eq!(view, view_before, "rejected transition mutates nothing");
-                assert_eq!(
-                    compact, compact_before,
-                    "rejected transition mutates nothing"
-                );
             }
         }
     }
@@ -1177,10 +1061,8 @@ mod tests {
 
         // A denied approval resumes the Run, so it accepts the next wait.
         let mut view = blank_run(RunStatus::Running);
-        let mut compact = RunWaitState::new(RunStatus::Running);
         let approval = Id::new();
         transition(&mut view, WaitTransition::EnterApproval(approval)).unwrap();
-        transition(&mut compact, WaitTransition::EnterApproval(approval)).unwrap();
         transition(
             &mut view,
             WaitTransition::DecideApproval {
@@ -1189,53 +1071,35 @@ mod tests {
             },
         )
         .unwrap();
-        transition(
-            &mut compact,
-            WaitTransition::DecideApproval {
-                approval,
-                allow: false,
-            },
-        )
-        .unwrap();
         assert_eq!(view.status, RunStatus::Running);
-        assert_eq!(compact.status, RunStatus::Running);
         assert!(view.active_wait().is_none());
-        assert!(compact.active_wait().is_none());
-        assert_eq!(
-            transition(&mut view, enter_event(Kind::Question, Id::new())),
-            transition(&mut compact, enter_event(Kind::Question, Id::new()))
-        );
+        transition(&mut view, enter_event(Kind::Question, Id::new())).unwrap();
 
         // Declined takeover before RunResumed (status is Running, active screen wait still held).
         for second in all {
             let mut view = blank_run(RunStatus::Running);
-            let mut compact = RunWaitState::new(RunStatus::Running);
             let req = Id::new();
             transition(&mut view, enter_event(Kind::Screen, req)).unwrap();
-            transition(&mut compact, enter_event(Kind::Screen, req)).unwrap();
-            let decline = || WaitTransition::ScreenWait {
-                reason: RunWaitReason::Takeover,
-                text: None,
-                answer: Some(TakeoverAnswer::NotNow),
-                request: Some(req),
-            };
-            transition(&mut view, decline()).unwrap();
-            transition(&mut compact, decline()).unwrap();
+            transition(
+                &mut view,
+                WaitTransition::ScreenWait {
+                    reason: RunWaitReason::Takeover,
+                    text: None,
+                    answer: Some(TakeoverAnswer::NotNow),
+                    request: Some(req),
+                },
+            )
+            .unwrap();
             assert_eq!(view.status, RunStatus::Running);
-            assert_eq!(compact.status, RunStatus::Running);
             assert!(
                 transition(&mut view, enter_event(second, Id::new())).is_err(),
-                "unclosed declined takeover must reject {second:?}"
-            );
-            assert!(
-                transition(&mut compact, enter_event(second, Id::new())).is_err(),
                 "unclosed declined takeover must reject {second:?}"
             );
         }
     }
 
     #[test]
-    fn vault_saved_and_overlapping_screen_wait_behave_identically_in_state_and_wakeup() {
+    fn vault_saved_and_overlapping_screen_wait_preserve_state_and_wakeup_parity() {
         let owner = Id::new();
         let computer = Id::new();
         let bot = Id::new();
@@ -1366,7 +1230,7 @@ mod tests {
 
         for (step, event) in sequence.into_iter().enumerate() {
             state.apply(&event).unwrap();
-            wakeup.apply_event(&event).unwrap();
+            wakeup.apply_event(&event, &state).unwrap();
             let rebuilt = WakeupState::from_state(&state).unwrap();
             assert_eq!(
                 wakeup, rebuilt,
@@ -1377,16 +1241,11 @@ mod tests {
                 assert_eq!(state.runs[&run].status, RunStatus::Waiting);
                 assert_eq!(state.runs[&run].vault_request, Some(request));
                 assert!(state.runs[&run].waiting.is_some());
-                assert_eq!(
-                    wakeup.vault_request_meta(run),
-                    Some((request, 1, "call-vault".to_owned()))
-                );
             }
         }
         assert_eq!(state.runs[&run].status, RunStatus::Waiting);
         assert_eq!(state.runs[&run].vault_request, None);
         assert!(state.runs[&run].waiting.is_some());
-        assert_eq!(wakeup.vault_request_meta(run), None);
     }
 
     #[test]

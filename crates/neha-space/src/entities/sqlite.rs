@@ -24,13 +24,8 @@ pub(crate) async fn write_entities(
         }
     }
     for mutation in mutations {
-        if let EntityChange::DeleteRunChildren {
-            run,
-            action_ids,
-            updated_seq,
-        } = &mutation.change
-        {
-            delete_run_children(transaction, *run, action_ids, *updated_seq).await?;
+        if let EntityChange::DeleteRunChildren { run, updated_seq } = &mutation.change {
+            delete_run_children(transaction, *run, *updated_seq).await?;
         }
     }
     let deletes = mutations
@@ -100,7 +95,6 @@ pub(crate) async fn write_entities(
 async fn delete_run_children(
     transaction: &mut SqliteConnection,
     run: neha::id::Id,
-    action_ids: &[neha::id::Id],
     _updated_seq: Seq,
 ) -> Result<(), StoreError> {
     let prefix = format!("[\"{run}\",");
@@ -114,23 +108,6 @@ async fn delete_run_children(
         .bind(&upper)
         .execute(&mut *transaction)
         .await?;
-    }
-    for chunk in action_ids.chunks(MAX_BINDS) {
-        let mut sql =
-            String::from("DELETE FROM space_entities WHERE kind = 'run_action' AND entity_id IN (");
-        for index in 0..chunk.len() {
-            if index > 0 {
-                sql.push(',');
-            }
-            sql.push('?');
-        }
-        sql.push(')');
-        // Only the placeholder count is dynamic; every business value is bound.
-        let mut query = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()));
-        for action in chunk {
-            query = query.bind(action.to_string());
-        }
-        query.execute(&mut *transaction).await?;
     }
     Ok(())
 }
@@ -148,9 +125,6 @@ async fn delete_run_scope(
     }
     for kind in RUN_TUPLE_KINDS {
         delete_entities_by_run_prefix(transaction, kind, &runs).await?;
-    }
-    for chunk in runs.chunks(MAX_BINDS - 1) {
-        delete_actions_of_runs(transaction, chunk).await?;
     }
     Ok(())
 }
@@ -277,25 +251,5 @@ pub(super) async fn delete_entities_by_run_prefix(
         }
         query.execute(&mut *transaction).await?;
     }
-    Ok(())
-}
-
-async fn delete_actions_of_runs(
-    transaction: &mut SqliteConnection,
-    runs: &[String],
-) -> Result<(), StoreError> {
-    let placeholders = std::iter::repeat_n("?", runs.len())
-        .collect::<Vec<_>>()
-        .join(",");
-    let sql = format!(
-        "DELETE FROM space_entities WHERE kind = ? AND entity_id IN \
-         (SELECT action_id FROM proj_run_actions WHERE run_id IN ({placeholders}))"
-    );
-    let mut query =
-        sqlx::query(sqlx::AssertSqlSafe(sql.as_str())).bind(EntityKindName::RunAction.as_str());
-    for run in runs {
-        query = query.bind(run.as_str());
-    }
-    query.execute(&mut *transaction).await?;
     Ok(())
 }

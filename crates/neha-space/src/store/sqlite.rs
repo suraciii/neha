@@ -24,8 +24,9 @@ use tokio::sync::{mpsc, oneshot};
 use crate::commit::CommitPlan;
 use crate::home::Home;
 use crate::projection::{
-    CompactionRow, FileRow, MessageRow, PageRow, ProjectionMetadata, RunRow, RunScope,
-    StoredEntityRow, TaskRow, ThreadRow,
+    CompactionRow, FileRow, HotProjectionRows, MessageRow, PageRow, ProjectionMetadata, RunRow,
+    RunScope, StoredActiveRunChildrenRow, StoredApprovalRow, StoredEntityRow, StoredPageAclRow,
+    StoredTaskRow, TaskRow, ThreadRow,
 };
 use crate::schema;
 use crate::state::{MessageView, State, WakeupState};
@@ -860,6 +861,7 @@ impl SqliteStore {
             max_authority_kind_version,
             additive_projections_present,
             entities: None,
+            hot_projections: None,
             has_projection_rows: None,
         };
         if metadata.needs_cache_validation() {
@@ -883,6 +885,107 @@ impl SqliteStore {
                     })
                     .collect::<Result<Vec<_>, sqlx::Error>>()?,
             );
+        }
+        if metadata.needs_hot_projections() {
+            let task_rows = sqlx::query(
+                "SELECT task_id, group_id, root_message_id, thread_id, owner_id, assignee_id, \
+                        state, active_run_id, claimed_by_id, created, changed_seq, tags_json, needs_json \
+                 FROM proj_tasks ORDER BY task_id",
+            )
+            .fetch_all(&mut *connection)
+            .await?;
+            let tasks = task_rows
+                .into_iter()
+                .map(|row| {
+                    Ok(StoredTaskRow {
+                        task_id: row.try_get("task_id")?,
+                        group_id: row.try_get("group_id")?,
+                        root_message_id: row.try_get("root_message_id")?,
+                        thread_id: row.try_get("thread_id")?,
+                        owner_id: row.try_get("owner_id")?,
+                        assignee_id: row.try_get("assignee_id")?,
+                        state: row.try_get("state")?,
+                        active_run_id: row.try_get("active_run_id")?,
+                        claimed_by_id: row.try_get("claimed_by_id")?,
+                        created: row.try_get("created")?,
+                        changed_seq: row.try_get("changed_seq")?,
+                        tags_json: row.try_get("tags_json")?,
+                        needs_json: row.try_get("needs_json")?,
+                    })
+                })
+                .collect::<Result<Vec<_>, sqlx::Error>>()?;
+
+            let page_rows = sqlx::query(
+                "SELECT page_id, owner_id, access, chat_id, bot_id, read_only, seq \
+                 FROM proj_pages ORDER BY page_id",
+            )
+            .fetch_all(&mut *connection)
+            .await?;
+            let pages = page_rows
+                .into_iter()
+                .map(|row| {
+                    Ok(StoredPageAclRow {
+                        page_id: row.try_get("page_id")?,
+                        owner_id: row.try_get("owner_id")?,
+                        access: row.try_get("access")?,
+                        chat_id: row.try_get("chat_id")?,
+                        bot_id: row.try_get("bot_id")?,
+                        read_only: row.try_get("read_only")?,
+                        seq: row.try_get("seq")?,
+                    })
+                })
+                .collect::<Result<Vec<_>, sqlx::Error>>()?;
+
+            let approval_rows = sqlx::query(
+                "SELECT approval_id, run_id, decided, expired, seq, card_json \
+                 FROM proj_approvals \
+                 WHERE (decided IS NULL AND expired = 0) \
+                    OR run_id IN (SELECT run_id FROM proj_runs WHERE status IN ('queued', 'running', 'waiting')) \
+                 ORDER BY seq ASC, approval_id ASC",
+            )
+            .fetch_all(&mut *connection)
+            .await?;
+            let approvals = approval_rows
+                .into_iter()
+                .map(|row| {
+                    Ok(StoredApprovalRow {
+                        approval_id: row.try_get("approval_id")?,
+                        run_id: row.try_get("run_id")?,
+                        decided: row.try_get("decided")?,
+                        expired: row.try_get("expired")?,
+                        seq: row.try_get("seq")?,
+                        card_json: row.try_get("card_json")?,
+                    })
+                })
+                .collect::<Result<Vec<_>, sqlx::Error>>()?;
+
+            let active_run_rows = sqlx::query(
+                "SELECT run_id, status, seq, steps_json, actions_json \
+                 FROM proj_runs \
+                 WHERE status IN ('queued', 'running', 'waiting') \
+                 ORDER BY run_id",
+            )
+            .fetch_all(&mut *connection)
+            .await?;
+            let active_runs = active_run_rows
+                .into_iter()
+                .map(|row| {
+                    Ok(StoredActiveRunChildrenRow {
+                        run_id: row.try_get("run_id")?,
+                        status: row.try_get("status")?,
+                        seq: row.try_get("seq")?,
+                        steps_json: row.try_get("steps_json")?,
+                        actions_json: row.try_get("actions_json")?,
+                    })
+                })
+                .collect::<Result<Vec<_>, sqlx::Error>>()?;
+
+            metadata.hot_projections = Some(HotProjectionRows {
+                tasks,
+                pages,
+                approvals,
+                active_runs,
+            });
         }
         if metadata.needs_projection_presence() {
             let mut has_projection_rows = false;
@@ -4637,26 +4740,18 @@ async fn read_wakeup_hydration(
             .collect::<Vec<_>>()
             .join(", ");
         let mut query =
-            sqlx::query_as::<sqlx::Sqlite, (String, i64, String)>(sqlx::AssertSqlSafe(format!(
-                "SELECT work_id, scheduled_at, outcome_json FROM proj_standing_firings \
+            sqlx::query_as::<sqlx::Sqlite, (String, i64)>(sqlx::AssertSqlSafe(format!(
+                "SELECT work_id, scheduled_at FROM proj_standing_firings \
                  WHERE work_id IN ({placeholders}) ORDER BY scheduled_at ASC"
             )));
         for work in chunk {
             query = query.bind(work.to_string());
         }
-        for (work_id, scheduled_at, outcome_json) in query.fetch_all(&mut *connection).await? {
+        for (work_id, scheduled_at) in query.fetch_all(&mut *connection).await? {
             let work = required_id(work_id)?;
             let at = Timestamp::from_microseconds(scheduled_at)
                 .ok_or_else(|| corrupt("Standing Work firing scheduled_at is out of range"))?;
-            let outcome: neha::record::StandingOutcome = serde_json::from_str(&outcome_json)
-                .map_err(|error| {
-                    corrupt(format!("Standing Work outcome JSON is invalid: {error}"))
-                })?;
-            hydration
-                .standing_firings
-                .entry(work)
-                .or_default()
-                .push((at, outcome));
+            hydration.standing_firings.entry(work).or_default().push(at);
         }
     }
 
@@ -4682,23 +4777,6 @@ async fn read_wakeup_hydration(
                 chat: required_id(chat_id)?,
                 scheduled_at,
             });
-    }
-
-    let revivable_ids = sorted_unique_ids(request.revivable_run_ids);
-    for chunk in revivable_ids.chunks(ROUTING_CHUNK) {
-        let placeholders = std::iter::repeat_n("?", chunk.len())
-            .collect::<Vec<_>>()
-            .join(", ");
-        let mut query = sqlx::query_as::<sqlx::Sqlite, RunRow>(sqlx::AssertSqlSafe(format!(
-            "SELECT {RUN_COLUMNS} FROM proj_runs WHERE run_id IN ({placeholders})"
-        )));
-        for run in chunk {
-            query = query.bind(run.to_string());
-        }
-        for row in query.fetch_all(&mut *connection).await? {
-            let view = row.into_view()?;
-            hydration.revivable_terminal_runs.insert(view.id, view);
-        }
     }
 
     Ok(hydration)

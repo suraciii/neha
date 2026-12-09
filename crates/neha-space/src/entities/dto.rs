@@ -10,8 +10,8 @@ use neha::id::Id;
 use neha::memory::{MemoryKind, MemoryScope, MemorySourceKind};
 use neha::record::{
     ActionStatus, ApprovalReason, ApprovalScope, BotAccess, Caution, ComputerSharing, GroupRole,
-    InFlightMode, McpScope, NotificationScope, PageAccess, PlanEntry, QuestionDecision,
-    QuestionInput, RuleEffect, RunReply, RunStatus, SkillFile, SkillLibrary, SkillScript,
+    InFlightMode, McpScope, NotificationScope, PlanEntry, QuestionDecision, QuestionInput,
+    RuleEffect, RunReply, RunStatus, SkillFile, SkillLibrary, SkillScript,
 };
 use neha::seq::Seq;
 use neha::time::Timestamp;
@@ -24,8 +24,7 @@ use crate::model::Usage;
 use crate::state::{
     ActionView, ApprovalView, BoardView, BotView, ChatStatus, ChatView, ComputerView, GroupView,
     McpServerView, MemoryView, ModelView, PluginView, ProviderView, QuestionView, RuleView,
-    RunView, SkillView, StandingWorkView, StepView, TaskView, UserView, VaultRequestView,
-    VaultView,
+    RunView, SkillView, StandingWorkView, StepView, UserView, VaultRequestView, VaultView,
 };
 
 pub(crate) const ENTITY_DTO_VERSION: u16 = 1;
@@ -98,10 +97,6 @@ fn default_memory_scope() -> MemoryScope {
 
 fn default_memory_source_kind() -> MemorySourceKind {
     MemorySourceKind::Command
-}
-
-fn default_task_state() -> neha::record::TaskState {
-    neha::record::TaskState::Ready
 }
 
 fn default_run_status() -> RunStatus {
@@ -449,38 +444,6 @@ copy_dto!(BoardDto, BoardView {
     created: Timestamp = "unix_epoch",
 });
 
-copy_dto!(TaskDto, TaskView {
-    task: Id = "Default::default",
-    group: Id = "Default::default",
-    root_message: Id = "Default::default",
-    thread: Id = "Default::default",
-    owner: Id = "Default::default",
-    assignee: Option<Id> = "Default::default",
-    tags: Vec<String> = "Default::default",
-    needs: Vec<Id> = "Default::default",
-    state: neha::record::TaskState = "default_task_state",
-    active_run: Option<Id> = "Default::default",
-    claimed_by: Option<Id> = "Default::default",
-    created: Timestamp = "unix_epoch",
-    changed_seq: Seq = "seq_zero",
-});
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub(crate) struct PageAclDto {
-    #[serde(default)]
-    pub(crate) page: Id,
-    #[serde(default)]
-    pub(crate) owner: Id,
-    #[serde(default)]
-    pub(crate) access: PageAccess,
-    #[serde(default)]
-    pub(crate) source_chat: Id,
-    #[serde(default)]
-    pub(crate) bot: Id,
-    #[serde(default)]
-    pub(crate) read_only: bool,
-}
-
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct AccessDto {
     #[serde(default)]
@@ -820,23 +783,6 @@ copy_dto!(ApprovalCardDto, ApprovalView {
     seq: Seq = "seq_zero",
 });
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub(crate) struct ApprovalDto {
-    #[serde(flatten)]
-    pub(crate) card: ApprovalCardDto,
-    #[serde(default)]
-    pub(crate) ordinal: u32,
-}
-
-impl From<&ApprovalView> for ApprovalDto {
-    fn from(source: &ApprovalView) -> Self {
-        Self {
-            card: ApprovalCardDto::from(source),
-            ordinal: 0,
-        }
-    }
-}
-
 copy_dto!(QuestionDto, QuestionView {
     question: Id = "Default::default",
     message: Id = "Default::default",
@@ -1057,17 +1003,12 @@ pub(crate) enum EntityKindName {
     VaultEntry,
     Memory,
     Board,
-    Task,
-    PageAcl,
     ActiveRun,
-    RunStep,
-    RunAction,
     RunReply,
     RunSteer,
     RunAnswer,
     ReplySeq,
     WaitSkip,
-    Approval,
     Question,
     VaultRequest,
     NotificationMute,
@@ -1093,7 +1034,7 @@ pub(crate) enum EntityKindName {
 
 impl EntityKindName {
     #[allow(dead_code)]
-    pub(crate) const ALL: [Self; 47] = [
+    pub(crate) const ALL: [Self; 42] = [
         Self::SpaceSettings,
         Self::User,
         Self::Bot,
@@ -1109,17 +1050,12 @@ impl EntityKindName {
         Self::VaultEntry,
         Self::Memory,
         Self::Board,
-        Self::Task,
-        Self::PageAcl,
         Self::ActiveRun,
-        Self::RunStep,
-        Self::RunAction,
         Self::RunReply,
         Self::RunSteer,
         Self::RunAnswer,
         Self::ReplySeq,
         Self::WaitSkip,
-        Self::Approval,
         Self::Question,
         Self::VaultRequest,
         Self::NotificationMute,
@@ -1160,17 +1096,12 @@ impl EntityKindName {
             Self::VaultEntry => "vault_entry",
             Self::Memory => "memory",
             Self::Board => "board",
-            Self::Task => "task",
-            Self::PageAcl => "page_acl",
             Self::ActiveRun => "active_run",
-            Self::RunStep => "run_step",
-            Self::RunAction => "run_action",
             Self::RunReply => "run_reply",
             Self::RunSteer => "run_steer",
             Self::RunAnswer => "run_answer",
             Self::ReplySeq => "reply_seq",
             Self::WaitSkip => "wait_skip",
-            Self::Approval => "approval",
             Self::Question => "question",
             Self::VaultRequest => "vault_request",
             Self::NotificationMute => "notification_mute",
@@ -1213,7 +1144,7 @@ pub(crate) enum EntityPayload {
     Chat(ChatDto),
     Group(GroupDto),
     Provider(ProviderDto),
-    Model(ModelDto),
+    Model(Box<ModelDto>),
     Rule(RuleDto),
     Skill(SkillDto),
     McpServer(McpServerDto),
@@ -1221,17 +1152,12 @@ pub(crate) enum EntityPayload {
     VaultEntry(VaultEntryDto),
     Memory(MemoryDto),
     Board(BoardDto),
-    Task(TaskDto),
-    PageAcl(PageAclDto),
     ActiveRun(Box<ActiveRunDto>),
-    RunStep(StepDto),
-    RunAction(ActionDto),
     RunReply(RunReplyDto),
     RunSteer(RunSteerDto),
     RunAnswer(RunAnswerDto),
     ReplySeq(ReplySeqDto),
     WaitSkip(WaitSkipDto),
-    Approval(ApprovalDto),
     Question(QuestionDto),
     VaultRequest(VaultRequestDto),
     NotificationMute(NotificationMuteDto),
@@ -1273,17 +1199,12 @@ impl EntityPayload {
             Self::VaultEntry(_) => EntityKindName::VaultEntry,
             Self::Memory(_) => EntityKindName::Memory,
             Self::Board(_) => EntityKindName::Board,
-            Self::Task(_) => EntityKindName::Task,
-            Self::PageAcl(_) => EntityKindName::PageAcl,
             Self::ActiveRun(_) => EntityKindName::ActiveRun,
-            Self::RunStep(_) => EntityKindName::RunStep,
-            Self::RunAction(_) => EntityKindName::RunAction,
             Self::RunReply(_) => EntityKindName::RunReply,
             Self::RunSteer(_) => EntityKindName::RunSteer,
             Self::RunAnswer(_) => EntityKindName::RunAnswer,
             Self::ReplySeq(_) => EntityKindName::ReplySeq,
             Self::WaitSkip(_) => EntityKindName::WaitSkip,
-            Self::Approval(_) => EntityKindName::Approval,
             Self::Question(_) => EntityKindName::Question,
             Self::VaultRequest(_) => EntityKindName::VaultRequest,
             Self::NotificationMute(_) => EntityKindName::NotificationMute,
@@ -1353,17 +1274,12 @@ impl EntityPayload {
             }
             EntityKindName::Memory => Self::Memory(decode_json(kind, entity_id, data_json)?),
             EntityKindName::Board => Self::Board(decode_json(kind, entity_id, data_json)?),
-            EntityKindName::Task => Self::Task(decode_json(kind, entity_id, data_json)?),
-            EntityKindName::PageAcl => Self::PageAcl(decode_json(kind, entity_id, data_json)?),
             EntityKindName::ActiveRun => Self::ActiveRun(decode_json(kind, entity_id, data_json)?),
-            EntityKindName::RunStep => Self::RunStep(decode_json(kind, entity_id, data_json)?),
-            EntityKindName::RunAction => Self::RunAction(decode_json(kind, entity_id, data_json)?),
             EntityKindName::RunReply => Self::RunReply(decode_json(kind, entity_id, data_json)?),
             EntityKindName::RunSteer => Self::RunSteer(decode_json(kind, entity_id, data_json)?),
             EntityKindName::RunAnswer => Self::RunAnswer(decode_json(kind, entity_id, data_json)?),
             EntityKindName::ReplySeq => Self::ReplySeq(decode_json(kind, entity_id, data_json)?),
             EntityKindName::WaitSkip => Self::WaitSkip(decode_json(kind, entity_id, data_json)?),
-            EntityKindName::Approval => Self::Approval(decode_json(kind, entity_id, data_json)?),
             EntityKindName::Question => Self::Question(decode_json(kind, entity_id, data_json)?),
             EntityKindName::VaultRequest => {
                 Self::VaultRequest(decode_json(kind, entity_id, data_json)?)
@@ -1484,15 +1400,7 @@ impl EntityPayload {
             Self::VaultEntry(dto) => check_id(kind, entity_id, dto.entry)?,
             Self::Memory(dto) => check_id(kind, entity_id, dto.memory)?,
             Self::Board(dto) => check_id(kind, entity_id, dto.board)?,
-            Self::Task(dto) => check_id(kind, entity_id, dto.task)?,
-            Self::PageAcl(dto) => check_id(kind, entity_id, dto.page)?,
             Self::ActiveRun(dto) => check_id(kind, entity_id, dto.id)?,
-            Self::RunStep(dto) => {
-                let tuple = tuple(entity_id, 2)?;
-                check_tuple_id(kind, entity_id, &tuple[0], dto.run)?;
-                check_tuple_u32(kind, entity_id, &tuple[1], dto.index)?;
-            }
-            Self::RunAction(dto) => check_id(kind, entity_id, dto.id)?,
             Self::RunReply(dto) => {
                 let tuple = tuple(entity_id, 2)?;
                 check_tuple_id(kind, entity_id, &tuple[0], dto.run)?;
@@ -1522,7 +1430,6 @@ impl EntityPayload {
                 check_tuple_id(kind, entity_id, &tuple[0], dto.run)?;
                 check_tuple_u32(kind, entity_id, &tuple[1], dto.ordinal)?;
             }
-            Self::Approval(dto) => check_id(kind, entity_id, dto.card.approval)?,
             Self::Question(dto) => check_id(kind, entity_id, dto.question)?,
             Self::VaultRequest(dto) => check_id(kind, entity_id, dto.request)?,
             Self::NotificationMute(dto) => {

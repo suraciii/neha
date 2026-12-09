@@ -1,17 +1,19 @@
-//! Hydrates Hot [`State`] from validated `space_entities` rows.
+//! Hydrates Hot [`State`] from validated `space_entities` and authoritative
+//! projection rows.
 //!
 //! This reconstructs every Hot control-plane and active-run collection without
 //! reading event history or CBOR snapshots. Historical collections (`messages`,
 //! `files`, `pages`, `group_threads`, `compactions`, `standing_firings`, and
 //! terminal `runs`) stay empty and are served from the SQL projection tables.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use neha::id::Id;
-use neha::record::{PlanEntry, RunReply, RunStatus, SkippedCall};
+use neha::record::{PageAccess, PlanEntry, RunReply, RunStatus, SkippedCall, TaskState};
 use neha::seq::Seq;
+use neha::time::Timestamp;
 
-use crate::projection::StoredEntityRow;
+use crate::projection::{HotProjectionRows, StoredEntityRow};
 use crate::state::{
     AccessView, ActionView, ApprovalView, BotView, ChatView, ComputerView, GroupView,
     McpServerView, MemoryView, ModelView, PageAcl, PluginView, ProviderView, QuestionView,
@@ -19,26 +21,34 @@ use crate::state::{
     StepView, TaskView, UserView, VaultRequestView, VaultView,
 };
 
-use super::dto::{ENTITY_DTO_VERSION, EntityKindName, EntityPayload, RunAnswerKind};
+use super::dto::{
+    ActionDto, ApprovalCardDto, ENTITY_DTO_VERSION, EntityKindName, EntityPayload, RunAnswerKind,
+    StepDto,
+};
 
-/// Reconstructs Hot [`State`] from a trusted Space's `space_entities` rows.
+/// Reconstructs Hot [`State`] from a trusted Space's `space_entities` and Hot
+/// projection rows.
 ///
 /// Fails closed if any row has an unknown kind, wrong DTO version, invalid
 /// identity/security invariants, missing singleton `space_settings`, terminal
-/// `active_run`, or orphaned Run child row.
+/// `active_run`, orphaned Run child row, or corrupt/mismatched Hot projection row.
 #[cfg(test)]
-pub(crate) fn hydrate_hot_state(rows: &[StoredEntityRow]) -> Result<State, String> {
-    hydrate_hot_state_checked(rows, None)
+pub(crate) fn hydrate_hot_state(
+    rows: &[StoredEntityRow],
+    hot_projections: &HotProjectionRows,
+) -> Result<State, String> {
+    hydrate_hot_state_checked(rows, hot_projections, None)
 }
 
-/// Validates and reconstructs Hot [`State`] from `space_entities` rows in a
-/// single pass.
+/// Validates and reconstructs Hot [`State`] from `space_entities` and
+/// authoritative Hot projection rows in a single pass.
 ///
 /// When `max_updated_seq` is supplied (the certified `projection_seq` /
-/// `last_seq`), any row whose `updated_seq` exceeds it fails validation so the
-/// caller rebuilds from seq0 instead of trusting ahead-of-cursor rows.
+/// `last_seq`), any row whose cursor exceeds it fails validation so the caller
+/// rebuilds from seq0 instead of trusting ahead-of-cursor rows.
 pub(crate) fn hydrate_hot_state_checked(
     rows: &[StoredEntityRow],
+    hot_projections: &HotProjectionRows,
     max_updated_seq: Option<Seq>,
 ) -> Result<State, String> {
     let invalid = |kind: &str, id: &str, reason: String| {
@@ -58,12 +68,9 @@ pub(crate) fn hydrate_hot_state_checked(
     let mut memories: Vec<(u32, MemoryView)> = Vec::new();
     let mut vault: Vec<(u32, VaultView)> = Vec::new();
     let mut standing_admissions: Vec<(u32, (Id, neha::time::Timestamp))> = Vec::new();
-    let mut approvals: Vec<(u32, ApprovalView)> = Vec::new();
 
     // Run child collections assembled after all ActiveRuns are decoded so row
     // order in `space_entities` never matters.
-    let mut run_steps: HashMap<Id, Vec<StepView>> = HashMap::new();
-    let mut run_actions: HashMap<Id, Vec<(u32, ActionView)>> = HashMap::new();
     let mut run_replies: HashMap<Id, Vec<(u32, RunReply)>> = HashMap::new();
     let mut run_steers: HashMap<Id, Vec<(u32, Id)>> = HashMap::new();
     let mut wait_skips: HashMap<Id, Vec<(u32, SkippedCall)>> = HashMap::new();
@@ -179,7 +186,7 @@ pub(crate) fn hydrate_hot_state_checked(
                 state.providers.insert(view.id, view);
             }
             EntityPayload::Model(dto) => {
-                let view = ModelView::from(dto);
+                let view = ModelView::from(*dto);
                 state.models.insert(view.id, view);
             }
             EntityPayload::Rule(dto) => {
@@ -209,22 +216,6 @@ pub(crate) fn hydrate_hot_state_checked(
             EntityPayload::Board(dto) => {
                 let view = crate::state::BoardView::from(dto);
                 state.boards.insert(view.board, view);
-            }
-            EntityPayload::Task(dto) => {
-                let view = TaskView::from(dto);
-                state.tasks.insert(view.task, view);
-            }
-            EntityPayload::PageAcl(dto) => {
-                state.page_acls.insert(
-                    dto.page,
-                    PageAcl {
-                        owner: dto.owner,
-                        access: dto.access,
-                        source_chat: dto.source_chat,
-                        bot: dto.bot,
-                        read_only: dto.read_only,
-                    },
-                );
             }
             EntityPayload::ActiveRun(dto) => {
                 if !matches!(
@@ -348,25 +339,6 @@ pub(crate) fn hydrate_hot_state_checked(
                 }
                 state.runs.insert(run_id, view);
             }
-            EntityPayload::RunStep(dto) => {
-                let run = dto.run;
-                child_runs.push((row, run));
-                run_steps.entry(run).or_default().push(StepView::from(dto));
-            }
-            EntityPayload::RunAction(dto) => {
-                let run = dto.run;
-                let ordinal = dto.ordinal;
-                let action_id = dto.id;
-                let screenshot_generation = dto.screenshot_generation;
-                child_runs.push((row, run));
-                if let Some(generation) = screenshot_generation {
-                    state.screenshot_generations.insert(action_id, generation);
-                }
-                run_actions
-                    .entry(run)
-                    .or_default()
-                    .push((ordinal, ActionView::from(dto)));
-            }
             EntityPayload::RunReply(dto) => {
                 child_runs.push((row, dto.run));
                 run_replies
@@ -432,10 +404,6 @@ pub(crate) fn hydrate_hot_state_checked(
                     .entry(dto.run)
                     .or_default()
                     .push((dto.ordinal, dto.skipped));
-            }
-            EntityPayload::Approval(dto) => {
-                let ordinal = dto.ordinal;
-                approvals.push((ordinal, ApprovalView::from(dto.card)));
             }
             EntityPayload::Question(dto) => {
                 let answer_context = dto
@@ -564,21 +532,6 @@ pub(crate) fn hydrate_hot_state_checked(
     standing_admissions.sort_by_key(|(ordinal, _)| *ordinal);
     state.standing_admissions = standing_admissions.into_iter().map(|(_, v)| v).collect();
 
-    approvals.sort_by_key(|(ordinal, approval)| (approval.seq, *ordinal));
-    state.approvals = approvals.into_iter().map(|(_, v)| v).collect();
-
-    for (run_id, mut steps) in run_steps {
-        steps.sort_by_key(|step| step.index);
-        if let Some(run) = state.runs.get_mut(&run_id) {
-            run.steps = steps;
-        }
-    }
-    for (run_id, mut actions) in run_actions {
-        actions.sort_by_key(|(ordinal, _)| *ordinal);
-        if let Some(run) = state.runs.get_mut(&run_id) {
-            run.actions = actions.into_iter().map(|(_, a)| a).collect();
-        }
-    }
     for (run_id, mut replies) in run_replies {
         replies.sort_by_key(|(ordinal, _)| *ordinal);
         state
@@ -598,8 +551,304 @@ pub(crate) fn hydrate_hot_state_checked(
             .insert(run_id, skips.into_iter().map(|(_, s)| s).collect());
     }
 
+    hydrate_hot_projections(&mut state, &active_runs, hot_projections, max_updated_seq)?;
+
     state.roster_seq = roster_watermark;
     Ok(state)
+}
+
+fn hydrate_hot_projections(
+    state: &mut State,
+    active_runs: &BTreeSet<Id>,
+    hot_projections: &HotProjectionRows,
+    max_updated_seq: Option<Seq>,
+) -> Result<(), String> {
+    let invalid = |table: &str, id: &str, reason: String| {
+        format!("required projection {table} {id} is unreadable: {reason}")
+    };
+    let parse_id = |table: &str, row_id: &str, field: &str, text: &str| {
+        text.parse::<Id>()
+            .map_err(|error| invalid(table, row_id, format!("{field} is not a valid id: {error}")))
+    };
+    let parse_opt_id = |table: &str, row_id: &str, field: &str, text: Option<&str>| {
+        text.map(|value| parse_id(table, row_id, field, value))
+            .transpose()
+    };
+    let check_seq = |table: &str, row_id: &str, field: &str, raw: i64| -> Result<Seq, String> {
+        let seq = Seq::from_i64(raw)
+            .ok_or_else(|| invalid(table, row_id, format!("{field} is not a valid cursor")))?;
+        if let Some(last_seq) = max_updated_seq
+            && seq > last_seq
+        {
+            return Err(invalid(
+                table,
+                row_id,
+                format!("{field} is ahead of projection_seq"),
+            ));
+        }
+        Ok(seq)
+    };
+    let parse_flag = |table: &str, row_id: &str, field: &str, raw: i64| match raw {
+        0 => Ok(false),
+        1 => Ok(true),
+        other => Err(invalid(
+            table,
+            row_id,
+            format!("{field} has invalid boolean flag {other}"),
+        )),
+    };
+
+    // 1. Tasks from proj_tasks.
+    for row in &hot_projections.tasks {
+        let changed_seq = check_seq("proj_tasks", &row.task_id, "changed_seq", row.changed_seq)?;
+        let task = parse_id("proj_tasks", &row.task_id, "task_id", &row.task_id)?;
+        let group = parse_id("proj_tasks", &row.task_id, "group_id", &row.group_id)?;
+        let root_message = parse_id(
+            "proj_tasks",
+            &row.task_id,
+            "root_message_id",
+            &row.root_message_id,
+        )?;
+        let thread = parse_id("proj_tasks", &row.task_id, "thread_id", &row.thread_id)?;
+        let owner = parse_id("proj_tasks", &row.task_id, "owner_id", &row.owner_id)?;
+        let assignee = parse_opt_id(
+            "proj_tasks",
+            &row.task_id,
+            "assignee_id",
+            row.assignee_id.as_deref(),
+        )?;
+        let active_run = parse_opt_id(
+            "proj_tasks",
+            &row.task_id,
+            "active_run_id",
+            row.active_run_id.as_deref(),
+        )?;
+        let claimed_by = parse_opt_id(
+            "proj_tasks",
+            &row.task_id,
+            "claimed_by_id",
+            row.claimed_by_id.as_deref(),
+        )?;
+        let task_state: TaskState =
+            serde_json::from_value(serde_json::Value::String(row.state.clone()))
+                .map_err(|error| invalid("proj_tasks", &row.task_id, format!("state: {error}")))?;
+        let created = Timestamp::from_microseconds(row.created).ok_or_else(|| {
+            invalid(
+                "proj_tasks",
+                &row.task_id,
+                "created is out of range".to_owned(),
+            )
+        })?;
+        let tags: Vec<String> = serde_json::from_str(&row.tags_json)
+            .map_err(|error| invalid("proj_tasks", &row.task_id, format!("tags_json: {error}")))?;
+        let needs: Vec<Id> = serde_json::from_str(&row.needs_json)
+            .map_err(|error| invalid("proj_tasks", &row.task_id, format!("needs_json: {error}")))?;
+        let view = TaskView {
+            task,
+            group,
+            root_message,
+            thread,
+            owner,
+            assignee,
+            tags,
+            needs,
+            state: task_state,
+            active_run,
+            claimed_by,
+            created,
+            changed_seq,
+        };
+        if state.tasks.insert(task, view).is_some() {
+            return Err(invalid(
+                "proj_tasks",
+                &row.task_id,
+                "duplicate task_id".to_owned(),
+            ));
+        }
+    }
+
+    // 2. Page ACLs from proj_pages.
+    for row in &hot_projections.pages {
+        let _seq = check_seq("proj_pages", &row.page_id, "seq", row.seq)?;
+        let page = parse_id("proj_pages", &row.page_id, "page_id", &row.page_id)?;
+        let owner = parse_id("proj_pages", &row.page_id, "owner_id", &row.owner_id)?;
+        let source_chat = parse_id("proj_pages", &row.page_id, "chat_id", &row.chat_id)?;
+        let bot = parse_id("proj_pages", &row.page_id, "bot_id", &row.bot_id)?;
+        let access: PageAccess = serde_json::from_str(&row.access)
+            .map_err(|error| invalid("proj_pages", &row.page_id, format!("access: {error}")))?;
+        let read_only = parse_flag("proj_pages", &row.page_id, "read_only", row.read_only)?;
+        if state
+            .page_acls
+            .insert(
+                page,
+                PageAcl {
+                    owner,
+                    access,
+                    source_chat,
+                    bot,
+                    read_only,
+                },
+            )
+            .is_some()
+        {
+            return Err(invalid(
+                "proj_pages",
+                &row.page_id,
+                "duplicate page_id".to_owned(),
+            ));
+        }
+    }
+
+    // 3. Active Run steps, actions, and screenshot generations from proj_runs.
+    let mut seen_proj_runs = BTreeSet::new();
+    let mut seen_action_ids = HashSet::new();
+    for row in &hot_projections.active_runs {
+        let _seq = check_seq("proj_runs", &row.run_id, "seq", row.seq)?;
+        let run_id = parse_id("proj_runs", &row.run_id, "run_id", &row.run_id)?;
+        if !seen_proj_runs.insert(run_id) {
+            return Err(invalid(
+                "proj_runs",
+                &row.run_id,
+                "duplicate active run_id".to_owned(),
+            ));
+        }
+        let status: RunStatus =
+            serde_json::from_value(serde_json::Value::String(row.status.clone()))
+                .map_err(|error| invalid("proj_runs", &row.run_id, format!("status: {error}")))?;
+        if !matches!(
+            status,
+            RunStatus::Queued | RunStatus::Running | RunStatus::Waiting
+        ) {
+            return Err(invalid(
+                "proj_runs",
+                &row.run_id,
+                "non-active run returned by active proj_runs query".to_owned(),
+            ));
+        }
+        let Some(run) = state.runs.get_mut(&run_id) else {
+            return Err(invalid(
+                "proj_runs",
+                &row.run_id,
+                format!("parent active_run {run_id} is missing"),
+            ));
+        };
+        if run.status != status {
+            return Err(invalid(
+                "proj_runs",
+                &row.run_id,
+                format!(
+                    "status {:?} disagrees with active_run entity status {:?}",
+                    status, run.status
+                ),
+            ));
+        }
+        let step_dtos: Vec<StepDto> = serde_json::from_str(&row.steps_json)
+            .map_err(|error| invalid("proj_runs", &row.run_id, format!("steps_json: {error}")))?;
+        let mut steps = Vec::with_capacity(step_dtos.len());
+        for dto in step_dtos {
+            if dto.run != run_id {
+                return Err(invalid(
+                    "proj_runs",
+                    &row.run_id,
+                    format!("step run {} disagrees with run_id {run_id}", dto.run),
+                ));
+            }
+            steps.push(StepView::from(dto));
+        }
+        let action_dtos: Vec<ActionDto> = serde_json::from_str(&row.actions_json)
+            .map_err(|error| invalid("proj_runs", &row.run_id, format!("actions_json: {error}")))?;
+        let mut actions = Vec::with_capacity(action_dtos.len());
+        for dto in action_dtos {
+            if dto.run != run_id {
+                return Err(invalid(
+                    "proj_runs",
+                    &row.run_id,
+                    format!("action run {} disagrees with run_id {run_id}", dto.run),
+                ));
+            }
+            if !seen_action_ids.insert(dto.id) {
+                return Err(invalid(
+                    "proj_runs",
+                    &row.run_id,
+                    format!("duplicate action id {}", dto.id),
+                ));
+            }
+            if let Some(generation) = dto.screenshot_generation {
+                state.screenshot_generations.insert(dto.id, generation);
+            }
+            actions.push(ActionView::from(dto));
+        }
+        run.steps = steps;
+        run.actions = actions;
+    }
+    if seen_proj_runs != *active_runs {
+        let missing = active_runs
+            .difference(&seen_proj_runs)
+            .next()
+            .expect("sets differ and seen_proj_runs is a subset of active_runs");
+        return Err(invalid(
+            "proj_runs",
+            &missing.to_string(),
+            format!("active_run entity {missing} is missing from active proj_runs"),
+        ));
+    }
+
+    // 4. Retained Approvals from proj_approvals.
+    let mut seen_approvals = HashSet::new();
+    for row in &hot_projections.approvals {
+        let seq = check_seq("proj_approvals", &row.approval_id, "seq", row.seq)?;
+        let approval_id = parse_id(
+            "proj_approvals",
+            &row.approval_id,
+            "approval_id",
+            &row.approval_id,
+        )?;
+        if !seen_approvals.insert(approval_id) {
+            return Err(invalid(
+                "proj_approvals",
+                &row.approval_id,
+                "duplicate approval_id".to_owned(),
+            ));
+        }
+        let run_id = parse_id("proj_approvals", &row.approval_id, "run_id", &row.run_id)?;
+        let decided = row
+            .decided
+            .map(|value| parse_flag("proj_approvals", &row.approval_id, "decided", value))
+            .transpose()?;
+        let expired = parse_flag("proj_approvals", &row.approval_id, "expired", row.expired)?;
+        let dto: ApprovalCardDto = serde_json::from_str(&row.card_json).map_err(|error| {
+            invalid(
+                "proj_approvals",
+                &row.approval_id,
+                format!("card_json: {error}"),
+            )
+        })?;
+        if dto.approval != approval_id
+            || dto.run != run_id
+            || dto.decided != decided
+            || dto.expired != expired
+            || dto.seq != seq
+        {
+            return Err(invalid(
+                "proj_approvals",
+                &row.approval_id,
+                "card_json disagrees with proj_approvals columns".to_owned(),
+            ));
+        }
+        if !(decided.is_none() && !expired) && !active_runs.contains(&run_id) {
+            return Err(invalid(
+                "proj_approvals",
+                &row.approval_id,
+                "resolved approval does not belong to an active run".to_owned(),
+            ));
+        }
+        state.approvals.push(ApprovalView::from(dto));
+    }
+    state
+        .approvals
+        .sort_by_key(|approval| (approval.seq, approval.approval));
+
+    Ok(())
 }
 
 /// Fails closed unless entities-hydrated Hot control & active-run state matches

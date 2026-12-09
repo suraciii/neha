@@ -335,7 +335,7 @@ impl ProjectedStore {
                 })?;
                 cache.wakeup_dirty = false;
             }
-            let next = cache.wakeup.next_wakeup_at(Timestamp::now());
+            let next = cache.wakeup.next_wakeup_at(&*state, Timestamp::now());
             Ok::<_, StoreError>((cache.seq, next))
         })();
         let (seq, next_wakeup_at) = match checkpoint {
@@ -381,7 +381,7 @@ impl ProjectedStore {
             })?;
             cache.wakeup_dirty = false;
         }
-        Ok(cache.wakeup.next_standing_wake(now))
+        Ok(cache.wakeup.next_standing_wake(&*state, now))
     }
 
     /// Reads immutable usage ledger rows filtered by Acting User, time bound, and scope.
@@ -928,22 +928,19 @@ mod tests {
             .connect(&url)
             .await
             .unwrap();
-        sqlx::query(
-            "UPDATE space_entities SET data_json = '{not-valid-json' \
-             WHERE kind = 'page_acl' AND entity_id = ?",
-        )
-        .bind(page.to_string())
-        .execute(&pool)
-        .await
-        .unwrap();
+        sqlx::query("UPDATE proj_pages SET access = '{not-valid-json' WHERE page_id = ?")
+            .bind(page.to_string())
+            .execute(&pool)
+            .await
+            .unwrap();
         pool.close().await;
 
         let home = Home::open(directory.path()).unwrap();
         let record = Arc::new(Store::open(&home).await.unwrap());
         let metadata = record.projection_metadata().await.unwrap();
         assert!(
-            matches!(metadata.trust(), ProjectionTrust::Rebuild(ref reason) if reason.contains("page_acl")),
-            "a corrupt Page ACL entity row must refuse trusted open: {:?}",
+            matches!(metadata.trust(), ProjectionTrust::Rebuild(ref reason) if reason.contains("proj_pages")),
+            "a corrupt Page ACL projection row must refuse trusted open: {:?}",
             metadata.trust()
         );
         let reopened = ProjectedStore::open(record).await.unwrap();
@@ -1255,7 +1252,12 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(count(&pool, "group").await, 1);
-        assert_eq!(count(&pool, "task").await, 1);
+        assert_eq!(count(&pool, "task").await, 0);
+        let proj_tasks: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM proj_tasks")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(proj_tasks, 1);
         projected
             .append(AppendRequest::new(
                 Id::new(),
@@ -1273,7 +1275,12 @@ mod tests {
         assert_eq!(count(&pool, "notification_mute").await, 0);
         assert_eq!(count(&pool, "in_flight_mode").await, 0);
         assert_eq!(count(&pool, "group").await, 0);
-        assert_eq!(count(&pool, "task").await, 1);
+        assert_eq!(count(&pool, "task").await, 0);
+        let proj_tasks_after: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM proj_tasks")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(proj_tasks_after, 1);
         pool.close().await;
     }
 
@@ -1640,7 +1647,6 @@ mod tests {
             .unwrap();
 
         let tuple_kinds = [
-            "run_step",
             "run_reply",
             "run_steer",
             "run_answer",
@@ -1661,15 +1667,14 @@ mod tests {
             .unwrap();
             assert_eq!(count, 1, "{kind} child was not materialized");
         }
-        let action_count: i64 = crate::postgres::space_raw_query_scalar(
+        let retired_count: i64 = crate::postgres::space_raw_query_scalar(
             space,
-            "SELECT COUNT(*) FROM space_entities WHERE kind = 'run_action' AND entity_id = $1",
+            "SELECT COUNT(*) FROM space_entities WHERE kind IN ('run_step', 'run_action')",
         )
-        .bind(action.to_string())
         .fetch_one(&*pool)
         .await
         .unwrap();
-        assert_eq!(action_count, 1);
+        assert_eq!(retired_count, 0);
 
         sqlx::query(sqlx::AssertSqlSafe(
             "CREATE COLLATION neha_test_en_us (provider = icu, locale = 'en-US')",
@@ -1708,15 +1713,15 @@ mod tests {
             space,
             "INSERT INTO space_entities \
              (space_id, kind, entity_id, dto_version, data_json, updated_seq) \
-             SELECT $1, 'run_step', '[\"decoy-' || g || '\",1]', 1, '{}', 1 \
+             SELECT $1, 'run_reply', '[\"decoy-' || g || '\",1]', 1, '{}', 1 \
              FROM generate_series(1, 1200) AS g",
         )
         .bind(*space.as_uuid())
         .execute(&*pool)
         .await
         .unwrap();
-        crate::postgres::space_raw_query(space, "ANALYZE space_entities")
-            .execute(&*pool)
+        sqlx::query("ANALYZE space_entities")
+            .execute(&admin)
             .await
             .unwrap();
 
@@ -1745,7 +1750,7 @@ mod tests {
         let execute_sql = format!(
             "EXECUTE entity_child_delete_test({}, {}, {}, {})",
             literal(space.as_uuid().to_string().as_str()),
-            literal("run_step"),
+            literal("run_reply"),
             literal(&prefix),
             literal(&upper)
         );
@@ -1816,24 +1821,18 @@ mod tests {
             .unwrap();
             assert_eq!(count, 0, "{kind} child survived RunFinished");
         }
-        for (kind, id) in [
-            ("run_action", action.to_string()),
-            ("active_run", run.to_string()),
-        ] {
-            let count: i64 = crate::postgres::space_raw_query_scalar(
-                space,
-                "SELECT COUNT(*) FROM space_entities WHERE kind = $1 AND entity_id = $2",
-            )
-            .bind(kind)
-            .bind(id)
-            .fetch_one(&*pool)
-            .await
-            .unwrap();
-            assert_eq!(count, 0, "{kind} survived RunFinished");
-        }
+        let active_run_count: i64 = crate::postgres::space_raw_query_scalar(
+            space,
+            "SELECT COUNT(*) FROM space_entities WHERE kind = 'active_run' AND entity_id = $1",
+        )
+        .bind(run.to_string())
+        .fetch_one(&*pool)
+        .await
+        .unwrap();
+        assert_eq!(active_run_count, 0, "active_run survived RunFinished");
         let decoys: i64 = crate::postgres::space_raw_query_scalar(
             space,
-            "SELECT COUNT(*) FROM space_entities WHERE kind = 'run_step' \
+            "SELECT COUNT(*) FROM space_entities WHERE kind = 'run_reply' \
              AND entity_id LIKE '[\"decoy-%'",
         )
         .fetch_one(&*pool)
@@ -2413,10 +2412,10 @@ mod tests {
         }
         assert_eq!(*projected.shared_state().read().unwrap(), direct);
         assert_eq!(
-            projected.wakeup().next_wakeup_at(now),
+            projected.wakeup().next_wakeup_at(&direct, now),
             crate::standing::next_wakeup_at(&direct, now)
         );
-        assert_eq!(projected.wakeup().next_wakeup_at(now), Some(due));
+        assert_eq!(projected.wakeup().next_wakeup_at(&direct, now), Some(due));
     }
 
     #[tokio::test]

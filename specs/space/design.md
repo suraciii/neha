@@ -237,7 +237,7 @@ Liveness tracks Pods rather than individual Spaces so renewals stay proportional
 
 ### Activation, passivation, and cold wakeups
 
-When activating a Space, the owner checks the durable projection marker. When `projection_seq == last_seq` and the manifest matches, the owner hydrates hot control-plane state directly from `space_entities` without replaying `events`. Otherwise, the owner rebuilds `space_entities` and projection tables from `events`.
+When activating a Space, the owner checks the durable projection marker. When `projection_seq == last_seq` and the manifest matches, the owner hydrates hot control-plane state directly from `space_entities` and its authoritative projection tables (`proj_tasks`, `proj_pages`, `proj_approvals`, and active `proj_runs`) in one read snapshot without replaying `events`. Otherwise, the owner rebuilds `space_entities` and projection tables from `events`.
 
 A Space updates `space_next_wakeups` durably inside every transaction that creates, updates, or fires an Automation, and whenever a waiting Run has a pending unattended request expiry.
 
