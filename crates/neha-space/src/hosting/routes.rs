@@ -2101,18 +2101,13 @@ async fn spaces(
     State(hosting): State<Arc<Hosting>>,
     authed: HostAuthed,
 ) -> Result<Json<Value>, HostApiError> {
-    let spaces = hosting
+    let mut spaces = hosting
         .store()
         .spaces_for_account(authed.account.id)
         .await?;
+    hosting.sync_spaces_batch(&mut spaces).await?;
     let mut views = Vec::with_capacity(spaces.len());
     for space in spaces {
-        let synced = hosting.sync_space_checked(&space).await?;
-        let space = if synced {
-            hosting.store().space(space.id).await?.unwrap_or(space)
-        } else {
-            space
-        };
         let role = hosting
             .store()
             .space_role(space.id, authed.account.id)

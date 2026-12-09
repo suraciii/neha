@@ -249,7 +249,7 @@ const HOST_SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS host_accounts (id TEXT PRIMARY KEY, email TEXT UNIQUE, username TEXT, display_name TEXT NOT NULL, password_hash TEXT NOT NULL, is_operator BIGINT NOT NULL, space_quota BIGINT NOT NULL, status TEXT NOT NULL DEFAULT 'active', email_verified BIGINT NOT NULL DEFAULT 0, created_at BIGINT NOT NULL, CONSTRAINT host_accounts_identifier CHECK (email IS NOT NULL OR username IS NOT NULL))",
     "CREATE UNIQUE INDEX IF NOT EXISTS host_accounts_username ON host_accounts(lower(username COLLATE \"C\")) WHERE username IS NOT NULL",
     "CREATE TABLE IF NOT EXISTS host_sessions (id TEXT PRIMARY KEY, token_hash BYTEA NOT NULL UNIQUE, account_id TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, created_at BIGINT NOT NULL, last_seen BIGINT NOT NULL, passkey_id BYTEA)",
-    "CREATE TABLE IF NOT EXISTS host_spaces (id TEXT PRIMARY KEY, address TEXT NOT NULL UNIQUE, name TEXT NOT NULL, owner_account_id TEXT NOT NULL, status TEXT NOT NULL, created_at BIGINT NOT NULL, deleted_at BIGINT)",
+    "CREATE TABLE IF NOT EXISTS host_spaces (id TEXT PRIMARY KEY, address TEXT NOT NULL UNIQUE, name TEXT NOT NULL, owner_account_id TEXT NOT NULL, status TEXT NOT NULL, created_at BIGINT NOT NULL, deleted_at BIGINT, directory_synced_seq BIGINT)",
     "CREATE INDEX IF NOT EXISTS host_spaces_owner ON host_spaces(owner_account_id, status)",
     "CREATE TABLE IF NOT EXISTS sealed_addresses (address TEXT PRIMARY KEY, sealed_at BIGINT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS space_sessions (id TEXT PRIMARY KEY, token_hash BYTEA NOT NULL UNIQUE, space_id TEXT NOT NULL, account_id TEXT NOT NULL, host_session_id TEXT NOT NULL, created_at BIGINT NOT NULL, last_seen BIGINT NOT NULL)",
@@ -258,7 +258,7 @@ const HOST_SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS account_invitations (id TEXT PRIMARY KEY, token_hash BYTEA NOT NULL UNIQUE, quota BIGINT NOT NULL, created_by TEXT NOT NULL, created_at BIGINT NOT NULL, expires_at BIGINT NOT NULL, used_at BIGINT, used_by TEXT)",
     "CREATE TABLE IF NOT EXISTS email_codes (id TEXT PRIMARY KEY, purpose TEXT NOT NULL, email TEXT NOT NULL, code_hash BYTEA NOT NULL, created_at BIGINT NOT NULL, expires_at BIGINT NOT NULL, used_at BIGINT, attempts BIGINT NOT NULL DEFAULT 0)",
     "CREATE INDEX IF NOT EXISTS email_codes_purpose_email ON email_codes(purpose, email)",
-    "CREATE TABLE IF NOT EXISTS space_members (space_id TEXT NOT NULL, account_id TEXT NOT NULL, role TEXT NOT NULL, created_at BIGINT, left_at BIGINT, cleanup_completed_at BIGINT, PRIMARY KEY(space_id, account_id))",
+    "CREATE TABLE IF NOT EXISTS space_members (space_id TEXT NOT NULL, account_id TEXT NOT NULL, role TEXT NOT NULL, created_at BIGINT, left_at BIGINT, cleanup_completed_at BIGINT, subject TEXT, PRIMARY KEY(space_id, account_id))",
     "CREATE INDEX IF NOT EXISTS space_members_account ON space_members(account_id, space_id)",
     "CREATE TABLE IF NOT EXISTS space_invitations (id TEXT PRIMARY KEY, token_hash BYTEA UNIQUE, space_id TEXT, created_by TEXT, created_at BIGINT, expires_at BIGINT, used_at BIGINT, used_by TEXT, revoked_at BIGINT, label TEXT, max_uses BIGINT NOT NULL DEFAULT 1, use_count BIGINT NOT NULL DEFAULT 0)",
     "CREATE INDEX IF NOT EXISTS space_invitations_space ON space_invitations(space_id, used_at, expires_at)",
@@ -302,8 +302,14 @@ const HOST_V11_SCHEMA: [&str; 6] = [
     "ALTER TABLE space_invitations ADD COLUMN IF NOT EXISTS label TEXT",
 ];
 
+/// Partial indexes backing O(1) pairwise subject lookups on `space_members`.
+const HOST_V12_DIRECTORY_INDEXES: [&str; 2] = [
+    "CREATE INDEX IF NOT EXISTS space_members_space_subject ON space_members(space_id, subject) WHERE subject IS NOT NULL",
+    "CREATE INDEX IF NOT EXISTS space_members_subject ON space_members(subject) WHERE subject IS NOT NULL",
+];
+
 /// Additive Host schema 12 security and Deployment billing tables applied to an expanded v11 baseline.
-const HOST_V12_SCHEMA: [&str; 20] = [
+const HOST_V12_SCHEMA: [&str; 24] = [
     "CREATE TABLE IF NOT EXISTS host_passkeys (credential_id BYTEA PRIMARY KEY, account_id TEXT NOT NULL, passkey_json TEXT NOT NULL, name TEXT, created_at BIGINT NOT NULL)",
     "CREATE INDEX IF NOT EXISTS host_passkeys_account ON host_passkeys(account_id)",
     "CREATE TABLE IF NOT EXISTS host_authenticators (account_id TEXT PRIMARY KEY, sealed_seed BYTEA NOT NULL, confirmed BIGINT NOT NULL DEFAULT 0, last_step BIGINT, updated_at BIGINT NOT NULL)",
@@ -314,6 +320,10 @@ const HOST_V12_SCHEMA: [&str; 20] = [
     "ALTER TABLE host_deployment_config ADD COLUMN IF NOT EXISTS default_space_quota BIGINT",
     "ALTER TABLE space_invitations ADD COLUMN IF NOT EXISTS max_uses BIGINT NOT NULL DEFAULT 1",
     "ALTER TABLE space_invitations ADD COLUMN IF NOT EXISTS use_count BIGINT NOT NULL DEFAULT 0",
+    "ALTER TABLE host_spaces ADD COLUMN IF NOT EXISTS directory_synced_seq BIGINT",
+    "ALTER TABLE space_members ADD COLUMN IF NOT EXISTS subject TEXT",
+    HOST_V12_DIRECTORY_INDEXES[0],
+    HOST_V12_DIRECTORY_INDEXES[1],
     "CREATE TABLE IF NOT EXISTS host_providers (id TEXT PRIMARY KEY, name TEXT NOT NULL, protocol TEXT NOT NULL, base_url TEXT NOT NULL, vendor TEXT, sealed_api_key BYTEA NOT NULL, enabled BIGINT NOT NULL DEFAULT 1, created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS host_models (id TEXT PRIMARY KEY, provider_id TEXT NOT NULL, name TEXT NOT NULL, display_name TEXT, context_limit BIGINT NOT NULL, max_output BIGINT NOT NULL, reads_images BIGINT NOT NULL, tools BIGINT NOT NULL, thinking_json TEXT, pricing_json TEXT, published BIGINT NOT NULL DEFAULT 0, created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL)",
     "CREATE UNIQUE INDEX IF NOT EXISTS host_models_provider_name ON host_models(provider_id, name)",
@@ -353,7 +363,7 @@ static FRESH_BASELINE_SQL: LazyLock<String> = LazyLock::new(|| {
     ] {
         push(statement);
     }
-    for statement in HOST_SCHEMA {
+    for statement in HOST_SCHEMA.iter().chain(HOST_V12_DIRECTORY_INDEXES.iter()) {
         push(statement);
     }
     for statement in [
@@ -543,20 +553,24 @@ pub(crate) async fn host_v12_schema_present(
                    AND (pg_catalog.pg_has_role(c.relowner, 'USAGE') \
                         OR pg_catalog.has_table_privilege(c.oid, 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER') \
                         OR pg_catalog.has_any_column_privilege(c.oid, 'SELECT, INSERT, UPDATE, REFERENCES'))) = 10 \
-          AND EXISTS(SELECT 1 \
-                     FROM pg_catalog.pg_class c \
-                     JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
-                     WHERE n.nspname = current_schema() \
-                       AND c.relname = 'host_device_logins_code_hash' \
-                       AND c.relkind IN ('i', 'I')) \
+          AND (SELECT COUNT(*) \
+               FROM pg_catalog.pg_class c \
+               JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+               WHERE n.nspname = current_schema() \
+                 AND c.relname IN ('host_device_logins_code_hash', \
+                                   'space_members_space_subject', \
+                                   'space_members_subject') \
+                 AND c.relkind IN ('i', 'I')) = 3 \
           AND (SELECT COUNT(*) \
                FROM pg_catalog.pg_attribute a \
                JOIN pg_catalog.pg_class c ON c.oid = a.attrelid \
                JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
                WHERE n.nspname = current_schema() \
                  AND ((c.relname = 'host_deployment_config' AND a.attname IN ('registration_mode', 'default_space_quota')) \
-                      OR (c.relname = 'space_invitations' AND a.attname IN ('max_uses', 'use_count'))) \
-                 AND a.attnum > 0 AND NOT a.attisdropped) = 4",
+                      OR (c.relname = 'space_invitations' AND a.attname IN ('max_uses', 'use_count')) \
+                      OR (c.relname = 'host_spaces' AND a.attname = 'directory_synced_seq') \
+                      OR (c.relname = 'space_members' AND a.attname = 'subject')) \
+                 AND a.attnum > 0 AND NOT a.attisdropped) = 6",
     )
     .fetch_one(&mut *connection)
     .await?)
@@ -3217,5 +3231,58 @@ mod tests {
         .await
         .unwrap();
         cleanup.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn postgres_v12_host_schema_converges_directory_watermark_and_subject_indexes_idempotently()
+     {
+        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+            return;
+        };
+        let (runtime, schema) = crate::postgres::test_pool(&url).await.unwrap();
+        let admin = crate::postgres::test_admin_pool(&url, &schema)
+            .await
+            .unwrap();
+
+        // Simulate an existing v12 deployment before N5-3 PR 2 columns/indexes existed.
+        for stmt in [
+            "DROP INDEX IF EXISTS space_members_space_subject",
+            "DROP INDEX IF EXISTS space_members_subject",
+            "ALTER TABLE host_spaces DROP COLUMN IF EXISTS directory_synced_seq",
+            "ALTER TABLE space_members DROP COLUMN IF EXISTS subject",
+        ] {
+            sqlx::query(sqlx::AssertSqlSafe(stmt))
+                .execute(&admin)
+                .await
+                .unwrap();
+        }
+        let mut conn = admin.acquire().await.unwrap();
+        assert!(
+            !super::host_v12_schema_present(&mut conn).await.unwrap(),
+            "missing additive directory columns/indexes must fail the fast-path probe"
+        );
+        drop(conn);
+
+        super::initialize(&admin).await.unwrap();
+        let host_version: (i64, i64) =
+            sqlx::query_as("SELECT version, min_reader_version FROM host_schema")
+                .fetch_one(&admin)
+                .await
+                .unwrap();
+        assert_eq!(
+            host_version,
+            (super::HOST_SCHEMA_VERSION, super::HOST_SCHEMA_VERSION)
+        );
+        let mut conn = admin.acquire().await.unwrap();
+        assert!(super::host_v12_schema_present(&mut conn).await.unwrap());
+        drop(conn);
+
+        // Runtime role must open and query the upgraded v12 Host schema cleanly.
+        let store = crate::hosting::store::HostStore::open_postgres((*runtime).clone())
+            .await
+            .unwrap();
+        assert!(store.all_spaces().await.unwrap().is_empty());
+
+        admin.close().await;
     }
 }

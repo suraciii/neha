@@ -327,8 +327,8 @@ async fn migrate_locked(
             .ok();
         } else {
             verify_target_versions(&mut transaction).await?;
-            let host_plans = if source.host.is_some() {
-                build_host_plans(&mut transaction).await?
+            let host_plans = if let Some(host) = &source.host {
+                build_host_plans(&mut transaction, &host.columns).await?
             } else {
                 Vec::new()
             };
@@ -373,8 +373,8 @@ async fn migrate_locked(
     } else {
         let target_versions =
             target_versions.expect("non-dry-run target versions were verified before preflight");
-        let host_plans = if source.host.is_some() {
-            build_host_plans(&mut owner_connection).await?
+        let host_plans = if let Some(host) = &source.host {
+            build_host_plans(&mut owner_connection, &host.columns).await?
         } else {
             Vec::new()
         };
@@ -1585,10 +1585,30 @@ async fn build_space_plans(
     Ok(plans)
 }
 
-async fn build_host_plans(connection: &mut PgConnection) -> Result<Vec<TablePlan>, MigrationError> {
+/// Nullable additive Host v12 columns that an older stopped SQLite source may
+/// lack. When absent from the source, PostgreSQL receives `NULL` and backfills
+/// lazily on demand; when present, migration copies them faithfully.
+const OPTIONAL_HOST_SOURCE_COLUMNS: [(&str, &str); 2] = [
+    ("spaces", "directory_synced_seq"),
+    ("space_members", "subject"),
+];
+
+async fn build_host_plans(
+    connection: &mut PgConnection,
+    source_columns: &BTreeMap<String, BTreeSet<String>>,
+) -> Result<Vec<TablePlan>, MigrationError> {
     let mut plans = Vec::new();
     for (source, target) in HOST_TABLE_MAP {
-        let columns = target_columns(connection, target).await?;
+        let source_table_columns = source_columns.get(source);
+        let columns = target_columns(connection, target)
+            .await?
+            .into_iter()
+            .filter(|column| {
+                let present =
+                    source_table_columns.is_some_and(|cols| cols.contains(column.name.as_str()));
+                present || !OPTIONAL_HOST_SOURCE_COLUMNS.contains(&(source, column.name.as_str()))
+            })
+            .collect();
         plans.push(TablePlan {
             source: source.to_owned(),
             target: target.to_owned(),

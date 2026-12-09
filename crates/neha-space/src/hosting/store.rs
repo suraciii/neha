@@ -14,6 +14,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use futures_util::future::BoxFuture;
 use hmac::{Hmac, KeyInit as _, Mac as _};
 use neha::id::Id;
+use neha::seq::Seq;
 use serde::Serialize;
 use sha2::Sha256;
 use thiserror::Error;
@@ -51,6 +52,18 @@ pub(crate) fn space_invitation_token(key: &[u8; 32], invitation: Id) -> Result<S
     mac.update(b"neha-space-invitation-v1\0");
     mac.update(invitation.as_uuid().as_bytes());
     Ok(URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes()))
+}
+
+/// Derives the pairwise subject one Account presents inside one Space.
+///
+/// Kept as the single authoritative implementation shared by `Hosting` and
+/// `HostStore` so every Membership write and lookup agrees on the exact key.
+pub(crate) fn pairwise_subject(key: &[u8; 32], space: Id, account: Id) -> String {
+    let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("an HMAC key");
+    mac.update(space.to_string().as_bytes());
+    mac.update(b"\0");
+    mac.update(account.to_string().as_bytes());
+    URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes())
 }
 
 /// The file the deployment database lives in.
@@ -439,6 +452,9 @@ pub struct HostSpace {
     pub created_at: i64,
     /// When it was deleted, or `None` while it is available.
     pub deleted_at: Option<i64>,
+    /// Certified Space Record roster sequence last reconciled into this Host row.
+    #[serde(skip_serializing)]
+    pub directory_synced_seq: Option<Seq>,
 }
 
 /// One active Member of a Space, with the Account facts its Owner may read.
@@ -460,6 +476,9 @@ pub struct HostSpaceMember {
     pub is_operator: bool,
     /// Whether this Member's host Account has a confirmed Authenticator.
     pub has_authenticator: bool,
+    /// Pairwise delegated subject stored on `space_members`, when populated.
+    #[serde(skip_serializing)]
+    pub subject: Option<String>,
 }
 
 /// One invitation to join a Space, without its token.
@@ -672,7 +691,6 @@ pub trait HostBackend: Send + Sync {
     fn account(&self, account: Id) -> BoxFuture<'_, Result<Option<HostAccount>, HostError>>;
     fn operator_account(&self) -> BoxFuture<'_, Result<Option<HostAccount>, HostError>>;
     fn all_accounts(&self) -> BoxFuture<'_, Result<Vec<HostAccount>, HostError>>;
-    fn all_account_ids(&self) -> BoxFuture<'_, Result<Vec<Id>, HostError>>;
     fn account_labels_by_ids<'a>(
         &'a self,
         ids: &'a [Id],
@@ -864,6 +882,12 @@ pub trait HostBackend: Send + Sync {
     fn session_active(&self, session: Id) -> BoxFuture<'_, Result<bool, HostError>>;
     /// Returns live Space credentials with their Host Sessions and Memberships.
     fn live_space_sessions(&self, space_id: Id) -> BoxFuture<'_, Result<Vec<(Id, Id)>, HostError>>;
+    /// Returns live Space credential Host Session ids for one Account in one Space.
+    fn live_space_sessions_for_account(
+        &self,
+        space_id: Id,
+        account_id: Id,
+    ) -> BoxFuture<'_, Result<Vec<Id>, HostError>>;
     /// Returns the live Account a Host Session admits to one active Space.
     fn host_session_account(
         &self,
@@ -885,6 +909,45 @@ pub trait HostBackend: Send + Sync {
         space_id: Id,
         account_id: Id,
     ) -> BoxFuture<'_, Result<bool, HostError>>;
+    /// Indexed O(1) active-Member check by `(space_id, subject)`.
+    /// Returns `Some(true)` if active, `Some(false)` if departed/disabled/inactive,
+    /// or `None` when no `space_members` row carries `subject`.
+    fn member_active_by_subject<'a>(
+        &'a self,
+        space_id: Id,
+        subject: &'a str,
+    ) -> BoxFuture<'a, Result<Option<bool>, HostError>>;
+    /// Indexed O(1) lookup of one active Member's Account id by `(space_id, subject)`.
+    fn account_by_space_subject<'a>(
+        &'a self,
+        space_id: Id,
+        subject: &'a str,
+    ) -> BoxFuture<'a, Result<Option<Id>, HostError>>;
+    /// Indexed batch lookup of `(subject -> account_id)` for one Space, including
+    /// departed Members for directory reconciliation.
+    fn accounts_by_space_subjects<'a>(
+        &'a self,
+        space_id: Id,
+        subjects: &'a [&'a str],
+    ) -> BoxFuture<'a, Result<HashMap<String, Id>, HostError>>;
+    /// Indexed O(1) lookup of active `(space_id, account_id)` memberships matching `subject`.
+    fn spaces_by_subject<'a>(
+        &'a self,
+        subject: &'a str,
+    ) -> BoxFuture<'a, Result<Vec<(Id, Id)>, HostError>>;
+    /// Returns Account ids in `space_members` for `space_id` whose `subject` is `NULL`.
+    fn unbackfilled_space_member_accounts(
+        &self,
+        space_id: Id,
+    ) -> BoxFuture<'_, Result<Vec<Id>, HostError>>;
+    /// Returns active Space ids that still contain at least one `space_members` row with `subject IS NULL`.
+    fn spaces_with_unbackfilled_subjects(&self) -> BoxFuture<'_, Result<Vec<Id>, HostError>>;
+    /// Lazily populates `space_members.subject` for rows where `subject IS NULL`.
+    fn set_space_member_subjects<'a>(
+        &'a self,
+        space_id: Id,
+        subjects: &'a [(Id, String)],
+    ) -> BoxFuture<'a, Result<usize, HostError>>;
     fn pending_member_cleanup_generation(
         &self,
         space_id: Id,
@@ -954,13 +1017,15 @@ pub trait HostBackend: Send + Sync {
         account_id: Id,
     ) -> BoxFuture<'_, Result<Option<String>, HostError>>;
     /// Replaces one Space's cached directory and, for a single-Space Deployment,
-    /// makes its Owner the only Operator in the same transaction.
+    /// makes its Owner the only Operator in the same transaction, advancing
+    /// `directory_synced_seq` when `synced_seq` is known.
     fn apply_space_directory<'a>(
         &'a self,
         space_id: Id,
         owner: Id,
         roles: &'a [(Id, &'a str)],
         operator_owner: Option<Id>,
+        synced_seq: Option<Seq>,
     ) -> BoxFuture<'a, Result<(), HostError>>;
     fn space_role(
         &self,
@@ -970,8 +1035,6 @@ pub trait HostBackend: Send + Sync {
     fn space_members(&self, space_id: Id)
     -> BoxFuture<'_, Result<Vec<HostSpaceMember>, HostError>>;
     fn space_member_accounts(&self, space_id: Id) -> BoxFuture<'_, Result<Vec<Id>, HostError>>;
-    fn space_directory_candidates(&self, space_id: Id)
-    -> BoxFuture<'_, Result<Vec<Id>, HostError>>;
     fn ensure_space_member<'a>(
         &'a self,
         space_id: Id,
@@ -1247,6 +1310,9 @@ pub trait HostBackend: Send + Sync {
 }
 
 pub(crate) trait HostBackendInternal: HostBackend + Send + Sync {
+    /// Binds the Deployment key used to populate `space_members.subject` on writes.
+    fn set_subject_key(&self, _key: [u8; 32]) {}
+
     /// Invalidates a Space's old owner before a lifecycle action.
     fn bump_space_fencing(&self, _space_id: Id) -> BoxFuture<'_, Result<u64, HostError>> {
         Box::pin(async { Ok(0) })
@@ -1302,9 +1368,10 @@ pub(crate) trait HostBackendInternal: HostBackend + Send + Sync {
         owner: Id,
         roles: &'a [(Id, &'a str)],
         operator_owner: Option<Id>,
+        synced_seq: Option<Seq>,
     ) -> BoxFuture<'a, Result<(), HostError>> {
         let _ = lock;
-        self.apply_space_directory(space_id, owner, roles, operator_owner)
+        self.apply_space_directory(space_id, owner, roles, operator_owner, synced_seq)
     }
 
     /// Reconciles one Space's directory, re-checks departure authorization
@@ -1318,6 +1385,7 @@ pub(crate) trait HostBackendInternal: HostBackend + Send + Sync {
         owner: Id,
         roles: &'a [(Id, &'a str)],
         operator_owner: Option<Id>,
+        synced_seq: Option<Seq>,
         caller_id: Option<Id>,
         target_id: Id,
         self_leave: bool,
@@ -1444,6 +1512,11 @@ impl HostStore {
         self.backend.lock_space_directory(space_id).await
     }
 
+    /// Binds the Deployment HMAC key so every Membership write stores `subject`.
+    pub(crate) fn set_subject_key(&self, key: [u8; 32]) {
+        self.backend.set_subject_key(key);
+    }
+
     /// Replaces one Space directory while its Record-read lock is held.
     pub(crate) async fn apply_space_directory_locked(
         &self,
@@ -1452,9 +1525,10 @@ impl HostStore {
         owner: Id,
         roles: &[(Id, &str)],
         operator_owner: Option<Id>,
+        synced_seq: Option<Seq>,
     ) -> Result<(), HostError> {
         self.backend
-            .apply_space_directory_locked(lock, space_id, owner, roles, operator_owner)
+            .apply_space_directory_locked(lock, space_id, owner, roles, operator_owner, synced_seq)
             .await
     }
 
@@ -1468,6 +1542,7 @@ impl HostStore {
         owner: Id,
         roles: &[(Id, &str)],
         operator_owner: Option<Id>,
+        synced_seq: Option<Seq>,
         caller_id: Option<Id>,
         target_id: Id,
         self_leave: bool,
@@ -1479,6 +1554,7 @@ impl HostStore {
                 owner,
                 roles,
                 operator_owner,
+                synced_seq,
                 caller_id,
                 target_id,
                 self_leave,

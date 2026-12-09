@@ -71,6 +71,7 @@ impl Hosting {
             .map_err(|error| HostingError::Message(error.to_string()))?;
         self.retry_pending_worker_cleanups().await?;
         self.retry_pending_member_cleanups().await?;
+        self.reconcile_drifted_space_directories().await;
         self.purge_expired_spaces().await?;
         Ok(true)
     }
@@ -98,11 +99,14 @@ impl Hosting {
         // (even on a stateless Host Pod) gets accurate Space quota without
         // touching other tenants.
         if !single_default && !self.single_origin() {
-            for owned in self.store.spaces_for_owner(owner.id).await? {
-                if owned.status == "active" {
-                    self.sync_space(&owned).await?;
-                }
-            }
+            let mut active_owned: Vec<HostSpace> = self
+                .store
+                .spaces_for_owner(owner.id)
+                .await?
+                .into_iter()
+                .filter(|owned| owned.status == "active")
+                .collect();
+            self.sync_spaces_batch(&mut active_owned).await?;
         }
         let name = name.trim();
         if name.is_empty() || name.chars().count() > 64 {
@@ -320,7 +324,6 @@ impl Hosting {
                 Timestamp::now().as_microseconds(),
             )
             .await?;
-        self.invalidate_synced_roster(id);
         #[cfg(not(feature = "postgres"))]
         let target = control::Owner::Local { epoch: 0 };
         #[cfg(feature = "postgres")]
@@ -394,7 +397,6 @@ impl Hosting {
         self.require_fresh_operator(operator, "only an Operator can restore Spaces")
             .await?;
         self.reject_single_origin_mutation()?;
-        self.invalidate_synced_roster(id);
         let restoring = self.restore_lifecycle_lock(id).await;
         let _restoring = restoring.lock().await;
         let _space = self.space_change_lock(id).await?;
@@ -654,7 +656,6 @@ impl Hosting {
             let _ = runtime.server.store.checkpoint().await;
         }
         let runtime = self.spaces.lock().await.remove(&id);
-        self.invalidate_synced_roster(id);
         if let Some(runtime) = runtime {
             runtime.server.close();
             runtime.server.runs.shutdown().await;
@@ -1007,7 +1008,8 @@ impl Hosting {
                 .await?;
             // The Record may be ahead of the host cache after an ownership
             // transfer committed while this Space was closed.
-            self.sync_directory(space.id, &server).await?;
+            self.repair_local_identity_roles(&server).await?;
+            self.sync_directory(space, &server).await?;
             if ticket_path.is_some() {
                 server
                     .issue_local_ticket(ticket_path.clone(), &public_url)
@@ -1354,10 +1356,8 @@ impl Hosting {
             (None, None) => None,
         };
         let Some(runtime) = runtime else {
-            self.invalidate_synced_roster(id);
             return Ok(());
         };
-        self.invalidate_synced_roster(id);
         runtime.server.close();
         runtime.server.runs.shutdown().await;
         for task in &runtime.tasks {
@@ -1416,6 +1416,7 @@ impl Hosting {
             .commit()
             .await
             .map_err(|error| HostingError::Message(format!("the wakeup scan failed: {error}")))?;
+        self.reconcile_drifted_space_directories().await;
         for id in due {
             if let Err(error) = self.wake_space(id).await {
                 tracing::warn!(

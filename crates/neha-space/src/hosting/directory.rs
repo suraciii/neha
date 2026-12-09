@@ -107,33 +107,79 @@ impl Hosting {
         space_id: Id,
         local_user_id: Id,
     ) -> Result<Id, SpaceDirectoryError> {
-        for (member, local) in self.directory_mappings(space_id).await? {
-            if local.id == local_user_id {
+        for (member, local_id, _) in self.directory_mappings(space_id).await? {
+            if local_id == local_user_id {
                 return Ok(member.account_id);
             }
         }
         Err(SpaceDirectoryError::not_found("no such Member"))
     }
 
-    /// Returns joined Host Members with their Space-local Account ids. Host
-    /// Accounts without a local Membership are deliberately absent.
+    /// Returns joined Host Members with their Space-local Account ids and
+    /// display names using one `delegated_accounts` read instead of N+1 lookups.
+    /// Host Accounts without a local Membership are deliberately absent.
     async fn directory_mappings(
         &self,
         space_id: Id,
-    ) -> Result<Vec<(super::HostSpaceMember, Account)>, SpaceDirectoryError> {
+    ) -> Result<Vec<(super::HostSpaceMember, Id, String)>, SpaceDirectoryError> {
         let members = self
             .store
             .space_members(space_id)
             .await
             .map_err(directory_error)?;
+        if members.is_empty() {
+            return Ok(Vec::new());
+        }
+        let runtime = self.spaces.lock().await.get(&space_id).cloned();
+        let Some(runtime) = runtime else {
+            return Err(SpaceDirectoryError::unavailable(
+                "the Space directory is unavailable; try again",
+            ));
+        };
+        let delegated = runtime
+            .server
+            .identity
+            .delegated_accounts(crate::server::DELEGATED_ISSUER)
+            .await
+            .map_err(directory_error)?;
+        let local_names: std::collections::HashMap<Id, String> = runtime
+            .server
+            .state
+            .read()
+            .map_err(|_| {
+                SpaceDirectoryError::unavailable("the Space directory is unavailable; try again")
+            })?
+            .users
+            .iter()
+            .map(|(id, user)| (*id, user.display_name.clone()))
+            .collect();
         let mut mapped = Vec::with_capacity(members.len());
         for member in members {
-            if let Some(local) = self
-                .directory_local_account(space_id, member.account_id)
-                .await?
-            {
-                mapped.push((member, local));
-            }
+            let computed_subject;
+            let subject = match member.subject.as_deref() {
+                Some(subject) => subject,
+                None => {
+                    computed_subject = self.subject(space_id, member.account_id);
+                    &computed_subject
+                }
+            };
+            let Some(&local_id) = delegated.get(subject) else {
+                continue;
+            };
+            let display_name = match local_names.get(&local_id) {
+                Some(name) => name.clone(),
+                None => match runtime
+                    .server
+                    .identity
+                    .delegated_account(crate::server::DELEGATED_ISSUER, subject)
+                    .await
+                    .map_err(directory_error)?
+                {
+                    Some(account) => account.display_name,
+                    None => continue,
+                },
+            };
+            mapped.push((member, local_id, display_name));
         }
         Ok(mapped)
     }
@@ -274,10 +320,10 @@ impl SpaceDirectory for HostingDirectory {
                 .directory_mappings(space.id)
                 .await?
                 .into_iter()
-                .map(|(member, local)| SpaceDirectoryMember {
-                    local_user_id: local.id,
+                .map(|(member, local_id, display_name)| SpaceDirectoryMember {
+                    local_user_id: local_id,
                     account_id: member.account_id,
-                    display_name: local.display_name,
+                    display_name,
                     email: member.email,
                     username: member.username,
                     is_owner: member.role == "owner",

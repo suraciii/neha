@@ -220,6 +220,16 @@ pub(crate) trait SpaceBackend: Send + Sync {
         Box::pin(async { Ok(None) })
     }
 
+    /// Returns certified roster watermarks for a batch of cold Spaces. Spaces
+    /// whose projection is missing, stale, or unavailable are omitted so
+    /// callers fall through to a full directory sync.
+    fn roster_watermarks(
+        &self,
+        _spaces: &[Id],
+    ) -> BoxFuture<'static, Result<HashMap<Id, Seq>, SpaceBackendError>> {
+        Box::pin(async { Ok(HashMap::new()) })
+    }
+
     /// Counts one delegated Member's departure effects without a runtime.
     fn departure_impact(
         &self,
@@ -542,6 +552,32 @@ impl SpaceBackend for SqliteSpaceBackend {
     ) -> BoxFuture<'static, Result<Option<Seq>, SpaceBackendError>> {
         let path = self.space_path(space_id);
         Box::pin(async move { Self::read_roster_watermark(&path, space_id).await })
+    }
+
+    fn roster_watermarks(
+        &self,
+        spaces: &[Id],
+    ) -> BoxFuture<'static, Result<HashMap<Id, Seq>, SpaceBackendError>> {
+        let mut unique = Vec::with_capacity(spaces.len());
+        let mut seen = HashSet::with_capacity(spaces.len());
+        for &space_id in spaces {
+            if seen.insert(space_id) {
+                unique.push((space_id, self.space_path(space_id)));
+            }
+        }
+        Box::pin(async move {
+            let mut watermarks = HashMap::with_capacity(unique.len());
+            for (space_id, path) in unique {
+                match Self::read_roster_watermark(&path, space_id).await {
+                    Ok(Some(seq)) => {
+                        watermarks.insert(space_id, seq);
+                    }
+                    Ok(None) | Err(SpaceBackendError::DirectoryUnavailable) => {}
+                    Err(error) => return Err(error),
+                }
+            }
+            Ok(watermarks)
+        })
     }
 
     fn departure_impact(

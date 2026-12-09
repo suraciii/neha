@@ -399,14 +399,12 @@ impl Hosting {
                     owner,
                     &directory,
                     self.directory_operator_owner(owner),
+                    roster_seq,
                     caller_id,
                     target_id,
                     self_leave,
                 )
                 .await?;
-            if let Some(seq) = roster_seq {
-                self.record_synced_roster(space_id, seq);
-            }
             self.clear_directory_sync_pending(space_id);
             match outcome {
                 store::DepartLockedOutcome::Departed(leave) => leave,
@@ -679,7 +677,7 @@ impl Hosting {
         // the Owner to the Record.
         let local_runtime = self.spaces.lock().await.get(&space.id).cloned();
         if let Some(runtime) = local_runtime {
-            self.sync_directory(space.id, &runtime.server).await?;
+            self.sync_directory(&space, &runtime.server).await?;
         } else if self.proxy.deployment().is_cluster() {
             self.sync_space(&space).await?;
         }
@@ -1266,6 +1264,7 @@ mod tests {
                     (admin.id, "admin"),
                     (member.id, "member"),
                 ],
+                None,
                 None,
             )
             .await

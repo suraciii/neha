@@ -1,12 +1,15 @@
 //! SQLite implementation of the Hosting storage seam.
 
+use std::collections::HashMap;
 use std::path::Path;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use futures_util::future::BoxFuture;
 use neha::id::Id;
+use neha::seq::Seq;
 use neha::time::Timestamp;
 use sha2::{Digest, Sha256};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection, SqlitePoolOptions, SqliteSynchronous};
@@ -19,12 +22,13 @@ use super::{
     HostError, HostInvitation, HostSession, HostSpace, HostSpaceInvitation,
     HostSpaceInvitationSummary, HostSpaceMember, SCHEMA_VERSION, SessionRevocation,
     SpaceInvitationLookup, SpaceLeave, SpaceSession, normalize_invitation_label,
-    normalize_username, space_invitation_token,
+    normalize_username, pairwise_subject, space_invitation_token,
 };
 
 /// The SQLite Hosting backend.
 pub(crate) struct SqliteHostStore {
     pool: SqlitePool,
+    subject_key: OnceLock<[u8; 32]>,
 }
 
 mod billing;
@@ -80,6 +84,7 @@ impl HostSpaceMember {
             joined_at: row.try_get("joined_at")?,
             is_operator: row.try_get::<i64, _>("is_operator")? != 0,
             has_authenticator: row.try_get::<i64, _>("has_authenticator")? != 0,
+            subject: row.try_get("subject")?,
         })
     }
 }
@@ -120,6 +125,10 @@ impl HostSpace {
             status: row.try_get("status")?,
             created_at: row.try_get("created_at")?,
             deleted_at: row.try_get("deleted_at")?,
+            directory_synced_seq: row
+                .try_get::<Option<i64>, _>("directory_synced_seq")?
+                .and_then(Seq::from_i64)
+                .filter(|seq| *seq > Seq::ZERO),
         })
     }
 }
@@ -141,7 +150,20 @@ impl SqliteHostStore {
             .await?;
         migrate(&pool).await?;
 
-        Ok(Self { pool })
+        Ok(Self {
+            pool,
+            subject_key: OnceLock::new(),
+        })
+    }
+
+    pub(crate) fn set_subject_key(&self, key: [u8; 32]) {
+        let _ = self.subject_key.set(key);
+    }
+
+    fn subject_for(&self, space_id: Id, account_id: Id) -> Option<String> {
+        self.subject_key
+            .get()
+            .map(|key| pairwise_subject(key, space_id, account_id))
     }
 
     /// Returns whether any account exists.
@@ -752,19 +774,6 @@ impl SqliteHostStore {
             .map(HostAccount::from_row)
             .collect::<Result<_, _>>()
             .map_err(Into::into)
-    }
-
-    /// Returns every Account identifier without deserializing credential rows.
-    pub async fn all_account_ids(&self) -> Result<Vec<Id>, HostError> {
-        let rows = sqlx::query_scalar::<_, String>("SELECT id FROM accounts")
-            .fetch_all(&self.pool)
-            .await?;
-        rows.into_iter()
-            .map(|id| {
-                id.parse()
-                    .map_err(|_| HostError::Invalid("bad account id".to_owned()))
-            })
-            .collect()
     }
 
     /// Returns display labels (`email`, else `username`, else `display_name`)
@@ -1414,6 +1423,37 @@ impl SqliteHostStore {
             .collect()
     }
 
+    /// Returns live Space credential Host Session ids for one Account in one Space.
+    pub async fn live_space_sessions_for_account(
+        &self,
+        space_id: Id,
+        account_id: Id,
+    ) -> Result<Vec<Id>, HostError> {
+        let (idle, aged) = liveness_cutoffs(Timestamp::now().as_microseconds());
+        let rows = sqlx::query_scalar::<_, String>(
+            "SELECT ss.host_session_id FROM space_sessions ss \
+             JOIN sessions s ON s.id = ss.host_session_id AND s.account_id = ss.account_id \
+             JOIN accounts a ON a.id = s.account_id \
+             JOIN spaces sp ON sp.id = ss.space_id \
+             JOIN space_members m ON m.space_id = ss.space_id AND m.account_id = ss.account_id \
+             WHERE ss.space_id = ? AND ss.account_id = ? AND m.left_at IS NULL \
+               AND sp.status = 'active' AND sp.deleted_at IS NULL \
+               AND s.last_seen > ? AND s.created_at > ? AND a.status = 'active'",
+        )
+        .bind(space_id.to_string())
+        .bind(account_id.to_string())
+        .bind(idle)
+        .bind(aged)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.into_iter()
+            .map(|id| {
+                id.parse()
+                    .map_err(|_| HostError::Invalid("bad session id".to_owned()))
+            })
+            .collect()
+    }
+
     /// Returns whether one Account still has a current Membership row,
     /// including a frozen Account whose Membership is otherwise inactive.
     pub async fn space_member_present(
@@ -1448,6 +1488,182 @@ impl SqliteHostStore {
         .fetch_optional(&self.pool)
         .await?;
         Ok(active.is_some())
+    }
+
+    /// Indexed O(1) active-Member check by `(space_id, subject)`.
+    pub async fn member_active_by_subject(
+        &self,
+        space_id: Id,
+        subject: &str,
+    ) -> Result<Option<bool>, HostError> {
+        let active: Option<i64> = sqlx::query_scalar(
+            "SELECT (m.left_at IS NULL AND a.status = 'active' \
+                     AND sp.status = 'active' AND sp.deleted_at IS NULL) \
+             FROM space_members m \
+             JOIN spaces sp ON sp.id = m.space_id \
+             JOIN accounts a ON a.id = m.account_id \
+             WHERE m.space_id = ? AND m.subject = ? \
+             LIMIT 1",
+        )
+        .bind(space_id.to_string())
+        .bind(subject)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(active.map(|flag| flag != 0))
+    }
+
+    /// Indexed O(1) active-Member Account lookup by `(space_id, subject)`.
+    pub async fn account_by_space_subject(
+        &self,
+        space_id: Id,
+        subject: &str,
+    ) -> Result<Option<Id>, HostError> {
+        let row: Option<String> = sqlx::query_scalar(
+            "SELECT account_id FROM space_members \
+             WHERE space_id = ? AND subject = ? AND left_at IS NULL \
+             LIMIT 1",
+        )
+        .bind(space_id.to_string())
+        .bind(subject)
+        .fetch_optional(&self.pool)
+        .await?;
+        row.map(|id| {
+            id.parse()
+                .map_err(|_| HostError::Invalid("bad account id".to_owned()))
+        })
+        .transpose()
+    }
+
+    /// Indexed batch lookup of `(subject -> account_id)` for one Space.
+    pub async fn accounts_by_space_subjects(
+        &self,
+        space_id: Id,
+        subjects: &[&str],
+    ) -> Result<HashMap<String, Id>, HostError> {
+        if subjects.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let mut unique: Vec<&str> = subjects.to_vec();
+        unique.sort_unstable();
+        unique.dedup();
+        let space_str = space_id.to_string();
+        let mut found = HashMap::with_capacity(unique.len());
+        for chunk in unique.chunks(500) {
+            let mut builder = sqlx::QueryBuilder::new(
+                "SELECT subject, account_id FROM space_members WHERE space_id = ",
+            );
+            builder.push_bind(&space_str);
+            builder.push(" AND subject IN (");
+            let mut separated = builder.separated(", ");
+            for subject in chunk {
+                separated.push_bind(*subject);
+            }
+            separated.push_unseparated(")");
+            let rows = builder.build().fetch_all(&self.pool).await?;
+            for row in rows {
+                let subject: String = row.try_get("subject")?;
+                let account_id: String = row.try_get("account_id")?;
+                let id = account_id
+                    .parse()
+                    .map_err(|_| HostError::Invalid("bad account id".to_owned()))?;
+                found.insert(subject, id);
+            }
+        }
+        Ok(found)
+    }
+
+    /// Indexed O(1) lookup of active `(space_id, account_id)` rows matching `subject`.
+    pub async fn spaces_by_subject(&self, subject: &str) -> Result<Vec<(Id, Id)>, HostError> {
+        let rows: Vec<(String, String)> = sqlx::query_as(
+            "SELECT m.space_id, m.account_id \
+             FROM space_members m \
+             JOIN spaces s ON s.id = m.space_id \
+             WHERE m.subject = ? AND m.left_at IS NULL \
+               AND s.status = 'active' AND s.deleted_at IS NULL",
+        )
+        .bind(subject)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.into_iter()
+            .map(|(space, account)| {
+                Ok((
+                    space
+                        .parse()
+                        .map_err(|_| HostError::Invalid("bad Space id".to_owned()))?,
+                    account
+                        .parse()
+                        .map_err(|_| HostError::Invalid("bad account id".to_owned()))?,
+                ))
+            })
+            .collect()
+    }
+
+    /// Returns `space_members.account_id` rows for one Space whose `subject` is `NULL`.
+    pub async fn unbackfilled_space_member_accounts(
+        &self,
+        space_id: Id,
+    ) -> Result<Vec<Id>, HostError> {
+        let rows = sqlx::query_scalar::<_, String>(
+            "SELECT account_id FROM space_members WHERE space_id = ? AND subject IS NULL",
+        )
+        .bind(space_id.to_string())
+        .fetch_all(&self.pool)
+        .await?;
+        rows.into_iter()
+            .map(|id| {
+                id.parse()
+                    .map_err(|_| HostError::Invalid("bad account id".to_owned()))
+            })
+            .collect()
+    }
+
+    /// Returns active Space ids that still have at least one `space_members` row with `subject IS NULL`.
+    pub async fn spaces_with_unbackfilled_subjects(&self) -> Result<Vec<Id>, HostError> {
+        let rows = sqlx::query_scalar::<_, String>(
+            "SELECT DISTINCT m.space_id \
+             FROM space_members m \
+             JOIN spaces s ON s.id = m.space_id \
+             WHERE m.subject IS NULL AND s.status = 'active' AND s.deleted_at IS NULL",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        rows.into_iter()
+            .map(|id| {
+                id.parse()
+                    .map_err(|_| HostError::Invalid("bad Space id".to_owned()))
+            })
+            .collect()
+    }
+
+    /// Lazily sets `space_members.subject` for rows in `space_id` where `subject IS NULL`.
+    pub async fn set_space_member_subjects(
+        &self,
+        space_id: Id,
+        subjects: &[(Id, String)],
+    ) -> Result<usize, HostError> {
+        if subjects.is_empty() {
+            return Ok(0);
+        }
+        let space_str = space_id.to_string();
+        let mut transaction = self
+            .pool
+            .begin_with(sqlx::AssertSqlSafe("BEGIN IMMEDIATE"))
+            .await?;
+        let mut updated = 0usize;
+        for (account_id, subject) in subjects {
+            let res = sqlx::query(
+                "UPDATE space_members SET subject = ? \
+                 WHERE space_id = ? AND account_id = ? AND subject IS NULL",
+            )
+            .bind(subject)
+            .bind(&space_str)
+            .bind(account_id.to_string())
+            .execute(&mut *transaction)
+            .await?;
+            updated += usize::try_from(res.rows_affected()).unwrap_or(0);
+        }
+        transaction.commit().await?;
+        Ok(updated)
     }
 
     /// Returns the generation of a leave whose cleanup is still pending.
@@ -1784,7 +2000,7 @@ impl SqliteHostStore {
     pub async fn spaces_for_account(&self, account: Id) -> Result<Vec<HostSpace>, HostError> {
         let rows = sqlx::query(
             "SELECT s.id, s.address, s.name, s.owner_account_id, s.status, s.created_at, \
-                    s.deleted_at FROM spaces s \
+                    s.deleted_at, s.directory_synced_seq FROM spaces s \
              WHERE s.deleted_at IS NULL AND s.status IN ('active', 'disabled') AND \
                    (s.owner_account_id = ? OR EXISTS (\
                          SELECT 1 FROM space_members m \
@@ -2027,6 +2243,7 @@ impl SqliteHostStore {
         owner: Id,
         roles: &[(Id, &str)],
         operator_owner: Option<Id>,
+        synced_seq: Option<Seq>,
     ) -> Result<(), HostError> {
         for (_, role) in roles {
             if !matches!(*role, "owner" | "admin" | "member") {
@@ -2036,7 +2253,15 @@ impl SqliteHostStore {
         // Fast read-only diff check so steady-state syncs perform zero writes
         // and avoid acquiring a SQLite write lock.
         let mut conn = self.pool.acquire().await?;
-        if !Self::space_directory_needs_write(&mut conn, space_id, owner, roles, operator_owner)
+        if !self
+            .space_directory_needs_write(
+                &mut conn,
+                space_id,
+                owner,
+                roles,
+                operator_owner,
+                synced_seq,
+            )
             .await?
         {
             return Ok(());
@@ -2046,18 +2271,27 @@ impl SqliteHostStore {
             .pool
             .begin_with(sqlx::AssertSqlSafe("BEGIN IMMEDIATE"))
             .await?;
-        Self::apply_space_directory_in(&mut transaction, space_id, owner, roles, operator_owner)
-            .await?;
+        self.apply_space_directory_in(
+            &mut transaction,
+            space_id,
+            owner,
+            roles,
+            operator_owner,
+            synced_seq,
+        )
+        .await?;
         transaction.commit().await?;
         Ok(())
     }
 
     async fn space_directory_needs_write(
+        &self,
         connection: &mut sqlx::SqliteConnection,
         space_id: Id,
         owner: Id,
         roles: &[(Id, &str)],
         operator_owner: Option<Id>,
+        synced_seq: Option<Seq>,
     ) -> Result<bool, HostError> {
         if let Some(operator_owner) = operator_owner {
             let operator_str = operator_owner.to_string();
@@ -2071,40 +2305,52 @@ impl SqliteHostStore {
         }
         let space_str = space_id.to_string();
         let owner_str = owner.to_string();
-        let current_owner: Option<String> =
-            sqlx::query_scalar("SELECT owner_account_id FROM spaces WHERE id = ?")
-                .bind(&space_str)
-                .fetch_optional(&mut *connection)
-                .await?;
-        if let Some(existing_owner) = current_owner.as_deref()
-            && existing_owner != owner_str
-        {
-            return Ok(true);
-        }
-        let rows: Vec<(String, String)> =
-            sqlx::query_as("SELECT account_id, role FROM space_members WHERE space_id = ?")
-                .bind(&space_str)
-                .fetch_all(&mut *connection)
-                .await?;
-        let current_members: std::collections::HashMap<String, String> = rows.into_iter().collect();
-        for (account, role) in roles {
-            if current_members
-                .get(&account.to_string())
-                .map(String::as_str)
-                != Some(*role)
-            {
+        let current_space: Option<(String, Option<i64>)> = sqlx::query_as(
+            "SELECT owner_account_id, directory_synced_seq FROM spaces WHERE id = ?",
+        )
+        .bind(&space_str)
+        .fetch_optional(&mut *connection)
+        .await?;
+        let target_seq = synced_seq.filter(|seq| *seq > Seq::ZERO).map(Seq::as_i64);
+        if let Some((existing_owner, existing_seq)) = current_space {
+            if existing_owner != owner_str {
                 return Ok(true);
+            }
+            if target_seq.is_some_and(|seq| existing_seq.is_none_or(|cur| seq > cur)) {
+                return Ok(true);
+            }
+        }
+        let rows: Vec<(String, String, Option<String>)> = sqlx::query_as(
+            "SELECT account_id, role, subject FROM space_members WHERE space_id = ?",
+        )
+        .bind(&space_str)
+        .fetch_all(&mut *connection)
+        .await?;
+        let current_members: HashMap<String, (String, Option<String>)> = rows
+            .into_iter()
+            .map(|(account_id, role, subject)| (account_id, (role, subject)))
+            .collect();
+        for (account, role) in roles {
+            let expected_subject = self.subject_for(space_id, *account);
+            match current_members.get(&account.to_string()) {
+                Some((existing_role, existing_subject))
+                    if existing_role == role
+                        && (expected_subject.is_none()
+                            || existing_subject.as_deref() == expected_subject.as_deref()) => {}
+                _ => return Ok(true),
             }
         }
         Ok(false)
     }
 
     async fn apply_space_directory_in(
+        &self,
         connection: &mut sqlx::SqliteConnection,
         space_id: Id,
         owner: Id,
         roles: &[(Id, &str)],
         operator_owner: Option<Id>,
+        synced_seq: Option<Seq>,
     ) -> Result<(), HostError> {
         for (_, role) in roles {
             if !matches!(*role, "owner" | "admin" | "member") {
@@ -2138,41 +2384,75 @@ impl SqliteHostStore {
         }
         let space_str = space_id.to_string();
         let owner_str = owner.to_string();
-        let current_owner: Option<String> =
-            sqlx::query_scalar("SELECT owner_account_id FROM spaces WHERE id = ?")
-                .bind(&space_str)
-                .fetch_optional(&mut *connection)
-                .await?;
-        if let Some(existing_owner) = current_owner.as_deref()
-            && existing_owner != owner_str
-        {
-            sqlx::query("UPDATE spaces SET owner_account_id = ? WHERE id = ?")
-                .bind(&owner_str)
-                .bind(&space_str)
-                .execute(&mut *connection)
-                .await?;
+        let current_space: Option<(String, Option<i64>)> = sqlx::query_as(
+            "SELECT owner_account_id, directory_synced_seq FROM spaces WHERE id = ?",
+        )
+        .bind(&space_str)
+        .fetch_optional(&mut *connection)
+        .await?;
+        let target_seq = synced_seq.filter(|seq| *seq > Seq::ZERO).map(Seq::as_i64);
+        if let Some((existing_owner, existing_seq)) = current_space {
+            let owner_changed = existing_owner != owner_str;
+            let advance_seq = target_seq.filter(|seq| existing_seq.is_none_or(|cur| *seq > cur));
+            match (owner_changed, advance_seq) {
+                (true, Some(seq)) => {
+                    sqlx::query(
+                        "UPDATE spaces SET owner_account_id = ?, directory_synced_seq = ? WHERE id = ?",
+                    )
+                    .bind(&owner_str)
+                    .bind(seq)
+                    .bind(&space_str)
+                    .execute(&mut *connection)
+                    .await?;
+                }
+                (true, None) => {
+                    sqlx::query("UPDATE spaces SET owner_account_id = ? WHERE id = ?")
+                        .bind(&owner_str)
+                        .bind(&space_str)
+                        .execute(&mut *connection)
+                        .await?;
+                }
+                (false, Some(seq)) => {
+                    sqlx::query("UPDATE spaces SET directory_synced_seq = ? WHERE id = ?")
+                        .bind(seq)
+                        .bind(&space_str)
+                        .execute(&mut *connection)
+                        .await?;
+                }
+                (false, None) => {}
+            }
         }
-        let rows: Vec<(String, String)> =
-            sqlx::query_as("SELECT account_id, role FROM space_members WHERE space_id = ?")
-                .bind(&space_str)
-                .fetch_all(&mut *connection)
-                .await?;
-        let current_members: std::collections::HashMap<String, String> = rows.into_iter().collect();
+        let rows: Vec<(String, String, Option<String>)> = sqlx::query_as(
+            "SELECT account_id, role, subject FROM space_members WHERE space_id = ?",
+        )
+        .bind(&space_str)
+        .fetch_all(&mut *connection)
+        .await?;
+        let current_members: HashMap<String, (String, Option<String>)> = rows
+            .into_iter()
+            .map(|(account_id, role, subject)| (account_id, (role, subject)))
+            .collect();
         let now = Timestamp::now().as_microseconds();
         for (account, role) in roles {
             let account_str = account.to_string();
-            if current_members.get(&account_str).map(String::as_str) == Some(*role) {
+            let subject = self.subject_for(space_id, *account);
+            if let Some((existing_role, existing_subject)) = current_members.get(&account_str)
+                && existing_role == role
+                && (subject.is_none() || existing_subject.as_deref() == subject.as_deref())
+            {
                 continue;
             }
             sqlx::query(
-                "INSERT INTO space_members (space_id, account_id, role, created_at) \
-                 VALUES (?, ?, ?, ?) ON CONFLICT(space_id, account_id) \
-                 DO UPDATE SET role = excluded.role",
+                "INSERT INTO space_members (space_id, account_id, role, created_at, subject) \
+                 VALUES (?, ?, ?, ?, ?) ON CONFLICT(space_id, account_id) \
+                 DO UPDATE SET role = excluded.role, \
+                               subject = COALESCE(excluded.subject, space_members.subject)",
             )
             .bind(&space_str)
             .bind(&account_str)
             .bind(*role)
             .bind(now)
+            .bind(subject.as_deref())
             .execute(&mut *connection)
             .await?;
         }
@@ -2186,6 +2466,7 @@ impl SqliteHostStore {
         owner: Id,
         roles: &[(Id, &str)],
         operator_owner: Option<Id>,
+        synced_seq: Option<Seq>,
         caller_id: Option<Id>,
         target_id: Id,
         self_leave: bool,
@@ -2195,12 +2476,13 @@ impl SqliteHostStore {
             .begin_with(sqlx::AssertSqlSafe("BEGIN IMMEDIATE"))
             .await?;
         let result = async {
-            Self::apply_space_directory_in(
+            self.apply_space_directory_in(
                 &mut transaction,
                 space_id,
                 owner,
                 roles,
                 operator_owner,
+                synced_seq,
             )
             .await?;
             let row = sqlx::query(spaces_query("WHERE id = ?"))
@@ -2286,11 +2568,12 @@ impl SqliteHostStore {
     pub async fn space_members(&self, space_id: Id) -> Result<Vec<HostSpaceMember>, HostError> {
         let rows = sqlx::query(
             "WITH members AS (\
-                 SELECT m.account_id, m.role, m.created_at AS joined_at, s.owner_account_id \
+                 SELECT m.account_id, m.role, m.created_at AS joined_at, s.owner_account_id, \
+                        m.subject \
                  FROM space_members m JOIN spaces s ON s.id = m.space_id \
                  WHERE m.space_id = ? AND m.left_at IS NULL \
                  UNION ALL \
-                 SELECT s.owner_account_id, 'owner', s.created_at, s.owner_account_id \
+                 SELECT s.owner_account_id, 'owner', s.created_at, s.owner_account_id, NULL \
                  FROM spaces s \
                  WHERE s.id = ? AND NOT EXISTS (\
                        SELECT 1 FROM space_members m \
@@ -2301,7 +2584,8 @@ impl SqliteHostStore {
                      EXISTS (\
                          SELECT 1 FROM authenticators auth \
                          WHERE auth.account_id = members.account_id AND auth.confirmed = 1\
-                     ) AS has_authenticator \
+                     ) AS has_authenticator, \
+                     members.subject \
              FROM members JOIN accounts a ON a.id = members.account_id \
              ORDER BY CASE WHEN members.account_id = members.owner_account_id THEN 0 ELSE 1 END, \
                       members.joined_at, members.account_id",
@@ -2336,27 +2620,6 @@ impl SqliteHostStore {
             .collect()
     }
 
-    /// Returns every Account historically or currently associated with one
-    /// Space (including departed Members and the Owner) as directory sync
-    /// candidates.
-    pub async fn space_directory_candidates(&self, space_id: Id) -> Result<Vec<Id>, HostError> {
-        let rows = sqlx::query_scalar::<_, String>(
-            "SELECT account_id FROM space_members WHERE space_id = ? \
-             UNION \
-             SELECT owner_account_id FROM spaces WHERE id = ?",
-        )
-        .bind(space_id.to_string())
-        .bind(space_id.to_string())
-        .fetch_all(&self.pool)
-        .await?;
-        rows.into_iter()
-            .map(|id| {
-                id.parse()
-                    .map_err(|_| HostError::Invalid("bad account id".to_owned()))
-            })
-            .collect()
-    }
-
     /// Makes an Account a Space member without changing an existing role.
     pub async fn ensure_space_member(
         &self,
@@ -2367,14 +2630,18 @@ impl SqliteHostStore {
         if !matches!(role, "owner" | "admin" | "member") {
             return Err(HostError::Invalid("unknown Space role".to_owned()));
         }
+        let subject = self.subject_for(space_id, account_id);
         sqlx::query(
-            "INSERT INTO space_members (space_id, account_id, role, created_at) \
-             VALUES (?, ?, ?, ?) ON CONFLICT(space_id, account_id) DO NOTHING",
+            "INSERT INTO space_members (space_id, account_id, role, created_at, subject) \
+             VALUES (?, ?, ?, ?, ?) ON CONFLICT(space_id, account_id) DO UPDATE SET \
+             subject = excluded.subject \
+             WHERE space_members.subject IS NULL AND excluded.subject IS NOT NULL",
         )
         .bind(space_id.to_string())
         .bind(account_id.to_string())
         .bind(role)
         .bind(Timestamp::now().as_microseconds())
+        .bind(subject.as_deref())
         .execute(&self.pool)
         .await?;
         Ok(())
@@ -2751,16 +3018,19 @@ impl SqliteHostStore {
                     "the invitation is not valid or has expired",
                 ));
             }
+            let subject = self.subject_for(invitation.space_id, account_id);
             sqlx::query(
-                "INSERT INTO space_members (space_id, account_id, role, created_at) \
-                 VALUES (?, ?, 'member', ?) \
+                "INSERT INTO space_members (space_id, account_id, role, created_at, subject) \
+                 VALUES (?, ?, 'member', ?, ?) \
                  ON CONFLICT(space_id, account_id) DO UPDATE SET \
                       role = 'member', created_at = excluded.created_at, \
-                      left_at = NULL, cleanup_completed_at = NULL",
+                      left_at = NULL, cleanup_completed_at = NULL, \
+                      subject = COALESCE(excluded.subject, space_members.subject)",
             )
             .bind(invitation.space_id.to_string())
             .bind(account_id.to_string())
             .bind(now)
+            .bind(subject.as_deref())
             .execute(&mut *connection)
             .await?;
             let consumed = sqlx::query(
@@ -2972,13 +3242,15 @@ impl SqliteHostStore {
                 }
                 Err(error) => return Err(error.into()),
             }
+            let subject = self.subject_for(invitation.space_id, id);
             sqlx::query(
-                "INSERT INTO space_members (space_id, account_id, role, created_at) \
-                 VALUES (?, ?, 'member', ?)",
+                "INSERT INTO space_members (space_id, account_id, role, created_at, subject) \
+                 VALUES (?, ?, 'member', ?, ?)",
             )
             .bind(invitation.space_id.to_string())
             .bind(id.to_string())
             .bind(now)
+            .bind(subject.as_deref())
             .execute(&mut *connection)
             .await?;
             let consumed = sqlx::query(
@@ -3239,16 +3511,19 @@ impl SqliteHostStore {
             if previous.is_some_and(|(left_at, cleaned)| left_at.is_some() && cleaned.is_none()) {
                 return Err(HostError::MembershipCleanupPending);
             }
+            let subject = self.subject_for(space_id, account_id);
             sqlx::query(
-                "INSERT INTO space_members (space_id, account_id, role, created_at) \
-                 VALUES (?, ?, 'member', ?) \
+                "INSERT INTO space_members (space_id, account_id, role, created_at, subject) \
+                 VALUES (?, ?, 'member', ?, ?) \
                  ON CONFLICT(space_id, account_id) DO UPDATE SET \
                       role = 'member', created_at = excluded.created_at, \
-                      left_at = NULL, cleanup_completed_at = NULL",
+                      left_at = NULL, cleanup_completed_at = NULL, \
+                      subject = COALESCE(excluded.subject, space_members.subject)",
             )
             .bind(space_id.to_string())
             .bind(account_id.to_string())
             .bind(now)
+            .bind(subject.as_deref())
             .execute(&mut *connection)
             .await?;
             Ok(true)
@@ -3388,7 +3663,7 @@ impl SqliteHostStore {
                 return Err(HostError::ConfirmationMismatch);
             }
             let updated = sqlx::query(
-                "UPDATE spaces SET status = 'deleted', deleted_at = ? \
+                "UPDATE spaces SET status = 'deleted', deleted_at = ?, directory_synced_seq = NULL \
                  WHERE id = ? AND owner_account_id = ? AND deleted_at IS NULL \
                    AND status IN ('active', 'disabled')",
             )
@@ -3409,6 +3684,7 @@ impl SqliteHostStore {
             .await?;
             space.status = "deleted".to_owned();
             space.deleted_at = Some(now);
+            space.directory_synced_seq = None;
             Ok(space)
         }
         .await;
@@ -3461,7 +3737,7 @@ impl SqliteHostStore {
                 .await?;
             }
             let updated = sqlx::query(
-                "UPDATE spaces SET status = 'active', deleted_at = NULL \
+                "UPDATE spaces SET status = 'active', deleted_at = NULL, directory_synced_seq = NULL \
                  WHERE id = ? AND status = 'deleted' AND deleted_at IS NOT NULL \
                    AND deleted_at > ?",
             )
@@ -3488,6 +3764,7 @@ impl SqliteHostStore {
                 .await?;
             space.status = "active".to_owned();
             space.deleted_at = None;
+            space.directory_synced_seq = None;
             Ok(space)
         }
         .await;
@@ -3607,13 +3884,15 @@ impl SqliteHostStore {
                 }
                 Err(error) => return Err(error.into()),
             }
+            let subject = self.subject_for(id, owner);
             sqlx::query(
-                "INSERT INTO space_members (space_id, account_id, role, created_at) \
-                 VALUES (?, ?, 'owner', ?)",
+                "INSERT INTO space_members (space_id, account_id, role, created_at, subject) \
+                 VALUES (?, ?, 'owner', ?, ?)",
             )
             .bind(id.to_string())
             .bind(owner.to_string())
             .bind(created_at)
+            .bind(subject.as_deref())
             .execute(&mut *connection)
             .await?;
 
@@ -3625,6 +3904,7 @@ impl SqliteHostStore {
                 status: "creating".to_owned(),
                 created_at,
                 deleted_at: None,
+                directory_synced_seq: None,
             })
         }
         .await;
@@ -3703,13 +3983,15 @@ impl SqliteHostStore {
                 }
                 Err(error) => return Err(error.into()),
             }
+            let subject = self.subject_for(id, owner);
             sqlx::query(
-                "INSERT INTO space_members (space_id, account_id, role, created_at) \
-                 VALUES (?, ?, 'owner', ?)",
+                "INSERT INTO space_members (space_id, account_id, role, created_at, subject) \
+                 VALUES (?, ?, 'owner', ?, ?)",
             )
             .bind(id.to_string())
             .bind(owner.to_string())
             .bind(created_at)
+            .bind(subject.as_deref())
             .execute(&mut *connection)
             .await?;
 
@@ -3721,6 +4003,7 @@ impl SqliteHostStore {
                 status: "creating".to_owned(),
                 created_at,
                 deleted_at: None,
+                directory_synced_seq: None,
             })
         }
         .await;
@@ -4101,7 +4384,8 @@ const ACCOUNT_COLUMNS: &str = "id, email, username, display_name, password_hash,
       space_quota, status, email_verified, created_at";
 
 /// The columns every `HostSpace` read expects.
-const SPACE_COLUMNS: &str = "id, address, name, owner_account_id, status, created_at, deleted_at";
+const SPACE_COLUMNS: &str =
+    "id, address, name, owner_account_id, status, created_at, deleted_at, directory_synced_seq";
 
 /// The columns every `HostSpaceInvitation` read expects.
 const SPACE_INVITATION_COLUMNS: &str = "id, space_id, created_by, created_at, expires_at, \
@@ -4133,6 +4417,7 @@ async fn migrate(pool: &SqlitePool) -> Result<(), HostError> {
     if version == SCHEMA_VERSION {
         let mut connection = pool.acquire().await?;
         billing::ensure_deployment_billing_schema(&mut connection).await?;
+        ensure_directory_index_schema(&mut connection).await?;
         return Ok(());
     }
     let mut transaction = pool.begin().await?;
@@ -4145,6 +4430,7 @@ async fn migrate(pool: &SqlitePool) -> Result<(), HostError> {
             .execute(&mut *transaction)
             .await?;
         billing::ensure_deployment_billing_schema(&mut transaction).await?;
+        ensure_directory_index_schema(&mut transaction).await?;
     } else {
         // Every migration leaves existing tables untouched and creates any
         // tables added since that schema version.
@@ -4243,6 +4529,7 @@ async fn migrate(pool: &SqlitePool) -> Result<(), HostError> {
             ensure_security_schema(&mut transaction).await?;
         }
         billing::ensure_deployment_billing_schema(&mut transaction).await?;
+        ensure_directory_index_schema(&mut transaction).await?;
     }
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "PRAGMA user_version = {SCHEMA_VERSION}"
@@ -4251,6 +4538,41 @@ async fn migrate(pool: &SqlitePool) -> Result<(), HostError> {
     .await?;
     transaction.commit().await?;
 
+    Ok(())
+}
+
+/// Adds the nullable directory watermark column, `space_members.subject`, and
+/// both partial subject indexes idempotently to fresh and existing Host DBs.
+async fn ensure_directory_index_schema(connection: &mut SqliteConnection) -> Result<(), HostError> {
+    let space_columns: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM pragma_table_info('spaces')")
+            .fetch_all(&mut *connection)
+            .await?;
+    if !space_columns
+        .iter()
+        .any(|column| column == "directory_synced_seq")
+    {
+        sqlx::query("ALTER TABLE spaces ADD COLUMN directory_synced_seq INTEGER")
+            .execute(&mut *connection)
+            .await?;
+    }
+    let member_columns: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM pragma_table_info('space_members')")
+            .fetch_all(&mut *connection)
+            .await?;
+    if !member_columns.iter().any(|column| column == "subject") {
+        sqlx::query("ALTER TABLE space_members ADD COLUMN subject TEXT")
+            .execute(&mut *connection)
+            .await?;
+    }
+    for index in [
+        "CREATE INDEX IF NOT EXISTS space_members_space_subject \
+         ON space_members(space_id, subject) WHERE subject IS NOT NULL",
+        "CREATE INDEX IF NOT EXISTS space_members_subject \
+         ON space_members(subject) WHERE subject IS NOT NULL",
+    ] {
+        sqlx::query(index).execute(&mut *connection).await?;
+    }
     Ok(())
 }
 
@@ -4316,7 +4638,8 @@ const SCHEMA: [&str; 19] = [
     "CREATE TABLE IF NOT EXISTS spaces (\
          id TEXT PRIMARY KEY, address TEXT NOT NULL UNIQUE, \
          name TEXT NOT NULL, owner_account_id TEXT NOT NULL, \
-         status TEXT NOT NULL, created_at INTEGER NOT NULL, deleted_at INTEGER)",
+         status TEXT NOT NULL, created_at INTEGER NOT NULL, deleted_at INTEGER, \
+         directory_synced_seq INTEGER)",
     "CREATE TABLE IF NOT EXISTS sealed_addresses (\
          address TEXT PRIMARY KEY, sealed_at INTEGER NOT NULL)",
     "CREATE TABLE IF NOT EXISTS space_sessions (\
@@ -4342,7 +4665,7 @@ const SCHEMA: [&str; 19] = [
          attempts INTEGER NOT NULL DEFAULT 0)",
     "CREATE TABLE IF NOT EXISTS space_members (\
          space_id TEXT, account_id TEXT, role TEXT NOT NULL, created_at INTEGER, \
-         left_at INTEGER, cleanup_completed_at INTEGER, \
+         left_at INTEGER, cleanup_completed_at INTEGER, subject TEXT, \
          PRIMARY KEY(space_id, account_id))",
     "CREATE TABLE IF NOT EXISTS space_invitations (\
          id TEXT PRIMARY KEY, token_hash BLOB UNIQUE, space_id TEXT, created_by TEXT, \
@@ -4685,9 +5008,6 @@ impl HostBackend for SqliteHostStore {
     fn all_accounts(&self) -> BoxFuture<'_, Result<Vec<HostAccount>, HostError>> {
         Box::pin(self.all_accounts())
     }
-    fn all_account_ids(&self) -> BoxFuture<'_, Result<Vec<Id>, HostError>> {
-        Box::pin(self.all_account_ids())
-    }
     fn account_labels_by_ids<'a>(
         &'a self,
         ids: &'a [Id],
@@ -4945,6 +5265,13 @@ impl HostBackend for SqliteHostStore {
     fn live_space_sessions(&self, space_id: Id) -> BoxFuture<'_, Result<Vec<(Id, Id)>, HostError>> {
         Box::pin(self.live_space_sessions(space_id))
     }
+    fn live_space_sessions_for_account(
+        &self,
+        space_id: Id,
+        account_id: Id,
+    ) -> BoxFuture<'_, Result<Vec<Id>, HostError>> {
+        Box::pin(self.live_space_sessions_for_account(space_id, account_id))
+    }
     fn host_session_account(
         &self,
         space_id: Id,
@@ -4972,6 +5299,49 @@ impl HostBackend for SqliteHostStore {
         account_id: Id,
     ) -> BoxFuture<'_, Result<bool, HostError>> {
         Box::pin(self.space_member_active(space_id, account_id))
+    }
+    fn member_active_by_subject<'a>(
+        &'a self,
+        space_id: Id,
+        subject: &'a str,
+    ) -> BoxFuture<'a, Result<Option<bool>, HostError>> {
+        Box::pin(self.member_active_by_subject(space_id, subject))
+    }
+    fn account_by_space_subject<'a>(
+        &'a self,
+        space_id: Id,
+        subject: &'a str,
+    ) -> BoxFuture<'a, Result<Option<Id>, HostError>> {
+        Box::pin(self.account_by_space_subject(space_id, subject))
+    }
+    fn accounts_by_space_subjects<'a>(
+        &'a self,
+        space_id: Id,
+        subjects: &'a [&'a str],
+    ) -> BoxFuture<'a, Result<HashMap<String, Id>, HostError>> {
+        Box::pin(self.accounts_by_space_subjects(space_id, subjects))
+    }
+    fn spaces_by_subject<'a>(
+        &'a self,
+        subject: &'a str,
+    ) -> BoxFuture<'a, Result<Vec<(Id, Id)>, HostError>> {
+        Box::pin(self.spaces_by_subject(subject))
+    }
+    fn unbackfilled_space_member_accounts(
+        &self,
+        space_id: Id,
+    ) -> BoxFuture<'_, Result<Vec<Id>, HostError>> {
+        Box::pin(self.unbackfilled_space_member_accounts(space_id))
+    }
+    fn spaces_with_unbackfilled_subjects(&self) -> BoxFuture<'_, Result<Vec<Id>, HostError>> {
+        Box::pin(self.spaces_with_unbackfilled_subjects())
+    }
+    fn set_space_member_subjects<'a>(
+        &'a self,
+        space_id: Id,
+        subjects: &'a [(Id, String)],
+    ) -> BoxFuture<'a, Result<usize, HostError>> {
+        Box::pin(self.set_space_member_subjects(space_id, subjects))
     }
     fn pending_member_cleanup_generation(
         &self,
@@ -5082,8 +5452,9 @@ impl HostBackend for SqliteHostStore {
         owner: Id,
         roles: &'a [(Id, &'a str)],
         operator_owner: Option<Id>,
+        synced_seq: Option<Seq>,
     ) -> BoxFuture<'a, Result<(), HostError>> {
-        Box::pin(self.apply_space_directory(space_id, owner, roles, operator_owner))
+        Box::pin(self.apply_space_directory(space_id, owner, roles, operator_owner, synced_seq))
     }
     fn space_role(
         &self,
@@ -5100,12 +5471,6 @@ impl HostBackend for SqliteHostStore {
     }
     fn space_member_accounts(&self, space_id: Id) -> BoxFuture<'_, Result<Vec<Id>, HostError>> {
         Box::pin(self.space_member_accounts(space_id))
-    }
-    fn space_directory_candidates(
-        &self,
-        space_id: Id,
-    ) -> BoxFuture<'_, Result<Vec<Id>, HostError>> {
-        Box::pin(self.space_directory_candidates(space_id))
     }
     fn ensure_space_member<'a>(
         &'a self,
@@ -5542,6 +5907,10 @@ impl HostBackend for SqliteHostStore {
 }
 
 impl HostBackendInternal for SqliteHostStore {
+    fn set_subject_key(&self, key: [u8; 32]) {
+        self.set_subject_key(key);
+    }
+
     fn sync_and_depart_space_member_locked<'a>(
         &'a self,
         _lock: super::HostSpaceDirectoryLock,
@@ -5549,6 +5918,7 @@ impl HostBackendInternal for SqliteHostStore {
         owner: Id,
         roles: &'a [(Id, &'a str)],
         operator_owner: Option<Id>,
+        synced_seq: Option<Seq>,
         caller_id: Option<Id>,
         target_id: Id,
         self_leave: bool,
@@ -5558,6 +5928,7 @@ impl HostBackendInternal for SqliteHostStore {
             owner,
             roles,
             operator_owner,
+            synced_seq,
             caller_id,
             target_id,
             self_leave,
