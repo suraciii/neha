@@ -13,6 +13,7 @@
 // registration header, never into a log line.
 
 const readline = require("node:readline");
+const { cliInvocation } = require("./cli-process");
 
 /** The loopback address the control API binds. Never a wildcard. */
 const LOOPBACK = "127.0.0.1";
@@ -141,11 +142,12 @@ function createLocalSupervisor(options = {}) {
       return Promise.reject(new Error("the local Supervisor is already started"));
     }
     const secret = generateToken(randomBytes);
-    const spawned = spawn(binaryPath, supervisorArgs({ platform }), {
+    const invocation = cliInvocation(binaryPath, supervisorArgs({ platform }));
+    const spawned = spawn(invocation.command, invocation.args, {
       // The token is the Supervisor's whole control boundary; keep it out of
       // argv, where every local account can read it, and in the child's
       // environment, which only this account and the child can read.
-      env: { ...env, NEHA_SUPERVISOR_TOKEN: secret },
+      env: { ...env, NEHA_SUPERVISOR_TOKEN: secret, ...invocation.env },
       stdio: ["ignore", "pipe", "pipe"],
       windowsHide: true,
     });

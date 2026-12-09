@@ -26,6 +26,11 @@ const computerId = (name) => IDS[name] ?? "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a8e"
 const ACME = "https://acme.example.com";
 const STUDIO = "https://studio.example.com";
 
+/** The CLI's own words, after the launcher a configured script needs. */
+function cliArgs(call) {
+  return call.args[0] === FAKE_CLI ? call.args.slice(1) : call.args;
+}
+
 function pair(home, key, name, workspace) {
   const file = path.join(home, "computer", "computer.json");
   const spaces = fs.existsSync(file) ? raw(file).spaces : [];
@@ -183,10 +188,16 @@ test("two Spaces run independent daemons and Stop touches only its own", async (
   run(main, ACME);
   run(main, STUDIO);
   assert.equal(spawned.calls.length, 2);
-  assert.deepEqual(spawned.calls[0].args, [
+  assert.equal(
+    spawned.calls[0].binary,
+    process.execPath,
+    "a configured script runs under this Node, as it must on Windows",
+  );
+  assert.equal(spawned.calls[0].args[0], FAKE_CLI);
+  assert.deepEqual(cliArgs(spawned.calls[0]), [
     "computer", "run", "--space", ACME, "--workspace", path.join(main.home, "workspaces", "acme"),
   ]);
-  assert.deepEqual(spawned.calls[1].args, [
+  assert.deepEqual(cliArgs(spawned.calls[1]), [
     "computer", "run", "--space", STUDIO, "--workspace", path.join(main.home, "workspaces", "studio"),
   ]);
   assert.equal(spawned.calls[0].options.env.NEHA_COMPUTER_HOME, path.join(main.home, "computer"));
@@ -343,7 +354,10 @@ test("the sender chooses the Space, and the code is approved for that one only",
   }
   await until(() => spawned.calls.length === 2, "both approved daemons started");
   assert.deepEqual(
-    spawned.calls.map((call) => [call.args[3], call.args[5]]).sort(),
+    spawned.calls.map((call) => {
+      const args = cliArgs(call);
+      return [args[3], args[5]];
+    }).sort(),
     [
       [ACME, saved.spaces.find((entry) => entry.space_key === ACME).workspace],
       [STUDIO, saved.spaces.find((entry) => entry.space_key === STUDIO).workspace],
@@ -438,10 +452,10 @@ test("a Local Space pairing follows the new port without pairing again", async (
   assert.equal(saved.space_url, origin);
   assert.equal(saved.computer, computerId("p-local"));
   assert.equal(saved.token, before.token);
-  assert.deepEqual(spawned.calls[0].args, [
+  assert.deepEqual(cliArgs(spawned.calls[0]), [
     "computer", "run", "--space", "http://neha-0123456789abcdef.localhost", "--workspace", workspace,
   ]);
-  assert.equal(spawned.calls.some((call) => call.args[1] === "pair"), false);
+  assert.equal(spawned.calls.some((call) => cliArgs(call)[1] === "pair"), false);
 });
 
 test("an old loopback pairing starts this Local Space without pairing twice", async (t) => {
@@ -464,7 +478,7 @@ test("an old loopback pairing starts this Local Space without pairing twice", as
   assert.equal(saved.space_url, origin);
   assert.equal(saved.computer, computerId("p-local"));
   assert.equal(spawned.calls.length, 1);
-  assert.equal(spawned.calls[0].args[1], "run");
+  assert.equal(cliArgs(spawned.calls[0])[1], "run");
 });
 
 test("a pairing for another Space is not treated as this Local Space's", async (t) => {
@@ -500,8 +514,9 @@ test("a pairing for another Space is not treated as this Local Space's", async (
     main.context,
   );
   assert.equal(spawned.calls.length, 1, "the other Space's record is not this Local Space's");
-  assert.equal(spawned.calls[0].args[1], "pair");
-  assert.equal(spawned.calls[0].args[4], origin);
+  const pairing = cliArgs(spawned.calls[0]);
+  assert.equal(pairing[1], "pair");
+  assert.equal(pairing[4], origin);
   assert.equal(controllerState(main, "local", "daemon"), undefined);
   assert.equal(
     vm.runInContext("__ticketUrl", main.context),

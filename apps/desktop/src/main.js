@@ -60,6 +60,7 @@ const { hidesOnClose, quitsWhenAllWindowsClosed } = require("./lifecycle");
 const { buildMenuTemplate } = require("./menu");
 const { createTray } = require("./tray");
 const { createLocalSupervisor } = require("./local-supervisor");
+const { cliInvocation } = require("./cli-process");
 
 const REPO_ROOT = path.resolve(__dirname, "../../..");
 const DRIVER_LABEL = {
@@ -765,8 +766,9 @@ function startSpace(useLocalComputer) {
     let setup;
     let browser;
     let settled = false;
-    const child = spawn(binary, ["serve", "--port", "0", "--ui", ui], {
-      env: spaceEnv(),
+    const invocation = cliInvocation(binary, ["serve", "--port", "0", "--ui", ui]);
+    const child = spawn(invocation.command, invocation.args, {
+      env: { ...spaceEnv(), ...invocation.env },
       stdio: ["ignore", "pipe", "pipe"],
       windowsHide: true,
     });
@@ -1837,8 +1839,9 @@ async function runPairing(controller, spaceUrl, ticketFile, signal) {
     "--workspace",
     controller.workspace,
   ];
-  const child = spawn(binaryPath(), args, {
-    env: computerEnv(),
+  const invocation = cliInvocation(binaryPath(), args);
+  const child = spawn(invocation.command, invocation.args, {
+    env: { ...computerEnv(), ...invocation.env },
     stdio: ["ignore", "pipe", "pipe"],
     windowsHide: true,
   });
@@ -1982,19 +1985,24 @@ function startControllerDaemon(controller, spaceUrl) {
   fs.mkdirSync(workspace, { recursive: true });
   let child;
   try {
-    child = spawn(binaryPath(), [
+    const invocation = cliInvocation(binaryPath(), [
       "computer",
       "run",
       "--space",
       key,
       "--workspace",
       workspace,
-    ], {
-      env: { ...computerEnv(), NEHA_DESKTOP_PID: String(process.pid),
+    ]);
+    child = spawn(invocation.command, invocation.args, {
+      env: {
+        ...computerEnv(),
+        NEHA_DESKTOP_PID: String(process.pid),
         NEHA_DESKTOP_SPACE_URL: spaceUrl,
         NEHA_DESKTOP_STOP_ON_EOF: "1",
         NEHA_LOG_FORMAT: "json",
-        NEHA_LOG: `${process.env.NEHA_LOG ?? "info"},${STATUS_TARGET}=debug` },
+        NEHA_LOG: `${process.env.NEHA_LOG ?? "info"},${STATUS_TARGET}=debug`,
+        ...invocation.env,
+      },
       // Give the managed daemon its own Unix process group for forced teardown.
       detached: process.platform !== "win32",
       stdio: ["pipe", "pipe", "pipe"],
