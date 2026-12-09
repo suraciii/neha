@@ -306,13 +306,11 @@ async fn an_explicit_app_ask_asks_again_after_a_first_consent() {
     let approval = approval_for_run(&mut socket, run).await;
     assert_eq!(approval["reason"], "rule");
     decide_approval(&mut socket, id_of(&approval["approval"]), true, false).await;
-    let (action, named, screen) = loop {
-        match next_host_frame(&mut device).await {
-            HostFrame::Action {
-                id, bot, action, ..
-            } => break (id, bot, action),
-            other => panic!("expected the app action, got {other:?}"),
-        }
+    let (action, named, screen) = match next_host_frame(&mut device).await {
+        HostFrame::Action {
+            id, bot, action, ..
+        } => (id, bot, action),
+        other => panic!("expected the app action, got {other:?}"),
     };
     assert_eq!(named, bot.to_string());
     assert!(matches!(

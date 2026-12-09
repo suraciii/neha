@@ -165,10 +165,10 @@ pub(super) fn plan_approval(
         .any(|rule| rule.effect == RuleEffect::Ask && rule.skill.is_some());
     let (reason, rule, ambiguous) = if grant.is_some() {
         (ApprovalReason::Grant, None, false)
-    } else if ambiguous_form {
-        // A form a prefix rule cannot judge is never allowed by a rule: with any
-        // rule for its tool it goes to the User instead, before a first-use
-        // skip can lose that rule's intent. No rule matched, so none is named.
+    } else if ambiguous_form && never_ask {
+        // Minimal prompts would skip the first use, so the User's Ask rule
+        // must raise its ordinary card before that skip. Standard mode keeps
+        // its first-use card below.
         (ApprovalReason::Rule, None, true)
     } else if explicit_ask && app_tool {
         // A User's Ask rule about an app action outranks this Run's earlier

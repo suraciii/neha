@@ -274,6 +274,80 @@ async fn never_ask_keeps_an_explicit_ask_rule() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn standard_mode_keeps_the_first_use_card_for_an_ambiguous_form() {
+    let (_dir, running, invite) = running().await;
+    let mut local = local_bot(
+        &running,
+        &invite,
+        vec![
+            tool("shell", json!({"command": "pwd; rm -rf /tmp/standard"})),
+            text("done"),
+            tool("shell", json!({"command": "pwd"})),
+            text("second done"),
+        ],
+    )
+    .await;
+    command(
+        &mut local.socket,
+        Id::new(),
+        add_rule(
+            local.bot,
+            neha::record::RuleEffect::Ask,
+            "shell",
+            Some("rm"),
+            None,
+        ),
+    )
+    .await;
+    let run = run_of(&submit(&mut local.socket, local.chat, "clean", None).await);
+    wait_status(&mut local.socket, run, "waiting").await;
+    let approval = approval_for_run(&mut local.socket, run).await;
+    assert_eq!(
+        approval["reason"], "first_use_local",
+        "standard mode keeps the machine's first-use card even for a form an Ask rule cannot judge"
+    );
+    assert!(
+        approval["lasting_scope"].get("local_computer").is_some(),
+        "the owner still gets the all-my-Bots answer: {approval}"
+    );
+    decide_approval(&mut local.socket, id_of(&approval["approval"]), true, true).await;
+    let action = answer_next_action(&mut local.device, "/home/ada/.neha/workspace/scout").await;
+    assert_eq!(
+        action,
+        WireAction::Shell {
+            command: "pwd; rm -rf /tmp/standard".to_owned()
+        }
+    );
+    assert_eq!(
+        wait_run(&mut local.socket, run).await["status"],
+        "succeeded"
+    );
+
+    // The lasting owner answer covers the next ordinary Local call.
+    let second = run_of(&submit(&mut local.socket, local.chat, "run pwd", None).await);
+    let action = answer_next_action(&mut local.device, "/home/ada/.neha/workspace/scout").await;
+    assert_eq!(
+        action,
+        WireAction::Shell {
+            command: "pwd".to_owned()
+        }
+    );
+    assert_eq!(
+        wait_run(&mut local.socket, second).await["status"],
+        "succeeded"
+    );
+    assert!(
+        requested_approvals(&running, second).await.is_empty(),
+        "the owner's lasting first use covers the next call"
+    );
+
+    local.device.close(None).await.unwrap();
+    local.provider_task.abort();
+    local.socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn allowing_the_first_local_use_keeps_later_runs_unasked() {
     let (_dir, running, invite) = running().await;
     let mut local = local_bot(
