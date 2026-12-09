@@ -196,10 +196,16 @@ pub(crate) fn action_taints(tool: &str, server: Option<Id>) -> bool {
 ///
 /// A resumed Run rebuilds this answer from its recorded Actions, so a restart
 /// cannot launder a tainted Run.
-pub(crate) fn run_tainted(run: &RunView) -> bool {
+pub(crate) fn run_tainted(state: &crate::state::State, run: &RunView) -> bool {
     run.actions
         .iter()
         .any(|action| action.finished && action_taints(&action.tool, action.server))
+        || state
+            .memory_answers
+            .iter()
+            .any(|((answer_run, _, _), answer)| {
+                *answer_run == run.id && answer.to_ascii_lowercase().contains("\"scope\":\"group\"")
+            })
 }
 
 /// Returns whether a Run begins with untrusted text already read.
@@ -223,7 +229,7 @@ pub(crate) async fn starting_taint(
                         neha::record::GroupMemberRef::Bot { id } => id != view.bot,
                     })
                 });
-                (run_tainted(view), group.is_some(), other_member)
+                (run_tainted(&state, view), group.is_some(), other_member)
             }
             None => return true,
         },
@@ -250,7 +256,7 @@ pub(crate) async fn starting_taint(
 fn message_from_another(message: &MessageView, acting: Id) -> bool {
     match message.author {
         Author::User(user) => user != acting,
-        Author::Bot(_) => message.acting != Some(acting),
+        Author::Bot(_) => true,
     }
 }
 
@@ -285,8 +291,14 @@ pub(crate) async fn review_call(
     let [message, bot_name, bot_role, arguments] = texts.as_slice() else {
         return ask;
     };
+    // Scrub the full text first: clipping a secret before the Vault lookup can
+    // leave almost all of it in the review request.
+    let message = clip_chars(message, MAX_USER_MESSAGE_CHARS);
+    let bot_name = clip_chars(bot_name, MAX_BOT_ROLE_CHARS);
+    let bot_role = clip_chars(bot_role, MAX_BOT_ROLE_CHARS);
+    let arguments = arguments.as_str();
     let action = format_action(tool, server, &clip_action(arguments));
-    let request = request_text(message, bot_name, bot_role, &action);
+    let request = request_text(&message, &bot_name, &bot_role, &action);
     let provider = target.provider.id.to_string();
     let request = ChatRequest {
         base_url: &target.provider.base_url,
@@ -361,13 +373,7 @@ async fn review_context(log: &RunLog<'_>) -> Option<(String, String, String)> {
     if source.author != Author::User(acting) {
         return None;
     }
-    let text = clip_chars(&source.text, MAX_USER_MESSAGE_CHARS);
-
-    Some((
-        text,
-        clip_chars(&bot_name, MAX_BOT_ROLE_CHARS),
-        clip_chars(&bot_role, MAX_BOT_ROLE_CHARS),
-    ))
+    Some((source.text.clone(), bot_name, bot_role))
 }
 
 /// Replaces the value of every sensitive argument key with one marker.
@@ -431,14 +437,26 @@ fn clip_action(text: &str) -> String {
 }
 
 /// Returns the distinct URLs one text names, up to the review's bound.
+///
+/// The serialized action has no whitespace between fields, so every `http`
+/// occurrence is a candidate rather than the first whitespace-delimited token.
 fn urls_in(text: &str) -> Vec<String> {
+    let mut starts: Vec<usize> = ["https://", "http://"]
+        .iter()
+        .flat_map(|prefix| text.match_indices(prefix).map(|(at, _)| at))
+        .collect();
+    starts.sort_unstable();
+    starts.dedup();
+
     let mut urls = Vec::new();
-    for token in text.split_whitespace() {
-        let start = token.find("https://").or_else(|| token.find("http://"));
-        let Some(start) = start else {
-            continue;
-        };
-        let url = clip_chars(&token[start..], MAX_URL_CHARS);
+    for start in starts {
+        let tail = &text[start..];
+        let end = tail
+            .find(|character: char| {
+                character.is_whitespace() || matches!(character, '"' | '\\' | ')' | '}' | ']' | ',')
+            })
+            .unwrap_or(tail.len());
+        let url = clip_chars(&tail[..end], MAX_URL_CHARS);
         if !urls.contains(&url) {
             urls.push(url);
         }
@@ -477,7 +495,10 @@ pub(crate) fn parse_verdict(text: &str) -> ReviewDecision {
     let trimmed = text.trim();
     // The contract is one complete JSON object and nothing else. A reply with
     // prose, two objects, or an object embedded in a sentence is an ask.
-    if trimmed.lines().count() != 1 {
+    if trimmed.lines().count() != 1
+        || trimmed.matches("\"decision\"").count() != 1
+        || trimmed.matches("\"reason\"").count() != 1
+    {
         return ReviewDecision::Ask { reason: None };
     }
     let Some(parsed) = serde_json::from_str::<Value>(trimmed).ok() else {

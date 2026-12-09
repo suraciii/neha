@@ -580,6 +580,8 @@ pub trait Recorder {
         _step: u32,
         _call: &RecordedCall,
         _action: Id,
+        _skipped: &[neha::record::SkippedCall],
+        _handoff: bool,
     ) -> impl Future<Output = Result<Authorization, LoopError>> + Send {
         std::future::ready(Ok(Authorization::Allow(Dispatched::default())))
     }
@@ -924,7 +926,7 @@ where
                     if !approved_here {
                         let action = Id::new();
                         match recorder
-                            .memory_approval(step, &call.recorded, action)
+                            .memory_approval(step, &call.recorded, action, &skipped, handoff)
                             .await?
                         {
                             Authorization::Allow(_) => {}

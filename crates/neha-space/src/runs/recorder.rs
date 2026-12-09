@@ -1749,6 +1749,8 @@ impl Recorder for RunRecorder<'_> {
         step: u32,
         call: &LoopCall,
         action: Id,
+        skipped: &[neha::record::SkippedCall],
+        handoff: bool,
     ) -> Result<neha_loop::Authorization, LoopError> {
         if !self.tainted
             || !matches!(
@@ -1797,7 +1799,7 @@ impl Recorder for RunRecorder<'_> {
             ));
         }
 
-        self.write_review_card(step, call, action, &[], false, decision.reason())
+        self.write_review_card(step, call, action, skipped, handoff, decision.reason())
             .await?;
         Ok(neha_loop::Authorization::Wait(
             neha_loop::Dispatched::default(),
@@ -2500,8 +2502,10 @@ impl RunRecorder<'_> {
             // Auto may judge a routine management write only in a Run no User
             // started. A boundary action, a write that adds people or widens
             // access, and an Ask rule the User wrote stay human.
-            let reviewable =
-                !attended && !always_asks && ask_rule.is_none() && management_reviewable(call);
+            let reviewable = !attended
+                && !always_asks
+                && ask_rule.is_none()
+                && management_reviewable(&state, self.log.acting, call);
             (
                 run,
                 bot,
@@ -3490,7 +3494,7 @@ fn named_bots_owned(state: &State, acting: Id, arguments: &Value) -> bool {
 ///
 /// Creating a Group with people or as public, or widening a Bot's access,
 /// changes who can reach what; those stay with the User even unattended.
-fn management_reviewable(call: &LoopCall) -> bool {
+fn management_reviewable(state: &State, acting: Id, call: &LoopCall) -> bool {
     if call.tool == neha_loop::tools::SPACE_CREATE_GROUP {
         let adds_people = call
             .arguments
@@ -3512,6 +3516,28 @@ fn management_reviewable(call: &LoopCall) -> bool {
             .any(|key| call.arguments.get(*key).is_some())
     {
         return false;
+    }
+    // A member change on a Bot someone else owns is theirs to answer.
+    for key in ["bot", "bot_id"] {
+        if let Some(bot) = call
+            .arguments
+            .get(key)
+            .and_then(Value::as_str)
+            .and_then(|bot| bot.parse::<Id>().ok())
+            && state.owned_bot(bot, acting).is_none()
+        {
+            return false;
+        }
+    }
+    if let Some(bots) = call.arguments.get("bots").and_then(Value::as_array) {
+        for bot in bots.iter().filter_map(Value::as_str) {
+            let Some(bot) = bot.parse::<Id>().ok() else {
+                return false;
+            };
+            if state.owned_bot(bot, acting).is_none() {
+                return false;
+            }
+        }
     }
 
     true

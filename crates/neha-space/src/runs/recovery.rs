@@ -1028,6 +1028,7 @@ pub(crate) fn prepare_resume(
                 // resumes this call, a denial lets the dispatch record the
                 // skipped result.
                 if let Some(approval) = approval {
+                    handoff |= approval.handoff;
                     if approval.decided == Some(true) {
                         from = index;
                         approved_action = Some(approval.action);

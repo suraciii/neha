@@ -270,7 +270,7 @@ pub(crate) async fn finish_quiet_run(
         Ok(state) => state
             .runs
             .get(&pending.run)
-            .is_some_and(crate::runs::auto_review::run_tainted),
+            .is_some_and(|run| crate::runs::auto_review::run_tainted(&state, run)),
         Err(_) => true,
     };
     let mut recorder = RunRecorder {

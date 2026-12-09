@@ -434,7 +434,7 @@ reasoning: number, };
 /**
  * What kind of Model call produced a usage ledger entry.
  */
-export type UsageCallKind = "chat" | "group" | "automation" | "board_task" | "subagent" | "compaction";
+export type UsageCallKind = "chat" | "group" | "automation" | "board_task" | "subagent" | "compaction" | "review";
 
 /**
  * Preset time window for usage reports.

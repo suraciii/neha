@@ -1263,7 +1263,7 @@ impl RunUsageMeter {
             bot_id: self.bot_id,
             bot_name: self.bot_name.clone(),
             run_id: self.run_id,
-            call_kind: UsageCallKind::Compaction,
+            call_kind: UsageCallKind::Review,
             scope,
             provider_id,
             provider_name,
