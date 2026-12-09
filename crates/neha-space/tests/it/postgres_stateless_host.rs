@@ -882,8 +882,8 @@ async fn two_hosting_replicas_share_auth_and_cross_pod_control_child() {
     assert_eq!(disabled.status(), HttpStatus::OK, "{disabled:?}");
     assert_socket_ended(&mut member_socket).await;
     assert_eq!(
-        server_test::state(&server).read().unwrap().runs[&run].status,
-        neha_space::state::RunStatus::Cancelled
+        server_test::run_status_for_test(&server, run).await,
+        Some(neha_space::state::RunStatus::Cancelled)
     );
     {
         let epochs = supervisor.state.epochs.lock().unwrap();

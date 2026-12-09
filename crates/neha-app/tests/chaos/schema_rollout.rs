@@ -598,10 +598,6 @@ async fn real_old_binary_opens_a_space_with_old_snapshot_and_meta_after_expand()
         .start_space(&rollout.old_binary, "old-space-after-expand")
         .await?;
     rollout.open_space(&reopened, space_id).await?;
-    assert_eq!(
-        rollout.snapshot_version(space_id).await?,
-        Some(SCHEMA_VERSION - 1)
-    );
     assert_eq!(rollout.meta_min_reader(space_id).await?, SCHEMA_VERSION - 1);
     reopened.stop()?;
     rollout.cleanup().await

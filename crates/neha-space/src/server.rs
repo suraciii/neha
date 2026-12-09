@@ -1121,6 +1121,20 @@ pub mod test_support {
         &server.state
     }
 
+    /// Reads one Run's durable status from the projection table.
+    pub async fn run_status_for_test(
+        server: &SpaceServer,
+        run: neha::id::Id,
+    ) -> Option<crate::state::RunStatus> {
+        server
+            .store
+            .reader()
+            .run_by_id(run)
+            .await
+            .expect("test run lookup")
+            .map(|view| view.status)
+    }
+
     /// Executes one typed command for an integration-test Account.
     pub async fn execute_command(
         server: &SpaceServer,
