@@ -363,6 +363,8 @@ async fn a_subagent_reads_history_but_cannot_write_memory() {
     let (_dir, running, invite) = running().await;
     let (mut socket, token) = admin(&running, &invite).await;
     let (base, provider_task, _gates, _recorded) = gated_provider(vec![
+        text("other chat noted"),
+        text("harbor noted"),
         tool(
             neha_loop::tools::SUBAGENT_SPAWN,
             json!({"title": "Research", "prompt": "Find the harbor plan"}),
@@ -370,6 +372,8 @@ async fn a_subagent_reads_history_but_cannot_write_memory() {
         text("the parent acknowledged"),
         tools(&[
             ("search_history", json!({"query": "harbor plan"})),
+            ("search_history", json!({"query": "secret other chat"})),
+            ("read_history", json!({"limit": 10})),
             (
                 "remember",
                 json!({"kind": "note", "text": "the child wrote"}),
@@ -379,6 +383,9 @@ async fn a_subagent_reads_history_but_cannot_write_memory() {
     ])
     .await;
     command(&mut socket, Id::new(), provider_add(base)).await;
+    let (_other_bot, other_chat, _other_computer) = create_bot(&mut socket).await;
+    send(&mut socket, other_chat, "secret other chat phrase").await;
+
     let (_bot, chat, _computer) = create_bot(&mut socket).await;
     send(&mut socket, chat, "the harbor plan is approved").await;
 
@@ -399,12 +406,31 @@ async fn a_subagent_reads_history_but_cannot_write_memory() {
         .collect();
     assert_eq!(
         answered.len(),
-        2,
-        "the child recorded both memory answers: {events:?}"
+        4,
+        "the child recorded all four memory answers: {events:?}"
     );
     let search = answered[0].data["answer"].as_str().unwrap();
     assert!(search.contains("harbor plan"), "{search}");
-    let refusal = answered[1].data["answer"].as_str().unwrap();
+    let foreign: Value = serde_json::from_str(answered[1].data["answer"].as_str().unwrap())
+        .expect("a foreign search answers JSON");
+    assert!(
+        foreign["matches"].as_array().unwrap().is_empty(),
+        "a Subagent never reads another Chat: {foreign}"
+    );
+    let window: Value = serde_json::from_str(answered[2].data["answer"].as_str().unwrap())
+        .expect("a window read answers JSON");
+    assert_eq!(window["scope"], "chat");
+    assert!(
+        window["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|message| message["text"]
+                .as_str()
+                .is_some_and(|text| text.contains("the harbor plan is approved"))),
+        "the Subagent reads its parent Chat window: {window}"
+    );
+    let refusal = answered[3].data["answer"].as_str().unwrap();
     assert!(
         refusal.contains("not offered"),
         "a Subagent cannot write memory: {refusal}"

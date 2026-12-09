@@ -465,7 +465,6 @@ pub(crate) struct RecordedCallResult {
 /// earlier result. A call the record does not hold yields `None`.
 pub(crate) fn recorded_call_result(
     state: &State,
-    snapshot: &HistorySnapshot,
     run: Id,
     mcp: &dyn RecordedToolNames,
     call: &str,
@@ -489,19 +488,30 @@ pub(crate) fn recorded_call_result(
             .iter()
             .filter(|action| action.step == reply.step)
             .collect();
+        let active_step = view.steps.last().map_or(1, |step| step.index + 1);
         let skipped = view
             .steps
             .iter()
             .find(|step| step.index == reply.step)
             .map(|step| step.skipped.as_slice())
-            .unwrap_or_default();
+            .unwrap_or_else(|| {
+                if reply.step == active_step {
+                    state
+                        .wait_skips
+                        .get(&run)
+                        .map(Vec::as_slice)
+                        .unwrap_or_default()
+                } else {
+                    &[]
+                }
+            });
         let mut action_iter = actions.iter();
         let mut skip_list: Vec<&neha::record::SkippedCall> = skipped.iter().collect();
         for (index, recorded) in reply.calls.iter().enumerate() {
             let position = u32::try_from(index).unwrap_or(u32::MAX);
             let result = call_result(
                 state,
-                snapshot,
+                None,
                 run,
                 reply.step,
                 position,
@@ -544,7 +554,7 @@ fn step_results(
         let position = u32::try_from(index).unwrap_or(u32::MAX);
         let Some(result) = call_result(
             state,
-            snapshot,
+            Some(snapshot),
             run,
             step,
             position,
@@ -579,7 +589,7 @@ fn step_results(
 #[allow(clippy::too_many_arguments)]
 fn call_result(
     state: &State,
-    snapshot: &HistorySnapshot,
+    snapshot: Option<&HistorySnapshot>,
     run: Id,
     step: u32,
     position: u32,
@@ -722,7 +732,12 @@ fn call_result(
         }
         let text = match answer {
             Some(text) => text,
-            None => replayed_subagent_answer(state, snapshot, run, step, call)?,
+            None => {
+                let snapshot = snapshot.ok_or_else(|| {
+                    format!("step {step} needs a history snapshot to replay a Subagent call")
+                })?;
+                replayed_subagent_answer(state, snapshot, run, step, call)?
+            }
         };
 
         return Ok(Some(RecordedCallResult {
@@ -736,6 +751,9 @@ fn call_result(
     };
     if !call_matches_action(action, call, mcp) {
         return Err(format!("step {step}'s calls do not match its results"));
+    }
+    if probe && !action.finished {
+        return Ok(None);
     }
     // A picture the action made travels with its result, as it did when the
     // Model first read the live result. The map holds only pictures verified
@@ -1672,7 +1690,6 @@ mod tests {
     use super::*;
     use crate::runs::recorder::McpCatalog;
     use crate::state::{ActionView, RunStatus, RunView, StepView};
-    use crate::store::read::HistorySnapshot;
 
     fn seq(value: i64) -> Seq {
         Seq::from_i64(value).expect("a non-negative cursor")
@@ -1780,22 +1797,6 @@ mod tests {
         }
     }
 
-    fn snapshot() -> HistorySnapshot {
-        HistorySnapshot {
-            run: Id::new(),
-            chat: Id::new(),
-            group: false,
-            bot: Id::new(),
-            acting: Id::new(),
-            cutoff: seq(100),
-            messages: Vec::new(),
-            files: HashMap::new(),
-            compactions: Vec::new(),
-            runs: HashMap::new(),
-            consumed_messages: Vec::new(),
-        }
-    }
-
     fn state_with(run: RunView, replies: Vec<RunReply>) -> State {
         let id = run.id;
         let mut state = State::default();
@@ -1834,18 +1835,18 @@ mod tests {
         );
         let mcp = McpCatalog::build(Vec::new());
 
-        let result = recorded_call_result(&state, &snapshot(), id, &mcp, "call-0")
+        let result = recorded_call_result(&state, id, &mcp, "call-0")
             .unwrap()
             .expect("the finished call reads back");
         assert_eq!(result.text, "the earlier output");
         assert!(
-            recorded_call_result(&state, &snapshot(), id, &mcp, "call-1")
+            recorded_call_result(&state, id, &mcp, "call-1")
                 .unwrap()
                 .is_none(),
             "a call the step has not reached answers no result"
         );
         assert!(
-            recorded_call_result(&state, &snapshot(), id, &mcp, "call-9")
+            recorded_call_result(&state, id, &mcp, "call-9")
                 .unwrap()
                 .is_none()
         );
@@ -1881,7 +1882,7 @@ mod tests {
         );
         let mcp = McpCatalog::build(Vec::new());
 
-        let result = recorded_call_result(&state, &snapshot(), id, &mcp, "call-0")
+        let result = recorded_call_result(&state, id, &mcp, "call-0")
             .unwrap()
             .expect("the failed Action answers the old call");
         assert!(
@@ -1915,9 +1916,59 @@ mod tests {
         );
         let mcp = McpCatalog::build(Vec::new());
 
-        let result = recorded_call_result(&state, &snapshot(), id, &mcp, "same-id")
+        let result = recorded_call_result(&state, id, &mcp, "same-id")
             .unwrap()
             .expect("the later step's result wins");
         assert_eq!(result.text, "the second answer");
+    }
+
+    #[test]
+    fn an_in_progress_step_honors_wait_skips_and_unfinished_actions() {
+        let mut run = run();
+        let finished = action(
+            "shell",
+            true,
+            ActionStatusRecorded::Succeeded,
+            "second call output",
+        );
+        let in_flight = action("shell", false, ActionStatusRecorded::Unknown, "");
+        run.actions = vec![finished, in_flight];
+        let id = run.id;
+        let mut state = state_with(
+            run,
+            vec![reply(
+                id,
+                1,
+                vec![
+                    recorded_call("call-0", "shell", None),
+                    recorded_call("call-1", "shell", None),
+                    recorded_call("call-2", "shell", None),
+                ],
+            )],
+        );
+        state.wait_skips.insert(
+            id,
+            vec![neha::record::SkippedCall {
+                index: Some(0),
+                call: "call-0".to_owned(),
+                text: "denied by user".to_owned(),
+            }],
+        );
+        let mcp = McpCatalog::build(Vec::new());
+
+        let skipped = recorded_call_result(&state, id, &mcp, "call-0")
+            .unwrap()
+            .expect("a denied call answers its skip text");
+        assert_eq!(skipped.text, "denied by user");
+        let second = recorded_call_result(&state, id, &mcp, "call-1")
+            .unwrap()
+            .expect("the call after a denied approval still aligns with its Action");
+        assert_eq!(second.text, "second call output");
+        assert!(
+            recorded_call_result(&state, id, &mcp, "call-2")
+                .unwrap()
+                .is_none(),
+            "an unfinished Action does not answer as a failed result"
+        );
     }
 }

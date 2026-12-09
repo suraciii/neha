@@ -374,7 +374,7 @@ A Group Run replays only its Thread's Root and Replies. Other Threads and privat
 
 A query splits on whitespace, and every word MUST appear in a matched Message, or in the name of the File it carried. The word rule belongs to this tool: a User's Search keeps its phrase rule, and the CLI keeps its commands.
 
-A Group call with no query and no author lists the Group's `proj_threads` by `last_activity_seq`, newest activity first. A Chat lists its latest Messages instead.
+A Group call with no query, no Thread, and no author lists the Group's `proj_threads` by `last_activity_seq`, newest activity first. A Chat lists its latest Messages instead.
 
 A `call_id` read returns one recorded tool result, and `offset` and `limit` name a byte range of its text. The slice never splits a character. A picture the result carried stays out, and the answer says so.
 

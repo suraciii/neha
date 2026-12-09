@@ -204,23 +204,30 @@ impl HistorySnapshot {
 
     /// Renders one Message with the File row from this same snapshot.
     pub(crate) fn model_text(&self, message: &MessageView) -> String {
-        let Some(file) = message
+        let file = message
             .file
-            .and_then(|file| self.files.get(&(file, message.chat)))
-        else {
-            return message.text.clone();
-        };
-        let line = format!(
-            "[File id={} name={:?} type={} size={}]",
-            file.id, file.name, file.media_type, file.size
-        );
-        if message.text.trim().is_empty() {
-            line
-        } else {
-            format!("{}\n\n{line}", message.text)
-        }
+            .and_then(|file| self.files.get(&(file, message.chat)));
+        message_model_text(message, file)
     }
+}
 
+/// Renders one Message as the Model reads it, with its File line when present.
+pub(crate) fn message_model_text(message: &MessageView, file: Option<&FileView>) -> String {
+    let Some(file) = file else {
+        return message.text.clone();
+    };
+    let line = format!(
+        "[File id={} name={:?} type={} size={}]",
+        file.id, file.name, file.media_type, file.size
+    );
+    if message.text.trim().is_empty() {
+        line
+    } else {
+        format!("{}\n\n{line}", message.text)
+    }
+}
+
+impl HistorySnapshot {
     /// Builds the same bundle from Hot state for synchronous unit-test fixtures.
     #[cfg(test)]
     pub(crate) fn from_state(request: HistoryRequest, state: &State) -> Self {

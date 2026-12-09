@@ -2232,3 +2232,170 @@ async fn a_group_bot_lists_searches_and_reads_every_thread_but_no_private_chat()
     _outsider.close(None).await.unwrap();
     fixture.close().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_group_around_read_locks_to_its_thread_and_mid_run_removal_fails_closed() {
+    let (mut fixture, mut outsider) = group_fixture(
+        &["Scout"],
+        vec![
+            GroupReply::Text("harbor reply".to_owned()),
+            GroupReply::Text("dock reply".to_owned()),
+            GroupReply::Text("followup reply".to_owned()),
+            // Replaced once we learn harbor_root_seq.
+            GroupReply::Hold("placeholder".to_owned()),
+            GroupReply::Call("read_history".to_owned(), json!({"thread": Id::new()})),
+            GroupReply::Text("done".to_owned()),
+            // Held until the acting member is removed mid-run.
+            GroupReply::Hold("placeholder".to_owned()),
+            GroupReply::Text("barrier succeeded".to_owned()),
+        ],
+    )
+    .await;
+    let scout = fixture.bots[0];
+
+    // Two interleaved Group Threads: harbor root -> dock root -> harbor follow-up.
+    let mut harbor = group_message(fixture.group, "harbor thread root");
+    harbor.mentions.push(scout);
+    let harbor = group_send(&mut fixture.owner, harbor).await;
+    let harbor_thread: Id = serde_json::from_value(harbor["message"].clone()).unwrap();
+    let harbor_run: Id = serde_json::from_value(harbor["runs"][0]["run"].clone()).unwrap();
+    group_run(&mut fixture.owner, harbor_run, "succeeded").await;
+
+    let mut dock = group_message(fixture.group, "dock thread interleaved");
+    dock.mentions.push(scout);
+    let dock = group_send(&mut fixture.owner, dock).await;
+    let dock_run: Id = serde_json::from_value(dock["runs"][0]["run"].clone()).unwrap();
+    group_run(&mut fixture.owner, dock_run, "succeeded").await;
+
+    let mut harbor_followup = group_message(fixture.group, "harbor thread followup");
+    harbor_followup.reply_to = Some(harbor_thread);
+    harbor_followup.mentions.push(scout);
+    let harbor_followup = group_send(&mut fixture.owner, harbor_followup).await;
+    let followup_run: Id =
+        serde_json::from_value(harbor_followup["runs"][0]["run"].clone()).unwrap();
+    group_run(&mut fixture.owner, followup_run, "succeeded").await;
+
+    let harbor_root_seq = {
+        let state = fixture.running.test_fields().state.read().unwrap();
+        state
+            .messages
+            .iter()
+            .find(|message| message.id == harbor_thread)
+            .expect("the harbor root is in state")
+            .seq
+            .as_i64()
+    };
+
+    // Start a Run that reads around harbor_root_seq without naming a thread,
+    // plus a second call naming an unknown thread.
+    fixture.provider.set_reply(
+        3,
+        GroupReply::Call(
+            "read_history".to_owned(),
+            json!({"around_seq": harbor_root_seq, "limit": 10}),
+        ),
+    );
+    fixture.provider.release(0);
+    let mut ask = group_message(fixture.group, "read around harbor");
+    ask.mentions.push(scout);
+    let ask = group_send(&mut fixture.owner, ask).await;
+    let ask_run: Id = serde_json::from_value(ask["runs"][0]["run"].clone()).unwrap();
+    group_run(&mut fixture.owner, ask_run, "succeeded").await;
+
+    let store = fixture.running.test_fields().store;
+    let events = store
+        .events_from(neha::seq::Seq::ZERO, 100_000)
+        .await
+        .unwrap()
+        .events;
+    let ask_answers: Vec<String> = events
+        .iter()
+        .filter(|event| event.kind == EventKind::MemoryAnswered)
+        .filter(|event| event.data["run"] == json!(ask_run))
+        .map(|event| event.data["answer"].as_str().expect("an answer").to_owned())
+        .collect();
+    assert_eq!(ask_answers.len(), 2, "{ask_answers:?}");
+    let window: serde_json::Value = serde_json::from_str(&ask_answers[0]).unwrap();
+    let messages = window["messages"].as_array().unwrap();
+    assert!(
+        messages.len() >= 2,
+        "harbor root and follow-up both appear: {window}"
+    );
+    assert!(
+        messages
+            .iter()
+            .all(|message| message["thread"] == harbor_thread.to_string()),
+        "around_seq stays locked to the anchor Thread and never interleaves dock: {window}"
+    );
+    assert!(
+        ask_answers[1].contains("has no Thread"),
+        "an unknown Thread UUID is refused: {}",
+        ask_answers[1]
+    );
+
+    // Now start a Run acting for `member`, hold the Model reply, remove
+    // `member` from the Group mid-run, and release a `search_history` call:
+    // the removal cancels the Run and a barrier Run proves the late tool call
+    // was discarded without recording or leaking any Group Messages.
+    let mut member_ask = group_message(fixture.group, "search while removed");
+    member_ask.mentions.push(scout);
+    let member_ask = group_send(&mut fixture.member, member_ask).await;
+    let member_run: Id = serde_json::from_value(member_ask["runs"][0]["run"].clone()).unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while fixture.provider.requests() < 7 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the member Run reached the Model");
+    command(
+        &mut fixture.owner,
+        CommandCall::GroupMemberRemove {
+            group: fixture.group,
+            member: GroupMemberRef::User {
+                id: fixture.member_id,
+            },
+        },
+    )
+    .await;
+    assert_eq!(
+        group_run(&mut fixture.member, member_run, "cancelled").await["status"],
+        "cancelled"
+    );
+
+    // Queue a barrier Run behind the cancelled one before releasing the gate,
+    // so its completion proves the pump consumed and discarded the late reply.
+    let mut barrier_msg = group_message(fixture.group, "barrier after removal");
+    barrier_msg.mentions.push(scout);
+    let barrier_sent = group_send(&mut fixture.owner, barrier_msg).await;
+    let barrier_run: Id = serde_json::from_value(barrier_sent["runs"][0]["run"].clone()).unwrap();
+    fixture.provider.set_reply(
+        6,
+        GroupReply::Call("search_history".to_owned(), json!({"query": "harbor"})),
+    );
+    fixture.provider.release(1);
+    assert_eq!(
+        group_run(&mut fixture.owner, barrier_run, "succeeded").await["status"],
+        "succeeded"
+    );
+    assert_eq!(fixture.provider.requests(), 8);
+
+    let events = store
+        .events_from(neha::seq::Seq::ZERO, 100_000)
+        .await
+        .unwrap()
+        .events;
+    let member_answers: Vec<&str> = events
+        .iter()
+        .filter(|event| event.kind == EventKind::MemoryAnswered)
+        .filter(|event| event.data["run"] == json!(member_run))
+        .map(|event| event.data["answer"].as_str().expect("an answer"))
+        .collect();
+    assert!(
+        member_answers.is_empty(),
+        "a removed member's late search_history call records no answer: {member_answers:?}"
+    );
+
+    outsider.close(None).await.unwrap();
+    fixture.close().await;
+}

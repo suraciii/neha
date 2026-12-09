@@ -573,11 +573,10 @@ pub fn specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: SEARCH_HISTORY.to_owned(),
-            description: "Find earlier Messages in this conversation, including ones a summary \
-                          replaced. Every word in `query` must appear. Omit it to list a Group's \
-                          recent Threads or a Chat's latest Messages. Follow a result with \
-                          `read_history` for the exact text. This changes nothing and needs no \
-                          approval."
+            description: "Find earlier Messages in this conversation, including compacted ones. \
+                          Every word in `query` must appear. Omit `query`, `thread`, and `author` \
+                          to list a Group's Threads or a Chat's latest Messages. Follow with \
+                          `read_history` for exact text. Read-only; no approval."
                 .to_owned(),
             parameters: json!({
                 "type": "object",
@@ -644,7 +643,7 @@ pub fn specs() -> Vec<ToolSpec> {
                     "before_seq": {
                         "type": "integer",
                         "minimum": 1,
-                        "description": "Read Messages before this cursor, newest of them first."
+                        "description": "Read the newest Messages before this cursor, oldest first."
                     },
                     "thread": {
                         "type": "string",
@@ -653,6 +652,7 @@ pub fn specs() -> Vec<ToolSpec> {
                     },
                     "call_id": {
                         "type": "string",
+                        "maxLength": 256,
                         "description": "The tool call whose original result to read."
                     },
                     "offset": {
@@ -663,7 +663,7 @@ pub fn specs() -> Vec<ToolSpec> {
                     "limit": {
                         "type": "integer",
                         "minimum": 1,
-                        "description": "How many Messages, or how many bytes of a recorded result."
+                        "description": "How many Messages (1..=40, default 20), or how many bytes of a recorded result (1..=24576, default 16384)."
                     }
                 },
                 "additionalProperties": false
@@ -2253,6 +2253,11 @@ fn read_history(arguments: &str) -> Result<MemoryCall, String> {
             .before_seq
             .map(|seq| history_cursor(seq, "before_seq"))
             .transpose()?;
+        if let (Some(after), Some(before)) = (after_seq, before_seq)
+            && after >= before
+        {
+            return Err("after_seq must be older than before_seq".to_owned());
+        }
         let limit = arguments.limit.unwrap_or(DEFAULT_HISTORY_MESSAGES);
         if !(1..=MAX_HISTORY_MESSAGES).contains(&limit) {
             return Err(format!(
@@ -2268,14 +2273,17 @@ fn read_history(arguments: &str) -> Result<MemoryCall, String> {
             limit,
         }));
     };
-    let call = call.trim().to_owned();
-    if call.is_empty() {
-        return Err("read_history needs a non-empty call_id".to_owned());
+    if call.contains('\0') {
+        return Err("a call_id cannot contain NUL".to_owned());
     }
     if call.len() > MAX_HISTORY_CALL_ID_BYTES {
         return Err(format!(
             "a call_id is at most {MAX_HISTORY_CALL_ID_BYTES} bytes"
         ));
+    }
+    let call = call.trim().to_owned();
+    if call.is_empty() {
+        return Err("read_history needs a non-empty call_id".to_owned());
     }
     if window {
         return Err(
@@ -3313,6 +3321,8 @@ mod tests {
         for arguments in [
             r#"{"around_seq":1,"after_seq":2}"#,
             r#"{"around_seq":1,"before_seq":2}"#,
+            r#"{"after_seq":9,"before_seq":9}"#,
+            r#"{"after_seq":10,"before_seq":9}"#,
             r#"{"around_seq":0}"#,
             r#"{"around_seq":-1}"#,
             r#"{"after_seq":0}"#,
@@ -3435,6 +3445,23 @@ mod tests {
             )
             .is_err(),
             "a call id is at most 256 bytes"
+        );
+        // Padding or NUL bytes in call_id are judged before trimming.
+        assert!(
+            parse(
+                READ_HISTORY,
+                &serde_json::json!({"call_id": format!(" {} ", "c".repeat(255))}).to_string()
+            )
+            .is_err(),
+            "padding counts toward the call_id byte limit"
+        );
+        assert!(
+            parse(
+                READ_HISTORY,
+                &serde_json::json!({"call_id": "call\0a"}).to_string()
+            )
+            .is_err(),
+            "a call_id rejects NUL bytes"
         );
     }
 
