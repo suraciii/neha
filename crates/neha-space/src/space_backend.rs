@@ -367,6 +367,7 @@ impl SqliteSpaceBackend {
             max_authority_kind_version,
             additive_projections_present,
             entities: None,
+            hot_projections: None,
             has_projection_rows: None,
         }))
     }

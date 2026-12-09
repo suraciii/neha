@@ -656,7 +656,8 @@ async fn sqlite_recreated_run_id_replaces_old_actions_and_finished_history_remai
     assert!(actions_json.contains(&ids.new_action.to_string()));
     assert!(!actions_json.contains(&ids.old_action.to_string()));
     // The scoped delete runs before the upserts, so the recreated Run's own
-    // entities survive while the old incarnation's action entity does not.
+    // `active_run` entity survives while its actions live authoritatively in
+    // `proj_runs` / `proj_run_actions` (not `space_entities`).
     let entity = |kind: &'static str, id: Id| {
         sqlx::query_scalar::<_, i64>(
             "SELECT COUNT(*) FROM space_entities WHERE kind = ? AND entity_id = ?",
@@ -670,20 +671,6 @@ async fn sqlite_recreated_run_id_replaces_old_actions_and_finished_history_remai
             .await
             .unwrap(),
         1
-    );
-    assert_eq!(
-        entity("run_action", ids.new_action)
-            .fetch_one(&pool)
-            .await
-            .unwrap(),
-        1
-    );
-    assert_eq!(
-        entity("run_action", ids.old_action)
-            .fetch_one(&pool)
-            .await
-            .unwrap(),
-        0
     );
     projected
         .append(AppendRequest::new(
@@ -1065,13 +1052,12 @@ async fn sqlite_bot_delete_scopes_foreign_run_in_owned_chat_and_refreshes_thread
     assert_eq!(count(&pool, "proj_runs").await, 2);
     assert_eq!(count(&pool, "proj_run_actions").await, 2);
     assert_eq!(thread_status(&pool, group_root).await, "working");
-    let entities: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM space_entities WHERE kind IN ('active_run','run_action')",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(entities, 4);
+    let entities: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM space_entities WHERE kind = 'active_run'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(entities, 2);
 
     projected
         .append(AppendRequest::new(
@@ -1100,7 +1086,7 @@ async fn sqlite_bot_delete_scopes_foreign_run_in_owned_chat_and_refreshes_thread
         let entities: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM space_entities \
              WHERE (kind = 'active_run' AND entity_id = ?) \
-                OR (kind IN ('run_step','run_reply','run_steer','run_answer','reply_seq','wait_skip') \
+                OR (kind IN ('run_reply','run_steer','run_answer','reply_seq','wait_skip') \
                     AND entity_id LIKE ?)",
         )
         .bind(run.to_string())

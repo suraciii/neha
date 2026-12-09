@@ -28,8 +28,9 @@ use crate::postgres::{
     space_raw_query_scalar, space_semaphore, verify_runtime_role, verify_schema_versions,
 };
 use crate::projection::{
-    CompactionRow, FileRow, MARKER_KEYS, MessageRow, PageRow, ProjectionMetadata, RunRow, RunScope,
-    StoredEntityRow, TaskRow, ThreadRow,
+    CompactionRow, FileRow, HotProjectionRows, MARKER_KEYS, MessageRow, PageRow,
+    ProjectionMetadata, RunRow, RunScope, StoredActiveRunChildrenRow, StoredApprovalRow,
+    StoredEntityRow, StoredPageAclRow, StoredTaskRow, TaskRow, ThreadRow,
 };
 #[cfg(test)]
 use crate::state::wakeup::event_affects_wakeup;
@@ -1192,6 +1193,7 @@ impl PostgresStore {
             max_authority_kind_version,
             additive_projections_present,
             entities: None,
+            hot_projections: None,
             has_projection_rows: None,
         };
         if metadata.needs_cache_validation() {
@@ -1217,6 +1219,119 @@ impl PostgresStore {
                     })
                     .collect::<Result<Vec<_>, sqlx::Error>>()?,
             );
+        }
+        if metadata.needs_hot_projections() {
+            let task_rows = space_raw_query(
+                self.space_id,
+                "SELECT task_id, group_id, root_message_id, thread_id, owner_id, assignee_id, \
+                        state, active_run_id, claimed_by_id, created, changed_seq, tags_json, needs_json \
+                 FROM proj_tasks WHERE space_id = $1 ORDER BY task_id",
+            )
+            .bind(*self.space_id.as_uuid())
+            .fetch_all(&mut *transaction)
+            .await?;
+            let tasks = task_rows
+                .into_iter()
+                .map(|row| {
+                    Ok(StoredTaskRow {
+                        task_id: row.try_get("task_id")?,
+                        group_id: row.try_get("group_id")?,
+                        root_message_id: row.try_get("root_message_id")?,
+                        thread_id: row.try_get("thread_id")?,
+                        owner_id: row.try_get("owner_id")?,
+                        assignee_id: row.try_get("assignee_id")?,
+                        state: row.try_get("state")?,
+                        active_run_id: row.try_get("active_run_id")?,
+                        claimed_by_id: row.try_get("claimed_by_id")?,
+                        created: row.try_get("created")?,
+                        changed_seq: row.try_get("changed_seq")?,
+                        tags_json: row.try_get("tags_json")?,
+                        needs_json: row.try_get("needs_json")?,
+                    })
+                })
+                .collect::<Result<Vec<_>, sqlx::Error>>()?;
+
+            let page_rows = space_raw_query(
+                self.space_id,
+                "SELECT page_id, owner_id, access, chat_id, bot_id, read_only, seq \
+                 FROM proj_pages WHERE space_id = $1 ORDER BY page_id",
+            )
+            .bind(*self.space_id.as_uuid())
+            .fetch_all(&mut *transaction)
+            .await?;
+            let pages = page_rows
+                .into_iter()
+                .map(|row| {
+                    Ok(StoredPageAclRow {
+                        page_id: row.try_get("page_id")?,
+                        owner_id: row.try_get("owner_id")?,
+                        access: row.try_get("access")?,
+                        chat_id: row.try_get("chat_id")?,
+                        bot_id: row.try_get("bot_id")?,
+                        read_only: i64::from(row.try_get::<i32, _>("read_only")?),
+                        seq: row.try_get("seq")?,
+                    })
+                })
+                .collect::<Result<Vec<_>, sqlx::Error>>()?;
+
+            let approval_rows = space_raw_query(
+                self.space_id,
+                "SELECT approval_id, run_id, decided, expired, seq, card_json \
+                 FROM proj_approvals \
+                 WHERE space_id = $1 \
+                   AND ((decided IS NULL AND expired = 0) \
+                        OR run_id IN ( \
+                            SELECT run_id FROM proj_runs \
+                            WHERE space_id = $1 AND status IN ('queued', 'running', 'waiting') \
+                        )) \
+                 ORDER BY seq ASC, approval_id ASC",
+            )
+            .bind(*self.space_id.as_uuid())
+            .fetch_all(&mut *transaction)
+            .await?;
+            let approvals = approval_rows
+                .into_iter()
+                .map(|row| {
+                    Ok(StoredApprovalRow {
+                        approval_id: row.try_get("approval_id")?,
+                        run_id: row.try_get("run_id")?,
+                        decided: row.try_get::<Option<i32>, _>("decided")?.map(i64::from),
+                        expired: i64::from(row.try_get::<i32, _>("expired")?),
+                        seq: row.try_get("seq")?,
+                        card_json: row.try_get("card_json")?,
+                    })
+                })
+                .collect::<Result<Vec<_>, sqlx::Error>>()?;
+
+            let active_run_rows = space_raw_query(
+                self.space_id,
+                "SELECT run_id, status, seq, steps_json, actions_json \
+                 FROM proj_runs \
+                 WHERE space_id = $1 AND status IN ('queued', 'running', 'waiting') \
+                 ORDER BY run_id",
+            )
+            .bind(*self.space_id.as_uuid())
+            .fetch_all(&mut *transaction)
+            .await?;
+            let active_runs = active_run_rows
+                .into_iter()
+                .map(|row| {
+                    Ok(StoredActiveRunChildrenRow {
+                        run_id: row.try_get("run_id")?,
+                        status: row.try_get("status")?,
+                        seq: row.try_get("seq")?,
+                        steps_json: row.try_get("steps_json")?,
+                        actions_json: row.try_get("actions_json")?,
+                    })
+                })
+                .collect::<Result<Vec<_>, sqlx::Error>>()?;
+
+            metadata.hot_projections = Some(HotProjectionRows {
+                tasks,
+                pages,
+                approvals,
+                active_runs,
+            });
         }
         if metadata.needs_projection_presence() {
             let mut has_projection_rows = false;
@@ -1313,7 +1428,7 @@ impl PostgresStore {
                 .await?;
         }
         crate::projection::write_postgres_marker(&mut transaction, self.space_id, last).await?;
-        let next_wakeup = wakeup.next_wakeup_at(Timestamp::now());
+        let next_wakeup = wakeup.next_wakeup_at(&state, Timestamp::now());
         cluster::write_next_wakeup(&mut transaction, self.space_id, next_wakeup).await?;
         if let Err(error) = transaction.commit().await {
             *self
@@ -4603,28 +4718,20 @@ async fn read_wakeup_hydration(
     let work_ids = sorted_unique_ids(request.work_ids);
     for chunk in work_ids.chunks(PG_SEARCH_CHAT_CHUNK) {
         let ids: Vec<String> = chunk.iter().map(Id::to_string).collect();
-        let rows: Vec<(String, i64, String)> = space_raw_query_as(
+        let rows: Vec<(String, i64)> = space_raw_query_as(
             space_id,
-            "SELECT work_id, scheduled_at, outcome_json FROM proj_standing_firings \
+            "SELECT work_id, scheduled_at FROM proj_standing_firings \
              WHERE space_id = $1 AND work_id = ANY($2) ORDER BY scheduled_at ASC",
         )
         .bind(*space_id.as_uuid())
         .bind(ids)
         .fetch_all(&mut *connection)
         .await?;
-        for (work_id, scheduled_at, outcome_json) in rows {
+        for (work_id, scheduled_at) in rows {
             let work = required_id(work_id)?;
             let at = Timestamp::from_microseconds(scheduled_at)
                 .ok_or_else(|| corrupt("Standing Work firing scheduled_at is out of range"))?;
-            let outcome: neha::record::StandingOutcome = serde_json::from_str(&outcome_json)
-                .map_err(|error| {
-                    corrupt(format!("Standing Work outcome JSON is invalid: {error}"))
-                })?;
-            hydration
-                .standing_firings
-                .entry(work)
-                .or_default()
-                .push((at, outcome));
+            hydration.standing_firings.entry(work).or_default().push(at);
         }
     }
 
@@ -4652,26 +4759,6 @@ async fn read_wakeup_hydration(
                 chat: required_id(chat_id)?,
                 scheduled_at,
             });
-    }
-
-    let revivable_ids = sorted_unique_ids(request.revivable_run_ids);
-    for chunk in revivable_ids.chunks(PG_SEARCH_CHAT_CHUNK) {
-        let ids: Vec<String> = chunk.iter().map(Id::to_string).collect();
-        let rows: Vec<RunRow> = space_raw_query_as(
-            space_id,
-            &format!(
-                "SELECT {PG_RUN_COLUMNS} FROM proj_runs \
-                 WHERE space_id = $1 AND run_id = ANY($2)"
-            ),
-        )
-        .bind(*space_id.as_uuid())
-        .bind(ids)
-        .fetch_all(&mut *connection)
-        .await?;
-        for row in rows {
-            let view = row.into_view()?;
-            hydration.revivable_terminal_runs.insert(view.id, view);
-        }
     }
 
     Ok(hydration)

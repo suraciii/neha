@@ -115,6 +115,7 @@ async fn read_marker(
         max_authority_kind_version: row.try_get("max_authority_kind_version")?,
         additive_projections_present,
         entities: None,
+        hot_projections: None,
         has_projection_rows: None,
     }))
 }
@@ -147,6 +148,7 @@ fn parse_roster_watermark_row(row: &PgRow) -> Result<Option<Seq>, sqlx::Error> {
         max_authority_kind_version: row.try_get("max_authority_kind_version")?,
         additive_projections_present: true,
         entities: None,
+        hot_projections: None,
         has_projection_rows: None,
     };
     if offline_marker_seq(&metadata) != Some(last_seq) {

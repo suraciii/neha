@@ -274,31 +274,13 @@ fn entity_dto_preserves_all_24_wire_skips_and_rejects_bad_identity() {
         ..ActionDto::from(&run.actions[0])
     };
     let active = ActiveRunDto::from(&run);
-    let approval_dto = ApprovalDto {
-        ordinal: 0,
-        ..ApprovalDto::from(&approval(Id::new(), run.id))
-    };
+    let approval_card = ApprovalCardDto::from(&approval(Id::new(), run.id));
     let work = StandingWorkDto::from(&standing(Id::new()));
-    let cases = [
-        (
-            EntityKindName::RunStep,
-            run.steps[0].index.to_string(),
-            EntityPayload::RunStep(step),
-        ),
-        (
-            EntityKindName::RunAction,
-            run.actions[0].id.to_string(),
-            EntityPayload::RunAction(action),
-        ),
+    let entity_cases = [
         (
             EntityKindName::ActiveRun,
             run.id.to_string(),
             EntityPayload::ActiveRun(Box::new(active)),
-        ),
-        (
-            EntityKindName::Approval,
-            approval_dto.card.approval.to_string(),
-            EntityPayload::Approval(approval_dto),
         ),
         (
             EntityKindName::StandingWork,
@@ -307,35 +289,27 @@ fn entity_dto_preserves_all_24_wire_skips_and_rejects_bad_identity() {
         ),
     ];
     let mut checked = 0;
-    for (kind, _, payload) in &cases {
-        let id = match kind {
-            EntityKindName::RunStep => tuple_json(&[json!(run.id), json!(1)]),
-            EntityKindName::RunAction => run.actions[0].id.to_string(),
-            EntityKindName::ActiveRun => run.id.to_string(),
-            EntityKindName::Approval => cases[3].1.clone(),
-            EntityKindName::StandingWork => cases[4].1.clone(),
-            _ => unreachable!(),
-        };
-        let encoded = payload.encode(&id).unwrap();
+    for (kind, id, payload) in &entity_cases {
+        let encoded = payload.encode(id).unwrap();
         assert_eq!(
-            EntityPayload::decode(*kind, &id, 1, &encoded).unwrap(),
+            EntityPayload::decode(*kind, id, 1, &encoded).unwrap(),
             *payload
         );
     }
     let step_wire = serde_json::to_value(&run.steps[0]).unwrap();
-    let step_entity = serde_json::to_value(&cases[0].2).unwrap();
+    let step_dto = serde_json::to_value(&step).unwrap();
     assert!(step_wire.get("skipped").is_none());
-    assert!(step_entity.get("skipped").is_some());
+    assert!(step_dto.get("skipped").is_some());
     checked += 1;
     let action_wire = serde_json::to_value(&run.actions[0]).unwrap();
-    let action_entity = serde_json::to_value(&cases[1].2).unwrap();
+    let action_dto = serde_json::to_value(&action).unwrap();
     for field in ["finished", "shell"] {
         assert!(action_wire.get(field).is_none());
-        assert!(action_entity.get(field).is_some());
+        assert!(action_dto.get(field).is_some());
         checked += 1;
     }
     let run_wire = serde_json::to_value(&run).unwrap();
-    let run_entity = serde_json::to_value(&cases[2].2).unwrap();
+    let run_entity = serde_json::to_value(&entity_cases[0].2).unwrap();
     assert!(run_entity.get("steps").is_none());
     assert!(run_entity.get("actions").is_none());
     for field in [
@@ -368,12 +342,12 @@ fn entity_dto_preserves_all_24_wire_skips_and_rejects_bad_identity() {
         checked += 1;
     }
     let approval_wire = serde_json::to_value(approval(Id::new(), run.id)).unwrap();
-    let approval_entity = serde_json::to_value(&cases[3].2).unwrap();
+    let approval_dto = serde_json::to_value(&approval_card).unwrap();
     assert!(approval_wire.get("handoff").is_none());
-    assert!(approval_entity.get("handoff").is_some());
+    assert!(approval_dto.get("handoff").is_some());
     checked += 1;
     let work_wire = serde_json::to_value(standing(Id::new())).unwrap();
-    let work_entity = serde_json::to_value(&cases[4].2).unwrap();
+    let work_entity = serde_json::to_value(&entity_cases[1].2).unwrap();
     for field in ["trigger_generation", "last_failed_run", "fingerprint"] {
         assert!(work_wire.get(field).is_none());
         assert!(work_entity.get(field).is_some());
@@ -647,7 +621,6 @@ fn every_entity_kind_round_trips_with_defaults_and_checks_its_identity() {
     let computer = Id::new();
     let server = Id::new();
     let run = Id::new();
-    let action = Id::new();
     let entry = Id::new();
     let skill = Id::new();
 
@@ -666,12 +639,6 @@ fn every_entity_kind_round_trips_with_defaults_and_checks_its_identity() {
         Provider,
         ProviderDto,
         json!({"id":server}),
-        &server.to_string()
-    );
-    roundtrip!(
-        Model,
-        ModelDto,
-        json!({"id":server,"provider":user}),
         &server.to_string()
     );
     roundtrip!(Rule, RuleDto, json!({"rule":server}), &server.to_string());
@@ -711,25 +678,6 @@ fn every_entity_kind_round_trips_with_defaults_and_checks_its_identity() {
         json!({"board":server}),
         &server.to_string()
     );
-    roundtrip!(Task, TaskDto, json!({"task":server}), &server.to_string());
-    roundtrip!(
-        PageAcl,
-        PageAclDto,
-        json!({"page":server}),
-        &server.to_string()
-    );
-    roundtrip!(
-        RunStep,
-        StepDto,
-        json!({"run":run,"index":1}),
-        &tuple_json(&[json!(run), json!(1)])
-    );
-    roundtrip!(
-        RunAction,
-        ActionDto,
-        json!({"id":action,"run":run}),
-        &action.to_string()
-    );
     roundtrip!(
         RunReply,
         RunReplyDto,
@@ -759,12 +707,6 @@ fn every_entity_kind_round_trips_with_defaults_and_checks_its_identity() {
         WaitSkipDto,
         json!({"run":run,"ordinal":0,"skipped":{"call":"call","text":"skipped"}}),
         &tuple_json(&[json!(run), json!(0)])
-    );
-    roundtrip!(
-        Approval,
-        ApprovalDto,
-        json!({"approval":server}),
-        &server.to_string()
     );
     roundtrip!(
         Question,
@@ -882,6 +824,16 @@ fn every_entity_kind_round_trips_with_defaults_and_checks_its_identity() {
         json!({"work":server}),
         &server.to_string()
     );
+
+    let model: ModelDto = serde_json::from_value(json!({"id":server,"provider":user})).unwrap();
+    let model = EntityPayload::Model(Box::new(model));
+    let id = server.to_string();
+    let encoded = model.encode(&id).unwrap();
+    assert_eq!(
+        EntityPayload::decode(EntityKindName::Model, &id, 1, &encoded).unwrap(),
+        model
+    );
+    assert!(model.encode("not-an-entity-identity").is_err());
 
     let active: ActiveRunDto = serde_json::from_value(json!({"id":run})).unwrap();
     let active = EntityPayload::ActiveRun(Box::new(active));
@@ -1283,11 +1235,6 @@ fn materializer_expands_active_runs_and_cascades_finished_children() {
     for (kind, id) in [
         (EntityKindName::ActiveRun, run.id.to_string()),
         (
-            EntityKindName::RunStep,
-            tuple_json(&[json!(run.id), json!(1)]),
-        ),
-        (EntityKindName::RunAction, run.actions[0].id.to_string()),
-        (
             EntityKindName::RunReply,
             tuple_json(&[json!(run.id), json!(0)]),
         ),
@@ -1331,19 +1278,17 @@ fn materializer_expands_active_runs_and_cascades_finished_children() {
             && mutation.entity_id == run.id.to_string()
             && matches!(mutation.change, EntityChange::Delete { updated_seq } if updated_seq == seq(9))
     }));
-    let cascade = mutations
+    let cascade_seq = mutations
         .iter()
         .find_map(|mutation| match &mutation.change {
             EntityChange::DeleteRunChildren {
                 run: known,
-                action_ids,
                 updated_seq,
-            } if *known == run.id => Some((action_ids, *updated_seq)),
+            } if *known == run.id => Some(*updated_seq),
             _ => None,
         })
         .unwrap();
-    assert_eq!(cascade.0.as_slice(), &[run.actions[0].id]);
-    assert_eq!(cascade.1, seq(9));
+    assert_eq!(cascade_seq, seq(9));
 }
 
 #[test]
@@ -1430,11 +1375,11 @@ async fn sqlite_run_prefix_delete_probes_the_entity_index() {
     let mut connection = prefix_delete_fixture().await;
     let runs = vec!["run-a".to_owned(), "run-b".to_owned(), "run-c".to_owned()];
     for run in &runs {
-        insert_entity(&mut connection, "run_step", &format!("[\"{run}\",0]")).await;
-        insert_entity(&mut connection, "run_step", &format!("[\"{run}\",1]")).await;
+        insert_entity(&mut connection, "run_reply", &format!("[\"{run}\",0]")).await;
+        insert_entity(&mut connection, "run_reply", &format!("[\"{run}\",1]")).await;
     }
-    insert_entity(&mut connection, "run_step", "[\"decoy\",0]").await;
-    insert_entity(&mut connection, "run_reply", "[\"run-a\",0]").await;
+    insert_entity(&mut connection, "run_reply", "[\"decoy\",0]").await;
+    insert_entity(&mut connection, "run_steer", "[\"run-a\",0]").await;
 
     let sql = super::sqlite::run_prefix_delete_sql(runs.len());
     let plan = sqlx::query(sqlx::AssertSqlSafe(format!("EXPLAIN QUERY PLAN {sql}")))
@@ -1461,7 +1406,7 @@ async fn sqlite_run_prefix_delete_probes_the_entity_index() {
         "the delete must not scan the kind: {detail:?}"
     );
 
-    super::sqlite::delete_entities_by_run_prefix(&mut connection, EntityKindName::RunStep, &runs)
+    super::sqlite::delete_entities_by_run_prefix(&mut connection, EntityKindName::RunReply, &runs)
         .await
         .unwrap();
     let remaining = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM space_entities")
@@ -1470,7 +1415,7 @@ async fn sqlite_run_prefix_delete_probes_the_entity_index() {
         .unwrap();
     assert_eq!(remaining, 2, "only the decoy rows survive");
     let decoy_kind: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM space_entities WHERE kind = 'run_step'")
+        sqlx::query_scalar("SELECT COUNT(*) FROM space_entities WHERE kind = 'run_reply'")
             .fetch_one(&mut connection)
             .await
             .unwrap();
@@ -1483,23 +1428,23 @@ async fn sqlite_run_prefix_delete_chunks_many_runs_and_keeps_decoys() {
     sqlx::query(
         "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 1000) \
          INSERT INTO space_entities (kind, entity_id, dto_version, data_json, updated_seq) \
-         SELECT 'run_step', '[\"scope-' || x || '\",0]', 1, '{}', 1 FROM n",
-    )
-    .execute(&mut connection)
-    .await
-    .unwrap();
-    sqlx::query(
-        "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 500) \
-         INSERT INTO space_entities (kind, entity_id, dto_version, data_json, updated_seq) \
-         SELECT 'run_step', '[\"other-' || x || '\",0]', 1, '{}', 1 FROM n",
-    )
-    .execute(&mut connection)
-    .await
-    .unwrap();
-    sqlx::query(
-        "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 500) \
-         INSERT INTO space_entities (kind, entity_id, dto_version, data_json, updated_seq) \
          SELECT 'run_reply', '[\"scope-' || x || '\",0]', 1, '{}', 1 FROM n",
+    )
+    .execute(&mut connection)
+    .await
+    .unwrap();
+    sqlx::query(
+        "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 500) \
+         INSERT INTO space_entities (kind, entity_id, dto_version, data_json, updated_seq) \
+         SELECT 'run_reply', '[\"other-' || x || '\",0]', 1, '{}', 1 FROM n",
+    )
+    .execute(&mut connection)
+    .await
+    .unwrap();
+    sqlx::query(
+        "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 500) \
+         INSERT INTO space_entities (kind, entity_id, dto_version, data_json, updated_seq) \
+         SELECT 'run_steer', '[\"scope-' || x || '\",0]', 1, '{}', 1 FROM n",
     )
     .execute(&mut connection)
     .await
@@ -1507,26 +1452,26 @@ async fn sqlite_run_prefix_delete_chunks_many_runs_and_keeps_decoys() {
     let runs = (1..=1000)
         .map(|index| format!("scope-{index}"))
         .collect::<Vec<_>>();
-    super::sqlite::delete_entities_by_run_prefix(&mut connection, EntityKindName::RunStep, &runs)
+    super::sqlite::delete_entities_by_run_prefix(&mut connection, EntityKindName::RunReply, &runs)
         .await
         .unwrap();
     let scoped: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM space_entities \
-         WHERE kind = 'run_step' AND entity_id LIKE '[\"scope-%'",
+         WHERE kind = 'run_reply' AND entity_id LIKE '[\"scope-%'",
     )
     .fetch_one(&mut connection)
     .await
     .unwrap();
     assert_eq!(scoped, 0, "every chunked range is removed");
     let other_kind: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM space_entities WHERE kind = 'run_reply'")
+        sqlx::query_scalar("SELECT COUNT(*) FROM space_entities WHERE kind = 'run_steer'")
             .fetch_one(&mut connection)
             .await
             .unwrap();
     assert_eq!(other_kind, 500, "another kind is untouched");
     let decoys: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM space_entities \
-         WHERE kind = 'run_step' AND entity_id LIKE '[\"other-%'",
+         WHERE kind = 'run_reply' AND entity_id LIKE '[\"other-%'",
     )
     .fetch_one(&mut connection)
     .await
@@ -1556,27 +1501,52 @@ fn subagent_answers_reuse_the_unique_run_answer_identity() {
 #[test]
 fn materializer_retains_only_pending_or_active_referenced_cards() {
     let run = run(Id::new());
-    let card = approval(Id::new(), run.id);
+    let question_id = Id::new();
+    let card = crate::state::QuestionView {
+        question: question_id,
+        message: Id::new(),
+        run: run.id,
+        chat: run.chat,
+        bot: run.bot,
+        acting: run.acting,
+        step: 1,
+        index: 0,
+        call: "call-q".to_owned(),
+        input: neha::record::QuestionInput {
+            text: "Continue?".to_owned(),
+            options: None,
+            detail: None,
+        },
+        decision: None,
+        answer: None,
+        expired: false,
+        closed: false,
+        expires_at: None,
+        seq: seq(1),
+    };
     let mut base = State::default();
     let mut active = run.clone();
     active.status = RunStatus::Waiting;
-    active.approval = Some(card.approval);
+    active.question = Some(question_id);
     base.runs.insert(run.id, active);
-    base.approvals.push(card.clone());
+    base.questions.insert(question_id, card.clone());
 
     let mut overlay = OverlayState::new(&base, ReadSet::all());
     overlay.begin_event(seq(10));
     run_mut(&mut overlay, run.id).status = RunStatus::Succeeded;
-    run_mut(&mut overlay, run.id).approval = None;
-    overlay.approval_mut(&card.approval).unwrap().handoff = true;
+    run_mut(&mut overlay, run.id).question = None;
+    let crate::state::Lookup::Loaded(question) = overlay.question_mut(&question_id) else {
+        panic!("question must be loaded");
+    };
+    question.expires_at = Some(Timestamp::UNIX_EPOCH);
     overlay.commit_event();
     let mutations =
         EntityMaterializer::mutations(&overlay.clone().into_delta(), &base, &[]).unwrap();
     assert!(matches!(
         find(
             &mutations,
-            EntityKindName::Approval,
-            &card.approval.to_string()
+            EntityKindName::Question,
+            &question_id.to_string()
         )
         .change,
         EntityChange::Upsert { .. }
@@ -1585,12 +1555,15 @@ fn materializer_retains_only_pending_or_active_referenced_cards() {
     let mut overlay = OverlayState::new(&base, ReadSet::all());
     overlay.begin_event(seq(11));
     run_mut(&mut overlay, run.id).status = RunStatus::Succeeded;
-    run_mut(&mut overlay, run.id).approval = None;
-    overlay.approval_mut(&card.approval).unwrap().decided = Some(true);
+    run_mut(&mut overlay, run.id).question = None;
+    let crate::state::Lookup::Loaded(question) = overlay.question_mut(&question_id) else {
+        panic!("question must be loaded");
+    };
+    question.closed = true;
     overlay.commit_event();
     let mutations = EntityMaterializer::mutations(&overlay.into_delta(), &base, &[]).unwrap();
     assert!(matches!(
-        find(&mutations, EntityKindName::Approval, &card.approval.to_string()).change,
+        find(&mutations, EntityKindName::Question, &question_id.to_string()).change,
         EntityChange::Delete { updated_seq } if updated_seq == seq(11)
     ));
 }
@@ -1660,9 +1633,11 @@ fn materializer_rejects_duplicate_ids_and_keeps_group_history() {
         mutation.kind == EntityKindName::Group
             && matches!(mutation.change, EntityChange::Delete { .. })
     }));
-    assert!(!mutations.iter().any(|mutation| {
-        mutation.kind == EntityKindName::Task || mutation.kind == EntityKindName::ActiveRun
-    }));
+    assert!(
+        !mutations
+            .iter()
+            .any(|mutation| mutation.kind == EntityKindName::ActiveRun)
+    );
 }
 
 #[test]
@@ -1754,742 +1729,4 @@ fn batched_and_incremental_plans_converge_to_the_same_entity_rows() {
         plan.apply(previous, &mut state, &mut wakeup).unwrap();
     }
     assert_eq!(batch_rows, incremental);
-}
-
-#[test]
-fn incremental_action_finished_and_run_step_emit_only_dirty_children_with_full_rebuild_parity() {
-    let owner = Id::new();
-    let computer = Id::new();
-    let bot = Id::new();
-    let chat = Id::new();
-    let message = Id::new();
-    let run_id = Id::new();
-
-    let make_event = |kind, author, acting: Option<Id>, data, at_seq: i64| Event {
-        seq: seq(at_seq),
-        kind,
-        version: KIND_VERSION,
-        at: Timestamp::UNIX_EPOCH,
-        author,
-        acting,
-        command: Some(Id::new()),
-        data,
-    };
-
-    let mut events = vec![
-        make_event(
-            EventKind::UserJoined,
-            Author::User(owner),
-            None,
-            json!({"display_name":"Owner","is_admin":true}),
-            1,
-        ),
-        make_event(
-            EventKind::ComputerCreated,
-            Author::User(owner),
-            None,
-            json!({"computer":computer,"owner":owner,"kind":"local","workspace":"/tmp"}),
-            2,
-        ),
-        make_event(
-            EventKind::BotCreated,
-            Author::User(owner),
-            None,
-            json!({"bot":bot,"owner":owner,"name":"Bot","computer":computer,"chat":chat}),
-            3,
-        ),
-        make_event(
-            EventKind::ChatCreated,
-            Author::User(owner),
-            None,
-            json!({"chat":chat,"owner":owner,"bot":bot}),
-            4,
-        ),
-        make_event(
-            EventKind::MessageAdded,
-            Author::User(owner),
-            None,
-            json!({"message":message,"chat":chat,"text":"work"}),
-            5,
-        ),
-        make_event(
-            EventKind::RunQueued,
-            Author::Bot(bot),
-            Some(owner),
-            json!({"run":run_id,"chat":chat,"bot":bot,"command":run_id,"message":message}),
-            6,
-        ),
-        make_event(
-            EventKind::RunStarted,
-            Author::Bot(bot),
-            Some(owner),
-            json!({"run":run_id,"chat":chat,"bot":bot,"command":run_id,"message":message}),
-            7,
-        ),
-    ];
-
-    let mut next_seq = 8_i64;
-    for index in 0..20_u32 {
-        let action_id = Id::new();
-        let step = (index / 10) + 1;
-        events.push(make_event(
-            EventKind::ActionStarted,
-            Author::Bot(bot),
-            Some(owner),
-            json!({
-                "run": run_id,
-                "action": action_id,
-                "step": step,
-                "tool": "shell",
-                "arguments": {"command": format!("echo {index}")},
-            }),
-            next_seq,
-        ));
-        next_seq += 1;
-        events.push(make_event(
-            EventKind::ActionFinished,
-            Author::Bot(bot),
-            Some(owner),
-            json!({
-                "run": run_id,
-                "action": action_id,
-                "step": step,
-                "tool": "shell",
-                "status": "succeeded",
-                "output": format!("out {index}"),
-            }),
-            next_seq,
-        ));
-        next_seq += 1;
-        if index == 9 || index == 19 {
-            events.push(make_event(
-                EventKind::RunStep,
-                Author::Bot(bot),
-                Some(owner),
-                json!({"run": run_id, "step": step, "tool_calls": 10}),
-                next_seq,
-            ));
-            next_seq += 1;
-        }
-    }
-
-    // Add a 21st action + finish + step 3 to measure dirty mutation counts.
-    let action_21 = Id::new();
-    let start_21_seq = next_seq;
-    events.push(make_event(
-        EventKind::ActionStarted,
-        Author::Bot(bot),
-        Some(owner),
-        json!({
-            "run": run_id,
-            "action": action_21,
-            "step": 3,
-            "tool": "shell",
-            "arguments": {"command": "echo 20"},
-        }),
-        next_seq,
-    ));
-    next_seq += 1;
-    let finish_21_seq = next_seq;
-    events.push(make_event(
-        EventKind::ActionFinished,
-        Author::Bot(bot),
-        Some(owner),
-        json!({
-            "run": run_id,
-            "action": action_21,
-            "step": 3,
-            "tool": "shell",
-            "status": "succeeded",
-            "output": "out 20",
-        }),
-        next_seq,
-    ));
-    next_seq += 1;
-    let step_3_seq = next_seq;
-    events.push(make_event(
-        EventKind::RunStep,
-        Author::Bot(bot),
-        Some(owner),
-        json!({"run": run_id, "step": 3, "tool_calls": 1}),
-        next_seq,
-    ));
-
-    let rows = |mutations: &[EntityMutation]| {
-        mutations
-            .iter()
-            .filter_map(|mutation| match &mutation.change {
-                EntityChange::Upsert {
-                    data_json,
-                    updated_seq,
-                } => Some((
-                    (mutation.kind, mutation.entity_id.clone()),
-                    (mutation.dto_version, data_json.clone(), *updated_seq),
-                )),
-                EntityChange::Delete { .. }
-                | EntityChange::DeleteRunChildren { .. }
-                | EntityChange::DeleteRunScope { .. } => None,
-            })
-            .collect::<std::collections::BTreeMap<_, _>>()
-    };
-
-    let base = State::default();
-    let wakeup = WakeupState::from_state(&base).unwrap();
-    let full_batch = CommitPlan::build(
-        &base,
-        Seq::ZERO,
-        events.clone(),
-        &wakeup,
-        Timestamp::UNIX_EPOCH,
-    )
-    .unwrap();
-    let full_rows = rows(full_batch.entity_mutations());
-
-    let mut state = base;
-    let mut wakeup = wakeup;
-    let mut cursor = Seq::ZERO;
-    let mut incremental = std::collections::BTreeMap::new();
-    for ev in events {
-        let plan = CommitPlan::build(
-            &state,
-            cursor,
-            vec![ev.clone()],
-            &wakeup,
-            Timestamp::UNIX_EPOCH,
-        )
-        .unwrap();
-        let action_upserts = plan
-            .entity_mutations()
-            .iter()
-            .filter(|m| m.kind == EntityKindName::RunAction)
-            .count();
-        let step_upserts = plan
-            .entity_mutations()
-            .iter()
-            .filter(|m| m.kind == EntityKindName::RunStep)
-            .count();
-        if ev.seq == seq(start_21_seq) {
-            assert_eq!(action_upserts, 1, "ActionStarted emits only the new action");
-            assert_eq!(step_upserts, 0, "ActionStarted emits no unchanged steps");
-        } else if ev.seq == seq(finish_21_seq) {
-            assert_eq!(
-                action_upserts, 1,
-                "ActionFinished on a Run with 20 prior actions emits 1 RunAction upsert, not 21"
-            );
-            assert_eq!(step_upserts, 0, "ActionFinished emits no unchanged steps");
-        } else if ev.seq == seq(step_3_seq) {
-            assert_eq!(step_upserts, 1, "RunStep emits only the new step");
-            assert_eq!(action_upserts, 0, "RunStep emits no unchanged actions");
-        }
-        incremental.extend(rows(plan.entity_mutations()));
-        let previous = cursor;
-        cursor = ev.seq;
-        plan.apply(previous, &mut state, &mut wakeup).unwrap();
-    }
-    assert_eq!(
-        incremental, full_rows,
-        "incremental dirty child materialization matches full-rebuild parity including updated_seq"
-    );
-}
-
-fn apply_entity_mutations(
-    table: &mut std::collections::BTreeMap<(EntityKindName, String), (u16, String, Seq)>,
-    mutations: &[EntityMutation],
-) {
-    for mutation in mutations {
-        match &mutation.change {
-            EntityChange::Upsert {
-                data_json,
-                updated_seq,
-            } => {
-                table.insert(
-                    (mutation.kind, mutation.entity_id.clone()),
-                    (mutation.dto_version, data_json.clone(), *updated_seq),
-                );
-            }
-            EntityChange::Delete { .. } => {
-                table.remove(&(mutation.kind, mutation.entity_id.clone()));
-            }
-            EntityChange::DeleteRunChildren {
-                run, action_ids, ..
-            } => {
-                let prefix = format!("[{:?},", run.to_string());
-                table.retain(|(kind, entity_id), _| {
-                    if matches!(
-                        kind,
-                        EntityKindName::RunStep
-                            | EntityKindName::RunReply
-                            | EntityKindName::RunSteer
-                            | EntityKindName::RunAnswer
-                            | EntityKindName::ReplySeq
-                            | EntityKindName::WaitSkip
-                    ) && entity_id.starts_with(&prefix)
-                    {
-                        return false;
-                    }
-                    if *kind == EntityKindName::RunAction
-                        && action_ids.iter().any(|id| id.to_string() == *entity_id)
-                    {
-                        return false;
-                    }
-                    true
-                });
-            }
-            EntityChange::DeleteRunScope { .. } => {
-                panic!("unexpected DeleteRunScope in active-run child test");
-            }
-        }
-    }
-}
-
-#[test]
-fn duplicate_step_index_retains_latest_step_across_later_run_mutations_with_rebuild_parity() {
-    let owner = Id::new();
-    let computer = Id::new();
-    let bot = Id::new();
-    let chat = Id::new();
-    let message = Id::new();
-    let run_id = Id::new();
-    let action_id = Id::new();
-
-    let make_event = |kind, author, acting: Option<Id>, data, at_seq: i64| Event {
-        seq: seq(at_seq),
-        kind,
-        version: KIND_VERSION,
-        at: Timestamp::UNIX_EPOCH,
-        author,
-        acting,
-        command: Some(Id::new()),
-        data,
-    };
-
-    let events = vec![
-        make_event(
-            EventKind::UserJoined,
-            Author::User(owner),
-            None,
-            json!({"display_name":"Owner","is_admin":true}),
-            1,
-        ),
-        make_event(
-            EventKind::ComputerCreated,
-            Author::User(owner),
-            None,
-            json!({"computer":computer,"owner":owner,"kind":"local","workspace":"/tmp"}),
-            2,
-        ),
-        make_event(
-            EventKind::BotCreated,
-            Author::User(owner),
-            None,
-            json!({"bot":bot,"owner":owner,"name":"Bot","computer":computer,"chat":chat}),
-            3,
-        ),
-        make_event(
-            EventKind::ChatCreated,
-            Author::User(owner),
-            None,
-            json!({"chat":chat,"owner":owner,"bot":bot}),
-            4,
-        ),
-        make_event(
-            EventKind::MessageAdded,
-            Author::User(owner),
-            None,
-            json!({"message":message,"chat":chat,"text":"work"}),
-            5,
-        ),
-        make_event(
-            EventKind::RunQueued,
-            Author::Bot(bot),
-            Some(owner),
-            json!({"run":run_id,"chat":chat,"bot":bot,"command":run_id,"message":message}),
-            6,
-        ),
-        make_event(
-            EventKind::RunStarted,
-            Author::Bot(bot),
-            Some(owner),
-            json!({"run":run_id,"chat":chat,"bot":bot,"command":run_id,"message":message}),
-            7,
-        ),
-        // Two RunStep events sharing step.index = 1 (older tool_calls=2, newer tool_calls=5).
-        make_event(
-            EventKind::RunStep,
-            Author::Bot(bot),
-            Some(owner),
-            json!({"run": run_id, "step": 1, "tool_calls": 2}),
-            8,
-        ),
-        make_event(
-            EventKind::RunStep,
-            Author::Bot(bot),
-            Some(owner),
-            json!({"run": run_id, "step": 1, "tool_calls": 5}),
-            9,
-        ),
-        // Follow-up Run mutation must NOT revert step 1 back to the earlier duplicate.
-        make_event(
-            EventKind::ActionStarted,
-            Author::Bot(bot),
-            Some(owner),
-            json!({
-                "run": run_id,
-                "action": action_id,
-                "step": 2,
-                "tool": "shell",
-                "arguments": {"command": "echo hi"},
-            }),
-            10,
-        ),
-        make_event(
-            EventKind::RunStep,
-            Author::Bot(bot),
-            Some(owner),
-            json!({"run": run_id, "step": 2, "tool_calls": 1}),
-            11,
-        ),
-    ];
-
-    let base = State::default();
-    let wakeup = WakeupState::from_state(&base).unwrap();
-    let full_batch = CommitPlan::build(
-        &base,
-        Seq::ZERO,
-        events.clone(),
-        &wakeup,
-        Timestamp::UNIX_EPOCH,
-    )
-    .unwrap();
-    let mut full_rows = std::collections::BTreeMap::new();
-    apply_entity_mutations(&mut full_rows, full_batch.entity_mutations());
-
-    let mut state = base;
-    let mut wakeup = wakeup;
-    let mut cursor = Seq::ZERO;
-    let mut incremental = std::collections::BTreeMap::new();
-    for ev in events {
-        let plan = CommitPlan::build(
-            &state,
-            cursor,
-            vec![ev.clone()],
-            &wakeup,
-            Timestamp::UNIX_EPOCH,
-        )
-        .unwrap();
-        let step_upserts = plan
-            .entity_mutations()
-            .iter()
-            .filter(|m| m.kind == EntityKindName::RunStep)
-            .count();
-        if ev.seq == seq(9) {
-            assert_eq!(
-                step_upserts, 1,
-                "duplicate step index emits only latest step"
-            );
-        } else if ev.seq == seq(10) {
-            assert_eq!(
-                step_upserts, 0,
-                "later Run mutation must not re-emit or revert duplicate step.index"
-            );
-        }
-        apply_entity_mutations(&mut incremental, plan.entity_mutations());
-        let previous = cursor;
-        cursor = ev.seq;
-        plan.apply(previous, &mut state, &mut wakeup).unwrap();
-    }
-
-    let step_1_key = (
-        EntityKindName::RunStep,
-        tuple_json(&[json!(run_id), json!(1)]),
-    );
-    let (_, step_1_json, step_1_seq) = incremental
-        .get(&step_1_key)
-        .expect("step 1 must remain present");
-    let step_1: serde_json::Value = serde_json::from_str(step_1_json).unwrap();
-    assert_eq!(step_1["tool_calls"], 5, "step 1 must retain latest value");
-    assert_eq!(*step_1_seq, seq(9));
-    assert_eq!(
-        incremental, full_rows,
-        "duplicate step index matches full-rebuild parity including updated_seq"
-    );
-}
-
-#[test]
-fn late_terminal_revival_re_emits_all_run_steps_and_actions_with_rebuild_parity() {
-    let owner = Id::new();
-    let computer = Id::new();
-    let bot = Id::new();
-    let chat = Id::new();
-    let message = Id::new();
-    let run_id = Id::new();
-    let action_1 = Id::new();
-    let action_2 = Id::new();
-    let action_3 = Id::new();
-    let approval_id = Id::new();
-
-    let make_event = |kind, author, acting: Option<Id>, data, at_seq: i64| Event {
-        seq: seq(at_seq),
-        kind,
-        version: KIND_VERSION,
-        at: Timestamp::UNIX_EPOCH,
-        author,
-        acting,
-        command: Some(Id::new()),
-        data,
-    };
-
-    let events = vec![
-        make_event(
-            EventKind::UserJoined,
-            Author::User(owner),
-            None,
-            json!({"display_name":"Owner","is_admin":true}),
-            1,
-        ),
-        make_event(
-            EventKind::ComputerCreated,
-            Author::User(owner),
-            None,
-            json!({"computer":computer,"owner":owner,"kind":"local","workspace":"/tmp"}),
-            2,
-        ),
-        make_event(
-            EventKind::BotCreated,
-            Author::User(owner),
-            None,
-            json!({"bot":bot,"owner":owner,"name":"Bot","computer":computer,"chat":chat}),
-            3,
-        ),
-        make_event(
-            EventKind::ChatCreated,
-            Author::User(owner),
-            None,
-            json!({"chat":chat,"owner":owner,"bot":bot}),
-            4,
-        ),
-        make_event(
-            EventKind::MessageAdded,
-            Author::User(owner),
-            None,
-            json!({"message":message,"chat":chat,"text":"work"}),
-            5,
-        ),
-        make_event(
-            EventKind::RunQueued,
-            Author::Bot(bot),
-            Some(owner),
-            json!({"run":run_id,"chat":chat,"bot":bot,"command":run_id,"message":message}),
-            6,
-        ),
-        make_event(
-            EventKind::RunStarted,
-            Author::Bot(bot),
-            Some(owner),
-            json!({"run":run_id,"chat":chat,"bot":bot,"command":run_id,"message":message}),
-            7,
-        ),
-        make_event(
-            EventKind::ActionStarted,
-            Author::Bot(bot),
-            Some(owner),
-            json!({
-                "run": run_id,
-                "action": action_1,
-                "step": 1,
-                "tool": "shell",
-                "arguments": {"command": "echo 1"},
-            }),
-            8,
-        ),
-        make_event(
-            EventKind::ActionFinished,
-            Author::Bot(bot),
-            Some(owner),
-            json!({
-                "run": run_id,
-                "action": action_1,
-                "step": 1,
-                "tool": "shell",
-                "status": "succeeded",
-                "output": "1",
-            }),
-            9,
-        ),
-        make_event(
-            EventKind::RunStep,
-            Author::Bot(bot),
-            Some(owner),
-            json!({"run": run_id, "step": 1, "tool_calls": 1}),
-            10,
-        ),
-        make_event(
-            EventKind::ActionStarted,
-            Author::Bot(bot),
-            Some(owner),
-            json!({
-                "run": run_id,
-                "action": action_2,
-                "step": 2,
-                "tool": "shell",
-                "arguments": {"command": "echo 2"},
-            }),
-            11,
-        ),
-        make_event(
-            EventKind::ActionFinished,
-            Author::Bot(bot),
-            Some(owner),
-            json!({
-                "run": run_id,
-                "action": action_2,
-                "step": 2,
-                "tool": "shell",
-                "status": "succeeded",
-                "output": "2",
-            }),
-            12,
-        ),
-        make_event(
-            EventKind::RunStep,
-            Author::Bot(bot),
-            Some(owner),
-            json!({"run": run_id, "step": 2, "tool_calls": 1}),
-            13,
-        ),
-        make_event(
-            EventKind::ApprovalRequested,
-            Author::Bot(bot),
-            Some(owner),
-            json!({
-                "approval": approval_id,
-                "run": run_id,
-                "bot": bot,
-                "computer": computer,
-                "chat": chat,
-                "acting": owner,
-                "action": Id::new(),
-                "index": 0,
-                "step": 3,
-                "call": "call-1",
-                "tool": "shell",
-                "arguments": {"command": "true"},
-                "summary": "shell: true",
-                "reason": "rule",
-                "rule": null,
-                "lasting_scope": null,
-                "cautions": ["not_undoable"],
-            }),
-            14,
-        ),
-        // Terminal finish cascades away ActiveRun and all RunStep/RunAction rows.
-        make_event(
-            EventKind::RunFinished,
-            Author::Bot(bot),
-            Some(owner),
-            json!({"run": run_id, "status": "cancelled"}),
-            15,
-        ),
-        // Late ApprovalDecided(allow=true) revives the terminal Run to Running.
-        make_event(
-            EventKind::ApprovalDecided,
-            Author::User(owner),
-            Some(owner),
-            json!({
-                "approval": approval_id,
-                "run": run_id,
-                "allow": true,
-                "lasting": false,
-                "user": owner,
-            }),
-            16,
-        ),
-        // A follow-up action after revival again diffs incrementally (1 action, 0 steps).
-        make_event(
-            EventKind::ActionStarted,
-            Author::Bot(bot),
-            Some(owner),
-            json!({
-                "run": run_id,
-                "action": action_3,
-                "step": 3,
-                "tool": "shell",
-                "arguments": {"command": "echo 3"},
-            }),
-            17,
-        ),
-    ];
-
-    let base = State::default();
-    let wakeup = WakeupState::from_state(&base).unwrap();
-    let full_batch = CommitPlan::build(
-        &base,
-        Seq::ZERO,
-        events.clone(),
-        &wakeup,
-        Timestamp::UNIX_EPOCH,
-    )
-    .unwrap();
-    let mut full_rows = std::collections::BTreeMap::new();
-    apply_entity_mutations(&mut full_rows, full_batch.entity_mutations());
-
-    let mut state = base;
-    let mut wakeup = wakeup;
-    let mut cursor = Seq::ZERO;
-    let mut incremental = std::collections::BTreeMap::new();
-    for ev in events {
-        let plan = CommitPlan::build(
-            &state,
-            cursor,
-            vec![ev.clone()],
-            &wakeup,
-            Timestamp::UNIX_EPOCH,
-        )
-        .unwrap();
-        let step_upserts = plan
-            .entity_mutations()
-            .iter()
-            .filter(|m| {
-                m.kind == EntityKindName::RunStep && matches!(m.change, EntityChange::Upsert { .. })
-            })
-            .count();
-        let action_upserts = plan
-            .entity_mutations()
-            .iter()
-            .filter(|m| {
-                m.kind == EntityKindName::RunAction
-                    && matches!(m.change, EntityChange::Upsert { .. })
-            })
-            .count();
-        apply_entity_mutations(&mut incremental, plan.entity_mutations());
-        if ev.seq == seq(15) {
-            assert!(
-                !incremental.keys().any(|(kind, _)| matches!(
-                    kind,
-                    EntityKindName::RunStep | EntityKindName::RunAction
-                )),
-                "RunFinished must cascade away all RunStep and RunAction rows"
-            );
-        } else if ev.seq == seq(16) {
-            assert_eq!(step_upserts, 2, "revival must re-emit every prior RunStep");
-            assert_eq!(
-                action_upserts, 2,
-                "revival must re-emit every prior RunAction"
-            );
-        } else if ev.seq == seq(17) {
-            assert_eq!(step_upserts, 0, "post-revival ActionStarted emits 0 steps");
-            assert_eq!(
-                action_upserts, 1,
-                "post-revival ActionStarted emits only the new action"
-            );
-        }
-        let previous = cursor;
-        cursor = ev.seq;
-        plan.apply(previous, &mut state, &mut wakeup).unwrap();
-    }
-
-    assert_eq!(
-        incremental, full_rows,
-        "late terminal revival matches full-rebuild parity including updated_seq"
-    );
 }

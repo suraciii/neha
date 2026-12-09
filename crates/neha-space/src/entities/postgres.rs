@@ -31,13 +31,8 @@ pub(crate) async fn write_entities(
         }
     }
     for mutation in mutations {
-        if let EntityChange::DeleteRunChildren {
-            run,
-            action_ids,
-            updated_seq,
-        } = &mutation.change
-        {
-            delete_run_children(transaction, space_id, *run, action_ids, *updated_seq).await?;
+        if let EntityChange::DeleteRunChildren { run, updated_seq } = &mutation.change {
+            delete_run_children(transaction, space_id, *run, *updated_seq).await?;
         }
     }
     let deletes = mutations
@@ -118,12 +113,11 @@ async fn delete_run_children(
     transaction: &mut PgConnection,
     space_id: Id,
     run: Id,
-    action_ids: &[Id],
     _updated_seq: Seq,
 ) -> Result<(), StoreError> {
     // Bound prefix ranges need custom planning to keep the C-collation
     // expression index in the plan on every supported PostgreSQL version.
-    // This is transaction-local and costs six small plans per RunFinished.
+    // This is transaction-local and costs five small plans per RunFinished.
     space_raw_query(space_id, "SET LOCAL plan_cache_mode = force_custom_plan")
         .execute(&mut *transaction)
         .await?;
@@ -137,18 +131,6 @@ async fn delete_run_children(
             .bind(&upper)
             .execute(&mut *transaction)
             .await?;
-    }
-    for chunk in action_ids.chunks(MAX_BATCH_ROWS) {
-        let actions = chunk.iter().map(Id::to_string).collect::<Vec<_>>();
-        space_raw_query(
-            space_id,
-            "DELETE FROM space_entities WHERE space_id = $1 AND kind = 'run_action' \
-             AND entity_id = ANY($2)",
-        )
-        .bind(*space_id.as_uuid())
-        .bind(actions)
-        .execute(&mut *transaction)
-        .await?;
     }
     Ok(())
 }
@@ -216,18 +198,6 @@ async fn delete_run_scope(
                 .execute(&mut *transaction)
                 .await?;
         }
-    }
-    for chunk in runs.chunks(MAX_BATCH_ROWS) {
-        space_raw_query(
-            space_id,
-            "DELETE FROM space_entities WHERE space_id = $1 AND kind = 'run_action' \
-             AND entity_id IN \
-             (SELECT action_id FROM proj_run_actions WHERE space_id = $1 AND run_id = ANY($2))",
-        )
-        .bind(*space_id.as_uuid())
-        .bind(chunk.to_vec())
-        .execute(&mut *transaction)
-        .await?;
     }
     Ok(())
 }

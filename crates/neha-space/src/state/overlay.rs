@@ -679,6 +679,17 @@ where
         self.source_get(key).map_or(Lookup::Absent, Lookup::Loaded)
     }
 
+    /// Reads one resident entry from the overlay or base map without checking
+    /// `read_set`. Callers use this only for Hot-resident subsets (such as
+    /// active Runs) whose absent entries cannot satisfy an active-state check.
+    pub(crate) fn get_resident(&self, key: &K) -> Option<&V> {
+        match self.changes.get(key) {
+            Some(Change::Upsert(touch)) => Some(&touch.value),
+            Some(Change::Delete { .. }) => None,
+            None => self.base.get(key),
+        }
+    }
+
     pub(crate) fn get_mut(&mut self, key: &K, read_set: &ReadSet, seq: Seq) -> Lookup<&mut V, H> {
         if !self.changes.contains_key(key) {
             if !read_set.contains::<H>(key) {

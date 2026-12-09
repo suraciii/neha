@@ -21,14 +21,14 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 use sqlx::Row;
 
-use crate::entities::{ActionDto, ENTITY_DTO_VERSION, EntityKindName};
+use crate::entities::{ActionDto, ENTITY_DTO_VERSION, EntityKindName, StepDto};
 use crate::model::Usage;
 use crate::projection::{
     ActionRow, CompactionRow, FileRow, MessageRow, PageRow, RunRow, TaskRow, ThreadRow,
 };
 use crate::state::{
     ActionView, BotUsage, ChatStatus, CompactionView, FileView, HistoryKey, MessageView, RunView,
-    StandingWorkFireView, State, TaskView, ThreadView,
+    StandingWorkFireView, State, StepView, TaskView, ThreadView,
 };
 
 use super::{StoreError, StoredRunMetadata, thinking_level_from_text};
@@ -314,45 +314,22 @@ impl HistorySnapshot {
 /// alongside an entities-hydrated Hot [`crate::state::State`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct WakeupHydrationRequest {
-    /// Standing Work IDs whose firing history may affect `WakeupState` (active
-    /// non-done works and one-time schedules).
+    /// Active non-done Standing Work IDs whose firing history may affect
+    /// `WakeupState`.
     pub(crate) work_ids: Vec<Id>,
-    /// Terminal Run IDs referenced by pending Approvals or Vault requests not
-    /// already present in active Hot `runs`.
-    pub(crate) revivable_run_ids: Vec<Id>,
 }
 
 impl WakeupHydrationRequest {
     /// Computes the exact bounded projection reads needed to hydrate
     /// `WakeupState` from a Hot-only `State`.
     pub(crate) fn from_hot_state(state: &crate::state::State) -> Self {
-        let mut work_ids = Vec::new();
-        for (id, work) in &state.standing_work {
-            let one_time = matches!(
-                &work.trigger,
-                neha::record::StandingTrigger::Schedule(schedule) if schedule.at.is_some()
-            );
-            if !work.done || one_time {
-                work_ids.push(*id);
-            }
-        }
-        let mut revivable_run_ids = Vec::new();
-        for approval in &state.approvals {
-            if approval.decided.is_none()
-                && !approval.expired
-                && !state.runs.contains_key(&approval.run)
-            {
-                revivable_run_ids.push(approval.run);
-            }
-        }
-        for request in state.vault_requests.values() {
-            if request.pending() && !state.runs.contains_key(&request.run) {
-                revivable_run_ids.push(request.run);
-            }
-        }
+        let work_ids = state
+            .standing_work
+            .iter()
+            .filter_map(|(id, work)| (!work.done).then_some(*id))
+            .collect();
         Self {
             work_ids: sorted_unique_ids(work_ids),
-            revivable_run_ids: sorted_unique_ids(revivable_run_ids),
         }
     }
 }
@@ -371,9 +348,8 @@ pub(crate) struct WakeupQuietRun {
 /// Bounded projection rows used by [`crate::state::WakeupState::from_hot_and_projections`].
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct WakeupHydration {
-    pub(crate) standing_firings: HashMap<Id, Vec<(Timestamp, neha::record::StandingOutcome)>>,
+    pub(crate) standing_firings: HashMap<Id, Vec<Timestamp>>,
     pub(crate) quiet_runs: Vec<WakeupQuietRun>,
-    pub(crate) revivable_terminal_runs: HashMap<Id, RunView>,
 }
 /// Point-read steer Messages and their Conversation-scoped File rows.
 #[derive(Clone, Debug, Default)]
@@ -3120,8 +3096,14 @@ impl RunRow {
             once_grant: None,
             computer: optional_id(self.computer_id)?,
             access: optional_json(self.access_json)?,
-            steps: json(&self.steps_json)?,
-            actions: json(&self.actions_json)?,
+            steps: json::<Vec<StepDto>>(&self.steps_json)?
+                .into_iter()
+                .map(StepView::from)
+                .collect(),
+            actions: json::<Vec<ActionDto>>(&self.actions_json)?
+                .into_iter()
+                .map(ActionView::from)
+                .collect(),
             plan: json(&self.plan_json)?,
             waiting: optional_json(self.waiting_json)?,
         })

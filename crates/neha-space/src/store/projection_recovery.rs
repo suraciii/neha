@@ -113,11 +113,8 @@ struct ParityIds {
     subagent: Id,
     screenshot_run: Id,
     cascade_run: Id,
-    cascade_action: Id,
     member_run: Id,
-    member_action: Id,
     foreign_run: Id,
-    foreign_action: Id,
     root: Id,
     vault: [Id; 3],
     replacement_vault: Id,
@@ -247,11 +244,8 @@ fn parity_corpus() -> (Vec<Vec<EventDraft>>, ParityIds) {
         subagent,
         screenshot_run,
         cascade_run,
-        cascade_action,
         member_run,
-        member_action,
         foreign_run,
-        foreign_action,
         root,
         vault,
         replacement_vault,
@@ -973,11 +967,7 @@ async fn sqlite_run_scope_cascades_match_a_rebuild_and_leave_no_orphans() {
     let (directory, _home, record, projected) = sqlite_fixture().await;
     let ids = append_parity_corpus(&projected).await;
     let pool = sqlite_pool(&directory).await;
-    for (run, action) in [
-        (ids.cascade_run, ids.cascade_action),
-        (ids.member_run, ids.member_action),
-        (ids.foreign_run, ids.foreign_action),
-    ] {
+    for run in [ids.cascade_run, ids.member_run, ids.foreign_run] {
         let runs: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM proj_runs WHERE run_id = ?")
             .bind(run.to_string())
             .fetch_one(&pool)
@@ -992,20 +982,16 @@ async fn sqlite_run_scope_cascades_match_a_rebuild_and_leave_no_orphans() {
                 .unwrap();
         assert_eq!(actions, 0, "a scoped cascade leaves no action row");
         let entities: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM space_entities \
-             WHERE (kind = 'active_run' AND entity_id = ?) \
-                OR (kind = 'run_action' AND entity_id = ?)",
+            "SELECT COUNT(*) FROM space_entities WHERE kind = 'active_run' AND entity_id = ?",
         )
         .bind(run.to_string())
-        .bind(action.to_string())
         .fetch_one(&pool)
         .await
         .unwrap();
         assert_eq!(entities, 0, "a scoped cascade leaves no run entity");
         let children: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM space_entities \
-             WHERE kind IN \
-               ('run_step','run_reply','run_steer','run_answer','reply_seq','wait_skip') \
+             WHERE kind IN ('run_reply','run_steer','run_answer','reply_seq','wait_skip') \
                AND entity_id LIKE ?",
         )
         .bind(format!("[\"{run}\",%"))
@@ -1394,11 +1380,7 @@ async fn sqlite_old_writer_manifest_two_cannot_be_resigned_without_rebuild() {
 async fn assert_postgres_run_scope_rows_are_gone(pool: &sqlx::PgPool, space: Id, ids: &ParityIds) {
     use crate::postgres::space_raw_query_scalar;
 
-    for (run, action) in [
-        (ids.cascade_run, ids.cascade_action),
-        (ids.member_run, ids.member_action),
-        (ids.foreign_run, ids.foreign_action),
-    ] {
+    for run in [ids.cascade_run, ids.member_run, ids.foreign_run] {
         let runs: i64 = space_raw_query_scalar(
             space,
             "SELECT COUNT(*) FROM proj_runs WHERE space_id = $1 AND run_id = $2",
@@ -1421,15 +1403,11 @@ async fn assert_postgres_run_scope_rows_are_gone(pool: &sqlx::PgPool, space: Id,
         assert_eq!(actions, 0, "a scoped cascade leaves no action row");
         let entities: i64 = space_raw_query_scalar(
             space,
-            "SELECT \
-               (SELECT COUNT(*) FROM space_entities \
-                WHERE space_id = $1 AND kind = 'active_run' AND entity_id = $2) + \
-               (SELECT COUNT(*) FROM space_entities \
-                WHERE space_id = $1 AND kind = 'run_action' AND entity_id = $3)",
+            "SELECT COUNT(*) FROM space_entities \
+             WHERE space_id = $1 AND kind = 'active_run' AND entity_id = $2",
         )
         .bind(*space.as_uuid())
         .bind(run.to_string())
-        .bind(action.to_string())
         .fetch_one(pool)
         .await
         .unwrap();
@@ -1442,7 +1420,6 @@ async fn assert_postgres_run_scope_rows_are_gone(pool: &sqlx::PgPool, space: Id,
         .bind(*space.as_uuid())
         .bind(
             [
-                "run_step",
                 "run_reply",
                 "run_steer",
                 "run_answer",
@@ -2367,10 +2344,10 @@ async fn sqlite_marker_trust_repairs_missing_stale_ahead_corrupt_and_bad_dto() {
                 sqlx::query(
                     "INSERT INTO space_entities \
                      (kind, entity_id, dto_version, data_json, updated_seq) \
-                     VALUES ('run_step', ?, 1, ?, 4)",
+                     VALUES ('run_reply', ?, 1, ?, 4)",
                 )
                 .bind(json!([run, 0]).to_string())
-                .bind(json!({"entity":"run_step","run":run,"index":0}).to_string())
+                .bind(json!({"entity":"run_reply","run":run,"index":0,"reply":{"text":"orphan","seq":"4","delivered":false}}).to_string())
                 .execute(&pool)
                 .await
                 .unwrap();
@@ -3648,7 +3625,7 @@ async fn append_hot_hydration_edge_cases(projected: &ProjectedStore) -> (Id, Id,
 
     // 2. Finished Run with an answered VaultRequest (must stay resident in
     //    space_entities) and a second finished Run with an unresolved pending
-    //    Approval (exercises `revivable_terminal_runs` in WakeupHydration).
+    //    Approval (stays resident via proj_approvals for late decision revival).
     projected
         .append(AppendRequest::new(
             Id::new(),
@@ -3831,7 +3808,8 @@ async fn sqlite_trusted_reopen_hydrates_hot_control_state_and_wakeup_identically
         crate::projection::ProjectionTrust::Trusted
     );
     let rows = metadata.entities.as_deref().unwrap();
-    let hydrated = crate::entities::hydrate_hot_state(rows).unwrap();
+    let hot = metadata.hot_projections.as_ref().unwrap();
+    let hydrated = crate::entities::hydrate_hot_state(rows, hot).unwrap();
     assert!(hydrated.messages.is_empty());
     assert!(hydrated.files.is_empty());
     assert!(hydrated.pages.is_empty());
@@ -3892,7 +3870,11 @@ async fn sqlite_trusted_reopen_hydrates_hot_control_state_and_wakeup_identically
         metadata.trust(),
         crate::projection::ProjectionTrust::Trusted
     );
-    let after = crate::entities::hydrate_hot_state(metadata.entities.as_deref().unwrap()).unwrap();
+    let after = crate::entities::hydrate_hot_state(
+        metadata.entities.as_deref().unwrap(),
+        metadata.hot_projections.as_ref().unwrap(),
+    )
+    .unwrap();
     assert!(
         !after
             .approvals
@@ -3935,8 +3917,11 @@ async fn postgres_trusted_reopen_hydrates_hot_control_state_and_wakeup_identical
         metadata.trust(),
         crate::projection::ProjectionTrust::Trusted
     );
-    let hydrated =
-        crate::entities::hydrate_hot_state(metadata.entities.as_deref().unwrap()).unwrap();
+    let hydrated = crate::entities::hydrate_hot_state(
+        metadata.entities.as_deref().unwrap(),
+        metadata.hot_projections.as_ref().unwrap(),
+    )
+    .unwrap();
     assert!(hydrated.attended_runs.contains(&active_run));
     assert!(
         hydrated
@@ -4126,4 +4111,525 @@ async fn sqlite_deleted_groups_after_failed_runs_clear_chat_runs_and_pass_truste
     );
     let reopened = ProjectedStore::open(Arc::clone(&record)).await.unwrap();
     close_sqlite(record, reopened).await;
+}
+
+#[tokio::test]
+async fn sqlite_corrupt_hot_projection_tables_trigger_automatic_rebuild() {
+    let (directory, home, record, projected) = sqlite_fixture().await;
+    let owner = Id::new();
+    let bot = Id::new();
+    let computer = Id::new();
+    let chat = Id::new();
+    let group = Id::new();
+    let root_msg = Id::new();
+    let task = Id::new();
+    let page = Id::new();
+    let run_msg = Id::new();
+    let run = Id::new();
+    let action = Id::new();
+    let approval = Id::new();
+
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "hot-proj:setup".to_owned(),
+            vec![
+                EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(owner),
+                    json!({"display_name": "Ada", "is_admin": true}),
+                ),
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(owner),
+                    json!({
+                        "computer": computer,
+                        "owner": owner,
+                        "kind": "hosted",
+                        "workspace": "/tmp/workspace",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(owner),
+                    json!({
+                        "bot": bot,
+                        "owner": owner,
+                        "name": "Helper",
+                        "computer": computer,
+                        "chat": Id::new(),
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::ChatCreated,
+                    Author::User(owner),
+                    json!({"chat": chat, "owner": owner, "bot": bot}),
+                ),
+                EventDraft::new(
+                    EventKind::GroupCreated,
+                    Author::User(owner),
+                    json!({"group": group, "owner": owner, "name": "Team"}),
+                ),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({"message": root_msg, "chat": group, "text": "Task root"}),
+                ),
+                EventDraft::new(
+                    EventKind::TaskCreated,
+                    Author::User(owner),
+                    json!({"task": task, "group": group, "root_message": root_msg, "owner": owner, "state": "ready"}),
+                ),
+                EventDraft::new(
+                    EventKind::PageCreated,
+                    Author::Bot(bot),
+                    json!({
+                        "page": page,
+                        "owner": owner,
+                        "bot": bot,
+                        "source_chat": chat,
+                        "title": "Spec",
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({"message": run_msg, "chat": chat, "text": "run", "runs": [run]}),
+                ),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({"run": run, "chat": chat, "bot": bot, "command": run, "message": run_msg}),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({"run": run, "chat": chat, "bot": bot, "command": run, "message": run_msg}),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunStep,
+                    Author::Bot(bot),
+                    json!({"run": run, "step": 1, "tool_calls": 1}),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::ActionStarted,
+                    Author::Bot(bot),
+                    json!({
+                        "action": action,
+                        "run": run,
+                        "step": 1,
+                        "tool": "shell",
+                        "arguments": {"command": "echo hi"},
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::ApprovalRequested,
+                    Author::Bot(bot),
+                    json!({
+                        "approval": approval,
+                        "run": run,
+                        "bot": bot,
+                        "computer": computer,
+                        "chat": chat,
+                        "acting": owner,
+                        "action": action,
+                        "index": 0,
+                        "step": 1,
+                        "call": "c1",
+                        "tool": "shell",
+                        "arguments": {"command": "echo hi"},
+                        "summary": "echo hi",
+                        "reason": "rule",
+                    }),
+                )
+                .acting(owner),
+            ],
+        ))
+        .await
+        .unwrap();
+    let expected_seq = projected.seq().as_i64().to_string();
+    let pool = sqlite_pool(&directory).await;
+    let expected_dump = sqlite_dump(&pool).await;
+    close_sqlite(record, projected).await;
+
+    for (case, expected_reason) in [
+        ("proj_tasks_ahead", "proj_tasks"),
+        ("proj_tasks_bad_state", "proj_tasks"),
+        ("proj_pages_ahead", "proj_pages"),
+        ("proj_pages_bad_access", "proj_pages"),
+        ("proj_approvals_ahead", "proj_approvals"),
+        ("proj_approvals_mismatch", "proj_approvals"),
+        ("proj_approvals_bad_json", "proj_approvals"),
+        ("proj_runs_ahead", "proj_runs"),
+        ("proj_runs_bad_steps", "proj_runs"),
+        ("proj_runs_bad_actions", "proj_runs"),
+        ("proj_runs_status_mismatch", "proj_runs"),
+        ("proj_runs_missing_active", "proj_runs"),
+    ] {
+        // Insert a valid sentinel user row; only a full rebuild clears it.
+        let sentinel = Id::new();
+        sqlx::query(
+            "INSERT INTO space_entities (kind, entity_id, dto_version, data_json, updated_seq) \
+             VALUES ('user', ?, 1, ?, 1)",
+        )
+        .bind(sentinel.to_string())
+        .bind(json!({"entity": "user", "id": sentinel}).to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        match case {
+            "proj_tasks_ahead" => {
+                sqlx::query("UPDATE proj_tasks SET changed_seq = 99999 WHERE task_id = ?")
+                    .bind(task.to_string())
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+            }
+            "proj_tasks_bad_state" => {
+                sqlx::query("UPDATE proj_tasks SET state = 'bogus' WHERE task_id = ?")
+                    .bind(task.to_string())
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+            }
+            "proj_pages_ahead" => {
+                sqlx::query("UPDATE proj_pages SET seq = 99999 WHERE page_id = ?")
+                    .bind(page.to_string())
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+            }
+            "proj_pages_bad_access" => {
+                sqlx::query("UPDATE proj_pages SET access = '{bad' WHERE page_id = ?")
+                    .bind(page.to_string())
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+            }
+            "proj_approvals_ahead" => {
+                sqlx::query("UPDATE proj_approvals SET seq = 99999 WHERE approval_id = ?")
+                    .bind(approval.to_string())
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+            }
+            "proj_approvals_mismatch" => {
+                sqlx::query("UPDATE proj_approvals SET decided = 1 WHERE approval_id = ?")
+                    .bind(approval.to_string())
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+            }
+            "proj_approvals_bad_json" => {
+                sqlx::query("UPDATE proj_approvals SET card_json = '{bad' WHERE approval_id = ?")
+                    .bind(approval.to_string())
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+            }
+            "proj_runs_ahead" => {
+                sqlx::query("UPDATE proj_runs SET seq = 99999 WHERE run_id = ?")
+                    .bind(run.to_string())
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+            }
+            "proj_runs_bad_steps" => {
+                sqlx::query("UPDATE proj_runs SET steps_json = '{bad' WHERE run_id = ?")
+                    .bind(run.to_string())
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+            }
+            "proj_runs_bad_actions" => {
+                sqlx::query("UPDATE proj_runs SET actions_json = '{bad' WHERE run_id = ?")
+                    .bind(run.to_string())
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+            }
+            "proj_runs_status_mismatch" => {
+                sqlx::query("UPDATE proj_runs SET status = 'running' WHERE run_id = ?")
+                    .bind(run.to_string())
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+            }
+            "proj_runs_missing_active" => {
+                sqlx::query("DELETE FROM proj_runs WHERE run_id = ?")
+                    .bind(run.to_string())
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+            }
+            _ => unreachable!(),
+        }
+
+        let record = Arc::new(Store::open(&home).await.unwrap());
+        let metadata = record.projection_metadata().await.unwrap();
+        assert!(
+            matches!(
+                metadata.trust(),
+                crate::projection::ProjectionTrust::Rebuild(ref reason)
+                    if reason.contains(expected_reason)
+            ),
+            "{case} must fail closed to Rebuild naming {expected_reason}, got {:?}",
+            metadata.trust()
+        );
+        let reopened = ProjectedStore::open(Arc::clone(&record)).await.unwrap();
+        assert_eq!(
+            marker(&pool, "projection_seq").await.as_deref(),
+            Some(expected_seq.as_str()),
+            "{case}"
+        );
+        let sentinel_rows: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM space_entities WHERE kind = 'user' AND entity_id = ?",
+        )
+        .bind(sentinel.to_string())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(sentinel_rows, 0, "{case} trusted a corrupt cache");
+        assert_eq!(sqlite_dump(&pool).await, expected_dump, "{case}");
+        close_sqlite(record, reopened).await;
+    }
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn sqlite_cold_reopen_late_revival_preserves_skipped_steps_and_finished_shell_actions() {
+    let (_directory, home, record, projected) = sqlite_fixture().await;
+    let owner = Id::new();
+    let computer = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let msg = Id::new();
+    let run = Id::new();
+    let action = Id::new();
+    let approval = Id::new();
+    let shell_sha = "a".repeat(64);
+
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "revival:setup".to_owned(),
+            vec![
+                EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(owner),
+                    json!({"display_name": "Ada", "is_admin": true}),
+                ),
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(owner),
+                    json!({
+                        "computer": computer,
+                        "owner": owner,
+                        "kind": "hosted",
+                        "workspace": "/tmp/workspace",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(owner),
+                    json!({
+                        "bot": bot,
+                        "owner": owner,
+                        "name": "Helper",
+                        "computer": computer,
+                        "chat": Id::new(),
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::ChatCreated,
+                    Author::User(owner),
+                    json!({"chat": chat, "owner": owner, "bot": bot}),
+                ),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({"message": msg, "chat": chat, "text": "check shell", "runs": [run]}),
+                ),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({"run": run, "chat": chat, "bot": bot, "command": run, "message": msg}),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({"run": run, "chat": chat, "bot": bot, "command": run, "message": msg}),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunStep,
+                    Author::Bot(bot),
+                    json!({
+                        "run": run,
+                        "step": 1,
+                        "tool_calls": 2,
+                        "skipped": [{"call": "call-skip", "text": "skipped by guard", "index": 1}],
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::ActionStarted,
+                    Author::Bot(bot),
+                    json!({
+                        "action": action,
+                        "run": run,
+                        "step": 1,
+                        "tool": "shell",
+                        "arguments": {"command": "echo hi"},
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::ActionFinished,
+                    Author::Bot(bot),
+                    json!({
+                        "action": action,
+                        "run": run,
+                        "step": 1,
+                        "tool": "shell",
+                        "status": "succeeded",
+                        "output": "hi\n",
+                        "shell": {
+                            "exit_code": 0,
+                            "stdout_sha256": shell_sha,
+                            "stdout": "hi\n",
+                            "stdout_truncated": false,
+                            "stdout_complete": true,
+                        },
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::ApprovalRequested,
+                    Author::Bot(bot),
+                    json!({
+                        "approval": approval,
+                        "run": run,
+                        "bot": bot,
+                        "computer": computer,
+                        "chat": chat,
+                        "acting": owner,
+                        "action": Id::new(),
+                        "index": 1,
+                        "step": 2,
+                        "call": "call-approve",
+                        "tool": "shell",
+                        "arguments": {"command": "echo after"},
+                        "summary": "echo after",
+                        "reason": "rule",
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunFinished,
+                    Author::Bot(bot),
+                    json!({
+                        "run": run,
+                        "status": "cancelled",
+                        "usage": null,
+                        "reply": null,
+                    }),
+                )
+                .acting(owner),
+            ],
+        ))
+        .await
+        .unwrap();
+    close_sqlite(record, projected).await;
+
+    // 1. Cold reopen: terminal Run is evicted from Hot State, pending Approval
+    //    stays hydrated via proj_approvals.
+    let record = Arc::new(Store::open(&home).await.unwrap());
+    let metadata = record.projection_metadata().await.unwrap();
+    assert_eq!(
+        metadata.trust(),
+        crate::projection::ProjectionTrust::Trusted
+    );
+    let reopened = ProjectedStore::open(Arc::clone(&record)).await.unwrap();
+    assert!(
+        !reopened
+            .shared_state()
+            .read()
+            .unwrap()
+            .runs
+            .contains_key(&run)
+    );
+
+    // 2. Late approval decision revives the terminal Run via RunRow::into_view
+    //    preload and rewrites proj_runs + active_run.
+    reopened
+        .append(AppendRequest::new(
+            Id::new(),
+            "revival:decide".to_owned(),
+            vec![
+                EventDraft::new(
+                    EventKind::ApprovalDecided,
+                    Author::User(owner),
+                    json!({
+                        "approval": approval,
+                        "run": run,
+                        "allow": true,
+                        "lasting": false,
+                        "user": owner,
+                    }),
+                )
+                .acting(owner),
+            ],
+        ))
+        .await
+        .unwrap();
+    close_sqlite(record, reopened).await;
+
+    // 3. Second cold reopen must hydrate the revived active Run from proj_runs
+    //    with `step.skipped`, `action.finished`, and `action.shell` intact and
+    //    100% identical to full event replay.
+    let record = Arc::new(Store::open(&home).await.unwrap());
+    let metadata = record.projection_metadata().await.unwrap();
+    assert_eq!(
+        metadata.trust(),
+        crate::projection::ProjectionTrust::Trusted
+    );
+    let hydrated = crate::entities::hydrate_hot_state(
+        metadata.entities.as_deref().unwrap(),
+        metadata.hot_projections.as_ref().unwrap(),
+    )
+    .unwrap();
+    let mut replayed = crate::state::State::default();
+    record.replay(&mut replayed).await.unwrap();
+
+    let revived = &hydrated.runs[&run];
+    let expected = &replayed.runs[&run];
+    assert_eq!(revived.status, crate::state::RunStatus::Running);
+    assert_eq!(revived.status, expected.status);
+    assert_eq!(revived.steps.len(), 1);
+    assert_eq!(revived.steps[0].skipped.len(), 1);
+    assert_eq!(revived.steps[0].skipped[0].call, "call-skip");
+    assert_eq!(revived.steps[0].skipped[0].text, "skipped by guard");
+    assert_eq!(revived.steps[0].skipped[0].index, Some(1));
+    assert_eq!(revived.actions.len(), 1);
+    assert!(revived.actions[0].finished);
+    let shell = revived.actions[0]
+        .shell
+        .as_deref()
+        .expect("revived shell action must preserve structured ShellOutput");
+    assert_eq!(shell.exit_code, Some(0));
+    assert_eq!(shell.stdout, "hi\n");
+    assert_eq!(revived.steps, expected.steps);
+    assert_eq!(revived.actions, expected.actions);
+    assert_eq!(hydrated.approvals, replayed.approvals);
+
+    let reopened_again = ProjectedStore::open(Arc::clone(&record)).await.unwrap();
+    close_sqlite(record, reopened_again).await;
 }
