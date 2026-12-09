@@ -106,6 +106,34 @@ describe("the Chat's Model value", () => {
     expect(view.container.textContent).not.toContain("High");
   });
 
+  it("resolves the Space preference against a fixed thinking Model", () => {
+    const thinkingModel: Model = {
+      ...model("m4", "Claude Thinking"),
+      thinks: true,
+      thinking: {
+        levels: [
+          { level: "off", api: null },
+          { level: "low", api: "low" },
+          { level: "medium", api: "medium" },
+        ],
+      },
+    };
+    const fixed = { ...bot("u1"), model: "m4", thinking: null } as Bot;
+    const view = render(() => (
+      <ChatModelValue
+        account={account("u1")}
+        bot={fixed}
+        models={[...models, thinkingModel]}
+        providers={providers}
+        vendors={vendors}
+        defaultThinkingPreference="high"
+        busy={false}
+        onModel={async () => true}
+      />
+    ));
+    expect(view.container.textContent).toContain("Claude Thinking · Medium");
+  });
+
   it("shows the record's value when another writer wins the race", async () => {
     const [current, setCurrent] = createSignal(bot("u1"));
     const onModel = vi.fn(() => new Promise<boolean>(() => {}));
@@ -135,6 +163,57 @@ describe("the Chat's Model value", () => {
     flush();
     expect(view.container.textContent).toContain("o3");
     expect(view.container.textContent).not.toContain("GPT-4o");
+  });
+
+  it("keeps a later choice while an earlier write's event arrives", async () => {
+    const [current, setCurrent] = createSignal(bot("u1"));
+    const onModel = vi.fn(async () => true);
+    const view = render(() => (
+      <ChatModelValue
+        account={account("u1")}
+        bot={current()}
+        models={models}
+        providers={providers}
+        vendors={vendors}
+        busy={false}
+        onModel={onModel}
+      />
+    ));
+    const picker = () => {
+      const surface = document.querySelector<HTMLElement>(".bot-model__picker");
+      if (!surface) throw new Error("picker did not open");
+      return surface;
+    };
+    const row = (name: string) => {
+      const found = [...picker().querySelectorAll<HTMLLabelElement>(".bot-model__row")].find(
+        (entry) => entry.querySelector(".bot-model__name")?.textContent === name,
+      );
+      if (!found) throw new Error(`no ${name} row`);
+      return found;
+    };
+    const choose = async (name: string, count: number) => {
+      flush(() =>
+        fireEvent.click(row(name).querySelector('input[type="radio"]') as HTMLInputElement),
+      );
+      await waitFor(() => expect(onModel).toHaveBeenCalledTimes(count));
+      flush();
+    };
+
+    flush(() => fireEvent.click(view.getByRole("button", { name: /Model GPT-5/ })));
+    await choose("GPT-4o", 1);
+    await choose("o3", 2);
+    expect(view.container.textContent).toContain("o3");
+
+    // The first write's own event lands before the second one; it is not
+    // another writer and must not pull the value back.
+    setCurrent({ ...bot("u1"), model: "m2", thinking: null } as Bot);
+    flush();
+    expect(view.container.textContent).toContain("o3");
+    expect(view.container.textContent).not.toContain("GPT-4o");
+
+    setCurrent({ ...bot("u1"), model: "m3", thinking: null } as Bot);
+    flush();
+    expect(view.container.textContent).toContain("o3");
   });
 
   it("names the level a following Bot runs at", () => {

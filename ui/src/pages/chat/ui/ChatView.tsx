@@ -459,7 +459,10 @@ export default function ChatView(props: ChatViewProps) {
   // The Space resolves the level a following Bot runs at. The composer's
   // Model value names it, so the reader sees the level without opening the
   // Bot panel. A failed read leaves the level out rather than guessing.
-  const [spaceDefaultThinking, setSpaceDefaultThinking] = createSignal<ThinkingLevel | null>(null);
+  const [spaceDefault, setSpaceDefault] = createSignal<{
+    thinking: ThinkingLevel | null;
+    preference: ThinkingLevel | null;
+  }>({ thinking: null, preference: null });
   let thinkingRequest = 0;
   createEffect(
     () => props.models?.find((model) => model.is_default)?.id ?? "",
@@ -467,16 +470,21 @@ export default function ChatView(props: ChatViewProps) {
       const request = ++thinkingRequest;
       // A new default Model makes the previous answer stale before the read
       // starts; leaving it in place would name the wrong level meanwhile.
-      setSpaceDefaultThinking(null);
+      setSpaceDefault({ thinking: null, preference: null });
       if (typeof props.commands?.command !== "function") return;
       void Promise.resolve(props.commands.command<SpaceSettings>("space_settings"))
         .then((answer) => {
           if (request === thinkingRequest) {
-            setSpaceDefaultThinking(answer?.default_thinking ?? null);
+            setSpaceDefault({
+              thinking: answer?.default_thinking ?? null,
+              preference: answer?.default_thinking_preference ?? null,
+            });
           }
         })
         .catch(() => {
-          if (request === thinkingRequest) setSpaceDefaultThinking(null);
+          if (request === thinkingRequest) {
+            setSpaceDefault({ thinking: null, preference: null });
+          }
         });
     },
   );
@@ -967,7 +975,8 @@ export default function ChatView(props: ChatViewProps) {
                           ),
                         )
                       }
-                      defaultThinking={spaceDefaultThinking()}
+                      defaultThinking={spaceDefault().thinking}
+                      defaultThinkingPreference={spaceDefault().preference}
                       busy={props.submitting}
                       onModel={props.onBotModel}
                     />

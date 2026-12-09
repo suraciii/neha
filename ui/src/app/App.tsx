@@ -474,6 +474,7 @@ export default function App() {
     pageEvents,
     fileEvents,
     panes,
+    refreshBots,
     refreshComputers,
     refreshVault,
     saveMemory,
@@ -839,6 +840,10 @@ export default function App() {
     updateSettings({ managing: true, manageError: null });
     try {
       await commands.command("bot_update", { bot, ...patch });
+      // Read the Bot back before answering: the composer then shows the
+      // record's own value, and a later choice starts from it instead of the
+      // optimistic pair still waiting for an event.
+      await refreshBots({ retireMissing: false });
       updateSettings({ managing: false });
       return true;
     } catch (reason) {

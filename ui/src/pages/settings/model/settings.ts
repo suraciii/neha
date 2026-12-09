@@ -236,12 +236,14 @@ export function createSettings(deps: SettingsDeps) {
             ? `${deployment.root_origin.replace(/\/$/, "")}/account`
             : null,
         welcomeBot: space.welcome_bot,
-        defaultThinking: space.default_thinking ?? null,
         standingWorkPaused: space.standing_work_paused,
         allowPersonalProviders: space.allow_personal_providers ?? true,
         spaceSettingsLoaded: true,
         policiesStatus: "ready",
       });
+      // The level belongs to the default Model, so it is read against the
+      // Model list rather than from this policy answer alone.
+      void refreshDefaultThinking();
       return true;
     } catch {
       if (request !== policiesRequest) return false;
@@ -445,12 +447,18 @@ export function createSettings(deps: SettingsDeps) {
   // The level a Bot that follows the Space default runs at. A default Model
   // change or a Provider refresh can move it; a failed read keeps the last
   // answer and never makes the Model section look broken.
+  let defaultThinkingRequest = 0;
   async function refreshDefaultThinking(): Promise<void> {
+    const request = ++defaultThinkingRequest;
     try {
       const space = await commands.command<SpaceSettings>("space_settings");
+      if (request !== defaultThinkingRequest) return;
       patch({ defaultThinking: space.default_thinking ?? null });
     } catch {
-      // The summary still names the Model when this optional read fails.
+      if (request !== defaultThinkingRequest) return;
+      // A level that cannot be read is left out rather than shown stale: the
+      // summary still names the Model.
+      patch({ defaultThinking: null });
     }
   }
 

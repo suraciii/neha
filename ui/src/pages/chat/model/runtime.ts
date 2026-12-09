@@ -4996,6 +4996,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     pageEvents,
     fileEvents,
     panes: paneHandoff.panes,
+    refreshBots,
     refreshComputers,
     refreshVault,
     saveMemory: botPage.saveMemory,
