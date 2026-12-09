@@ -169,15 +169,16 @@ pub(crate) async fn compact_history(
     pending: &PendingRun,
     offered: &OfferedTools,
     history: Vec<LoopMessage>,
+    history_cursors: Vec<crate::runs::HistoryCursor>,
     snapshot: &crate::store::read::HistorySnapshot,
-) -> Vec<LoopMessage> {
+) -> (Vec<LoopMessage>, Vec<crate::runs::HistoryCursor>) {
     if pending.subagent.is_some() || pending.model.context_limit == 0 {
-        return history;
+        return (history, history_cursors);
     }
     let Some(threshold) =
         neha_loop::context_threshold(pending.model.context_limit, pending.model.max_output)
     else {
-        return history;
+        return (history, history_cursors);
     };
     let mut projection = Vec::with_capacity(history.len() + 1);
     projection.push(LoopMessage::system(system_prompt_with_skills(
@@ -187,16 +188,45 @@ pub(crate) async fn compact_history(
     )));
     projection.extend(history.iter().cloned());
     if neha_loop::estimate_tokens(&projection, &offered.tools) < threshold {
-        return history;
+        return (history, history_cursors);
     }
+    // The Bot-reply gate keeps the event history: every Bot write in the
+    // Thread after the prior summary counts, even when a later human write
+    // reuses the same Message ID and the prompt shows only the human row.
+    let thread = snapshot
+        .message(pending.message)
+        .and_then(|message| message.thread_id);
+    let prior_seq = snapshot
+        .compactions
+        .iter()
+        .find(|view| {
+            view.bot == pending.bot.id && view.thread == thread && view.up_to_seq < snapshot.cutoff
+        })
+        .map(|view| view.seq);
+    let bot_replied = match prior_seq {
+        None => true,
+        Some(seq) => match store
+            .reader()
+            .bot_replied_since(crate::store::read::BotReplyQuery {
+                chat: pending.chat.id(),
+                thread,
+                after: seq,
+                upto: snapshot.cutoff,
+            })
+            .await
+        {
+            Ok(replied) => replied,
+            Err(_) => return (history, history_cursors),
+        },
+    };
     let plan = {
         let Ok(state) = state.read() else {
-            return history;
+            return (history, history_cursors);
         };
-        compaction_span_from_snapshot(snapshot, &state, Some(pending.message))
+        compaction_span_from_snapshot(snapshot, &state, Some(pending.message), bot_replied)
     };
     let Some(plan) = plan else {
-        return history;
+        return (history, history_cursors);
     };
     // This run attempts one compaction. A summary that fails after a flush
     // that wrote notes leaves the notes in the record and the run with its
@@ -205,7 +235,7 @@ pub(crate) async fn compact_history(
     // The silent turn writes notes first, so the summary can count on them.
     log.write_notes(compactor, &history).await;
     let Some(summary) = compactor.summarize(&plan.span).await else {
-        return history;
+        return (history, history_cursors);
     };
     if let Err(error) = log
         .record_compaction(plan.thread, plan.up_to_seq, summary)
@@ -218,12 +248,15 @@ pub(crate) async fn compact_history(
             error_message = scrub_error(&error.to_string()).as_str(),
             "cannot record a compaction"
         );
-        return history;
+        return (history, history_cursors);
     }
     let Ok((snapshot, state)) = load_history_snapshot(store, state, pending.run).await else {
-        return history;
+        return (history, history_cursors);
     };
-    history_messages_from_snapshot(&snapshot, &state, Some(pending.message))
+    let history = history_messages_from_snapshot(&snapshot, &state, Some(pending.message));
+    let history_cursors =
+        crate::runs::history_cursors_from_snapshot(&snapshot, Some(pending.message));
+    (history, history_cursors)
 }
 
 /// Finishes a recovered run whose final answer is already in the record.
@@ -919,6 +952,8 @@ pub(crate) async fn load_resume_continuation(
 struct SteeredContinuation {
     /// The history replayed up to the step that reads the steer.
     history: Vec<LoopMessage>,
+    /// The record cursor of every Chat-history entry in `history`.
+    history_cursors: Vec<crate::runs::HistoryCursor>,
     /// The step a recovered record continues, when one is mid-flight.
     resume: Option<Resume>,
     /// The next step number.
@@ -966,6 +1001,7 @@ async fn steered_continuation(
     let ContinuePlan {
         next_step,
         history,
+        history_cursors,
         resume,
         base_usage,
         unknown,
@@ -979,6 +1015,7 @@ async fn steered_continuation(
     load_resume_continuation(&store.record(), pending.run, &mut resume).await?;
     Ok(Some(SteeredContinuation {
         history,
+        history_cursors,
         resume,
         start_step: next_step,
         base_usage,
@@ -1578,13 +1615,17 @@ pub(crate) async fn execute_run<R: RunActionRuntime>(
         recovery,
         offered,
         runs,
-        log,
+        mut log,
         reasoning_redactor,
         runtime,
         planner,
         provider_protocol,
         meter,
     } = execution;
+    // The prompt history the recorder must name: a recovery plan below may
+    // replace the initial history, so track its cursors until the recorder is
+    // built.
+    let mut history_cursors = log.history_cursors.clone();
     let mut start_step = None;
     'recovery: {
         if let Some((next_step, unknown)) = recovery {
@@ -1644,6 +1685,7 @@ pub(crate) async fn execute_run<R: RunActionRuntime>(
                                 let ContinuePlan {
                                     next_step,
                                     history: replay,
+                                    history_cursors: replay_cursors,
                                     resume: mut replay_resume,
                                     base_usage: replay_usage,
                                     ..
@@ -1655,6 +1697,7 @@ pub(crate) async fn execute_run<R: RunActionRuntime>(
                                     .await?;
                                 start_step = Some(next_step);
                                 history = replay;
+                                history_cursors = replay_cursors;
                                 resume = replay_resume;
                                 base_usage = replay_usage;
                             }
@@ -1698,6 +1741,7 @@ pub(crate) async fn execute_run<R: RunActionRuntime>(
                                         };
                                         continuation = None;
                                         history = next.history;
+                                        history_cursors = next.history_cursors;
                                         resume = next.resume;
                                         start_step = Some(next.start_step);
                                         base_usage = next.base_usage;
@@ -1748,6 +1792,7 @@ pub(crate) async fn execute_run<R: RunActionRuntime>(
             }
         }
     }
+    log.history_cursors = history_cursors;
     let protocol = provider_protocol(&pending.provider)?;
     let provider_id = pending.provider.id.to_string();
     let budget = || match log.budget_exceeded() {
@@ -1890,6 +1935,7 @@ pub(crate) async fn execute_run<R: RunActionRuntime>(
                 recorder.pending_takeover = None;
                 recorder.recorded_takeover_wait = false;
                 history = next.history;
+                recorder.log.history_cursors = next.history_cursors;
                 continuation = None;
                 resume = next.resume;
                 start_step = Some(next.start_step);

@@ -35,6 +35,8 @@ pub(crate) struct RecoveryInput<'a> {
     /// The Chat history projected from the same SQL snapshot as recovery's
     /// steer Messages and Subagent results.
     pub(crate) history: Vec<neha_loop::Message>,
+    /// The record cursor of every Chat-history entry in `history`.
+    pub(crate) history_cursors: Vec<crate::runs::HistoryCursor>,
     pub(crate) snapshot: HistorySnapshot,
     /// The catalog query used to name recorded server calls.
     pub(crate) mcp: &'a dyn RecordedToolNames,
@@ -855,9 +857,18 @@ pub(crate) fn prepare_resume(
     run: &crate::state::RunView,
     input: RecoveryInput<'_>,
     pictures: &HashMap<String, Picture>,
-) -> Result<(Vec<neha_loop::Message>, Resume, neha::usage::Usage), ApiError> {
+) -> Result<
+    (
+        Vec<neha_loop::Message>,
+        Vec<crate::runs::HistoryCursor>,
+        Resume,
+        neha::usage::Usage,
+    ),
+    ApiError,
+> {
     let RecoveryInput {
         history: mut messages,
+        history_cursors,
         snapshot,
         mcp,
     } = input;
@@ -1178,7 +1189,7 @@ pub(crate) fn prepare_resume(
         continuation: None,
     };
 
-    Ok((messages, resume, base_usage))
+    Ok((messages, history_cursors, resume, base_usage))
 }
 
 /// Plans how one run this Space start found interrupted continues.
@@ -1196,6 +1207,7 @@ pub(crate) fn prepare_recovery(
 ) -> Result<RecoveryPlan, String> {
     let RecoveryInput {
         mut history,
+        history_cursors,
         snapshot,
         mcp,
     } = input;
@@ -1292,6 +1304,7 @@ pub(crate) fn prepare_recovery(
         return Ok(RecoveryPlan::Continue(Box::new(ContinuePlan {
             next_step,
             history,
+            history_cursors: history_cursors.clone(),
             resume: None,
             base_usage,
             unknown: None,
@@ -1346,6 +1359,7 @@ pub(crate) fn prepare_recovery(
             return Ok(RecoveryPlan::Continue(Box::new(ContinuePlan {
                 next_step,
                 history,
+                history_cursors: history_cursors.clone(),
                 resume: Some(resume),
                 base_usage,
                 unknown: None,
@@ -1538,6 +1552,7 @@ pub(crate) fn prepare_recovery(
         return Ok(RecoveryPlan::Continue(Box::new(ContinuePlan {
             next_step,
             history,
+            history_cursors: history_cursors.clone(),
             resume: None,
             base_usage,
             unknown: Some(actions[position].clone()),
@@ -1605,6 +1620,7 @@ pub(crate) fn prepare_recovery(
     Ok(RecoveryPlan::Continue(Box::new(ContinuePlan {
         next_step,
         history,
+        history_cursors: history_cursors.clone(),
         resume: Some(resume),
         base_usage,
         unknown: None,
@@ -1627,13 +1643,20 @@ pub(crate) async fn prepare_recovery_snapshot(
         .get(&run.id)
         .cloned()
         .ok_or_else(|| "the Run is gone".to_owned())?;
-    let history = if run.subagent.is_some() {
-        super::prompt::subagent_history_from_snapshot(&snapshot, &run)
+    let (history, history_cursors) = if run.subagent.is_some() {
+        (
+            super::prompt::subagent_history_from_snapshot(&snapshot, &run),
+            Vec::new(),
+        )
     } else {
-        super::prompt::history_messages_from_snapshot(&snapshot, &state, Some(run.message))
+        (
+            super::prompt::history_messages_from_snapshot(&snapshot, &state, Some(run.message)),
+            super::prompt::history_cursors_from_snapshot(&snapshot, Some(run.message)),
+        )
     };
     let input = RecoveryInput {
         history,
+        history_cursors,
         snapshot,
         mcp,
     };

@@ -2518,7 +2518,7 @@ fn vault_resume_state(
 #[test]
 fn a_resume_after_a_saved_credential_request_starts_at_the_vault_call() {
     let (state, run, _request) = vault_resume_state("call-2", 1, true);
-    let (messages, resume, usage) = prepare_resume(
+    let (messages, _history_cursors, resume, usage) = prepare_resume(
         &std::sync::RwLock::new(state),
         &run,
         &McpCatalog::default(),

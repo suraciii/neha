@@ -3,7 +3,6 @@
 use std::sync::Arc;
 
 use neha::id::Id;
-use neha::record::Author;
 use neha::seq::Seq;
 use neha::surface::{ProviderProtocol, Thinking};
 use neha::time::Timestamp;
@@ -13,7 +12,10 @@ use serde_json::Value;
 use crate::model::{ModelClient, SpaceModel};
 use crate::runs::PendingRun;
 use crate::state::MessageView;
+#[cfg(test)]
 use crate::store::read::HistorySnapshot;
+#[cfg(test)]
+use neha::record::Author;
 
 /// The instruction the silent turn before a compaction reads.
 const FLUSH_PROMPT: &str = "Write down the important facts from this conversation \
@@ -270,15 +272,15 @@ pub(crate) const KEPT_TEXT_PERCENT: u64 = 16;
 /// Returns the prompt index of the first turn a mid-run compaction keeps and
 /// how many Chat Messages it summarizes.
 ///
-/// `visible` is the Chat history exactly as the prompt holds it: one entry per
-/// Message ID in last-wins form, ordered by cursor. `messages` starts with the
-/// system turn, so `messages[1 + summary + index]` is `visible[index]`. This is
-/// the same mapping `history_parts` reads from a projected snapshot, and the
+/// `visible` is the Chat history exactly as the prompt holds it, with the
+/// record cursor each entry was read from. `messages` starts with the system
+/// turn, so `messages[1 + summary + index]` is `visible[index]`. This is the
+/// same mapping `history_parts` reads from a projected snapshot, and the
 /// returned cut makes the summarized prefix end at a real cursor. `None` means
 /// the cut would summarize no Chat Message.
 pub(crate) fn mid_run_cut(
     messages: &[LoopMessage],
-    visible: &[(Seq, Timestamp)],
+    visible: &[super::super::prompt::HistoryCursor],
     summary: usize,
 ) -> Option<(usize, usize)> {
     let history_len = summary + visible.len();
@@ -341,6 +343,7 @@ pub(crate) fn summary_up_to_at<'a>(
 }
 
 /// Returns whether the snapshot holds a Bot reply after the prior summary.
+#[cfg(test)]
 pub(crate) fn snapshot_bot_replied_since(
     snapshot: &HistorySnapshot,
     chat: Id,
@@ -358,6 +361,7 @@ pub(crate) fn snapshot_bot_replied_since(
     )
 }
 
+#[cfg(test)]
 fn bot_replied_since_messages<'a>(
     messages: impl Iterator<Item = &'a MessageView>,
     group: bool,

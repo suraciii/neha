@@ -43,10 +43,11 @@ use crate::expiry::Expiry;
 use crate::memory::{MemoryWrite, plan_memory, plan_remember};
 use crate::runs::RunQueue;
 use crate::runs::history::{self, HistoryScope, answer as answer_history};
+use crate::runs::prompt::HistoryCursor;
 use crate::runs::prompt_for;
 use crate::state::SharedRuntime;
 use crate::state::{RuleView, RunStatus, RunView, State, VaultRequestView};
-use crate::store::read::{CursorHistoryRequest, HistorySnapshot, PendingDeliveryQuery};
+use crate::store::read::{BotReplyQuery, HistorySnapshot, PendingDeliveryQuery};
 use crate::store::{
     AppendRequest, ContinuationWrite, ReasoningRow, ReasoningWrite, RunMetadataWrite, Store,
     VaultValueWrite,
@@ -56,9 +57,10 @@ mod approval;
 mod compaction;
 mod mcp;
 use approval::ApprovalPlan;
+#[cfg(test)]
+pub(crate) use compaction::snapshot_bot_replied_since;
 pub(crate) use compaction::{
-    Compactor, FlushedNote, KEPT_TEXT_PERCENT, mid_run_cut, snapshot_bot_replied_since,
-    summary_message, summary_up_to_at,
+    Compactor, FlushedNote, KEPT_TEXT_PERCENT, mid_run_cut, summary_message, summary_up_to_at,
 };
 pub(crate) use mcp::{ExposedMcpTool, McpCatalog, mcp_call_identity_matches};
 
@@ -130,6 +132,11 @@ pub(crate) struct RunLog<'a> {
     pub(crate) attempted: std::sync::Arc<AtomicBool>,
     /// The pieces of the prompt a silent note turn can change.
     pub(crate) parts: PromptParts,
+    /// The Chat-history entries the request prompt holds, captured from the
+    /// same snapshot that built it. A mid-run compaction summarizes a prefix
+    /// of this list, so its boundary is the entry's record cursor rather than
+    /// a cursor re-derived from the projection.
+    pub(crate) history_cursors: Vec<HistoryCursor>,
 }
 
 impl RunLog<'_> {
@@ -1748,7 +1755,7 @@ impl Recorder for RunRecorder<'_> {
         if self.log.attempted.swap(true, Ordering::SeqCst) {
             return Ok(None);
         }
-        let (prior, thread, group, cutoff) = {
+        let (prior, thread, cutoff) = {
             let state = self
                 .log
                 .state
@@ -1770,58 +1777,47 @@ impl Recorder for RunRecorder<'_> {
             })
             .filter(|view| view.bot == run.bot && view.up_to_seq < cutoff)
             .cloned();
-            (prior, thread, group, cutoff)
+            (prior, thread, cutoff)
         };
-        // The append-only cursor projection keeps every recorded cursor, so a
-        // repeated Message ID at a later cursor stays addressable. Reading the
-        // bounded span from it keeps a large Chat's unrelated history out of
-        // the compaction.
-        let after = prior.as_ref().map_or(Seq::ZERO, |view| view.up_to_seq);
-        let cursor_rows = self
-            .log
-            .store
-            .reader()
-            .cursor_messages(CursorHistoryRequest {
-                chat: self.log.chat,
-                after,
-                upto: cutoff,
-                thread,
-                group,
-            })
-            .await
-            .map_err(|error| {
-                LoopError::Record(format!("the Message cursors cannot be read: {error}"))
-            })?;
-        // The prior summary's own event cursor orders it against the Bot's
-        // replies, so a summary written after the latest reply has nothing new
-        // to summarize even when its `up_to_seq` is older.
-        let bot_replied = prior.as_ref().is_none_or(|view| {
-            cursor_rows
-                .iter()
-                .any(|message| message.bot.is_some() && message.seq > view.seq)
-        });
-        let visible: Vec<(Seq, neha::time::Timestamp)> = cursor_rows
-            .iter()
-            .filter(|message| message.speaks_to_the_model)
-            .map(|message| (message.seq, message.at))
-            .collect();
+        // The prompt's own Chat-history entries carry the cursor each Message
+        // was read from, so a cut names the boundary it actually summarizes.
+        // The projection is never re-queried to reconstruct the prompt here: a
+        // repeated ID's last write can sit outside the Chat or the cutoff, and
+        // re-deriving it would shift the prompt indices.
+        let visible = self.log.history_cursors.as_slice();
+        // The Bot-reply gate keeps the event history: every Bot write in the
+        // Thread after the prior summary counts, even when a later human write
+        // reuses the same Message ID and the prompt shows only the human row.
+        let bot_replied = match prior.as_ref() {
+            None => true,
+            Some(view) => self
+                .log
+                .store
+                .reader()
+                .bot_replied_since(BotReplyQuery {
+                    chat: self.log.chat,
+                    thread,
+                    after: view.seq,
+                    upto: cutoff,
+                })
+                .await
+                .map_err(|error| {
+                    LoopError::Record(format!("the Bot reply cannot be read: {error}"))
+                })?,
+        };
         if !bot_replied {
             return Ok(None);
         }
-        // The projection the run started with is the prefix of its Messages:
-        // the summary of the Chat's earlier cut (when one exists) and the Chat
-        // Messages after it, both in the prompt's last-wins order. Only that
-        // prefix is summarized; every run turn stays in the projection so a
-        // resume can rebuild it from the record.
+        // The summary of the Chat's earlier cut (when one exists) precedes the
+        // Chat Messages in the prompt. Only that prefix is summarized; every
+        // run turn stays in the projection so a resume can rebuild it.
         let first = usize::from(prior.is_some());
-        let Some((cut, summarized)) = mid_run_cut(messages, &visible, first) else {
+        let Some((cut, summarized)) = mid_run_cut(messages, visible, first) else {
             return Ok(None);
         };
-        // The boundary is the summarized Message's own cursor, never its
-        // position in the Chat history: a repeated ID keeps its earlier cursor
-        // out of the prompt, so a position would name the wrong record row.
-        let up_to_seq = visible[summarized - 1].0;
-        let up_to_at = Some(visible[summarized - 1].1);
+        // The boundary is the summarized prompt entry's own record cursor.
+        let up_to_seq = visible[summarized - 1].seq;
+        let up_to_at = Some(visible[summarized - 1].at);
         // One silent turn writes what the Bot has not written down; then the
         // summary replaces the Chat history before the cut.
         self.log.write_notes(&self.compactor, messages).await;

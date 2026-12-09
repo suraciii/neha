@@ -795,7 +795,7 @@ fn a_resume_starts_at_the_approved_index() {
         json!({"command": "b"}),
         &[(Id::new(), "shell", json!({"command": "a"}))],
     );
-    let (messages, resume, _usage) = prepare_resume(
+    let (messages, _history_cursors, resume, _usage) = prepare_resume(
         &std::sync::RwLock::new(state),
         &run,
         &McpCatalog::default(),
@@ -833,7 +833,7 @@ fn a_resume_after_a_memory_call_replays_its_recorded_answer() {
     );
     let recorded = "{\"memory\":\"recorded\"}";
     answer(&mut state, &run, 1, "call-1", recorded, 100);
-    let (messages, resume, _usage) = prepare_resume(
+    let (messages, _history_cursors, resume, _usage) = prepare_resume(
         &std::sync::RwLock::new(state),
         &run,
         &McpCatalog::default(),
@@ -880,7 +880,7 @@ fn a_resume_after_a_plan_call_replays_its_recorded_list() {
         ]),
         100,
     );
-    let (messages, resume, _usage) = prepare_resume(
+    let (messages, _history_cursors, resume, _usage) = prepare_resume(
         &std::sync::RwLock::new(state),
         &run,
         &McpCatalog::default(),
@@ -1851,7 +1851,7 @@ fn a_resume_after_a_refused_plan_call_replays_the_refusal() {
     );
     // A refused plan call wrote no plan; the reply keeps the refusal.
     let state = std::sync::RwLock::new(state);
-    let (messages, resume, _usage) = prepare_resume(
+    let (messages, _history_cursors, resume, _usage) = prepare_resume(
         &state,
         &run,
         &McpCatalog::default(),
@@ -1895,7 +1895,7 @@ fn a_resume_after_a_memory_call_without_an_answer_uses_the_stand_in() {
         json!({"command": "b"}),
         &[],
     );
-    let (messages, resume, _usage) = prepare_resume(
+    let (messages, _history_cursors, resume, _usage) = prepare_resume(
         &std::sync::RwLock::new(state),
         &run,
         &McpCatalog::default(),
@@ -1928,7 +1928,7 @@ fn a_resume_uses_the_ordinal_not_a_repeated_call_id() {
         &[(Id::new(), "shell", json!({"command": "first"}))],
     );
     let expected = approved_action;
-    let (_, resume, _usage) = prepare_resume(
+    let (_, _history_cursors, resume, _usage) = prepare_resume(
         &std::sync::RwLock::new(state),
         &run,
         &McpCatalog::default(),
@@ -2156,7 +2156,7 @@ async fn a_replayed_screenshot_carries_the_picture_its_record_names() {
     let (state, run, approved_action) = screenshot_waiting_state(Some(&digest));
 
     let pictures = super::super::recorded_pictures(&space.blobs, &run).await;
-    let (messages, resume, _usage) = prepare_resume(
+    let (messages, _history_cursors, resume, _usage) = prepare_resume(
         &std::sync::RwLock::new(state),
         &run,
         &McpCatalog::default(),
@@ -2200,7 +2200,7 @@ async fn a_replayed_picture_that_does_not_decode_is_not_forwarded() {
         pictures.is_empty(),
         "bytes that do not decode are no picture"
     );
-    let (messages, _resume, _usage) = prepare_resume(
+    let (messages, _history_cursors, _resume, _usage) = prepare_resume(
         &std::sync::RwLock::new(state),
         &run,
         &McpCatalog::default(),
@@ -2235,7 +2235,7 @@ async fn a_replayed_picture_that_does_not_match_its_digest_is_not_forwarded() {
         pictures.is_empty(),
         "bytes that do not hash to the recorded digest are no picture"
     );
-    let (messages, _resume, _usage) = prepare_resume(
+    let (messages, _history_cursors, _resume, _usage) = prepare_resume(
         &std::sync::RwLock::new(state),
         &run,
         &McpCatalog::default(),
@@ -3636,6 +3636,7 @@ async fn a_finished_actions_picture_is_stored_and_named_by_its_digest() {
             skills: String::new(),
             runtime: space.runtime.clone(),
         },
+        history_cursors: Vec::new(),
     };
     let model = super::super::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap();
     let mut recorder = super::super::RunRecorder {
@@ -4025,10 +4026,11 @@ async fn prompt_and_recovery_read_the_same_history_snapshot() {
         let current = state_guard.runs[&run].clone();
         let input = crate::runs::RecoveryInput {
             history: history.clone(),
+            history_cursors: Vec::new(),
             snapshot,
             mcp: &McpCatalog::default(),
         };
-        let (messages, resume, _usage) = crate::runs::plan_resume(
+        let (messages, _history_cursors, resume, _usage) = crate::runs::plan_resume(
             &state_guard,
             &current,
             input,

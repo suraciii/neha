@@ -48,14 +48,14 @@ pub(crate) use prompt::delivery_text;
 pub(crate) use prompt::prompt_for;
 pub(crate) use prompt::prompt_line;
 pub(crate) use prompt::snapshot_message_text;
+pub(crate) use prompt::{
+    HistoryCursor, build_history_from_snapshot, history_cursors_from_snapshot,
+    history_messages_from_snapshot, load_history_snapshot, subagent_history_from_snapshot,
+};
 #[cfg(test)]
 pub(crate) use prompt::{
     build_history, compaction_span, compaction_span_from_snapshot, history_messages,
     history_messages_for_run, memory_prompt, memory_prompt_for, model_message, system_prompt,
-};
-pub(crate) use prompt::{
-    build_history_from_snapshot, history_messages_from_snapshot, load_history_snapshot,
-    subagent_history_from_snapshot,
 };
 #[cfg(test)]
 pub(crate) use recorder::ExposedMcpTool;

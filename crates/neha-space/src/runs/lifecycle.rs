@@ -113,6 +113,8 @@ pub struct ContinuePlan {
     pub next_step: u32,
     /// The Messages the completed steps replay.
     pub history: Vec<neha_loop::Message>,
+    /// The record cursor of every Chat-history entry in `history`.
+    pub(crate) history_cursors: Vec<crate::runs::HistoryCursor>,
     /// The reply of the step in flight, when the record kept one.
     pub resume: Option<Resume>,
     /// The usage of the completed steps.

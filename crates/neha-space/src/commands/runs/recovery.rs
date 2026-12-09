@@ -170,7 +170,7 @@ pub(crate) async fn resume_run(
         // The Model adapter decides whether a replayed picture may reach the
         // Provider, for live and recovered results alike.
         let pictures = replay_pictures(blobs, run).await;
-        let (history, resume, base_usage) =
+        let (history, history_cursors, resume, base_usage) =
             match prepare_resume(store, state, run, &offered.mcp, &pictures).await {
                 Ok(plan) => plan,
                 Err(error) => {
@@ -189,6 +189,7 @@ pub(crate) async fn resume_run(
             FinishInput {
                 pending,
                 history,
+                history_cursors,
                 continuation: None,
                 resume: Some(resume),
                 base_usage,
@@ -346,6 +347,7 @@ pub(crate) async fn resume_run(
                 let ContinuePlan {
                     next_step,
                     history,
+                    history_cursors,
                     mut resume,
                     base_usage,
                     unknown,
@@ -388,6 +390,7 @@ pub(crate) async fn resume_run(
                     FinishInput {
                         pending,
                         history,
+                        history_cursors,
                         continuation,
                         resume,
                         base_usage,
@@ -413,13 +416,17 @@ fn recovery_input_from_snapshot<'a>(
     run: &crate::state::RunView,
     mcp: &'a dyn RecordedToolNames,
 ) -> RecoveryInput<'a> {
-    let history = if run.subagent.is_some() {
-        subagent_history_from_snapshot(snapshot, run)
+    let (history, history_cursors) = if run.subagent.is_some() {
+        (subagent_history_from_snapshot(snapshot, run), Vec::new())
     } else {
-        history_messages_from_snapshot(snapshot, state, Some(run.message))
+        (
+            history_messages_from_snapshot(snapshot, state, Some(run.message)),
+            crate::runs::history_cursors_from_snapshot(snapshot, Some(run.message)),
+        )
     };
     RecoveryInput {
         history,
+        history_cursors,
         snapshot: snapshot.clone(),
         mcp,
     }
@@ -432,7 +439,15 @@ pub(crate) async fn prepare_resume(
     run: &crate::state::RunView,
     mcp: &McpCatalog,
     pictures: &HashMap<String, Picture>,
-) -> Result<(Vec<neha_loop::Message>, Resume, neha::usage::Usage), ApiError> {
+) -> Result<
+    (
+        Vec<neha_loop::Message>,
+        Vec<crate::runs::HistoryCursor>,
+        Resume,
+        neha::usage::Usage,
+    ),
+    ApiError,
+> {
     let (snapshot, state) = load_history_snapshot(store, state, run.id).await?;
     let run = state
         .runs
@@ -470,7 +485,15 @@ pub(crate) fn prepare_resume_for_test(
     run: &crate::state::RunView,
     mcp: &McpCatalog,
     pictures: &HashMap<String, Picture>,
-) -> Result<(Vec<neha_loop::Message>, Resume, neha::usage::Usage), ApiError> {
+) -> Result<
+    (
+        Vec<neha_loop::Message>,
+        Vec<crate::runs::HistoryCursor>,
+        Resume,
+        neha::usage::Usage,
+    ),
+    ApiError,
+> {
     let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
     let snapshot = HistorySnapshot::from_state(HistoryRequest::for_run(run, &state), &state);
     let input = recovery_input_from_snapshot(&snapshot, &state, run, mcp);

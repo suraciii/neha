@@ -24,8 +24,8 @@ use tokio::sync::{mpsc, oneshot};
 use crate::commit::CommitPlan;
 use crate::home::Home;
 use crate::projection::{
-    CompactionRow, FileRow, MessageCursorRow, MessageRow, PageRow, ProjectionMetadata, RunRow,
-    RunScope, StoredEntityRow, TaskRow, ThreadRow,
+    CompactionRow, FileRow, MessageRow, PageRow, ProjectionMetadata, RunRow, RunScope,
+    StoredEntityRow, TaskRow, ThreadRow,
 };
 use crate::schema;
 use crate::state::{MessageView, State, WakeupState};
@@ -37,8 +37,8 @@ use super::preload::{
     projection_snapshot, requested_pairs,
 };
 use super::read::{
-    ACTION_COLUMNS, ACTIVE_RUN_STATUSES, ActionImageRow, CompletionTaskIds, CursorHistoryRequest,
-    CursorMessage, FILE_COLUMNS, FileSearch, FileSearchMatch, HandoffBudgetRequest, HistoryRequest,
+    ACTION_COLUMNS, ACTIVE_RUN_STATUSES, ActionImageRow, BotReplyQuery, CompletionTaskIds,
+    FILE_COLUMNS, FileSearch, FileSearchMatch, HandoffBudgetRequest, HistoryRequest,
     HistorySearchRequest, HistorySnapshot, HistoryWindowRequest, MESSAGE_COLUMNS, MessageSearch,
     NotificationRow, PAGE_COLUMNS, PendingDeliveryQuery, RUN_COLUMNS, ReadRequest, ReadResponse,
     RunActionTool, RunIdentityRow, RunListQuery, RunReadRequest, RunReadRow, RunSnapshot,
@@ -3345,8 +3345,8 @@ async fn read_projection(
         ReadRequest::HistorySnapshot(request) => ReadResponse::HistorySnapshot(
             read_history_snapshot(&mut transaction, request, &mut || Box::pin(async {})).await?,
         ),
-        ReadRequest::CursorMessages(request) => {
-            ReadResponse::CursorMessages(read_cursor_messages(&mut transaction, request).await?)
+        ReadRequest::BotReplied(query) => {
+            ReadResponse::BotReplied(read_bot_replied_since(&mut transaction, query).await?)
         }
         ReadRequest::HandoffCount(request) => {
             ReadResponse::HandoffCount(read_handoff_count(&mut transaction, request).await?)
@@ -3602,50 +3602,32 @@ async fn read_projection(
     Ok(response)
 }
 
-async fn read_cursor_messages(
+async fn read_bot_replied_since(
     connection: &mut SqliteConnection,
-    request: CursorHistoryRequest,
-) -> Result<Vec<CursorMessage>, StoreError> {
-    // The prompt and its history snapshot read the last-wins `proj_messages`
-    // rows. Keep the same set here: one cursor per Message ID, its latest
-    // cursor inside the range, so a repeated ID's older cursor never stands in
-    // for a different prompt entry.
-    let mut sql = String::from(
-        "SELECT chat_id, message_id, seq, at, thread_id, bot_id, author, \
-                reply_to_id, handoff_json, text, file_id, card_json \
-         FROM proj_message_cursors cursor \
-         WHERE cursor.chat_id = ? AND cursor.seq > ? AND cursor.seq <= ? \
-           AND cursor.seq = (SELECT MAX(latest.seq) FROM proj_message_cursors latest \
-                             WHERE latest.chat_id = cursor.chat_id \
-                               AND latest.message_id = cursor.message_id \
-                               AND latest.seq > ? AND latest.seq <= ?)",
-    );
-    if request.group {
-        if request.thread.is_some() {
-            sql.push_str(" AND cursor.thread_id = ?");
-        } else {
-            sql.push_str(" AND cursor.thread_id IS NULL");
-        }
+    query: BotReplyQuery,
+) -> Result<bool, StoreError> {
+    // A repeated Message ID keeps every Bot write as its own cursor row, so a
+    // later human rewrite of the same ID cannot hide an earlier Bot reply.
+    let thread_predicate = if query.thread.is_some() {
+        "thread_id = ?"
+    } else {
+        "thread_id IS NULL"
+    };
+    let mut statement = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
+        "SELECT EXISTS(SELECT 1 FROM proj_message_cursors \
+         WHERE chat_id = ? AND {thread_predicate} AND seq > ? AND seq <= ? \
+           AND bot_id IS NOT NULL)"
+    )))
+    .bind(query.chat.to_string());
+    if let Some(thread) = query.thread {
+        statement = statement.bind(thread.to_string());
     }
-    sql.push_str(" ORDER BY cursor.seq ASC, cursor.message_id ASC");
-    let mut query =
-        sqlx::query_as::<sqlx::Sqlite, MessageCursorRow>(sqlx::AssertSqlSafe(sql.as_str()))
-            .bind(request.chat.to_string())
-            .bind(request.after.as_i64())
-            .bind(request.upto.as_i64())
-            .bind(request.after.as_i64())
-            .bind(request.upto.as_i64());
-    if request.group
-        && let Some(thread) = request.thread
-    {
-        query = query.bind(thread.to_string());
-    }
-    query
-        .fetch_all(&mut *connection)
-        .await?
-        .into_iter()
-        .map(MessageCursorRow::into_cursor)
-        .collect()
+    let replied = statement
+        .bind(query.after.as_i64())
+        .bind(query.upto.as_i64())
+        .fetch_one(&mut *connection)
+        .await?;
+    Ok(replied != 0)
 }
 
 async fn read_handoff_count(

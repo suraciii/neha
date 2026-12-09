@@ -30,8 +30,8 @@ use crate::postgres::{
     verify_schema_versions,
 };
 use crate::projection::{
-    CompactionRow, FileRow, MARKER_KEYS, MessageCursorRow, MessageRow, PageRow, ProjectionMetadata,
-    RunRow, RunScope, StoredEntityRow, TaskRow, ThreadRow,
+    CompactionRow, FileRow, MARKER_KEYS, MessageRow, PageRow, ProjectionMetadata, RunRow, RunScope,
+    StoredEntityRow, TaskRow, ThreadRow,
 };
 #[cfg(test)]
 use crate::state::wakeup::event_affects_wakeup;
@@ -42,15 +42,15 @@ use super::preload::{
     projection_snapshot, requested_pairs,
 };
 use super::read::{
-    ACTIVE_RUN_STATUSES, ActionImageRow, CompletionTaskIds, CursorHistoryRequest, CursorMessage,
-    FILE_COLUMNS, FileSearch, FileSearchMatch, HandoffBudgetRequest, HistoryRequest,
-    HistorySearchRequest, HistorySnapshot, HistoryWindowRequest, MessageSearch, NotificationRow,
-    PG_ACTION_COLUMNS, PG_MESSAGE_COLUMNS, PG_PAGE_COLUMNS, PG_RUN_COLUMNS, PG_THREAD_COLUMNS,
-    PendingDeliveryQuery, ReadRequest, ReadResponse, RunActionTool, RunIdentityRow, RunListQuery,
-    RunReadRequest, RunReadRow, RunSnapshot, RunSnapshotBatch, RunUsageRow,
-    StandingBaselineCandidateRow, StandingBaselineRequest, StandingHistoryRow, SubagentQuery,
-    SubagentReadRow, TASK_COLUMNS, TERMINAL_RUN_STATUSES, ThreadActivity, ThreadActivityRequest,
-    bot_usages, optional_id, ordered_events, read_limit, search_like_pattern, sorted_unique_ids,
+    ACTIVE_RUN_STATUSES, ActionImageRow, BotReplyQuery, CompletionTaskIds, FILE_COLUMNS,
+    FileSearch, FileSearchMatch, HandoffBudgetRequest, HistoryRequest, HistorySearchRequest,
+    HistorySnapshot, HistoryWindowRequest, MessageSearch, NotificationRow, PG_ACTION_COLUMNS,
+    PG_MESSAGE_COLUMNS, PG_PAGE_COLUMNS, PG_RUN_COLUMNS, PG_THREAD_COLUMNS, PendingDeliveryQuery,
+    ReadRequest, ReadResponse, RunActionTool, RunIdentityRow, RunListQuery, RunReadRequest,
+    RunReadRow, RunSnapshot, RunSnapshotBatch, RunUsageRow, StandingBaselineCandidateRow,
+    StandingBaselineRequest, StandingHistoryRow, SubagentQuery, SubagentReadRow, TASK_COLUMNS,
+    TERMINAL_RUN_STATUSES, ThreadActivity, ThreadActivityRequest, bot_usages, optional_id,
+    ordered_events, read_limit, search_like_pattern, sorted_unique_ids,
     standing_baseline_from_rows, total,
 };
 use super::{
@@ -3255,8 +3255,8 @@ async fn read_projection_snapshot(
             })
             .await?,
         ),
-        ReadRequest::CursorMessages(request) => ReadResponse::CursorMessages(
-            read_cursor_messages(&mut transaction, space_id, request).await?,
+        ReadRequest::BotReplied(query) => ReadResponse::BotReplied(
+            read_bot_replied_since(&mut transaction, space_id, query).await?,
         ),
         ReadRequest::HandoffCount(request) => ReadResponse::HandoffCount(
             read_handoff_count(&mut transaction, space_id, request).await?,
@@ -3541,50 +3541,35 @@ async fn read_projection_snapshot(
     Ok(response)
 }
 
-async fn read_cursor_messages(
+async fn read_bot_replied_since(
     connection: &mut PgConnection,
     space_id: Id,
-    request: CursorHistoryRequest,
-) -> Result<Vec<CursorMessage>, StoreError> {
-    // The prompt and its history snapshot read the last-wins `proj_messages`
-    // rows. Keep the same set here: one cursor per Message ID, its latest
-    // cursor inside the range, so a repeated ID's older cursor never stands in
-    // for a different prompt entry.
-    let mut sql = String::from(
-        "SELECT chat_id, message_id, seq, at, thread_id, bot_id, author, \
-                reply_to_id, handoff_json, text, file_id, card_json \
-         FROM proj_message_cursors cursor \
-         WHERE cursor.space_id = $1 AND cursor.chat_id = $2 \
-           AND cursor.seq > $3 AND cursor.seq <= $4 \
-           AND cursor.seq = (SELECT MAX(latest.seq) FROM proj_message_cursors latest \
-                             WHERE latest.space_id = $1 AND latest.chat_id = $2 \
-                               AND latest.message_id = cursor.message_id \
-                               AND latest.seq > $3 AND latest.seq <= $4)",
-    );
-    if request.group {
-        if request.thread.is_some() {
-            sql.push_str(" AND cursor.thread_id = $5");
-        } else {
-            sql.push_str(" AND cursor.thread_id IS NULL");
+    query: BotReplyQuery,
+) -> Result<bool, StoreError> {
+    // A repeated Message ID keeps every Bot write as its own cursor row, so a
+    // later human rewrite of the same ID cannot hide an earlier Bot reply.
+    let sql = match query.thread {
+        Some(_) => {
+            "SELECT EXISTS(SELECT 1 FROM proj_message_cursors \
+             WHERE space_id = $1 AND chat_id = $2 AND thread_id = $3 \
+               AND seq > $4 AND seq <= $5 AND bot_id IS NOT NULL)"
         }
+        None => {
+            "SELECT EXISTS(SELECT 1 FROM proj_message_cursors \
+             WHERE space_id = $1 AND chat_id = $2 AND thread_id IS NULL \
+               AND seq > $3 AND seq <= $4 AND bot_id IS NOT NULL)"
+        }
+    };
+    let mut statement = space_raw_query_scalar::<bool>(space_id, sql).bind(*space_id.as_uuid());
+    statement = statement.bind(query.chat.to_string());
+    if let Some(thread) = query.thread {
+        statement = statement.bind(thread.to_string());
     }
-    sql.push_str(" ORDER BY cursor.seq ASC, cursor.message_id ASC");
-    let mut query = space_raw_query_as::<MessageCursorRow>(space_id, &sql)
-        .bind(*space_id.as_uuid())
-        .bind(request.chat.to_string())
-        .bind(request.after.as_i64())
-        .bind(request.upto.as_i64());
-    if request.group
-        && let Some(thread) = request.thread
-    {
-        query = query.bind(thread.to_string());
-    }
-    query
-        .fetch_all(&mut *connection)
-        .await?
-        .into_iter()
-        .map(MessageCursorRow::into_cursor)
-        .collect()
+    Ok(statement
+        .bind(query.after.as_i64())
+        .bind(query.upto.as_i64())
+        .fetch_one(&mut *connection)
+        .await?)
 }
 
 async fn read_handoff_count(

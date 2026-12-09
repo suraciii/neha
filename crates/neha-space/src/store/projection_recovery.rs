@@ -1545,6 +1545,7 @@ async fn postgres_startup_opens_after_expand_and_refuses_without_the_additive_pr
     pool.close().await;
 }
 
+#[cfg(feature = "postgres")]
 #[tokio::test]
 async fn postgres_incremental_projection_rows_match_full_rebuild_for_complex_corpus() {
     let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
