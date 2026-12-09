@@ -820,6 +820,9 @@ async fn a_reset_clears_every_bot_on_a_shared_computer() {
     std::fs::create_dir_all(&second_dir).unwrap();
     std::fs::write(first_dir.join("first.txt"), "first").unwrap();
     std::fs::write(second_dir.join("second.txt"), "second").unwrap();
+    let shared_dir = first_dir.parent().unwrap().join("shared");
+    std::fs::create_dir_all(&shared_dir).unwrap();
+    std::fs::write(shared_dir.join("intermediate.txt"), "shared").unwrap();
 
     command(
         &mut socket,
@@ -836,6 +839,15 @@ async fn a_reset_clears_every_bot_on_a_shared_computer() {
             .join("workspaces")
             .join(computer.to_string())
             .is_dir()
+    );
+    assert!(
+        shared_dir.is_dir(),
+        "a reset recreates the shared directory"
+    );
+    assert_eq!(
+        std::fs::read_dir(&shared_dir).unwrap().count(),
+        0,
+        "the recreated directory is empty"
     );
 }
 

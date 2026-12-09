@@ -157,6 +157,17 @@ pub(super) enum GroupCommand {
         /// The Group identifier.
         group: Id,
     },
+    /// Read a Group's recent Threads, or one Thread's Messages.
+    Read {
+        /// The Group identifier.
+        group: Id,
+        /// One Thread to read; omit to list the Group's recent Threads.
+        #[arg(long)]
+        thread: Option<Id>,
+        /// How many Messages, or Threads, to print.
+        #[arg(long)]
+        limit: Option<usize>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1039,6 +1050,46 @@ pub(super) async fn group(command: GroupCommand) -> Result<()> {
                 );
             }
         }
+        GroupCommand::Read {
+            group,
+            thread,
+            limit,
+        } => {
+            if let Some(thread) = thread {
+                let result = client::command(
+                    &credential,
+                    CommandCall::ConversationRead {
+                        conversation: group,
+                        from: None,
+                        thread: Some(thread),
+                    },
+                )
+                .await?;
+                let messages = result.as_array().context("no Messages in the answer")?;
+                let omitted = limit.map_or(0, |limit| messages.len().saturating_sub(limit));
+                if omitted > 0 {
+                    println!("[{omitted} earlier Messages omitted; raise --limit to read more]");
+                }
+                let shown = &messages[omitted..];
+                for row in group_read_rows(&Value::Array(shown.to_vec()))? {
+                    println!("{row}");
+                }
+            } else {
+                let result =
+                    client::command(&credential, CommandCall::GroupThreadsList { group }).await?;
+                let threads = result.as_array().context("no Threads in the answer")?;
+                let shown = limit.unwrap_or(20);
+                for thread in threads.iter().take(shown) {
+                    println!("{}", group_thread_row(thread));
+                }
+                if threads.len() > shown {
+                    println!(
+                        "[{} more Threads; raise --limit to read more]",
+                        threads.len() - shown
+                    );
+                }
+            }
+        }
     }
 
     Ok(())
@@ -1119,6 +1170,19 @@ const COMPACTED_MARKER: &str = "  (earlier Messages were compacted)";
 /// so the marker only says where the summarized span ends. The summary text is
 /// never printed.
 pub(super) fn chat_read_rows(result: &Value) -> Result<Vec<String>> {
+    read_rows(result, false)
+}
+
+/// Formats `neha group read --thread`: one Message per line, its File, and its
+/// compaction marker, with every field a User or a Bot wrote escaped so it
+/// cannot change the terminal's state.
+pub(super) fn group_read_rows(result: &Value) -> Result<Vec<String>> {
+    read_rows(result, true)
+}
+
+/// Formats one read answer, escaping the fields a User or a Bot wrote when the
+/// caller prints a Group's history, which another member may control.
+fn read_rows(result: &Value, escape: bool) -> Result<Vec<String>> {
     let messages = result.as_array().context("no Messages in the answer")?;
     let mut rows = Vec::with_capacity(messages.len());
     for message in messages {
@@ -1127,7 +1191,17 @@ pub(super) fn chat_read_rows(result: &Value) -> Result<Vec<String>> {
             _ => "User",
         };
         let text = text_of(message, "text")?;
+        let text = if escape {
+            escape_text(text)
+        } else {
+            text.to_owned()
+        };
         let seq = message["seq"].as_str().unwrap_or_default();
+        let seq = if escape {
+            escape_text(seq)
+        } else {
+            seq.to_owned()
+        };
         // A File alone is a Message, so the line can end at the colon.
         rows.push(if text.is_empty() {
             format!("[{seq}] {author}:")
@@ -1135,7 +1209,20 @@ pub(super) fn chat_read_rows(result: &Value) -> Result<Vec<String>> {
             format!("[{seq}] {author}: {text}")
         });
         if let Some(file) = message["file"].as_str() {
+            let file = if escape {
+                escape_text(file)
+            } else {
+                file.to_owned()
+            };
             rows.push(format!("  file {file}"));
+        }
+        // A Page save posts an empty Message whose Card names the Page: a
+        // Group reader must see the deliverable, not an empty reply.
+        if escape && let Some((page, version)) = page_card(message) {
+            rows.push(format!(
+                "  [Page id={} version={version}]",
+                escape_text(&page)
+            ));
         }
         if message["compacted"].as_bool().unwrap_or(false) {
             rows.push(COMPACTED_MARKER.to_owned());
@@ -1143,6 +1230,50 @@ pub(super) fn chat_read_rows(result: &Value) -> Result<Vec<String>> {
     }
 
     Ok(rows)
+}
+
+/// Returns the Page and version one Page Card names.
+fn page_card(message: &Value) -> Option<(String, u64)> {
+    let card = message.get("card")?;
+    if card["kind"].as_str() != Some(neha::record::PAGE_CARD_KIND) {
+        return None;
+    }
+    let input = card.get("input")?;
+    Some((
+        input["page"].as_str()?.to_owned(),
+        input["version"].as_u64()?,
+    ))
+}
+
+/// Formats one `neha group read` Thread row, falling back to the Thread id
+/// when the answer omits a field.
+pub(super) fn group_thread_row(entry: &Value) -> String {
+    let thread = &entry["thread"];
+    let id = thread["id"].as_str().unwrap_or_default();
+    let at = thread["created"]
+        .as_str()
+        .or_else(|| thread["last_activity"].as_str())
+        .unwrap_or(id);
+    let author = match (
+        thread["author"]["kind"].as_str(),
+        thread["author"]["id"].as_str(),
+    ) {
+        (Some(kind @ ("user" | "bot")), Some(who)) => format!("{kind} {who}"),
+        _ => id.to_owned(),
+    };
+    let preview = thread["preview"].as_str().unwrap_or_default();
+    let replies = thread["reply_count"].as_u64().unwrap_or_default();
+
+    // A Thread's writer, title, and dates come from a Group member's own
+    // Message, so every one of them is escaped before it reaches a terminal.
+    format!(
+        "{} [{}] {}: {} ({} replies)",
+        escape_text(id),
+        escape_text(at),
+        escape_text(&author),
+        escape_text(preview),
+        replies
+    )
 }
 
 /// Returns the Chat a command acts on: the one named, the Bot's, or the only one.

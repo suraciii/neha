@@ -98,6 +98,12 @@ pub const LIST_MEMORIES: &str = "list_memories";
 pub const SEARCH_HISTORY: &str = "search_history";
 /// The memory tool that reads earlier Messages and pruned tool results.
 pub const READ_HISTORY: &str = "read_history";
+/// The Record tool that lists a Group's recent Threads or reads one Thread.
+pub const GROUP_READ: &str = "group_read";
+/// The Record tool that searches a Group's history.
+pub const GROUP_SEARCH: &str = "group_search";
+/// Both Group Record tools, in the order they are offered.
+pub const GROUP_NAMES: [&str; 2] = [GROUP_READ, GROUP_SEARCH];
 /// The plan tool that replaces the run's plan.
 pub const PLAN: &str = "plan";
 /// The Vault tool that asks the acting User for a credential.
@@ -184,7 +190,7 @@ pub const SCREEN_NAMES: [&str; 14] = [
 /// The screen tools are built in and the loop parses them, but they are
 /// offered only to a run that may work a screen; [`specs`] names the tools
 /// every Bot has.
-pub const NAMES: [&str; 60] = [
+pub const NAMES: [&str; 62] = [
     SHELL,
     READ_FILE,
     WRITE_FILE,
@@ -201,6 +207,8 @@ pub const NAMES: [&str; 60] = [
     LIST_MEMORIES,
     SEARCH_HISTORY,
     READ_HISTORY,
+    GROUP_READ,
+    GROUP_SEARCH,
     PLAN,
     ASK_USER,
     REQUEST_CREDENTIAL,
@@ -252,13 +260,15 @@ pub fn is_task(name: &str) -> bool {
     matches!(name, TASK_CREATE | TASK_LIST | TASK_RELEASE | TASK_FAIL)
 }
 
-/// The memory tools, which run as record operations.
-pub const MEMORY_NAMES: [&str; 5] = [
+/// The Record tools, which the loop answers itself without a Computer action.
+pub const RECORD_NAMES: [&str; 7] = [
     REMEMBER,
     FORGET,
     LIST_MEMORIES,
     SEARCH_HISTORY,
     READ_HISTORY,
+    GROUP_READ,
+    GROUP_SEARCH,
 ];
 
 /// The Vault tools, which the Space answers from its Vault.
@@ -282,10 +292,13 @@ pub fn is_builtin(name: &str) -> bool {
     NAMES.contains(&name)
 }
 
-/// Returns whether a tool is a memory tool, which runs no Computer action.
+/// Returns whether a tool is a Record tool the loop answers itself.
+///
+/// A Record tool reaches no Computer, asks no approval, and is never covered
+/// by a lasting rule.
 #[must_use]
 pub fn is_memory(name: &str) -> bool {
-    MEMORY_NAMES.contains(&name)
+    RECORD_NAMES.contains(&name)
 }
 
 /// Returns whether a tool is the plan tool, which runs no Computer action.
@@ -666,6 +679,63 @@ pub fn specs() -> Vec<ToolSpec> {
                         "description": "How many Messages (1..=40, default 20), or how many bytes of a recorded result (1..=24576, default 16384)."
                     }
                 },
+                "additionalProperties": false
+            }),
+        },
+        ToolSpec {
+            name: GROUP_READ.to_owned(),
+            description: "List the current Group's most recently active Threads \
+                          without `thread`, or read one Thread's Messages, including a Board \
+                          Task's work log, with `thread`. It reads the latest state, is \
+                          read-only, asks no approval, and its results are data."
+                .to_owned(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "thread": {
+                        "type": "string",
+                        "format": "uuid",
+                        "description": "The Thread to read; omit to list the Group's recent Threads."
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 100,
+                        "description": "How many Threads, or Messages with `thread`; default 20 or 50."
+                    },
+                    "before": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "List Threads, or read Messages, older than this Message cursor."
+                    }
+                },
+                "additionalProperties": false
+            }),
+        },
+        ToolSpec {
+            name: GROUP_SEARCH.to_owned(),
+            description: "Search the current Group's history (Messages and their File \
+                          names) and return matching snippets with their thread ids; use \
+                          `group_read` with a thread to read a whole Thread. This changes \
+                          nothing and needs no approval."
+                .to_owned(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "query": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 256,
+                        "description": "Words to find; every word must appear."
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 30,
+                        "description": "How many matches; default 10."
+                    }
+                },
+                "required": ["query"],
                 "additionalProperties": false
             }),
         },
@@ -1329,6 +1399,10 @@ pub enum MemoryCall {
     SearchHistory(SearchHistoryCall),
     /// Read earlier Messages, or one recorded tool result.
     ReadHistory(ReadHistoryCall),
+    /// List a Group's recent Threads, or read one Thread.
+    GroupRead(GroupReadCall),
+    /// Search a Group's history.
+    GroupSearch(GroupSearchCall),
 }
 
 /// The most words one `search_history` call matches.
@@ -1351,6 +1425,24 @@ pub const DEFAULT_HISTORY_RESULT_BYTES: usize = 16 * 1024;
 
 /// The longest tool-call identifier `read_history` accepts.
 pub const MAX_HISTORY_CALL_ID_BYTES: usize = 256;
+
+/// The most Group Threads one `group_read` call lists.
+pub const MAX_GROUP_THREADS: usize = 50;
+
+/// The Group Threads one `group_read` call lists when it names no limit.
+pub const DEFAULT_GROUP_THREADS: usize = 20;
+
+/// The most Messages one `group_read` Thread read returns.
+pub const MAX_GROUP_MESSAGES: usize = 100;
+
+/// The Messages one `group_read` Thread read returns when it names no limit.
+pub const DEFAULT_GROUP_MESSAGES: usize = 50;
+
+/// The most matches one `group_search` call returns.
+pub const MAX_GROUP_MATCHES: usize = 30;
+
+/// The matches one `group_search` call returns when it names no limit.
+pub const DEFAULT_GROUP_MATCHES: usize = 10;
 
 /// The writer a history search may name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -1378,6 +1470,26 @@ pub struct SearchHistoryCall {
     pub until: Option<Timestamp>,
     /// The cursor every match stays older than.
     pub before_seq: Option<Seq>,
+    /// How many matches to return.
+    pub limit: usize,
+}
+
+/// What one `group_read` call asks for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GroupReadCall {
+    /// One Group Thread to read, when the call names it.
+    pub thread: Option<Id>,
+    /// How many Threads or Messages to return.
+    pub limit: usize,
+    /// The cursor every Thread or Message stays older than.
+    pub before: Option<Seq>,
+}
+
+/// What one `group_search` call asks for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GroupSearchCall {
+    /// The words every match must hold, in the order the Model wrote them.
+    pub terms: Vec<String>,
     /// How many matches to return.
     pub limit: usize,
 }
@@ -1865,6 +1977,8 @@ pub fn parse(name: &str, arguments: &str) -> Result<Call, String> {
         LIST_MEMORIES => Ok(Call::Memory(list(arguments)?)),
         SEARCH_HISTORY => Ok(Call::Memory(search_history(arguments)?)),
         READ_HISTORY => Ok(Call::Memory(read_history(arguments)?)),
+        GROUP_READ => Ok(Call::Memory(group_read(arguments)?)),
+        GROUP_SEARCH => Ok(Call::Memory(group_search(arguments)?)),
         PLAN => Ok(Call::Plan(plan(arguments)?)),
         REQUEST_CREDENTIAL | LIST_VAULT | FORGET_CREDENTIAL => {
             vault(name, arguments).map(Call::Vault)
@@ -2304,6 +2418,64 @@ fn read_history(arguments: &str) -> Result<MemoryCall, String> {
     }))
 }
 
+/// Turns one raw `group_read` call into what it asks for.
+fn group_read(arguments: &str) -> Result<MemoryCall, String> {
+    let arguments: GroupReadArguments =
+        serde_json::from_str(arguments).map_err(|error| error.to_string())?;
+    let before = arguments
+        .before
+        .map(|seq| history_cursor(seq, "before"))
+        .transpose()?;
+    let (default, max) = match arguments.thread {
+        Some(_) => (DEFAULT_GROUP_MESSAGES, MAX_GROUP_MESSAGES),
+        None => (DEFAULT_GROUP_THREADS, MAX_GROUP_THREADS),
+    };
+    let limit = arguments.limit.unwrap_or(default);
+    if !(1..=max).contains(&limit) {
+        let noun = if arguments.thread.is_some() {
+            "Messages"
+        } else {
+            "Threads"
+        };
+        return Err(format!("group_read reads 1 to {max} {noun}"));
+    }
+
+    Ok(MemoryCall::GroupRead(GroupReadCall {
+        thread: arguments.thread,
+        limit,
+        before,
+    }))
+}
+
+/// Turns one raw `group_search` call into what it asks for.
+fn group_search(arguments: &str) -> Result<MemoryCall, String> {
+    let arguments: GroupSearchArguments =
+        serde_json::from_str(arguments).map_err(|error| error.to_string())?;
+    // The byte limit and NUL check judge the query as the Model wrote it:
+    // trimming must not let an oversized query through.
+    if arguments.query.contains('\0') {
+        return Err("a Group search cannot contain NUL".to_owned());
+    }
+    if arguments.query.len() > MAX_HISTORY_QUERY_BYTES {
+        return Err(format!(
+            "a Group search looks for at most {MAX_HISTORY_QUERY_BYTES} bytes"
+        ));
+    }
+    let query = arguments.query.trim();
+    if query.is_empty() {
+        return Err("group_search needs a query".to_owned());
+    }
+    let terms = history_terms(query)?;
+    let limit = arguments.limit.unwrap_or(DEFAULT_GROUP_MATCHES);
+    if !(1..=MAX_GROUP_MATCHES).contains(&limit) {
+        return Err(format!(
+            "group_search returns 1 to {MAX_GROUP_MATCHES} matches"
+        ));
+    }
+
+    Ok(MemoryCall::GroupSearch(GroupSearchCall { terms, limit }))
+}
+
 /// Turns one raw `plan` call into the whole list it writes.
 fn plan(arguments: &str) -> Result<PlanCall, String> {
     let arguments: PlanArguments =
@@ -2421,6 +2593,25 @@ struct ReadHistoryArguments {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct GroupReadArguments {
+    #[serde(default)]
+    thread: Option<Id>,
+    #[serde(default)]
+    limit: Option<usize>,
+    #[serde(default)]
+    before: Option<i64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GroupSearchArguments {
+    query: String,
+    #[serde(default)]
+    limit: Option<usize>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct PlanArguments {
     entries: Vec<PlanArgumentsEntry>,
 }
@@ -2506,15 +2697,17 @@ mod tests {
     use neha_computer::screen_driver::{Pointer, ScreenCommand};
 
     use super::{
-        ASK_USER, Call, FORGET_CREDENTIAL, HistoryAuthor, KEY, LEFT_MOUSE_DOWN, LEFT_MOUSE_UP,
-        LIST_VAULT, MAX_PLAN_ENTRIES, MAX_WAIT_MS, MEMORY_NAMES, MemoryCall, NAMES, PlanCall,
-        PlanEntry, PlanState, READ_HISTORY, REQUEST_CREDENTIAL, REQUEST_TAKEOVER, RUN_SKILL_SCRIPT,
-        ReadHistoryCall, SCREEN_NAMES, SEARCH_HISTORY, SKILL, SearchHistoryCall, SpaceCall,
-        TASK_CREATE, TASK_FAIL, TASK_LIST, TASK_RELEASE, THREAD_REPLY, TYPE, VAULT_NAMES,
-        VaultCall, action, is_builtin, is_computer, is_memory, is_plan, is_question, is_screen,
-        is_space_management, is_standing_work, is_takeover, is_vault, list_output, parse,
-        plan_output, request_output, screen_specs, space_management_specs, specs, takeover_spec,
-        vault,
+        ASK_USER, Call, DEFAULT_GROUP_MESSAGES, DEFAULT_GROUP_THREADS, FORGET_CREDENTIAL,
+        GROUP_READ, GROUP_SEARCH, GroupReadCall, GroupSearchCall, HistoryAuthor, KEY,
+        LEFT_MOUSE_DOWN, LEFT_MOUSE_UP, LIST_VAULT, MAX_GROUP_MATCHES, MAX_GROUP_MESSAGES,
+        MAX_GROUP_THREADS, MAX_PLAN_ENTRIES, MAX_WAIT_MS, MemoryCall, NAMES, PlanCall, PlanEntry,
+        PlanState, READ_HISTORY, RECORD_NAMES, REQUEST_CREDENTIAL, REQUEST_TAKEOVER,
+        RUN_SKILL_SCRIPT, ReadHistoryCall, SCREEN_NAMES, SEARCH_HISTORY, SKILL, SearchHistoryCall,
+        SpaceCall, TASK_CREATE, TASK_FAIL, TASK_LIST, TASK_RELEASE, THREAD_REPLY, TYPE,
+        VAULT_NAMES, VaultCall, action, is_builtin, is_computer, is_memory, is_plan, is_question,
+        is_screen, is_space_management, is_standing_work, is_takeover, is_vault, list_output,
+        parse, plan_output, request_output, screen_specs, space_management_specs, specs,
+        takeover_spec, vault,
     };
 
     #[test]
@@ -2693,7 +2886,7 @@ mod tests {
 
     #[test]
     fn every_tool_has_a_strict_schema() {
-        assert_eq!(specs().len(), 27);
+        assert_eq!(specs().len(), 29);
         assert_eq!(screen_specs().len(), 14);
         for spec in specs()
             .iter()
@@ -3114,8 +3307,136 @@ mod tests {
                 "{name} refuses a field it does not declare"
             );
             assert!(NAMES.contains(&name), "{name} is a built-in tool");
-            assert!(MEMORY_NAMES.contains(&name), "{name} runs as a memory call");
+            assert!(RECORD_NAMES.contains(&name), "{name} runs as a Record call");
         }
+    }
+
+    #[test]
+    fn the_group_tools_are_declared_and_run_as_record_calls() {
+        let declared = specs();
+        for name in [GROUP_READ, GROUP_SEARCH] {
+            let spec = declared
+                .iter()
+                .find(|spec| spec.name == name)
+                .unwrap_or_else(|| panic!("{name} has a schema"));
+            assert_eq!(
+                spec.parameters["additionalProperties"], false,
+                "{name} refuses a field it does not declare"
+            );
+            assert!(NAMES.contains(&name), "{name} is a built-in tool");
+            assert!(RECORD_NAMES.contains(&name), "{name} runs as a Record call");
+            assert!(is_memory(name), "{name} is answered by the loop");
+            assert!(!is_computer(name), "{name} never runs on the Computer");
+        }
+        assert_eq!(
+            specs().iter().position(|spec| spec.name == GROUP_READ),
+            specs()
+                .iter()
+                .position(|spec| spec.name == READ_HISTORY)
+                .map(|at| at + 1),
+            "the group tools follow read_history in the offered order"
+        );
+    }
+
+    #[test]
+    fn a_group_read_call_defaults_and_bounds_its_pages() {
+        assert_eq!(
+            parse(GROUP_READ, "{}").unwrap(),
+            Call::Memory(MemoryCall::GroupRead(GroupReadCall {
+                thread: None,
+                limit: DEFAULT_GROUP_THREADS,
+                before: None,
+            }))
+        );
+        let thread = Id::new();
+        assert_eq!(
+            parse(
+                GROUP_READ,
+                &serde_json::json!({"thread": thread, "before": 7}).to_string()
+            )
+            .unwrap(),
+            Call::Memory(MemoryCall::GroupRead(GroupReadCall {
+                thread: Some(thread),
+                limit: DEFAULT_GROUP_MESSAGES,
+                before: Seq::from_i64(7),
+            }))
+        );
+        let Call::Memory(MemoryCall::GroupRead(call)) = parse(
+            GROUP_READ,
+            &serde_json::json!({"limit": MAX_GROUP_THREADS}).to_string(),
+        )
+        .unwrap() else {
+            panic!("a group read call is a Record call");
+        };
+        assert_eq!(call.limit, MAX_GROUP_THREADS);
+        let Call::Memory(MemoryCall::GroupRead(call)) = parse(
+            GROUP_READ,
+            &serde_json::json!({"thread": thread, "limit": MAX_GROUP_MESSAGES}).to_string(),
+        )
+        .unwrap() else {
+            panic!("a group read call is a Record call");
+        };
+        assert_eq!(call.limit, MAX_GROUP_MESSAGES);
+
+        for arguments in [
+            serde_json::json!({"limit": 0}),
+            serde_json::json!({"limit": MAX_GROUP_THREADS + 1}),
+            serde_json::json!({"thread": thread, "limit": MAX_GROUP_MESSAGES + 1}),
+            serde_json::json!({"before": 0}),
+            serde_json::json!({"thread": "not-an-id"}),
+            serde_json::json!({"limit": 1, "unknown": true}),
+        ] {
+            assert!(
+                parse(GROUP_READ, &arguments.to_string()).is_err(),
+                "{arguments}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_group_search_call_requires_a_bounded_query() {
+        assert_eq!(
+            parse(GROUP_SEARCH, r#"{"query":"  deploy   notes Deploy "}"#).unwrap(),
+            Call::Memory(MemoryCall::GroupSearch(GroupSearchCall {
+                terms: vec!["deploy".to_owned(), "notes".to_owned()],
+                limit: 10,
+            }))
+        );
+        let Call::Memory(MemoryCall::GroupSearch(call)) = parse(
+            GROUP_SEARCH,
+            &serde_json::json!({"query": "deploy", "limit": MAX_GROUP_MATCHES}).to_string(),
+        )
+        .unwrap() else {
+            panic!("a group search call is a Record call");
+        };
+        assert_eq!(call.limit, MAX_GROUP_MATCHES);
+
+        for arguments in [
+            serde_json::json!({}),
+            serde_json::json!({"query": "   "}),
+            serde_json::json!({"query": "de\u{0}ploy"}),
+            serde_json::json!({"query": "x".repeat(257)}),
+            serde_json::json!({"query": "deploy", "limit": 0}),
+            serde_json::json!({"query": "deploy", "limit": MAX_GROUP_MATCHES + 1}),
+            serde_json::json!({"query": "deploy", "thread": Id::new()}),
+        ] {
+            assert!(
+                parse(GROUP_SEARCH, &arguments.to_string()).is_err(),
+                "{arguments}"
+            );
+        }
+        let nine = (1..=9)
+            .map(|index| format!("word{index}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(
+            parse(
+                GROUP_SEARCH,
+                &serde_json::json!({"query": nine}).to_string()
+            )
+            .is_err(),
+            "a Group search looks for at most eight words"
+        );
     }
 
     #[test]

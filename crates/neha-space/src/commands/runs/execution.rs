@@ -134,12 +134,13 @@ pub(crate) async fn finish_quiet_run(
         .await;
     }
     let system_env = bot_environment(state, runtime, &pending, links.hosted_workers(), links)?;
-    let kind = state.read().ok().and_then(|state| {
-        state
-            .computers
-            .get(&pending.computer)
-            .map(|view| view.kind.clone())
-    });
+    let computer_view = state
+        .read()
+        .ok()
+        .and_then(|state| state.computers.get(&pending.computer).cloned());
+    let kind = computer_view.as_ref().map(|view| view.kind.clone());
+    let shared =
+        computer_view.is_some_and(|view| view.sharing == neha::record::ComputerSharing::Shared);
     let inner = match (kind.as_deref(), links.hosted_workers()) {
         (Some("local"), _) | (Some("hosted"), true) => {
             let Some(link) = links.link(pending.computer) else {
@@ -175,6 +176,12 @@ pub(crate) async fn finish_quiet_run(
             let bot_dir = local.bot_workspace_dir(pending.computer, pending.bot.id);
             std::fs::create_dir_all(&bot_dir)
                 .map_err(|error| ApiError::internal(error.to_string()))?;
+            if shared {
+                // A Shared Hosted Computer keeps one directory beside the Bot
+                // ones for files more than one Bot uses. A stray file with the
+                // name must not stop the run.
+                let _ = std::fs::create_dir_all(workspace.join("shared"));
+            }
             let runtime =
                 LocalRuntime::hosted_with_hidden(&workspace, vec![local.root().to_path_buf()])
                     .and_then(|runtime| runtime.with_working_dir(&bot_dir.to_string_lossy()))
@@ -735,10 +742,13 @@ pub(super) async fn finish_run_with(
     // the Space, a local one across its channel. The queue never starts a run
     // whose local Computer is offline; starting one here anyway fails it the
     // way a User would see a Computer that went away.
-    let kind = state
+    let computer_view = state
         .read()
         .ok()
-        .and_then(|state| state.computers.get(&computer).map(|view| view.kind.clone()));
+        .and_then(|state| state.computers.get(&computer).cloned());
+    let kind = computer_view.as_ref().map(|view| view.kind.clone());
+    let shared =
+        computer_view.is_some_and(|view| view.sharing == neha::record::ComputerSharing::Shared);
     let runtime = match (kind.as_deref(), links.hosted_workers()) {
         (Some("local"), _) | (Some("hosted"), true) => {
             if kind.as_deref() == Some("hosted") && pending.cwd.is_some() {
@@ -804,6 +814,13 @@ pub(super) async fn finish_run_with(
                 .unwrap_or_else(|| local.workspace_dir(computer));
             let bot_dir = local.bot_workspace_dir(computer, pending.bot.id);
             let bot_path = bot_dir.to_string_lossy().into_owned();
+            let shared_dir = workspace.join("shared");
+            if shared {
+                // A Shared Hosted Computer keeps one directory beside the Bot
+                // ones for files more than one Bot uses. A stray file with the
+                // name must not stop the run.
+                let _ = std::fs::create_dir_all(&shared_dir);
+            }
             let prepared = std::fs::create_dir_all(&bot_dir)
                 .map_err(|error| error.to_string())
                 .and_then(|()| {
@@ -949,7 +966,9 @@ pub(crate) async fn offered_tools(
     });
     if !in_group {
         offered.tools.retain(|tool| {
-            tool.name != neha_loop::tools::THREAD_REPLY && !neha_loop::tools::is_task(&tool.name)
+            tool.name != neha_loop::tools::THREAD_REPLY
+                && !neha_loop::tools::is_task(&tool.name)
+                && !neha_loop::tools::GROUP_NAMES.contains(&tool.name.as_str())
         });
     }
     offered

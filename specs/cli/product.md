@@ -481,6 +481,8 @@ Without a Chat or `--group`, `neha chat read` reads the Primary Bot's Chat, or t
 
 `neha chat read --group <group>` prints the Group's Messages oldest first.
 
+`neha group read <group>` prints the Group's Threads, newest activity first. `--thread <id>` prints one Thread's Messages oldest first, including a Board Task's work log, and `--limit <n>` bounds the printed rows.
+
 `neha chat files --group <group>` prints the Group's Files in record order. `neha search <query> --group <group>` narrows Search to that Group's Messages and Files.
 
 `neha group leave <group>` leaves a private Group the caller does not own. A public Group refuses Leave because `Everyone` keeps its Read Grant. `neha group delete <group>` deletes a Group the caller owns.
@@ -504,6 +506,7 @@ Without a Chat or `--group`, `neha chat read` reads the Primary Bot's Chat, or t
 | `neha group create <name> [--public] [--board <id>] --user <id-or-name>... --bot <id-or-name>...` | Creates a Group |
 | `neha group list` | Lists the caller's Groups |
 | `neha group show <group>` | Prints the Group's Grants, Bot subscriptions, and attached Board |
+| `neha group read <group> [--thread <id>] [--limit <n>]` | Prints the Group's Threads, or one Thread's Messages |
 | `neha group leave <group>` | Leaves a private Group the caller does not own |
 | `neha group delete <group>` | Deletes a Group the caller owns |
 

@@ -9,7 +9,7 @@ Owned by bot. A Bot's work depends on [Computer](../computer/product.md) for whe
 ## Laws
 
 1. A Bot's loop acts as the Bot and holds no record.
-2. Every action a Bot takes runs on its Computer or through an MCP server; a memory, history, or `plan` tool is a Record operation.
+2. Every action a Bot takes runs on its Computer or through an MCP server; a memory, history, Group-context, or `plan` tool is a Record operation.
 3. What a Bot has seen is reconstructible from the record.
 4. A Bot does only what Neha can enforce on its Computer, at an MCP server, or in the record.
 5. A run stops between two of its actions and never inside one.
@@ -356,11 +356,15 @@ The system prompt is rebuilt for every request from the entries that apply to th
 
 A Group request injects the Bot's instructions, Group memory, skills, and File and Page instructions. It excludes private Chat history and `owner` and `user` Memory.
 
-The prompt states the Bot's identity, its instructions, then the skills and the File, Page, memory-tool, and token instructions, then the memory entries, and then the current Plan.
+The prompt states the Bot's identity, its instructions, then the skills and the File, Page, memory-tool, Group-context, token, and shared-folder instructions, then the memory entries, and then the current Plan.
 
 The memory entries are the Guidelines (`rule`) and the Notes (`note`) under a label that marks them as data; each names its id and date. A Chat receives only entries scoped to that Chat.
 
-A Group Run replays only its Thread's Root and Replies. Other Threads and private Chat history do not enter its Model context.
+A Group Run replays only its Thread's Root and Replies. Its Group tools read the same Group's other Threads, and private Chat history enters no Group context.
+
+A Board Task Run with completed needs reads one pointer line per completed prerequisite: its Task id, Thread id, and the Thread root's preview. The list carries no reply text, and the Bot reads details with `group_read`.
+
+The prompt names `../shared/` as the shared folder when the Run's Computer is a shared Hosted Computer.
 
 ### History tools
 
@@ -378,15 +382,33 @@ A Group call with no query, no Thread, and no author lists the Group's `proj_thr
 
 A `call_id` read returns one recorded tool result, and `offset` and `limit` name a byte range of its text. The slice never splits a character. A picture the result carried stays out, and the answer says so.
 
-A call MUST read only Messages at or below the sequence the Run started at, so a later Message stays out of its window and its matches.
+A history call MUST read only Messages at or below the sequence the Run started at, so a later Message stays out of its window and its matches.
 
-A Group's Thread list is read at that cursor too. Every Thread the Run could see is listed with the activity it held then, so a later reply neither removes it nor changes that activity.
+A `search_history` call with no query lists the Group's Threads at that cursor too. Every Thread the Run could see is listed with the activity it held then, so a later reply neither removes it nor changes that activity.
 
 A call rechecks its conversation boundary. A Chat call reads only the Run's Chat. A Group call rechecks `reads_group` for the Acting User and the Bot's Group role, and reads only that Group, every Thread included, so a removed Acting User or Bot reads nothing.
 
 A call's answer is one `neha.memory.answered` Event that changes no Memory entry; [Space](../space/design.md#memory-events) owns that kind. A replay returns the recorded answer and runs no read again.
 
 A Subagent reads the parent's Chat or Group under the same boundary and is offered both tools.
+
+### Group context tools
+
+`group_read` and `group_search` are Record operations and not Actions: no call reaches the Computer, asks an Approval, or matches an Ask or Allow rule. They add no HTTP endpoint, Event kind, or table.
+
+| Tool | Arguments | What it reads |
+| --- | --- | --- |
+| `group_read` | `limit`, `before` | The Group's Threads, newest activity first, with author, time, preview, reply count, and Task when one exists |
+| `group_read` | `thread`, `limit`, `before` | One Thread's Messages oldest first, a Board Task's work log included |
+| `group_search` | `query`, `limit` | Messages of the Run's Group that hold every query word, or a File name |
+
+A Group context tool reads the live cursor: a Message recorded while the Run works is readable. The call rechecks `reads_group` for the Acting User and the Bot's Group role, so a removed member reads nothing.
+
+A call's answer is one `neha.memory.answered` Event that changes no Memory entry. A replay returns the recorded answer and runs no read again.
+
+A Chat Run is offered neither tool. A Subagent reads the parent's Group under the same boundary and is offered both tools.
+
+The static Group guidance names both tools and carries no Group text. A Group change therefore leaves the prompt prefix stable.
 
 ### Pruning and compaction
 

@@ -2626,6 +2626,14 @@ fn a_servers_tool_is_never_a_record_operation() {
         "remember",
         Some(Id::new())
     )));
+    // A Group read is a Record operation too: it asks no approval, and a
+    // server's tool that shares its name is still an action.
+    assert!(super::super::is_memory_call(&call("group_read", None)));
+    assert!(super::super::is_memory_call(&call("group_search", None)));
+    assert!(!super::super::is_memory_call(&call(
+        "group_read",
+        Some(Id::new())
+    )));
     assert!(!super::super::is_plan_call(&call("shell", None)));
     assert!(!super::super::is_memory_call(&call("plan", None)));
 }

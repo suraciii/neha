@@ -266,10 +266,13 @@ pub(crate) fn plan_memory(
         MemoryCall::List => {
             MemoryWrite::Nothing(list_memories_output(state, bot, acting, chat, owner))
         }
-        // A history call reads the record instead of writing memory: the
-        // Recorder answers it through the history reader before it plans a
-        // write, so this arm only keeps the match exhaustive.
-        MemoryCall::SearchHistory(_) | MemoryCall::ReadHistory(_) => {
+        // A history or Group call reads the record instead of writing memory:
+        // the Recorder answers it through the history reader before it plans
+        // a write, so this arm only keeps the match exhaustive.
+        MemoryCall::SearchHistory(_)
+        | MemoryCall::ReadHistory(_)
+        | MemoryCall::GroupRead(_)
+        | MemoryCall::GroupSearch(_) => {
             MemoryWrite::Nothing("the history tool reads the record directly".to_owned())
         }
     }

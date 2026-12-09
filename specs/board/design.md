@@ -44,6 +44,8 @@ The scheduler binds `active_run` and records claimed in the same transaction tha
 
 The scheduler creates no fabricated User Message. A Bot-created child Task inherits the parent Run's Acting User as its owner.
 
+A Run of a Task with completed needs reads a pointer line per prerequisite: Task id, Thread id, and the Thread root's preview. The list is rebuilt from the Task for every request, and no prerequisite reply text enters the prompt.
+
 Before dispatch, the Task owner MUST still have Group `Post`. Every completion, failure, stop, or recovery checks `task.active_run == run_id` before it writes.
 
 The Task owner, the Bot's owner, or a User with Group `Manage` MAY stop the Run. The Task owner or a User with Group `Manage` MAY cancel the Task.

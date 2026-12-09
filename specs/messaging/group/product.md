@@ -38,6 +38,12 @@ A private Group member MAY leave; leaving revokes that User's Grant. A public Gr
 
 Losing the last `Read` Grant removes access at once. Regaining access reads the same complete record and receives no old Notifications.
 
+## Group context
+
+A Bot in a Group MAY read the Group's other Threads and search its history through read-only tools bound to that Group. A Board Task's work log is one of those Threads.
+
+A Group tool reads the latest record when it runs and never another Group. An answer enters the Bot's context as data, and losing `Read` ends access on the next call.
+
 ## Addressing
 
 A Message names its recipients by principal id. The client's picker sends resolved ids.

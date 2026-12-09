@@ -31,6 +31,8 @@ A Computer keeps one Workspace. A Hosted Computer keeps its Workspace in the dep
 
 Each Bot works in its own directory inside its Computer's Workspace. A Bot on a Hosted Computer starts in that directory; the sandbox mounts the whole Computer Workspace, so Bots on the same Hosted Computer can read and write each other's files.
 
+A shared Hosted Computer keeps one `shared/` folder at its Workspace root. A Bot MAY put intermediate files there for other Bots on the same Computer, and its prompt names the folder.
+
 Resetting a Hosted Computer clears every Bot's directory in its Workspace: every file and folder inside it is deleted, and the Workspace root stays.
 
 Only the Computer's owner resets it.

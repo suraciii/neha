@@ -1,10 +1,13 @@
-//! The Bot's read-only history tools.
+//! The Bot's read-only history and Group tools.
 //!
 //! `search_history` finds earlier Messages and `read_history` reads them back
-//! or replays one pruned tool result. Both are Record operations: they reach no
-//! Computer, ask no approval, and read only the Run's own Conversation. Every
-//! read stays at or before the Run's start cursor, so a concurrent Message
-//! never changes what a replay sees.
+//! or replays one pruned tool result. `group_read` lists a Group's recent
+//! Threads or reads one Thread, and `group_search` searches the whole Group.
+//! All of them are Record operations: they reach no Computer, ask no approval,
+//! and read only the Run's own Conversation. The history tools read at or
+//! before the Run's start cursor, so a concurrent Message never changes what a
+//! replay sees; the Group tools read the latest cursor, because a Bot pulls a
+//! prerequisite's work log after it started.
 //!
 //! The answers are formatted here, but the events are recorded by the
 //! Recorder: a resumed Run reads the answer it recorded instead of the record
@@ -13,11 +16,13 @@
 use std::collections::HashMap;
 
 use neha::id::Id;
-use neha::record::Author;
+use neha::record::{Author, PageCardReference, TaskState};
 use neha::seq::Seq;
 use neha::time::Timestamp;
 use neha_loop::LoopError;
-use neha_loop::tools::{HistoryAuthor, MemoryCall, ReadHistoryCall, SearchHistoryCall};
+use neha_loop::tools::{
+    GroupReadCall, GroupSearchCall, HistoryAuthor, MemoryCall, ReadHistoryCall, SearchHistoryCall,
+};
 use serde::Serialize;
 
 use crate::runs::recovery::{RecordedToolNames, recorded_call_result};
@@ -36,6 +41,9 @@ const SNIPPET_CHARS: usize = 200;
 
 /// The characters of a snippet that show before the matched words.
 const SNIPPET_LEAD_CHARS: usize = 60;
+
+/// The longest preview one Thread list entry carries, in UTF-8 bytes.
+const THREAD_PREVIEW_BYTES: usize = 200;
 
 /// How many bytes one window answer may serialize to.
 const MAX_WINDOW_BYTES: usize = 24 * 1024;
@@ -100,6 +108,8 @@ pub(crate) async fn answer(
     let answer = match request {
         MemoryCall::SearchHistory(call) => search(store, state, scope, call).await?,
         MemoryCall::ReadHistory(call) => read(store, state, scope, mcp, call).await?,
+        MemoryCall::GroupRead(call) => group_read(store, state, scope, call).await?,
+        MemoryCall::GroupSearch(call) => group_search(store, state, scope, call).await?,
         _ => {
             return Err(LoopError::Record(
                 "the history reader was given another memory call".to_owned(),
@@ -153,6 +163,11 @@ fn chat_closed_refusal() -> String {
 /// Refuses a Thread in a 1:1 Chat, which has none.
 fn chat_thread_refusal() -> String {
     "This Chat has no Threads; its history is the Messages in this Chat.".to_owned()
+}
+
+/// Refuses a Group tool in a Chat, which has no Group history.
+fn chat_group_refusal() -> String {
+    "This tool reads a Group; this Run works in a Chat.".to_owned()
 }
 
 /// The refusal for a Thread the Group does not hold.
@@ -215,39 +230,91 @@ async fn search(
         }
     };
     if call.terms.is_empty() && scope.group && thread.is_none() && call.author.is_none() {
-        return thread_list(store, scope, call).await;
+        return thread_list(
+            store,
+            state,
+            scope,
+            &ThreadListQuery {
+                max_seq: scope.cutoff,
+                since: call.since,
+                until: call.until,
+                before_seq: call.before_seq,
+                limit: call.limit,
+            },
+            false,
+        )
+        .await;
     }
-    let terms: Vec<String> = call
-        .terms
+    search_matches(
+        store,
+        state,
+        scope,
+        &SearchQuery {
+            words: &call.terms,
+            thread,
+            author: call.author,
+            since: call.since,
+            until: call.until,
+            before_seq: call.before_seq,
+            max_seq: scope.cutoff,
+            limit: call.limit,
+        },
+    )
+    .await
+}
+
+/// The words and bounds one history search runs with.
+struct SearchQuery<'a> {
+    /// The words as the Model wrote them.
+    words: &'a [String],
+    thread: Option<Id>,
+    author: Option<HistoryAuthor>,
+    since: Option<Timestamp>,
+    until: Option<Timestamp>,
+    before_seq: Option<Seq>,
+    /// The newest cursor a match may carry.
+    max_seq: Seq,
+    limit: usize,
+}
+
+/// Searches one Conversation for Messages that hold every word.
+async fn search_matches(
+    store: &Store,
+    state: crate::state::StateRef<'_>,
+    scope: &HistoryScope,
+    query: &SearchQuery<'_>,
+) -> Result<String, LoopError> {
+    let terms: Vec<String> = query
+        .words
         .iter()
         .map(|term| crate::search::fold_search_text(term))
         .collect();
-    let limit = call.limit.saturating_add(1);
+    let limit = query.limit.saturating_add(1);
     let mut matches = store
         .reader()
         .search_conversation_history(HistorySearchRequest {
             chat: scope.chat,
             terms: terms.clone(),
-            thread,
-            author: call.author.map(store_author),
-            since: call.since,
-            until: call.until,
-            before_seq: call.before_seq,
-            max_seq: scope.cutoff,
+            thread: query.thread,
+            author: query.author.map(store_author),
+            since: query.since,
+            until: query.until,
+            before_seq: query.before_seq,
+            max_seq: query.max_seq,
             limit,
         })
         .await
         .map_err(|error| LoopError::Record(format!("history search: {error}")))?;
     matches.sort_by_key(|message| std::cmp::Reverse(message.seq));
-    let mut has_more = matches.len() > call.limit;
-    matches.truncate(call.limit);
+    let mut has_more = matches.len() > query.limit;
+    matches.truncate(query.limit);
     let state = state
         .read()
         .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
     let mut entries: Vec<SearchMatch> = matches
         .iter()
         .map(|message| {
-            let (kind, name) = author_fields(&state, message);
+            let (kind, name) = author_fields(&state, message.author);
             SearchMatch {
                 seq: message.seq.as_i64(),
                 message: message.id,
@@ -288,20 +355,32 @@ async fn search(
     }
 }
 
-/// Lists the Group's Threads as they stood at the Run's start cursor.
+/// The filters and bound one Group Thread list reads.
+struct ThreadListQuery {
+    /// The newest cursor a Thread may carry.
+    max_seq: Seq,
+    since: Option<Timestamp>,
+    until: Option<Timestamp>,
+    before_seq: Option<Seq>,
+    limit: usize,
+}
+
+/// Lists a Group's Threads, most recently active first.
 async fn thread_list(
     store: &Store,
+    state: crate::state::StateRef<'_>,
     scope: &HistoryScope,
-    call: &SearchHistoryCall,
+    query: &ThreadListQuery,
+    enriched: bool,
 ) -> Result<String, LoopError> {
     // The Thread rows hold the latest activity; the activity read answers
-    // what each Thread held at or before the Run's cursor, so a reply that
-    // landed after the start does not erase a Thread from this snapshot.
+    // what each Thread held at or before the bound, so a reply that landed
+    // after a Run's start does not erase a Thread from its snapshot.
     let activity = store
         .reader()
         .group_thread_activity(ThreadActivityRequest {
             group: scope.chat,
-            max_seq: scope.cutoff,
+            max_seq: query.max_seq,
         })
         .await
         .map_err(|error| LoopError::Record(format!("history Threads: {error}")))?;
@@ -310,32 +389,84 @@ async fn thread_list(
         .threads_for_group(scope.chat)
         .await
         .map_err(|error| LoopError::Record(format!("history Threads: {error}")))?;
+    // Only a Group read names the author, the creation time, and the Task.
+    // The empty-query `search_history` list keeps the row it always answered:
+    // it reads the stored Thread row alone, so a Task created after the Run's
+    // snapshot never appears in it.
+    let state = if enriched {
+        Some(
+            state
+                .read()
+                .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?,
+        )
+    } else {
+        None
+    };
     let views: HashMap<Id, &crate::store::read::ThreadSnapshot> = threads
         .iter()
         .map(|thread| (thread.thread.id, thread))
         .collect();
+    // A Board Task's Thread is its work log: the pointer names the Task and
+    // its state so the Model knows what the Thread answered.
+    let tasks: HashMap<Id, (Id, TaskState)> = state.as_ref().map_or_else(HashMap::new, |state| {
+        state
+            .tasks
+            .values()
+            .filter(|task| task.group == scope.chat)
+            .map(|task| (task.thread, (task.task, task.state)))
+            .collect()
+    });
     let mut entries: Vec<ThreadEntry> = activity
         .into_iter()
-        .filter(|thread| call.since.is_none_or(|since| thread.last_at >= since))
-        .filter(|thread| call.until.is_none_or(|until| thread.last_at <= until))
+        .filter(|thread| query.since.is_none_or(|since| thread.last_at >= since))
+        .filter(|thread| query.until.is_none_or(|until| thread.last_at <= until))
         .filter(|thread| {
-            call.before_seq
+            query
+                .before_seq
                 .is_none_or(|before| thread.last_seq < before)
         })
         .filter_map(|thread| {
             let view = views.get(&thread.thread)?;
+            let (author_kind, author_name, created) = match &state {
+                Some(state) => {
+                    let root = state.messages.get_first(thread.thread, scope.chat);
+                    let (kind, name) = root.map_or_else(
+                        || author_fields(state, view.thread.author),
+                        |message| author_fields(state, message.author),
+                    );
+                    (
+                        Some(kind),
+                        Some(name),
+                        Some(root.map_or(view.thread.created, |message| message.at)),
+                    )
+                }
+                None => (None, None, None),
+            };
+            let (task, task_state) = tasks
+                .get(&thread.thread)
+                .copied()
+                .map_or((None, None), |(task, state)| (Some(task), Some(state)));
             Some(ThreadEntry {
                 thread: thread.thread,
-                preview: view.thread.preview.clone(),
+                preview: if enriched {
+                    truncated(&view.thread.preview, THREAD_PREVIEW_BYTES)
+                } else {
+                    view.thread.preview.clone()
+                },
                 reply_count: thread.reply_count,
                 last_activity: thread.last_at,
                 last_activity_seq: thread.last_seq.as_i64(),
+                author_kind,
+                author_name,
+                created,
+                task,
+                task_state,
             })
         })
         .collect();
     entries.sort_by_key(|entry| std::cmp::Reverse(entry.last_activity_seq));
-    let mut has_more = entries.len() > call.limit;
-    entries.truncate(call.limit);
+    let mut has_more = entries.len() > query.limit;
+    entries.truncate(query.limit);
     loop {
         let output = ThreadsOutput {
             scope: scope_name(true),
@@ -354,6 +485,114 @@ async fn thread_list(
         entries.pop();
         has_more = true;
     }
+}
+
+/// Lists a Group's most recently active Threads, or reads one Thread.
+async fn group_read(
+    store: &Store,
+    state: crate::state::StateRef<'_>,
+    scope: &HistoryScope,
+    call: &GroupReadCall,
+) -> Result<String, LoopError> {
+    if !scope.group {
+        return Ok(chat_group_refusal());
+    }
+    let live = live_seq(store).await?;
+    match call.thread {
+        Some(thread) => group_thread(store, state, scope, thread, call, live).await,
+        None => {
+            thread_list(
+                store,
+                state,
+                scope,
+                &ThreadListQuery {
+                    max_seq: live,
+                    since: None,
+                    until: None,
+                    before_seq: call.before,
+                    limit: call.limit,
+                },
+                true,
+            )
+            .await
+        }
+    }
+}
+
+/// Reads one Group Thread's Messages, oldest first.
+async fn group_thread(
+    store: &Store,
+    state: crate::state::StateRef<'_>,
+    scope: &HistoryScope,
+    thread: Id,
+    call: &GroupReadCall,
+    live: Seq,
+) -> Result<String, LoopError> {
+    {
+        let state = state
+            .read()
+            .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
+        // The Thread must still belong to the live Group, not just the one the
+        // Run started in.
+        if let Err(refusal) = access(&state, scope, Some(thread)) {
+            return Ok(refusal);
+        }
+    }
+    let messages = store
+        .reader()
+        .read_conversation_window(HistoryWindowRequest {
+            chat: scope.chat,
+            thread: Some(thread),
+            around_seq: None,
+            after_seq: None,
+            before_seq: call.before,
+            max_seq: live,
+            limit: call.limit,
+        })
+        .await
+        .map_err(|error| LoopError::Record(format!("Group Thread read: {error}")))?;
+    let state = state
+        .read()
+        .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
+
+    Ok(group_window_output(&state, scope, messages))
+}
+
+/// Searches the whole Group's history at its latest cursor.
+async fn group_search(
+    store: &Store,
+    state: crate::state::StateRef<'_>,
+    scope: &HistoryScope,
+    call: &GroupSearchCall,
+) -> Result<String, LoopError> {
+    if !scope.group {
+        return Ok(chat_group_refusal());
+    }
+    let live = live_seq(store).await?;
+    search_matches(
+        store,
+        state,
+        scope,
+        &SearchQuery {
+            words: &call.terms,
+            thread: None,
+            author: None,
+            since: None,
+            until: None,
+            before_seq: None,
+            max_seq: live,
+            limit: call.limit,
+        },
+    )
+    .await
+}
+
+/// Reads the record's latest cursor, which a Group tool reads as it stands.
+async fn live_seq(store: &Store) -> Result<Seq, LoopError> {
+    store
+        .last_seq()
+        .await
+        .map_err(|error| LoopError::Record(format!("Group history cursor: {error}")))
 }
 
 /// Reads one window of Messages or one recorded tool result.
@@ -483,6 +722,59 @@ fn window_output(state: &State, scope: &HistoryScope, messages: Vec<MessageView>
         entries.pop();
         truncated = true;
         next_after_seq = entries.last().map(|entry| entry.seq);
+    }
+}
+
+/// Formats one Group Thread page, keeping the newest Messages that fit.
+///
+/// `group_read` pages backwards with `before`, so the page that survives the
+/// byte budget must be the newest one: the store answers the newest Messages
+/// oldest first, and this keeps their tail. The kept entries still read oldest
+/// first, and `next_before_seq` names the oldest kept Message so the next page
+/// continues exactly where this one stopped.
+fn group_window_output(state: &State, scope: &HistoryScope, messages: Vec<MessageView>) -> String {
+    let mut entries: Vec<HistoryMessageEntry> = Vec::new();
+    let mut truncated = false;
+    for message in messages.iter().rev() {
+        let entry = group_history_message(state, scope, message);
+        // Newest first in the candidate only while it is checked; the answer
+        // keeps the ascending order every window uses.
+        let mut candidate = Vec::with_capacity(entries.len() + 1);
+        candidate.push(entry);
+        candidate.extend(entries.iter().cloned());
+        if !window_fits(scope, &candidate, None) {
+            truncated = true;
+            break;
+        }
+        entries = candidate;
+    }
+    if entries.is_empty()
+        && let Some(newest) = messages.last()
+    {
+        // The newest Message is larger than a whole page: answer its opening
+        // so the call still says something, and keep the document valid JSON.
+        let entry = group_history_message(state, scope, newest);
+        if let Some(partial) = fit_partial_entry(scope, &entry) {
+            entries.push(partial);
+        }
+        truncated = true;
+    }
+    // The final fields can be a byte or two wider than the estimate argued
+    // with; drop the oldest Messages until the real document fits.
+    loop {
+        let answer = serialize(&WindowOutput {
+            scope: scope_name(scope.group),
+            messages: entries.iter().collect(),
+            truncated,
+            next_after_seq: None,
+            next_before_seq: entries.first().map(|entry| entry.seq),
+        })
+        .unwrap_or_else(|error| error.to_string());
+        if answer.len() <= MAX_WINDOW_BYTES || entries.is_empty() {
+            return answer;
+        }
+        entries.remove(0);
+        truncated = true;
     }
 }
 
@@ -689,8 +981,8 @@ fn scope_name(group: bool) -> &'static str {
 }
 
 /// The author kind and display name of one Message.
-fn author_fields(state: &State, message: &MessageView) -> (&'static str, String) {
-    match message.author {
+fn author_fields(state: &State, author: Author) -> (&'static str, String) {
+    match author {
         Author::User(user) => (
             "user",
             state
@@ -706,6 +998,19 @@ fn author_fields(state: &State, message: &MessageView) -> (&'static str, String)
                 .map_or_else(|| bot.to_string(), |view| view.name.clone()),
         ),
     }
+}
+
+/// Returns one preview cut to a byte budget on a character boundary.
+fn truncated(text: &str, max: usize) -> String {
+    if text.len() <= max {
+        return text.to_owned();
+    }
+    let mut end = max;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+
+    text[..end].to_owned()
 }
 
 /// Returns one Message's text around the first matched word.
@@ -785,7 +1090,7 @@ fn history_message(
     scope: &HistoryScope,
     message: &MessageView,
 ) -> HistoryMessageEntry {
-    let (kind, name) = author_fields(state, message);
+    let (kind, name) = author_fields(state, message.author);
     let file = message
         .file
         .and_then(|file| state.files.get_keyed(&(file, scope.chat)));
@@ -799,6 +1104,38 @@ fn history_message(
         author_name: name,
         text: message_model_text(message, file),
     }
+}
+
+/// Renders one Message as a Group Thread read shows it.
+///
+/// A Page save posts an empty-text Message whose Card names the Page version.
+/// The Group read keeps that reference as a line, like the File line, so a
+/// prerequisite's deliverable stays visible in its Thread.
+fn group_history_message(
+    state: &State,
+    scope: &HistoryScope,
+    message: &MessageView,
+) -> HistoryMessageEntry {
+    let mut entry = history_message(state, scope, message);
+    if let Some(page) = page_reference(message) {
+        if !entry.text.trim().is_empty() {
+            entry.text.push_str("\n\n");
+        }
+        entry
+            .text
+            .push_str(&format!("[Page id={} version={}]", page.page, page.version));
+    }
+
+    entry
+}
+
+/// Reads one Message's Page Card reference, when the Card names a Page.
+fn page_reference(message: &MessageView) -> Option<PageCardReference> {
+    let card = message.card.as_ref()?;
+    if card.kind != neha::record::PAGE_CARD_KIND {
+        return None;
+    }
+    serde_json::from_value(card.input.clone()?).ok()
 }
 
 fn store_author(author: HistoryAuthor) -> StoreAuthor {
@@ -853,6 +1190,21 @@ struct ThreadEntry {
     reply_count: u32,
     last_activity: Timestamp,
     last_activity_seq: i64,
+    /// The Root Message's writer, in a Group read only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    author_kind: Option<&'static str>,
+    /// That writer's display name, in a Group read only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    author_name: Option<String>,
+    /// When the Root Message was recorded, in a Group read only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    created: Option<Timestamp>,
+    /// The Board Task whose work log this Thread is, when one names it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    task: Option<Id>,
+    /// That Task's live state.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    task_state: Option<TaskState>,
 }
 
 /// The JSON one Message window answers with.
@@ -1401,5 +1753,668 @@ mod tests {
         let text = message_model_text(&message, Some(&file));
         assert!(text.starts_with("see the note\n\n[File id="));
         assert!(text.contains("notes.md"));
+    }
+
+    #[test]
+    fn a_group_thread_read_names_a_page_card_where_a_history_read_does_not() {
+        let page = Id::new();
+        let mut message = message(1, "");
+        message.card = Some(
+            serde_json::from_value(serde_json::json!({
+                "kind": neha::record::PAGE_CARD_KIND,
+                "input": {"page": page, "version": 3},
+            }))
+            .unwrap(),
+        );
+        let mut scope = scope();
+        scope.group = true;
+        let state = State::default();
+
+        let group: serde_json::Value =
+            serde_json::from_str(&group_window_output(&state, &scope, vec![message.clone()]))
+                .unwrap();
+        assert_eq!(
+            group["messages"][0]["text"],
+            serde_json::json!(format!("[Page id={page} version=3]"))
+        );
+
+        // read_history keeps the Message's own text: the Page reference is a
+        // Group read feature, so its existing answers do not change.
+        let history: serde_json::Value =
+            serde_json::from_str(&window_output(&state, &scope, vec![message])).unwrap();
+        assert_eq!(history["messages"][0]["text"], "");
+    }
+
+    #[test]
+    fn a_group_thread_page_keeps_the_newest_messages_and_pages_the_rest() {
+        let messages: Vec<MessageView> = (0..8)
+            .map(|index| message(index + 1, &"a".repeat(4_000)))
+            .collect();
+        assert!(
+            messages
+                .iter()
+                .map(|message| message.text.len())
+                .sum::<usize>()
+                > MAX_WINDOW_BYTES,
+            "the whole Thread needs more than one page"
+        );
+        let mut scope = scope();
+        scope.group = true;
+        let state = State::default();
+        let seqs = |page: &serde_json::Value| -> Vec<i64> {
+            page["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|message| message["seq"].as_i64().unwrap())
+                .collect()
+        };
+        let ids = |page: &serde_json::Value| -> Vec<String> {
+            page["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|message| message["message"].as_str().unwrap().to_owned())
+                .collect()
+        };
+
+        let first: serde_json::Value =
+            serde_json::from_str(&group_window_output(&state, &scope, messages.clone())).unwrap();
+        assert_eq!(first["truncated"], true);
+        assert_eq!(first["next_after_seq"], serde_json::Value::Null);
+        let first_seqs = seqs(&first);
+        assert!(first_seqs.len() < messages.len(), "the page is bounded");
+        assert!(
+            first_seqs.windows(2).all(|pair| pair[0] < pair[1]),
+            "the page reads oldest first: {first_seqs:?}"
+        );
+        assert_eq!(
+            first_seqs.last().copied(),
+            Some(8),
+            "the newest Message survives the page"
+        );
+
+        // The next page is what the store would answer for `before` equal to
+        // the cursor the first page named.
+        let next_before = first["next_before_seq"].as_i64().unwrap();
+        assert!(next_before > 1, "older Messages are left to read");
+        let older: Vec<MessageView> = messages
+            .iter()
+            .filter(|message| message.seq.as_i64() < next_before)
+            .cloned()
+            .collect();
+        let second: serde_json::Value =
+            serde_json::from_str(&group_window_output(&state, &scope, older)).unwrap();
+        let second_seqs = seqs(&second);
+        assert!(
+            second_seqs.windows(2).all(|pair| pair[0] < pair[1]),
+            "the next page reads oldest first too: {second_seqs:?}"
+        );
+        assert_eq!(second_seqs.first().copied(), Some(1));
+
+        // Together the pages hold every Message once: following the cursor
+        // never skips a newer reply that a page dropped.
+        let mut pages = ids(&first);
+        pages.extend(ids(&second));
+        assert_eq!(pages.len(), messages.len(), "no Message repeats");
+        pages.sort();
+        pages.dedup();
+        assert_eq!(pages.len(), messages.len(), "no Message is skipped");
+        let mut expected: Vec<String> = messages
+            .iter()
+            .map(|message| message.id.to_string())
+            .collect();
+        expected.sort();
+        assert_eq!(pages, expected);
+    }
+}
+
+#[cfg(test)]
+mod group_tests {
+    use std::sync::Arc;
+
+    use neha::record::{EventDraft, EventKind};
+    use serde_json::{Value, json};
+
+    use super::*;
+    use crate::store::ProjectedStore;
+
+    /// A Group with two Threads, a File, and one completed Board Task.
+    struct GroupSpace {
+        _directory: tempfile::TempDir,
+        projected: Arc<ProjectedStore>,
+        state: crate::state::SharedState,
+        group: Id,
+        owner: Id,
+        member: Id,
+        bot: Id,
+        root: Id,
+        other_root: Id,
+        task: Id,
+        /// The cursor after the Messages and before the Task.
+        cutoff: Seq,
+    }
+
+    fn draft(kind: EventKind, author: Author, data: Value) -> EventDraft {
+        EventDraft::new(kind, author, data)
+    }
+
+    async fn group_space() -> GroupSpace {
+        let directory = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::open(directory.path()).unwrap();
+        let store = crate::store::Store::open(&home).await.unwrap();
+        let projected = ProjectedStore::open(Arc::new(store)).await.unwrap();
+        let owner = Id::new();
+        let member = Id::new();
+        let computer = Id::new();
+        let bot = Id::new();
+        let group = Id::new();
+        let root = Id::new();
+        let other_root = Id::new();
+        let file = Id::new();
+        let task = Id::new();
+        let drafts = vec![
+            draft(
+                EventKind::UserJoined,
+                Author::User(owner),
+                json!({"display_name": "Eve", "is_admin": false}),
+            ),
+            draft(
+                EventKind::UserJoined,
+                Author::User(member),
+                json!({"display_name": "Mallory", "is_admin": false}),
+            ),
+            draft(
+                EventKind::ComputerCreated,
+                Author::User(owner),
+                json!({
+                    "computer": computer,
+                    "owner": owner,
+                    "kind": "hosted",
+                    "workspace": "/tmp/workspace",
+                }),
+            ),
+            draft(
+                EventKind::BotCreated,
+                Author::User(owner),
+                json!({
+                    "bot": bot,
+                    "owner": owner,
+                    "name": "Scout",
+                    "computer": computer,
+                    "chat": Id::new(),
+                }),
+            ),
+            draft(
+                EventKind::GroupCreated,
+                Author::User(owner),
+                json!({"group": group, "owner": owner, "name": "Project"}),
+            ),
+            draft(
+                EventKind::GroupMemberAdded,
+                Author::User(owner),
+                json!({
+                    "group": group,
+                    "member": {"kind": "user", "id": member},
+                    "added_by": owner,
+                }),
+            ),
+            draft(
+                EventKind::GroupMemberAdded,
+                Author::User(owner),
+                json!({
+                    "group": group,
+                    "member": {"kind": "bot", "id": bot},
+                    "added_by": owner,
+                }),
+            ),
+            draft(
+                EventKind::MessageAdded,
+                Author::User(owner),
+                json!({"message": root, "chat": group, "text": "Task work log root"}),
+            ),
+            draft(
+                EventKind::FileAdded,
+                Author::User(member),
+                json!({
+                    "file": file,
+                    "chat": group,
+                    "name": "notes.md",
+                    "media_type": "text/markdown",
+                    "size": 12,
+                    "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+                }),
+            ),
+            draft(
+                EventKind::MessageAdded,
+                Author::User(member),
+                json!({
+                    "message": Id::new(),
+                    "chat": group,
+                    "text": "Here is the result",
+                    "reply_to": root,
+                    "file": file,
+                }),
+            ),
+            draft(
+                EventKind::MessageAdded,
+                Author::User(owner),
+                json!({
+                    "message": other_root,
+                    "chat": group,
+                    "text": "é".repeat(150),
+                }),
+            ),
+            draft(
+                EventKind::MessageAdded,
+                Author::User(member),
+                json!({
+                    "message": Id::new(),
+                    "chat": group,
+                    "text": "The release notes are ready",
+                    "reply_to": other_root,
+                }),
+            ),
+        ];
+        projected
+            .append(crate::store::AppendRequest::new(
+                Id::new(),
+                "seed".to_owned(),
+                drafts,
+            ))
+            .await
+            .unwrap();
+        // The Run's snapshot ends after the Messages but before the Task, so
+        // the regression test can prove the empty-query list never borrows a
+        // Task its cursor did not hold.
+        let cutoff = projected.record().last_seq().await.unwrap();
+        let drafts = vec![
+            draft(
+                EventKind::TaskCreated,
+                Author::User(owner),
+                json!({
+                    "task": task,
+                    "group": group,
+                    "root_message": root,
+                    "owner": owner,
+                    "state": "ready",
+                }),
+            ),
+            draft(
+                EventKind::TaskStateChanged,
+                Author::User(owner),
+                json!({
+                    "task": task,
+                    "state": "claimed",
+                    "run": Id::new(),
+                    "bot": bot,
+                    "by": owner,
+                }),
+            ),
+            draft(
+                EventKind::TaskStateChanged,
+                Author::User(owner),
+                json!({"task": task, "state": "completed", "by": owner}),
+            ),
+        ];
+        projected
+            .append(crate::store::AppendRequest::new(
+                Id::new(),
+                "seed".to_owned(),
+                drafts,
+            ))
+            .await
+            .unwrap();
+
+        GroupSpace {
+            _directory: directory,
+            state: projected.shared_state(),
+            projected,
+            group,
+            owner,
+            member,
+            bot,
+            root,
+            other_root,
+            task,
+            cutoff,
+        }
+    }
+
+    fn scope(space: &GroupSpace, group: bool) -> HistoryScope {
+        HistoryScope {
+            run: Id::new(),
+            chat: space.group,
+            bot: space.bot,
+            acting: space.member,
+            group,
+            cutoff: space.cutoff,
+        }
+    }
+
+    async fn ask(space: &GroupSpace, request: MemoryCall) -> Value {
+        ask_at(space, scope(space, true), request).await
+    }
+
+    async fn ask_at(space: &GroupSpace, scope: HistoryScope, request: MemoryCall) -> Value {
+        let mcp = crate::runs::recorder::McpCatalog::build(Vec::new());
+        let answer = answer(
+            &space.projected.record(),
+            &space.state,
+            &scope,
+            &mcp,
+            &request,
+        )
+        .await
+        .unwrap();
+
+        serde_json::from_str(&answer).unwrap_or_else(|_| json!({ "text": answer }))
+    }
+
+    /// Records a saved Page and the empty-text Message that shows its Card.
+    async fn add_page_card(space: &GroupSpace) -> Id {
+        let page = Id::new();
+        space
+            .projected
+            .append(crate::store::AppendRequest::new(
+                Id::new(),
+                "page".to_owned(),
+                vec![
+                    draft(
+                        EventKind::PageCreated,
+                        Author::Bot(space.bot),
+                        json!({
+                            "page": page,
+                            "owner": space.owner,
+                            "bot": space.bot,
+                            "source_chat": space.group,
+                            "title": "Plan",
+                        }),
+                    )
+                    .acting(space.owner),
+                    draft(
+                        EventKind::PageSaved,
+                        Author::Bot(space.bot),
+                        json!({
+                            "page": page,
+                            "version": 1,
+                            "sha256": "a".repeat(64),
+                            "size": 12,
+                            "media_type": "text/html",
+                        }),
+                    )
+                    .acting(space.owner),
+                    draft(
+                        EventKind::MessageAdded,
+                        Author::Bot(space.bot),
+                        json!({
+                            "message": Id::new(),
+                            "chat": space.group,
+                            "text": "",
+                            "reply_to": space.root,
+                            "card": {"kind": "page", "input": {"page": page, "version": 1}},
+                        }),
+                    )
+                    .acting(space.owner),
+                ],
+            ))
+            .await
+            .unwrap();
+
+        page
+    }
+
+    #[tokio::test]
+    async fn a_group_thread_read_names_a_page_deliverable() {
+        let space = group_space().await;
+        let page = add_page_card(&space).await;
+        let read = ask(
+            &space,
+            MemoryCall::GroupRead(GroupReadCall {
+                thread: Some(space.root),
+                limit: 50,
+                before: None,
+            }),
+        )
+        .await;
+
+        let messages = read["messages"].as_array().unwrap();
+        let card = messages
+            .iter()
+            .find(|message| message["text"].as_str().unwrap().contains("[Page id="))
+            .expect("the Page Card Message is in the Thread read");
+        assert_eq!(card["text"], json!(format!("[Page id={page} version=1]")));
+    }
+
+    #[tokio::test]
+    async fn a_group_read_lists_threads_with_their_task_and_bounded_preview() {
+        let space = group_space().await;
+        let listed = ask(
+            &space,
+            MemoryCall::GroupRead(GroupReadCall {
+                thread: None,
+                limit: 20,
+                before: None,
+            }),
+        )
+        .await;
+
+        assert_eq!(listed["scope"], "group");
+        assert_eq!(listed["has_more"], false);
+        let threads = listed["threads"].as_array().unwrap();
+        assert_eq!(threads.len(), 2);
+        let task_thread = threads
+            .iter()
+            .find(|thread| thread["thread"] == json!(space.root))
+            .expect("the Task's Thread is listed");
+        assert_eq!(task_thread["task"], json!(space.task));
+        assert_eq!(task_thread["task_state"], "completed");
+        assert_eq!(task_thread["author_kind"], "user");
+        assert_eq!(task_thread["author_name"], "Eve");
+        assert_eq!(task_thread["reply_count"], 1);
+        let other = threads
+            .iter()
+            .find(|thread| thread["thread"] == json!(space.other_root))
+            .expect("the other Thread is listed");
+        assert!(other.get("task").is_none());
+        assert!(other.get("task_state").is_none());
+
+        // A long root preview stops at 200 bytes on a character boundary.
+        let preview = other["preview"].as_str().unwrap();
+        assert!(preview.len() <= 200, "{} bytes", preview.len());
+        assert!(preview.ends_with('é'));
+    }
+
+    #[tokio::test]
+    async fn a_group_read_returns_one_thread_oldest_first_with_its_file_line() {
+        let space = group_space().await;
+        let read = ask(
+            &space,
+            MemoryCall::GroupRead(GroupReadCall {
+                thread: Some(space.root),
+                limit: 50,
+                before: None,
+            }),
+        )
+        .await;
+
+        assert_eq!(read["scope"], "group");
+        let messages = read["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0]["message"], json!(space.root));
+        assert_eq!(messages[0]["thread"], json!(space.root));
+        assert!(messages[0]["seq"].as_i64().unwrap() < messages[1]["seq"].as_i64().unwrap());
+        assert!(
+            messages[1]["text"].as_str().unwrap().contains("[File id="),
+            "the File line stays: {}",
+            messages[1]["text"]
+        );
+        assert!(
+            messages[1]["author_name"]
+                .as_str()
+                .unwrap()
+                .contains("Mallory")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_group_search_finds_a_message_in_another_thread() {
+        let space = group_space().await;
+        let searched = ask(
+            &space,
+            MemoryCall::GroupSearch(GroupSearchCall {
+                terms: vec!["release".to_owned(), "notes".to_owned()],
+                limit: 10,
+            }),
+        )
+        .await;
+
+        assert_eq!(searched["scope"], "group");
+        assert_eq!(searched["has_more"], false);
+        let matches = searched["matches"].as_array().unwrap();
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0]["thread"], json!(space.other_root));
+        assert!(
+            matches[0]["snippet"]
+                .as_str()
+                .unwrap()
+                .contains("release notes")
+        );
+    }
+
+    #[tokio::test]
+    async fn the_group_tools_refuse_a_chat() {
+        let space = group_space().await;
+        let mcp = crate::runs::recorder::McpCatalog::build(Vec::new());
+        let owner = space
+            .state
+            .read()
+            .unwrap()
+            .bots
+            .get(&space.bot)
+            .unwrap()
+            .owner;
+        // A Chat Run owns a Chat, so the conversation boundary passes before
+        // the Group reader refuses it.
+        let chat = Id::new();
+        space
+            .projected
+            .append(crate::store::AppendRequest::new(
+                Id::new(),
+                "chat".to_owned(),
+                vec![draft(
+                    EventKind::ChatCreated,
+                    Author::User(owner),
+                    json!({"chat": chat, "owner": owner, "bot": space.bot}),
+                )],
+            ))
+            .await
+            .unwrap();
+        let chat_scope = HistoryScope {
+            run: Id::new(),
+            chat,
+            bot: space.bot,
+            acting: owner,
+            group: false,
+            cutoff: Seq::ZERO,
+        };
+        for request in [
+            MemoryCall::GroupRead(GroupReadCall {
+                thread: None,
+                limit: 20,
+                before: None,
+            }),
+            MemoryCall::GroupSearch(GroupSearchCall {
+                terms: vec!["release".to_owned()],
+                limit: 10,
+            }),
+        ] {
+            let answer = answer(
+                &space.projected.record(),
+                &space.state,
+                &chat_scope,
+                &mcp,
+                &request,
+            )
+            .await
+            .unwrap();
+            assert_eq!(answer, chat_group_refusal());
+        }
+    }
+
+    #[tokio::test]
+    async fn search_history_keeps_its_old_thread_row_while_group_read_enriches_it() {
+        let space = group_space().await;
+        // The empty-query list reads the Run's snapshot: the Task was created
+        // after the cutoff, so that answer must not borrow it.
+        let searched = ask_at(
+            &space,
+            scope(&space, true),
+            MemoryCall::SearchHistory(SearchHistoryCall {
+                terms: Vec::new(),
+                thread: None,
+                author: None,
+                since: None,
+                until: None,
+                before_seq: None,
+                limit: 20,
+            }),
+        )
+        .await;
+        let rows = searched["threads"].as_array().unwrap();
+        let root = rows
+            .iter()
+            .find(|row| row["thread"] == json!(space.root))
+            .unwrap();
+        for key in [
+            "author_kind",
+            "author_name",
+            "created",
+            "task",
+            "task_state",
+        ] {
+            assert!(
+                root.get(key).is_none(),
+                "search_history reads its old row, without {key}: {root}"
+            );
+        }
+        let other = rows
+            .iter()
+            .find(|row| row["thread"] == json!(space.other_root))
+            .unwrap();
+        assert!(
+            other["preview"].as_str().unwrap().len() > THREAD_PREVIEW_BYTES,
+            "the stored Thread preview keeps its own bound"
+        );
+
+        // A Group read reads the live record: the Task and the clipped
+        // preview appear there.
+        let listed = ask(
+            &space,
+            MemoryCall::GroupRead(GroupReadCall {
+                thread: None,
+                limit: 20,
+                before: None,
+            }),
+        )
+        .await;
+        let rows = listed["threads"].as_array().unwrap();
+        let root = rows
+            .iter()
+            .find(|row| row["thread"] == json!(space.root))
+            .unwrap();
+        assert_eq!(root["task"], json!(space.task));
+        assert_eq!(root["task_state"], "completed");
+        assert_eq!(root["author_kind"], "user");
+        assert_eq!(root["author_name"], "Eve");
+        assert!(root.get("created").is_some());
+        let other = rows
+            .iter()
+            .find(|row| row["thread"] == json!(space.other_root))
+            .unwrap();
+        assert!(
+            other["preview"].as_str().unwrap().len() <= THREAD_PREVIEW_BYTES,
+            "a Group read clips its preview"
+        );
     }
 }
