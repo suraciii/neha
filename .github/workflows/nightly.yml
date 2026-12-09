@@ -1,19 +1,31 @@
 name: Nightly installer
 
 # Packaging is the slowest job, so it runs once a night and only when main moved
-# since the last successful run. Dispatch it to rebuild on demand.
+# since the last successful run. Dispatch it to rebuild on demand, optionally
+# one platform at a time.
 on:
   schedule:
     # 02:00 Asia/Shanghai.
     - cron: '0 18 * * *'
   workflow_dispatch:
+    inputs:
+      platforms:
+        description: Platforms to build
+        type: choice
+        options:
+          - all
+          - windows
+          - macos
+          - android
+        default: all
 
 permissions:
   contents: read
   actions: read
 
 concurrency:
-  group: nightly-installer
+  # A branch dispatch must not cancel the scheduled main run.
+  group: nightly-installer-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -41,7 +53,10 @@ jobs:
   installer:
     name: Windows installer
     needs: changes
-    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.changed == 'true'
+    if: >-
+      (github.event_name == 'workflow_dispatch' &&
+       (inputs.platforms == 'all' || inputs.platforms == 'windows')) ||
+      (github.event_name != 'workflow_dispatch' && needs.changes.outputs.changed == 'true')
     runs-on: windows-latest
     timeout-minutes: 45
     env:
@@ -293,7 +308,10 @@ jobs:
   macos:
     name: macOS installer
     needs: changes
-    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.changed == 'true'
+    if: >-
+      (github.event_name == 'workflow_dispatch' &&
+       (inputs.platforms == 'all' || inputs.platforms == 'macos')) ||
+      (github.event_name != 'workflow_dispatch' && needs.changes.outputs.changed == 'true')
     runs-on: macos-latest
     # The release sidecar and Electron bundle take about 36 minutes on a cold
     # hosted Intel runner; keep headroom for a slower arm64 host.
@@ -593,10 +611,54 @@ jobs:
         shell: bash
         run: rm -f "$RUNNER_TEMP/AuthKey.p8"
 
+  # The x86_64 cross-link check used to run on every main push. It needs a
+  # scarce hosted macOS runner, so it runs once a night with the packaging work
+  # instead of doubling main's macOS runner requests.
+  macos-intel:
+    name: macOS Intel link
+    needs: changes
+    if: >-
+      (github.event_name == 'workflow_dispatch' &&
+       (inputs.platforms == 'all' || inputs.platforms == 'macos')) ||
+      (github.event_name != 'workflow_dispatch' && needs.changes.outputs.changed == 'true')
+    runs-on: macos-latest
+    timeout-minutes: 30
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the Intel Rust target
+        run: rustup target add x86_64-apple-darwin
+
+      - name: Restore Cargo cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: macos-intel-v2
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Cross-link the Intel CLI with the Swift bridge
+        run: |
+          cargo build --locked --target x86_64-apple-darwin --bin neha
+          xcrun vtool -show-build target/x86_64-apple-darwin/debug/neha | grep -E 'minos 12\.3(\.0)?$'
+          if ! arch -x86_64 /usr/bin/true; then sudo softwareupdate --install-rosetta --agree-to-license; fi
+          dir=$(mktemp -d /private/tmp/neha-intel.XXXXXX)
+          chmod 755 "$dir"
+          cp target/x86_64-apple-darwin/debug/neha eng/test_headless_watch.py "$dir/"
+          cd "$dir"
+          "$dir/neha" --version
+          sudo -u nobody /usr/bin/python3 "$dir/test_headless_watch.py" "$dir/neha"
+
   android:
     name: Android APK
     needs: changes
-    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.changed == 'true'
+    if: >-
+      (github.event_name == 'workflow_dispatch' &&
+       (inputs.platforms == 'all' || inputs.platforms == 'android')) ||
+      (github.event_name != 'workflow_dispatch' && needs.changes.outputs.changed == 'true')
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:

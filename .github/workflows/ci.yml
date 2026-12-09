@@ -632,41 +632,6 @@ jobs:
           sudo -u nobody /usr/bin/python3 "$dir/test_headless_watch.py" "$dir/neha"
           /usr/bin/python3 "$dir/test_headless_watch.py" "$dir/neha" --sandbox
 
-  macos-intel:
-    name: macOS Intel link
-    needs: preflight
-    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && needs.preflight.outputs.platform == 'true'
-    runs-on: macos-latest
-    timeout-minutes: 30
-    env:
-      CARGO_PROFILE_DEV_DEBUG: '0'
-      CARGO_INCREMENTAL: '0'
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Install the Intel Rust target
-        run: rustup target add x86_64-apple-darwin
-
-      - name: Restore Cargo cache
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: macos-intel-v2
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-
-      - name: Cross-link the Intel CLI with the Swift bridge
-        run: |
-          cargo build --locked --target x86_64-apple-darwin --bin neha
-          xcrun vtool -show-build target/x86_64-apple-darwin/debug/neha | grep -E 'minos 12\.3(\.0)?$'
-          if ! arch -x86_64 /usr/bin/true; then sudo softwareupdate --install-rosetta --agree-to-license; fi
-          dir=$(mktemp -d /private/tmp/neha-intel.XXXXXX)
-          chmod 755 "$dir"
-          cp target/x86_64-apple-darwin/debug/neha eng/test_headless_watch.py "$dir/"
-          cd "$dir"
-          "$dir/neha" --version
-          sudo -u nobody /usr/bin/python3 "$dir/test_headless_watch.py" "$dir/neha"
-
   # Windows-only code is checked after merge. The desktop shell's Node suite
   # runs here because Windows is the only platform whose process launcher
   # differs, so a desktop change is exercised on Windows too; the Rust steps
