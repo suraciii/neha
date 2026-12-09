@@ -1211,6 +1211,87 @@ async fn wait_for_run_success(cluster: &Cluster, run: &Id, marker: &str) -> Resu
     result.context("run resume deadline")?
 }
 
+/// Whether no transaction can block a lease takeover right now.
+async fn lease_is_quiet(cluster: &Cluster) -> Result<bool> {
+    let writers: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM pg_locks l JOIN pg_class c ON c.oid = l.relation \
+         JOIN pg_namespace n ON n.oid = c.relnamespace \
+         WHERE c.relname = 'space_leases' AND n.nspname = current_schema() \
+           AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database()) \
+           AND l.granted AND l.mode <> 'AccessShareLock'",
+    )
+    .fetch_one(&cluster.admin)
+    .await?;
+    Ok(writers == 0)
+}
+
+/// Waits for a quiet lease window, failing rather than pausing mid-transaction.
+async fn wait_for_quiet_lease(cluster: &Cluster) -> Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut quiet_since = None;
+    loop {
+        if lease_is_quiet(cluster).await? {
+            let since = *quiet_since.get_or_insert_with(Instant::now);
+            if since.elapsed() >= Duration::from_millis(250) {
+                return Ok(());
+            }
+        } else {
+            quiet_since = None;
+        }
+        if Instant::now() >= deadline {
+            anyhow::bail!("the Space did not reach a quiet lease before the pause");
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
+/// Stops `process` only when its lease row has no open writer.
+///
+/// `SIGSTOP` keeps the process's open PostgreSQL transactions and their locks,
+/// unlike a crash, which closes the connections and releases them. Every
+/// Identity write holds `FOR SHARE` on `space_leases` to fence itself, and a
+/// takeover's `INSERT ... ON CONFLICT` needs an exclusive lock on that row, so
+/// a writer frozen at `SIGSTOP` would block takeover until `SIGCONT`.
+///
+/// The quiet check before the signal cannot close the window between the last
+/// sample and the signal, so verify the stopped process and retry the pause
+/// setup with `SIGCONT` when it caught a transaction.
+async fn pause_between_write_transactions(cluster: &mut Cluster, index: usize) -> Result<()> {
+    for attempt in 0..3 {
+        wait_for_quiet_lease(cluster).await?;
+        cluster.spaces[index].signal("STOP")?;
+        wait_until_stopped(&cluster.spaces[index]).await?;
+        if lease_is_quiet(cluster).await? {
+            return Ok(());
+        }
+        cluster.spaces[index].signal("CONT")?;
+        if attempt < 2 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+    anyhow::bail!("the owner kept a space_leases lock across three pause attempts")
+}
+
+/// Waits for the kernel to report the `SIGSTOP` as delivered.
+async fn wait_until_stopped(process: &Process) -> Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(1);
+    loop {
+        let output = std::process::Command::new("ps")
+            .args(["-o", "stat=", "-p", &process.pid().to_string()])
+            .output()?;
+        if String::from_utf8_lossy(&output.stdout)
+            .trim_start()
+            .starts_with('T')
+        {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            anyhow::bail!("the owner process did not stop after SIGSTOP");
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
 async fn pause_resume_fences_the_old_owner(cluster: &mut Cluster) -> Result<()> {
     let owner = cluster.owner().await?.context("Space owner")?;
     let addr = cluster.owner_addr(owner).await?.context("owner address")?;
@@ -1219,13 +1300,28 @@ async fn pause_resume_fences_the_old_owner(cluster: &mut Cluster) -> Result<()> 
         .iter()
         .position(|process| process.addr == addr)
         .context("owner process")?;
-    cluster.spaces[index].signal("STOP")?;
+    pause_between_write_transactions(cluster, index).await?;
+    let started = Instant::now();
+    let mut last_drive = Instant::now();
     let mut probe_attempts = 0_u32;
     let mut last_probe_error: Option<String> = None;
     let paused = tokio::time::timeout(Duration::from_secs(30), async {
         loop {
             if cluster.owner().await? != Some(owner) {
+                println!("pause-owner-changed,ms={}", started.elapsed().as_millis());
                 return Ok::<(), anyhow::Error>(());
+            }
+            // Space Gateway attempts at least two seconds apart (the client may
+            // retry internally). Before the lease expires the Gateway still
+            // routes it to the paused Pod and fails; afterwards it wakes a live
+            // replica, which is the activation this test needs.
+            if last_drive.elapsed() >= Duration::from_secs(2) {
+                last_drive = Instant::now();
+                let _ = tokio::time::timeout(
+                    Duration::from_secs(5),
+                    cluster.client().command(CommandCall::PreferenceList),
+                )
+                .await;
             }
             if let Some(candidate) = cluster
                 .spaces
@@ -1264,6 +1360,35 @@ async fn pause_resume_fences_the_old_owner(cluster: &mut Cluster) -> Result<()> 
         )
         .fetch_all(&cluster.admin)
         .await?;
+        let activity =
+            sqlx::query_as::<_, (i32, String, Option<String>, Option<String>, String, String)>(
+                "SELECT pid, state, wait_event_type, wait_event, \
+                    pg_blocking_pids(pid)::text, left(query, 120) \
+             FROM pg_stat_activity WHERE datname = current_database() \
+               AND pid <> pg_backend_pid() AND state <> 'idle' ORDER BY pid",
+            )
+            .fetch_all(&cluster.admin)
+            .await
+            .unwrap_or_default();
+        let locks = sqlx::query_as::<_, (i32, String, String, bool, String)>(
+            "SELECT l.pid, l.locktype, l.mode, l.granted, COALESCE(c.relname::text, '') \
+             FROM pg_locks l LEFT JOIN pg_class c ON c.oid = l.relation \
+             WHERE (l.database = (SELECT oid FROM pg_database WHERE datname = current_database()) \
+                    OR l.locktype = 'transactionid') \
+               AND (NOT l.granted \
+                    OR c.relname::text IN ('space_leases', 'cluster_nodes', 'accounts')) \
+             ORDER BY l.granted, l.pid",
+        )
+        .fetch_all(&cluster.admin)
+        .await
+        .unwrap_or_default();
+        let idle_tx: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM pg_stat_activity \
+             WHERE datname = current_database() AND state LIKE 'idle in transaction%'",
+        )
+        .fetch_one(&cluster.admin)
+        .await
+        .unwrap_or(-1);
         let _ = cluster.spaces[index].signal("CONT");
         let space_logs = cluster
             .spaces
@@ -1275,7 +1400,8 @@ async fn pause_resume_fences_the_old_owner(cluster: &mut Cluster) -> Result<()> 
         anyhow::bail!(
             "paused owner takeover\npaused_owner={owner:?}\ncurrent_owner={current_owner:?}\n\
              heartbeat_age_s={heartbeat_age:?}\nprobe_attempts={probe_attempts}\n\
-             last_probe_error={last_probe_error:?}\nnodes={nodes:?}\n{space_logs}\n\
+             last_probe_error={last_probe_error:?}\nnodes={nodes:?}\n\
+             activity={activity:?}\nlocks={locks:?}\nidle_in_transaction={idle_tx}\n{space_logs}\n\
              GATEWAY:\n{}\nWORKER:\n{}\nHOST:\n{}",
             cluster._gateway.log(),
             cluster._worker.log(),
@@ -1301,10 +1427,15 @@ async fn pause_resume_fences_the_old_owner(cluster: &mut Cluster) -> Result<()> 
     .bind(command.to_string())
     .fetch_one(&cluster.admin)
     .await?;
+    // A failed handshake also leaves no command row; this covers the
+    // no-frozen-transaction case the pause above sets up.
     assert!(!written, "the resumed stale Owner wrote after takeover");
     cluster.spaces[index].stop()?;
     cluster.replace_space(index).await?;
-    println!("pause-resume,stale-write-fenced");
+    println!(
+        "pause-resume,elapsed_ms={},stale-write-fenced",
+        started.elapsed().as_millis()
+    );
     Ok(())
 }
 
