@@ -2977,17 +2977,17 @@ async fn a_denied_quiet_check_cancels_silently() {
         .unwrap();
     decide_approval(&mut fixture.local.socket, approval, false, false).await;
     fixture
-        .wait_for("the denied check to converge", || {
-            fixture
-                .state()
+        .wait_for_full("the denied check to converge", |state| {
+            state
                 .runs
                 .get(&run)
                 .is_some_and(|run| run.status == RunStatus::Cancelled)
         })
         .await;
-    assert!(fixture.state().runs[&run].actions.is_empty());
+    let denied = fixture.full_state().await;
+    assert!(denied.runs[&run].actions.is_empty());
     assert!(
-        fixture.state().runs[&run]
+        denied.runs[&run]
             .error
             .as_deref()
             .is_some_and(|error| error.contains("denied the Watcher action")),
@@ -3069,9 +3069,8 @@ async fn an_unattended_management_write_asks() {
     let run = card.run;
     decide_approval(&mut fixture.local.socket, card.approval, false, false).await;
     fixture
-        .wait_for("the denied prompt run to finish", || {
-            fixture
-                .state()
+        .wait_for_full("the denied prompt run to finish", |state| {
+            state
                 .runs
                 .get(&run)
                 .is_some_and(|run| run.status == RunStatus::Succeeded)
@@ -3101,28 +3100,26 @@ async fn watch_twice(fixture: &mut Fixture, work: Id) {
     let check = allow_first_check(fixture, work).await;
     answer_shell(&mut fixture.local.device, 0, "never", "").await;
     fixture
-        .wait_for("the baseline firing", || {
-            fixture
-                .state()
+        .wait_for_full("the baseline firing", |state| {
+            state
                 .standing_firings
                 .get(&work)
                 .is_some_and(|history| history.len() == 1)
-                && fixture.state().runs[&check].status == RunStatus::Succeeded
+                && state
+                    .runs
+                    .get(&check)
+                    .is_some_and(|run| run.status == RunStatus::Succeeded)
         })
         .await;
     fixture.clock.advance(Duration::from_secs(300));
     answer_shell(&mut fixture.local.device, 0, "changed", "").await;
     fixture
-        .wait_for("the changed firing", || {
-            fixture
-                .state()
-                .standing_firings
-                .get(&work)
-                .is_some_and(|history| {
-                    history
-                        .iter()
-                        .any(|firing| matches!(firing.outcome, StandingOutcome::Started { .. }))
-                })
+        .wait_for_full("the changed firing", |state| {
+            state.standing_firings.get(&work).is_some_and(|history| {
+                history
+                    .iter()
+                    .any(|firing| matches!(firing.outcome, StandingOutcome::Started { .. }))
+            })
         })
         .await;
 }
@@ -3220,9 +3217,8 @@ async fn a_model_or_thinking_change_is_never_covered_by_a_management_allow_rule(
     let first = card.run;
     decide_approval(&mut fixture.local.socket, card.approval, true, false).await;
     fixture
-        .wait_for("the first prompt run to finish", || {
-            fixture
-                .state()
+        .wait_for_full("the first prompt run to finish", |state| {
+            state
                 .runs
                 .get(&first)
                 .is_some_and(|run| run.status == RunStatus::Succeeded)
@@ -3253,9 +3249,8 @@ async fn a_model_or_thinking_change_is_never_covered_by_a_management_allow_rule(
     let run = card.run;
     decide_approval(&mut fixture.local.socket, card.approval, false, false).await;
     fixture
-        .wait_for("the second prompt run to finish", || {
-            fixture
-                .state()
+        .wait_for_full("the second prompt run to finish", |state| {
+            state
                 .runs
                 .get(&run)
                 .is_some_and(|run| run.status == RunStatus::Succeeded)

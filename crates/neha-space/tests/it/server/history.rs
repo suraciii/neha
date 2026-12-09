@@ -48,6 +48,20 @@ async fn wait_for_child(running: &Running, chat: Id) -> Id {
         {
             return run.id;
         }
+        let mut replayed = neha_space::State::default();
+        running
+            .test_fields()
+            .store
+            .replay(&mut replayed)
+            .await
+            .unwrap();
+        if let Some(run) = replayed
+            .runs
+            .values()
+            .find(|run| run.chat == chat && run.subagent.is_some())
+        {
+            return run.id;
+        }
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
     let Ok(page) = running
