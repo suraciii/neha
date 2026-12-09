@@ -216,6 +216,9 @@ pub(crate) async fn finish_quiet_run(
             skills: String::new(),
             runtime: deps.runtime.clone(),
         },
+        // A quiet check runs one recorded command and never enters the model
+        // loop, so it has no prompt history to compact.
+        history_cursors: Vec::new(),
     };
     let secret = system_env
         .iter()
@@ -554,6 +557,8 @@ pub(crate) async fn finish_run(deps: &RunDeps, pending: PendingRun) -> Result<Fi
         let history = build_history_from_snapshot(&snapshot, &state_guard, &pending);
         (snapshot, history)
     };
+    let history_cursors =
+        crate::runs::history_cursors_from_snapshot(&history_snapshot, Some(pending.message));
     // The tools and skills one run offers are read once: the estimate reads
     // the prompt they shape, and the run itself uses the same offer.
     let mut offered = offered_tools(
@@ -601,6 +606,7 @@ pub(crate) async fn finish_run(deps: &RunDeps, pending: PendingRun) -> Result<Fi
             skills: offered.skills.clone(),
             runtime: deps.runtime.clone(),
         },
+        history_cursors: history_cursors.clone(),
     };
     let budget = || match log.budget_exceeded() {
         Some(budget) => Err(budget.message()),
@@ -610,7 +616,7 @@ pub(crate) async fn finish_run(deps: &RunDeps, pending: PendingRun) -> Result<Fi
     let compactor = Compactor::new(model, &pending, provider_protocol(&pending.provider)?)
         .with_budget_guard(&budget)
         .with_usage_meter(meter.for_compaction());
-    let history = compact_history(
+    let (history, history_cursors) = compact_history(
         store,
         state,
         &log,
@@ -618,6 +624,7 @@ pub(crate) async fn finish_run(deps: &RunDeps, pending: PendingRun) -> Result<Fi
         &pending,
         &offered,
         history,
+        history_cursors,
         &history_snapshot,
     )
     .await;
@@ -626,6 +633,7 @@ pub(crate) async fn finish_run(deps: &RunDeps, pending: PendingRun) -> Result<Fi
         FinishInput {
             pending,
             history,
+            history_cursors,
             continuation: None,
             resume: None,
             base_usage: neha::usage::Usage::default(),
@@ -646,6 +654,8 @@ pub(crate) async fn finish_run(deps: &RunDeps, pending: PendingRun) -> Result<Fi
 pub(super) struct FinishInput {
     pub(super) pending: PendingRun,
     pub(super) history: Vec<neha_loop::Message>,
+    /// The record cursor of every Chat-history entry in `history`.
+    pub(super) history_cursors: Vec<crate::runs::HistoryCursor>,
     pub(super) continuation: Option<neha_loop::Continuation>,
     pub(super) resume: Option<Resume>,
     pub(super) base_usage: neha::usage::Usage,
@@ -662,6 +672,7 @@ pub(super) async fn finish_run_with(
     let FinishInput {
         pending,
         history,
+        history_cursors,
         continuation,
         resume,
         base_usage,
@@ -847,6 +858,7 @@ pub(super) async fn finish_run_with(
             skills: offered.skills.clone(),
             runtime: deps.runtime.clone(),
         },
+        history_cursors,
     };
     let reasoning_redactor = VaultReasoningRedactor::new(
         secret.clone(),

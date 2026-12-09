@@ -80,7 +80,7 @@ impl ProjectionPlanner {
     ) -> Result<Vec<ProjectionMutation>, ProjectionMaterializeError> {
         let mut output = MutationSet::default();
         let mut event_rows = EventRows::from_events(events)?;
-        collect_messages(delta, &mut output)?;
+        collect_messages(delta, scopes, &mut output)?;
         collect_files(delta, &mut output)?;
         collect_pages(delta, events, &mut output)?;
         collect_runs(base, delta, &mut event_rows, scopes, &mut output)?;
@@ -88,6 +88,12 @@ impl ProjectionPlanner {
             output.delete(ProjectionMutation::RunScopeDelete {
                 scope: scope.clone(),
             });
+            // The same cascade removes every Message of the private Chats it
+            // covers. Naming the Chat lets one statement clear this Chat's
+            // cursor log instead of one statement per Message.
+            for chat in scope.chats() {
+                output.delete(ProjectionMutation::MessageScopeDelete { chat_id: *chat });
+            }
         }
         collect_approvals_and_questions(delta, &mut output)?;
         collect_compactions(base, delta, &mut event_rows, &mut output)?;
@@ -304,6 +310,7 @@ fn message_row(message: &MessageView) -> Result<MessageRow, ProjectionMaterializ
 
 fn collect_messages(
     delta: &StateDelta,
+    scopes: &[RunScope],
     output: &mut MutationSet,
 ) -> Result<(), ProjectionMaterializeError> {
     // `proj_messages.message_id` is a single-column primary key. The history
@@ -319,7 +326,51 @@ fn collect_messages(
             None => output.delete(ProjectionMutation::MessageDelete(*id)),
         }
     }
+    // The cursor log keeps every record cursor, so it follows the batch's
+    // compound changes instead of the per-ID last-write log above.
+    for ((message_id, seq), change) in &delta.messages.changes {
+        match change {
+            HistoryChange::Upsert(message) | HistoryChange::Recreate(message) => {
+                debug_assert_eq!(message.id, *message_id);
+                debug_assert_eq!(message.seq, *seq);
+                output.upsert(&message_cursor_row(message)?, false)?;
+            }
+            // Every Message tombstone in a batch comes from the BotDeleted or
+            // UserRemoved event that also produced its Chat scope, and the
+            // scope delete above already clears it. A hand-built delta with no
+            // removal event takes the per-cursor delete.
+            HistoryChange::Delete if scopes.is_empty() => {
+                output.delete(ProjectionMutation::MessageCursorDelete {
+                    message_id: *message_id,
+                    seq: *seq,
+                });
+            }
+            HistoryChange::Delete => {}
+        }
+    }
     Ok(())
+}
+
+fn message_cursor_row(
+    message: &MessageView,
+) -> Result<MessageCursorRow, ProjectionMaterializeError> {
+    Ok(MessageCursorRow {
+        chat_id: message.chat.to_string(),
+        message_id: message.id.to_string(),
+        seq: message.seq.as_i64(),
+        at: message.at.as_microseconds(),
+        thread_id: id(message.thread_id),
+        bot_id: match message.author {
+            Author::Bot(bot) => Some(bot.to_string()),
+            Author::User(_) => None,
+        },
+        author: text(&message.author)?,
+        reply_to_id: id(message.reply_to),
+        handoff_json: optional_text(&message.handoff)?,
+        text: message.text.clone(),
+        file_id: id(message.file),
+        card_json: optional_text(&message.card)?,
+    })
 }
 
 fn file_row(file: &FileView) -> Result<FileRow, ProjectionMaterializeError> {

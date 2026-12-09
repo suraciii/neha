@@ -40,6 +40,7 @@ use crate::run::admission::{self, NewRun};
 use crate::runs::RunQueue;
 use crate::server::ApiError;
 use crate::state::{QuestionView, RunStatus, RunView, SharedRuntime, State};
+use crate::store::read::HandoffBudgetRequest;
 use crate::store::{CommandRecord, ProjectedStore};
 
 /// Sends one User Message to its Chat or Group and starts the Runs it names.
@@ -908,7 +909,7 @@ pub(crate) async fn bot_handoff_message(
         outcome.queued = vec![to];
         return Ok(outcome);
     }
-    let (message, target_run, handoff, position) = {
+    let (message, target_run, handoff, position, thread) = {
         let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
         let run = state
             .runs
@@ -954,25 +955,6 @@ pub(crate) async fn bot_handoff_message(
             |handoff| (handoff.root, handoff.path, handoff.hop),
         );
         let thread = source.thread_id;
-        let last_human = state
-            .messages
-            .iter()
-            .filter(|message| message.chat == chat && message.thread_id == thread)
-            .filter(|message| matches!(message.author, Author::User(_)))
-            .map(|message| message.seq)
-            .max();
-        let automatic = state
-            .messages
-            .iter()
-            .filter(|message| message.chat == chat && message.thread_id == thread)
-            .filter(|message| message.seq > last_human.unwrap_or(neha::seq::Seq::ZERO))
-            .filter(|message| message.handoff.is_some())
-            .count();
-        if automatic >= usize::try_from(max_thread_handoffs).unwrap_or(usize::MAX) {
-            return Err(ApiError::invalid_argument(
-                "a Thread has too many automatic handoffs until a User writes",
-            ));
-        }
         let hop = hop
             .checked_add(1)
             .filter(|hop| *hop <= neha::record::MAX_HANDOFF_HOPS)
@@ -992,8 +974,21 @@ pub(crate) async fn bot_handoff_message(
             path,
             command,
         };
-        (message, target_run, handoff, position)
+        (message, target_run, handoff, position, thread)
     };
+    // The append-only cursor projection records every recorded Message cursor,
+    // so the budget counts a repeated ID exactly once per record write without
+    // scanning the resident Hot history.
+    let automatic = store
+        .reader()
+        .handoff_count(HandoffBudgetRequest { chat, thread })
+        .await
+        .map_err(store_error)?;
+    if automatic >= u64::from(max_thread_handoffs) {
+        return Err(ApiError::invalid_argument(
+            "a Thread has too many automatic handoffs until a User writes",
+        ));
+    }
     let mut message_draft = MessageDraft::handoff(
         token.bot,
         token.acting,

@@ -42,15 +42,16 @@ use super::preload::{
     projection_snapshot, requested_pairs,
 };
 use super::read::{
-    ACTIVE_RUN_STATUSES, ActionImageRow, CompletionTaskIds, FILE_COLUMNS, FileSearch,
-    FileSearchMatch, HistoryRequest, HistorySearchRequest, HistorySnapshot, HistoryWindowRequest,
-    MessageSearch, NotificationRow, PG_ACTION_COLUMNS, PG_MESSAGE_COLUMNS, PG_PAGE_COLUMNS,
-    PG_RUN_COLUMNS, PG_THREAD_COLUMNS, PendingDeliveryQuery, ReadRequest, ReadResponse,
-    RunActionTool, RunIdentityRow, RunListQuery, RunReadRequest, RunReadRow, RunSnapshot,
-    RunSnapshotBatch, RunUsageRow, StandingBaselineCandidateRow, StandingBaselineRequest,
-    StandingHistoryRow, SubagentQuery, SubagentReadRow, TASK_COLUMNS, TERMINAL_RUN_STATUSES,
-    ThreadActivity, ThreadActivityRequest, bot_usages, optional_id, ordered_events, read_limit,
-    search_like_pattern, sorted_unique_ids, standing_baseline_from_rows,
+    ACTIVE_RUN_STATUSES, ActionImageRow, BotReplyQuery, CompletionTaskIds, FILE_COLUMNS,
+    FileSearch, FileSearchMatch, HandoffBudgetRequest, HistoryRequest, HistorySearchRequest,
+    HistorySnapshot, HistoryWindowRequest, MessageSearch, NotificationRow, PG_ACTION_COLUMNS,
+    PG_MESSAGE_COLUMNS, PG_PAGE_COLUMNS, PG_RUN_COLUMNS, PG_THREAD_COLUMNS, PendingDeliveryQuery,
+    ReadRequest, ReadResponse, RunActionTool, RunIdentityRow, RunListQuery, RunReadRequest,
+    RunReadRow, RunSnapshot, RunSnapshotBatch, RunUsageRow, StandingBaselineCandidateRow,
+    StandingBaselineRequest, StandingHistoryRow, SubagentQuery, SubagentReadRow, TASK_COLUMNS,
+    TERMINAL_RUN_STATUSES, ThreadActivity, ThreadActivityRequest, bot_usages, optional_id,
+    ordered_events, read_limit, search_like_pattern, sorted_unique_ids,
+    standing_baseline_from_rows, total,
 };
 use super::{
     AppendPlanner, AppendRequest, AppendResult, ApprovalRouting, CommandRecord, EventPage,
@@ -185,6 +186,12 @@ impl PostgresStore {
         verify_schema_versions(&pool)
             .await
             .map_err(|error| StoreError::Corrupt(error.to_string()))?;
+        // Projection manifest 4 is this build's writer contract and needs only
+        // the expanded schema 38 tables that admission verified above. The v38
+        // contract phase stays deferred to the Phase 1B snapshot retirement and
+        // is unrelated to startup. An N-1 writer that meets manifest 4 refuses
+        // its own append and rebuilds from seq0 rather than writing over the
+        // cursor log.
         let node = if let Some(node) = node {
             node
         } else {
@@ -1059,13 +1066,14 @@ impl PostgresStore {
                 "the projection table {missing} is missing; this Space must be restored or rebuilt"
             )));
         }
-        let file_scopes_present = tables.iter().any(|table| table == "proj_file_scopes");
+        let additive_projections_present = tables.iter().any(|table| table == "proj_file_scopes")
+            && tables.iter().any(|table| table == "proj_message_cursors");
         let mut metadata = ProjectionMetadata {
             last_seq,
             projection_seq,
             manifest_version,
             max_authority_kind_version,
-            file_scopes_present,
+            additive_projections_present,
             entities: None,
             has_projection_rows: None,
         };
@@ -3247,6 +3255,12 @@ async fn read_projection_snapshot(
             })
             .await?,
         ),
+        ReadRequest::BotReplied(query) => ReadResponse::BotReplied(
+            read_bot_replied_since(&mut transaction, space_id, query).await?,
+        ),
+        ReadRequest::HandoffCount(request) => ReadResponse::HandoffCount(
+            read_handoff_count(&mut transaction, space_id, request).await?,
+        ),
         ReadRequest::StandingHistory { work, limit } => ReadResponse::StandingHistory(
             read_standing_history(&mut transaction, space_id, work, limit).await?,
         ),
@@ -3525,6 +3539,74 @@ async fn read_projection_snapshot(
     };
     transaction.commit().await?;
     Ok(response)
+}
+
+async fn read_bot_replied_since(
+    connection: &mut PgConnection,
+    space_id: Id,
+    query: BotReplyQuery,
+) -> Result<bool, StoreError> {
+    // A repeated Message ID keeps every Bot write as its own cursor row, so a
+    // later human rewrite of the same ID cannot hide an earlier Bot reply.
+    let sql = match query.thread {
+        Some(_) => {
+            "SELECT EXISTS(SELECT 1 FROM proj_message_cursors \
+             WHERE space_id = $1 AND chat_id = $2 AND thread_id = $3 \
+               AND seq > $4 AND seq <= $5 AND bot_id IS NOT NULL)"
+        }
+        None => {
+            "SELECT EXISTS(SELECT 1 FROM proj_message_cursors \
+             WHERE space_id = $1 AND chat_id = $2 AND thread_id IS NULL \
+               AND seq > $3 AND seq <= $4 AND bot_id IS NOT NULL)"
+        }
+    };
+    let mut statement = space_raw_query_scalar::<bool>(space_id, sql).bind(*space_id.as_uuid());
+    statement = statement.bind(query.chat.to_string());
+    if let Some(thread) = query.thread {
+        statement = statement.bind(thread.to_string());
+    }
+    Ok(statement
+        .bind(query.after.as_i64())
+        .bind(query.upto.as_i64())
+        .fetch_one(&mut *connection)
+        .await?)
+}
+
+async fn read_handoff_count(
+    connection: &mut PgConnection,
+    space_id: Id,
+    request: HandoffBudgetRequest,
+) -> Result<u64, StoreError> {
+    let (sql, binds) = match request.thread {
+        Some(thread) => (
+            "SELECT COUNT(*) FROM proj_message_cursors \
+             WHERE space_id = $1 AND chat_id = $2 AND thread_id = $3 \
+               AND handoff_json IS NOT NULL \
+               AND seq > (SELECT COALESCE(MAX(seq), 0) FROM proj_message_cursors \
+                          WHERE space_id = $1 AND chat_id = $4 AND thread_id = $5 \
+                            AND bot_id IS NULL)",
+            vec![
+                request.chat.to_string(),
+                thread.to_string(),
+                request.chat.to_string(),
+                thread.to_string(),
+            ],
+        ),
+        None => (
+            "SELECT COUNT(*) FROM proj_message_cursors \
+             WHERE space_id = $1 AND chat_id = $2 AND thread_id IS NULL \
+               AND handoff_json IS NOT NULL \
+               AND seq > (SELECT COALESCE(MAX(seq), 0) FROM proj_message_cursors \
+                          WHERE space_id = $1 AND chat_id = $3 AND thread_id IS NULL \
+                            AND bot_id IS NULL)",
+            vec![request.chat.to_string(), request.chat.to_string()],
+        ),
+    };
+    let mut query = space_raw_query_scalar::<i64>(space_id, sql).bind(*space_id.as_uuid());
+    for bind in binds {
+        query = query.bind(bind);
+    }
+    total(query.fetch_one(&mut *connection).await?)
 }
 
 async fn read_standing_history(

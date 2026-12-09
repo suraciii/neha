@@ -20,9 +20,10 @@ use crate::store::ProjectedStore;
 use crate::store::read::{HistoryRequest, HistorySnapshot};
 
 use super::lifecycle::PendingRun;
+#[cfg(test)]
+use super::recorder::snapshot_bot_replied_since;
 use super::recorder::{
-    KEPT_TEXT_PERCENT, PromptParts, PromptPartsSystem, snapshot_bot_replied_since, summary_message,
-    summary_up_to_at,
+    KEPT_TEXT_PERCENT, PromptParts, PromptPartsSystem, summary_message, summary_up_to_at,
 };
 
 /// The memory sections of one request's system prompt.
@@ -545,6 +546,41 @@ fn model_message_with_text(
     }
 }
 
+/// One Chat-history entry the prompt holds, with the record cursor a
+/// compaction boundary names.
+///
+/// The prompt is built from `proj_messages`, whose row for one Message ID is
+/// its last write across the Space. A compaction summarizes a prefix of this
+/// list, so this captured cursor is the only correct `up_to_seq`: re-deriving
+/// cursors from `proj_message_cursors` in the Chat and range can include a
+/// cursor the prompt does not show.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct HistoryCursor {
+    pub(crate) seq: Seq,
+    pub(crate) at: Timestamp,
+}
+
+/// The Chat-history entries the prompt holds, in prompt order.
+///
+/// It applies the same filter as [`history_parts`], so the captured cursors
+/// line up one-to-one with the history Messages a request reads.
+pub(crate) fn history_cursors_from_snapshot(
+    snapshot: &HistorySnapshot,
+    run_message: Option<Id>,
+) -> Vec<HistoryCursor> {
+    let thread = run_message
+        .and_then(|run_message| snapshot.message(run_message))
+        .and_then(|message| message.thread_id);
+    history_parts(snapshot, thread)
+        .1
+        .into_iter()
+        .map(|message| HistoryCursor {
+            seq: message.seq,
+            at: message.at,
+        })
+        .collect()
+}
+
 /// The Chat Messages a request replays, and the summary that stands in for
 /// the span the Chat's last compaction covers.
 fn history_parts(
@@ -701,14 +737,13 @@ pub(crate) fn compaction_span_from_snapshot(
     snapshot: &HistorySnapshot,
     state: &State,
     run_message: Option<Id>,
+    bot_replied: bool,
 ) -> Option<CompactionSpan> {
     let thread = run_message
         .and_then(|run_message| snapshot.message(run_message))
         .and_then(|message| message.thread_id);
     let (summary, messages) = history_parts(snapshot, thread);
-    if let Some(prior) = summary
-        && !snapshot_bot_replied_since(snapshot, snapshot.chat, thread, prior.seq, snapshot.cutoff)
-    {
+    if summary.is_some() && !bot_replied {
         return None;
     }
     let first = usize::from(summary.is_some());
@@ -761,7 +796,17 @@ pub(crate) fn compaction_span(
     run_message: Option<Id>,
 ) -> Option<CompactionSpan> {
     let snapshot = snapshot_for_test(state, chat, bot, bot, cutoff, run_message);
-    compaction_span_from_snapshot(&snapshot, state, run_message)
+    let thread = run_message
+        .and_then(|run_message| snapshot.message(run_message))
+        .and_then(|message| message.thread_id);
+    let bot_replied = snapshot
+        .compactions
+        .iter()
+        .find(|view| view.bot == snapshot.bot && view.thread == thread && view.up_to_seq < cutoff)
+        .is_none_or(|prior| {
+            snapshot_bot_replied_since(&snapshot, snapshot.chat, thread, prior.seq, cutoff)
+        });
+    compaction_span_from_snapshot(&snapshot, state, run_message, bot_replied)
 }
 
 /// Builds the private history a Subagent Run reads.

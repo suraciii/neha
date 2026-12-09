@@ -47,8 +47,8 @@ const BASELINE_V36_TABLE_NAMES: [&str; 24] = [
 /// The tables an issued PostgreSQL v36 baseline already contains.
 pub(crate) const BASELINE_V36_TABLES: &[&str] = &BASELINE_V36_TABLE_NAMES;
 
-const fn all_space_tables() -> [&'static str; 45] {
-    let mut tables = [""; 45];
+const fn all_space_tables() -> [&'static str; 46] {
+    let mut tables = [""; 46];
     let mut index = 0;
     while index < BASELINE_V36_TABLE_NAMES.len() {
         tables[index] = BASELINE_V36_TABLE_NAMES[index];
@@ -62,7 +62,12 @@ const fn all_space_tables() -> [&'static str; 45] {
         tables[index] = V38_TABLES[index - BASELINE_V36_TABLE_NAMES.len() - V37_TABLES.len()];
         index += 1;
     }
-    tables[tables.len() - 2] = V38_PROJECTION_TABLES[0];
+    let projection_base = BASELINE_V36_TABLE_NAMES.len() + V37_TABLES.len() + V38_TABLES.len();
+    let mut index = projection_base;
+    while index < projection_base + V38_PROJECTION_TABLES.len() {
+        tables[index] = V38_PROJECTION_TABLES[index - projection_base];
+        index += 1;
+    }
     tables[tables.len() - 1] = "space_worker_cleanups";
     tables
 }
@@ -179,6 +184,9 @@ const V38_SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS run_metadata (space_id UUID NOT NULL, run TEXT NOT NULL, model_name TEXT NOT NULL, thinking_level TEXT, PRIMARY KEY(space_id, run))",
     "CREATE TABLE IF NOT EXISTS proj_file_scopes (space_id UUID NOT NULL, chat_id TEXT NOT NULL, file_id TEXT NOT NULL, name TEXT NOT NULL, name_folded TEXT NOT NULL, media_type TEXT NOT NULL, sha256 TEXT NOT NULL, size BIGINT NOT NULL, author TEXT NOT NULL, acting_id TEXT, at BIGINT NOT NULL, seq BIGINT NOT NULL, PRIMARY KEY(space_id, chat_id, file_id))",
     "CREATE INDEX IF NOT EXISTS proj_file_scopes_file ON proj_file_scopes(space_id, file_id)",
+    "CREATE TABLE IF NOT EXISTS proj_message_cursors (space_id UUID NOT NULL, chat_id TEXT NOT NULL, message_id TEXT NOT NULL, seq BIGINT NOT NULL, at BIGINT NOT NULL, thread_id TEXT, bot_id TEXT, author TEXT NOT NULL, reply_to_id TEXT, handoff_json TEXT, text TEXT NOT NULL, file_id TEXT, card_json TEXT, PRIMARY KEY(space_id, chat_id, message_id, seq))",
+    "CREATE INDEX IF NOT EXISTS proj_message_cursors_chat_seq ON proj_message_cursors(space_id, chat_id, seq)",
+    "CREATE INDEX IF NOT EXISTS proj_message_cursors_chat_thread_seq ON proj_message_cursors(space_id, chat_id, thread_id, seq)",
     "CREATE TABLE IF NOT EXISTS usage_records (space_id UUID NOT NULL, id TEXT NOT NULL, idempotency_key TEXT NOT NULL, created_at BIGINT NOT NULL, month_key TEXT NOT NULL, day_key TEXT NOT NULL, acting_user_id TEXT NOT NULL, bot_id TEXT, bot_name TEXT, run_id TEXT, call_kind TEXT NOT NULL, provider_scope TEXT NOT NULL, provider_id TEXT NOT NULL, provider_name TEXT NOT NULL, model_name TEXT NOT NULL, uncached_input BIGINT NOT NULL, cache_read BIGINT NOT NULL, cache_write BIGINT NOT NULL, output BIGINT NOT NULL, reasoning BIGINT NOT NULL, cost_micro_usd BIGINT NOT NULL, cache_savings_micro_usd BIGINT NOT NULL, pricing_status TEXT NOT NULL, deployment_synced INTEGER NOT NULL DEFAULT 1, PRIMARY KEY(space_id, id))",
     "CREATE UNIQUE INDEX IF NOT EXISTS usage_records_idempotency ON usage_records(space_id, idempotency_key)",
     "CREATE INDEX IF NOT EXISTS usage_records_month_user_scope ON usage_records(space_id, month_key, acting_user_id, provider_scope)",
@@ -746,16 +754,18 @@ pub(super) async fn ensure_v37_schema(connection: &mut PgConnection) -> Result<(
 /// Creates the additive schema 38 auxiliary tables without changing baselines.
 pub(super) async fn ensure_v38_schema(connection: &mut PgConnection) -> Result<(), SchemaError> {
     let file_scopes_present = table_exists(connection, "proj_file_scopes").await?;
+    let message_cursors_present = table_exists(connection, "proj_message_cursors").await?;
     for statement in V38_SCHEMA {
         sqlx::query(*statement).execute(&mut *connection).await?;
     }
-    if !file_scopes_present {
-        // A projection marker signed before this table existed cannot certify
-        // the File-scope rows. Clear only markers that already claim the new
-        // manifest; a version 2 marker belongs to a live older writer, which
-        // must keep appending until the new build takes the Space over and
-        // rebuilds it from seq0.
-        reset_stale_manifest_markers(connection).await?;
+    if !file_scopes_present || !message_cursors_present {
+        // A projection marker signed before one of these tables existed cannot
+        // certify its rows. Clear only markers that already claim the manifest
+        // the missing table was introduced with; an older marker belongs to a
+        // live older writer, which must keep appending until the new build
+        // takes the Space over and rebuilds it from seq0.
+        reset_stale_manifest_markers(connection, file_scopes_present, message_cursors_present)
+            .await?;
     }
     ensure_v38_task_index(connection).await?;
     if column_exists(connection, "proj_runs", "seq").await? {
@@ -826,8 +836,8 @@ pub(super) async fn ensure_v38_schema(connection: &mut PgConnection) -> Result<(
     Ok(())
 }
 
-/// Drops the projection marker of each Space that signed the new manifest
-/// before the File-scope table existed.
+/// Drops the projection marker of each Space that signed a manifest which
+/// promised an additive projection table before that table existed.
 ///
 /// A marker reset answers a schema-level question, but `meta` is scoped to one
 /// Space. A temporary permissive policy for the owner role lets this one
@@ -837,7 +847,11 @@ pub(super) async fn ensure_v38_schema(connection: &mut PgConnection) -> Result<(
 /// the enclosing transaction commits. Version 2 markers are left untouched so
 /// a still-running older writer can append; the new writer rebuilds from seq0
 /// when it sees them.
-async fn reset_stale_manifest_markers(connection: &mut PgConnection) -> Result<(), SchemaError> {
+async fn reset_stale_manifest_markers(
+    connection: &mut PgConnection,
+    file_scopes_present: bool,
+    message_cursors_present: bool,
+) -> Result<(), SchemaError> {
     if !table_exists(connection, "meta").await? {
         return Ok(());
     }
@@ -851,14 +865,25 @@ async fn reset_stale_manifest_markers(connection: &mut PgConnection) -> Result<(
     )))
     .execute(&mut *connection)
     .await?;
-    sqlx::query(
+    let mut stale = Vec::new();
+    if !file_scopes_present {
+        // Manifest 3 promised the File-scope table; manifest 4 promises every
+        // additive projection, so either marker cannot certify a missing one.
+        stale.push("'3'");
+        stale.push("'4'");
+    }
+    if !message_cursors_present && !stale.contains(&"'4'") {
+        stale.push("'4'");
+    }
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         "DELETE FROM meta AS marker WHERE marker.key IN \
          ('projection_seq', 'hot_state_manifest_version', 'max_authority_kind_version') \
          AND EXISTS (SELECT 1 FROM meta AS signed \
                      WHERE signed.space_id = marker.space_id \
                        AND signed.key = 'hot_state_manifest_version' \
-                       AND signed.value = '3')",
-    )
+                       AND signed.value IN ({}))",
+        stale.join(", ")
+    )))
     .execute(&mut *connection)
     .await?;
     sqlx::query("DROP POLICY neha_projection_marker_reset ON meta")
@@ -2571,6 +2596,105 @@ mod tests {
         assert_eq!(cursor, None, "the missing table must invalidate trust");
         let present: bool =
             sqlx::query_scalar("SELECT to_regclass('proj_file_scopes') IS NOT NULL")
+                .fetch_one(&admin)
+                .await
+                .unwrap();
+        assert!(present);
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn postgres_expands_message_cursors_with_forced_rls_and_resets_manifest_four() {
+        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+            return;
+        };
+        let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
+        let admin = crate::postgres::test_admin_pool(&url, &schema)
+            .await
+            .unwrap();
+        crate::postgres::initialize(&admin).await.unwrap();
+
+        let key: Vec<String> = sqlx::query_scalar(
+            "SELECT a.attname FROM pg_index i \
+             JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY(i.indkey) \
+             WHERE i.indrelid = 'proj_message_cursors'::regclass AND i.indisprimary \
+             ORDER BY a.attnum",
+        )
+        .fetch_all(&admin)
+        .await
+        .unwrap();
+        assert_eq!(key, ["space_id", "chat_id", "message_id", "seq"]);
+        let index: String = sqlx::query_scalar(
+            "SELECT indexdef FROM pg_indexes \
+             WHERE schemaname = current_schema() \
+               AND indexname = 'proj_message_cursors_chat_seq'",
+        )
+        .fetch_one(&admin)
+        .await
+        .unwrap();
+        assert!(index.contains("(space_id, chat_id, seq)"), "{index}");
+        let thread_index: String = sqlx::query_scalar(
+            "SELECT indexdef FROM pg_indexes \
+             WHERE schemaname = current_schema() \
+               AND indexname = 'proj_message_cursors_chat_thread_seq'",
+        )
+        .fetch_one(&admin)
+        .await
+        .unwrap();
+        assert!(
+            thread_index.contains("(space_id, chat_id, thread_id, seq)"),
+            "{thread_index}"
+        );
+        let (rls, forced): (bool, bool) = sqlx::query_as(
+            "SELECT relrowsecurity, relforcerowsecurity FROM pg_class \
+             WHERE oid = 'proj_message_cursors'::regclass",
+        )
+        .fetch_one(&admin)
+        .await
+        .unwrap();
+        assert!(
+            rls && forced,
+            "the Message-cursor projection must force RLS"
+        );
+        let policies: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM pg_policies \
+             WHERE schemaname = current_schema() AND tablename = 'proj_message_cursors' \
+             AND policyname = 'neha_space_isolation'",
+        )
+        .fetch_one(&admin)
+        .await
+        .unwrap();
+        assert_eq!(policies, 1);
+
+        // A manifest 4 marker cannot certify a table that is not there. The
+        // expansion creates the table and clears the marker so the next Space
+        // open rebuilds from seq0.
+        let space = neha::id::Id::new();
+        crate::postgres::space_raw_query(
+            space,
+            "INSERT INTO meta (space_id, key, value) VALUES \
+             ($1, 'projection_seq', '1'), ($1, 'hot_state_manifest_version', '4')",
+        )
+        .bind(*space.as_uuid())
+        .execute(&*pool)
+        .await
+        .unwrap();
+        sqlx::query("DROP TABLE proj_message_cursors")
+            .execute(&admin)
+            .await
+            .unwrap();
+        crate::postgres::initialize(&admin).await.unwrap();
+        let cursor: Option<String> = crate::postgres::space_raw_query_scalar(
+            space,
+            "SELECT value FROM meta WHERE space_id = $1 AND key = 'projection_seq'",
+        )
+        .bind(*space.as_uuid())
+        .fetch_optional(&*pool)
+        .await
+        .unwrap();
+        assert_eq!(cursor, None, "the missing table must invalidate trust");
+        let present: bool =
+            sqlx::query_scalar("SELECT to_regclass('proj_message_cursors') IS NOT NULL")
                 .fetch_one(&admin)
                 .await
                 .unwrap();

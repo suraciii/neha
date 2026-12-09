@@ -37,15 +37,16 @@ use super::preload::{
     projection_snapshot, requested_pairs,
 };
 use super::read::{
-    ACTION_COLUMNS, ACTIVE_RUN_STATUSES, ActionImageRow, CompletionTaskIds, FILE_COLUMNS,
-    FileSearch, FileSearchMatch, HistoryRequest, HistorySearchRequest, HistorySnapshot,
-    HistoryWindowRequest, MESSAGE_COLUMNS, MessageSearch, NotificationRow, PAGE_COLUMNS,
-    PendingDeliveryQuery, RUN_COLUMNS, ReadRequest, ReadResponse, RunActionTool, RunIdentityRow,
-    RunListQuery, RunReadRequest, RunReadRow, RunSnapshot, RunSnapshotBatch, RunUsageRow,
-    StandingBaselineCandidateRow, StandingBaselineRequest, StandingHistoryRow, SubagentQuery,
-    SubagentReadRow, TASK_COLUMNS, TERMINAL_RUN_STATUSES, THREAD_COLUMNS, ThreadActivity,
-    ThreadActivityRequest, bot_usages, optional_id, ordered_events, read_limit,
-    search_like_pattern, sorted_unique_ids, sqlite_fts_query, standing_baseline_from_rows,
+    ACTION_COLUMNS, ACTIVE_RUN_STATUSES, ActionImageRow, BotReplyQuery, CompletionTaskIds,
+    FILE_COLUMNS, FileSearch, FileSearchMatch, HandoffBudgetRequest, HistoryRequest,
+    HistorySearchRequest, HistorySnapshot, HistoryWindowRequest, MESSAGE_COLUMNS, MessageSearch,
+    NotificationRow, PAGE_COLUMNS, PendingDeliveryQuery, RUN_COLUMNS, ReadRequest, ReadResponse,
+    RunActionTool, RunIdentityRow, RunListQuery, RunReadRequest, RunReadRow, RunSnapshot,
+    RunSnapshotBatch, RunUsageRow, StandingBaselineCandidateRow, StandingBaselineRequest,
+    StandingHistoryRow, SubagentQuery, SubagentReadRow, TASK_COLUMNS, TERMINAL_RUN_STATUSES,
+    THREAD_COLUMNS, ThreadActivity, ThreadActivityRequest, bot_usages, optional_id, ordered_events,
+    read_limit, search_like_pattern, sorted_unique_ids, sqlite_fts_query,
+    standing_baseline_from_rows, total,
 };
 use super::{
     AppendPlanner, AppendRequest, AppendResult, ApprovalRouting, CommandRecord, EventPage,
@@ -794,13 +795,14 @@ impl SqliteStore {
                 "the projection table {missing} is missing; this Space must be restored or rebuilt"
             )));
         }
-        let file_scopes_present = tables.iter().any(|table| table == "proj_file_scopes");
+        let additive_projections_present = tables.iter().any(|table| table == "proj_file_scopes")
+            && tables.iter().any(|table| table == "proj_message_cursors");
         let mut metadata = ProjectionMetadata {
             last_seq,
             projection_seq,
             manifest_version,
             max_authority_kind_version,
-            file_scopes_present,
+            additive_projections_present,
             entities: None,
             has_projection_rows: None,
         };
@@ -3343,6 +3345,12 @@ async fn read_projection(
         ReadRequest::HistorySnapshot(request) => ReadResponse::HistorySnapshot(
             read_history_snapshot(&mut transaction, request, &mut || Box::pin(async {})).await?,
         ),
+        ReadRequest::BotReplied(query) => {
+            ReadResponse::BotReplied(read_bot_replied_since(&mut transaction, query).await?)
+        }
+        ReadRequest::HandoffCount(request) => {
+            ReadResponse::HandoffCount(read_handoff_count(&mut transaction, request).await?)
+        }
         ReadRequest::StandingHistory { work, limit } => ReadResponse::StandingHistory(
             read_standing_history(&mut transaction, work, limit).await?,
         ),
@@ -3592,6 +3600,61 @@ async fn read_projection(
     };
     transaction.commit().await?;
     Ok(response)
+}
+
+async fn read_bot_replied_since(
+    connection: &mut SqliteConnection,
+    query: BotReplyQuery,
+) -> Result<bool, StoreError> {
+    // A repeated Message ID keeps every Bot write as its own cursor row, so a
+    // later human rewrite of the same ID cannot hide an earlier Bot reply.
+    let thread_predicate = if query.thread.is_some() {
+        "thread_id = ?"
+    } else {
+        "thread_id IS NULL"
+    };
+    let mut statement = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
+        "SELECT EXISTS(SELECT 1 FROM proj_message_cursors \
+         WHERE chat_id = ? AND {thread_predicate} AND seq > ? AND seq <= ? \
+           AND bot_id IS NOT NULL)"
+    )))
+    .bind(query.chat.to_string());
+    if let Some(thread) = query.thread {
+        statement = statement.bind(thread.to_string());
+    }
+    let replied = statement
+        .bind(query.after.as_i64())
+        .bind(query.upto.as_i64())
+        .fetch_one(&mut *connection)
+        .await?;
+    Ok(replied != 0)
+}
+
+async fn read_handoff_count(
+    connection: &mut SqliteConnection,
+    request: HandoffBudgetRequest,
+) -> Result<u64, StoreError> {
+    let thread_predicate = if request.thread.is_some() {
+        "thread_id = ?"
+    } else {
+        "thread_id IS NULL"
+    };
+    let sql = format!(
+        "SELECT COUNT(*) FROM proj_message_cursors \
+         WHERE chat_id = ? AND {thread_predicate} AND handoff_json IS NOT NULL \
+           AND seq > (SELECT COALESCE(MAX(seq), 0) FROM proj_message_cursors \
+                      WHERE chat_id = ? AND {thread_predicate} AND bot_id IS NULL)"
+    );
+    let mut query = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(request.chat.to_string());
+    if let Some(thread) = request.thread {
+        query = query.bind(thread.to_string());
+    }
+    query = query.bind(request.chat.to_string());
+    if let Some(thread) = request.thread {
+        query = query.bind(thread.to_string());
+    }
+    total(query.fetch_one(&mut *connection).await?)
 }
 
 async fn read_standing_history(

@@ -47,13 +47,15 @@ pub const V38_TABLES: [&str; 5] = [
     "space_member_quotas",
 ];
 
-/// The projection table added by the additive schema 38 expansion.
+/// The projection tables added by the additive schema 38 expansion.
 ///
-/// A File is keyed by `(chat_id, file_id)` here so a preload can restore the
-/// exact FileView one Conversation holds. The legacy `proj_files` keeps its
-/// single row per File ID for the download path.
+/// `proj_file_scopes` keys a File by `(chat_id, file_id)`, so a preload can
+/// restore the exact FileView one Conversation holds. The legacy `proj_files`
+/// keeps its single row per File ID for the download path.
+/// `proj_message_cursors` keeps one row per recorded Message cursor, so a
+/// repeated `MessageAdded` for one ID at a later cursor stays addressable.
 #[doc(hidden)]
-pub const V38_PROJECTION_TABLES: [&str; 1] = ["proj_file_scopes"];
+pub const V38_PROJECTION_TABLES: [&str; 2] = ["proj_file_scopes", "proj_message_cursors"];
 
 /// Returns the PostgreSQL schema version this process presents during a
 /// mixed-version rollout. Production builds always present [`SCHEMA_VERSION`].
@@ -539,6 +541,26 @@ const VERSION_THIRTY_EIGHT_FILE_SCOPE_STATEMENTS: [&str; 2] = [
     "CREATE INDEX IF NOT EXISTS proj_file_scopes_file ON proj_file_scopes(file_id)",
 ];
 
+/// The append-only Message cursor schema 38 adds for history readers.
+///
+/// A row is keyed by `(chat_id, message_id, seq)`, so one Message ID written
+/// again at a later cursor keeps both rows. `bot_id` is set only when a Bot
+/// wrote the Message; the handoff budget filters human Messages through it.
+const VERSION_THIRTY_EIGHT_MESSAGE_CURSOR_STATEMENTS: [&str; 3] = [
+    "CREATE TABLE IF NOT EXISTS proj_message_cursors (\
+         chat_id TEXT NOT NULL, message_id TEXT NOT NULL, seq BIGINT NOT NULL, \
+         at BIGINT NOT NULL, thread_id TEXT, bot_id TEXT, author TEXT NOT NULL, \
+         reply_to_id TEXT, handoff_json TEXT, text TEXT NOT NULL, \
+         file_id TEXT, card_json TEXT, \
+         PRIMARY KEY (chat_id, message_id, seq))",
+    "CREATE INDEX IF NOT EXISTS proj_message_cursors_chat_seq \
+      ON proj_message_cursors(chat_id, seq)",
+    // The handoff budget reads one Thread's Messages; a Chat with many Threads
+    // must not widen that scan.
+    "CREATE INDEX IF NOT EXISTS proj_message_cursors_chat_thread_seq \
+      ON proj_message_cursors(chat_id, thread_id, seq)",
+];
+
 /// Additive schema 38 billing ledger and Space Member monthly quota tables.
 const VERSION_THIRTY_EIGHT_BILLING_STATEMENTS: [&str; 8] = [
     "CREATE TABLE IF NOT EXISTS usage_records (\
@@ -566,7 +588,8 @@ const VERSION_THIRTY_EIGHT_BILLING_STATEMENTS: [&str; 8] = [
 ];
 
 /// Version 38 stores reasoning text, Run Model metadata, the `proj_file_scopes`
-/// projection, immutable usage billing records, and Space Member monthly quotas.
+/// and `proj_message_cursors` projections, immutable usage billing records, and
+/// Space Member monthly quotas.
 ///
 /// All tables keep SQLite's standard rowid for offline logical migration.
 /// Auxiliary and billing tables survive projection rebuilds and are not removed
@@ -581,6 +604,9 @@ pub(crate) const VERSION_THIRTY_EIGHT_STATEMENTS: &[&str] = &[
          PRIMARY KEY (run))",
     VERSION_THIRTY_EIGHT_FILE_SCOPE_STATEMENTS[0],
     VERSION_THIRTY_EIGHT_FILE_SCOPE_STATEMENTS[1],
+    VERSION_THIRTY_EIGHT_MESSAGE_CURSOR_STATEMENTS[0],
+    VERSION_THIRTY_EIGHT_MESSAGE_CURSOR_STATEMENTS[1],
+    VERSION_THIRTY_EIGHT_MESSAGE_CURSOR_STATEMENTS[2],
     VERSION_THIRTY_EIGHT_BILLING_STATEMENTS[0],
     VERSION_THIRTY_EIGHT_BILLING_STATEMENTS[1],
     VERSION_THIRTY_EIGHT_BILLING_STATEMENTS[2],
@@ -826,6 +852,7 @@ async fn ensure_v37_columns(connection: &mut SqliteConnection) -> Result<(), Sch
     ensure_v37_search_index(connection).await?;
     ensure_v37_search_normalization(connection).await?;
     ensure_v38_file_scopes(connection).await?;
+    ensure_v38_message_cursors(connection).await?;
     ensure_v38_task_index(connection).await?;
     ensure_v38_standing_history_column(connection).await?;
     ensure_v38_billing_tables(connection).await?;
@@ -964,15 +991,58 @@ async fn ensure_v38_file_scopes(connection: &mut SqliteConnection) -> Result<(),
             .await?;
     }
     // A brand-new or legacy-restored database has no marker to drop; an
-    // expanded schema 38 database whose marker already claims the new manifest
-    // must rebuild.
+    // expanded schema 38 database whose marker already claims a manifest that
+    // promised this table (3, or the current 4) must rebuild.
     sqlx::query(
         "DELETE FROM meta WHERE key IN \
          ('projection_seq', 'hot_state_manifest_version', 'max_authority_kind_version') \
-         AND EXISTS (SELECT 1 FROM meta WHERE key = 'hot_state_manifest_version' AND value = '3')",
+         AND EXISTS (SELECT 1 FROM meta WHERE key = 'hot_state_manifest_version' \
+                     AND value IN ('3', '4'))",
     )
     .execute(&mut *connection)
     .await?;
+    Ok(())
+}
+
+/// Creates the schema 38 Message-cursor projection on an already expanded
+/// database.
+///
+/// The table arrived after the first schema 38 build, so a database created
+/// before it keeps a projection marker that cannot certify the cursor rows.
+/// Creating the table drops a marker that already signed the new manifest, so
+/// the next open replays from seq0 instead of trusting an incomplete
+/// projection. A version 3 marker is left alone: it belongs to a still-running
+/// older writer, which must keep appending until the new build takes the Space
+/// over and rebuilds it.
+async fn ensure_v38_message_cursors(connection: &mut SqliteConnection) -> Result<(), SchemaError> {
+    let present: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master \
+         WHERE type = 'table' AND name = 'proj_message_cursors'",
+    )
+    .fetch_one(&mut *connection)
+    .await?;
+    if present == 0 {
+        for statement in VERSION_THIRTY_EIGHT_MESSAGE_CURSOR_STATEMENTS {
+            sqlx::query(sqlx::AssertSqlSafe(statement))
+                .execute(&mut *connection)
+                .await?;
+        }
+        sqlx::query(
+            "DELETE FROM meta WHERE key IN \
+             ('projection_seq', 'hot_state_manifest_version', 'max_authority_kind_version') \
+             AND EXISTS (SELECT 1 FROM meta WHERE key = 'hot_state_manifest_version' AND value = '4')",
+        )
+        .execute(&mut *connection)
+        .await?;
+    } else {
+        // An expanded database from the first schema 38 build has the table
+        // without the Thread index; add it idempotently.
+        sqlx::query(sqlx::AssertSqlSafe(
+            VERSION_THIRTY_EIGHT_MESSAGE_CURSOR_STATEMENTS[2],
+        ))
+        .execute(&mut *connection)
+        .await?;
+    }
     Ok(())
 }
 

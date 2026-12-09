@@ -312,6 +312,7 @@ pub(super) fn vault_runtime<'a>(
             skills: String::new(),
             runtime: space.runtime.clone(),
         },
+        history_cursors: Vec::new(),
     };
     static GROUPS: std::sync::OnceLock<super::super::GroupLocks> = std::sync::OnceLock::new();
     let groups = GROUPS.get_or_init(super::super::GroupLocks::default);
@@ -500,6 +501,7 @@ pub(super) fn vault_recorder<'a>(
             skills: String::new(),
             runtime: space.runtime.clone(),
         },
+        history_cursors: Vec::new(),
     };
     let mut calls_by_step = HashMap::new();
     calls_by_step.insert(1, calls);

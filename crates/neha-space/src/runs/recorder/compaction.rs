@@ -3,7 +3,6 @@
 use std::sync::Arc;
 
 use neha::id::Id;
-use neha::record::Author;
 use neha::seq::Seq;
 use neha::surface::{ProviderProtocol, Thinking};
 use neha::time::Timestamp;
@@ -12,8 +11,11 @@ use serde_json::Value;
 
 use crate::model::{ModelClient, SpaceModel};
 use crate::runs::PendingRun;
-use crate::state::{MessageView, State};
+use crate::state::MessageView;
+#[cfg(test)]
 use crate::store::read::HistorySnapshot;
+#[cfg(test)]
+use neha::record::Author;
 
 /// The instruction the silent turn before a compaction reads.
 const FLUSH_PROMPT: &str = "Write down the important facts from this conversation \
@@ -267,6 +269,41 @@ fn transcript(messages: &[LoopMessage]) -> String {
 /// The share of the original text a compaction keeps raw, in percent.
 pub(crate) const KEPT_TEXT_PERCENT: u64 = 16;
 
+/// Returns the prompt index of the first turn a mid-run compaction keeps and
+/// how many Chat Messages it summarizes.
+///
+/// `visible` is the Chat history exactly as the prompt holds it, with the
+/// record cursor each entry was read from. `messages` starts with the system
+/// turn, so `messages[1 + summary + index]` is `visible[index]`. This is the
+/// same mapping `history_parts` reads from a projected snapshot, and the
+/// returned cut makes the summarized prefix end at a real cursor. `None` means
+/// the cut would summarize no Chat Message.
+pub(crate) fn mid_run_cut(
+    messages: &[LoopMessage],
+    visible: &[super::super::prompt::HistoryCursor],
+    summary: usize,
+) -> Option<(usize, usize)> {
+    let history_len = summary + visible.len();
+    if history_len == 0 || messages.len() < history_len + 1 {
+        return None;
+    }
+    // The cut keeps the most recent 16% of the Chat history's text raw.
+    let keep = neha_loop::chars_of(&messages[1..=history_len]) * KEPT_TEXT_PERCENT / 100;
+    let mut kept = 0;
+    let mut cut = history_len;
+    for index in (1..=history_len).rev() {
+        kept += neha_loop::message_chars(&messages[index]);
+        cut = index;
+        if kept >= keep {
+            break;
+        }
+    }
+    // The span must cover at least one Chat Message: a cut on the summary
+    // alone advances no boundary.
+    let summarized = (cut - 1).saturating_sub(summary);
+    (summarized > 0).then_some((cut, summarized))
+}
+
 /// Returns the Message a compaction's summary enters the projection as.
 ///
 /// A summary is data, not an instruction: the header says what it is even when
@@ -305,29 +342,8 @@ pub(crate) fn summary_up_to_at<'a>(
     })
 }
 
-/// Whether the Bot replied in the Chat after the previous compaction event.
-///
-/// The event's own cursor orders it against the Bot's Messages: a summary
-/// written after the latest reply has nothing new to summarize, even when its
-/// `up_to_seq` is older.
-pub(crate) fn bot_replied_since(
-    state: &State,
-    chat: Id,
-    thread: Option<Id>,
-    compaction_seq: Seq,
-    cutoff: Seq,
-) -> bool {
-    bot_replied_since_messages(
-        state.messages.iter(),
-        state.groups.contains_key(&chat),
-        chat,
-        thread,
-        compaction_seq,
-        cutoff,
-    )
-}
-
 /// Returns whether the snapshot holds a Bot reply after the prior summary.
+#[cfg(test)]
 pub(crate) fn snapshot_bot_replied_since(
     snapshot: &HistorySnapshot,
     chat: Id,
@@ -345,6 +361,7 @@ pub(crate) fn snapshot_bot_replied_since(
     )
 }
 
+#[cfg(test)]
 fn bot_replied_since_messages<'a>(
     messages: impl Iterator<Item = &'a MessageView>,
     group: bool,

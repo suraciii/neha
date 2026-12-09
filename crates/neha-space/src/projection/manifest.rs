@@ -9,12 +9,20 @@ use crate::entities::{ENTITY_DTO_VERSION, EntityKindName, EntityPayload};
 use crate::schema;
 
 /// The entity/projection writer manifest. Bump this whenever the entity kind
-/// catalog, DTO layout, or fourteen-table writer contract changes.
+/// catalog, DTO layout, or fifteen-table writer contract changes.
 ///
-/// Version 3 certifies that both `proj_files` and `proj_file_scopes` carry the
-/// batch's File rows. A writer that cannot sign this version must not reuse a
-/// version 2 marker: such a marker cannot prove the newer table.
-pub(crate) const HOT_STATE_MANIFEST_VERSION: &str = "3";
+/// Version 4 certifies that `proj_message_cursors` carries one row per recorded
+/// Message cursor. A writer that cannot sign this version must not reuse a
+/// version 3 marker: such a marker cannot prove the cursor log, and the append
+/// gate refuses it rather than letting a rebuilt projection overwrite the new
+/// table's rows.
+///
+/// The manifest is a writer contract, not a rollout phase: a Space starts with
+/// version 4 as soon as its schema 38 expansion includes
+/// `proj_message_cursors`. The deferred v38 contract phase is separate and does
+/// not gate startup. An N-1 writer that meets version 4 refuses its own append
+/// and rebuilds from seq0, so a rolling restart after `--expand` is sufficient.
+pub(crate) const HOT_STATE_MANIFEST_VERSION: &str = "4";
 
 /// The greatest authority schema version understood by the v37/1 writer.
 pub(crate) const MAX_AUTHORITY_KIND_VERSION: i64 = 36;
@@ -43,8 +51,8 @@ pub(crate) struct ProjectionMetadata {
     pub(crate) projection_seq: Option<String>,
     pub(crate) manifest_version: Option<String>,
     pub(crate) max_authority_kind_version: Option<String>,
-    /// Whether this database has the schema 38 File-scope projection table.
-    pub(crate) file_scopes_present: bool,
+    /// Whether this database has the schema 38 additive projection tables.
+    pub(crate) additive_projections_present: bool,
     pub(crate) entities: Option<Vec<StoredEntityRow>>,
     pub(crate) has_projection_rows: Option<bool>,
 }
@@ -59,12 +67,12 @@ pub(crate) enum ProjectionTrust {
 
 impl ProjectionMetadata {
     pub(crate) fn trust(&self) -> ProjectionTrust {
-        if !self.file_scopes_present {
+        if !self.additive_projections_present {
             // A marker cannot certify a projection table that is not there. A
             // read-only source (the offline migrator) sees that state before
             // any schema repair; it must rebuild rather than trust the cache.
             return ProjectionTrust::Rebuild(
-                "the schema 38 File-scope projection table is missing".to_owned(),
+                "the schema 38 additive projection tables are missing".to_owned(),
             );
         }
         let fresh_candidate = self.last_seq == Seq::ZERO
@@ -96,13 +104,14 @@ impl ProjectionMetadata {
 
     /// Marker checks are cheap and authoritative. A failed marker sends the
     /// Space straight to rebuild without decoding every entity or probing all
-    /// fourteen projection tables.
+    /// fifteen projection tables.
     pub(crate) fn needs_cache_validation(&self) -> bool {
-        self.file_scopes_present && (self.is_fresh_candidate() || self.marker_failure().is_none())
+        self.additive_projections_present
+            && (self.is_fresh_candidate() || self.marker_failure().is_none())
     }
 
     pub(crate) fn needs_projection_presence(&self) -> bool {
-        self.file_scopes_present && self.is_fresh_candidate()
+        self.additive_projections_present && self.is_fresh_candidate()
     }
 
     fn is_fresh_candidate(&self) -> bool {
@@ -156,6 +165,20 @@ pub(crate) fn validate_append_marker(
     manifest: Option<&str>,
     expected_seq: Seq,
 ) -> Result<(), String> {
+    validate_append_marker_at_version(marker, manifest, expected_seq, HOT_STATE_MANIFEST_VERSION)
+}
+
+/// The append gate one writer version implements.
+///
+/// Tests use an older `supported` value to prove the takeover contract: a
+/// writer that met manifest 4 refuses its own append and rebuilds instead of
+/// signing its older manifest over the cursor log.
+fn validate_append_marker_at_version(
+    marker: Option<&str>,
+    manifest: Option<&str>,
+    expected_seq: Seq,
+    supported: &str,
+) -> Result<(), String> {
     match marker {
         None if expected_seq == Seq::ZERO && manifest.is_none() => Ok(()),
         None if expected_seq == Seq::ZERO => Err(
@@ -174,7 +197,7 @@ pub(crate) fn validate_append_marker(
                     "projection_seq {seq:?} does not match cursor {expected_seq:?}; restart to rebuild projections"
                 ));
             }
-            if manifest != Some(HOT_STATE_MANIFEST_VERSION) {
+            if manifest != Some(supported) {
                 return Err(
                     "hot_state_manifest_version is missing or older than this writer; restart to rebuild projections"
                         .to_owned(),
@@ -313,9 +336,19 @@ mod tests {
     }
 
     #[test]
+    fn a_manifest_three_writer_refuses_a_manifest_four_marker() {
+        let one = Seq::from_i64(1).unwrap();
+        assert!(
+            validate_append_marker_at_version(Some("1"), Some("4"), one, "3").is_err(),
+            "the N-1 writer must refuse the append and rebuild"
+        );
+        assert!(validate_append_marker_at_version(Some("1"), Some("3"), one, "3").is_ok());
+    }
+
+    #[test]
     fn an_older_manifest_cannot_be_resigned_by_this_writer() {
         let one = Seq::from_i64(1).unwrap();
-        for manifest in [None, Some("1"), Some("2")] {
+        for manifest in [None, Some("1"), Some("2"), Some("3")] {
             assert!(
                 validate_append_marker(Some("1"), manifest, one).is_err(),
                 "{manifest:?}"
@@ -334,7 +367,7 @@ mod tests {
                 projection_seq: marker.map(str::to_owned),
                 manifest_version: Some(HOT_STATE_MANIFEST_VERSION.to_owned()),
                 max_authority_kind_version: Some(MAX_AUTHORITY_KIND_VERSION.to_string()),
-                file_scopes_present: true,
+                additive_projections_present: true,
                 entities: None,
                 has_projection_rows: None,
             };

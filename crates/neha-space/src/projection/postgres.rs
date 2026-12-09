@@ -223,6 +223,28 @@ async fn delete_one(
     mutation: &ProjectionMutation,
 ) -> Result<(), StoreError> {
     match mutation {
+        ProjectionMutation::MessageCursorDelete { message_id, seq } => {
+            space_raw_query(
+                space_id,
+                "DELETE FROM proj_message_cursors \
+                 WHERE space_id = $1 AND message_id = $2 AND seq = $3",
+            )
+            .bind(*space_id.as_uuid())
+            .bind(message_id.to_string())
+            .bind(seq.as_i64())
+            .execute(&mut *transaction)
+            .await?;
+        }
+        ProjectionMutation::MessageScopeDelete { chat_id } => {
+            space_raw_query(
+                space_id,
+                "DELETE FROM proj_message_cursors WHERE space_id = $1 AND chat_id = $2",
+            )
+            .bind(*space_id.as_uuid())
+            .bind(chat_id.to_string())
+            .execute(&mut *transaction)
+            .await?;
+        }
         ProjectionMutation::PageDelete(page) => {
             space_raw_query(
                 space_id,

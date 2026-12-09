@@ -282,15 +282,24 @@ Those objects are `space_entities` and the 13 core projection tables:
 `proj_standing_firings`, and `proj_group_bot_activity`. It also installs the
 schema 38 tables `run_reasoning` and `run_metadata`, and the
 `proj_file_scopes` projection that keys a File by its Conversation for exact
-preload reads.
+preload reads, and the `proj_message_cursors` projection that keeps one row
+per recorded Message cursor for cursor history, compaction boundaries, and the
+Thread handoff budget.
 
 The Job enables forced row-level security and restores the configured runtime
 grants on every Space table. Creating `proj_file_scopes` on an existing schema
-clears only a Space's marker that already signed the new manifest; a version 2
-marker survives so a still-running older writer can keep appending. Each Space
-replays its record from seq0 and rebuilds its entity cache and every projection
-table, including both File tables, before it certifies the new manifest. It
-preserves existing Spaces, snapshots, and rows.
+38 clears a Space's marker only when it already signed a manifest that promised
+that table (3 or the current 4); creating `proj_message_cursors` clears a
+version 4 marker. A version 2 marker survives so a still-running older writer
+can keep appending. Each Space replays its record from seq0 and rebuilds its
+entity cache and every projection table, including both File tables and the
+Message cursor log, before it certifies the new manifest. It preserves existing
+Spaces, snapshots, and rows.
+
+The manifest 4 writer is ready with that expansion: after the expand Job a
+normal rolling restart of the schema 38 Space Pods is sufficient. No contract
+phase or manifest-specific gate precedes the rollout; the v38 contract remains
+deferred to the Phase 1B snapshot retirement.
 
 | Space state before expand | Space `version` after expand | Space `min_reader_version` after expand |
 | --- | --- | --- |
@@ -302,7 +311,8 @@ preserves existing Spaces, snapshots, and rows.
 A cluster already expanded by the schema 37 Job uses the 36/36 row. Run the
 schema 38 expand Job before you start schema 38 Pods. A Pod that starts without
 the owner URL refuses admission when `proj_file_scopes` is missing and names
-`migrate-schema --expand` as the repair.
+`migrate-schema --expand` as the repair. The same refusal covers a missing
+`proj_message_cursors`.
 
 The same expand Job prepares Host schema 12 without advancing an existing Host
 baseline. Host schema 12 adds `host_passkeys`, `host_authenticators`, and
@@ -580,9 +590,9 @@ A schema 37 source's entity and projection rows are not copied; the target
 replays its events and rebuilds the entity cache and every projection table. A
 schema 36 source is refused. A schema 38 source copies its rows and verifies
 sorted SHA-256 checksums for `space_entities` and every projection table,
-including `proj_file_scopes`. A schema 38 source that predates
-`proj_file_scopes` is accepted; the target rebuilds every projection table from
-the copied events. FTS tables are skipped.
+including `proj_file_scopes` and `proj_message_cursors`. A schema 38 source that
+predates either additive projection is accepted; the target rebuilds every
+projection table from the copied events. FTS tables are skipped.
 
 ## Worker epoch tombstones
 

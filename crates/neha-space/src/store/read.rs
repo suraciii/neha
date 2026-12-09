@@ -74,6 +74,29 @@ pub(crate) struct HistoryRequest {
     pub(crate) include_subagent_catalog: bool,
 }
 
+/// The Thread and cursor window a Bot-reply check reads.
+///
+/// It answers whether any Bot wrote a Message in this Thread after `after` and
+/// at or before `upto`. The check reads the append-only cursor log, so a
+/// repeated Message ID still counts every time a Bot wrote it, even when a
+/// later human write is the row `proj_messages` keeps.
+#[derive(Clone, Debug)]
+pub(crate) struct BotReplyQuery {
+    pub(crate) chat: Id,
+    pub(crate) thread: Option<Id>,
+    /// Only Bot writes after this cursor count.
+    pub(crate) after: Seq,
+    /// Only Bot writes at or before this cursor count.
+    pub(crate) upto: Seq,
+}
+
+/// The Thread whose automatic-handoff budget one Bot send checks.
+#[derive(Clone, Debug)]
+pub(crate) struct HandoffBudgetRequest {
+    pub(crate) chat: Id,
+    pub(crate) thread: Option<Id>,
+}
+
 /// The Hot Run identity one projected Watcher baseline lookup compares against.
 #[derive(Clone, Debug)]
 pub(crate) struct StandingBaselineRequest {
@@ -156,6 +179,11 @@ pub(crate) struct HistorySnapshot {
     pub(crate) bot: Id,
     pub(crate) acting: Id,
     pub(crate) cutoff: Seq,
+    /// The snapshot's Messages still come from the last-wins `proj_messages`
+    /// rows. Only the bounded compaction and handoff readers read the
+    /// append-only `proj_message_cursors` rows for a repeated ID's earlier
+    /// cursors: a full prompt snapshot would have to carry every Message
+    /// column once per cursor, so it keeps its single-row projection.
     pub(crate) messages: Vec<MessageView>,
     pub(crate) files: HashMap<HistoryKey, FileView>,
     pub(crate) compactions: Vec<CompactionView>,
@@ -272,6 +300,25 @@ impl HistorySnapshot {
 }
 
 impl super::StoreReader {
+    /// Reports whether a Bot wrote in this Thread after the prior summary.
+    pub(crate) async fn bot_replied_since(&self, query: BotReplyQuery) -> Result<bool, StoreError> {
+        self.backend
+            .projection_read(ReadRequest::BotReplied(query))
+            .await?
+            .bot_replied_since()
+    }
+
+    /// Counts the automatic handoffs since the Thread's latest human Message.
+    pub(crate) async fn handoff_count(
+        &self,
+        request: HandoffBudgetRequest,
+    ) -> Result<u64, StoreError> {
+        self.backend
+            .projection_read(ReadRequest::HandoffCount(request))
+            .await?
+            .handoff_count()
+    }
+
     /// Reads one Standing Work's projected firings, newest first.
     ///
     /// `None` means at least one legacy row has no record sequence, so the
@@ -699,6 +746,8 @@ pub(crate) enum ReadRequest {
     ReadConversationWindow(HistoryWindowRequest),
     GroupThreadActivity(ThreadActivityRequest),
     HistorySnapshot(HistoryRequest),
+    BotReplied(BotReplyQuery),
+    HandoffCount(HandoffBudgetRequest),
     StandingHistory {
         work: Id,
         limit: usize,
@@ -754,6 +803,8 @@ pub(crate) enum ReadResponse {
     SearchFiles(Vec<FileSearchMatch>),
     ThreadActivity(Vec<ThreadActivity>),
     HistorySnapshot(HistorySnapshot),
+    BotReplied(bool),
+    HandoffCount(u64),
     StandingHistory(Option<Vec<StandingWorkFireView>>),
     StandingBaseline(Option<neha_computer::ShellOutput>),
     PushNotifications(PushNotifications),
@@ -909,6 +960,20 @@ impl ReadResponse {
         match self {
             Self::HistorySnapshot(snapshot) => Ok(snapshot),
             _ => Err(Self::wrong_response("history snapshot")),
+        }
+    }
+
+    pub(crate) fn bot_replied_since(self) -> Result<bool, StoreError> {
+        match self {
+            Self::BotReplied(replied) => Ok(replied),
+            _ => Err(Self::wrong_response("Bot reply")),
+        }
+    }
+
+    pub(crate) fn handoff_count(self) -> Result<u64, StoreError> {
+        match self {
+            Self::HandoffCount(count) => Ok(count),
+            _ => Err(Self::wrong_response("handoff count")),
         }
     }
 

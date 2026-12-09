@@ -222,6 +222,19 @@ async fn delete_one(
                 .execute(&mut *transaction)
                 .await?;
         }
+        ProjectionMutation::MessageCursorDelete { message_id, seq } => {
+            sqlx::query("DELETE FROM proj_message_cursors WHERE message_id = ? AND seq = ?")
+                .bind(message_id.to_string())
+                .bind(seq.as_i64())
+                .execute(&mut *transaction)
+                .await?;
+        }
+        ProjectionMutation::MessageScopeDelete { chat_id } => {
+            sqlx::query("DELETE FROM proj_message_cursors WHERE chat_id = ?")
+                .bind(chat_id.to_string())
+                .execute(&mut *transaction)
+                .await?;
+        }
         ProjectionMutation::PageDelete(page) => {
             sqlx::query("DELETE FROM proj_page_versions WHERE page_id = ?")
                 .bind(page.to_string())
