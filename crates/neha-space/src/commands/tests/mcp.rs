@@ -4575,6 +4575,219 @@ async fn a_send_carries_an_apps_state_with_its_message() {
 }
 
 #[tokio::test]
+async fn a_group_send_scopes_app_context_to_its_thread() {
+    let space = TestSpace::open().await;
+    let owner = account(true);
+    let reader = account(false);
+    ensure_user(&space, &owner).await;
+    ensure_user(&space, &reader).await;
+    let computer = Id::new();
+    let bot = Id::new();
+    let group = Id::new();
+    let file = Id::new();
+    let root_a = Id::new();
+    let card_a = Id::new();
+    let root_b = Id::new();
+    space
+        .record(
+            Id::new(),
+            "app-context-group-threads",
+            vec![
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(owner.id),
+                    json!({
+                        "computer": computer,
+                        "owner": owner.id,
+                        "kind": "hosted",
+                        "workspace": "/tmp/workspace",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(owner.id),
+                    json!({
+                        "bot": bot,
+                        "owner": owner.id,
+                        "name": "Scout",
+                        "computer": computer,
+                        "chat": Id::new(),
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::GroupCreated,
+                    Author::User(owner.id),
+                    json!({"group": group, "owner": owner.id, "name": "Team"}),
+                ),
+                EventDraft::new(
+                    EventKind::GroupMemberAdded,
+                    Author::User(owner.id),
+                    json!({
+                        "group": group,
+                        "member": {"kind": "bot", "id": bot},
+                        "added_by": owner.id,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::GroupGrantSet,
+                    Author::User(owner.id),
+                    json!({
+                        "group": group,
+                        "principal": {"kind": "user", "id": reader.id},
+                        "role": "read",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::FileAdded,
+                    Author::User(owner.id),
+                    json!({
+                        "file": file,
+                        "chat": group,
+                        "name": "board.html",
+                        "media_type": crate::mcp::APP_MIME_TYPE,
+                        "size": 4,
+                        "sha256": "a".repeat(64),
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner.id),
+                    json!({"message": root_a, "chat": group, "text": "Thread A"}),
+                ),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::Bot(bot),
+                    json!({
+                        "message": card_a,
+                        "chat": group,
+                        "text": "",
+                        "reply_to": root_a,
+                        "card": relay_app_card(Id::new(), file),
+                    }),
+                )
+                .acting(owner.id)
+                .at_version(2),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner.id),
+                    json!({"message": root_b, "chat": group, "text": "Thread B"}),
+                ),
+            ],
+            json!({}),
+        )
+        .await;
+    let context = space.context();
+    async fn send_group(
+        context: &CommandContext<'_>,
+        group: Id,
+        sender: &Account,
+        reply_to: Option<Id>,
+        card: Id,
+        key: &str,
+    ) -> Result<crate::commands::Outcome, ApiError> {
+        use neha::record::AppContextEntry;
+        use neha::surface::MessageSend;
+        crate::dispatch::send::message_send(
+            context,
+            sender,
+            Id::new(),
+            Id::new(),
+            key.to_owned(),
+            MessageSend {
+                chat: group,
+                text: "Check the diagram".to_owned(),
+                file: None,
+                cwd: None,
+                cwd_writable: None,
+                mentions: Vec::new(),
+                all_bots: false,
+                reply_to,
+                in_flight_mode: None,
+                app_context: vec![AppContextEntry {
+                    message: card,
+                    text: "Thread A diagram state".to_owned(),
+                }],
+            },
+        )
+        .await
+    }
+
+    // A reply in the same Thread carries that Thread's app state.
+    send_group(
+        &context,
+        group,
+        &owner,
+        Some(root_a),
+        card_a,
+        "group-same-thread",
+    )
+    .await
+    .expect("a Group reply accepts an app Card from its own Thread");
+
+    // A reply in another Thread cannot borrow Thread A's app Card.
+    let cross_thread = send_group(
+        &context,
+        group,
+        &owner,
+        Some(root_b),
+        card_a,
+        "group-cross-thread",
+    )
+    .await
+    .err()
+    .expect("a Group reply refuses an app Card from another Thread");
+    assert_eq!(cross_thread.code(), ErrorCode::InvalidArgument);
+
+    // A new top-level Group Thread never borrows an existing Thread's app Card.
+    let top_level = send_group(&context, group, &owner, None, card_a, "group-new-thread")
+        .await
+        .err()
+        .expect("a new top-level Group Thread refuses app context");
+    assert_eq!(top_level.code(), ErrorCode::InvalidArgument);
+
+    // A read-only Group member is refused for role before app_context is
+    // inspected, so unknown Message IDs cannot be probed.
+    let read_only = send_group(
+        &context,
+        group,
+        &reader,
+        Some(root_a),
+        Id::new(),
+        "group-read-only",
+    )
+    .await
+    .err()
+    .expect("a read-only Group member cannot post");
+    assert_eq!(read_only.code(), ErrorCode::Forbidden);
+
+    // After Hot Message eviction, a cold Group reply still validates both its
+    // target Thread and its app Card through the durable lookup path.
+    space.state.write().unwrap().messages = crate::state::HistoryCollection::default();
+    send_group(
+        &context,
+        group,
+        &owner,
+        Some(root_a),
+        card_a,
+        "group-cold-same-thread",
+    )
+    .await
+    .expect("a cold Group reply validates its Thread and app Card durably");
+    let cold_cross = send_group(
+        &context,
+        group,
+        &owner,
+        Some(root_b),
+        card_a,
+        "group-cold-cross-thread",
+    )
+    .await
+    .err()
+    .expect("a cold Group reply still refuses a cross-Thread app Card");
+    assert_eq!(cold_cross.code(), ErrorCode::InvalidArgument);
+}
+
+#[tokio::test]
 async fn an_app_answer_redacts_encoded_credentials_and_connection_data() {
     use base64::Engine as _;
     use base64::engine::general_purpose::STANDARD;
@@ -5247,6 +5460,7 @@ async fn poisoned_app_context_is_scrubbed_or_dropped_without_rejecting_send() {
                         "message": group_card_overflow,
                         "chat": group_id,
                         "text": "",
+                        "reply_to": group_card_ok,
                         "card": relay_app_card(server_ok, group_file_overflow),
                     }),
                 )
@@ -5277,7 +5491,7 @@ async fn poisoned_app_context_is_scrubbed_or_dropped_without_rejecting_send() {
             cwd_writable: None,
             mentions: Vec::new(),
             all_bots: false,
-            reply_to: None,
+            reply_to: Some(group_card_ok),
             in_flight_mode: None,
             app_context: vec![
                 AppContextEntry {

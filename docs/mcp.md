@@ -165,11 +165,13 @@ The card asks for confirmation before the Space calls a tool that declares
 hint in the card, with a control that opens Plugins. The Space refuses a
 resource outside `ui://`.
 
-The card starts inline in the Chat. The reader may expand it to fullscreen
-and return, with a quiet exit control or Escape, without losing the app's
-state.
+The card starts inline in the Chat with a quiet expand control. The reader
+or the app may expand it to fullscreen and return, with a quiet exit control
+or Escape, without losing the app's state.
 
 An app may also send its latest state to the Model with
-`ui/update-model-context`. The Space keeps it while the card is mounted and
-adds it to the next Message's Run, so the Bot answers about what the app shows
-after the reader's edit. The state never appears as a Chat Message.
+`ui/update-model-context`. The host keeps it while the card is mounted and
+attaches it to the next Message sent in that Chat — or in that same Thread
+inside a Group — so the Bot answers about what the app shows after the
+reader's edit. A new top-level Group Thread never inherits another Thread's
+app state, and the state never appears as a Chat Message.

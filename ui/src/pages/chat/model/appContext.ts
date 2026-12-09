@@ -10,9 +10,21 @@ export const MAX_APP_CONTEXT_ENTRIES = 4;
 export const MAX_APP_CONTEXT_ENTRY_BYTES = 4 * 1024;
 export const MAX_APP_CONTEXT_BYTES = 16 * 1024;
 
+// Scope key for app model context: a 1:1 Chat shares one scope, while every
+// Thread in a Group has its own scope so sibling Threads and new top-level
+// Group Threads never share app state.
+export function appContextKey(chatId: string, threadId?: string | null): string {
+  return threadId ? `${chatId}:${threadId}` : chatId;
+}
+
+interface StoredAppContext {
+  text: string;
+  owner?: symbol;
+}
+
 // The context of each Conversation, keyed by the Card's Message. Insertion
 // order is the order the apps last spoke, so the newest entries win the room.
-const contexts = new Map<string, Map<string, string>>();
+const contexts = new Map<string, Map<string, StoredAppContext>>();
 
 // White_Space as Rust's `str::trim` reads it. JavaScript's `trim` leaves
 // U+0085 in place, so a text of only NEXT LINE would pass the client and fail
@@ -104,8 +116,15 @@ export function boundedAppContext(text: string, limit = MAX_APP_CONTEXT_ENTRY_BY
 }
 
 // Keeps one app's latest text for a Conversation and Card. A later update from
-// the same Card replaces the earlier one.
-export function setAppContext(conversation: string, message: string, text: string): void {
+// the same Card replaces the earlier one. Passing `owner` lets a mounted
+// instance clear only the state it wrote when a Message is shown in two panes
+// at once (such as a Group root in both Stream and ThreadView).
+export function setAppContext(
+  conversation: string,
+  message: string,
+  text: string,
+  owner?: symbol,
+): void {
   const trimmed = normalizeAppContextText(text);
   if (trimmed === "") return;
   const bounded = boundedAppContext(trimmed);
@@ -117,7 +136,7 @@ export function setAppContext(conversation: string, message: string, text: strin
   }
   // Re-inserting moves the Card to the newest position.
   cards.delete(message);
-  cards.set(message, bounded);
+  cards.set(message, { text: bounded, owner });
   while (cards.size > MAX_APP_CONTEXT_ENTRIES) {
     const oldest = cards.keys().next();
     if (oldest.done) break;
@@ -125,10 +144,14 @@ export function setAppContext(conversation: string, message: string, text: strin
   }
 }
 
-// Drops one Card's state: the Card unmounted, or its app navigated away.
-export function clearAppContext(conversation: string, message: string): void {
+// Drops one Card's state: the Card unmounted, or its app navigated away. When
+// `owner` is given, only state written by that same instance is dropped.
+export function clearAppContext(conversation: string, message: string, owner?: symbol): void {
   const cards = contexts.get(conversation);
   if (!cards) return;
+  const current = cards.get(message);
+  if (!current) return;
+  if (owner !== undefined && current.owner !== owner) return;
   cards.delete(message);
   if (cards.size === 0) contexts.delete(conversation);
 }
@@ -138,7 +161,7 @@ export function clearAppContext(conversation: string, message: string): void {
 export function appContextFor(conversation: string): AppContextEntry[] {
   const cards = contexts.get(conversation);
   if (!cards) return [];
-  const entries = Array.from(cards, ([message, text]) => ({ message, text }));
+  const entries = Array.from(cards, ([message, entry]) => ({ message, text: entry.text }));
   const kept: AppContextEntry[] = [];
   let total = 0;
   for (let index = entries.length - 1; index >= 0; index -= 1) {

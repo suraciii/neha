@@ -172,9 +172,6 @@ export interface ChatViewProps {
   // Opens the Plugins page where an app Card's server signs in. An app that
   // needs a sign-in offers the control only when the Chat was given one.
   onOpenPlugins?: () => void;
-  // The Conversation a send from this view belongs to, when it differs from
-  // the timeline's own identifier (a Group Thread sends to its Group).
-  appContextConversation?: string;
   onOpenBoards?: () => void;
   onOpenTask?: (task: TaskView) => void;
   onGroupAction?: (action: GroupAction) => Promise<string | null>;

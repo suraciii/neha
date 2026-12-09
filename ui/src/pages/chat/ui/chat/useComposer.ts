@@ -153,11 +153,13 @@ export function createComposer(
     onJoinFoot();
     props.onDraft("");
     setAttachment(null);
+    const replyTarget = reply();
     const route: MessageRoute | undefined = props.group
       ? {
           mentions: mentions(),
           allBots: allBots(),
-          replyTo: reply()?.id ?? null,
+          replyTo: replyTarget?.id ?? null,
+          ...(replyTarget ? { thread: replyTarget.thread_id ?? replyTarget.id } : {}),
         }
       : undefined;
     // The recorded Sending preference decides how a Message behaves while the

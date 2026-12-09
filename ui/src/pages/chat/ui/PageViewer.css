@@ -196,7 +196,8 @@
     background: var(--bg);
   }
 
-  /* The fullscreen bar is one quiet line: the app owns the surface under it. */
+  /* The Card's quiet host bar carries the inline expand and fullscreen exit
+   controls: the app owns the surface under it. */
 
   .app-card__bar {
     display: flex;
@@ -204,10 +205,14 @@
     align-items: center;
     justify-content: flex-end;
     gap: var(--sp-2);
-    padding: calc(4px + var(--safe-top)) calc(8px + var(--safe-right)) 4px
-      calc(8px + var(--safe-left));
+    padding: 4px 8px;
     border-bottom: 1px solid var(--line);
     background: var(--raised);
+  }
+
+  .app-card--fullscreen .app-card__bar {
+    padding: calc(4px + var(--safe-top)) calc(8px + var(--safe-right)) 4px
+      calc(8px + var(--safe-left));
   }
 
   /* A destructive call the server marked waits on its own line inside the Card,
@@ -729,7 +734,9 @@
 
   @media (max-width: 900px) {
     /* The phone keeps the same quiet line, with a full-size tap target. */
-    .app-card__auth-action {
+    .app-card__auth-action,
+    .app-card__expand,
+    .app-card__exit {
       min-height: var(--h-ctl-md);
     }
 

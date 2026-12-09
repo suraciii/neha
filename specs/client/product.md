@@ -612,11 +612,13 @@ The Approval Card, the Question Card, the Credential request Card, and the activ
 
 On a phone every inline card takes the reference's 16px corner.
 
-A Message MAY carry an interactive Card from a tool; [Plugin](../plugin/product.md#cards) states what the Card can do. The Card sits inline in the Chat, opens fullscreen on request, and returns by a quiet exit control or Escape with its App state kept.
+A Message MAY carry an interactive Card from a tool; [Plugin](../plugin/product.md#cards) states what the Card can do. The Card sits inline in the Chat with a quiet expand control, opens fullscreen on reader or app request, and returns by a quiet exit control or Escape with its App state kept.
 
 Before the Card calls a tool that declares itself destructive, it asks for confirmation inside the Card; declining leaves the App in place. An App whose server needs authentication shows a quiet hint with a control that opens Plugins.
 
-An App MAY update the Model's context silently as the reader edits it. The next Message the reader sends carries that state into its Run, so the Bot answers about what is on the Canvas now; the Chat shows no extra Message or bubble for it.
+An App MAY update the Model's context silently as the reader edits it. The next Message sent in the same Chat — or in the same Group Thread — carries that state into its Run, never as Chat text.
+
+A new top-level Thread in a Group does not carry another Thread's App state.
 
 A Credential request Card names the entry's label, the Bot's purpose, and the entry's name. It warns that the value goes to the Vault and is available to the Bot's shell.
 
