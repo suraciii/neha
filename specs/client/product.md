@@ -965,7 +965,9 @@ The dialog groups its sections under Personal and Space. Personal appears first.
 | Space | [Members](#members) | Users, roles, removal, and Operator Authenticator reset | The Space Owner; an Admin removes only a Member |
 | Space | [Invitations](#invitations) | Pending Space invitations in every Space | The Space Owner or an Admin |
 
-Every User reads Preferences, Usage, Notifications, Vault, Account, General, Models, and Members. Only the Space Owner and Admins read Usage & Limits, Space Computers, and Invitations. Single-Member Spaces hide multi-Member quota controls and the Models scope switch.
+Every User reads Preferences, Usage, Notifications, Vault, Account, General, Models, and Members. Only the Space Owner and Admins read Usage & Limits, Space Computers, and Invitations.
+
+Single-Member Spaces hide multi-Member quota controls. The Models scope switch appears only when Personal Providers can exist or the Space already holds one.
 
 On a wide viewport the list marks the selected section and shows that section on the right. It shows the section the User chose last while the page lives, and Personal → Preferences when the page has none. The narrow sheet opens on its list.
 

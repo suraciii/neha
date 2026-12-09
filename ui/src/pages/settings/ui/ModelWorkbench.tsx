@@ -21,6 +21,12 @@ export default function ModelWorkbench(props: {
       : "space",
   );
   const shownScope = () => (personalAvailable() ? scope() : "space");
+  // Leaving the Space list drops an armed removal, exactly as changing the
+  // old navigation section did. The Personal list is remounted instead.
+  const chooseScope = (next: "space" | "personal") => {
+    if (next !== "space") props.model.state.setArmedRemove(null);
+    setScope(next);
+  };
 
   return (
     <section class="settings-section settings-models" aria-label={t("settings.section.models")}>
@@ -31,7 +37,7 @@ export default function ModelWorkbench(props: {
         <SegmentedControl
           label={t("settings.models.scope")}
           value={shownScope()}
-          onChange={setScope}
+          onChange={chooseScope}
           items={[
             { value: "space", label: t("settings.models.scope.space") },
             { value: "personal", label: t("settings.models.scope.personal") },

@@ -1,7 +1,7 @@
 // The dialog is the real entry point for the extracted sections. These tests
 // pin the state lifetime and message precedence that a module split can change
 // without changing any one section's markup.
-import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, waitFor, within } from "@solidjs/testing-library";
 import { type ComponentProps, createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -968,6 +968,31 @@ describe("SettingsDialog section boundaries", () => {
     expect(view.container.textContent).toContain(
       "Personal Providers are visible only to you, work only on your private Bots",
     );
+  });
+
+  it("drops an armed Provider removal when the scope changes", () => {
+    const view = renderDialog("models", {
+      state: {
+        users,
+        allowPersonalProviders: true,
+        providers: [
+          {
+            id: "sp1",
+            protocol: "chat_completions",
+            base_url: "http://manual",
+            vendor: null,
+          },
+        ],
+      },
+    });
+    const card = view.container.querySelector<HTMLElement>(".provider-card");
+    if (!card) throw new Error("no Space Provider card");
+    flush(() => fireEvent.click(within(card).getByRole("button", { name: "Provider actions" })));
+    flush(() => fireEvent.click(within(document.body).getByRole("menuitem", { name: "Remove" })));
+    expect(card.querySelector(".inline-confirm")).not.toBeNull();
+    flush(() => fireEvent.click(view.getByRole("button", { name: "My models" })));
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Space" })));
+    expect(view.container.querySelector(".inline-confirm")).toBeNull();
   });
 
   it("enforces Owner vs Admin quota editing boundaries in Space Usage & Limits", async () => {
