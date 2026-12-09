@@ -422,7 +422,7 @@ export default function ChatHeader(props: ChatHeaderProps) {
       };
     },
   );
-  const groupViews: readonly GroupView[] = ["stream", "threads", "board"];
+  const groupViews: readonly GroupView[] = ["stream", "threads", "board", "canvas"];
   let groupTabList: HTMLDivElement | undefined;
   function onGroupTabKey(event: KeyboardEvent, index: number) {
     let next = -1;
@@ -624,12 +624,14 @@ export default function ChatHeader(props: ChatHeaderProps) {
             {t("group.view.board")}
           </button>
           <button
-            id="group-view-canvas"
+            id={tabId("canvas")}
             class="chat__group-view-button"
             type="button"
             role="tab"
+            tabindex={props.groupView === "canvas" ? 0 : -1}
             aria-selected={props.groupView === "canvas" ? "true" : "false"}
-            aria-controls="group-canvas-panel"
+            aria-controls={panelIdFor("canvas")}
+            onKeyDown={(event) => onGroupTabKey(event, 3)}
             onClick={() => props.onGroupView("canvas")}
           >
             {t("group.view.canvas")}

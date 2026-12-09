@@ -916,9 +916,9 @@ export default function ChatView(props: ChatViewProps) {
         {(group) => (
           <div
             class="chat__canvas-panel"
-            id="group-canvas-panel"
+            id={props.retiring ? undefined : "group-canvas-panel"}
             role="tabpanel"
-            aria-labelledby="group-view-canvas"
+            aria-labelledby={props.retiring ? undefined : "group-view-canvas"}
           >
             <GroupCanvas
               group={group()}
