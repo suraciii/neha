@@ -408,6 +408,9 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // How many Page changes the record reported. A Page Card and an open Page
   // viewer re-read the Page they show when this moves, so another client's
   // save, rename, sharing change, or deletion reaches them without polling.
+  // Every published Bot list snapshot moves this. A write can tell whether a
+  // newer roster read answered while its own read failed.
+  const [botsGeneration, setBotsGeneration] = createSignal(0);
   const [pageEvents, setPageEvents] = createSignal(0);
   // How many Files the record reported. A Bot's Library re-reads when this
   // moves, so a File the Bot delivers while the Library is open appears
@@ -4441,6 +4444,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         ...(refreshedActive === active ? {} : { activeBot: refreshedActive }),
         ...(refreshedPage === page ? {} : { pageBot: refreshedPage }),
       });
+      setBotsGeneration((count) => count + 1);
       const reading = chatState.activeChat;
       const refreshedReading = chats === null ? undefined : publishChatList(chats);
       if (refreshedReading?.bot_usable === false) {
@@ -4998,6 +5002,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     pageEvents,
     fileEvents,
     panes: paneHandoff.panes,
+    botsGeneration,
     refreshBots,
     refreshComputers,
     refreshVault,

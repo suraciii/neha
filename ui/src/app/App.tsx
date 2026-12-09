@@ -474,6 +474,7 @@ export default function App() {
     pageEvents,
     fileEvents,
     panes,
+    botsGeneration,
     refreshBots,
     refreshComputers,
     refreshVault,
@@ -837,14 +838,13 @@ export default function App() {
     const patch: Record<string, unknown> = model === null ? { reset_model: true } : { model };
     if (thinking === null) patch.reset_thinking = true;
     else patch.thinking = thinking;
-    // The pair the open Chat showed before this write. If the read-back fails,
-    // the accepted pair is only shown while the roster still holds it; an
-    // update that arrived meanwhile is newer and stays.
-    const beforeModel = chatState.activeBot?.model ?? null;
-    const beforeThinking = chatState.activeBot?.thinking ?? null;
     updateSettings({ managing: true, manageError: null });
     try {
       await commands.command("bot_update", { bot, ...patch });
+      // Any roster published from here on is newer than this write. If our own
+      // read fails, the accepted pair is only shown while no newer snapshot
+      // answered.
+      const generationAfterWrite = botsGeneration();
       // Read the Bot back before answering: the composer then shows the
       // record's own value, and a later choice starts from it instead of the
       // optimistic pair still waiting for an event. A failed read still has
@@ -852,12 +852,7 @@ export default function App() {
       const refreshed = await refreshBots({ retireMissing: false });
       if (!refreshed) {
         const active = chatState.activeBot;
-        if (
-          active !== null &&
-          active.id === bot &&
-          (active.model ?? null) === beforeModel &&
-          (active.thinking ?? null) === beforeThinking
-        ) {
+        if (active !== null && active.id === bot && botsGeneration() === generationAfterWrite) {
           const written = { ...active, model, thinking };
           updateChat({
             activeBot: written,
