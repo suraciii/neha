@@ -19,6 +19,7 @@ use neha::seq::Seq;
 use neha::time::Timestamp;
 use neha_space::hosting::{HOST_SCHEMA_VERSION, HostStore};
 use neha_space::secrets::Secrets;
+use neha_space::test_support::manifest_version;
 use neha_space::test_support::postgres::{
     RETIRED_V39_TABLES, V37_TABLES, V38_PROJECTION_TABLES, V38_TABLES,
 };
@@ -1581,7 +1582,7 @@ async fn an_old_v38_source_without_additive_projections_rebuilds_every_table() {
     .fetch_one(&target.admin)
     .await
     .unwrap();
-    assert_eq!(manifest, "12");
+    assert_eq!(manifest.as_str(), manifest_version());
     assert_success(&migrate(&target, &seed.root, true, false, &[]));
     target.cleanup().await;
 }
@@ -1667,7 +1668,7 @@ async fn an_empty_v38_source_without_file_scopes_reads_dry_runs_and_migrates() {
     .fetch_one(&target.admin)
     .await
     .unwrap();
-    assert_eq!(manifest, "12");
+    assert_eq!(manifest.as_str(), manifest_version());
     assert_success(&migrate(&target, &root, true, false, &[]));
     target.cleanup().await;
 }
