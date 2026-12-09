@@ -204,6 +204,9 @@ jobs:
           if (-not (Select-String -Path $stdout -Pattern "Setup: http://" -Quiet)) {
             throw "the local Space did not print its setup URL"
           }
+          if (Select-String -Path $stderr -Pattern "loading the Space chooser" -Quiet) {
+            throw "the local Space page did not stay open; the shell fell back to the chooser"
+          }
           if (Select-String -Path $stderr -Pattern "started the Local Computer" -Quiet) {
             throw "the local Computer must wait for the in-launcher checkbox and a signed-in session"
           }
@@ -457,7 +460,9 @@ jobs:
           }
 
           run_smoke() {
-            local name="$1" home="$2" expected_stdout="$3" expected_stderr="$4" rejected_stderr="$5"
+            local name="$1" home="$2" expected_stdout="$3" expected_stderr="$4"
+            shift 4
+            local rejected=("$@")
             local capture="$RUNNER_TEMP/neha-desktop-$name.png"
             local stdout="$RUNNER_TEMP/neha-desktop-$name.out.log"
             local stderr="$RUNNER_TEMP/neha-desktop-$name.err.log"
@@ -481,8 +486,12 @@ jobs:
             if [ -n "$expected_stderr" ] && ! grep -Fq "$expected_stderr" "$stderr"; then
               fail_smoke "$name stderr is missing '$expected_stderr'" "$stdout" "$stderr"
             fi
-            if [ -n "$rejected_stderr" ] && grep -Fq "$rejected_stderr" "$stderr"; then
-              fail_smoke "$name stderr unexpectedly contains '$rejected_stderr'" "$stdout" "$stderr"
+            if [ "${#rejected[@]}" -gt 0 ]; then
+              for pattern in "${rejected[@]}"; do
+                if [ -n "$pattern" ] && grep -Fq "$pattern" "$stderr"; then
+                  fail_smoke "$name stderr unexpectedly contains '$pattern'" "$stdout" "$stderr"
+                fi
+              done
             fi
             echo "$name screenshot: $capture"
           }
@@ -500,8 +509,11 @@ jobs:
           # A fresh local home has no Account, so the bundled CLI prints
           # `Setup: <url>` (crates/neha-app/src/cli/space.rs) and the desktop
           # loads it; the screenshot proves that setup page rendered. #654
-          # removed the Local invite page this used to assert.
-          run_smoke local "$local_home" "Setup: http://" "" "started the Local Computer"
+          # removed the Local invite page this used to assert. A failed load
+          # falls back to the chooser after the Setup line was printed, so
+          # that fallback is rejected as well.
+          run_smoke local "$local_home" "Setup: http://" "" \
+            "started the Local Computer" "loading the Space chooser"
 
           remote_home="$RUNNER_TEMP/neha-remote-space"
           desktop_home="$RUNNER_TEMP/neha-desktop-remote"
