@@ -990,9 +990,9 @@ pub(super) fn group_list(
 /// Returns one Group's list entry without the Canvas body.
 ///
 /// A list may carry many Groups, and a 64 KiB Canvas body in each would
-/// overflow one response frame. A non-empty Canvas keeps its revision and
-/// writer so a client still marks it; `group_show` reads the body when the
-/// reader opens it. An empty Canvas reads as absent here, as it has nothing
+/// overflow one response frame. The entry carries only `canvas_present`; the
+/// Canvas object, revision, writer, and time belong to `group_show` and to
+/// live save events. An empty Canvas reads as absent here, as it has nothing
 /// to open.
 pub(super) fn listed_group(mut group: GroupView) -> GroupView {
     group.canvas_present = Some(

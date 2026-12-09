@@ -347,6 +347,8 @@ On a viewport 1280 CSS pixels or wider, sending a top-level Message opens that T
 
 On a viewport 1280 CSS pixels or wider the Canvas opens in the right panel beside the selected `Stream`, `Threads`, or `Board` view. On a narrower viewport it is one pushed surface with Back.
 
+While the Canvas is open, the composer stays available beside `Stream` and `Threads`; `Board` and the narrow pushed Canvas show none.
+
 A save uses the revision the reader saw. A conflict says the Canvas changed and offers a reload; the client never overwrites the newer text silently.
 
 The Group composer uses the Chat's pill and can attach a File. Its mention picker selects Users, Bots, or every explicitly added Bot and sends resolved principal ids. In a public Group, the User picker can name any User of the Space.

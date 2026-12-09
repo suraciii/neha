@@ -1,4 +1,4 @@
-import { createEffect, createSignal, Show, untrack } from "solid-js";
+import { createEffect, createSignal, onCleanup, Show, untrack } from "solid-js";
 import type { Account, Author, Bot, Commands, Group, User } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { canPostGroup } from "@/shared/lib/domain";
@@ -48,10 +48,10 @@ function conflictedRevision(reason: unknown): number | null {
 // revision check; this view reads the body with `group_show` and sends a
 // whole-text write with the revision the reader saw.
 //
-// A Group in a list carries only the Canvas's presence, revision, writer, and
-// time: the body is stripped so one response can hold many Groups. The list
-// value is therefore a head hint, never the read view; an already-read body is
-// never blanked by a list update that still has empty content.
+// A Group in a list carries only the Canvas's presence (`canvas_present`):
+// the body, revision, writer, and time come from `group_show` and from live
+// save events. The list value is a presence hint, never the read view; an
+// already-read body is never blanked by a list update with no body.
 export default function GroupCanvas(props: GroupCanvasProps) {
   const [confirmed, setConfirmed] = createSignal<Canvas | null>(null);
   const [editing, setEditing] = createSignal(false);
@@ -65,10 +65,16 @@ export default function GroupCanvas(props: GroupCanvasProps) {
   const [loading, setLoading] = createSignal(true);
   const [loadError, setLoadError] = createSignal<string | null>(null);
   let generation = 0;
+  // Saves name the Group they started for. A switch invalidates the in-flight
+  // answer so the Group the reader moved to never shows the old Group's state.
+  let saveGeneration = 0;
+  onCleanup(() => {
+    saveGeneration += 1;
+  });
 
   const canEdit = () => canPostGroup(props.group, props.account);
-  // Before the body lands the head may still name the revision, writer, and
-  // time a list entry carries.
+  // The head names a revision only once the body or a live save reaches the
+  // view; a list entry carries no Canvas object at all.
   const headCanvas = () => confirmed() ?? props.group.canvas ?? null;
   const content = () => confirmed()?.content.trim() ?? "";
 
@@ -119,6 +125,8 @@ export default function GroupCanvas(props: GroupCanvasProps) {
     (id) => {
       if (id === shownGroup) return;
       shownGroup = id;
+      saveGeneration += 1;
+      setSaving(false);
       setConfirmed(null);
       setEditing(false);
       setDraft("");
@@ -195,15 +203,19 @@ export default function GroupCanvas(props: GroupCanvasProps) {
 
   async function save() {
     if (saving()) return;
+    const targetGroup = props.group.id;
+    const currentSave = ++saveGeneration;
+    const settled = () => currentSave === saveGeneration && shownGroup === targetGroup;
     setSaving(true);
     setSaveError(null);
     setConflict(null);
     try {
       const saved = await props.commands.command<Canvas>("group_canvas_save", {
-        group: props.group.id,
+        group: targetGroup,
         expected_revision: baseRevision(),
         content: draft(),
       });
+      if (!settled()) return;
       const latest = untrack(confirmed);
       if (latest !== null && saved.revision < latest.revision) {
         // A newer Canvas landed while this save was in flight. Keep the draft
@@ -215,6 +227,7 @@ export default function GroupCanvas(props: GroupCanvasProps) {
       setEditing(false);
       setDraft("");
     } catch (reason) {
+      if (!settled()) return;
       if (isConflict(reason)) {
         setConflict({
           revision: conflictedRevision(reason) ?? untrack(confirmed)?.revision ?? null,
@@ -223,7 +236,7 @@ export default function GroupCanvas(props: GroupCanvasProps) {
         setSaveError(messageFor(reason));
       }
     } finally {
-      setSaving(false);
+      if (settled()) setSaving(false);
     }
   }
 
