@@ -63,7 +63,7 @@ webauthn-rs = { version = "0.6.2", default-features = false, features = ["danger
 [target.'cfg(unix)'.dependencies]
 # The stdio sandbox's working-directory walk binds each step to an opened
 # directory descriptor; this is the safe wrapper over the calls it needs.
-rustix = { version = "1", features = ["fs"] }
+rustix.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_IO"] }

@@ -1,4 +1,4 @@
-//! Startup: Docker discovery, the platform's bridge network, and both listeners.
+//! Startup: Docker discovery, mode-specific networking, listeners, and shutdown.
 
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
@@ -8,7 +8,7 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
 use crate::bridge::{BridgeState, LocalSpace};
-use crate::config::{Config, ConfigError};
+use crate::config::{Config, ConfigError, RuntimeMode};
 use crate::docker::{ConnectedDocker, Docker, DockerError, DockerRequest, encode_component};
 use crate::http::{AppState, router as supervisor_router};
 use crate::platform::{self, Platform, gateway_from_network};
@@ -18,8 +18,9 @@ use crate::supervisor::{Settings, Supervisor};
 pub struct Running {
     /// The control API's address.
     pub supervisor_addr: SocketAddr,
-    /// The bridge's address.
-    pub bridge_addr: SocketAddr,
+    /// The Local bridge's address (`None` in [`RuntimeMode::Standalone`]).
+    pub bridge_addr: Option<SocketAddr>,
+    mode: RuntimeMode,
     docker: Arc<crate::docker::HttpDocker>,
     supervisor: Arc<Supervisor>,
     created_network: Option<String>,
@@ -28,18 +29,21 @@ pub struct Running {
 }
 
 impl Running {
-    /// Stops both listeners, parks the Local Space's Workers, and removes the
-    /// bridge network this process made.
+    /// Stops listeners cleanly and performs mode-specific cleanup.
     ///
-    /// Cleanup is idempotent: a network that Docker already removed, or one a
-    /// Worker still uses, is left alone. A Worker left running after the Space
-    /// and the desktop both stopped would keep retrying a bridge that is gone,
-    /// so every Worker of this Local Space is stopped first; its Workspace
-    /// volume survives so the next start resumes the same files.
+    /// - In [`RuntimeMode::Local`]: drains both listeners, stops every Worker
+    ///   owned by this Local Supervisor (keeping Workspace volumes), and
+    ///   removes the bridge network this process created.
+    /// - In [`RuntimeMode::Standalone`]: drains in-flight HTTP requests and
+    ///   exits cleanly without stopping Worker containers or deleting Docker
+    ///   networks.
     pub async fn shutdown(self) {
         let _ = self.shutdown.send(true);
         for task in self.tasks {
             let _ = task.await;
+        }
+        if self.mode != RuntimeMode::Local {
+            return;
         }
         match self.supervisor.stop_local_workers().await {
             Ok(workers) => tracing::info!(
@@ -94,30 +98,47 @@ impl From<DockerError> for StartupError {
     }
 }
 
-/// Starts the control API and the bridge.
+/// Starts the Docker Supervisor in Local or Standalone mode.
 ///
-/// Docker is probed first: an unreachable or too-old engine is a startup
-/// refusal, never a degraded mode. The control API binds a loopback address,
-/// and the bridge binds a loopback or Docker-bridge address; neither ever
-/// binds a wildcard.
+/// Docker is probed first against the mode's required API floor (`1.45` for
+/// Local and shared-volume `Subpath` modes, `1.43` for Standalone host bind
+/// mounts): an unreachable or too-old engine is a startup refusal, never a
+/// degraded mode.
 pub async fn start(config: Config) -> Result<Running, StartupError> {
     let config = config.validate()?;
     let home = home_directory();
-    let ConnectedDocker { client, version } =
-        crate::docker::connect(config.docker_host.as_deref(), home.as_deref())
-            .await
-            .map_err(StartupError::from)?;
-    version.require_supported().map_err(StartupError)?;
+    let api_version = config.storage.api_version();
+    let min_api = config.storage.minimum_api_version();
+    let ConnectedDocker { client, version } = crate::docker::connect_with_version(
+        config.docker_host.as_deref(),
+        home.as_deref(),
+        api_version,
+    )
+    .await
+    .map_err(StartupError::from)?;
+    version.require_at_least(min_api).map_err(StartupError)?;
     tracing::info!(
         target: "neha::supervisor",
         event = "supervisor.docker",
+        mode = config.mode.as_str(),
         docker = %client.origin(),
         api_version = %version.api_version,
+        client_api = client.api_version(),
         engine_version = version.version.as_deref().unwrap_or(""),
         "the Docker daemon answered"
     );
     let client = Arc::new(client);
 
+    match config.mode {
+        RuntimeMode::Local => start_local(config, client).await,
+        RuntimeMode::Standalone => start_standalone(config, client).await,
+    }
+}
+
+async fn start_local(
+    config: Config,
+    client: Arc<crate::docker::HttpDocker>,
+) -> Result<Running, StartupError> {
     let platform = platform::current();
     let (gateway, created_network) = match platform {
         Platform::Linux => {
@@ -150,11 +171,15 @@ pub async fn start(config: Config) -> Result<Running, StartupError> {
 
     let registration = Arc::new(RwLock::new(None::<LocalSpace>));
     let settings = Settings {
+        mode: RuntimeMode::Local,
         image: config.image,
-        volume_prefix: config.volume_prefix,
+        pull_missing: config.pull_missing,
+        storage: config.storage,
         network: plan.network,
         extra_hosts: plan.extra_hosts,
         bridge_port: bridge_addr.port(),
+        space_url: None,
+        public_host: None,
         resources: config.resources,
     };
     let supervisor = Arc::new(Supervisor::new(
@@ -209,18 +234,89 @@ pub async fn start(config: Config) -> Result<Running, StartupError> {
     tracing::info!(
         target: "neha::supervisor",
         event = "supervisor.start",
+        mode = RuntimeMode::Local.as_str(),
         supervisor = %supervisor_addr,
         bridge = %bridge_addr,
         "the local Supervisor is listening"
     );
     Ok(Running {
         supervisor_addr,
-        bridge_addr,
+        bridge_addr: Some(bridge_addr),
+        mode: RuntimeMode::Local,
         docker: client,
         supervisor,
         created_network,
         shutdown,
         tasks,
+    })
+}
+
+async fn start_standalone(
+    config: Config,
+    client: Arc<crate::docker::HttpDocker>,
+) -> Result<Running, StartupError> {
+    let supervisor_listener = tokio::net::TcpListener::bind(config.bind)
+        .await
+        .map_err(|error| StartupError(format!("cannot listen on {}: {error}", config.bind)))?;
+    let supervisor_addr = supervisor_listener
+        .local_addr()
+        .map_err(|error| StartupError(format!("cannot read the control API address: {error}")))?;
+
+    let network = config.standalone.selected_network().to_owned();
+    let settings = Settings {
+        mode: RuntimeMode::Standalone,
+        image: config.image,
+        pull_missing: config.pull_missing,
+        storage: config.storage,
+        network,
+        extra_hosts: Vec::new(),
+        bridge_port: 0,
+        space_url: Some(config.standalone.space_url),
+        public_host: config.standalone.public_host,
+        resources: config.resources,
+    };
+    let supervisor = Arc::new(Supervisor::new(
+        client.clone(),
+        settings,
+        Arc::new(RwLock::new(None)),
+    ));
+    let http = supervisor_router(Arc::new(AppState::new(
+        Arc::clone(&supervisor),
+        config.token,
+    )));
+
+    let (shutdown, _) = watch::channel(false);
+    let supervisor_shutdown = shutdown.subscribe();
+    let http_task = tokio::spawn(async move {
+        if let Err(error) = axum::serve(supervisor_listener, http)
+            .with_graceful_shutdown(stop_signal(supervisor_shutdown))
+            .await
+        {
+            tracing::error!(
+                target: "neha::supervisor",
+                event = "supervisor.server.failed",
+                error_message = %error,
+                "the control API stopped"
+            );
+        }
+    });
+
+    tracing::info!(
+        target: "neha::supervisor",
+        event = "supervisor.start",
+        mode = RuntimeMode::Standalone.as_str(),
+        supervisor = %supervisor_addr,
+        "the Standalone Supervisor is listening"
+    );
+    Ok(Running {
+        supervisor_addr,
+        bridge_addr: None,
+        mode: RuntimeMode::Standalone,
+        docker: client,
+        supervisor,
+        created_network: None,
+        shutdown,
+        tasks: vec![http_task],
     })
 }
 
@@ -288,5 +384,124 @@ fn home_directory() -> Option<PathBuf> {
     #[cfg(not(windows))]
     {
         std::env::var_os("HOME").map(PathBuf::from)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use axum::extract::Request;
+    use axum::http::StatusCode;
+    use axum::routing::any;
+    use axum::{Json, Router};
+    use serde_json::json;
+
+    use super::*;
+    use crate::config::{DEFAULT_STANDALONE_IMAGE, StorageBackend};
+
+    #[tokio::test]
+    async fn standalone_bind_mode_accepts_api_1_43_skips_bridge_and_keeps_workers_on_shutdown() {
+        let recorded = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
+        let calls = Arc::clone(&recorded);
+        let app = Router::new().fallback(any(move |request: Request| {
+            let calls = Arc::clone(&calls);
+            async move {
+                let method = request.method().as_str().to_owned();
+                let path = request.uri().path().to_owned();
+                calls.lock().unwrap().push((method, path.clone()));
+                if path == "/version" {
+                    return (
+                        StatusCode::OK,
+                        Json(json!({"ApiVersion": "1.43", "Version": "24.0.9"})),
+                    );
+                }
+                (StatusCode::NOT_FOUND, Json(json!({"message": "not found"})))
+            }
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let docker_addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let host_data = tempfile::TempDir::new().unwrap();
+        let missing_host_data = host_data.path().join("does-not-exist-on-supervisor");
+        let workspaces = tempfile::TempDir::new().unwrap();
+        let spaces = tempfile::TempDir::new().unwrap();
+
+        let config = Config {
+            mode: RuntimeMode::Standalone,
+            token: "secret".to_owned(),
+            bind: SocketAddr::from(([127, 0, 0, 1], 0)),
+            image: DEFAULT_STANDALONE_IMAGE.to_owned(),
+            pull_missing: false,
+            storage: StorageBackend::HostBind {
+                host_data_dir: missing_host_data.clone(),
+                workspaces_dir: workspaces.path().to_path_buf(),
+                spaces_dir: spaces.path().to_path_buf(),
+            },
+            docker_host: Some(format!("http://{docker_addr}")),
+            ..Config::default()
+        };
+
+        let running = start(config).await.unwrap();
+        assert!(running.bridge_addr.is_none());
+        assert!(
+            !missing_host_data.exists(),
+            "startup must never create NEHA_HOST_DATA_DIR"
+        );
+
+        running.shutdown().await;
+        server.abort();
+
+        let calls = recorded.lock().unwrap();
+        assert_eq!(
+            *calls,
+            vec![("GET".to_owned(), "/version".to_owned())],
+            "Standalone startup/shutdown must not create or delete networks or stop Workers: {calls:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn standalone_volume_mode_refuses_api_1_44_and_accepts_1_45() {
+        for (version, should_succeed) in [("1.43", false), ("1.44", false), ("1.45", true)] {
+            let app = Router::new().fallback(any(move || async move {
+                (
+                    StatusCode::OK,
+                    Json(json!({"ApiVersion": version, "Version": "26.0.0"})),
+                )
+            }));
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let docker_addr = listener.local_addr().unwrap();
+            let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+            let workspaces = tempfile::TempDir::new().unwrap();
+            let spaces = tempfile::TempDir::new().unwrap();
+            let config = Config {
+                mode: RuntimeMode::Standalone,
+                token: "secret".to_owned(),
+                bind: SocketAddr::from(([127, 0, 0, 1], 0)),
+                image: DEFAULT_STANDALONE_IMAGE.to_owned(),
+                pull_missing: false,
+                storage: StorageBackend::SharedVolumeSubpath {
+                    workspaces_volume: Some("neha-workspaces".to_owned()),
+                    spaces_volume: Some("neha-spaces".to_owned()),
+                    workspaces_dir: workspaces.path().to_path_buf(),
+                    spaces_dir: spaces.path().to_path_buf(),
+                },
+                docker_host: Some(format!("http://{docker_addr}")),
+                ..Config::default()
+            };
+
+            let result = start(config).await;
+            assert_eq!(
+                result.is_ok(),
+                should_succeed,
+                "Docker API {version} expectation failed"
+            );
+            if let Ok(running) = result {
+                running.shutdown().await;
+            }
+            server.abort();
+        }
     }
 }

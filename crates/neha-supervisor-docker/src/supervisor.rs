@@ -6,7 +6,8 @@
 //! a `409`, never a wait: the Space retries its own requests and a queued
 //! operation would outlive the caller's deadline.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
@@ -17,14 +18,15 @@ use tokio::sync::{
 };
 
 use crate::bridge::LocalSpace;
-use crate::config::Resources;
+use crate::config::{Resources, RuntimeMode, StorageBackend};
 use crate::docker::{Docker, DockerRequest, ImageReference, encode_component, encode_query};
 use crate::error::Error;
 use crate::worker::{
-    CreateWorker, LOCAL_OWNER_LABEL, LOCAL_OWNER_VALUE, WorkerPlan, WorkerTarget, container_name,
-    identifier, local_worker_filters, owner_labels, owns_volume, plan_worker,
-    reset_container_config, space_volume_filters, space_worker_filters, volume_name,
+    CreateWorker, LOCAL_OWNER_LABEL, LOCAL_OWNER_VALUE, WorkerTarget, container_name, identifier,
+    local_worker_filters, owner_labels, owns_volume, plan_worker, reset_container_config,
+    space_volume_filters, space_worker_filters, volume_name,
 };
+use crate::workspace;
 
 /// The reset state the Supervisor reports for one Computer.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -70,16 +72,24 @@ impl Default for ResetEntry {
 /// The Supervisor settings that do not depend on one request.
 #[derive(Clone, Debug)]
 pub struct Settings {
+    /// Whether this Supervisor runs in Local or Standalone mode.
+    pub mode: RuntimeMode,
     /// The image used when the Space names none.
     pub image: String,
-    /// The prefix of each Computer's Workspace volume.
-    pub volume_prefix: String,
+    /// Whether `ensure_worker` pulls a missing Worker image automatically.
+    pub pull_missing: bool,
+    /// How Workspaces are stored, cleared, and mounted into Workers.
+    pub storage: StorageBackend,
     /// The Docker network every Worker joins.
     pub network: String,
-    /// Entries for `host.docker.internal` inside a Worker.
+    /// Entries for `host.docker.internal` inside a Local Worker.
     pub extra_hosts: Vec<String>,
-    /// The port the bridge listens on.
+    /// The port the Local bridge listens on (unused in Standalone mode).
     pub bridge_port: u16,
+    /// The Space URL Standalone Workers dial (`NEHA_SPACE_URL`).
+    pub space_url: Option<String>,
+    /// The default deployment host in Standalone mode (`NEHA_PUBLIC_HOST`).
+    pub public_host: Option<String>,
     /// The resources every Worker receives.
     pub resources: Resources,
 }
@@ -176,13 +186,22 @@ pub struct Supervisor {
     resets: Mutex<HashMap<ComputerKey, ResetEntry>>,
     registration: Arc<RwLock<Option<LocalSpace>>>,
     last_epoch: AtomicU64,
+    #[cfg(test)]
+    reset_gate: Mutex<Option<Arc<TestResetGate>>>,
+}
+
+#[cfg(test)]
+pub(crate) struct TestResetGate {
+    pub(crate) reached: tokio::sync::Notify,
+    pub(crate) release: tokio::sync::Notify,
 }
 
 impl Supervisor {
     /// Builds a Supervisor around one Docker client and one registration slot.
     ///
-    /// The slot is shared with the bridge proxy: registering a Space makes its
-    /// origin available to both the create path and the proxy at once.
+    /// In Local mode, the slot is shared with the bridge proxy: registering a
+    /// Space makes its origin available to both the create path and the proxy
+    /// at once. In Standalone mode, registration is unused.
     #[must_use]
     pub fn new(
         docker: Arc<dyn Docker>,
@@ -196,7 +215,25 @@ impl Supervisor {
             resets: Mutex::new(HashMap::new()),
             registration,
             last_epoch: AtomicU64::new(0),
+            #[cfg(test)]
+            reset_gate: Mutex::new(None),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn arm_reset_gate(&self) -> Arc<TestResetGate> {
+        let gate = Arc::new(TestResetGate {
+            reached: tokio::sync::Notify::new(),
+            release: tokio::sync::Notify::new(),
+        });
+        *self.reset_gate.lock().unwrap() = Some(Arc::clone(&gate));
+        gate
+    }
+
+    /// Returns the runtime mode this Supervisor serves.
+    #[must_use]
+    pub fn mode(&self) -> RuntimeMode {
+        self.settings.mode
     }
 
     /// Returns the current Space registration, when there is one.
@@ -205,8 +242,11 @@ impl Supervisor {
         Arc::clone(&self.registration)
     }
 
-    /// Records and returns where the bridge sends requests.
+    /// Records and returns where the Local bridge sends requests.
     pub fn register_space(&self, url: &str, host: &str) -> Result<(), Error> {
+        if self.settings.mode != RuntimeMode::Local {
+            return Err(Error::NotFound);
+        }
         let space =
             LocalSpace::parse(url, host, self.settings.bridge_port).map_err(Error::BadRequest)?;
         let mut slot = self
@@ -249,22 +289,31 @@ impl Supervisor {
     /// Ensures the Computer's Worker exists and returns its container id.
     pub async fn ensure_worker(&self, request: CreateWorker<'_>) -> Result<String, Error> {
         let _operation = self.locks.computer(request.space_id, request.computer)?;
-        // Validate the request before reporting the unregistered state: a
-        // malformed create stays a 400 even while the Space is still starting,
-        // exactly as the container Supervisor answers it.
-        let registration = self
-            .registration
-            .read()
-            .map_err(|_| Error::Internal("the registration lock is poisoned".to_owned()))?
-            .clone();
-        let target = match &registration {
-            Some(space) => self.target(space),
-            None => self.unregistered_target(),
+        let mut plan = match self.settings.mode {
+            RuntimeMode::Local => {
+                // Validate the request before reporting the unregistered state:
+                // a malformed create stays a 400 even while the Space is still
+                // starting, matching the Standalone contract.
+                let registration = self
+                    .registration
+                    .read()
+                    .map_err(|_| Error::Internal("the registration lock is poisoned".to_owned()))?
+                    .clone();
+                let target = match &registration {
+                    Some(space) => self.local_target(space),
+                    None => self.unregistered_target(),
+                };
+                let plan = plan_worker(&request, &target)?;
+                if registration.is_none() {
+                    return Err(Error::Unregistered);
+                }
+                plan
+            }
+            RuntimeMode::Standalone => {
+                let target = self.standalone_target();
+                plan_worker(&request, &target)?
+            }
         };
-        let mut plan = plan_worker(&request, &target)?;
-        if registration.is_none() {
-            return Err(Error::Unregistered);
-        }
         let existing = self
             .find_worker_info(request.computer, request.space_id)
             .await?;
@@ -273,28 +322,45 @@ impl Supervisor {
         let mut replaced = None;
         if let Some(existing) = &existing {
             let id = container_id(existing)?;
-            if !self.worker_drift(existing, &plan).await {
-                return Ok(id);
-            }
-            // A running Worker may be executing a Bot's action. Replace it on a
-            // later ensure, once the Space has stopped it for idleness.
-            if worker_running(existing) {
+            if !self.worker_drift(existing, &plan).await || worker_running(existing) {
+                if self.settings.mode == RuntimeMode::Standalone {
+                    self.prepare_standalone_workspace(
+                        request.workspace,
+                        request.space_id,
+                        request.computer,
+                    )
+                    .await?;
+                }
                 return Ok(id);
             }
             replaced = Some(id);
         }
-        // The Engine refuses to create a container from an image it does not
-        // hold, and creates nothing when it does. Pull before the Workspace
-        // volume is made so a failed pull leaves no resource behind. The create
-        // names the image by the id the final inspect reported, not by the
-        // requested tag, so a tag that moved cannot start another image.
-        let image = self.ensure_image(&plan.config.image).await?;
-        plan.config.image = image;
-        // The Workspace volume is checked before a stopped Worker is removed: a
-        // same-named volume this Supervisor does not own is never mounted, and
-        // the Worker that already holds its own Workspace survives the refusal.
-        self.ensure_volume(&plan, request.computer, request.space_id)
-            .await?;
+        // Pull missing images before creating any Workspace volume/directory or
+        // removing a stopped Worker, so a failed pull leaves nothing behind.
+        if self.settings.pull_missing {
+            let image = self.ensure_image(&plan.config.image).await?;
+            plan.config.image = image;
+        }
+        // Prepare the Workspace BEFORE removing a stopped drifted container so
+        // a foreign volume or symlinked Workspace refuses without deleting the
+        // existing Worker.
+        match &self.settings.storage {
+            StorageBackend::PerComputerVolume { .. } => {
+                let volume = plan.volume.as_deref().ok_or_else(|| {
+                    Error::Internal("Local Worker plan carried no Workspace volume".to_owned())
+                })?;
+                self.ensure_volume(volume, request.computer, request.space_id)
+                    .await?;
+            }
+            StorageBackend::HostBind { .. } | StorageBackend::SharedVolumeSubpath { .. } => {
+                self.prepare_standalone_workspace(
+                    request.workspace,
+                    request.space_id,
+                    request.computer,
+                )
+                .await?;
+            }
+        }
         if let Some(id) = replaced {
             self.remove_container(&id).await?;
             tracing::info!(
@@ -353,29 +419,59 @@ impl Supervisor {
             return Err(Error::Conflict("stop the Worker before reset".to_owned()));
         }
         let generation = self.begin_reset(computer, space_id)?;
-        let volume = volume_name(&self.settings.volume_prefix, space_id, computer);
-        let result = match &existing {
-            Some(info) => {
-                let image = info
-                    .pointer("/Config/Image")
-                    .and_then(Value::as_str)
-                    .unwrap_or(&self.settings.image);
-                // The helper mounts the volume to clear it, so it must be this
-                // Computer's own Workspace. A same-named foreign volume is left
-                // untouched and the reset fails instead of clearing its data.
-                match self.volume_state(&volume, computer, space_id).await {
-                    Ok(VolumeState::Foreign) => Err(foreign_volume(&volume)),
-                    Ok(VolumeState::Owned) => self.clear_workspace(computer, &volume, image).await,
-                    // The helper's mount would make Docker recreate a missing
-                    // volume without labels, which a later create would refuse.
-                    // A fresh owned volume is the same empty Workspace.
-                    Ok(VolumeState::Absent) => {
-                        self.recreate_volume(&volume, computer, space_id).await
+        #[cfg(test)]
+        {
+            let gate = self.reset_gate.lock().unwrap().take();
+            if let Some(gate) = gate {
+                gate.reached.notify_one();
+                gate.release.notified().await;
+            }
+        }
+        let result = match &self.settings.storage {
+            StorageBackend::PerComputerVolume { volume_prefix } => {
+                let volume = volume_name(volume_prefix, space_id, computer);
+                match &existing {
+                    Some(info) => {
+                        let image = info
+                            .pointer("/Config/Image")
+                            .and_then(Value::as_str)
+                            .unwrap_or(&self.settings.image);
+                        // The helper mounts the volume to clear it, so it must
+                        // be this Computer's own Workspace. A same-named
+                        // foreign volume is left untouched and the reset fails
+                        // instead of clearing its data.
+                        match self.volume_state(&volume, computer, space_id).await {
+                            Ok(VolumeState::Foreign) => Err(foreign_volume(&volume)),
+                            Ok(VolumeState::Owned) => {
+                                self.clear_workspace(computer, &volume, image).await
+                            }
+                            Ok(VolumeState::Absent) => {
+                                self.recreate_volume(&volume, computer, space_id).await
+                            }
+                            Err(error) => Err(error),
+                        }
                     }
-                    Err(error) => Err(error),
+                    None => self.recreate_volume(&volume, computer, space_id).await,
                 }
             }
-            None => self.recreate_volume(&volume, computer, space_id).await,
+            StorageBackend::HostBind {
+                workspaces_dir,
+                spaces_dir,
+                ..
+            }
+            | StorageBackend::SharedVolumeSubpath {
+                workspaces_dir,
+                spaces_dir,
+                ..
+            } => {
+                self.reset_standalone_workspace(
+                    workspaces_dir.clone(),
+                    spaces_dir.clone(),
+                    computer,
+                    space_id,
+                )
+                .await
+            }
         };
         self.finish_reset(computer, space_id, generation, result.is_ok())?;
         result?;
@@ -412,11 +508,33 @@ impl Supervisor {
             let id = container_id(info)?;
             self.remove_container(&id).await?;
         }
-        let volume = volume_name(&self.settings.volume_prefix, space_id, computer);
-        // A same-named volume this Supervisor did not create belongs to another
-        // deployment (or to the user) and survives the Computer's deletion.
-        if self.volume_state(&volume, computer, space_id).await? == VolumeState::Owned {
-            self.remove_volume(&volume).await?;
+        match &self.settings.storage {
+            StorageBackend::PerComputerVolume { volume_prefix } => {
+                let volume = volume_name(volume_prefix, space_id, computer);
+                // A same-named volume this Supervisor did not create belongs to
+                // another deployment (or to the user) and survives deletion.
+                if self.volume_state(&volume, computer, space_id).await? == VolumeState::Owned {
+                    self.remove_volume(&volume).await?;
+                }
+            }
+            StorageBackend::HostBind {
+                workspaces_dir,
+                spaces_dir,
+                ..
+            }
+            | StorageBackend::SharedVolumeSubpath {
+                workspaces_dir,
+                spaces_dir,
+                ..
+            } => {
+                self.remove_standalone_workspace(
+                    workspaces_dir.clone(),
+                    spaces_dir.clone(),
+                    computer,
+                    space_id,
+                )
+                .await?;
+            }
         }
         self.forget_reset(computer, space_id)?;
         Ok(existing.is_some())
@@ -428,7 +546,7 @@ impl Supervisor {
             return Err(Error::BadRequest("space is not an identifier".to_owned()));
         }
         let _space = self.locks.space_exclusive(space_id)?;
-        let filters = space_worker_filters(space_id);
+        let filters = space_worker_filters(self.settings.mode, space_id);
         let query = serde_json::to_string(&filters)
             .map_err(|error| Error::Internal(format!("the label filter is not JSON: {error}")))?;
         let path = format!("/containers/json?all=1&filters={}", encode_query(&query));
@@ -439,6 +557,16 @@ impl Supervisor {
             ));
         };
         for container in containers {
+            // Standalone mode must never stop or delete a Local Supervisor's
+            // container sharing the same Docker engine.
+            if self.settings.mode == RuntimeMode::Standalone
+                && container
+                    .get("Labels")
+                    .and_then(|labels| labels.get(LOCAL_OWNER_LABEL))
+                    .is_some()
+            {
+                continue;
+            }
             let id = container
                 .get("Id")
                 .and_then(Value::as_str)
@@ -460,14 +588,17 @@ impl Supervisor {
             self.remove_container(id).await?;
         }
         if !keep_data {
-            // The Workspace volumes carry the Space label and this Supervisor's
-            // ownership marker, so cleanup does not depend on a container still
-            // existing: a create that failed after its volume, or a first call
-            // that kept data and removed the containers, still names every
-            // volume this Supervisor owns. A containerized deployment's volume
-            // on the same engine never matches.
-            for volume in self.space_volumes(space_id).await? {
-                self.remove_volume(&volume).await?;
+            match &self.settings.storage {
+                StorageBackend::PerComputerVolume { .. } => {
+                    for volume in self.space_volumes(space_id).await? {
+                        self.remove_volume(&volume).await?;
+                    }
+                }
+                StorageBackend::HostBind { spaces_dir, .. }
+                | StorageBackend::SharedVolumeSubpath { spaces_dir, .. } => {
+                    self.remove_standalone_space_workspaces(spaces_dir.clone(), space_id)
+                        .await?;
+                }
             }
             self.forget_space_resets(space_id)?;
         }
@@ -476,7 +607,7 @@ impl Supervisor {
             event = "supervisor.space.workers.deleted",
             space_id,
             keep_data,
-            "a Space's local Workers were deleted"
+            "a Space's Workers were deleted"
         );
         Ok(())
     }
@@ -532,32 +663,139 @@ impl Supervisor {
         Ok(stopped)
     }
 
-    fn target(&self, registration: &LocalSpace) -> WorkerTarget {
+    fn local_target(&self, registration: &LocalSpace) -> WorkerTarget {
         WorkerTarget {
+            mode: RuntimeMode::Local,
             image: self.settings.image.clone(),
-            volume_prefix: self.settings.volume_prefix.clone(),
+            storage: self.settings.storage.clone(),
             network: self.settings.network.clone(),
             extra_hosts: self.settings.extra_hosts.clone(),
             space_url: registration.url.clone(),
             worker_host: registration.host.clone(),
+            public_base: None,
             resources: self.settings.resources,
         }
     }
 
-    /// A plan input for validation while no Space has registered yet.
+    fn standalone_target(&self) -> WorkerTarget {
+        WorkerTarget {
+            mode: RuntimeMode::Standalone,
+            image: self.settings.image.clone(),
+            storage: self.settings.storage.clone(),
+            network: self.settings.network.clone(),
+            extra_hosts: Vec::new(),
+            space_url: self
+                .settings
+                .space_url
+                .clone()
+                .unwrap_or_else(|| crate::config::DEFAULT_SPACE_URL.to_owned()),
+            worker_host: self.settings.public_host.clone().unwrap_or_default(),
+            public_base: self.settings.public_host.clone(),
+            resources: self.settings.resources,
+        }
+    }
+
+    /// A plan input for validation while no Local Space has registered yet.
     ///
     /// The plan is discarded before any Docker call; only the request's own
     /// validation runs, so a malformed create is a `400`, not a `503`.
     fn unregistered_target(&self) -> WorkerTarget {
         WorkerTarget {
+            mode: RuntimeMode::Local,
             image: self.settings.image.clone(),
-            volume_prefix: self.settings.volume_prefix.clone(),
+            storage: self.settings.storage.clone(),
             network: self.settings.network.clone(),
             extra_hosts: self.settings.extra_hosts.clone(),
             space_url: String::new(),
             worker_host: String::new(),
+            public_base: None,
             resources: self.settings.resources,
         }
+    }
+
+    async fn prepare_standalone_workspace(
+        &self,
+        workspace: &str,
+        space_id: Option<&str>,
+        computer: &str,
+    ) -> Result<(), Error> {
+        let (workspaces_dir, spaces_dir) = match &self.settings.storage {
+            StorageBackend::HostBind {
+                workspaces_dir,
+                spaces_dir,
+                ..
+            }
+            | StorageBackend::SharedVolumeSubpath {
+                workspaces_dir,
+                spaces_dir,
+                ..
+            } => (workspaces_dir.clone(), spaces_dir.clone()),
+            StorageBackend::PerComputerVolume { .. } => return Ok(()),
+        };
+        let workspace = workspace.to_owned();
+        let space_id = space_id.map(str::to_owned);
+        let computer = computer.to_owned();
+        tokio::task::spawn_blocking(move || {
+            workspace::prepare_workspace(
+                &workspaces_dir,
+                &spaces_dir,
+                &workspace,
+                space_id.as_deref(),
+                &computer,
+            )
+        })
+        .await
+        .map_err(|error| Error::Internal(format!("workspace prepare task failed: {error}")))?
+    }
+
+    async fn reset_standalone_workspace(
+        &self,
+        workspaces_dir: PathBuf,
+        spaces_dir: PathBuf,
+        computer: &str,
+        space_id: Option<&str>,
+    ) -> Result<(), Error> {
+        let computer = computer.to_owned();
+        let space_id = space_id.map(str::to_owned);
+        tokio::task::spawn_blocking(move || {
+            workspace::reset_workspace(&workspaces_dir, &spaces_dir, &computer, space_id.as_deref())
+        })
+        .await
+        .map_err(|error| Error::Internal(format!("workspace reset task failed: {error}")))?
+    }
+
+    async fn remove_standalone_workspace(
+        &self,
+        workspaces_dir: PathBuf,
+        spaces_dir: PathBuf,
+        computer: &str,
+        space_id: Option<&str>,
+    ) -> Result<(), Error> {
+        let computer = computer.to_owned();
+        let space_id = space_id.map(str::to_owned);
+        tokio::task::spawn_blocking(move || {
+            workspace::remove_workspace(
+                &workspaces_dir,
+                &spaces_dir,
+                &computer,
+                space_id.as_deref(),
+            )
+        })
+        .await
+        .map_err(|error| Error::Internal(format!("workspace remove task failed: {error}")))?
+    }
+
+    async fn remove_standalone_space_workspaces(
+        &self,
+        spaces_dir: PathBuf,
+        space_id: &str,
+    ) -> Result<(), Error> {
+        let space_id = space_id.to_owned();
+        tokio::task::spawn_blocking(move || {
+            workspace::remove_space_workspaces(&spaces_dir, &space_id)
+        })
+        .await
+        .map_err(|error| Error::Internal(format!("space workspace remove task failed: {error}")))?
     }
 
     async fn find_worker_info(
@@ -600,10 +838,21 @@ impl Supervisor {
                 "container is not a Neha worker".to_owned(),
             ));
         }
-        if label(LOCAL_OWNER_LABEL) != Some(LOCAL_OWNER_VALUE) {
-            return Err(Error::BadRequest(
-                "container was not created by this Supervisor".to_owned(),
-            ));
+        match self.settings.mode {
+            RuntimeMode::Local => {
+                if label(LOCAL_OWNER_LABEL) != Some(LOCAL_OWNER_VALUE) {
+                    return Err(Error::BadRequest(
+                        "container was not created by this Supervisor".to_owned(),
+                    ));
+                }
+            }
+            RuntimeMode::Standalone => {
+                if label(LOCAL_OWNER_LABEL).is_some() {
+                    return Err(Error::Conflict(
+                        "container belongs to a local Supervisor".to_owned(),
+                    ));
+                }
+            }
         }
         if label("neha.computer") != Some(computer) {
             return Err(Error::BadRequest(
@@ -676,7 +925,7 @@ impl Supervisor {
     ) -> Result<(), Error> {
         let body = serde_json::json!({
             "Name": volume,
-            "Labels": owner_labels(computer, space_id),
+            "Labels": owner_labels(RuntimeMode::Local, computer, space_id),
         });
         let created = self
             .docker
@@ -696,17 +945,14 @@ impl Supervisor {
     /// Workspace to mount: the create answers `409` and leaves it untouched.
     async fn ensure_volume(
         &self,
-        plan: &WorkerPlan,
+        volume: &str,
         computer: &str,
         space_id: Option<&str>,
     ) -> Result<(), Error> {
-        match self.volume_state(&plan.volume, computer, space_id).await? {
+        match self.volume_state(volume, computer, space_id).await? {
             VolumeState::Owned => Ok(()),
-            VolumeState::Foreign => Err(foreign_volume(&plan.volume)),
-            VolumeState::Absent => {
-                self.create_owned_volume(&plan.volume, computer, space_id)
-                    .await
-            }
+            VolumeState::Foreign => Err(foreign_volume(volume)),
+            VolumeState::Absent => self.create_owned_volume(volume, computer, space_id).await,
         }
     }
 
@@ -932,22 +1178,27 @@ impl Supervisor {
 
     /// Whether a Worker's immutable configuration differs from the plan.
     ///
-    /// Docker cannot change a container's image, environment, mounts, resource
-    /// limits, network, or `/etc/hosts` entries after create. Every value a
-    /// Worker needs on its next start is compared, so a Space restart with new
-    /// bridge or Space ports rebuilds a stopped Worker instead of starting one
-    /// that dials the old origin.
-    async fn worker_drift(&self, info: &Value, plan: &WorkerPlan) -> bool {
+    /// Docker cannot change a container's image, user, environment, mounts,
+    /// binds, hardening flags, resource limits, network, or `/etc/hosts`
+    /// entries after create. Every value a Worker needs on its next start is
+    /// compared so a changed token, egress network, bind/subpath mount, image,
+    /// resource limit, or security setting rebuilds a stopped Worker instead of
+    /// reusing a stale container.
+    async fn worker_drift(&self, info: &Value, plan: &crate::worker::WorkerPlan) -> bool {
         match self.worker_image_id(&plan.config.image).await {
-            // A tag that now names another image, or an image the engine no
-            // longer holds, cannot be started: the container must be rebuilt.
+            // A tag that now names another image cannot be reused.
             Ok(Some(wanted))
                 if info.get("Image").and_then(Value::as_str) != Some(wanted.as_str()) =>
             {
                 return true;
             }
-            Ok(None) => return true,
-            // An inspect that failed for another reason does not prove drift.
+            // When the image is absent locally, Local mode pulls it and
+            // rebuilds; Standalone (`pull_missing = false`) keeps the existing
+            // working container rather than deleting it with no replacement.
+            Ok(None) => return self.settings.pull_missing,
+            // Without pulling, an unreadable image inspect is not actionable
+            // drift.
+            Err(_) if !self.settings.pull_missing => return false,
             Ok(Some(_)) | Err(_) => {}
         }
         let config = info.get("Config");
@@ -962,11 +1213,34 @@ impl Supervisor {
         {
             return true;
         }
-        if !same_mounts(info, &wanted.host_config.mounts) {
+        if config
+            .and_then(|config| config.get("User"))
+            .and_then(Value::as_str)
+            != Some(wanted.user.as_str())
+        {
             return true;
         }
-        let resources = self.settings.resources;
         let host = info.get("HostConfig");
+        match (&wanted.host_config.binds, &wanted.host_config.mounts) {
+            (Some(wanted_binds), None) => {
+                if !same_string_set(host.and_then(|host| host.get("Binds")), wanted_binds) {
+                    return true;
+                }
+                if !empty_mount_list(host.and_then(|host| host.get("Mounts"))) {
+                    return true;
+                }
+            }
+            (None, Some(wanted_mounts)) => {
+                if !same_string_set(host.and_then(|host| host.get("Binds")), &[]) {
+                    return true;
+                }
+                if !same_mounts(info, wanted_mounts) {
+                    return true;
+                }
+            }
+            _ => return true,
+        }
+        let resources = self.settings.resources;
         if [
             ("Memory", resources.memory_bytes),
             ("NanoCpus", resources.nano_cpus),
@@ -986,10 +1260,47 @@ impl Supervisor {
         {
             return true;
         }
-        !same_string_set(
+        if !same_string_set(
             host.and_then(|host| host.get("ExtraHosts")),
             &wanted.host_config.extra_hosts,
-        )
+        ) {
+            return true;
+        }
+        if host
+            .and_then(|host| host.get("ReadonlyRootfs"))
+            .and_then(Value::as_bool)
+            != Some(wanted.host_config.readonly_rootfs)
+        {
+            return true;
+        }
+        if !same_string_set(
+            host.and_then(|host| host.get("CapDrop")),
+            &wanted.host_config.cap_drop,
+        ) {
+            return true;
+        }
+        if !same_string_set(
+            host.and_then(|host| host.get("SecurityOpt")),
+            &wanted.host_config.security_opt,
+        ) {
+            return true;
+        }
+        if !same_string_map(
+            host.and_then(|host| host.get("Tmpfs")),
+            &wanted.host_config.tmpfs,
+        ) {
+            return true;
+        }
+        if host
+            .and_then(|host| host.get("Init"))
+            .and_then(Value::as_bool)
+            != Some(wanted.host_config.init)
+        {
+            return true;
+        }
+        host.and_then(|host| host.pointer("/RestartPolicy/Name"))
+            .and_then(Value::as_str)
+            != Some(wanted.host_config.restart_policy.name.as_str())
     }
 
     /// Resolves an image reference to its local id, or `None` when absent.
@@ -1101,7 +1412,17 @@ fn worker_running(info: &Value) -> bool {
 }
 
 /// Whether an inspect array is the same set of strings the plan carries.
+///
+/// Docker reports omitted or empty lists as absent, `null`, or `[]`; when
+/// `wanted` is empty, all three match.
 fn same_string_set(observed: Option<&Value>, wanted: &[String]) -> bool {
+    if wanted.is_empty() {
+        return match observed {
+            None | Some(Value::Null) => true,
+            Some(Value::Array(items)) => items.is_empty(),
+            _ => false,
+        };
+    }
     let Some(observed) = observed.and_then(Value::as_array) else {
         return false;
     };
@@ -1116,6 +1437,31 @@ fn same_string_set(observed: Option<&Value>, wanted: &[String]) -> bool {
     observed.sort_unstable();
     wanted.sort_unstable();
     observed == wanted
+}
+
+fn empty_mount_list(observed: Option<&Value>) -> bool {
+    match observed {
+        None | Some(Value::Null) => true,
+        Some(Value::Array(items)) => items.is_empty(),
+        _ => false,
+    }
+}
+
+fn same_string_map(observed: Option<&Value>, wanted: &BTreeMap<String, String>) -> bool {
+    if wanted.is_empty() {
+        return match observed {
+            None | Some(Value::Null) => true,
+            Some(Value::Object(entries)) => entries.is_empty(),
+            _ => false,
+        };
+    }
+    let Some(observed) = observed.and_then(Value::as_object) else {
+        return false;
+    };
+    observed.len() == wanted.len()
+        && wanted
+            .iter()
+            .all(|(key, value)| observed.get(key).and_then(Value::as_str) == Some(value.as_str()))
 }
 
 /// Whether the Worker's own environment matches the plan.
@@ -1144,7 +1490,8 @@ fn same_worker_environment(observed: Option<&Value>, wanted: &[String]) -> bool 
     observed == wanted
 }
 
-/// Whether the container's mounts are exactly the plan's one Workspace mount.
+/// Whether the container's mounts are exactly the plan's one Workspace mount
+/// (including `VolumeOptions.Subpath` when configured).
 ///
 /// `HostConfig.Mounts` is what the container was created with; an engine that
 /// omits it reports the live mounts at the top level under different keys.
@@ -1154,10 +1501,16 @@ fn same_mounts(info: &Value, wanted: &[crate::worker::Mount]) -> bool {
             mounts
                 .iter()
                 .map(|mount| {
+                    let subpath = mount
+                        .pointer("/VolumeOptions/Subpath")
+                        .and_then(Value::as_str)
+                        .filter(|value| !value.is_empty())
+                        .map(str::to_owned);
                     Some((
                         mount.get("Type")?.as_str()?.to_owned(),
                         mount.get("Source")?.as_str()?.to_owned(),
                         mount.get("Target")?.as_str()?.to_owned(),
+                        subpath,
                     ))
                 })
                 .collect::<Option<Vec<_>>>()
@@ -1172,10 +1525,17 @@ fn same_mounts(info: &Value, wanted: &[crate::worker::Mount]) -> bool {
                                 .get("Source")
                                 .or_else(|| mount.get("Name"))?
                                 .as_str()?;
+                            let subpath = mount
+                                .pointer("/VolumeOptions/Subpath")
+                                .or_else(|| mount.get("Subpath"))
+                                .and_then(Value::as_str)
+                                .filter(|value| !value.is_empty())
+                                .map(str::to_owned);
                             Some((
                                 mount.get("Type")?.as_str()?.to_owned(),
                                 source.to_owned(),
                                 mount.get("Destination")?.as_str()?.to_owned(),
+                                subpath,
                             ))
                         })
                         .collect::<Option<Vec<_>>>()
@@ -1187,7 +1547,14 @@ fn same_mounts(info: &Value, wanted: &[crate::worker::Mount]) -> bool {
     observed.len() == wanted.len()
         && observed.iter().all(|mount| {
             wanted.iter().any(|expected| {
-                mount.0 == expected.kind && mount.1 == expected.source && mount.2 == expected.target
+                mount.0 == expected.kind
+                    && mount.1 == expected.source
+                    && mount.2 == expected.target
+                    && mount.3.as_deref()
+                        == expected
+                            .volume_options
+                            .as_ref()
+                            .map(|options| options.subpath.as_str())
             })
         })
 }
@@ -1305,13 +1672,16 @@ mod tests {
         /// Seeds this Supervisor's Workspace volume for a Local Space Computer.
         fn seed_owned_volume(&self, computer: &str) {
             let name = volume_name("neha-local-ws", None, computer);
-            let labels = serde_json::to_value(owner_labels(computer, None)).unwrap();
+            let labels =
+                serde_json::to_value(owner_labels(RuntimeMode::Local, computer, None)).unwrap();
             self.seed_volume_labels(&name, labels);
         }
 
         fn seed_space_volume(&self, space_id: &str, computer: &str) {
             let name = volume_name("neha-local-ws", Some(space_id), computer);
-            let labels = serde_json::to_value(owner_labels(computer, Some(space_id))).unwrap();
+            let labels =
+                serde_json::to_value(owner_labels(RuntimeMode::Local, computer, Some(space_id)))
+                    .unwrap();
             self.seed_volume_labels(&name, labels);
         }
 
@@ -1407,6 +1777,7 @@ mod tests {
                     "Image": image_id,
                     "Config": {
                         "Image": image,
+                        "User": body.get("User").cloned(),
                         "Labels": body.get("Labels").cloned().unwrap_or(json!({})),
                         "Env": body.get("Env").cloned().unwrap_or(json!([])),
                         "WorkingDir": body.get("WorkingDir").cloned(),
@@ -1629,6 +2000,7 @@ mod tests {
             "Image": image_id,
             "Config": {
                 "Image": IMAGE,
+                "User": crate::worker::WORKER_USER,
                 "Labels": labels,
                 "Env": [
                     format!("NEHA_WORKER_SPACE_URL={SPACE_URL}"),
@@ -1649,12 +2021,18 @@ mod tests {
                     "Source": volume_name("neha-local-ws", space_id, computer),
                     "Target": "/workspace",
                 }],
+                "ReadonlyRootfs": true,
+                "Tmpfs": {"/tmp": crate::worker::WORKER_TMPFS_OPTIONS},
+                "CapDrop": ["ALL"],
+                "SecurityOpt": ["no-new-privileges"],
                 "Memory": resources.memory_bytes,
                 "NanoCpus": resources.nano_cpus,
                 "PidsLimit": resources.pids_limit,
                 "ShmSize": resources.shm_bytes,
                 "NetworkMode": "bridge",
                 "ExtraHosts": ["host.docker.internal:host-gateway"],
+                "Init": true,
+                "RestartPolicy": {"Name": "no"},
             },
         })
     }
@@ -1721,11 +2099,17 @@ mod tests {
         let supervisor = Arc::new(Supervisor::new(
             fake,
             Settings {
+                mode: RuntimeMode::Local,
                 image: IMAGE.to_owned(),
-                volume_prefix: "neha-local-ws".to_owned(),
+                pull_missing: true,
+                storage: StorageBackend::PerComputerVolume {
+                    volume_prefix: "neha-local-ws".to_owned(),
+                },
                 network: "bridge".to_owned(),
                 extra_hosts: vec!["host.docker.internal:host-gateway".to_owned()],
                 bridge_port: 8790,
+                space_url: None,
+                public_host: None,
                 resources: crate::config::Resources::default(),
             },
             registration,
@@ -2556,5 +2940,736 @@ mod tests {
         ));
         supervisor.register_space(SPACE_URL, HOST).unwrap();
         assert!(supervisor.registration().read().unwrap().is_some());
+    }
+
+    #[cfg(unix)]
+    mod standalone_tests {
+        use std::os::unix::fs::symlink;
+
+        use tempfile::TempDir;
+
+        use super::*;
+        use crate::worker::{WORKER_TMPFS_OPTIONS, WORKER_USER};
+
+        struct StandaloneFixture {
+            fake: Arc<Fake>,
+            host_data: TempDir,
+            workspaces: TempDir,
+            spaces: TempDir,
+        }
+
+        impl StandaloneFixture {
+            fn new() -> Self {
+                Self {
+                    fake: Fake::new(),
+                    host_data: TempDir::new().unwrap(),
+                    workspaces: TempDir::new().unwrap(),
+                    spaces: TempDir::new().unwrap(),
+                }
+            }
+
+            fn bind_supervisor(&self, network: &str, public_host: Option<&str>) -> Arc<Supervisor> {
+                Arc::new(Supervisor::new(
+                    Arc::clone(&self.fake) as Arc<dyn Docker>,
+                    Settings {
+                        mode: RuntimeMode::Standalone,
+                        image: IMAGE.to_owned(),
+                        pull_missing: false,
+                        storage: StorageBackend::HostBind {
+                            host_data_dir: self.host_data.path().to_path_buf(),
+                            workspaces_dir: self.workspaces.path().to_path_buf(),
+                            spaces_dir: self.spaces.path().to_path_buf(),
+                        },
+                        network: network.to_owned(),
+                        extra_hosts: Vec::new(),
+                        bridge_port: 0,
+                        space_url: Some("http://space:7337".to_owned()),
+                        public_host: public_host.map(str::to_owned),
+                        resources: Resources::default(),
+                    },
+                    Arc::new(RwLock::new(None)),
+                ))
+            }
+
+            fn volume_supervisor(&self) -> Arc<Supervisor> {
+                Arc::new(Supervisor::new(
+                    Arc::clone(&self.fake) as Arc<dyn Docker>,
+                    Settings {
+                        mode: RuntimeMode::Standalone,
+                        image: IMAGE.to_owned(),
+                        pull_missing: false,
+                        storage: StorageBackend::SharedVolumeSubpath {
+                            workspaces_volume: Some("neha-workspaces".to_owned()),
+                            spaces_volume: Some("neha-spaces".to_owned()),
+                            workspaces_dir: self.workspaces.path().to_path_buf(),
+                            spaces_dir: self.spaces.path().to_path_buf(),
+                        },
+                        network: "neha-workers".to_owned(),
+                        extra_hosts: Vec::new(),
+                        bridge_port: 0,
+                        space_url: Some("http://space:7337".to_owned()),
+                        public_host: Some("neha.example.com".to_owned()),
+                        resources: Resources::default(),
+                    },
+                    Arc::new(RwLock::new(None)),
+                ))
+            }
+
+            fn bind_worker_info(
+                &self,
+                computer: &str,
+                space_id: Option<&str>,
+                running: bool,
+                image_id: &str,
+            ) -> Value {
+                let resources = Resources::default();
+                let mut labels = json!({
+                    "neha.worker": "1",
+                    "neha.computer": computer,
+                });
+                if let Some(space_id) = space_id {
+                    labels["neha.space_id"] = json!(space_id);
+                }
+                let host_ws = match space_id {
+                    Some(space_id) => format!(
+                        "{}/spaces/{space_id}/workspaces/{computer}:/workspace:rw",
+                        self.host_data.path().display()
+                    ),
+                    None => format!(
+                        "{}/workspaces/{computer}:/workspace:rw",
+                        self.host_data.path().display()
+                    ),
+                };
+                json!({
+                    "Id": format!("seeded-{}", container_name(computer)),
+                    "Name": format!("/{}", container_name(computer)),
+                    "Image": image_id,
+                    "Config": {
+                        "Image": IMAGE,
+                        "User": WORKER_USER,
+                        "Labels": labels,
+                        "Env": [
+                            "NEHA_WORKER_SPACE_URL=http://space:7337",
+                            "NEHA_WORKER_HOST=neha.example.com",
+                            format!("NEHA_WORKER_COMPUTER={computer}"),
+                            format!("NEHA_WORKER_TOKEN={TOKEN}"),
+                            "NEHA_WORKER_WORKSPACE=/workspace",
+                            "PATH=/usr/bin:/bin",
+                        ],
+                        "WorkingDir": "/workspace",
+                    },
+                    "State": {"Running": running},
+                    "HostConfig": {
+                        "Binds": [host_ws],
+                        "ReadonlyRootfs": true,
+                        "Tmpfs": {"/tmp": WORKER_TMPFS_OPTIONS},
+                        "CapDrop": ["ALL"],
+                        "SecurityOpt": ["no-new-privileges"],
+                        "Memory": resources.memory_bytes,
+                        "NanoCpus": resources.nano_cpus,
+                        "PidsLimit": resources.pids_limit,
+                        "ShmSize": resources.shm_bytes,
+                        "NetworkMode": "neha-workers",
+                        "ExtraHosts": null,
+                        "Init": true,
+                        "RestartPolicy": {"Name": "no"},
+                    },
+                })
+            }
+
+            fn subpath_worker_info(&self, computer: &str, subpath: &str, image_id: &str) -> Value {
+                let mut info = self.bind_worker_info(computer, None, false, image_id);
+                let host = info["HostConfig"].as_object_mut().unwrap();
+                host.remove("Binds");
+                host.insert(
+                    "Mounts".to_owned(),
+                    json!([{
+                        "Type": "volume",
+                        "Source": "neha-workspaces",
+                        "Target": "/workspace",
+                        "VolumeOptions": {"Subpath": subpath},
+                    }]),
+                );
+                info
+            }
+        }
+
+        #[tokio::test]
+        async fn standalone_ensure_creates_workspace_without_registration_or_image_pull() {
+            let fx = StandaloneFixture::new();
+            let sup = fx.bind_supervisor("neha-workers", Some("neha.example.com"));
+            let ws = workspace(COMPUTER);
+            let id = sup
+                .ensure_worker(CreateWorker {
+                    computer: COMPUTER,
+                    workspace: &ws,
+                    space_id: None,
+                    public_host: None,
+                    token: TOKEN,
+                    image: Some("worker:v2"),
+                })
+                .await
+                .unwrap();
+            assert_eq!(id, "container-1");
+            assert!(fx.workspaces.path().join(COMPUTER).is_dir());
+            assert!(fx.fake.calls_matching("/images/create").is_empty());
+            let create = fx.fake.calls_matching("/containers/create").pop().unwrap();
+            let body = create.body.unwrap();
+            assert_eq!(body["Image"], "worker:v2");
+            assert_eq!(body["User"], WORKER_USER);
+            assert!(body["Labels"].get(LOCAL_OWNER_LABEL).is_none());
+            assert_eq!(
+                body["HostConfig"]["Binds"],
+                json!([format!(
+                    "{}/workspaces/{COMPUTER}:/workspace:rw",
+                    fx.host_data.path().display()
+                )])
+            );
+            assert_eq!(body["HostConfig"]["Tmpfs"]["/tmp"], WORKER_TMPFS_OPTIONS);
+            assert_eq!(body["HostConfig"]["NetworkMode"], "neha-workers");
+        }
+
+        #[tokio::test]
+        async fn standalone_ensure_validates_computer_ownership_before_docker() {
+            let fx = StandaloneFixture::new();
+            let sup = fx.bind_supervisor("neha-workers", None);
+            let wrong_ws = workspace(OTHER);
+            let error = sup
+                .ensure_worker(CreateWorker {
+                    computer: COMPUTER,
+                    workspace: &wrong_ws,
+                    space_id: None,
+                    public_host: None,
+                    token: TOKEN,
+                    image: None,
+                })
+                .await
+                .unwrap_err();
+            assert!(matches!(error, Error::BadRequest(_)));
+            assert!(fx.fake.calls().is_empty());
+        }
+
+        #[tokio::test]
+        async fn standalone_ensure_keeps_matching_and_recreates_stopped_on_all_drift_axes() {
+            let fx = StandaloneFixture::new();
+            fx.fake.seed_image(IMAGE, "sha256:current");
+            fx.fake
+                .push_container(fx.bind_worker_info(COMPUTER, None, false, "sha256:current"));
+            let sup = fx.bind_supervisor("neha-workers", Some("neha.example.com"));
+            let ws = workspace(COMPUTER);
+            let id = sup
+                .ensure_worker(CreateWorker {
+                    computer: COMPUTER,
+                    workspace: &ws,
+                    space_id: None,
+                    public_host: None,
+                    token: TOKEN,
+                    image: None,
+                })
+                .await
+                .unwrap();
+            assert_eq!(id, format!("seeded-{}", container_name(COMPUTER)));
+            assert!(fx.fake.calls_matching("/containers/create").is_empty());
+
+            // Verify every single drift axis triggers replacement of a stopped
+            // container while keeping Workspace files intact.
+            type DriftMutation = (&'static str, fn(&mut Value));
+            let mutations: [DriftMutation; 12] = [
+                ("image", |info| info["Image"] = json!("sha256:old")),
+                ("token", |info| {
+                    info["Config"]["Env"][3] = json!("NEHA_WORKER_TOKEN=old-token");
+                }),
+                ("egress_network", |info| {
+                    info["HostConfig"]["NetworkMode"] = json!("neha-internal");
+                }),
+                ("pids_limit", |info| {
+                    info["HostConfig"]["PidsLimit"] = json!(256);
+                }),
+                ("binds", |info| {
+                    info["HostConfig"]["Binds"] = json!(["/wrong/path:/workspace:rw"]);
+                }),
+                ("user", |info| {
+                    info["Config"]["User"] = json!("0:0");
+                }),
+                ("readonly_rootfs", |info| {
+                    info["HostConfig"]["ReadonlyRootfs"] = json!(false);
+                }),
+                ("cap_drop", |info| {
+                    info["HostConfig"]["CapDrop"] = json!([]);
+                }),
+                ("security_opt", |info| {
+                    info["HostConfig"]["SecurityOpt"] = json!([]);
+                }),
+                ("tmpfs_nodev", |info| {
+                    info["HostConfig"]["Tmpfs"] = json!({"/tmp": "rw,noexec,nosuid,size=256m"});
+                }),
+                ("init", |info| {
+                    info["HostConfig"]["Init"] = json!(false);
+                }),
+                ("restart_policy", |info| {
+                    info["HostConfig"]["RestartPolicy"] = json!({"Name": "always"});
+                }),
+            ];
+
+            for (label, mutate) in mutations {
+                let fx = StandaloneFixture::new();
+                fx.fake.seed_image(IMAGE, "sha256:current");
+                let keep_dir = fx.workspaces.path().join(COMPUTER);
+                std::fs::create_dir(&keep_dir).unwrap();
+                let keep_file = keep_dir.join("keep.txt");
+                std::fs::write(&keep_file, "the Bot's work").unwrap();
+
+                let mut info = fx.bind_worker_info(COMPUTER, None, false, "sha256:current");
+                mutate(&mut info);
+                fx.fake.push_container(info);
+
+                let sup = fx.bind_supervisor("neha-workers", Some("neha.example.com"));
+                let id = sup
+                    .ensure_worker(CreateWorker {
+                        computer: COMPUTER,
+                        workspace: &ws,
+                        space_id: None,
+                        public_host: None,
+                        token: TOKEN,
+                        image: None,
+                    })
+                    .await
+                    .unwrap();
+                assert_eq!(id, "container-1", "drift axis {label} must recreate");
+                assert_eq!(
+                    std::fs::read_to_string(&keep_file).unwrap(),
+                    "the Bot's work",
+                    "replacement on {label} must preserve Workspace files"
+                );
+            }
+
+            // VolumeOptions.Subpath drift in SharedVolumeSubpath mode.
+            let fx = StandaloneFixture::new();
+            fx.fake.seed_image(IMAGE, "sha256:current");
+            fx.fake
+                .push_container(fx.subpath_worker_info(COMPUTER, OTHER, "sha256:current"));
+            let sup = fx.volume_supervisor();
+            let id = sup
+                .ensure_worker(CreateWorker {
+                    computer: COMPUTER,
+                    workspace: &ws,
+                    space_id: None,
+                    public_host: None,
+                    token: TOKEN,
+                    image: None,
+                })
+                .await
+                .unwrap();
+            assert_eq!(id, "container-1", "Subpath drift must recreate");
+        }
+
+        #[tokio::test]
+        async fn standalone_keeps_running_unknown_state_and_uninspectable_image_workers() {
+            let ws = workspace(COMPUTER);
+
+            // Running worker with drift is untouched.
+            let fx = StandaloneFixture::new();
+            fx.fake.seed_image(IMAGE, "sha256:new");
+            fx.fake
+                .push_container(fx.bind_worker_info(COMPUTER, None, true, "sha256:old"));
+            let sup = fx.bind_supervisor("neha-workers", Some("neha.example.com"));
+            assert_eq!(
+                sup.ensure_worker(CreateWorker {
+                    computer: COMPUTER,
+                    workspace: &ws,
+                    space_id: None,
+                    public_host: None,
+                    token: TOKEN,
+                    image: None,
+                })
+                .await
+                .unwrap(),
+                format!("seeded-{}", container_name(COMPUTER))
+            );
+            assert!(fx.fake.calls_matching("/containers/create").is_empty());
+
+            // Missing State field errs toward running.
+            let fx = StandaloneFixture::new();
+            fx.fake.seed_image(IMAGE, "sha256:new");
+            let mut unknown_state = fx.bind_worker_info(COMPUTER, None, false, "sha256:old");
+            unknown_state.as_object_mut().unwrap().remove("State");
+            fx.fake.push_container(unknown_state);
+            let sup = fx.bind_supervisor("neha-workers", Some("neha.example.com"));
+            assert_eq!(
+                sup.ensure_worker(CreateWorker {
+                    computer: COMPUTER,
+                    workspace: &ws,
+                    space_id: None,
+                    public_host: None,
+                    token: TOKEN,
+                    image: None,
+                })
+                .await
+                .unwrap(),
+                format!("seeded-{}", container_name(COMPUTER))
+            );
+            assert!(fx.fake.calls_matching("/containers/create").is_empty());
+
+            // Uninspectable image (404) with resource drift does NOT delete a
+            // stopped container when pull_missing is false.
+            let fx = StandaloneFixture::new();
+            let mut drifted = fx.bind_worker_info(COMPUTER, None, false, "sha256:old");
+            drifted["HostConfig"]["PidsLimit"] = json!(256);
+            fx.fake.push_container(drifted);
+            let sup = fx.bind_supervisor("neha-workers", Some("neha.example.com"));
+            assert_eq!(
+                sup.ensure_worker(CreateWorker {
+                    computer: COMPUTER,
+                    workspace: &ws,
+                    space_id: None,
+                    public_host: None,
+                    token: TOKEN,
+                    image: None,
+                })
+                .await
+                .unwrap(),
+                format!("seeded-{}", container_name(COMPUTER))
+            );
+            assert!(fx.fake.calls_matching("/containers/create").is_empty());
+        }
+
+        #[tokio::test]
+        async fn standalone_explicitly_refuses_local_supervisor_containers() {
+            let fx = StandaloneFixture::new();
+            fx.fake.seed_worker(COMPUTER, false, "sha256:local");
+            let sup = fx.bind_supervisor("neha-workers", Some("neha.example.com"));
+            let ws = workspace(COMPUTER);
+
+            for result in [
+                sup.ensure_worker(CreateWorker {
+                    computer: COMPUTER,
+                    workspace: &ws,
+                    space_id: None,
+                    public_host: None,
+                    token: TOKEN,
+                    image: None,
+                })
+                .await
+                .map(|_| ()),
+                sup.start_worker(COMPUTER, None).await,
+                sup.stop_worker(COMPUTER, None).await,
+                sup.reset_worker(COMPUTER, None).await.map(|_| ()),
+                sup.delete_worker(COMPUTER, None).await.map(|_| ()),
+            ] {
+                let error = result.unwrap_err();
+                assert!(
+                    matches!(&error, Error::Conflict(message) if message.contains("local Supervisor")),
+                    "{error:?}"
+                );
+            }
+            assert!(fx.fake.calls_matching("/containers/create").is_empty());
+            assert!(
+                fx.fake
+                    .calls_matching("/containers/")
+                    .iter()
+                    .all(|call| !call.path.contains("force=1"))
+            );
+        }
+
+        #[tokio::test]
+        async fn standalone_reset_tracks_running_state_refuses_running_worker_and_blocks_start_on_failure()
+         {
+            let fx = StandaloneFixture::new();
+            let root = fx.workspaces.path().join(COMPUTER);
+            std::fs::create_dir(&root).unwrap();
+            std::fs::write(root.join("file.txt"), "data").unwrap();
+            let sup = fx.bind_supervisor("neha-workers", None);
+
+            // Running worker is refused with 409 before bumping generation.
+            fx.fake
+                .push_container(fx.bind_worker_info(COMPUTER, None, true, "sha256:current"));
+            let error = sup.reset_worker(COMPUTER, None).await.unwrap_err();
+            assert!(matches!(error, Error::Conflict(msg) if msg.contains("stop the Worker")));
+            assert_eq!(
+                sup.reset_status(COMPUTER, None).unwrap(),
+                (ResetState::None, 0)
+            );
+            assert_eq!(
+                std::fs::read_to_string(root.join("file.txt")).unwrap(),
+                "data"
+            );
+
+            // Stop worker and test in-flight running state + 409 contention.
+            fx.fake.state.lock().unwrap().containers[0]["State"]["Running"] = json!(false);
+            let gate = sup.arm_reset_gate();
+            let reset_task = {
+                let sup = Arc::clone(&sup);
+                tokio::spawn(async move { sup.reset_worker(COMPUTER, None).await })
+            };
+            gate.reached.notified().await;
+            assert_eq!(
+                sup.reset_status(COMPUTER, None).unwrap(),
+                (ResetState::Running, 1)
+            );
+            assert!(matches!(
+                sup.start_worker(COMPUTER, None).await,
+                Err(Error::Conflict(_))
+            ));
+            assert!(matches!(
+                sup.delete_worker(COMPUTER, None).await,
+                Err(Error::Conflict(_))
+            ));
+            gate.release.notify_one();
+            assert_eq!(reset_task.await.unwrap().unwrap(), 1);
+            assert_eq!(
+                sup.reset_status(COMPUTER, None).unwrap(),
+                (ResetState::Complete, 1)
+            );
+            assert!(root.is_dir());
+            assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0);
+
+            // Second reset advances generation to 2.
+            assert_eq!(sup.reset_worker(COMPUTER, None).await.unwrap(), 2);
+            assert_eq!(
+                sup.reset_status(COMPUTER, None).unwrap(),
+                (ResetState::Complete, 2)
+            );
+
+            // Symlinked workspace causes reset failure (400), records Failed,
+            // blocks start (409), while stop remains allowed.
+            let outside = TempDir::new().unwrap();
+            let sentinel = outside.path().join("sentinel.txt");
+            std::fs::write(&sentinel, "outside").unwrap();
+            std::fs::remove_dir(&root).unwrap();
+            symlink(outside.path(), &root).unwrap();
+
+            let error = sup.reset_worker(COMPUTER, None).await.unwrap_err();
+            assert!(matches!(error, Error::BadRequest(_)));
+            assert_eq!(std::fs::read_to_string(&sentinel).unwrap(), "outside");
+            assert_eq!(
+                sup.reset_status(COMPUTER, None).unwrap(),
+                (ResetState::Failed, 3)
+            );
+            assert!(matches!(
+                sup.start_worker(COMPUTER, None).await,
+                Err(Error::Conflict(_))
+            ));
+            sup.stop_worker(COMPUTER, None).await.unwrap();
+        }
+
+        #[tokio::test]
+        async fn standalone_delete_and_batch_delete_handle_keep_data_and_local_isolation() {
+            let fx = StandaloneFixture::new();
+            let single_ws = fx.workspaces.path().join(COMPUTER);
+            std::fs::create_dir(&single_ws).unwrap();
+            fx.fake
+                .push_container(fx.bind_worker_info(COMPUTER, None, false, "sha256:current"));
+            let sup = fx.bind_supervisor("neha-workers", None);
+
+            assert!(sup.delete_worker(COMPUTER, None).await.unwrap());
+            assert!(!single_ws.exists());
+            assert!(!sup.delete_worker(COMPUTER, None).await.unwrap());
+
+            // Batch delete: Standalone Space containers + one Local container
+            // sharing the same Space label.
+            let space_ws = fx.spaces.path().join(SPACE).join("workspaces");
+            std::fs::create_dir_all(space_ws.join(COMPUTER)).unwrap();
+            std::fs::write(space_ws.join("sentinel.txt"), "keep me").unwrap();
+            fx.fake.push_container(fx.bind_worker_info(
+                COMPUTER,
+                Some(SPACE),
+                true,
+                "sha256:current",
+            ));
+            fx.fake
+                .seed_space_worker(SPACE, FOREIGN, true, "sha256:local");
+
+            // Seed failed reset on SPACE and another Space to verify scoping.
+            let other_space = "01a22339-d491-72c4-96c4-aa076e308e30";
+            sup.begin_reset(COMPUTER, Some(SPACE)).unwrap();
+            sup.finish_reset(COMPUTER, Some(SPACE), 1, false).unwrap();
+            sup.begin_reset(OTHER, Some(other_space)).unwrap();
+
+            // keep_data = true removes Standalone worker, skips Local worker,
+            // preserves workspace files AND preserves failed reset state.
+            sup.delete_space_workers(SPACE, true).await.unwrap();
+            assert_eq!(
+                std::fs::read_to_string(space_ws.join("sentinel.txt")).unwrap(),
+                "keep me"
+            );
+            assert_eq!(
+                sup.reset_status(COMPUTER, Some(SPACE)).unwrap(),
+                (ResetState::Failed, 1)
+            );
+            assert!(matches!(
+                sup.start_worker(COMPUTER, Some(SPACE)).await,
+                Err(Error::Conflict(_))
+            ));
+            {
+                let state = fx.fake.state.lock().unwrap();
+                assert_eq!(state.containers.len(), 1);
+                assert_eq!(
+                    state.containers[0]["Config"]["Labels"][LOCAL_OWNER_LABEL],
+                    LOCAL_OWNER_VALUE
+                );
+            }
+            // Verify Docker filter carries ONLY neha.worker=1 & neha.space_id.
+            let list_call = fx.fake.calls_matching("/containers/json").pop().unwrap();
+            assert!(!list_call.path.contains(LOCAL_OWNER_LABEL));
+
+            // keep_data = false purges workspace and clears ONLY SPACE's reset state.
+            sup.delete_space_workers(SPACE, false).await.unwrap();
+            assert!(!space_ws.exists());
+            assert_eq!(
+                sup.reset_status(COMPUTER, Some(SPACE)).unwrap(),
+                (ResetState::None, 0)
+            );
+            assert_eq!(
+                sup.reset_status(OTHER, Some(other_space)).unwrap(),
+                (ResetState::Running, 1)
+            );
+        }
+
+        #[tokio::test]
+        async fn independent_computers_can_share_the_space_gate_while_cleanup_is_exclusive() {
+            let fx = StandaloneFixture::new();
+            let sup = fx.bind_supervisor("neha-workers", None);
+
+            // Two different Computers in the same Space acquire locks concurrently.
+            let first_lock = sup.locks.computer(Some(SPACE), COMPUTER).unwrap();
+            let second_lock = sup.locks.computer(Some(SPACE), OTHER).unwrap();
+            // Exclusive Space cleanup conflicts while Computers hold shared locks.
+            assert!(matches!(
+                sup.delete_space_workers(SPACE, true).await,
+                Err(Error::Conflict(_))
+            ));
+            drop(first_lock);
+            drop(second_lock);
+
+            // While cleanup holds exclusive Space lock, ensure conflicts with 409.
+            let exclusive = sup.locks.space_exclusive(SPACE).unwrap();
+            let ws = format!("spaces/{SPACE}/workspaces/{COMPUTER}");
+            assert!(matches!(
+                sup.ensure_worker(CreateWorker {
+                    computer: COMPUTER,
+                    workspace: &ws,
+                    space_id: Some(SPACE),
+                    public_host: None,
+                    token: TOKEN,
+                    image: None,
+                })
+                .await,
+                Err(Error::Conflict(_))
+            ));
+            drop(exclusive);
+        }
+
+        #[tokio::test]
+        async fn standalone_batch_delete_is_idempotent_on_disappearing_workers_and_surfaces_partial_failure()
+         {
+            struct ScriptedDocker {
+                calls: Mutex<Vec<(DockerMethod, String)>>,
+                mode: &'static str,
+            }
+            impl Docker for ScriptedDocker {
+                fn call<'a>(
+                    &'a self,
+                    request: DockerRequest,
+                ) -> BoxFuture<'a, Result<Value, DockerError>> {
+                    let mut calls = self.calls.lock().unwrap();
+                    calls.push((request.method, request.path.clone()));
+                    let index = calls.len();
+                    drop(calls);
+                    Box::pin(async move {
+                        match self.mode {
+                            "disappear" => {
+                                if request.method == DockerMethod::Get {
+                                    return Ok(if index == 1 {
+                                        json!([{"Id": "gone"}])
+                                    } else {
+                                        json!([])
+                                    });
+                                }
+                                Err(DockerError::http(&request, 404, "not found"))
+                            }
+                            "partial_failure" => {
+                                if request.method == DockerMethod::Get {
+                                    return Ok(json!([{"Id": "one"}, {"Id": "two"}]));
+                                }
+                                if request.path == "/containers/two/stop" {
+                                    return Err(DockerError::http(&request, 500, "daemon error"));
+                                }
+                                Ok(Value::Null)
+                            }
+                            _ => unreachable!(),
+                        }
+                    })
+                }
+                fn stream<'a>(
+                    &'a self,
+                    _request: DockerRequest,
+                ) -> BoxFuture<'a, Result<(), DockerError>> {
+                    Box::pin(async { Ok(()) })
+                }
+            }
+
+            let spaces = TempDir::new().unwrap();
+            let workspaces = TempDir::new().unwrap();
+            let host_data = TempDir::new().unwrap();
+            let make_sup = |mode: &'static str| {
+                let docker = Arc::new(ScriptedDocker {
+                    calls: Mutex::new(Vec::new()),
+                    mode,
+                });
+                let sup = Supervisor::new(
+                    Arc::clone(&docker) as Arc<dyn Docker>,
+                    Settings {
+                        mode: RuntimeMode::Standalone,
+                        image: IMAGE.to_owned(),
+                        pull_missing: false,
+                        storage: StorageBackend::HostBind {
+                            host_data_dir: host_data.path().to_path_buf(),
+                            workspaces_dir: workspaces.path().to_path_buf(),
+                            spaces_dir: spaces.path().to_path_buf(),
+                        },
+                        network: "neha-workers".to_owned(),
+                        extra_hosts: Vec::new(),
+                        bridge_port: 0,
+                        space_url: Some("http://space:7337".to_owned()),
+                        public_host: None,
+                        resources: Resources::default(),
+                    },
+                    Arc::new(RwLock::new(None)),
+                );
+                (sup, docker)
+            };
+
+            let (sup, docker) = make_sup("disappear");
+            sup.delete_space_workers(SPACE, true).await.unwrap();
+            sup.delete_space_workers(SPACE, true).await.unwrap();
+            {
+                let calls = docker.calls.lock().unwrap();
+                assert_eq!(
+                    calls.iter().map(|(m, _)| *m).collect::<Vec<_>>(),
+                    vec![
+                        DockerMethod::Get,
+                        DockerMethod::Post,
+                        DockerMethod::Delete,
+                        DockerMethod::Get
+                    ]
+                );
+                assert_eq!(calls[1].1, "/containers/gone/stop");
+                assert_eq!(calls[2].1, "/containers/gone?force=1");
+            }
+
+            let (sup, docker) = make_sup("partial_failure");
+            let error = sup.delete_space_workers(SPACE, true).await.unwrap_err();
+            assert_eq!(error.status(), axum::http::StatusCode::BAD_GATEWAY);
+            let calls = docker.calls.lock().unwrap();
+            assert_eq!(
+                calls.iter().map(|(m, _)| *m).collect::<Vec<_>>(),
+                vec![
+                    DockerMethod::Get,
+                    DockerMethod::Post,
+                    DockerMethod::Delete,
+                    DockerMethod::Post,
+                ]
+            );
+        }
     }
 }

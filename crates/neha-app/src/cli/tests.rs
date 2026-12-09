@@ -2770,7 +2770,7 @@ fn supervisor_parses_its_settings_and_refuses_an_unsafe_bind() {
     ]) else {
         panic!("expected the supervisor command");
     };
-    let config = supervisor::config(command).unwrap();
+    let config = supervisor::config(*command).unwrap();
     assert_eq!(config.token, "secret");
     assert_eq!(config.bind, "127.0.0.1:8787".parse().unwrap());
     assert_eq!(config.bridge_bind, Some("127.0.0.1".parse().unwrap()));
@@ -2787,10 +2787,103 @@ fn supervisor_parses_its_settings_and_refuses_an_unsafe_bind() {
     let Top::Supervisor(command) = parse(&["supervisor", "--bind", "0.0.0.0:8787"]) else {
         panic!("expected the supervisor command");
     };
-    assert!(supervisor::config(command).is_err());
+    assert!(supervisor::config(*command).is_err());
 
     let Top::Supervisor(command) = parse(&["supervisor", "--pids", "0"]) else {
         panic!("expected the supervisor command");
     };
-    assert!(supervisor::config(command).is_err());
+    assert!(supervisor::config(*command).is_err());
+}
+
+#[test]
+fn supervisor_parses_standalone_bind_and_volume_settings() {
+    use neha_supervisor_docker::{EgressMode, RuntimeMode, StorageBackend};
+
+    let Top::Supervisor(command) = parse(&[
+        "supervisor",
+        "--mode",
+        "standalone",
+        "--token",
+        "secret",
+        "--port",
+        "9001",
+        "--host-data-dir",
+        "/var/lib/neha/data",
+        "--space-url",
+        "http://space:7337",
+        "--public-host",
+        "neha.example.com",
+        "--worker-egress",
+        "restricted",
+    ]) else {
+        panic!("expected the supervisor command");
+    };
+    let config = supervisor::config(*command).unwrap();
+    assert_eq!(config.mode, RuntimeMode::Standalone);
+    assert_eq!(config.bind, "0.0.0.0:9001".parse().unwrap());
+    assert_eq!(config.image, "neha-worker:dev");
+    assert!(!config.pull_missing);
+    assert_eq!(config.standalone.egress, EgressMode::Restricted);
+    assert_eq!(config.standalone.selected_network(), "neha-internal");
+    assert_eq!(config.standalone.space_url, "http://space:7337");
+    assert_eq!(
+        config.standalone.public_host.as_deref(),
+        Some("neha.example.com")
+    );
+    assert!(matches!(config.storage, StorageBackend::HostBind { .. }));
+
+    // Volume Subpath mode with --pull-missing override.
+    let Top::Supervisor(command) = parse(&[
+        "supervisor",
+        "--mode",
+        "standalone",
+        "--token",
+        "secret",
+        "--workspaces-volume",
+        "neha-workspaces",
+        "--spaces-volume",
+        "neha-spaces",
+        "--pull-missing",
+    ]) else {
+        panic!("expected the supervisor command");
+    };
+    let config = supervisor::config(*command).unwrap();
+    assert!(config.pull_missing);
+    assert!(matches!(
+        config.storage,
+        StorageBackend::SharedVolumeSubpath { .. }
+    ));
+
+    // Invalid mode, missing host data dir, invalid egress, and duplicate volumes are refused.
+    for bad in [
+        &["supervisor", "--mode", "bogus", "--token", "secret"][..],
+        &["supervisor", "--mode", "standalone", "--token", "secret"][..],
+        &[
+            "supervisor",
+            "--mode",
+            "standalone",
+            "--token",
+            "secret",
+            "--host-data-dir",
+            "/var/lib/neha/data",
+            "--worker-egress",
+            "sometimes",
+        ][..],
+        &[
+            "supervisor",
+            "--mode",
+            "standalone",
+            "--token",
+            "secret",
+            "--workspaces-volume",
+            "same",
+            "--spaces-volume",
+            "same",
+        ][..],
+    ] {
+        let Top::Supervisor(command) = parse(bad) else {
+            panic!("expected the supervisor command");
+        };
+        assert!(supervisor::config(*command).is_err(), "{bad:?} must fail");
+    }
 }
