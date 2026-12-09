@@ -1416,7 +1416,6 @@ impl Hosting {
             .commit()
             .await
             .map_err(|error| HostingError::Message(format!("the wakeup scan failed: {error}")))?;
-        self.reconcile_drifted_space_directories().await;
         for id in due {
             if let Err(error) = self.wake_space(id).await {
                 tracing::warn!(
@@ -1426,6 +1425,23 @@ impl Hosting {
                     error = %error,
                     "the due Space could not be woken; its deadline remains pending"
                 );
+            }
+        }
+        if !self.cluster_fenced_or_draining() && self.cluster_drift_reconcile_due() {
+            match self.store.try_maintenance_lock().await {
+                Ok(Some(_lease)) => {
+                    self.mark_cluster_drift_reconcile_ran();
+                    self.reconcile_drifted_space_directories().await;
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    tracing::warn!(
+                        target: "neha::cluster",
+                        event = "cluster.directory_drift_lock_failed",
+                        error = %error,
+                        "could not acquire maintenance lock for directory drift recovery"
+                    );
+                }
             }
         }
         Ok(())

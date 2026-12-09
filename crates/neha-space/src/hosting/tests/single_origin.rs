@@ -3024,4 +3024,74 @@ async fn indexed_subject_lookup_resolves_directory_and_backfills_legacy_null_sub
             .unwrap()
             .is_empty()
     );
+
+    // 3. Concurrent lazy backfill race: many simultaneous `member_active`,
+    //    `live_sessions`, and `revoke_all` calls against `subject IS NULL`
+    //    must ALL succeed even when only one caller's UPDATE affects rows and
+    //    every concurrent loser receives `0` updated rows.
+    let race_session = fixture
+        ._running
+        .hosting
+        .store()
+        .create_session(member.id, "web", "Race Browser", &[78; 32])
+        .await
+        .unwrap();
+    for _ in 0..4 {
+        sqlx::query("UPDATE space_members SET subject = NULL WHERE space_id = ?")
+            .bind(space_id.to_string())
+            .execute(&mut host_conn)
+            .await
+            .unwrap();
+        let active_futs = (0..8).map(|_| {
+            let hosting = Arc::clone(&fixture._running.hosting);
+            let space_str = space_str.clone();
+            let member_subject = member_subject.clone();
+            async move { hosting.member_active(&space_str, &member_subject).await }
+        });
+        let session_futs = (0..4).map(|_| {
+            let hosting = Arc::clone(&fixture._running.hosting);
+            let space_str = space_str.clone();
+            let member_subject = member_subject.clone();
+            async move { hosting.live_sessions(&space_str, &member_subject).await }
+        });
+        let (actives, sessions) = tokio::join!(
+            futures_util::future::join_all(active_futs),
+            futures_util::future::join_all(session_futs),
+        );
+        for active in actives {
+            assert!(
+                active.expect("concurrent member_active"),
+                "every concurrent member_active loser must retry and observe true"
+            );
+        }
+        for live in sessions {
+            assert!(
+                live.expect("concurrent live_sessions")
+                    .contains(&race_session.id),
+                "every concurrent live_sessions loser must retry and observe the live session"
+            );
+        }
+    }
+
+    // Race `revoke_all` against a concurrent backfill winning the UPDATE first.
+    sqlx::query("UPDATE space_members SET subject = NULL WHERE space_id = ?")
+        .bind(space_id.to_string())
+        .execute(&mut host_conn)
+        .await
+        .unwrap();
+    let (backfill_res, revoke_res) = tokio::join!(
+        fixture
+            ._running
+            .hosting
+            .ensure_space_member_subjects(space_id),
+        fixture
+            ._running
+            .hosting
+            .revoke_all(&member_subject, race_session.id),
+    );
+    backfill_res.expect("concurrent backfill");
+    let revoked = revoke_res
+        .expect("concurrent revoke_all")
+        .expect("revoke_all must never falsely miss when another task wins backfill");
+    assert!(revoked.contains(&race_session.id));
 }

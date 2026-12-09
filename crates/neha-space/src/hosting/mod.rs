@@ -224,6 +224,20 @@ const SPACE_INVITATION_TTL: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 pub use store::DELETED_SPACE_RETENTION as SPACE_RETENTION;
 /// How often a long-running deployment checks for expired deleted Spaces.
 const SPACE_PURGE_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
+/// Minimum interval between Cluster directory drift sweeps on the wakeup loop.
+#[cfg(feature = "postgres")]
+const DIRECTORY_DRIFT_CLUSTER_INTERVAL: Duration = Duration::from_secs(60);
+/// Maximum active Spaces scanned per directory drift recovery round.
+const DIRECTORY_DRIFT_SCAN_LIMIT: usize = 128;
+/// Maximum drifted Spaces reconciled per directory drift recovery round.
+const DIRECTORY_DRIFT_SYNC_LIMIT: usize = 16;
+
+#[derive(Default)]
+struct DirectoryDriftState {
+    next_cursor: Option<Id>,
+    #[cfg(feature = "postgres")]
+    last_cluster_run: Option<std::time::Instant>,
+}
 
 /// How long one email verification or password-reset code lives.
 const EMAIL_CODE_TTL: Duration = Duration::from_secs(5 * 60);
@@ -415,6 +429,7 @@ pub struct Hosting {
     directory_syncs: SpaceLocks,
     transfer_locks: SpaceLocks,
     pending_directory_syncs: std::sync::Mutex<BTreeSet<Id>>,
+    directory_drift: std::sync::Mutex<DirectoryDriftState>,
     invitation_refreshes: std::sync::Mutex<HashSet<Id>>,
     default_space_lock: tokio::sync::Mutex<()>,
     mail_http: reqwest::Client,
@@ -807,6 +822,7 @@ impl Hosting {
             directory_syncs: tokio::sync::Mutex::new(HashMap::new()),
             transfer_locks: tokio::sync::Mutex::new(HashMap::new()),
             pending_directory_syncs: std::sync::Mutex::new(BTreeSet::new()),
+            directory_drift: std::sync::Mutex::new(DirectoryDriftState::default()),
             invitation_refreshes: std::sync::Mutex::new(HashSet::new()),
             default_space_lock: tokio::sync::Mutex::new(()),
             mail_http,
@@ -1121,6 +1137,7 @@ impl Hosting {
             directory_syncs: tokio::sync::Mutex::new(HashMap::new()),
             transfer_locks: tokio::sync::Mutex::new(HashMap::new()),
             pending_directory_syncs: std::sync::Mutex::new(BTreeSet::new()),
+            directory_drift: std::sync::Mutex::new(DirectoryDriftState::default()),
             invitation_refreshes: std::sync::Mutex::new(HashSet::new()),
             default_space_lock: tokio::sync::Mutex::new(()),
             mail_http,
@@ -1353,6 +1370,7 @@ impl Hosting {
             directory_syncs: tokio::sync::Mutex::new(HashMap::new()),
             transfer_locks: tokio::sync::Mutex::new(HashMap::new()),
             pending_directory_syncs: std::sync::Mutex::new(BTreeSet::new()),
+            directory_drift: std::sync::Mutex::new(DirectoryDriftState::default()),
             invitation_refreshes: std::sync::Mutex::new(HashSet::new()),
             default_space_lock: tokio::sync::Mutex::new(()),
             mail_http,
@@ -1457,11 +1475,14 @@ impl Hosting {
         {
             return Ok(Some(account_id));
         }
-        if self.ensure_space_member_subjects(space_id).await? > 0
-            && let Some(account_id) = self
-                .store
-                .account_by_space_subject(space_id, subject)
-                .await?
+        // Always retry the indexed lookup after backfill even if this call
+        // updated 0 rows: a concurrent task or Pod may have populated `subject`
+        // between our first miss and our `UPDATE ... WHERE subject IS NULL`.
+        let _ = self.ensure_space_member_subjects(space_id).await?;
+        if let Some(account_id) = self
+            .store
+            .account_by_space_subject(space_id, subject)
+            .await?
         {
             return Ok(Some(account_id));
         }
@@ -1471,6 +1492,36 @@ impl Hosting {
             return Ok(Some(space.owner_account_id));
         }
         Ok(None)
+    }
+
+    pub(super) fn cluster_fenced_or_draining(&self) -> bool {
+        #[cfg(feature = "postgres")]
+        {
+            self.cluster_node
+                .as_ref()
+                .is_some_and(|node| node.is_fenced() || node.is_draining())
+        }
+        #[cfg(not(feature = "postgres"))]
+        {
+            false
+        }
+    }
+
+    #[cfg(feature = "postgres")]
+    pub(super) fn cluster_drift_reconcile_due(&self) -> bool {
+        self.directory_drift
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .last_cluster_run
+            .is_none_or(|last| last.elapsed() >= DIRECTORY_DRIFT_CLUSTER_INTERVAL)
+    }
+
+    #[cfg(feature = "postgres")]
+    pub(super) fn mark_cluster_drift_reconcile_ran(&self) {
+        self.directory_drift
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .last_cluster_run = Some(std::time::Instant::now());
     }
 
     /// Retries Space directory syncs that previously failed after a Record
@@ -1500,8 +1551,12 @@ impl Hosting {
 
     /// Detects active Spaces whose persisted `directory_synced_seq` lags their
     /// Space Record roster watermark (for example after a Pod crashed between
-    /// Record commit and Host sync) and reconciles only the drifted subset.
+    /// Record commit and Host sync) and reconciles a bounded slice per round so
+    /// large Clusters converge smoothly without stalling the watchdog loop.
     pub(super) async fn reconcile_drifted_space_directories(&self) {
+        if self.cluster_fenced_or_draining() {
+            return;
+        }
         let spaces = match self.store.spaces_by_status("active").await {
             Ok(spaces) => spaces,
             Err(error) => {
@@ -1514,13 +1569,35 @@ impl Hosting {
                 return;
             }
         };
-        let active: Vec<HostSpace> = spaces
+        let mut active: Vec<HostSpace> = spaces
             .into_iter()
             .filter(|space| space.deleted_at.is_none())
             .collect();
         if active.is_empty() {
+            self.directory_drift
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .next_cursor = None;
             return;
         }
+        active.sort_by_key(|space| space.id);
+        let cursor = self
+            .directory_drift
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .next_cursor;
+        let start_idx = match cursor {
+            Some(after) => {
+                let idx = active.partition_point(|space| space.id <= after);
+                if idx >= active.len() { 0 } else { idx }
+            }
+            None => 0,
+        };
+        let scan_len = active.len().min(DIRECTORY_DRIFT_SCAN_LIMIT);
+        let window: Vec<HostSpace> = (0..scan_len)
+            .map(|offset| active[(start_idx + offset) % active.len()].clone())
+            .collect();
+
         let open_seqs: HashMap<Id, Seq> = self
             .spaces
             .try_lock()
@@ -1528,13 +1605,41 @@ impl Hosting {
             .map(|spaces| {
                 spaces
                     .iter()
+                    .filter(|(_, runtime)| runtime.server.ownership.assert_live().is_ok())
                     .map(|(id, runtime)| (*id, runtime.server.roster_seq()))
                     .collect()
             })
             .unwrap_or_default();
+
+        let mut cold_ids = Vec::new();
+        for space in &window {
+            #[cfg(feature = "test-support")]
+            if has_offline_directory_pause(space.id) {
+                continue;
+            }
+            if !open_seqs.contains_key(&space.id) {
+                cold_ids.push(space.id);
+            }
+        }
+        let cold_watermarks = if cold_ids.is_empty() {
+            HashMap::new()
+        } else {
+            match self.space_backend.roster_watermarks(&cold_ids).await {
+                Ok(watermarks) => watermarks,
+                Err(error) => {
+                    tracing::warn!(
+                        target: "neha::hosting",
+                        event = "hosting.space.directory_drift_watermark_failed",
+                        error = %error,
+                        "could not read Space roster watermarks for drift recovery"
+                    );
+                    HashMap::new()
+                }
+            }
+        };
+
         let mut drifted = Vec::new();
-        let mut cold = Vec::new();
-        for space in active {
+        for space in &window {
             #[cfg(feature = "test-support")]
             if has_offline_directory_pause(space.id) {
                 continue;
@@ -1545,36 +1650,22 @@ impl Hosting {
                         .directory_synced_seq
                         .is_none_or(|synced| synced < roster_seq)
                 {
-                    drifted.push(space);
+                    drifted.push(space.clone());
                 }
-            } else {
-                cold.push(space);
+            } else if let Some(&watermark) = cold_watermarks.get(&space.id)
+                && watermark > Seq::ZERO
+                && space.directory_synced_seq != Some(watermark)
+            {
+                drifted.push(space.clone());
             }
         }
-        if !cold.is_empty() {
-            let cold_ids: Vec<Id> = cold.iter().map(|space| space.id).collect();
-            match self.space_backend.roster_watermarks(&cold_ids).await {
-                Ok(watermarks) => {
-                    for space in cold {
-                        if let Some(&watermark) = watermarks.get(&space.id)
-                            && watermark > Seq::ZERO
-                            && space.directory_synced_seq != Some(watermark)
-                        {
-                            drifted.push(space);
-                        }
-                    }
-                }
-                Err(error) => {
-                    tracing::warn!(
-                        target: "neha::hosting",
-                        event = "hosting.space.directory_drift_watermark_failed",
-                        error = %error,
-                        "could not read Space roster watermarks for drift recovery"
-                    );
-                }
+
+        let mut stopped_before: Option<Id> = None;
+        for (synced_count, space) in drifted.into_iter().enumerate() {
+            if self.cluster_fenced_or_draining() || synced_count >= DIRECTORY_DRIFT_SYNC_LIMIT {
+                stopped_before = Some(space.id);
+                break;
             }
-        }
-        for space in drifted {
             if let Err(error) = self.sync_space(&space).await
                 && !matches!(error, HostingError::NotFound(_))
             {
@@ -1587,6 +1678,19 @@ impl Hosting {
                 );
             }
         }
+
+        let next_cursor = if let Some(resume_id) = stopped_before {
+            let pos = active.partition_point(|space| space.id < resume_id);
+            pos.checked_sub(1).map(|idx| active[idx].id)
+        } else if active.len() > DIRECTORY_DRIFT_SCAN_LIMIT {
+            window.last().map(|space| space.id)
+        } else {
+            None
+        };
+        self.directory_drift
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .next_cursor = next_cursor;
     }
 
     /// Matches Space-local roles against delegated host Account subjects using
@@ -4849,20 +4953,19 @@ impl SessionAuthority for Hosting {
             {
                 return Ok(active);
             }
-            if self
+            // Always retry the indexed lookup after backfill even if this call
+            // updated 0 rows: another concurrent task or Pod may have won the
+            // backfill race between our miss and our `UPDATE ... WHERE subject IS NULL`.
+            let _ = self
                 .ensure_space_member_subjects(space_id)
                 .await
+                .map_err(|error| error.to_string())?;
+            Ok(self
+                .store
+                .member_active_by_subject(space_id, subject)
+                .await
                 .map_err(|error| error.to_string())?
-                > 0
-                && let Some(active) = self
-                    .store
-                    .member_active_by_subject(space_id, subject)
-                    .await
-                    .map_err(|error| error.to_string())?
-            {
-                return Ok(active);
-            }
-            Ok(false)
+                .unwrap_or(false))
         })
     }
 
@@ -4958,25 +5061,24 @@ impl SessionAuthority for Hosting {
                     .spaces_with_unbackfilled_subjects()
                     .await
                     .map_err(|error| error.to_string())?;
-                let mut backfilled = 0usize;
                 for space_id in unbackfilled {
-                    backfilled += self
+                    let _ = self
                         .ensure_space_member_subjects(space_id)
                         .await
                         .map_err(|error| error.to_string())?;
                 }
-                if backfilled > 0 {
-                    account = self
-                        .store
-                        .spaces_by_subject(subject)
-                        .await
-                        .map_err(|error| error.to_string())?
-                        .into_iter()
-                        .find(|(space_id, account_id)| {
-                            self.subject(*space_id, *account_id) == subject
-                        })
-                        .map(|(_, account_id)| account_id);
-                }
+                // Unconditionally retry the indexed lookup once after checking
+                // for unbackfilled rows so a concurrent backfill on another
+                // task or Pod between our initial miss and the backfill step
+                // cannot cause a false miss.
+                account = self
+                    .store
+                    .spaces_by_subject(subject)
+                    .await
+                    .map_err(|error| error.to_string())?
+                    .into_iter()
+                    .find(|(space_id, account_id)| self.subject(*space_id, *account_id) == subject)
+                    .map(|(_, account_id)| account_id);
             }
             let Some(account) = account else {
                 return Ok(None);

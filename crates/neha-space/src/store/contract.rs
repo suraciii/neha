@@ -2103,6 +2103,27 @@ async fn hosting_enforces_accounts_memberships_quota_and_retention<F: ContractFi
             .unwrap(),
         Some(member.id)
     );
+    // Re-setting the subject key updates subsequent derived subjects rather than
+    // silently keeping the first key (guards against OnceLock regression).
+    let rotated_key = [99_u8; 32];
+    fixture.host.set_subject_key(rotated_key);
+    let rotated_space = fixture
+        .host
+        .reserve_space(Id::new(), "rotated-key", "Rotated", owner.id, 10, None)
+        .await
+        .unwrap();
+    let rotated_owner_subject =
+        crate::hosting::store::pairwise_subject(&rotated_key, rotated_space.id, owner.id);
+    assert_eq!(
+        fixture
+            .host
+            .account_by_space_subject(rotated_space.id, &rotated_owner_subject)
+            .await
+            .unwrap(),
+        Some(owner.id)
+    );
+    fixture.host.forget_space(rotated_space.id).await.unwrap();
+    fixture.host.set_subject_key(subject_key);
     fixture
         .host
         .apply_space_directory(

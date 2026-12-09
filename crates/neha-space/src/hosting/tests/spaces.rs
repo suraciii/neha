@@ -2456,3 +2456,200 @@ fn s3_purge_failure_retains_the_row_and_recovers_after_restart() {
         recovered.shutdown().await;
     });
 }
+
+#[tokio::test]
+async fn host_spaces_batch_syncs_only_drifted_spaces_and_skips_watermark_clean_spaces() {
+    use sqlx::{Connection as _, SqliteConnection};
+
+    let fixture = Fixture::start().await;
+    let owner_cookie = fixture.set_up().await;
+    let alpha = fixture.create_space(&owner_cookie, "Alpha").await;
+    let beta = fixture.create_space(&owner_cookie, "Beta").await;
+    let alpha_id: Id = serde_json::from_value(alpha["id"].clone()).unwrap();
+    let beta_id: Id = serde_json::from_value(beta["id"].clone()).unwrap();
+    let beta_address = beta["address"].as_str().unwrap();
+
+    // Invite a second member into Beta so we can promote Bob in Beta to create drift.
+    let beta_invite = fixture
+        .create_space_invitation(&owner_cookie, &beta_id.to_string())
+        .await;
+    let beta_token = space_invitation_token(&beta_invite);
+    let registered = fixture
+        .register_space_invitation(
+            &beta_token,
+            "bob@example.com",
+            "Bob",
+            "correct horse battery",
+            None,
+            None,
+        )
+        .await;
+    assert_eq!(registered.status(), StatusCode::OK);
+    let member_cookie = session_cookie(&registered, "__Host-neha_host");
+    let _ = fixture
+        .enter_space(&member_cookie, &beta_id.to_string(), beta_address)
+        .await;
+    let beta_server = fixture
+        ._running
+        .hosting
+        .spaces
+        .lock()
+        .await
+        .get(&beta_id)
+        .cloned()
+        .expect("open Beta runtime")
+        .server
+        .clone();
+    let beta_owner_local = beta_server
+        .identity
+        .owner_account()
+        .await
+        .unwrap()
+        .expect("Beta local owner");
+    let member_account = fixture
+        ._running
+        .hosting
+        .store()
+        .account_by_email("bob@example.com")
+        .await
+        .unwrap()
+        .expect("Bob host account")
+        .0;
+    let beta_member_local = beta_server
+        .identity
+        .delegated_account(
+            crate::server::DELEGATED_ISSUER,
+            &fixture._running.hosting.subject(beta_id, member_account.id),
+        )
+        .await
+        .unwrap()
+        .expect("Bob local account");
+
+    // Baseline sync both Spaces so both have persisted `directory_synced_seq`.
+    fixture
+        ._running
+        .hosting
+        .sync_space_id(alpha_id)
+        .await
+        .expect("alpha baseline sync");
+    fixture
+        ._running
+        .hosting
+        .sync_space_id(beta_id)
+        .await
+        .expect("beta baseline sync");
+    assert!(
+        fixture
+            ._running
+            .hosting
+            .store()
+            .space(alpha_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .directory_synced_seq
+            .is_some()
+    );
+    assert!(
+        fixture
+            ._running
+            .hosting
+            .store()
+            .space(beta_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .directory_synced_seq
+            .is_some()
+    );
+
+    // Drift ONLY Beta by promoting Bob while directory sync fails once (simulating crash).
+    crate::hosting::test_support::fail_next_directory_sync_for_test(beta_id);
+    let err = execute_test_command(
+        &beta_server,
+        &beta_owner_local,
+        CommandCall::UserSetRole {
+            user: beta_member_local.id,
+            role: neha::role::Role::Admin,
+        },
+    )
+    .await
+    .expect_err("simulated Beta sync failure");
+    assert_eq!(err.test_code(), neha::error::ErrorCode::Unavailable);
+
+    // Track per-Space writes on the Host DB.
+    let host_db = fixture
+        ._running
+        .hosting
+        .root()
+        .join("host")
+        .join(crate::hosting::store::DATABASE_FILE);
+    let mut host_conn = SqliteConnection::connect_with(
+        &sqlx::sqlite::SqliteConnectOptions::new().filename(&host_db),
+    )
+    .await
+    .unwrap();
+    for stmt in [
+        "CREATE TABLE _batch_writes (space_id TEXT NOT NULL, tbl TEXT NOT NULL)",
+        "CREATE TRIGGER _tr_batch_spaces_u AFTER UPDATE ON spaces BEGIN INSERT INTO _batch_writes VALUES (NEW.id, 'spaces'); END",
+        "CREATE TRIGGER _tr_batch_members_i AFTER INSERT ON space_members BEGIN INSERT INTO _batch_writes VALUES (NEW.space_id, 'space_members'); END",
+        "CREATE TRIGGER _tr_batch_members_u AFTER UPDATE ON space_members BEGIN INSERT INTO _batch_writes VALUES (NEW.space_id, 'space_members'); END",
+    ] {
+        sqlx::query(stmt).execute(&mut host_conn).await.unwrap();
+    }
+
+    // 1. `GET /api/host/spaces` reconciles ONLY drifted Beta and leaves clean Alpha untouched.
+    let resp = fixture
+        .get("/api/host/spaces", DOMAIN, Some(&owner_cookie))
+        .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body: Value = resp.json().await.expect("spaces JSON");
+    let listed = body["spaces"].as_array().expect("spaces array");
+    assert_eq!(listed.len(), 2);
+    // Internal watermark must not leak in public JSON.
+    for entry in listed {
+        assert!(entry.get("directory_synced_seq").is_none());
+    }
+    let writes: Vec<(String, String)> =
+        sqlx::query_as("SELECT space_id, tbl FROM _batch_writes ORDER BY tbl")
+            .fetch_all(&mut host_conn)
+            .await
+            .unwrap();
+    assert_eq!(
+        writes,
+        vec![
+            (beta_id.to_string(), "space_members".to_owned()),
+            (beta_id.to_string(), "spaces".to_owned()),
+        ],
+        "batch sync must touch only drifted Beta and zero rows for clean Alpha"
+    );
+    assert_eq!(
+        fixture
+            ._running
+            .hosting
+            .store()
+            .space_role(beta_id, member_account.id)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("admin")
+    );
+
+    // 2. Repeated `GET /api/host/spaces` with both Spaces clean performs ZERO Host DB writes.
+    sqlx::query("DELETE FROM _batch_writes")
+        .execute(&mut host_conn)
+        .await
+        .unwrap();
+    let resp = fixture
+        .get("/api/host/spaces", DOMAIN, Some(&owner_cookie))
+        .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let writes_after: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM _batch_writes")
+        .fetch_one(&mut host_conn)
+        .await
+        .unwrap();
+    assert_eq!(
+        writes_after, 0,
+        "steady-state GET /api/host/spaces must perform zero Host DB writes"
+    );
+}

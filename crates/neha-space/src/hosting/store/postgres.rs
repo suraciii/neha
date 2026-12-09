@@ -1,7 +1,7 @@
 //! PostgreSQL implementation of the Hosting storage seam.
 
 use std::collections::HashMap;
-use std::sync::OnceLock;
+use std::sync::RwLock;
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -33,7 +33,7 @@ pub(crate) struct PostgresHostStore {
     pool: PgPool,
     control_pool: PgPool,
     directory_lock_pool: PgPool,
-    subject_key: OnceLock<[u8; 32]>,
+    subject_key: RwLock<Option<[u8; 32]>>,
 }
 
 impl HostAccount {
@@ -161,18 +161,23 @@ impl PostgresHostStore {
             pool,
             control_pool,
             directory_lock_pool,
-            subject_key: OnceLock::new(),
+            subject_key: RwLock::new(None),
         })
     }
 
     pub(crate) fn set_subject_key(&self, key: [u8; 32]) {
-        let _ = self.subject_key.set(key);
+        *self
+            .subject_key
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(key);
     }
 
     fn subject_for(&self, space_id: Id, account_id: Id) -> Option<String> {
-        self.subject_key
-            .get()
-            .map(|key| pairwise_subject(key, space_id, account_id))
+        (*self
+            .subject_key
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()))
+        .map(|key| pairwise_subject(&key, space_id, account_id))
     }
 
     /// Reads the physical Host baseline version once at startup.
@@ -1582,7 +1587,9 @@ impl PostgresHostStore {
         space_id: Id,
     ) -> Result<Vec<Id>, HostError> {
         let rows = pg_query_scalar::<String>(
-            "SELECT account_id FROM space_members WHERE space_id = ? AND subject IS NULL",
+            "SELECT account_id FROM space_members \
+             WHERE space_id = ? AND subject IS NULL \
+             ORDER BY account_id",
         )
         .bind(space_id.to_string())
         .fetch_all(&self.pool)
