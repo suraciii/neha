@@ -90,23 +90,28 @@ const libraryCss = "pages/library/ui/LibraryPage.css";
 
 describe("the Chat's Computer panel", () => {
   it("draws a compact head over the screen frame and its caption", () => {
-    // The panel is the reference's right column: one compact line at the top,
-    // then the frame, never a management banner.
-    expect(declaration(rule(computerCss, ".computer__head"), "min-height")).toBe("32px");
+    // The panel is the reference's right column: one 52px header aligned with
+    // the Chat header, then the horizontal Computer card with a 16:10 thumb.
+    expect(declaration(rule(computerCss, ".computer__head"), "min-height")).toBe(
+      "var(--h-head-chat)",
+    );
     const title = rule(computerCss, ".computer__title");
     expect(declaration(title, "font-size")).toBe("var(--text-sm)");
     expect(declaration(title, "font-weight")).toBe("500");
     expect(declaration(title, "color")).toBe("var(--ink-3)");
 
-    // The preview takes the reference's 8px corner on the light grey ground.
+    // The preview card pairs a raised card with a 16:10 sunken thumbnail.
     const screen = rule(computerCss, ".computer__screen");
-    expect(declaration(screen, "border-radius")).toBe("var(--r-sm)");
-    expect(declaration(screen, "background")).toBe("var(--sunken)");
-    expect(declaration(screen, "aspect-ratio")).toBe("16 / 10");
+    expect(declaration(screen, "border-radius")).toBe("var(--r-lg)");
+    expect(declaration(screen, "background")).toBe("var(--raised)");
+    const thumb = rule(computerCss, ".computer__thumb");
+    expect(declaration(thumb, "border-radius")).toBe("var(--r-sm)");
+    expect(declaration(thumb, "background")).toBe("var(--sunken)");
+    expect(declaration(thumb, "aspect-ratio")).toBe("16 / 10");
 
-    // The honest caption under the frame is centred and quiet.
+    // The honest caption under the card is start-aligned and balanced.
     const note = rule(computerCss, ".computer__note");
-    expect(declaration(note, "text-align")).toBe("center");
+    expect(declaration(note, "text-align")).toBe("start");
     expect(declaration(note, "font-size")).toBe("var(--text-sm)");
     expect(declaration(note, "color")).toBe("var(--ink-4)");
   });

@@ -1,5 +1,5 @@
 import type { Accessor } from "solid-js";
-import { createMemo, createSignal, For, Match, Show, Switch } from "solid-js";
+import { createMemo, createSignal, For, Match, onCleanup, Show, Switch } from "solid-js";
 import { canReadRun } from "@/pages/chat/model/runAccess";
 import type {
   Approval,
@@ -92,6 +92,60 @@ type MessageTimelineProps = Pick<
   onEditTask?: (task: TaskView) => void;
   onTaskChanged?: () => void;
 };
+
+function CopyMessageButton(props: { text: string }) {
+  const [state, setState] = createSignal<"idle" | "copied" | "failed">("idle");
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let disposed = false;
+  onCleanup(() => {
+    disposed = true;
+    if (timer !== undefined) clearTimeout(timer);
+  });
+
+  async function copy() {
+    if (timer !== undefined) clearTimeout(timer);
+    try {
+      if (!navigator.clipboard?.writeText) throw new Error("clipboard unavailable");
+      await navigator.clipboard.writeText(props.text);
+      if (disposed) return;
+      setState("copied");
+    } catch {
+      if (disposed) return;
+      setState("failed");
+    }
+    timer = setTimeout(() => {
+      if (!disposed) setState("idle");
+    }, 1800);
+  }
+
+  const label = () =>
+    state() === "copied"
+      ? t("chat.message.copied")
+      : state() === "failed"
+        ? t("chat.message.copyFailed")
+        : t("chat.message.copy");
+
+  return (
+    <>
+      <button
+        class="chat__copy"
+        type="button"
+        data-state={state()}
+        aria-label={label()}
+        title={label()}
+        onClick={() => void copy()}
+      >
+        <Icon
+          name={state() === "copied" ? "check" : state() === "failed" ? "alert" : "copy"}
+          size="sm"
+        />
+      </button>
+      <span class="md-sr" role="status" aria-live="polite">
+        {state() === "idle" ? "" : label()}
+      </span>
+    </>
+  );
+}
 
 // The complete conversation stream: Message identity and grouping, inline
 // Cards, waiting and ended approvals, takeover and credential requests, and Run
@@ -427,44 +481,71 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                       )}
                     </Show>
                     <div class="chat__body">
-                      <Show when={message.file || (message.text && !questionCard())}>
-                        <div
-                          class={`chat__bubble ${isBot() || !isOwnUser() ? "chat__bubble--bot" : "chat__bubble--user"}`}
-                        >
-                          <Show when={message.text && !questionCard()}>
-                            <Show
-                              when={isBot()}
-                              fallback={<p class="chat__text">{message.text}</p>}
-                            >
-                              <Markdown text={message.text} />
-                            </Show>
-                          </Show>
-                          <Show when={message.file}>
-                            {(id) => <FileCard id={id()} file={props.files[id()] ?? null} />}
-                          </Show>
-                        </div>
-                      </Show>
                       <Show
                         when={
-                          isBot() &&
-                          runDetailsEnabled() &&
-                          message.run_summary?.has_details === true &&
-                          props.onOpenRun
-                            ? message.run_summary
-                            : null
+                          message.file ||
+                          (message.text && !questionCard()) ||
+                          (isBot() &&
+                            runDetailsEnabled() &&
+                            message.run_summary?.has_details === true &&
+                            props.onOpenRun)
                         }
                       >
-                        {(summary) => (
-                          <button
-                            class="chat__run-entry"
-                            type="button"
-                            onClick={(event) =>
-                              props.onOpenRun?.(summary().run, event.currentTarget)
+                        <div class="chat__bubble-row">
+                          <Show when={message.file || (message.text && !questionCard())}>
+                            <div
+                              class={`chat__bubble ${isBot() || !isOwnUser() ? "chat__bubble--bot" : "chat__bubble--user"}${message.file && (!message.text || questionCard()) ? " chat__bubble--file-only" : ""}`}
+                            >
+                              <Show when={message.text && !questionCard()}>
+                                <Show
+                                  when={isBot()}
+                                  fallback={<p class="chat__text">{message.text}</p>}
+                                >
+                                  <Markdown text={message.text} />
+                                </Show>
+                              </Show>
+                              <Show when={message.file}>
+                                {(id) => <FileCard id={id()} file={props.files[id()] ?? null} />}
+                              </Show>
+                            </div>
+                          </Show>
+                          <Show
+                            when={
+                              isBot() &&
+                              ((message.text && !questionCard()) ||
+                                (runDetailsEnabled() &&
+                                  message.run_summary?.has_details === true &&
+                                  props.onOpenRun))
                             }
                           >
-                            {t("runDetails.viewProcess")}
-                          </button>
-                        )}
+                            <div class="chat__bot-actions">
+                              <Show when={message.text && !questionCard()}>
+                                <CopyMessageButton text={message.text} />
+                              </Show>
+                              <Show
+                                when={
+                                  runDetailsEnabled() &&
+                                  message.run_summary?.has_details === true &&
+                                  props.onOpenRun
+                                    ? message.run_summary
+                                    : null
+                                }
+                              >
+                                {(summary) => (
+                                  <button
+                                    class="chat__run-entry"
+                                    type="button"
+                                    onClick={(event) =>
+                                      props.onOpenRun?.(summary().run, event.currentTarget)
+                                    }
+                                  >
+                                    {t("runDetails.viewProcess")}
+                                  </button>
+                                )}
+                              </Show>
+                            </div>
+                          </Show>
+                        </div>
                       </Show>
                       {/* A Message shows its Card beside its text; neither is
                         nested in the other. A Question Card is the exception:

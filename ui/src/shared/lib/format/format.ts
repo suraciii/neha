@@ -77,3 +77,21 @@ export function dayLabel(value: string, language: Locale = "en-US"): string {
 export function firstName(name: string): string {
   return name.trim().split(/\s+/)[0] ?? name;
 }
+
+// Collapses a Message's Markdown source into one clean plain-text line for
+// compact roster previews without mutating the recorded source text.
+export function plainPreview(text: string): string {
+  const cleaned = text
+    .replace(/```[^\n]*\n?/g, " ")
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+    .replace(
+      /^(?:[ \t]{0,3}(?:#{1,6}[ \t]+|>[ \t]?|[-*+][ \t]+(?:\[[ xX]\][ \t]+)?|\d+\.[ \t]+))+/gm,
+      "",
+    )
+    .replace(/(\*\*\*|___|\*\*|__|~~)(.*?)\1/g, "$2")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/\s+/g, " ")
+    .trim();
+  return cleaned || text.trim();
+}

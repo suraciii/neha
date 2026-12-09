@@ -1,4 +1,3 @@
-import { Portal } from "@solidjs/web";
 import {
   createEffect,
   createSignal,
@@ -28,7 +27,7 @@ import { t } from "@/shared/i18n";
 import { botStateOf } from "@/shared/lib/botState";
 import { rollD20 } from "@/shared/lib/d20";
 import { compareBotIds } from "@/shared/lib/domain";
-import { timeOfDay } from "@/shared/lib/format";
+import { plainPreview, timeOfDay } from "@/shared/lib/format";
 import { openShortcutLayer } from "@/shared/lib/shortcuts";
 import Avatar from "@/shared/ui/Avatar";
 import BotAvatar, {
@@ -531,7 +530,7 @@ export default function Roster(props: RosterProps) {
     if (chat === null) return t("roster.start");
     const recorded = props.previews[chat.id];
     if (recorded && "text" in recorded) {
-      if (recorded.text) return recorded.text;
+      if (recorded.text) return plainPreview(recorded.text);
       if (recorded.card) return t("roster.app");
       return recorded.file ? t("roster.file") : t("roster.startChat", { name: bot.name });
     }
@@ -1378,35 +1377,37 @@ export default function Roster(props: RosterProps) {
       </nav>
 
       <footer class="roster__foot">
-        <button
-          class={`roster__work${props.boardsOpen ? " is-active" : ""}`}
-          type="button"
-          aria-current={props.boardsOpen ? "page" : undefined}
-          disabled={!props.onBoards}
-          onClick={props.onBoards}
-        >
-          <Icon name="columns" size="sm" />
-          {t("boards.title")}
-        </button>
-        <button
-          class={`roster__work${props.allTasksOpen ? " is-active" : ""}`}
-          type="button"
-          aria-current={props.allTasksOpen ? "page" : undefined}
-          disabled={!props.onAllTasks}
-          onClick={props.onAllTasks}
-        >
-          <Icon name="check" size="sm" />
-          {t("all.title")}
-        </button>
-        <button
-          class={`roster__plugins${props.libraryOpen ? " is-active" : ""}`}
-          type="button"
-          aria-current={props.libraryOpen ? "page" : undefined}
-          onClick={props.onPlugins}
-        >
-          <Icon name="server" size="sm" />
-          {t("roster.plugins")}
-        </button>
+        <nav class="roster__foot-nav" aria-label={t("roster.workspaceNav")}>
+          <button
+            class={`roster__work${props.boardsOpen ? " is-active" : ""}`}
+            type="button"
+            aria-current={props.boardsOpen ? "page" : undefined}
+            disabled={!props.onBoards}
+            onClick={props.onBoards}
+          >
+            <Icon name="columns" size="sm" />
+            {t("boards.title")}
+          </button>
+          <button
+            class={`roster__work${props.allTasksOpen ? " is-active" : ""}`}
+            type="button"
+            aria-current={props.allTasksOpen ? "page" : undefined}
+            disabled={!props.onAllTasks}
+            onClick={props.onAllTasks}
+          >
+            <Icon name="check" size="sm" />
+            {t("all.title")}
+          </button>
+          <button
+            class={`roster__plugins${props.libraryOpen ? " is-active" : ""}`}
+            type="button"
+            aria-current={props.libraryOpen ? "page" : undefined}
+            onClick={props.onPlugins}
+          >
+            <Icon name="server" size="sm" />
+            {t("roster.plugins")}
+          </button>
+        </nav>
       </footer>
       <Show when={newGroupOpen()}>
         <NewGroupSheet

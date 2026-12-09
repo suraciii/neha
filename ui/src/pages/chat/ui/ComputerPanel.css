@@ -9,17 +9,17 @@
     display: flex;
     flex: none;
     flex-direction: column;
-    gap: 10px;
+    gap: 16px;
     width: 320px;
     min-height: 0;
     overflow-y: auto;
-    padding: var(--sp-3) 14px var(--sp-6);
+    padding: 0 16px var(--sp-6);
     border-left: 1px solid var(--line);
     background: var(--raised);
   }
 
-  /* One compact line: the panel's title, and the Chat's Bot with its picture. A
-   long name truncates instead of pushing the title. */
+  /* One 52px header aligned horizontally with the Chat header and Roster top
+   bar: panel title on the left, quiet collapse button on the right. */
 
   .computer__head {
     display: flex;
@@ -27,7 +27,7 @@
     justify-content: space-between;
     gap: var(--sp-3);
     min-width: 0;
-    min-height: 32px;
+    min-height: var(--h-head-chat);
   }
 
   .computer__title {
@@ -38,63 +38,57 @@
     font-weight: 500;
   }
 
-  .computer__bot {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    min-width: 0;
-    color: var(--ink-4);
-    font-size: var(--text-sm);
-  }
-
-  .computer__bot .bav {
+  .computer__close {
+    display: grid;
+    place-items: center;
     flex: none;
+    width: 32px;
+    height: 32px;
+    border-radius: 50%;
+    color: var(--ink-3);
+    transition:
+      background-color 140ms var(--ease-soft),
+      color 140ms var(--ease-soft);
   }
 
-  .computer__bot-name {
-    min-width: 0;
-    overflow: hidden;
-    color: var(--ink-2);
-    font-weight: 500;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+  .computer__close:hover {
+    background: var(--ink-hover-soft);
+    color: var(--ink);
   }
 
-  /* The bounded screen frame: the reference's 8px corner on a light grey ground.
-   A Local Computer keeps the compact status row instead of a loopback mirror. */
+  /* Grok Bot-style horizontal Computer card: computer name, state, and action
+   on the left with a 16:10 mini screen thumbnail on the right. A Local Computer
+   without a screen keeps the compact status row instead. */
 
   .computer__screen {
     display: flex;
-    flex-direction: column;
     align-items: center;
-    justify-content: center;
-    gap: 6px;
-    aspect-ratio: 16 / 10;
-    padding: var(--sp-3);
+    justify-content: space-between;
+    gap: var(--sp-3);
+    padding: 12px 14px;
     border: 1px solid var(--line);
-    border-radius: var(--r-sm);
-    background: var(--sunken);
+    border-radius: var(--r-lg);
+    background: var(--raised);
     color: var(--ink-3);
-    text-align: center;
+    text-align: start;
   }
 
-  .computer__screen .icon {
-    color: var(--ink-4);
-  }
-
-  /* The preview is the Screen's own entry: a real control over the same 16:10
-   frame, quiet until hover or focus says it opens something. */
+  /* The interactive preview card carries a 3:1 control border so the dormant
+   wake entry never looks disabled. */
 
   .computer__screen--button {
     width: 100%;
+    border-color: var(--control-line);
     cursor: pointer;
     transition:
+      background-color 140ms var(--ease-soft),
       border-color 140ms var(--ease-soft),
       color 140ms var(--ease-soft);
   }
 
   .computer__screen--button:hover {
-    border-color: var(--line-strong);
+    border-color: var(--ink);
+    background: var(--accent-wash);
     color: var(--ink);
   }
 
@@ -103,44 +97,100 @@
     outline-offset: 2px;
   }
 
-  /* Reserve a preview frame only for a Computer that offers a screen. */
+  .computer__screen-meta {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: 3px;
+    min-width: 0;
+  }
+
+  .computer__screen-title {
+    overflow: hidden;
+    color: var(--ink);
+    font-size: var(--text-md);
+    font-weight: 500;
+    line-height: 1.3;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .computer__screen-cta {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    margin-top: 2px;
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    font-weight: 500;
+    line-height: 1.3;
+  }
+
+  .computer__status-dot {
+    flex: none;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--ink-4);
+  }
+
+  .computer__status-dot--online {
+    background: var(--success);
+  }
+
+  .computer__thumb {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 76px;
+    aspect-ratio: 16 / 10;
+    border-radius: var(--r-sm);
+    background: var(--sunken);
+    color: var(--ink-3);
+    transition: color 140ms var(--ease-soft);
+  }
+
+  .computer__screen--button:hover .computer__thumb {
+    color: var(--ink);
+  }
+
+  /* Reserve a preview card only for a Computer that offers a screen. */
 
   .computer__screen--compact {
-    flex-direction: row;
     justify-content: flex-start;
-    aspect-ratio: auto;
     gap: var(--sp-2);
-    text-align: start;
+    border-radius: var(--r-sm);
+    background: var(--sunken);
   }
 
   .computer__screen--compact .icon {
     flex: none;
     width: 18px;
     height: 18px;
+    color: var(--ink-4);
   }
 
   .computer__screen-text {
-    max-width: 26ch;
-    color: var(--ink-3);
+    color: var(--ink-4);
     font-size: var(--text-sm);
     line-height: 1.45;
     text-wrap: pretty;
   }
 
-  /* The screen's caption: one centred quiet line, as the reference draws the
-   name under its preview. */
+  /* Quiet note beneath the screen card: left-aligned with balanced wrapping so
+   Chinese copy never orphans a half-word. */
 
   .computer__note {
-    margin-top: -2px;
+    margin-top: -8px;
     color: var(--ink-4);
     font-size: var(--text-sm);
     line-height: 1.5;
-    text-align: center;
-    text-wrap: pretty;
+    text-align: start;
+    text-wrap: balance;
   }
 
   .computer__screen--compact + .computer__note {
-    margin-bottom: var(--sp-2);
+    margin-top: -8px;
     text-align: start;
   }
 
@@ -160,10 +210,11 @@
    label-value rows as the Computer's details, without a second card shell. */
 
   .computer__permissions,
-  .computer__apps {
+  .computer__apps,
+  .computer__details {
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: 8px;
   }
 
   /* A quiet section label over the rows it names. */
@@ -215,6 +266,52 @@
     font-size: var(--text-sm);
     overflow-wrap: anywhere;
     text-align: end;
+  }
+
+  .computer__fact--workspace {
+    align-items: center;
+  }
+
+  .computer__workspace {
+    display: inline-flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 4px;
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .computer__workspace-path {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .computer__copy {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 28px;
+    height: 28px;
+    border-radius: var(--r-sm);
+    color: var(--ink-4);
+    transition:
+      background-color 140ms var(--ease-soft),
+      color 140ms var(--ease-soft);
+  }
+
+  .computer__copy:hover {
+    background: var(--ink-hover-soft);
+    color: var(--ink);
+  }
+
+  .computer__copy[data-state="copied"] {
+    color: var(--success);
+  }
+
+  .computer__copy[data-state="failed"] {
+    color: var(--danger);
   }
 
   /* The Chat's current work: its state, and the plan's progress or the step and

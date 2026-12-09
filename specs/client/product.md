@@ -576,7 +576,7 @@ Raw HTML is shown as text, an image shows its alt text, and remote resources are
 
 A link opens only an `https:` address, or an `http:` address on `localhost` or `127.0.0.1`, following the Card link policy. The shell opens an accepted address outside the Space in a new context. Other schemes, relative addresses, and URLs carrying credentials are not links.
 
-A Bot Message keeps the bubble width in the conversation table. A code block or table scrolls inside that width; it does not widen the Message. Markdown is not rendered in Search results, roster previews, or notification bodies: those keep the Message's source text.
+A Bot Message keeps the bubble width in the conversation table. A code block or table scrolls inside that width; it does not widen the Message. Markdown is not rendered in Search results or notification bodies, which keep the Message's source text; roster previews strip Markdown syntax into a single plain-text line without altering the record.
 
 Every User who reads the Chat sees a marker where a compacted part ends, and it says that earlier Messages were compacted. The marker starts collapsed and shows no summary; choosing it expands the summary that stands in for that part, and choosing it again closes the summary.
 

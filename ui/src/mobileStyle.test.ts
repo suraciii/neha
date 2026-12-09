@@ -365,8 +365,8 @@ describe("the phone conversation geometry", () => {
     // viewport and narrower keeps the existing 86%.
     expect(declaration(media(chat, PHONE, ".chat__bubble"), "max-width")).toBe("84%");
     expect(declaration(media(chat, SMALL, ".chat__bubble"), "max-width")).toBe("86%");
-    // The wide geometry is untouched.
-    expect(declaration(rule(chat, ".chat__bubble"), "padding")).toBe("10px 14px");
+    // The wide geometry keeps its plush Grok Bot padding and bubble corner.
+    expect(declaration(rule(chat, ".chat__bubble"), "padding")).toBe("12px 16px");
     expect(declaration(rule(chat, ".chat__bubble"), "border-radius")).toBe("var(--r-bubble)");
   });
 
@@ -397,7 +397,7 @@ describe("the phone conversation geometry", () => {
   });
 
   it("keeps a Question Card on the Bot bubble's measure", () => {
-    expect(declaration(rule(approval, ".question"), "max-width")).toBe("79%");
+    expect(declaration(rule(approval, ".question"), "max-width")).toBe("82%");
     expect(declaration(media(approval, PHONE, ".question"), "max-width")).toBe("84%");
     expect(declaration(media(approval, SMALL, ".question"), "max-width")).toBe("86%");
   });

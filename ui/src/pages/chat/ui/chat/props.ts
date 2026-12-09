@@ -111,6 +111,9 @@ export interface ChatViewProps {
   // Whether the reader has the Bot's screen open beside the Messages.
   screenOpen: boolean;
   onScreenToggle: () => void;
+  // Wide desktop Computer panel visibility and toggle.
+  computerPanelOpen?: boolean;
+  onComputerPanelToggle?: () => void;
   // Why the followed Run waits for the User's screen: its screen is held, or
   // its Bot asked the User to take control.
   waiting: RunWait | null;

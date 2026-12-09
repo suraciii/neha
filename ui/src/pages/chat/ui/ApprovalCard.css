@@ -234,7 +234,7 @@
     /* The Card is the Message's own surface: it carries one copy of the question,
      so it sits tighter than an Approval, whose head pairs a picture with an
      action summary. */
-    max-width: 79%;
+    max-width: 82%;
     padding: 14px 16px;
   }
 

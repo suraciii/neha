@@ -144,7 +144,7 @@ One roster and one main area frame every signed-in surface. Bot details, Page vi
 
 The Settings dialog covers the client, because it is the one surface a User MUST answer or close. It is a full-screen sheet on a narrow viewport.
 
-At 1280 CSS pixels and wider, the Chat adds the Computer panel beside the conversation. A Computer with a screen gets a clickable 16:10 preview frame that opens the Screen and collapses while the Screen is open. A Computer without a screen gets a compact status row above its details.
+At 1280 CSS pixels and wider, the Chat adds the collapsible Computer panel beside the conversation. A Computer with a screen gets a clickable horizontal preview card with a 16:10 screen thumbnail that opens the Screen and collapses while the Screen is open. A Computer without a screen gets a compact status row above its details.
 
 The panel keeps the shell's surface, border, and type, and it scrolls on its own; below the breakpoint it is absent and the conversation keeps the main area.
 
@@ -350,16 +350,16 @@ The reference's conversation values the client applies:
 
 | Part | Value |
 | --- | --- |
-| Bubble | 18px corner; 10px 14px padding; at most 79% of the reading column, 84% from 561 to 900px, and 86% at 560px and narrower; no tail and no per-Message border |
+| Bubble | 18px corner; 12px 16px padding; `--accent-wash` fill for Bot turns and `--ink` for User turns; at most 82% of the reading column, 84% from 561 to 900px, and 86% at 560px and narrower; no tail and no per-Message border |
 | Reading column | 720px at most, centred with growing side gutters. On a wide viewport the header, stream, and composer share its edges |
 | Turn spacing | 4px between consecutive turns by one author, about 16px where the author changes; a day or time label opens its span above them |
 | Turn actions | One quiet bar floating over the empty end of a Group turn's author line without covering short bubbles: Reply, and Create task and Promote task on an unclaimed root; it turns opacity only, so a pointer never moves a Message; a phone places it cleanly below the Message bubble with 40px targets |
-| Chat header | One quiet 52px line: 26px Bot picture, name at the body step, 28px bar pills (state, Subagent, Stop, and solid-ink Attention), and a 32px icon-only screen toggle at the right; no rule separates it from the stream |
+| Chat header | One quiet 52px line with a soft bottom fade: 26px Bot picture, name at the body step, 28px bar pills (state, Subagent, Stop, and solid-ink Attention), a 32px icon-only screen toggle, and a panel toggle when the wide Computer panel is collapsed; no rule separates it from the stream |
 | Time group | Centred, 13px, in the quiet time role (`--ink-time`, `#767676` light / `#9a9a9a` dark); a five-minute lull or the day's first span opens one, and the day's label carries that span's time |
-| Composer | Full-round pill, 50px tall, 1px `--control-line`; 36px ink send circle; at a 560px viewport and narrower the `+` sits inside the same 48px pill, with a 40px hit area around a 38px visible send circle and 16px text, and its placeholder asks the Bot (`Ask {name}`); a Group puts its `@` mention control inside the pill too |
+| Composer | Rounded capsule (`25px` corner, 50px tall on one line and bottom-aligned when multi-line), 1px `--control-line`; 36px ink send circle; supports clipboard paste and file drag-and-drop; at a 560px viewport and narrower the `+` sits inside the same 48px pill, with a 40px hit area around a 38px visible send circle and 16px text, and its placeholder asks the Bot (`Ask {name}`); a Group puts its `@` mention control inside the pill too |
 | In-chat card | Raised surface, 1px `--line`, 14px corner; 14px semibold titles on the Approval and Credential cards, 14px medium on the activity title. A Question Card takes the Bot bubble's measure, omits its heading when Question text is empty, and pads multi-line option buttons at least 8px 12px; Approval and Credential cards take the reading column |
 | Task card | The in-chat card shell at the reading column's width; its label column starts at 64px and grows to the label's text |
-| File card | 10px corner; preview, name, size, and download stay inside the Message bubble, with no answers |
+| File card | 10px corner; preview on a `--sidebar` well, name, size, and download; a file-only Message omits the bubble's grey padding so the card stands at its own width |
 
 ### Message Markdown
 
@@ -376,12 +376,12 @@ The reference's panel, dialog, and card values the client applies:
 
 | Part | Value |
 | --- | --- |
-| Computer panel | 320px beside the Chat; white surface; 1px `--line` column border; 10px inner rhythm |
-| Panel head | One 32px line: 13px medium tertiary title and a 13px medium Bot name beside its picture |
-| Screen frame | A clickable 16:10 box for a Computer with a screen that opens the Screen and collapses while the Screen is open. The compact status row uses the same sunken ground |
+| Computer panel | 320px collapsible panel beside the Chat; white surface; 1px `--line` column border; 16px section rhythm; Current work sits above Details, and long Workspace paths truncate to one line with a copy control |
+| Panel head | One 52px line aligned with the Chat header: 13px medium tertiary title and a 32px Close control |
+| Screen frame | A clickable horizontal Computer card with a 3:1 `--control-line` border and a 16:10 thumbnail for a Computer with a screen that opens the Screen and collapses while the Screen is open. The compact status row uses the sunken ground |
 | Screen card | The inline card on the reading column: the picture fills a frame of at most 60vh or 520px, and a 36px foot holds the gesture hint, Fit, zoom out, zoom in, and Full screen |
 | Screen room | One full-viewport surface over the Chat: a safe-area head with a 44px Back circle, then the picture between the head and a safe-area foot with 44px Fit and zoom controls |
-| Screen caption | Centred under the frame, 13px `--ink-4` |
+| Screen caption | Start-aligned under the frame with balanced wrapping, 13px `--ink-4` |
 | Panel section label | 13px medium `--ink-4` |
 | Panel row | 8px vertical padding; hairline rules; 13px label in `--ink-4` and 13px value in `--ink-2` |
 | Details head | 56px line: 32px Back, 42px picture, single-line truncating 16px semibold name, 13px sub line, and non-shrinking right actions |

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { dateTimeLabel, dayLabel, firstName, timeOfDay, tokenCount } from "./format";
+import { dateTimeLabel, dayLabel, firstName, plainPreview, timeOfDay, tokenCount } from "./format";
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -77,5 +77,14 @@ describe("dateTimeLabel", () => {
 
   it("does not invent a time for an invalid value", () => {
     expect(dateTimeLabel("not a date", "en-US")).toBe("");
+  });
+});
+
+describe("plainPreview", () => {
+  it("strips Markdown headings, emphasis, code, and links for single-line previews", () => {
+    expect(plainPreview("## 结论\n社区 (**Hacker News**) [原文](https://example.com) `ok`")).toBe(
+      "结论 社区 (Hacker News) 原文 ok",
+    );
+    expect(plainPreview("- [x] Done\n> Quoted line")).toBe("Done Quoted line");
   });
 });
