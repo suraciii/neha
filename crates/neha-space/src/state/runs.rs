@@ -1444,18 +1444,6 @@ impl State {
             .values()
             .filter(|run| {
                 run.bot == bot && keep(run) && self.resume_kind(run) == Some(ResumeKind::Denied)
-||||||| parent of c87a00b1 (fix(space): keep approval history and unattended doors closed)
-                self.latest_approval(run.id)
-                    .is_some_and(|approval| approval.decided == Some(false))
-=======
-                // Only the card the Run still waits on may end it: a denial
-                // that already resumed the Run leaves a later Question alone.
-                let Some(waiting) = run.approval else {
-                    return false;
-                };
-                self.latest_approval(run.id).is_some_and(|approval| {
-                    approval.approval == waiting && approval.decided == Some(false)
-                })
             })
             .min_by_key(|run| run.seq)
     }

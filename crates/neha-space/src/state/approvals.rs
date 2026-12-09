@@ -297,9 +297,10 @@ where
         }
     }
     if !allow
-        && state
-            .run(&data.run)
-            .is_some_and(|run| run.status == RunStatus::Running)
+        && matches!(
+            state.run(&data.run),
+            Lookup::Loaded(run) if run.status == RunStatus::Running
+        )
     {
         // The action never runs. Its resumed step reads this exact tool result
         // and records the call as skipped, so the Model continues without it.

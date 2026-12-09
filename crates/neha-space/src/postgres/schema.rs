@@ -921,6 +921,7 @@ async fn reset_stale_manifest_markers(
         stale.push("'7'");
         stale.push("'8'");
         stale.push("'9'");
+        stale.push("'10'");
     }
     if !message_cursors_present {
         for version in ["'4'", "'5'", "'6'", "'7'", "'8'", "'9'", "'10'"] {

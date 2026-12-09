@@ -23,7 +23,7 @@ use neha::time::Timestamp;
 use crate::model::Usage;
 use crate::standing;
 use crate::state::State;
-use crate::state::waits::{self, ExpirableWait, RunWaitState, WaitTransition};
+use crate::state::waits::{self, ExpirableWait, RunWaitState, WaitSlots, WaitTransition};
 
 const MAX_OCCURRENCE_INTERVALS: usize = 256;
 const MAX_STARTED_RUNS_PER_WORK: usize = 256;
@@ -801,22 +801,6 @@ impl WakeupState {
                     },
                 )?;
                 if run.wait.status() == RunStatus::Running {
-||||||| parent of c87a00b1 (fix(space): keep approval history and unattended doors closed)
-                run.approval = None;
-                if run.wait.status() == RunStatus::Running {
-                    run.status = RunStatus::Running;
-=======
-                run.approval = None;
-                let terminal = matches!(
-                    run.status,
-                    RunStatus::Succeeded | RunStatus::Failed | RunStatus::Cancelled
-                );
-                // An allow may revive a terminal Run; a denial never does,
-                // because it rejects one action that already ended with the
-                // Run. Otherwise both answers resume it: the Model continues
-                // without the denied action.
-                if data.allow || !terminal {
-                    run.status = RunStatus::Running;
                     self.revive_run(data.run)?;
                 } else {
                     self.cleanup_terminal_run(data.run);
