@@ -59,7 +59,7 @@ jobs:
         with:
           # Bump `release-profile-v*` when [profile.release] in Cargo.toml
           # changes. The job id keeps this family apart from CI's Windows check.
-          key: release-profile-v1
+          key: release-profile-v2
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install pnpm
@@ -310,7 +310,7 @@ jobs:
       - name: Restore Cargo cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          key: release-profile-v1
+          key: release-profile-v2
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install pnpm

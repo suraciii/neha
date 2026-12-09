@@ -99,6 +99,7 @@ def test_root_cargo_manifest_triggers_version_consumers() -> None:
         "platform",
         "desktop",
         "android",
+        "deploy",
     }
 
 

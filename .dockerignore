@@ -1,7 +1,11 @@
 target
 data
 **/node_modules
+**/__pycache__
+**/*.py[cod]
 apps/desktop/dist
+apps/android/android/.gradle
+apps/android/android/app/build
 ui/dist
 .git
 .agents

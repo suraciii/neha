@@ -37,6 +37,8 @@ services:
     build:
       context: ..
       dockerfile: deploy/space.Dockerfile
+      args:
+        CARGO_PROFILE: ${CARGO_PROFILE:-release-fast}
     restart: unless-stopped
     depends_on:
       init:
@@ -88,6 +90,8 @@ services:
       context: ..
       dockerfile: deploy/space.Dockerfile
       target: supervisor
+      args:
+        CARGO_PROFILE: ${CARGO_PROFILE:-release-fast}
     restart: unless-stopped
     depends_on:
       init:

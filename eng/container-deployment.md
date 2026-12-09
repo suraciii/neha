@@ -158,11 +158,12 @@ supervisor   no published port; internal + workers; Docker socket; data bind mou
 workers      created by the Supervisor, not fixed Compose services
 ```
 
-The images are built from one checkout:
+The images are built from one checkout and share a single `rust-build` stage with BuildKit Cargo cache mounts in `deploy/space.Dockerfile`:
 
-- `deploy/space.Dockerfile` (default `space` stage) builds the Rust binary and the browser client; the Space image runs as UID 10001.
+- `deploy/space.Dockerfile` (default `space` stage) packages the Rust binary and the browser client; the Space image runs as UID 10001.
 - `deploy/space.Dockerfile` (`--target supervisor`) packages only the `neha` binary (`neha supervisor --mode standalone`, backed by `neha-supervisor-docker`) without the browser client; it runs as `root` for Docker socket and Workspace management.
-- `deploy/worker.Dockerfile` builds the same Rust binary, the worker's shell tools, and the desktop programs a screen needs (`Xvnc`, `openbox`, `chromium`, CJK fonts); the worker image runs as UID 10001.
+- `deploy/space.Dockerfile` (`--target worker`) packages the same Rust binary, the worker's shell tools, and the desktop programs a screen needs (`Xvnc`, `openbox`, `chromium`, CJK fonts); the worker image runs as UID 10001.
+- `deploy/docker-bake.hcl` defines a `default` group (`space`, `supervisor`, `worker`) and a `k8s` group (`space`, `worker`, `supervisor-k8s`) so one BuildKit graph shares `rust-build`; local `:dev` tags default to `release-fast`, while direct `docker build` defaults to `release`.
 
 Images are built locally for the first deployment. Publishing them to a registry is a release step; the names in `deploy/.env.example` are local tags.
 

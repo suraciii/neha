@@ -3,10 +3,21 @@
 
 from pathlib import Path
 import re
+import tomllib
 import unittest
 
 
 ROOT = Path(__file__).resolve().parents[1]
+REPO_ROOT = ROOT.parent
+
+
+def cache_mounts(stage: str) -> dict[str, dict[str, str]]:
+    mounts: dict[str, dict[str, str]] = {}
+    for raw in re.findall(r"--mount=(\S+)", stage):
+        options = dict(entry.split("=", 1) for entry in raw.split(",") if "=" in entry)
+        if options.get("type") == "cache" and "target" in options:
+            mounts[options["target"]] = options
+    return mounts
 
 
 def service_block(compose: str, name: str) -> str:
@@ -59,9 +70,20 @@ class DeploymentLayoutTests(unittest.TestCase):
             single = (ROOT / relative).read_text(encoding="utf-8")
             self.assertIn('name: NEHA_MULTI_SPACE\n              value: "0"', single)
 
-    def test_python_supervisor_is_retired(self) -> None:
+    def test_retired_deploy_artifacts_are_absent(self) -> None:
         self.assertFalse((ROOT / "supervisor").exists())
-        text_suffixes = {".yaml", ".yml", ".Dockerfile", ".sh", ".py", ".md", ".env", ".example"}
+        self.assertFalse((ROOT / "worker.Dockerfile").exists())
+        text_suffixes = {
+            ".yaml",
+            ".yml",
+            ".Dockerfile",
+            ".hcl",
+            ".sh",
+            ".py",
+            ".md",
+            ".env",
+            ".example",
+        }
         for path in ROOT.rglob("*"):
             rel = path.relative_to(ROOT)
             if (
@@ -75,41 +97,108 @@ class DeploymentLayoutTests(unittest.TestCase):
             text = path.read_text(encoding="utf-8")
             self.assertNotIn("deploy/supervisor", text, path)
             self.assertNotIn("supervisor.py", text, path)
+            self.assertNotIn("worker.Dockerfile", text, path)
 
-    def test_space_dockerfile_defines_slim_supervisor_stage_and_keeps_space_default(self) -> None:
+    def test_space_dockerfile_shares_cached_rust_build_across_targets_and_keeps_space_default(self) -> None:
         dockerfile = (ROOT / "space.Dockerfile").read_text(encoding="utf-8")
         stages = re.split(r"(?m)^(?=FROM )", dockerfile)
         stage_blocks = [block for block in stages if block.startswith("FROM ")]
         stage_headers = [block.splitlines()[0] for block in stage_blocks]
-        self.assertEqual(len(stage_blocks), 4, stage_headers)
+        self.assertEqual(len(stage_blocks), 5, stage_headers)
         self.assertIn(" AS rust-build", stage_headers[0])
         self.assertEqual(stage_headers[1], "FROM debian:bookworm-slim AS supervisor")
-        self.assertIn(" AS ui-build", stage_headers[2])
-        self.assertEqual(stage_headers[3], "FROM debian:bookworm-slim AS space")
+        self.assertEqual(stage_headers[2], "FROM debian:bookworm-slim AS worker")
+        self.assertIn(" AS ui-build", stage_headers[3])
+        self.assertEqual(stage_headers[4], "FROM debian:bookworm-slim AS space")
+
+        cargo = tomllib.loads((REPO_ROOT / "Cargo.toml").read_text(encoding="utf-8"))
+        release_fast = cargo.get("profile", {}).get("release-fast")
+        self.assertIsInstance(release_fast, dict, "root Cargo.toml must define [profile.release-fast]")
+        self.assertEqual(release_fast.get("inherits"), "release")
+        self.assertIs(release_fast.get("lto"), False)
+
+        rust_stage = stage_blocks[0]
+        self.assertIn("ARG TARGETARCH", rust_stage)
+        self.assertIn("ARG CARGO_PROFILE=release", rust_stage)
+        self.assertIn("--features postgres", rust_stage)
+        self.assertNotIn("COPY apps", rust_stage)
+        expected_cargo_mounts = {
+            "/usr/local/cargo/registry": "neha-cargo-registry-${TARGETARCH}",
+            "/usr/local/cargo/git": "neha-cargo-git-${TARGETARCH}",
+            "/src/target": "neha-target-${TARGETARCH}",
+        }
+        rust_mounts = cache_mounts(rust_stage)
+        for target, mount_id in expected_cargo_mounts.items():
+            self.assertIn(target, rust_mounts)
+            self.assertEqual(rust_mounts[target].get("id"), mount_id)
+            self.assertEqual(rust_mounts[target].get("sharing"), "locked")
 
         supervisor_stage = stage_blocks[1]
-        self.assertIn(
-            "COPY --from=rust-build /src/target/release/neha /usr/local/bin/neha",
-            supervisor_stage,
-        )
+        self.assertIn("COPY --from=rust-build /out/neha /usr/local/bin/neha", supervisor_stage)
         self.assertIn("USER root", supervisor_stage)
         self.assertIn('ENTRYPOINT ["neha", "supervisor", "--mode", "standalone"]', supervisor_stage)
         self.assertNotIn("ui-build", supervisor_stage)
         self.assertNotIn("/app/ui", supervisor_stage)
 
-        space_stage = stage_blocks[3]
+        worker_stage = stage_blocks[2]
+        self.assertIn("COPY --from=rust-build /out/neha /usr/local/bin/neha", worker_stage)
+        self.assertIn("USER 10001:10001", worker_stage)
+        self.assertIn('ENTRYPOINT ["neha", "computer", "worker"]', worker_stage)
+        self.assertNotIn("ui-build", worker_stage)
+        self.assertGreater(
+            worker_stage.index("COPY --from=rust-build /out/neha /usr/local/bin/neha"),
+            worker_stage.index("UV_VERSION="),
+            "copying the Rust binary must stay after worker OS/uv layers",
+        )
+
+        ui_mounts = cache_mounts(stage_blocks[3])
+        self.assertIn("/pnpm/store", ui_mounts)
+        self.assertEqual(ui_mounts["/pnpm/store"].get("sharing"), "locked")
+
+        space_stage = stage_blocks[4]
+        self.assertIn("COPY --from=rust-build /out/neha /usr/local/bin/neha", space_stage)
         self.assertIn("USER 10001:10001", space_stage)
         self.assertIn('ENTRYPOINT ["neha", "serve", "--port", "7337", "--ui", "/app/ui"]', space_stage)
 
+        k8s_supervisor = (ROOT / "k8s" / "supervisor.Dockerfile").read_text(encoding="utf-8")
+        self.assertIn("ARG TARGETARCH", k8s_supervisor)
+        self.assertIn("ARG CARGO_PROFILE=release", k8s_supervisor)
+        k8s_mounts = cache_mounts(k8s_supervisor)
+        for target, mount_id in expected_cargo_mounts.items():
+            self.assertIn(target, k8s_mounts)
+            self.assertEqual(k8s_mounts[target].get("id"), mount_id)
+            self.assertEqual(k8s_mounts[target].get("sharing"), "locked")
+        self.assertIn(
+            "COPY --from=rust-build /out/neha-supervisor-k8s /usr/local/bin/neha-supervisor-k8s",
+            k8s_supervisor,
+        )
+
+        bake = (ROOT / "docker-bake.hcl").read_text(encoding="utf-8")
+        self.assertRegex(
+            bake,
+            r'variable "CARGO_PROFILE"\s*\{\s*default\s*=\s*"release-fast"\s*\}',
+        )
+        for expected in (
+            'targets = ["space", "supervisor", "worker"]',
+            'targets = ["space", "worker", "supervisor-k8s"]',
+            'dockerfile = "deploy/space.Dockerfile"',
+            'dockerfile = "deploy/k8s/supervisor.Dockerfile"',
+        ):
+            self.assertIn(expected, bake)
+
     def test_compose_supervisor_uses_rust_target_and_preserves_contract(self) -> None:
         compose = (ROOT / "compose.yml").read_text(encoding="utf-8")
+        space = service_block(compose, "space")
+        self.assertIn("CARGO_PROFILE: ${CARGO_PROFILE:-release-fast}", space)
         supervisor = service_block(compose, "supervisor")
         self.assertIn("image: neha-supervisor:dev", supervisor)
         self.assertIn(
             "    build:\n"
             "      context: ..\n"
             "      dockerfile: deploy/space.Dockerfile\n"
-            "      target: supervisor\n",
+            "      target: supervisor\n"
+            "      args:\n"
+            "        CARGO_PROFILE: ${CARGO_PROFILE:-release-fast}\n",
             supervisor,
         )
         self.assertNotIn("./supervisor", supervisor)
