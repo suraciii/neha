@@ -2,6 +2,7 @@
 
 use std::fmt;
 
+use neha::cluster::CLUSTER_LEASE_TTL_SECS;
 use sqlx::Connection as _;
 use sqlx::postgres::{PgConnection, PgPoolOptions};
 use uuid::Uuid;
@@ -367,11 +368,11 @@ async fn align_space_meta(
 }
 
 async fn old_active_nodes(connection: &mut PgConnection) -> Result<u64, PostgresError> {
-    let count: i64 = sqlx::query_scalar(
+    let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT COUNT(*) FROM cluster_nodes \
-         WHERE last_heartbeat >= now() - interval '15 seconds' \
+         WHERE last_heartbeat >= now() - interval '{CLUSTER_LEASE_TTL_SECS} seconds' \
          AND (app_version IS NULL OR app_version <> $1)",
-    )
+    )))
     .bind(schema_build_label())
     .fetch_one(&mut *connection)
     .await?;

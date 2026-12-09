@@ -6,13 +6,21 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+# Cross-process contracts the Cluster Gateway and Supervisors share. It stays
+# off for crates that only read the Record, so they never link a MAC.
+cluster = ["dep:hmac", "dep:sha2", "dep:subtle"]
+
 [dependencies]
 ts-rs.workspace = true
-jiff = { version = "1.0", default-features = false, features = ["std", "serde"] }
+jiff.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 thiserror.workspace = true
-uuid = { version = "1", features = ["serde", "v7"] }
+uuid = { workspace = true, features = ["serde", "v7"] }
+hmac = { workspace = true, optional = true }
+sha2 = { workspace = true, optional = true }
+subtle = { workspace = true, optional = true }
 
 [dev-dependencies]
 

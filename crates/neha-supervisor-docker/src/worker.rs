@@ -8,11 +8,12 @@
 
 use std::collections::BTreeMap;
 
+use neha::cluster::{PublicHostError, expected_workspace, valid_identifier};
 use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::config::{Resources, RuntimeMode, StorageBackend, is_docker_name};
-use crate::workspace::{host_bind_path, volume_subpath_for, workspace_for};
+use crate::workspace::{host_bind_path, volume_subpath_for};
 
 /// The positive marker every Local-mode container and volume carries.
 ///
@@ -169,18 +170,18 @@ pub fn plan_worker(
     request: &CreateWorker<'_>,
     target: &WorkerTarget,
 ) -> Result<WorkerPlan, WorkerError> {
-    if !identifier(request.computer) {
+    if !valid_identifier(request.computer) {
         return Err(WorkerError::bad("computer is not an identifier"));
     }
     if let Some(space_id) = request.space_id
-        && !identifier(space_id)
+        && !valid_identifier(space_id)
     {
         return Err(WorkerError::bad("space is not an identifier"));
     }
     if request.workspace.is_empty() {
         return Err(WorkerError::bad("workspace is required"));
     }
-    let expected = workspace_for(request.computer, request.space_id);
+    let expected = expected_workspace(request.computer, request.space_id);
     if request.workspace != expected {
         return Err(WorkerError::bad(match request.space_id {
             Some(_) => "workspace does not belong to the Space",
@@ -197,18 +198,12 @@ pub fn plan_worker(
         RuntimeMode::Standalone => request.public_host.unwrap_or(&target.worker_host),
         RuntimeMode::Local => &target.worker_host,
     };
-    let image = match request.image.map(str::trim) {
-        Some("") => {
-            return Err(WorkerError::bad("worker image is required when provided"));
+    let image = match request.image {
+        Some(image) => {
+            neha::cluster::validate_worker_image(Some(image))
+                .map_err(|error| WorkerError::bad(error.to_string()))?;
+            image.trim().to_owned()
         }
-        Some(image)
-            if image
-                .chars()
-                .any(|character| character.is_whitespace() || character.is_control()) =>
-        {
-            return Err(WorkerError::bad("worker image is not an image reference"));
-        }
-        Some(image) => image.to_owned(),
         None => target.image.clone(),
     };
     let (volume, binds, mounts) = match &target.storage {
@@ -447,33 +442,6 @@ pub fn space_volume_filters(space_id: &str) -> serde_json::Value {
     ]})
 }
 
-/// Whether a value is a canonical lowercase UUID.
-///
-/// The Supervisor accepts only the spelling the Space writes, so a newline or
-/// an uppercase variant can never become a different container label.
-#[must_use]
-pub fn identifier(value: &str) -> bool {
-    let bytes = value.as_bytes();
-    if bytes.len() != 36 {
-        return false;
-    }
-    for (index, byte) in bytes.iter().enumerate() {
-        match index {
-            8 | 13 | 18 | 23 => {
-                if *byte != b'-' {
-                    return false;
-                }
-            }
-            _ => {
-                if !byte.is_ascii_hexdigit() || byte.is_ascii_uppercase() {
-                    return false;
-                }
-            }
-        }
-    }
-    true
-}
-
 /// Validates a `public_host` value according to `specs/computer/design.md`.
 ///
 /// Rejects empty hosts, ASCII control or whitespace characters (including CRLF
@@ -486,77 +454,18 @@ pub fn validate_public_host(
     space_id: Option<&str>,
     public_base: Option<&str>,
 ) -> Result<(), WorkerError> {
-    if value.is_empty() {
-        return Err(WorkerError::bad("public host is required"));
-    }
-    if !value.is_ascii()
-        || value
-            .bytes()
-            .any(|byte| byte.is_ascii_control() || byte.is_ascii_whitespace())
-        || value.contains('/')
-        || value.contains('\\')
-        || value.contains('?')
-        || value.contains('#')
-        || value.contains('@')
-    {
-        return Err(WorkerError::bad("public host is not a host"));
-    }
-    let (hostname, port) = match value.split_once(':') {
-        Some((hostname, port)) => (hostname, Some(port)),
-        None => (value, None),
-    };
-    if let Some(port) = port
-        && (port.is_empty()
-            || !port.bytes().all(|byte| byte.is_ascii_digit())
-            || port.parse::<u16>().map_or(true, |number| number == 0))
-    {
-        return Err(WorkerError::bad("public host port is not valid"));
-    }
-    let hostname = hostname.to_ascii_lowercase();
-    if hostname.is_empty() {
-        return Err(WorkerError::bad("public host is required"));
-    }
-    if space_id.is_some() {
-        let base = public_base
-            .map(|domain| {
-                domain
-                    .split_once(':')
-                    .map_or(domain, |(host, _)| host)
-                    .to_ascii_lowercase()
-            })
-            .filter(|domain| !domain.is_empty());
-        // A SingleOrigin deployment serves the Space on the bare public base,
-        // which no single-label Space address rule can accept. A subdomain
-        // deployment serves `<address>.<public_base>`.
-        let address = match base {
-            Some(domain) if hostname == domain => None,
-            Some(domain) => {
-                let suffix = format!(".{domain}");
-                let Some(address) = hostname.strip_suffix(&suffix) else {
-                    return Err(WorkerError::bad("public host leaves the deployment domain"));
-                };
-                Some(address)
-            }
-            None => Some(hostname.as_str()),
-        };
-        if let Some(address) = address
-            && !valid_space_address(address)
-        {
-            return Err(WorkerError::bad("public host is not a Space address"));
+    match neha::cluster::validate_public_host(value, space_id, public_base) {
+        Ok(()) => Ok(()),
+        Err(PublicHostError::Required) => Err(WorkerError::bad("public host is required")),
+        Err(PublicHostError::NotAHost) => Err(WorkerError::bad("public host is not a host")),
+        Err(PublicHostError::InvalidPort) => Err(WorkerError::bad("public host port is not valid")),
+        Err(PublicHostError::LeavesDomain) => {
+            Err(WorkerError::bad("public host leaves the deployment domain"))
+        }
+        Err(PublicHostError::NotASpaceAddress) => {
+            Err(WorkerError::bad("public host is not a Space address"))
         }
     }
-    Ok(())
-}
-
-fn valid_space_address(value: &str) -> bool {
-    let bytes = value.as_bytes();
-    if bytes.is_empty() || bytes.len() > 48 || bytes.len() == 2 {
-        return false;
-    }
-    let is_edge = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit();
-    is_edge(bytes[0])
-        && is_edge(bytes[bytes.len() - 1])
-        && bytes.iter().all(|&byte| is_edge(byte) || byte == b'-')
 }
 
 #[cfg(test)]
@@ -830,11 +739,11 @@ mod tests {
 
     #[test]
     fn identifiers_are_canonical_lowercase_uuids() {
-        assert!(identifier(COMPUTER));
-        assert!(!identifier(&COMPUTER.to_uppercase()));
-        assert!(!identifier(&format!("{COMPUTER}\n")));
-        assert!(!identifier("01a22339d49172c496c4aa076e308e2e"));
-        assert!(!identifier(""));
+        assert!(valid_identifier(COMPUTER));
+        assert!(!valid_identifier(&COMPUTER.to_uppercase()));
+        assert!(!valid_identifier(&format!("{COMPUTER}\n")));
+        assert!(!valid_identifier("01a22339d49172c496c4aa076e308e2e"));
+        assert!(!valid_identifier(""));
     }
 
     #[test]
@@ -915,6 +824,40 @@ mod tests {
             assert!(
                 plan_worker(&req, &target).is_err(),
                 "{bad:?} must be refused"
+            );
+        }
+    }
+
+    #[test]
+    fn the_shared_fixture_states_the_public_host_contract() {
+        let fixture: Value = serde_json::from_str(neha::cluster::SUPERVISOR_CONTRACT_FIXTURE)
+            .expect("the Supervisor contract fixture is JSON");
+        for case in fixture["public_host"]
+            .as_array()
+            .expect("public_host cases")
+        {
+            let value = case["value"].as_str().expect("a case value");
+            let result = validate_public_host(
+                value,
+                case["space_id"].as_str(),
+                case["public_base"].as_str(),
+            );
+            let Some(error) = case.get("error").and_then(Value::as_str) else {
+                assert!(result.is_ok(), "{case}");
+                continue;
+            };
+            let message = match error {
+                "required" => "public host is required",
+                "not_a_host" => "public host is not a host",
+                "invalid_port" => "public host port is not valid",
+                "leaves_domain" => "public host leaves the deployment domain",
+                "not_a_space_address" => "public host is not a Space address",
+                other => panic!("unknown fixture error {other}"),
+            };
+            assert_eq!(
+                result.expect_err(&case.to_string()).to_string(),
+                message,
+                "{case}"
             );
         }
     }

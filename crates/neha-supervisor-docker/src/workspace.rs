@@ -12,9 +12,10 @@
 
 use std::path::Path;
 
+use neha::cluster::{expected_workspace, valid_identifier};
+
 use crate::config::is_absolute_posix_path;
 use crate::error::Error;
-use crate::worker::identifier;
 
 /// The non-root UID every Worker process runs as.
 pub const WORKER_UID: u32 = 10001;
@@ -25,10 +26,7 @@ pub const WORKER_GID: u32 = 10001;
 /// Returns the deployment-relative Workspace path for one Computer.
 #[must_use]
 pub fn workspace_for(computer: &str, space_id: Option<&str>) -> String {
-    match space_id {
-        Some(space_id) => format!("spaces/{space_id}/workspaces/{computer}"),
-        None => format!("workspaces/{computer}"),
-    }
+    expected_workspace(computer, space_id)
 }
 
 /// Validates a deployment-relative Workspace name and returns the relative
@@ -42,7 +40,7 @@ pub fn workspace_components(
         return Err(Error::BadRequest("workspace is required".to_owned()));
     }
     if let Some(space_id) = space_id {
-        if !identifier(space_id) {
+        if !valid_identifier(space_id) {
             return Err(Error::BadRequest("space is not an identifier".to_owned()));
         }
         let prefix = format!("spaces/{space_id}/workspaces/");
@@ -51,7 +49,7 @@ pub fn workspace_components(
                 "workspace does not belong to the Space".to_owned(),
             ));
         };
-        if !identifier(computer) {
+        if !valid_identifier(computer) {
             return Err(Error::BadRequest(
                 "workspace is not a Computer Workspace".to_owned(),
             ));
@@ -74,7 +72,7 @@ pub fn workspace_components(
                 "workspace is not a Computer Workspace".to_owned(),
             ));
         };
-        if !identifier(computer) {
+        if !valid_identifier(computer) {
             return Err(Error::BadRequest(
                 "workspace is not a Computer Workspace".to_owned(),
             ));
@@ -102,13 +100,13 @@ pub fn host_bind_path(
     computer: &str,
     space_id: Option<&str>,
 ) -> Result<String, Error> {
-    if !identifier(computer) {
+    if !valid_identifier(computer) {
         return Err(Error::BadRequest(
             "computer is not an identifier".to_owned(),
         ));
     }
     if let Some(space_id) = space_id
-        && !identifier(space_id)
+        && !valid_identifier(space_id)
     {
         return Err(Error::BadRequest("space is not an identifier".to_owned()));
     }
@@ -152,13 +150,13 @@ pub fn volume_subpath(
     space_id: Option<&str>,
     computer: &str,
 ) -> Result<String, Error> {
-    if !identifier(computer) {
+    if !valid_identifier(computer) {
         return Err(Error::BadRequest(
             "workspace is not a mountable volume subpath".to_owned(),
         ));
     }
     if let Some(space_id) = space_id
-        && !identifier(space_id)
+        && !valid_identifier(space_id)
     {
         return Err(Error::BadRequest(
             "workspace is not a mountable volume subpath".to_owned(),
@@ -249,7 +247,7 @@ pub fn remove_workspace(
 
 /// Removes every Workspace under `<spaces_dir>/<space_id>/workspaces`, if present.
 pub fn remove_space_workspaces(spaces_dir: &Path, space_id: &str) -> Result<(), Error> {
-    if !identifier(space_id) {
+    if !valid_identifier(space_id) {
         return Err(Error::BadRequest("space is not an identifier".to_owned()));
     }
     let parts = vec![space_id.to_owned(), "workspaces".to_owned()];

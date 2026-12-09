@@ -30,41 +30,40 @@ required-features = ["test-support", "postgres"]
 
 [dependencies]
 anyhow = "1"
-base64 = "0.23"
+base64.workspace = true
 clap = { version = "4", features = ["derive", "env"] }
 futures-util.workspace = true
-jiff = { version = "1.0", default-features = false, features = ["std", "serde"] }
-libc = "0.2"
+jiff.workspace = true
+libc.workspace = true
 neha = { path = "../neha" }
 neha-computer = { path = "../neha-computer" }
 neha-gateway = { path = "../neha-gateway", optional = true }
 neha-space = { path = "../neha-space" }
 neha-supervisor-docker = { path = "../neha-supervisor-docker" }
-rand = "0.10"
+rand.workspace = true
 reqwest = { workspace = true, features = ["json", "query", "rustls"] }
 rpassword = "7"
-rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs"] }
+rustls = { workspace = true, features = ["aws-lc-rs"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
-sha2 = "0.11"
-sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite"] }
-tempfile = "3"
+sha2.workspace = true
+tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "signal"] }
-tokio-tungstenite = { version = "0.30", features = ["rustls-tls-native-roots"] }
+tokio-tungstenite = { workspace = true, features = ["rustls-tls-native-roots"] }
 tracing.workspace = true
 tracing-subscriber.workspace = true
-json-subscriber.workspace = true
+json-subscriber = { version = "0.3.1", features = ["tracing-log", "tracing-opentelemetry-0-34"] }
 opentelemetry.workspace = true
 opentelemetry_sdk.workspace = true
 tracing-opentelemetry.workspace = true
 
 [dev-dependencies]
-axum = { version = "0.8", features = ["http1", "tokio"] }
-data-encoding = "2"
-hmac = "0.13"
-sha1 = "0.11"
-sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite", "postgres", "uuid"] }
-uuid = { version = "1", features = ["v4"] }
+axum = { workspace = true, features = ["http1", "tokio"] }
+data-encoding.workspace = true
+hmac.workspace = true
+sha1.workspace = true
+sqlx = { workspace = true, features = ["runtime-tokio", "sqlite", "postgres", "uuid"] }
+uuid = { workspace = true, features = ["v4"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 x11rb.workspace = true

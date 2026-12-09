@@ -30,6 +30,7 @@ use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::TokioExecutor;
 use hyper_util::rt::TokioIo;
 use hyper_util::rt::tokio::WithTokioIo;
+use neha::cluster::{GATEWAY_SIGNATURE_HEADER as SIGNATURE_HEADER, GatewaySignature};
 use neha::id::Id;
 use thiserror::Error;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -40,7 +41,6 @@ use tokio::time::Instant;
 use crate::config::{Config, forwarded_address, normalize_domain, trusted_peer};
 use crate::directory::{ClusterDirectory, ClusterSnapshot, DirectoryError, SpacePlacement};
 use crate::rendezvous;
-use crate::signature::{GatewaySignature, HEADER as SIGNATURE_HEADER};
 
 const OWNER_ADDR_HEADER: &str = "x-neha-owner-addr";
 const MAX_UNKNOWN_KEYS: usize = 4_096;
@@ -588,7 +588,7 @@ impl State {
             .unwrap_or_default();
         if !self
             .signature
-            .verifies(request.method(), &target, &host, supplied)
+            .verify(request.method().as_str(), &target, &host, supplied)
         {
             return StatusCode::FORBIDDEN.into_response();
         }
@@ -1039,7 +1039,7 @@ impl State {
             HeaderValue::from_str(&client_ip.to_string()).expect("an IP address is a header value"),
         );
         headers.insert("x-forwarded-proto", HeaderValue::from_static(proto));
-        let signature = self.signature.sign(&head.method, &target, &host);
+        let signature = self.signature.sign(head.method.as_str(), &target, &host);
         headers.insert(
             SIGNATURE_HEADER,
             HeaderValue::from_str(&signature).expect("a signature is a header value"),
@@ -1830,5 +1830,33 @@ mod tests {
         );
         shared.gate.upstream_continued.store(true, Ordering::SeqCst);
         assert!(!shared.can_retry_after_421());
+    }
+
+    #[test]
+    fn gateway_signatures_use_the_shared_wire_format() {
+        let signer = neha::cluster::GatewaySignature::with_clock(b"gateway secret".to_vec(), 1_000);
+        let target = "/internal/spaces/01890a5d-ac96-774b-bcce-b302099a8057/wake?x=1";
+        let host = "neha-gateway.neha-system.svc.cluster.local:7337";
+        let signed = signer.sign("POST", target, host);
+        let (timestamp, signature) = signed.split_once(',').unwrap();
+        assert_eq!(timestamp, "t=1000");
+        let signature = signature.strip_prefix("v=").unwrap();
+        assert_eq!(signature.len(), 64);
+        assert!(
+            signature
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        );
+
+        assert!(signer.verify("POST", target, host, &signed));
+        assert!(!signer.verify("GET", target, host, &signed));
+        assert!(!signer.verify("POST", "/changed", host, &signed));
+        assert!(!signer.verify("POST", target, "other.example", &signed));
+        for forged in ["", "t=1000", "t=1000,v=", "t=1000,v=00", "x=1000,v=00"] {
+            assert!(
+                !signer.verify("POST", target, host, forged),
+                "{forged:?} is not a signature"
+            );
+        }
     }
 }

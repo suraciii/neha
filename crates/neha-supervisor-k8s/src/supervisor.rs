@@ -45,6 +45,7 @@ use kube::api::{
     PropagationPolicy, ResourceExt,
 };
 use kube::{Client, Resource};
+use neha::cluster::{CreateWorkerRequest, CreateWorkerResponse, ResetState, ResetStatusResponse};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -52,7 +53,6 @@ use tokio::sync::OwnedMutexGuard;
 
 use crate::config::{APISERVER_REQUEST_TIMEOUT_SECS, Config, INTENT_WINDOW_MARGIN_SECS};
 use crate::error::Error;
-use crate::protocol::{CreateWorkerRequest, CreateWorkerResponse, ResetState, ResetStatusResponse};
 
 const EPOCH_ANNOTATION: &str = "neha.epoch";
 const IMAGE_ANNOTATION: &str = "neha.image";

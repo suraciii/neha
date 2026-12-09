@@ -615,18 +615,18 @@ async fn a_containerized_space_refuses_a_recorded_stdio_launch() {
     )
     .await
     .expect_err("a containerized Space cannot launch stdio");
-    assert_eq!(error, crate::hosting::STDIO_REFUSAL);
+    assert_eq!(error, crate::mcp::STDIO_REFUSAL);
 
     let context = space.context();
     let row = super::super::mcp_view(&context, view, admin.id)
         .await
         .unwrap();
     assert_eq!(row["connected"], json!(false));
-    assert_eq!(row["reason"], json!(crate::hosting::STDIO_REFUSAL));
+    assert_eq!(row["reason"], json!(crate::mcp::STDIO_REFUSAL));
     let tools = super::super::mcp_tools(&context, &admin, server)
         .await
         .unwrap();
-    assert_eq!(tools.result["reason"], json!(crate::hosting::STDIO_REFUSAL));
+    assert_eq!(tools.result["reason"], json!(crate::mcp::STDIO_REFUSAL));
 }
 
 #[tokio::test]

@@ -1913,7 +1913,7 @@ async function startLocalComputer(controller, origin, cookie, signal) {
     // still use the canonical `localOrigin`.
     const ticket = await requestTicket(localListening ?? origin, cookie, signal);
     if (signal.aborted) return;
-    const file = await writeTicketFile(origin, origin, ticket);
+    const file = await writeTicketFile(origin, ticket);
     if (!(await runPairing(controller, origin, file, signal))) {
       if (!signal.aborted) log("the Local Computer could not pair; Chat is still available");
       return;

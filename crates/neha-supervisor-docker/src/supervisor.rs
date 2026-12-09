@@ -11,6 +11,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
+use neha::cluster::valid_identifier;
 use serde_json::Value;
 use tokio::sync::{
     Mutex as AsyncMutex, OwnedMutexGuard, OwnedRwLockReadGuard, OwnedRwLockWriteGuard,
@@ -22,7 +23,7 @@ use crate::config::{Resources, RuntimeMode, StorageBackend};
 use crate::docker::{Docker, DockerRequest, ImageReference, encode_component, encode_query};
 use crate::error::Error;
 use crate::worker::{
-    CreateWorker, LOCAL_OWNER_LABEL, LOCAL_OWNER_VALUE, WorkerTarget, container_name, identifier,
+    CreateWorker, LOCAL_OWNER_LABEL, LOCAL_OWNER_VALUE, WorkerTarget, container_name,
     local_worker_filters, owner_labels, owns_volume, plan_worker, reset_container_config,
     space_volume_filters, space_worker_filters, volume_name,
 };
@@ -542,7 +543,7 @@ impl Supervisor {
 
     /// Removes every Worker of one Space, keeping or clearing their Workspaces.
     pub async fn delete_space_workers(&self, space_id: &str, keep_data: bool) -> Result<(), Error> {
-        if !identifier(space_id) {
+        if !valid_identifier(space_id) {
             return Err(Error::BadRequest("space is not an identifier".to_owned()));
         }
         let _space = self.locks.space_exclusive(space_id)?;

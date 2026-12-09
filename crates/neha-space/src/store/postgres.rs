@@ -10,6 +10,7 @@ use std::sync::atomic::AtomicU32;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use futures_util::future::BoxFuture;
+use neha::cluster::CLUSTER_LEASE_TTL_SECS;
 use neha::event::EventClass;
 use neha::id::Id;
 use neha::record::{Author, Event, EventDataError, EventDraft, EventKind, PageAccess};
@@ -2136,10 +2137,10 @@ pub(crate) async fn purge(pool: &PgPool, space_id: Id) -> Result<(), StoreError>
     if let Some(row) = lease {
         let owner: Option<uuid::Uuid> = row.try_get("owner_pod_id")?;
         if let Some(owner) = owner {
-            let live: Option<bool> = sqlx::query_scalar(
-                "SELECT last_heartbeat >= now() - interval '15 seconds' \
+            let live: Option<bool> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                "SELECT last_heartbeat >= now() - interval '{CLUSTER_LEASE_TTL_SECS} seconds' \
                  FROM cluster_nodes WHERE pod_id = $1",
-            )
+            )))
             .bind(owner)
             .fetch_optional(&mut *transaction)
             .await?;

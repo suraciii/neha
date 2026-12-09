@@ -3,6 +3,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use neha::cluster::CLUSTER_LEASE_TTL_SECS;
 use neha::id::Id;
 use sqlx::postgres::{PgConnection, PgPool};
 use uuid::Uuid;
@@ -45,22 +46,24 @@ impl SpaceLease {
         let mut transaction = control_pool.begin().await?;
         let fencing_token: Option<i64> = space_query_scalar(
             space_id,
-            "INSERT INTO space_leases \
-             (owner_id, owner_pod_id, fencing_token, heartbeat_at, draining) \
-             VALUES (?, ?, 1, now(), false) \
-             ON CONFLICT(space_id) DO UPDATE SET \
-                owner_id = excluded.owner_id, owner_pod_id = excluded.owner_pod_id, \
-                fencing_token = space_leases.fencing_token + 1, \
-                heartbeat_at = now(), draining = false \
-             WHERE (space_leases.owner_pod_id IS NULL \
-                    AND (space_leases.owner_id IS NULL \
-                         OR space_leases.heartbeat_at < now() - interval '15 seconds')) \
-                 OR (space_leases.owner_pod_id IS NOT NULL AND NOT EXISTS ( \
-                   SELECT 1 FROM cluster_nodes owner \
-                  WHERE owner.pod_id = space_leases.owner_pod_id \
-                    AND owner.last_heartbeat >= now() - interval '15 seconds' \
-                 )) \
-             RETURNING fencing_token",
+            &format!(
+                "INSERT INTO space_leases \
+                 (owner_id, owner_pod_id, fencing_token, heartbeat_at, draining) \
+                 VALUES (?, ?, 1, now(), false) \
+                 ON CONFLICT(space_id) DO UPDATE SET \
+                    owner_id = excluded.owner_id, owner_pod_id = excluded.owner_pod_id, \
+                    fencing_token = space_leases.fencing_token + 1, \
+                    heartbeat_at = now(), draining = false \
+                 WHERE (space_leases.owner_pod_id IS NULL \
+                        AND (space_leases.owner_id IS NULL \
+                             OR space_leases.heartbeat_at < now() - interval '{CLUSTER_LEASE_TTL_SECS} seconds')) \
+                     OR (space_leases.owner_pod_id IS NOT NULL AND NOT EXISTS ( \
+                       SELECT 1 FROM cluster_nodes owner \
+                      WHERE owner.pod_id = space_leases.owner_pod_id \
+                        AND owner.last_heartbeat >= now() - interval '{CLUSTER_LEASE_TTL_SECS} seconds' \
+                     )) \
+                 RETURNING fencing_token",
+            ),
         )
         .bind(owner_id)
         .bind(owner_pod_id)

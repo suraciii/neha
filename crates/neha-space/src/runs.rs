@@ -2430,8 +2430,10 @@ async fn enqueue_delivery(deps: &RunDeps, bot: Id, child: &RunView) -> Result<()
     };
     let data = serde_json::to_value(data).map_err(|error| ApiError::internal(error.to_string()))?;
     let draft = EventDraft::new(EventKind::RunQueued, Author::Bot(bot), data).acting(child.acting);
-    let appended = deps
-        .store
+    // The projected store applies a new append to Hot State and publishes it.
+    // Re-applying here would run the RunQueued rule twice and fail the whole
+    // delivery, losing the wake-up for the parent Run.
+    deps.store
         .append(AppendRequest::new(
             Id::new(),
             format!("subagent.delivery:{run}"),
@@ -2439,11 +2441,6 @@ async fn enqueue_delivery(deps: &RunDeps, bot: Id, child: &RunView) -> Result<()
         ))
         .await
         .map_err(|error| ApiError::internal(error.to_string()))?;
-    if !appended.existing {
-        crate::commit::apply(&deps.state, &appended.events)
-            .map_err(|error| ApiError::internal(error.to_string()))?;
-        deps.plane.publish(&appended.events);
-    }
     deps.runs.wake_main(deps, bot);
     deps.runs.wake_queued_subagents(deps, bot, None);
     Ok(())

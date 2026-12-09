@@ -946,8 +946,7 @@ pub(crate) fn path_parent(path: &str) -> String {
 /// the one action and offers no Always allow, matching the fail-closed rule a
 /// lasting rule derivation uses.
 pub(crate) fn persistable_grant_for(folder: &str, style: PathStyle) -> bool {
-    neha::folder::normalize_recorded_for(folder, style)
-        .is_ok_and(|normalized| normalized == folder && !style.is_drive_root(&normalized))
+    neha::folder::normalize_recorded_for(folder, style).is_ok_and(|normalized| normalized == folder)
 }
 
 #[cfg(test)]

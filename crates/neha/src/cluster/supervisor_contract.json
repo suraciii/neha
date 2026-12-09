@@ -1,0 +1,200 @@
+{
+  "create_worker": [
+    {
+      "name": "a local-space worker",
+      "request": {
+        "computer": "01a22339-d491-72c4-96c4-aa076e308e2e",
+        "workspace": "workspaces/01a22339-d491-72c4-96c4-aa076e308e2e",
+        "token": "computer-token"
+      },
+      "valid": true
+    },
+    {
+      "name": "a hosted worker with its public host",
+      "request": {
+        "computer": "01a22339-d491-72c4-96c4-aa076e308e2e",
+        "workspace": "spaces/01890a5d-ac96-774b-bcce-b302099a8057/workspaces/01a22339-d491-72c4-96c4-aa076e308e2e",
+        "space_id": "01890a5d-ac96-774b-bcce-b302099a8057",
+        "public_host": "work.neha.test:443",
+        "token": "computer-token",
+        "image": "ghcr.io/example/neha-worker:2026.12.1"
+      },
+      "valid": true,
+      "public_base": "neha.test"
+    },
+    {
+      "name": "a request with an unknown future field",
+      "request": {
+        "computer": "01a22339-d491-72c4-96c4-aa076e308e2e",
+        "workspace": "workspaces/01a22339-d491-72c4-96c4-aa076e308e2e",
+        "token": "computer-token",
+        "future_field": {
+          "added_by": "a newer Space"
+        }
+      },
+      "valid": true
+    },
+    {
+      "name": "a computer that is not an identifier",
+      "request": {
+        "computer": "nope",
+        "workspace": "workspaces/nope",
+        "token": "computer-token"
+      },
+      "valid": false
+    },
+    {
+      "name": "a Space that is not an identifier",
+      "request": {
+        "computer": "01a22339-d491-72c4-96c4-aa076e308e2e",
+        "workspace": "spaces/not-a-space/workspaces/01a22339-d491-72c4-96c4-aa076e308e2e",
+        "space_id": "not-a-space",
+        "token": "computer-token"
+      },
+      "valid": false
+    },
+    {
+      "name": "a Workspace that names another Computer",
+      "request": {
+        "computer": "01a22339-d491-72c4-96c4-aa076e308e2e",
+        "workspace": "workspaces/01890a5d-ac96-774b-bcce-b302099a8057",
+        "token": "computer-token"
+      },
+      "valid": false
+    },
+    {
+      "name": "an empty token",
+      "request": {
+        "computer": "01a22339-d491-72c4-96c4-aa076e308e2e",
+        "workspace": "workspaces/01a22339-d491-72c4-96c4-aa076e308e2e",
+        "token": ""
+      },
+      "valid": false
+    },
+    {
+      "name": "an empty image",
+      "request": {
+        "computer": "01a22339-d491-72c4-96c4-aa076e308e2e",
+        "workspace": "workspaces/01a22339-d491-72c4-96c4-aa076e308e2e",
+        "token": "computer-token",
+        "image": "  "
+      },
+      "valid": false
+    },
+    {
+      "name": "an image with whitespace",
+      "request": {
+        "computer": "01a22339-d491-72c4-96c4-aa076e308e2e",
+        "workspace": "workspaces/01a22339-d491-72c4-96c4-aa076e308e2e",
+        "token": "computer-token",
+        "image": "ghcr.io/example/neha worker"
+      },
+      "valid": false
+    },
+    {
+      "name": "a public host with CRLF",
+      "request": {
+        "computer": "01a22339-d491-72c4-96c4-aa076e308e2e",
+        "workspace": "workspaces/01a22339-d491-72c4-96c4-aa076e308e2e",
+        "public_host": "host\r\nInjected: yes",
+        "token": "computer-token"
+      },
+      "valid": false
+    },
+    {
+      "name": "a public host outside the deployment domain",
+      "request": {
+        "computer": "01a22339-d491-72c4-96c4-aa076e308e2e",
+        "workspace": "spaces/01890a5d-ac96-774b-bcce-b302099a8057/workspaces/01a22339-d491-72c4-96c4-aa076e308e2e",
+        "space_id": "01890a5d-ac96-774b-bcce-b302099a8057",
+        "public_host": "evil.example",
+        "token": "computer-token"
+      },
+      "valid": false,
+      "public_base": "neha.test"
+    }
+  ],
+  "public_host": [
+    {
+      "value": "neha.test",
+      "space_id": "space",
+      "public_base": "neha.test"
+    },
+    {
+      "value": "work.neha.test:443",
+      "space_id": "space",
+      "public_base": "neha.test:443"
+    },
+    {
+      "value": "neha.test:443",
+      "space_id": "space",
+      "public_base": "neha.test:443"
+    },
+    {
+      "value": "ab.neha.test",
+      "space_id": "space",
+      "public_base": "neha.test",
+      "error": "not_a_space_address"
+    },
+    {
+      "value": "neha.test.evil",
+      "space_id": "space",
+      "public_base": "neha.test",
+      "error": "leaves_domain"
+    },
+    {
+      "value": "evil.example",
+      "space_id": "space",
+      "public_base": "neha.test",
+      "error": "leaves_domain"
+    },
+    {
+      "value": "odd_host",
+      "public_base": "neha.test"
+    },
+    {
+      "value": "",
+      "error": "required"
+    },
+    {
+      "value": "host:0",
+      "error": "invalid_port"
+    },
+    {
+      "value": "host:65536",
+      "error": "invalid_port"
+    },
+    {
+      "value": "host:80x",
+      "error": "invalid_port"
+    },
+    {
+      "value": "host\r\nInjected: yes",
+      "error": "not_a_host"
+    },
+    {
+      "value": "hôte.example",
+      "error": "not_a_host"
+    },
+    {
+      "value": "host/path",
+      "error": "not_a_host"
+    },
+    {
+      "value": "user@host",
+      "error": "not_a_host"
+    },
+    {
+      "value": "host?x",
+      "error": "not_a_host"
+    },
+    {
+      "value": "host#x",
+      "error": "not_a_host"
+    },
+    {
+      "value": "host\\path",
+      "error": "not_a_host"
+    }
+  ]
+}

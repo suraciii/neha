@@ -3,7 +3,7 @@
 //! This database is the hosting layer's authority. A Space never reads it; it
 //! learns only the narrow facts a delegated session needs.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::ops::Deref;
 use std::path::Path;
 use std::sync::Arc;
@@ -17,6 +17,8 @@ use neha::id::Id;
 use neha::seq::Seq;
 use serde::Serialize;
 use sha2::Sha256;
+use sqlx::sqlite::SqliteConnectOptions;
+use sqlx::{Connection as _, Row as _, SqliteConnection};
 use thiserror::Error;
 
 #[cfg(feature = "postgres")]
@@ -71,6 +73,78 @@ pub const DATABASE_FILE: &str = "host.db";
 
 /// The schema version this build writes.
 pub const SCHEMA_VERSION: i64 = 12;
+
+/// The Host tables whose rows can authenticate a Client or Worker.
+///
+/// A restore keeps Accounts and the credentials that belong to them (password,
+/// passkeys, Authenticators), but a Session, one-use code, handoff, invitation,
+/// operator token, or in-flight device login issued before the backup must not
+/// survive it.
+const RESTORED_CREDENTIAL_TABLES: [&str; 8] = [
+    "sessions",
+    "space_sessions",
+    "handoffs",
+    "operator_tokens",
+    "email_codes",
+    "account_invitations",
+    "space_invitations",
+    "device_logins",
+];
+
+/// Refuses a restored Host database written by a newer build.
+pub async fn reject_restored_host_schema(root: &Path) -> Result<(), HostError> {
+    let mut connection = SqliteConnection::connect_with(
+        &SqliteConnectOptions::new()
+            .filename(root.join("host").join(DATABASE_FILE))
+            .read_only(true),
+    )
+    .await?;
+    let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+        .fetch_one(&mut connection)
+        .await?;
+    connection.close().await?;
+    if version > SCHEMA_VERSION {
+        return Err(HostError::Invalid(
+            "the restored Host database is newer than this build".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+/// Clears every Host credential a backup may carry across a restore.
+///
+/// The caller owns the restored tree and keeps the deployment stopped. A table
+/// a backup from an older schema does not have is skipped, so the same restore
+/// command keeps working across schema versions.
+pub async fn invalidate_restored_host_credentials(root: &Path) -> Result<(), HostError> {
+    reject_restored_host_schema(root).await?;
+    let options = SqliteConnectOptions::new()
+        .filename(root.join("host").join(DATABASE_FILE))
+        .create_if_missing(false)
+        .busy_timeout(Duration::from_secs(5));
+    let mut connection = SqliteConnection::connect_with(&options).await?;
+    let rows = sqlx::query("SELECT name FROM sqlite_master WHERE type = 'table'")
+        .fetch_all(&mut connection)
+        .await?;
+    let existing: BTreeSet<String> = rows
+        .into_iter()
+        .map(|row| row.get::<String, _>("name"))
+        .collect();
+    let mut transaction = connection.begin().await?;
+    for table in RESTORED_CREDENTIAL_TABLES {
+        if existing.contains(table) {
+            sqlx::query(sqlx::AssertSqlSafe(format!("DELETE FROM {table}")))
+                .execute(&mut *transaction)
+                .await?;
+        }
+    }
+    transaction.commit().await?;
+    sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
+        .execute(&mut connection)
+        .await?;
+    connection.close().await?;
+    Ok(())
+}
 
 /// Returns the Host schema version this process presents during a PostgreSQL
 /// mixed-version rollout.

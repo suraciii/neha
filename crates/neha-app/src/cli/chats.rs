@@ -551,27 +551,13 @@ fn checked_cwd(path: &std::path::Path) -> Result<Option<String>> {
     } else {
         raw.as_str()
     };
-    neha::folder::normalize_folder_for(trimmed, style).map_err(|error| match error {
-            neha::folder::FolderError::Empty => anyhow!("a working directory cannot be empty"),
-            neha::folder::FolderError::Relative => {
-                anyhow!("a working directory must be an absolute path: {trimmed}")
-            }
-            neha::folder::FolderError::ParentDir => {
-                anyhow!("a working directory cannot contain `..`: {trimmed}")
-            }
-            neha::folder::FolderError::Nul => {
-                anyhow!("a working directory cannot contain NUL: {trimmed}")
-            }
-            neha::folder::FolderError::Unsupported => anyhow!(
-                "a working directory must use a drive-letter absolute path, not a UNC or device path: {trimmed}"
-            ),
-            neha::folder::FolderError::InvalidComponent => anyhow!(
-                "a working directory component cannot end in a space or dot: {trimmed}"
-            ),
-            neha::folder::FolderError::DriveRoot => {
-                anyhow!("a working directory cannot be a drive root: {trimmed}")
-            }
-        })?;
+    neha::folder::normalize_folder_for(trimmed, style).map_err(|error| {
+        if error == neha::folder::FolderError::Empty {
+            anyhow!("a working directory {}", error.reason())
+        } else {
+            anyhow!("a working directory {}: {trimmed}", error.reason())
+        }
+    })?;
     Ok(Some(raw))
 }
 
@@ -1658,5 +1644,18 @@ impl Progress {
                 self.actions.insert(id, status.to_owned());
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::checked_cwd;
+
+    #[test]
+    fn a_windows_drive_root_is_not_a_working_directory() {
+        let error = checked_cwd(std::path::Path::new(r"C:\"))
+            .unwrap_err()
+            .to_string();
+        assert_eq!(error, r"a working directory cannot be a drive root: C:\");
     }
 }

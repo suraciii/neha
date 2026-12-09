@@ -19,12 +19,12 @@ use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::any;
 use futures_util::{SinkExt as _, StreamExt as _};
+use neha::cluster::valid_identifier;
 use tokio_tungstenite::tungstenite::Message as UpstreamMessage;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 
 use crate::docker::{loopback_address, split_authority};
-use crate::worker::identifier;
 
 /// The value of the `Via` header the bridge stamps on every request.
 pub const VIA: &str = "1.1 neha-local-supervisor";
@@ -219,14 +219,14 @@ fn classify(method: &Method, path: &str) -> Result<Access, ()> {
             }
         }
         ["api", "chats", chat, "files"] => {
-            if method == Method::POST && identifier(chat) {
+            if method == Method::POST && valid_identifier(chat) {
                 Ok(Access::Http)
             } else {
                 Err(())
             }
         }
         ["api", "files", id] => {
-            if method == Method::GET && identifier(id) {
+            if method == Method::GET && valid_identifier(id) {
                 Ok(Access::Http)
             } else {
                 Err(())
@@ -240,7 +240,7 @@ fn classify(method: &Method, path: &str) -> Result<Access, ()> {
             }
         }
         ["api", "bot", "pages", page] => {
-            if method == Method::POST && identifier(page) {
+            if method == Method::POST && valid_identifier(page) {
                 Ok(Access::Http)
             } else {
                 Err(())
@@ -261,7 +261,7 @@ fn classify(method: &Method, path: &str) -> Result<Access, ()> {
             }
         }
         ["api", "bot", "files", id] => {
-            if method == Method::GET && identifier(id) {
+            if method == Method::GET && valid_identifier(id) {
                 Ok(Access::Http)
             } else {
                 Err(())
