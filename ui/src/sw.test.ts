@@ -4,7 +4,7 @@ import { runInNewContext } from "node:vm";
 
 import { describe, expect, it, vi } from "vitest";
 
-const SHELL = "neha-shell-v7";
+const SHELL = "neha-shell-v8";
 const SHELL_HTML =
   '<!doctype html><meta name="neha-client" content="space"><div id="root"></div><script src="/assets/app.js"></script>';
 const LAST_GOOD = "<!doctype html><p>last good shell</p>";
@@ -66,6 +66,7 @@ function fakeWorker(
   };
   const fetchMock = vi.fn(fetchImpl);
   const showNotification = vi.fn(async () => undefined);
+  const unregister = vi.fn(async () => true);
   const focus = vi.fn(async () => undefined);
   const navigate = vi.fn(async () => null);
   const openWindow = vi.fn(async () => null);
@@ -77,7 +78,7 @@ function fakeWorker(
   const self = {
     addEventListener: (type: string, handler: Handler) => handlers.set(type, handler),
     skipWaiting: async () => undefined,
-    registration: { showNotification },
+    registration: { showNotification, unregister },
     clients,
     location: { origin: "https://space.example.com" },
   };
@@ -100,6 +101,7 @@ function fakeWorker(
     fetchMock,
     clients,
     showNotification,
+    unregister,
     focus,
     navigate,
     openWindow,
@@ -202,7 +204,7 @@ describe("the installed shell worker", () => {
     );
     await seed(worker);
 
-    const response = await navigate(worker.handlers, "/invite");
+    const response = await navigate(worker.handlers, "/chats");
     expect(await response.text()).toBe(LAST_GOOD);
     expect(await (await worker.cacheFor(SHELL).match("/"))!.text()).toBe(LAST_GOOD);
   });
@@ -244,7 +246,7 @@ describe("the installed shell worker", () => {
     const worker = fakeWorker(() => new Promise<Response>(() => undefined));
     await seed(worker);
 
-    const response = await navigate(worker.handlers, "/invite");
+    const response = await navigate(worker.handlers, "/chats");
     expect(await response.text()).toBe(LAST_GOOD);
     // The navigation must not wait for an entry asset to complete the refresh.
     expect(worker.fetchMock).toHaveBeenCalled();
@@ -617,5 +619,77 @@ describe("the installed shell worker", () => {
     await activated;
 
     expect(await worker.cacheApi.keys()).toEqual([SHELL]);
+  });
+
+  it("clears stale Space shells and unregisters when the origin becomes a multi-Space Host root", async () => {
+    const oldCache = "neha-shell-v7";
+    const hostRoot =
+      '<!doctype html><html class="host-page"><div id="root"></div><script type="module" src="/assets/host-123.js"></script></html>';
+    const worker = fakeWorker(async (input) => {
+      if (input === "/") {
+        return new Response(hostRoot, {
+          status: 200,
+          headers: { "content-type": "text/html" },
+        });
+      }
+      return new Response("ok");
+    });
+    await worker
+      .cacheFor(oldCache)
+      .put("/", new Response(LAST_GOOD, { status: 200, headers: { "content-type": "text/html" } }));
+
+    let installed: Promise<unknown> | undefined;
+    worker.handlers.get("install")?.({
+      waitUntil: (promise) => {
+        installed = promise;
+      },
+    });
+    await installed;
+    expect(await worker.cacheFor(oldCache).match("/")).toBeUndefined();
+
+    let activated: Promise<unknown> | undefined;
+    worker.handlers.get("activate")?.({
+      waitUntil: (promise) => {
+        activated = promise;
+      },
+    });
+    await activated;
+    expect(worker.unregister).toHaveBeenCalledOnce();
+  });
+
+  it("retires an active Space worker on `/` refresh when the same build switches to multi-Space Host root", async () => {
+    const hostRoot =
+      '<!doctype html><html class="host-page"><div id="root"></div><script type="module" src="/assets/host-123.js"></script></html>';
+    const worker = fakeWorker(
+      async () =>
+        new Response(hostRoot, {
+          status: 200,
+          headers: { "content-type": "text/html" },
+        }),
+    );
+    await seed(worker);
+
+    const background: Promise<unknown>[] = [];
+    let answered: Promise<Response> | undefined;
+    worker.handlers.get("fetch")?.({
+      request: {
+        method: "GET",
+        url: "https://space.example.com/",
+        mode: "navigate",
+        headers: new Headers(),
+      },
+      respondWith: (promise) => {
+        answered = promise;
+      },
+      waitUntil: (promise) => {
+        background.push(promise);
+      },
+    });
+    if (!answered) throw new Error("the worker did not answer the navigation");
+    await answered;
+    await Promise.all(background);
+
+    expect(await worker.cacheFor(SHELL).match("/")).toBeUndefined();
+    expect(worker.unregister).toHaveBeenCalledOnce();
   });
 });

@@ -12,6 +12,9 @@ class DeploymentLayoutTests(unittest.TestCase):
     def test_compose_defaults_to_one_origin_and_one_caddyfile(self) -> None:
         compose = (ROOT / "compose.yml").read_text(encoding="utf-8")
         self.assertIn("NEHA_MULTI_SPACE: ${NEHA_MULTI_SPACE:-0}", compose)
+        self.assertIn("NEHA_REGISTRATION_MODE: ${NEHA_REGISTRATION_MODE:-invite_only}", compose)
+        self.assertIn("NEHA_DEFAULT_SPACE_QUOTA: ${NEHA_DEFAULT_SPACE_QUOTA:-1}", compose)
+        self.assertIn("NEHA_ALLOW_PRIVATE_ENDPOINTS: ${NEHA_ALLOW_PRIVATE_ENDPOINTS:-}", compose)
         self.assertIn("${NEHA_CADDYFILE:-./Caddyfile}", compose)
         self.assertNotIn("NEHA_MASTER_KEY", compose)
         single = (ROOT / "Caddyfile").read_text(encoding="utf-8")

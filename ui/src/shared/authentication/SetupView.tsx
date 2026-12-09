@@ -56,7 +56,7 @@ export default function SetupView(props: SetupViewProps) {
           {t("auth.setup.missingToken")}
         </p>
       </Show>
-      <Show when={props.config?.ux_mode === "multi"}>
+      <Show when={props.config?.ux_mode === "multi" || props.token.trim() === ""}>
         <label class="field">
           <span class="field__label">{t("auth.setup.token")}</span>
           <input
