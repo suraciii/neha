@@ -2464,15 +2464,6 @@ async fn host_role_completes_lifecycle_through_space_pods_child() {
     supervisor.wait_for_calls(calls).await;
 
     sqlx::query(
-        "INSERT INTO sessions (space_id, id, token_hash, account_id, kind, name, created_at, last_seen) \
-         VALUES ($1, 'old-session', $2, 'old-account', 'browser', 'old', 0, 0)",
-    )
-    .bind(space_id.as_uuid())
-    .bind([1_u8; 32].as_slice())
-    .execute(&admin)
-    .await
-    .unwrap();
-    sqlx::query(
         "INSERT INTO computer_tokens (space_id, token_hash, computer_id, created_at) \
          VALUES ($1, $2, 'old-computer', 0)",
     )
@@ -2500,44 +2491,6 @@ async fn host_role_completes_lifecycle_through_space_pods_child() {
     .bind(space_id.as_uuid())
     .bind([7_u8; 32].as_slice())
     .bind([8_u8; 32].as_slice())
-    .execute(&admin)
-    .await
-    .unwrap();
-    sqlx::query(
-        "INSERT INTO device_logins (space_id, device_id, code_hash, poll_hash, token_hash, \
-         client, created_at, expires_at, tries) \
-         VALUES ($1, 'old-login', $2, $3, $4, 'client', 0, 1, 0)",
-    )
-    .bind(space_id.as_uuid())
-    .bind([9_u8; 32].as_slice())
-    .bind([10_u8; 32].as_slice())
-    .bind([11_u8; 32].as_slice())
-    .execute(&admin)
-    .await
-    .unwrap();
-    sqlx::query(
-        "INSERT INTO invitations (space_id, id, secret_hash, created_by, created_at, expires_at) \
-         VALUES ($1, 'old-invitation', $2, 'old-account', 0, 1)",
-    )
-    .bind(space_id.as_uuid())
-    .bind([12_u8; 32].as_slice())
-    .execute(&admin)
-    .await
-    .unwrap();
-    sqlx::query(
-        "INSERT INTO invitation_notices (space_id, command_id, event_command, author, created_at) \
-         VALUES ($1, 'old-notice', 'old-event', 'old-account', 0)",
-    )
-    .bind(space_id.as_uuid())
-    .execute(&admin)
-    .await
-    .unwrap();
-    sqlx::query(
-        "INSERT INTO tokens (space_id, token_hash, account_id, created_at) \
-         VALUES ($1, $2, 'old-account', 0)",
-    )
-    .bind(space_id.as_uuid())
-    .bind([13_u8; 32].as_slice())
     .execute(&admin)
     .await
     .unwrap();
@@ -2574,16 +2527,7 @@ async fn host_role_completes_lifecycle_through_space_pods_child() {
         )
         .await;
     assert_eq!(refused.status(), HttpStatus::CONFLICT, "{refused:?}");
-    for table in [
-        "sessions",
-        "computer_tokens",
-        "computer_codes",
-        "computer_tickets",
-        "device_logins",
-        "invitations",
-        "invitation_notices",
-        "tokens",
-    ] {
+    for table in ["computer_tokens", "computer_codes", "computer_tickets"] {
         let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "SELECT COUNT(*) FROM {table} WHERE space_id = $1"
         )))
@@ -2611,16 +2555,7 @@ async fn host_role_completes_lifecycle_through_space_pods_child() {
     assert_eq!(restored.status(), HttpStatus::NO_CONTENT, "{restored:?}");
     calls += 1;
     supervisor.wait_for_calls(calls).await;
-    for table in [
-        "sessions",
-        "computer_tokens",
-        "computer_codes",
-        "computer_tickets",
-        "device_logins",
-        "invitations",
-        "invitation_notices",
-        "tokens",
-    ] {
+    for table in ["computer_tokens", "computer_codes", "computer_tickets"] {
         let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "SELECT COUNT(*) FROM {table} WHERE space_id = $1"
         )))

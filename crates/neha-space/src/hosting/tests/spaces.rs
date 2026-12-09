@@ -1592,6 +1592,27 @@ async fn a_failed_restore_cleanup_leaves_the_space_deleted_and_retryable() {
         StatusCode::NO_CONTENT
     );
     let path = fixture._running.hosting.space_path(space_id);
+    {
+        let database = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect(&format!(
+                "sqlite://{}",
+                crate::home::Home::resolve(&path)
+                    .unwrap()
+                    .db_path()
+                    .display()
+            ))
+            .await
+            .expect("the Space database before restore");
+        sqlx::query(
+            "INSERT INTO computer_tokens (token_hash, computer_id, created_at) \
+             VALUES (x'0102', 'old-computer', 0)",
+        )
+        .execute(&database)
+        .await
+        .expect("plant a Space credential");
+        database.close().await;
+    }
     let blocked_token = path.join("state/workers");
     std::fs::create_dir_all(blocked_token.parent().expect("the Worker directory"))
         .expect("the Worker directory");
@@ -1628,12 +1649,12 @@ async fn a_failed_restore_cleanup_leaves_the_space_deleted_and_retryable() {
         ))
         .await
         .expect("the Space database after credential cleanup");
-    let sessions: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sessions")
+    let computer_tokens: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM computer_tokens")
         .fetch_one(&database)
         .await
-        .expect("the cleared Space Sessions");
+        .expect("the cleared Space Computer tokens");
     assert_eq!(
-        sessions, 0,
+        computer_tokens, 0,
         "Space credentials are cleared before the failed Worker import is reported"
     );
     database.close().await;

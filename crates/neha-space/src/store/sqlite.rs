@@ -533,7 +533,7 @@ impl SqliteStore {
             .into_iter()
             .map(|row| row.get::<String, _>("name"))
             .collect();
-        for table in ["space_secrets", "vault_values", "authenticators"] {
+        for table in ["space_secrets", "vault_values"] {
             if tables.contains(table) {
                 let exists: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
                     "SELECT EXISTS(SELECT 1 FROM {table})"

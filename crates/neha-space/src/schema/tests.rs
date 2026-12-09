@@ -1,5 +1,5 @@
 use super::{
-    SCHEMA_VERSION, SchemaError, V37_TABLES, V38_PROJECTION_TABLES, V38_TABLES,
+    RETIRED_V39_TABLES, SCHEMA_VERSION, SchemaError, V37_TABLES, V38_PROJECTION_TABLES, V38_TABLES,
     VERSION_EIGHT_STATEMENTS, VERSION_ELEVEN_STATEMENTS, VERSION_FIFTEEN_STATEMENTS,
     VERSION_FIVE_STATEMENTS, VERSION_FOUR_STATEMENTS, VERSION_FOURTEEN_STATEMENTS,
     VERSION_NINE_STATEMENTS, VERSION_ONE_STATEMENTS, VERSION_SEVEN_STATEMENTS,
@@ -10,22 +10,16 @@ use super::{
 use sqlx::sqlite::SqliteConnectOptions;
 use sqlx::{Connection, Row, SqliteConnection};
 
-const TABLES: [&str; 16] = [
+const TABLES: [&str; 10] = [
     "meta",
     "events",
     "commands",
     "accounts",
-    "sessions",
-    "invitations",
-    "invitation_notices",
     "computer_codes",
     "computer_tokens",
     "computer_tickets",
     "run_continuations",
-    "device_logins",
-    "authenticators",
     "vault_values",
-    "passkeys",
     "space_master_keys",
 ];
 
@@ -46,23 +40,6 @@ async fn connection() -> SqliteConnection {
     SqliteConnection::connect_with(&SqliteConnectOptions::new().in_memory(true))
         .await
         .unwrap()
-}
-
-/// Removes what version 35 adds, so a forged older version replays it.
-///
-/// These tests build a current database, take something away, and set the
-/// version back so `migrate` runs the newer steps again. A column an index
-/// mentions leaves only after its index does.
-async fn forget_device_denials(connection: &mut SqliteConnection) {
-    for statement in [
-        "DROP INDEX IF EXISTS device_logins_unclaimed_code",
-        "ALTER TABLE device_logins DROP COLUMN denied_at",
-    ] {
-        sqlx::query(statement)
-            .execute(&mut *connection)
-            .await
-            .unwrap();
-    }
 }
 
 async fn user_version(connection: &mut SqliteConnection) -> i64 {
@@ -1051,7 +1028,7 @@ async fn opening_a_version_thirty_seven_database_adds_expanded_run_columns() {
     migrate(&mut connection).await.unwrap();
 
     assert_eq!(user_version(&mut connection).await, SCHEMA_VERSION);
-    assert_eq!(min_reader_version(&mut connection).await, SCHEMA_VERSION);
+    assert_eq!(min_reader_version(&mut connection).await, 37);
     assert_search_indexes(&mut connection).await;
     let history_index: Option<String> = sqlx::query_scalar(
         "SELECT sql FROM sqlite_master \
@@ -1202,11 +1179,6 @@ async fn fresh_schema_has_reasoning_and_metadata_tables_with_their_keys() {
 async fn a_version_twenty_seven_database_gains_delegated_identities() {
     let mut connection = connection().await;
     migrate(&mut connection).await.unwrap();
-    sqlx::query("ALTER TABLE passkeys DROP COLUMN name")
-        .execute(&mut connection)
-        .await
-        .unwrap();
-    forget_device_denials(&mut connection).await;
     sqlx::query("PRAGMA user_version = 27")
         .execute(&mut connection)
         .await
@@ -1559,6 +1531,12 @@ async fn creates_every_table_from_an_empty_database() {
     for table in V38_TABLES {
         assert!(table_exists(&mut connection, table).await, "no {table}");
     }
+    for table in RETIRED_V39_TABLES {
+        assert!(
+            !table_exists(&mut connection, table).await,
+            "fresh v39 schema must not create retired table {table}"
+        );
+    }
     assert!(table_exists(&mut connection, "proj_messages_fts").await);
     migrate(&mut connection).await.unwrap();
     assert_eq!(user_version(&mut connection).await, SCHEMA_VERSION);
@@ -1601,40 +1579,6 @@ async fn upgrades_a_version_two_database_and_keeps_its_tokens_final() {
     assert_eq!(
         finalized, 1,
         "a token written before the column existed was already final"
-    );
-}
-
-#[tokio::test]
-async fn a_declined_code_leaves_its_place_for_a_new_login() {
-    let mut connection = connection().await;
-    migrate(&mut connection).await.unwrap();
-
-    // A declined row keeps no owner, so the code index must ignore it. Two rows
-    // with one code hash can exist only when the declined one holds no place,
-    // which is what a later login needs to reuse that code.
-    let declined = "INSERT INTO device_logins (device_id, code_hash, poll_hash, token_hash, \
-         client, created_at, expires_at, tries, denied_at) \
-         VALUES ('declined', x'01', x'02', x'03', 'laptop', 0, 1, 0, 1)";
-    let later = "INSERT INTO device_logins (device_id, code_hash, poll_hash, token_hash, \
-         client, created_at, expires_at, tries, denied_at) \
-         VALUES ('later', x'01', x'02', x'03', 'laptop', 0, 1, 0, NULL)";
-    for statement in [declined, later] {
-        sqlx::query(statement)
-            .execute(&mut connection)
-            .await
-            .expect("a declined code leaves its place");
-    }
-
-    let predicate: String = sqlx::query_scalar(
-        "SELECT sql FROM sqlite_master WHERE type = 'index' \
-         AND name = 'device_logins_unclaimed_code'",
-    )
-    .fetch_one(&mut connection)
-    .await
-    .unwrap();
-    assert!(
-        predicate.contains("denied_at IS NULL"),
-        "the index must ignore declined rows: {predicate}"
     );
 }
 
@@ -1708,7 +1652,7 @@ async fn upgrades_a_version_one_database_without_touching_its_rows() {
 }
 
 #[tokio::test]
-async fn upgrades_a_version_six_database_with_roles_and_invitations() {
+async fn upgrades_a_version_six_database_with_roles() {
     let mut connection = connection_at_version_six().await;
     sqlx::query(
         "INSERT INTO accounts (id, display_name, password_hash, is_admin, created_at) \
@@ -1723,8 +1667,8 @@ async fn upgrades_a_version_six_database_with_roles_and_invitations() {
     migrate(&mut connection).await.unwrap();
 
     assert_eq!(user_version(&mut connection).await, SCHEMA_VERSION);
-    assert!(table_exists(&mut connection, "invitations").await);
-    assert_eq!(VERSION_NINE_STATEMENTS.len(), 6);
+    assert!(!table_exists(&mut connection, "invitations").await);
+    assert_eq!(VERSION_NINE_STATEMENTS.len(), 3);
     let first: String = sqlx::query_scalar("SELECT role FROM accounts WHERE id = 'first'")
         .fetch_one(&mut connection)
         .await
@@ -1755,7 +1699,7 @@ async fn upgrades_a_version_six_database_with_roles_and_invitations() {
 }
 
 #[tokio::test]
-async fn upgrades_a_version_seven_database_with_roles_and_invitations() {
+async fn upgrades_a_version_seven_database_with_roles() {
     let mut connection = connection_at_version_seven().await;
     sqlx::query(
         "INSERT INTO accounts (id, display_name, password_hash, is_admin, created_at) \
@@ -1769,7 +1713,7 @@ async fn upgrades_a_version_seven_database_with_roles_and_invitations() {
     migrate(&mut connection).await.unwrap();
 
     assert_eq!(user_version(&mut connection).await, SCHEMA_VERSION);
-    assert!(table_exists(&mut connection, "invitations").await);
+    assert!(!table_exists(&mut connection, "invitations").await);
     let roles: Vec<(String, i64)> =
         sqlx::query_as("SELECT role, is_admin FROM accounts ORDER BY id")
             .fetch_all(&mut connection)
@@ -1860,8 +1804,23 @@ async fn upgrades_a_version_six_database_with_pairing_bookkeeping() {
 }
 
 #[tokio::test]
-async fn upgrades_a_version_nine_database_with_sessions() {
+async fn upgrades_a_version_nine_database_and_drops_legacy_tokens_and_sessions() {
     let mut connection = connection_at_version_nine().await;
+    sqlx::query(
+        "CREATE TABLE tokens (token_hash BLOB PRIMARY KEY, account_id TEXT NOT NULL, created_at INTEGER NOT NULL)",
+    )
+    .execute(&mut connection)
+    .await
+    .unwrap();
+    sqlx::query(
+        "CREATE TABLE sessions (\
+            id TEXT PRIMARY KEY, token_hash BLOB NOT NULL UNIQUE, \
+            account_id TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, \
+            created_at INTEGER NOT NULL, last_seen INTEGER NOT NULL)",
+    )
+    .execute(&mut connection)
+    .await
+    .unwrap();
     sqlx::query(
         "INSERT INTO accounts (id, display_name, password_hash, is_admin, created_at) \
          VALUES ('first', 'Ada', 'unused', 1, 1)",
@@ -1875,64 +1834,150 @@ async fn upgrades_a_version_nine_database_with_sessions() {
     .execute(&mut connection)
     .await
     .unwrap();
-
-    migrate(&mut connection).await.unwrap();
-
-    assert_eq!(user_version(&mut connection).await, SCHEMA_VERSION);
-    assert!(table_exists(&mut connection, "sessions").await);
-    assert!(!table_exists(&mut connection, "tokens").await);
-    let (id, account, kind, name, created, seen): (String, String, String, String, i64, i64) =
-        sqlx::query_as("SELECT id, account_id, kind, name, created_at, last_seen FROM sessions")
-            .fetch_one(&mut connection)
-            .await
-            .unwrap();
-    assert_eq!(account, "first");
-    assert_eq!(kind, "unknown", "an older client gave no kind");
-    assert_eq!(name, "");
-    assert_eq!((created, seen), (7, 7));
-    assert!(
-        id.parse::<neha::id::Id>().is_ok(),
-        "a session id is a wire id"
-    );
-    let digest: Vec<u8> = sqlx::query_scalar("SELECT token_hash FROM sessions")
-        .fetch_one(&mut connection)
-        .await
-        .unwrap();
-    assert_eq!(
-        digest,
-        vec![0x01, 0x02],
-        "the token's digest still signs its client in"
-    );
-    assert!(!VERSION_TEN_STATEMENTS.is_empty());
-}
-
-#[tokio::test]
-async fn upgrades_a_version_seven_database_with_device_logins() {
-    let mut connection = connection_at_version_seven().await;
-
-    migrate(&mut connection).await.unwrap();
-
-    assert_eq!(user_version(&mut connection).await, SCHEMA_VERSION);
-    assert!(table_exists(&mut connection, "device_logins").await);
     sqlx::query(
-        "INSERT INTO device_logins (\
-         device_id, code_hash, poll_hash, token_hash, client, \
-         created_at, expires_at, tries) \
-         VALUES ('device', x'01', x'02', x'03', 'laptop', 0, 1000, 0)",
+        "INSERT INTO sessions (id, token_hash, account_id, kind, name, created_at, last_seen) \
+         VALUES ('session-1', x'0304', 'first', 'browser', '', 7, 7)",
     )
     .execute(&mut connection)
     .await
     .unwrap();
-    let duplicate = sqlx::query(
-        "INSERT INTO device_logins (\
-         device_id, code_hash, poll_hash, token_hash, client, \
-         created_at, expires_at, tries) \
-         VALUES ('other', x'01', x'04', x'05', 'desktop', 0, 1000, 0)",
+
+    migrate(&mut connection).await.unwrap();
+
+    assert_eq!(user_version(&mut connection).await, SCHEMA_VERSION);
+    assert!(!table_exists(&mut connection, "tokens").await);
+    assert!(!table_exists(&mut connection, "sessions").await);
+    let account: String =
+        sqlx::query_scalar("SELECT display_name FROM accounts WHERE id = 'first'")
+            .fetch_one(&mut connection)
+            .await
+            .unwrap();
+    assert_eq!(
+        account, "Ada",
+        "live accounts survive schema 39 contraction"
+    );
+}
+
+#[tokio::test]
+async fn upgrades_a_version_thirty_eight_database_and_drops_retired_identity_tables() {
+    let mut connection = connection().await;
+    migrate(&mut connection).await.unwrap();
+
+    // Seed live data across Space tables that must survive the v38 -> v39 contraction.
+    sqlx::query(
+        "INSERT INTO accounts (id, display_name, password_hash, is_admin, created_at, role) \
+         VALUES ('acc-1', 'Ada', 'hash', 1, 10, 'owner')",
     )
     .execute(&mut connection)
-    .await;
-    assert!(duplicate.is_err(), "a waiting device code is unique");
-    assert!(!VERSION_EIGHT_STATEMENTS.is_empty());
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO account_identities (account_id, issuer, subject, created_at) \
+         VALUES ('acc-1', 'neha-host', 'sub-1', 10)",
+    )
+    .execute(&mut connection)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO events \
+         (seq, kind, class, version, at, author, acting, command, data) \
+         VALUES (1, 'neha.user.joined', 'authority', 1, 10, '{}', NULL, NULL, '{}')",
+    )
+    .execute(&mut connection)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO computer_tokens (token_hash, computer_id, created_at, finalized) \
+         VALUES (x'aabb', 'comp-1', 10, 1)",
+    )
+    .execute(&mut connection)
+    .await
+    .unwrap();
+
+    // Re-create all 7 retired v38 tables, their indexes, and rows.
+    for statement in [
+        "CREATE TABLE tokens (token_hash BLOB PRIMARY KEY, account_id TEXT NOT NULL, created_at INTEGER NOT NULL)",
+        "INSERT INTO tokens (token_hash, account_id, created_at) VALUES (x'01', 'acc-1', 10)",
+        "CREATE TABLE sessions (id TEXT PRIMARY KEY, token_hash BLOB NOT NULL UNIQUE, account_id TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, created_at INTEGER NOT NULL, last_seen INTEGER NOT NULL, passkey_id BLOB)",
+        "CREATE INDEX sessions_account ON sessions(account_id)",
+        "INSERT INTO sessions (id, token_hash, account_id, kind, name, created_at, last_seen, passkey_id) VALUES ('s-1', x'02', 'acc-1', 'browser', 'Chrome', 10, 10, NULL)",
+        "CREATE TABLE device_logins (device_id TEXT PRIMARY KEY, code_hash BLOB NOT NULL, poll_hash BLOB NOT NULL, token_hash BLOB NOT NULL, client TEXT NOT NULL, source TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, tries INTEGER NOT NULL, owner TEXT, command TEXT, denied_at INTEGER)",
+        "CREATE UNIQUE INDEX device_logins_unclaimed_code ON device_logins(code_hash) WHERE owner IS NULL AND denied_at IS NULL",
+        "CREATE UNIQUE INDEX device_logins_command ON device_logins(command) WHERE command IS NOT NULL",
+        "INSERT INTO device_logins (device_id, code_hash, poll_hash, token_hash, client, source, created_at, expires_at, tries) VALUES ('d-1', x'03', x'04', x'05', 'cli', '', 10, 20, 0)",
+        "CREATE TABLE invitations (id TEXT PRIMARY KEY, secret_hash BLOB NOT NULL UNIQUE, created_by TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, claimed_by TEXT, label TEXT NOT NULL DEFAULT '')",
+        "CREATE INDEX invitations_expires_at ON invitations(expires_at)",
+        "INSERT INTO invitations (id, secret_hash, created_by, created_at, expires_at, label) VALUES ('inv-1', x'06', 'acc-1', 10, 20, 'friend')",
+        "CREATE TABLE invitation_notices (command_id TEXT PRIMARY KEY, event_command TEXT NOT NULL, author TEXT NOT NULL, created_at INTEGER NOT NULL)",
+        "INSERT INTO invitation_notices (command_id, event_command, author, created_at) VALUES ('cmd-1', 'evt-1', 'acc-1', 10)",
+        "CREATE TABLE authenticators (account_id TEXT PRIMARY KEY, sealed BLOB NOT NULL, confirmed INTEGER NOT NULL, last_step INTEGER NOT NULL DEFAULT -1, created_at INTEGER NOT NULL)",
+        "INSERT INTO authenticators (account_id, sealed, confirmed, last_step, created_at) VALUES ('acc-1', x'07', 1, 5, 10)",
+        "CREATE TABLE passkeys (credential_id BLOB PRIMARY KEY, account_id TEXT NOT NULL, passkey TEXT NOT NULL, created_at INTEGER NOT NULL, name TEXT)",
+        "CREATE INDEX passkeys_account ON passkeys(account_id)",
+        "INSERT INTO passkeys (credential_id, account_id, passkey, created_at, name) VALUES (x'08', 'acc-1', '{}', 10, 'Key')",
+        "PRAGMA user_version = 38",
+        "UPDATE meta SET value = '38' WHERE key = 'min_reader_version'",
+    ] {
+        sqlx::query(statement)
+            .execute(&mut connection)
+            .await
+            .unwrap();
+    }
+
+    migrate(&mut connection).await.unwrap();
+
+    assert_eq!(user_version(&mut connection).await, SCHEMA_VERSION);
+    assert_eq!(min_reader_version(&mut connection).await, SCHEMA_VERSION);
+    for table in RETIRED_V39_TABLES {
+        assert!(
+            !table_exists(&mut connection, table).await,
+            "v38 -> v39 migration left retired table {table}"
+        );
+    }
+    for index in [
+        "sessions_account",
+        "device_logins_unclaimed_code",
+        "device_logins_command",
+        "invitations_expires_at",
+        "passkeys_account",
+    ] {
+        let count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = ?",
+        )
+        .bind(index)
+        .fetch_one(&mut connection)
+        .await
+        .unwrap();
+        assert_eq!(count, 0, "v38 -> v39 migration left retired index {index}");
+    }
+    let account: String =
+        sqlx::query_scalar("SELECT display_name FROM accounts WHERE id = 'acc-1'")
+            .fetch_one(&mut connection)
+            .await
+            .unwrap();
+    assert_eq!(account, "Ada");
+    let subject: String =
+        sqlx::query_scalar("SELECT subject FROM account_identities WHERE account_id = 'acc-1'")
+            .fetch_one(&mut connection)
+            .await
+            .unwrap();
+    assert_eq!(subject, "sub-1");
+    let events: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM events WHERE seq = 1")
+        .fetch_one(&mut connection)
+        .await
+        .unwrap();
+    assert_eq!(events, 1);
+    let computer: String =
+        sqlx::query_scalar("SELECT computer_id FROM computer_tokens WHERE token_hash = x'aabb'")
+            .fetch_one(&mut connection)
+            .await
+            .unwrap();
+    assert_eq!(computer, "comp-1");
+
+    // Re-running migration on v39 is idempotent.
+    migrate(&mut connection).await.unwrap();
+    assert_eq!(user_version(&mut connection).await, SCHEMA_VERSION);
+    assert_eq!(min_reader_version(&mut connection).await, SCHEMA_VERSION);
 }
 
 #[tokio::test]
@@ -2029,30 +2074,6 @@ async fn upgrades_a_version_fourteen_database_for_the_new_record_vocabulary() {
     }
 }
 #[tokio::test]
-async fn upgrades_a_version_fifteen_database_and_labels_its_invitations() {
-    let mut connection = connection_at_version_fifteen().await;
-    sqlx::query(
-        "INSERT INTO invitations \
-         (id, secret_hash, created_by, created_at, expires_at, claimed_by) \
-         VALUES ('invitation', x'00', 'owner', 1, 2, NULL)",
-    )
-    .execute(&mut connection)
-    .await
-    .unwrap();
-
-    migrate(&mut connection).await.unwrap();
-
-    assert_eq!(user_version(&mut connection).await, SCHEMA_VERSION);
-    let label: String = sqlx::query_scalar("SELECT label FROM invitations WHERE id = 'invitation'")
-        .fetch_one(&mut connection)
-        .await
-        .unwrap();
-    assert_eq!(label, "");
-    for table in TABLES {
-        assert!(table_exists(&mut connection, table).await, "no {table}");
-    }
-}
-#[tokio::test]
 async fn upgrades_a_version_fifteen_database_with_writable_vault_values() {
     let mut connection = connection_at_version_fifteen().await;
     assert!(!table_exists(&mut connection, "vault_values").await);
@@ -2095,28 +2116,6 @@ async fn upgrades_a_version_twenty_four_database_for_questions_and_expiry() {
     .execute(&mut connection)
     .await
     .unwrap();
-    sqlx::query(
-        "INSERT INTO passkeys \
-         (credential_id, account_id, passkey, created_at) \
-         VALUES (?, ?, ?, 0)",
-    )
-    .bind(vec![1_u8, 2, 3])
-    .bind("account")
-    .bind("passkey")
-    .execute(&mut connection)
-    .await
-    .unwrap();
-    // A version 24 database has no passkey binding yet.
-    sqlx::query("ALTER TABLE sessions DROP COLUMN passkey_id")
-        .execute(&mut connection)
-        .await
-        .unwrap();
-    // Nor did it have passkey names.
-    sqlx::query("ALTER TABLE passkeys DROP COLUMN name")
-        .execute(&mut connection)
-        .await
-        .unwrap();
-    forget_device_denials(&mut connection).await;
     sqlx::query("PRAGMA user_version = 24")
         .execute(&mut connection)
         .await
@@ -2133,73 +2132,6 @@ async fn upgrades_a_version_twenty_four_database_for_questions_and_expiry() {
         .decode(&serde_json::from_str(&data).unwrap())
         .unwrap();
     assert!(matches!(decoded, neha::record::EventData::UserJoined(_)));
-    let passkey: String = sqlx::query_scalar("SELECT passkey FROM passkeys")
-        .fetch_one(&mut connection)
-        .await
-        .unwrap();
-    assert_eq!(passkey, "passkey");
-}
-
-#[tokio::test]
-async fn upgrades_a_version_thirty_one_database_and_keeps_unnamed_passkeys() {
-    let mut connection = connection().await;
-    migrate(&mut connection).await.unwrap();
-    sqlx::query("ALTER TABLE passkeys DROP COLUMN name")
-        .execute(&mut connection)
-        .await
-        .unwrap();
-    sqlx::query(
-        "INSERT INTO passkeys (credential_id, account_id, passkey, created_at) \
-         VALUES (x'0102', 'account', 'stored state', 7)",
-    )
-    .execute(&mut connection)
-    .await
-    .unwrap();
-    sqlx::query(
-        "INSERT INTO sessions \
-         (id, token_hash, account_id, kind, name, created_at, last_seen, passkey_id) \
-         VALUES ('session', x'03', 'account', 'browser', 'Chrome', 8, 9, x'0102')",
-    )
-    .execute(&mut connection)
-    .await
-    .unwrap();
-    forget_device_denials(&mut connection).await;
-    sqlx::query("PRAGMA user_version = 31")
-        .execute(&mut connection)
-        .await
-        .unwrap();
-
-    migrate(&mut connection).await.unwrap();
-
-    assert_eq!(user_version(&mut connection).await, SCHEMA_VERSION);
-    let (name, state, created_at): (Option<String>, String, i64) = sqlx::query_as(
-        "SELECT name, passkey, created_at FROM passkeys WHERE credential_id = x'0102'",
-    )
-    .fetch_one(&mut connection)
-    .await
-    .unwrap();
-    assert_eq!(name, None, "an old credential has no name");
-    assert_eq!(state, "stored state", "the credential itself is unchanged");
-    assert_eq!(created_at, 7);
-    let binding: Vec<u8> =
-        sqlx::query_scalar("SELECT passkey_id FROM sessions WHERE id = 'session'")
-            .fetch_one(&mut connection)
-            .await
-            .unwrap();
-    assert_eq!(binding, vec![1, 2], "its sessions stay bound");
-    sqlx::query(
-        "INSERT INTO passkeys (credential_id, account_id, passkey, created_at, name) \
-         VALUES (x'0405', 'account', 'new state', 10, 'Phone')",
-    )
-    .execute(&mut connection)
-    .await
-    .unwrap();
-    let name: Option<String> =
-        sqlx::query_scalar("SELECT name FROM passkeys WHERE credential_id = x'0405'")
-            .fetch_one(&mut connection)
-            .await
-            .unwrap();
-    assert_eq!(name.as_deref(), Some("Phone"));
 }
 
 #[tokio::test]
@@ -2219,7 +2151,6 @@ async fn an_old_database_without_the_key_falls_back_to_user_version() {
         .execute(&mut connection)
         .await
         .unwrap();
-    forget_device_denials(&mut connection).await;
     sqlx::query("PRAGMA user_version = 32")
         .execute(&mut connection)
         .await
@@ -2239,7 +2170,6 @@ async fn an_existing_min_reader_version_survives_migration() {
         .execute(&mut connection)
         .await
         .unwrap();
-    forget_device_denials(&mut connection).await;
     sqlx::query("PRAGMA user_version = 32")
         .execute(&mut connection)
         .await

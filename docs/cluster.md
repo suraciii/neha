@@ -272,46 +272,43 @@ same default Space id and Host Session. The PostgreSQL/S3 process suite from
 `just test-chaos` separately proves that the real N-1 binary opens the database
 after expand.
 
-## PostgreSQL schema 38 and Host schema 12
+## PostgreSQL schema 39 and Host schema 12
 
-The schema 38 expand Job installs the schema 37 objects when they are absent.
-Those objects are `space_entities` and the 13 core projection tables:
-`proj_messages`, `proj_threads`, `proj_files`, `proj_runs`,
-`proj_run_actions`, `proj_approvals`, `proj_questions`, `proj_pages`,
-`proj_page_versions`, `proj_compactions`, `proj_tasks`,
-`proj_standing_firings`, and `proj_group_bot_activity`. It also installs the
-schema 38 tables `run_reasoning` and `run_metadata`, and the
-`proj_file_scopes` projection that keys a File by its Conversation for exact
-preload reads, and the `proj_message_cursors` projection that keeps one row
-per recorded Message cursor for cursor history, compaction boundaries, and the
-Thread handoff budget.
+Space schema 39 retires and drops the 7 unused Space-local identity tables
+(`tokens`, `sessions`, `device_logins`, `invitations`, `invitation_notices`,
+`authenticators`, `passkeys`) and any lingering transitional `space_snapshots`
+table from direct N-2 (`37 -> 39`) upgrades.
+
+The schema 39 expand Job installs any missing schema 37 and schema 38 objects:
+`space_entities`, the 13 core projection tables (`proj_messages`,
+`proj_threads`, `proj_files`, `proj_runs`, `proj_run_actions`, `proj_approvals`,
+`proj_questions`, `proj_pages`, `proj_page_versions`, `proj_compactions`,
+`proj_tasks`, `proj_standing_firings`, `proj_group_bot_activity`), the schema 38
+auxiliary/billing tables (`run_reasoning`, `run_metadata`, `usage_records`,
+`space_quota_policy`, `space_member_quotas`), and the additive projections
+`proj_file_scopes` and `proj_message_cursors`.
 
 The Job enables forced row-level security and restores the configured runtime
-grants on every Space table. Creating `proj_file_scopes` on an existing schema
-38 clears a Space's marker only when it already signed a manifest that promised
-that table (3 or the current 4); creating `proj_message_cursors` clears a
-version 4 marker. A version 2 marker survives so a still-running older writer
-can keep appending. Each Space replays its record from seq0 and rebuilds its
-entity cache and every projection table, including both File tables and the
-Message cursor log, before it certifies the new manifest. It preserves existing
-Spaces, rows, and any pre-contract legacy `space_snapshots` table until contract.
+grants on every live Space table as well as any pre-contract retired Space
+tables. It preserves existing Spaces, rows, and all pre-contract retired Space
+tables (`space_snapshots` and the 7 Space-local identity tables) until contract.
 
-After the expand Job, roll out the schema 38 Pods, wait for every N-1 Space Pod
-to exit, and run the contract Job to drop the retired `space_snapshots` table
-and advance the physical and minimum reader versions to Space 38 / Host 12.
+After the expand Job, roll out the schema 39 Pods, wait for every N-1 Space Pod
+to exit, and run the contract Job to drop the 7 retired Space-local identity
+tables (and any lingering `space_snapshots` table) and advance the physical and
+minimum reader versions to Space 39 / Host 12.
 
 | Space state before expand | Space `version` after expand | Space `min_reader_version` after expand |
 | --- | --- | --- |
-| Schema 36, with or without schema 37 objects | 36 | 36 |
-| Schema 37 | 37 | 37 |
+| Schema 37, with or without schema 37/38 objects | 37 | 37 |
 | Schema 38 | 38 | 38 |
-| Fresh database | 38 | 38 |
+| Schema 39 | 39 | 39 |
+| Fresh database | 39 | 39 |
 
-A cluster already expanded by the schema 37 Job uses the 36/36 row. Run the
-schema 38 expand Job before you start schema 38 Pods. A Pod that starts without
-the owner URL refuses admission when `proj_file_scopes` is missing and names
-`migrate-schema --expand` as the repair. The same refusal covers a missing
-`proj_message_cursors`.
+A cluster already expanded on an N-2 baseline uses the 37/37 row. Run the
+schema 39 expand Job before you start schema 39 Pods. A Pod that starts without
+the owner URL refuses admission when required schema 37 or 38 objects are
+missing and names `migrate-schema --expand` as the repair.
 
 The same expand Job prepares Host schema 12 without advancing an existing Host
 baseline. Host schema 12 adds `host_passkeys`, `host_authenticators`, and
@@ -324,24 +321,24 @@ SQLite Host database to their PostgreSQL targets.
 | Existing Host schema 11 baseline | 11 | 11 |
 | Existing Host schema 10 baseline with schema 11 objects | 10 | 10 |
 
-Expand accepts Space versions 36 through 38 and Host versions 10 through 12. It
+Expand accepts Space versions 37 through 39 and Host versions 10 through 12. It
 changes no physical version, global minimum reader version, or per-Space
 `meta.min_reader_version`.
 
-A schema 38 Pod accepts only Space versions 36 through 38 with both schema 37
+A schema 39 Pod accepts only Space versions 37 through 39 with both schema 37
 and schema 38 objects present. Missing objects cause a refusal that names
 `migrate-schema --expand`. Older baselines are refused without an implicit
-rebaseline to 38.
+rebaseline to 39.
 
-A schema 37 Pod can restart on 36/36 or 37/37 after expand. It refuses 38/38 as
-too new. Schema 38 Pods activate from `space_entities` and do not write CBOR
-snapshots; an N-1 rollback rebuilds cleanly from `events`.
+A schema 38 Pod can restart on 37/37 or 38/38 after expand. It refuses 39/39 as
+too new.
 
 Run the contract Job only after every N-1 Space and Host Pod has exited.
 `neha migrate-schema --contract` verifies all expanded objects are present and
-no active N-1 Space Pod heartbeats, drops the retired `space_snapshots` table,
-and advances `neha_schema` to 38/38, `host_schema` to 12/12, and every Space's
-`meta.min_reader_version` to 38.
+no active N-1 Space Pod heartbeats, drops the 7 retired Space-local identity
+tables and any lingering `space_snapshots` table, and advances `neha_schema` to
+39/39, `host_schema` to 12/12, and every Space's `meta.min_reader_version` to
+39.
 
 An N Pod also refuses an unexpanded Host schema 11 database and a Host schema
 10 database without its schema 11 objects. After expand, the Host 11/min11 or
@@ -398,7 +395,8 @@ start the new image before the expand Job commits.
    ```
 
 5. Once every N-1 Space and Host Pod has exited, run the contract Job to drop
-   the retired `space_snapshots` table and advance the physical and minimum
+   the retired Space tables (the 7 Space-local identity tables and any
+   lingering `space_snapshots` table) and advance the physical and minimum
    reader versions. Then clean up the completed migration Jobs:
 
    ```bash
@@ -435,10 +433,11 @@ Contract that advances either dimension refuses while an active N-1 Space Pod
 heartbeats. Host Pods do not register in `cluster_nodes`, so finish the Host
 rollout before contract.
 
-After the checks pass, the contract Job drops `space_snapshots`, advances each
+After the checks pass, the contract Job drops the 7 retired Space-local
+identity tables and any lingering `space_snapshots` table, advances each
 expanded dimension to its target, and raises both minimum reader versions. It
 also aligns each Space's `meta.min_reader_version` with the global Space
-minimum. Schema 38 expand drops no old column or table.
+minimum. Schema 39 expand drops no old column or table.
 
 A paused process can outlive its heartbeat. PostgreSQL fencing rejects its
 writes after another Owner takes over. Confirm no old Pod remains scheduled
@@ -575,8 +574,8 @@ PostgreSQL. It is an offline logical migration, not the Cluster rolling-upgrade
 command. Stop the source Space first and keep the source backup until the
 target passes verification.
 
-The target must be a fresh/current Space 38/min38 baseline with Host 12/min12,
-or an expanded Space 37/min37 baseline that already has the schema 37 and
+The target must be a fresh/current Space 39/min39 baseline with Host 12/min12,
+or an expanded Space 38/min38 baseline that already has the schema 37 and
 schema 38 objects. An expanded Host 11/min11 baseline, or an expanded Host
 10/min10 baseline that already has the Host schema 11 and 12 objects, is also
 accepted. Other version matrices are refused before any row moves. The
@@ -587,13 +586,16 @@ target. Dry-run, migration, and resume refuse expanded Host 10/10 or 11/11
 before any target write; otherwise an older Host binary could serve the copied
 seed with password-only sign-in.
 
-A schema 37 source's entity and projection rows are not copied; the target
-replays its events and rebuilds the entity cache and every projection table. A
-schema 36 source is refused. A schema 38 source copies its rows and verifies
-sorted SHA-256 checksums for `space_entities` and every projection table,
-including `proj_file_scopes` and `proj_message_cursors`. A schema 38 source that
-predates either additive projection is accepted; the target rebuilds every
-projection table from the copied events. FTS tables are skipped.
+`neha migrate-db` accepts a Space source at schema 38 or 39 and refuses schema
+37 or older. It skips transitional `space_snapshots`, ephemeral `space_leases`,
+and the 7 retired Space-local identity tables (`tokens`, `sessions`,
+`device_logins`, `invitations`, `invitation_notices`, `authenticators`,
+`passkeys`). A certified schema 38 or 39 source copies its rows and verifies
+sorted SHA-256 checksums for `space_entities`, every projection table
+(including `proj_file_scopes` and `proj_message_cursors`), and the schema 38
+auxiliary/billing tables. An early schema 38 source that predates either
+additive projection is accepted; the target rebuilds every projection table
+from the copied events. FTS tables are skipped.
 
 ## Worker epoch tombstones
 

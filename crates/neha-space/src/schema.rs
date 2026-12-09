@@ -4,13 +4,28 @@
 //! tables. A home keeps it at a fixed name; the schema version lives inside
 //! the database and is upgraded in place.
 
-use sqlx::{Connection, Row, SqliteConnection};
+use sqlx::{Connection, SqliteConnection};
 use thiserror::Error;
 
 use crate::search::normalize_search_character;
 
 /// The schema version this build writes.
-pub const SCHEMA_VERSION: i64 = 38;
+pub const SCHEMA_VERSION: i64 = 39;
+
+/// The dead Space-local identity tables retired by schema 39.
+///
+/// SQLite drops them in the schema 39 migration; PostgreSQL keeps them across
+/// `--expand` for rolling N-1 compatibility and drops them during `--contract`.
+#[doc(hidden)]
+pub const RETIRED_V39_TABLES: [&str; 7] = [
+    "tokens",
+    "sessions",
+    "device_logins",
+    "invitations",
+    "invitation_notices",
+    "authenticators",
+    "passkeys",
+];
 
 /// The business tables added by the additive schema 37 expansion.
 ///
@@ -86,7 +101,9 @@ pub fn schema_build_label() -> String {
 /// The statements that create the tables of schema version 1.
 ///
 /// A database at version 1 already has them; a new database runs them too.
-pub(crate) const VERSION_ONE_STATEMENTS: [&str; 7] = [
+/// The retired `tokens` table is no longer created for fresh databases; real
+/// historical databases carrying it drop it in schema 39.
+pub(crate) const VERSION_ONE_STATEMENTS: [&str; 6] = [
     "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
     "INSERT INTO meta (key, value) VALUES ('last_seq', '0')",
     "CREATE TABLE events (\
@@ -100,9 +117,6 @@ pub(crate) const VERSION_ONE_STATEMENTS: [&str; 7] = [
     "CREATE TABLE accounts (\
         id TEXT PRIMARY KEY, display_name TEXT NOT NULL UNIQUE, \
         password_hash TEXT NOT NULL, is_admin INTEGER NOT NULL, \
-        created_at INTEGER NOT NULL)",
-    "CREATE TABLE tokens (\
-        token_hash BLOB PRIMARY KEY, account_id TEXT NOT NULL, \
         created_at INTEGER NOT NULL)",
 ];
 
@@ -165,57 +179,21 @@ const VERSION_SEVEN_STATEMENTS: [&str; 2] = [
      ON computer_codes(code_hash) WHERE owner IS NULL",
 ];
 
-/// The statements schema version 8 adds.
-///
-/// A CLI signs in from a machine without a session: it starts a device login,
-/// shows a code, and a signed-in User approves it. The token is stored only by
-/// hash, and the approving command is kept so a retry can answer the same
-/// account without claiming a second row.
-const VERSION_EIGHT_STATEMENTS: [&str; 3] = [
-    "CREATE TABLE IF NOT EXISTS device_logins (\
-        device_id TEXT PRIMARY KEY, code_hash BLOB NOT NULL, \
-        poll_hash BLOB NOT NULL, token_hash BLOB NOT NULL, \
-        client TEXT NOT NULL, source TEXT NOT NULL DEFAULT '', \
-        created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, \
-        tries INTEGER NOT NULL, owner TEXT, command TEXT)",
-    "CREATE UNIQUE INDEX device_logins_unclaimed_code \
-     ON device_logins(code_hash) WHERE owner IS NULL",
-    "CREATE UNIQUE INDEX device_logins_command ON device_logins(command) \
-     WHERE command IS NOT NULL",
-];
+/// Version 8 originally added `device_logins`, retired in schema 39.
+const VERSION_EIGHT_STATEMENTS: [&str; 0] = [];
 
-/// Version 9 gives a User a role and lets an Admin invite one. A Space's first
-/// account becomes its Owner; every other account starts as a Member. An
-/// invitation keeps only the digest of its secret, so a leaked database yields
-/// no usable link, and a notice table makes a change's event recoverable.
-const VERSION_NINE_STATEMENTS: [&str; 6] = [
+/// Version 9 gives a User a role. A Space's first account becomes its Owner;
+/// every other account starts as a Member. Its legacy `invitations` and
+/// `invitation_notices` tables were retired in schema 39.
+const VERSION_NINE_STATEMENTS: [&str; 3] = [
     "ALTER TABLE accounts ADD COLUMN role TEXT NOT NULL DEFAULT 'member'",
     "UPDATE accounts SET role = 'owner' WHERE id = \
         (SELECT id FROM accounts ORDER BY created_at ASC, id ASC LIMIT 1)",
     "UPDATE accounts SET is_admin = CASE WHEN role = 'member' THEN 0 ELSE 1 END",
-    "CREATE TABLE IF NOT EXISTS invitations (\
-        id TEXT PRIMARY KEY, secret_hash BLOB NOT NULL UNIQUE, \
-        created_by TEXT NOT NULL, created_at INTEGER NOT NULL, \
-        expires_at INTEGER NOT NULL, claimed_by TEXT)",
-    "CREATE INDEX IF NOT EXISTS invitations_expires_at ON invitations(expires_at)",
-    "CREATE TABLE IF NOT EXISTS invitation_notices (\
-        command_id TEXT PRIMARY KEY, event_command TEXT NOT NULL, \
-        author TEXT NOT NULL, created_at INTEGER NOT NULL)",
 ];
 
-/// The statements schema version 10 adds.
-///
-/// A session is a client's signed-in access, stored only by the digest of its
-/// token. Its kind and name say what signed in without recording an address.
-/// The rows of the old token table are copied with a session identifier so a
-/// signed-in client survives the upgrade; the table then has no reader left.
-const VERSION_TEN_STATEMENTS: [&str; 2] = [
-    "CREATE TABLE IF NOT EXISTS sessions (\
-        id TEXT PRIMARY KEY, token_hash BLOB NOT NULL UNIQUE, \
-        account_id TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, \
-        created_at INTEGER NOT NULL, last_seen INTEGER NOT NULL)",
-    "CREATE INDEX IF NOT EXISTS sessions_account ON sessions(account_id)",
-];
+/// Version 10 originally added `sessions`, retired in schema 39.
+const VERSION_TEN_STATEMENTS: [&str; 0] = [];
 
 /// Version 11 carries record vocabulary instead of a table: a Model states the
 /// value each thinking level sends to its Provider. The marker makes a build
@@ -246,20 +224,11 @@ const VERSION_FOURTEEN_STATEMENTS: [&str; 0] = [];
 /// refuse the database instead of failing to decode an event it cannot read.
 const VERSION_FIFTEEN_STATEMENTS: [&str; 0] = [];
 
-/// Version 16 gives an invitation a label, so an Admin who holds several
-/// pending invitations can tell from the list which one was made for whom.
-/// An invitation made before this version carries an empty label.
-const VERSION_SIXTEEN_STATEMENTS: [&str; 1] =
-    ["ALTER TABLE invitations ADD COLUMN label TEXT NOT NULL DEFAULT ''"];
+/// Version 16 originally added `invitations.label`, retired in schema 39.
+const VERSION_SIXTEEN_STATEMENTS: [&str; 0] = [];
 
-/// Version 17 holds each account's Authenticator seed, sealed with the
-/// Space's key, until the User confirms it with one code. A confirmed row is
-/// what makes a sign-in ask for a code after the password, and its last used
-/// time step lets each code pass once.
-const VERSION_SEVENTEEN_STATEMENTS: [&str; 1] = ["CREATE TABLE IF NOT EXISTS authenticators (\
-        account_id TEXT PRIMARY KEY, sealed BLOB NOT NULL, \
-        confirmed INTEGER NOT NULL, last_step INTEGER NOT NULL DEFAULT -1, \
-        created_at INTEGER NOT NULL)"];
+/// Version 17 originally added `authenticators`, retired in schema 39.
+const VERSION_SEVENTEEN_STATEMENTS: [&str; 0] = [];
 
 /// Version 18 keeps one account per display name however its ASCII letters
 /// are cased. `lower` folds the whole value, where `COLLATE NOCASE` stops at
@@ -287,22 +256,14 @@ const VERSION_TWENTY_TWO_STATEMENTS: [&str; 0] = [];
 /// Version 23 carries Bot deletion and Group tombstones in the record vocabulary.
 const VERSION_TWENTY_THREE_STATEMENTS: [&str; 0] = [];
 
-/// Version 24 holds a passkey: the credential the authenticator made, the
-/// account it belongs to, and the state the Space verifies with.
-const VERSION_TWENTY_FOUR_STATEMENTS: [&str; 2] = [
-    "CREATE TABLE IF NOT EXISTS passkeys (\
-        credential_id BLOB PRIMARY KEY, account_id TEXT NOT NULL, \
-        passkey TEXT NOT NULL, created_at INTEGER NOT NULL)",
-    "CREATE INDEX IF NOT EXISTS passkeys_account ON passkeys(account_id)",
-];
+/// Version 24 originally added `passkeys`, retired in schema 39.
+const VERSION_TWENTY_FOUR_STATEMENTS: [&str; 0] = [];
 
 /// Version 25 carries Questions and unattended request expiry in the record vocabulary.
 const VERSION_TWENTY_FIVE_STATEMENTS: [&str; 0] = [];
 
-/// Version 26 records which passkey signed a session in, so removing the
-/// credential can end the sessions it made.
-const VERSION_TWENTY_SIX_STATEMENTS: [&str; 1] =
-    ["ALTER TABLE sessions ADD COLUMN passkey_id BLOB"];
+/// Version 26 originally added `sessions.passkey_id`, retired in schema 39.
+const VERSION_TWENTY_SIX_STATEMENTS: [&str; 0] = [];
 
 /// Version 27 carries per-User notification mutes in the record vocabulary.
 const VERSION_TWENTY_SEVEN_STATEMENTS: [&str; 0] = [];
@@ -328,9 +289,8 @@ const VERSION_THIRTY_STATEMENTS: [&str; 1] = ["CREATE TABLE IF NOT EXISTS accoun
 /// build that would silently ignore the flag.
 const VERSION_THIRTY_ONE_STATEMENTS: [&str; 0] = [];
 
-/// Version 32 gives a passkey an optional name. A credential registered before
-/// this version keeps its record and carries no name until its User names it.
-const VERSION_THIRTY_TWO_STATEMENTS: [&str; 1] = ["ALTER TABLE passkeys ADD COLUMN name TEXT"];
+/// Version 32 originally added `passkeys.name`, retired in schema 39.
+const VERSION_THIRTY_TWO_STATEMENTS: [&str; 0] = [];
 
 /// Version 33 moves Web Push subscriptions and sealed auxiliary secrets into
 /// the database. Existing files are imported after the schema migration.
@@ -349,17 +309,8 @@ const VERSION_THIRTY_FOUR_STATEMENTS: [&str; 1] =
          created_at INTEGER NOT NULL, kek_version INTEGER NOT NULL DEFAULT 1 \
          CHECK(kek_version = 1))"];
 
-/// Version 35 records that a User declined a device login.
-///
-/// The unique index is rebuilt because it keeps a code unique only while the
-/// code is unclaimed: a declined row keeps no owner, so the old index would
-/// hold that code's place forever.
-const VERSION_THIRTY_FIVE_STATEMENTS: [&str; 3] = [
-    "ALTER TABLE device_logins ADD COLUMN denied_at INTEGER",
-    "DROP INDEX IF EXISTS device_logins_unclaimed_code",
-    "CREATE UNIQUE INDEX device_logins_unclaimed_code \
-     ON device_logins(code_hash) WHERE owner IS NULL AND denied_at IS NULL",
-];
+/// Version 35 originally added `device_logins.denied_at`, retired in schema 39.
+const VERSION_THIRTY_FIVE_STATEMENTS: [&str; 0] = [];
 
 /// Version 36 adds the Cluster rollout compatibility markers. SQLite keeps the
 /// same physical schema; PostgreSQL applies the additive DDL explicitly through
@@ -675,6 +626,17 @@ const V38_RUN_BASELINE_COLUMN_STATEMENTS: [&str; 4] = [
 const V38_STANDING_HISTORY_COLUMN_STATEMENT: &str =
     "ALTER TABLE proj_standing_firings ADD COLUMN seq BIGINT";
 
+/// Version 39 drops the 7 dead Space-local identity tables retired by Protocol 25.
+const VERSION_THIRTY_NINE_STATEMENTS: [&str; 7] = [
+    "DROP TABLE IF EXISTS tokens",
+    "DROP TABLE IF EXISTS sessions",
+    "DROP TABLE IF EXISTS device_logins",
+    "DROP TABLE IF EXISTS invitations",
+    "DROP TABLE IF EXISTS invitation_notices",
+    "DROP TABLE IF EXISTS authenticators",
+    "DROP TABLE IF EXISTS passkeys",
+];
+
 /// The statements for each schema version, in upgrade order.
 ///
 /// The array's length is the supported schema version, so adding a version
@@ -721,6 +683,7 @@ const MIGRATIONS: [&[&str]; SCHEMA_VERSION as usize] = [
     &VERSION_THIRTY_SIX_STATEMENTS,
     VERSION_THIRTY_SEVEN_STATEMENTS,
     VERSION_THIRTY_EIGHT_STATEMENTS,
+    &VERSION_THIRTY_NINE_STATEMENTS,
 ];
 /// Creates or upgrades the Space database.
 pub async fn migrate(connection: &mut SqliteConnection) -> Result<(), SchemaError> {
@@ -795,32 +758,6 @@ pub async fn migrate(connection: &mut SqliteConnection) -> Result<(), SchemaErro
             sqlx::query(statement).execute(&mut *transaction).await?;
         }
     }
-    if version < 10 {
-        // A signed-in client keeps its session across the upgrade, with a
-        // fresh session identifier and the kind an older client never gave.
-        let rows = sqlx::query("SELECT token_hash, account_id, created_at FROM tokens")
-            .fetch_all(&mut *transaction)
-            .await?;
-        for row in &rows {
-            let token_hash: Vec<u8> = row.try_get("token_hash")?;
-            let account_id: String = row.try_get("account_id")?;
-            let created_at: i64 = row.try_get("created_at")?;
-            sqlx::query(
-                "INSERT INTO sessions (id, token_hash, account_id, kind, name, created_at, last_seen) \
-                 VALUES (?, ?, ?, 'unknown', '', ?, ?)",
-            )
-            .bind(neha::id::Id::new().to_string())
-            .bind(token_hash)
-            .bind(account_id)
-            .bind(created_at)
-            .bind(created_at)
-            .execute(&mut *transaction)
-            .await?;
-        }
-        sqlx::query("DROP TABLE IF EXISTS tokens")
-            .execute(&mut *transaction)
-            .await?;
-    }
 
     ensure_v37_columns(&mut transaction).await?;
     sqlx::query(sqlx::AssertSqlSafe(format!(
@@ -828,8 +765,9 @@ pub async fn migrate(connection: &mut SqliteConnection) -> Result<(), SchemaErro
     )))
     .execute(&mut *transaction)
     .await?;
-    // SQLite has no mixed-process rollout. Crossing the v37 boundary admits
-    // only this build, while older direct upgrades keep their existing gate.
+    // SQLite has no mixed-process rollout. Crossing the v38 boundary advances
+    // min_reader_version to this build, while older direct upgrades keep their
+    // existing gate.
     if stored_min_reader_version.is_none() || version == SCHEMA_VERSION - 1 {
         sqlx::query(
             "INSERT INTO meta (key, value) VALUES ('min_reader_version', ?) \

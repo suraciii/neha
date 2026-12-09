@@ -34,8 +34,8 @@ pub(crate) use query::{
     space_query_scalar, space_raw_query, space_raw_query_as, space_raw_query_scalar,
 };
 pub(crate) use schema::{
-    SPACE_TABLES, host_v11_schema_present, host_v12_schema_present, initialize, table_exists,
-    v37_tables_present, v38_tables_present,
+    RETIRED_SPACE_TABLES, SPACE_TABLES, existing_tables, host_v11_schema_present,
+    host_v12_schema_present, initialize, v37_tables_present, v38_tables_present,
 };
 
 static POOLS: LazyLock<Mutex<HashMap<String, Arc<PgPool>>>> =
@@ -797,13 +797,9 @@ mod tests {
         // is rebuilt through the owner's pool.
         let pool = super::test_admin_pool(&url, &schema).await.unwrap();
 
-        // Take the record back to the baseline before the column, the way a
-        // Space that started on the older build still is.
+        // Take the record back to a baseline older than the supported rollout
+        // window, the way a Space that started on an unsupported build still is.
         for statement in [
-            "DROP INDEX IF EXISTS device_logins_unclaimed_code_live",
-            "ALTER TABLE device_logins DROP COLUMN denied_at",
-            "CREATE UNIQUE INDEX device_logins_unclaimed_code \
-             ON device_logins(space_id, code_hash) WHERE owner IS NULL",
             "DROP TABLE IF EXISTS space_worker_cleanups",
             "UPDATE neha_schema SET version = 34",
         ] {
@@ -817,25 +813,16 @@ mod tests {
         assert!(
             error
                 .to_string()
-                .contains("supported Space versions are 36 through 38"),
+                .contains("supported Space versions are 37 through 39"),
             "{error}"
         );
         let error = super::verify_schema_versions(&_runtime).await.unwrap_err();
-        assert!(error.to_string().contains("older than 36"), "{error}");
+        assert!(error.to_string().contains("older than 37"), "{error}");
         let version: i64 = sqlx::query_scalar("SELECT version FROM neha_schema")
             .fetch_one(&pool)
             .await
             .unwrap();
         assert_eq!(version, 34, "startup rebased an unsupported database");
-        let denied_at: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM information_schema.columns \
-             WHERE table_schema = current_schema() AND table_name = 'device_logins' \
-             AND column_name = 'denied_at')",
-        )
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-        assert!(!denied_at, "startup mutated an unsupported baseline");
         let cleanup_table: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM information_schema.tables \
              WHERE table_schema = current_schema() AND table_name = 'space_worker_cleanups')",

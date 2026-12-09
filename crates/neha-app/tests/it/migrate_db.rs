@@ -19,7 +19,9 @@ use neha::seq::Seq;
 use neha::time::Timestamp;
 use neha_space::hosting::{HOST_SCHEMA_VERSION, HostStore};
 use neha_space::secrets::Secrets;
-use neha_space::test_support::postgres::{V37_TABLES, V38_TABLES};
+use neha_space::test_support::postgres::{
+    RETIRED_V39_TABLES, V37_TABLES, V38_PROJECTION_TABLES, V38_TABLES,
+};
 use neha_space::{Home, Store};
 use serde_json::json;
 use sqlx::postgres::{PgPool, PgPoolOptions};
@@ -78,18 +80,6 @@ async fn seed_space(root: &Path, id: Id) -> Seed {
     .execute(&db)
     .await
     .unwrap();
-    sqlx::query(
-        "INSERT INTO invitations (id, secret_hash, created_by, created_at, expires_at) \
-         VALUES (?1, ?2, ?3, ?4, ?5)",
-    )
-    .bind(Id::new().to_string())
-    .bind(vec![0u8; 32])
-    .bind(account.to_string())
-    .bind(now)
-    .bind(now + 86_400_000)
-    .execute(&db)
-    .await
-    .unwrap();
     db.close().await;
     store
         .append(neha_space::AppendRequest::new(
@@ -132,24 +122,6 @@ async fn seed_space(root: &Path, id: Id) -> Seed {
          VALUES ('https://push.example/one', ?, NULL, 'p256dh', 'auth', 1)",
     )
     .bind(account.to_string())
-    .execute(&mut database)
-    .await
-    .unwrap();
-    sqlx::query(
-        "INSERT INTO passkeys (credential_id, account_id, passkey, created_at, name) \
-         VALUES (?, ?, '{}', 1, 'key')",
-    )
-    .bind([7_u8; 32].as_slice())
-    .bind(account.to_string())
-    .execute(&mut database)
-    .await
-    .unwrap();
-    sqlx::query(
-        "INSERT INTO authenticators (account_id, sealed, confirmed, last_step, created_at) \
-         VALUES (?, ?, 0, -1, 1)",
-    )
-    .bind(account.to_string())
-    .bind([9_u8; 32].as_slice())
     .execute(&mut database)
     .await
     .unwrap();
@@ -943,72 +915,7 @@ async fn dry_run_writes_nothing_and_a_running_space_is_refused() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_version_thirty_seven_source_migrates_with_missing_v38_tables() {
-    let Some(target) = PgTarget::new().await else {
-        eprintln!("skipping migrate-db: NEHA_TEST_DATABASE_URL is not set");
-        return;
-    };
-    let directory = tempfile::tempdir().unwrap();
-    let seed = seed_space(&directory.path().join("home"), Id::new()).await;
-    let database = seed.root.join("db").join(neha_space::SPACE_DATABASE_FILE);
-    let mut source = open_sqlite(&database).await;
-    for table in V38_TABLES {
-        sqlx::query(sqlx::AssertSqlSafe(format!("DROP TABLE {table}")))
-            .execute(&mut source)
-            .await
-            .unwrap();
-    }
-    sqlx::query("PRAGMA user_version = 37")
-        .execute(&mut source)
-        .await
-        .unwrap();
-    sqlx::query("UPDATE meta SET value = '37' WHERE key = 'min_reader_version'")
-        .execute(&mut source)
-        .await
-        .unwrap();
-    source.close().await.unwrap();
-
-    let migrated = migrate(&target, &seed.root, false, false, &[]);
-    assert_success(&migrated);
-    let report = stdout(&migrated);
-    assert!(report.contains("space_entities: 0 -> 2"), "{report}");
-    assert!(report.contains("proj_messages: 0 -> 0"), "{report}");
-    assert!(report.contains("run_reasoning: 0 -> 0"), "{report}");
-    assert!(report.contains("run_metadata: 0 -> 0"), "{report}");
-    for table in V37_TABLES {
-        let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-            "SELECT COUNT(*) FROM {table} WHERE space_id = $1"
-        )))
-        .bind(*seed.space.as_uuid())
-        .fetch_one(&target.admin)
-        .await
-        .unwrap();
-        let expected = if table == "space_entities" { 2 } else { 0 };
-        assert_eq!(count, expected, "v37 target rebuild populated {table}");
-    }
-    for table in V38_TABLES {
-        let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-            "SELECT COUNT(*) FROM {table} WHERE space_id = $1"
-        )))
-        .bind(*seed.space.as_uuid())
-        .fetch_one(&target.admin)
-        .await
-        .unwrap();
-        assert_eq!(count, 0, "v37 target invented rows in {table}");
-    }
-    let marker: String =
-        sqlx::query_scalar("SELECT value FROM meta WHERE space_id = $1 AND key = 'projection_seq'")
-            .bind(*seed.space.as_uuid())
-            .fetch_one(&target.admin)
-            .await
-            .unwrap();
-    assert_eq!(marker, "1");
-    assert_success(&migrate(&target, &seed.root, true, false, &[]));
-    target.cleanup().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_version_thirty_seven_rich_source_rebuilds_all_projection_tables() {
+async fn a_version_thirty_eight_source_skips_retired_identity_tables_and_copies_v38_data() {
     let Some(target) = PgTarget::new().await else {
         eprintln!("skipping migrate-db: NEHA_TEST_DATABASE_URL is not set");
         return;
@@ -1016,28 +923,86 @@ async fn a_version_thirty_seven_rich_source_rebuilds_all_projection_tables() {
     let directory = tempfile::tempdir().unwrap();
     let seed = seed_space(&directory.path().join("home"), Id::new()).await;
     let last = append_rich_migration_corpus(&seed).await;
+    // Start and stop the real Space server once so SQLite materializes and
+    // certifies `space_entities` and every projection table up to `last`.
+    Server::start(&seed.root, false, &[]).stop();
+    let run = Id::new();
     let database = seed.root.join("db").join(neha_space::SPACE_DATABASE_FILE);
     let mut source = open_sqlite(&database).await;
-    for table in V38_TABLES {
-        sqlx::query(sqlx::AssertSqlSafe(format!("DROP TABLE {table}")))
-            .execute(&mut source)
-            .await
-            .unwrap();
+    // Plant rows in v38 auxiliary tables AND re-create the 6 retired v38 Space
+    // identity tables with rows, simulating a stopped v38 SQLite Space.
+    sqlx::query(
+        "INSERT INTO run_reasoning \
+         (run, step, text, preview, text_bytes, omitted_bytes, redacted) \
+         VALUES (?, 1, 'v38 thought', 'v38 thought', 11, 0, 0)",
+    )
+    .bind(run.to_string())
+    .execute(&mut source)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO run_metadata (run, model_name, thinking_level) VALUES (?, 'v38-model', 'high')",
+    )
+    .bind(run.to_string())
+    .execute(&mut source)
+    .await
+    .unwrap();
+    for statement in [
+        "CREATE TABLE sessions (id TEXT PRIMARY KEY, token_hash BLOB NOT NULL UNIQUE, account_id TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, created_at INTEGER NOT NULL, last_seen INTEGER NOT NULL, passkey_id BLOB)",
+        "INSERT INTO sessions (id, token_hash, account_id, kind, name, created_at, last_seen, passkey_id) VALUES ('s-1', x'01', 'acc', 'browser', '', 1, 1, NULL)",
+        "CREATE TABLE device_logins (device_id TEXT PRIMARY KEY, code_hash BLOB NOT NULL, poll_hash BLOB NOT NULL, token_hash BLOB NOT NULL, client TEXT NOT NULL, source TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, tries INTEGER NOT NULL, owner TEXT, command TEXT, denied_at INTEGER)",
+        "INSERT INTO device_logins (device_id, code_hash, poll_hash, token_hash, client, source, created_at, expires_at, tries) VALUES ('d-1', x'02', x'03', x'04', 'cli', '', 1, 2, 0)",
+        "CREATE TABLE invitations (id TEXT PRIMARY KEY, secret_hash BLOB NOT NULL UNIQUE, created_by TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, claimed_by TEXT, label TEXT NOT NULL DEFAULT '')",
+        "INSERT INTO invitations (id, secret_hash, created_by, created_at, expires_at) VALUES ('inv-1', x'05', 'acc', 1, 2)",
+        "CREATE TABLE invitation_notices (command_id TEXT PRIMARY KEY, event_command TEXT NOT NULL, author TEXT NOT NULL, created_at INTEGER NOT NULL)",
+        "INSERT INTO invitation_notices (command_id, event_command, author, created_at) VALUES ('cmd-1', 'evt-1', 'acc', 1)",
+        "CREATE TABLE authenticators (account_id TEXT PRIMARY KEY, sealed BLOB NOT NULL, confirmed INTEGER NOT NULL, last_step INTEGER NOT NULL DEFAULT -1, created_at INTEGER NOT NULL)",
+        "INSERT INTO authenticators (account_id, sealed, confirmed, last_step, created_at) VALUES ('acc', x'06', 1, 0, 1)",
+        "CREATE TABLE passkeys (credential_id BLOB PRIMARY KEY, account_id TEXT NOT NULL, passkey TEXT NOT NULL, created_at INTEGER NOT NULL, name TEXT)",
+        "INSERT INTO passkeys (credential_id, account_id, passkey, created_at, name) VALUES (x'07', 'acc', '{}', 1, 'Key')",
+        "PRAGMA user_version = 38",
+        "UPDATE meta SET value = '38' WHERE key = 'min_reader_version'",
+    ] {
+        sqlx::query(statement).execute(&mut source).await.unwrap();
     }
-    sqlx::query("PRAGMA user_version = 37")
-        .execute(&mut source)
-        .await
-        .unwrap();
-    sqlx::query("UPDATE meta SET value = '37' WHERE key = 'min_reader_version'")
-        .execute(&mut source)
-        .await
-        .unwrap();
     source.close().await.unwrap();
+
+    let dry = migrate(&target, &seed.root, true, false, &[]);
+    assert_success(&dry);
+    let dry_report = stdout(&dry);
+    for retired in [
+        "sessions",
+        "device_logins",
+        "invitations",
+        "invitation_notices",
+        "authenticators",
+        "passkeys",
+    ] {
+        assert!(
+            dry_report.contains(&format!("{retired}: skipped (1 source rows)")),
+            "dry-run missing skipped count for {retired}: {dry_report}"
+        );
+    }
 
     let migrated = migrate(&target, &seed.root, false, false, &[]);
     assert_success(&migrated);
     let report = stdout(&migrated);
-    for table in V37_TABLES {
+    assert!(report.contains("run_reasoning: 1 -> 1"), "{report}");
+    assert!(report.contains("run_metadata: 1 -> 1"), "{report}");
+    for retired in [
+        "sessions",
+        "device_logins",
+        "invitations",
+        "invitation_notices",
+        "authenticators",
+        "passkeys",
+    ] {
+        assert!(
+            report.contains(&format!("{retired}: skipped (1 source rows")),
+            "migration report missing skipped {retired}: {report}"
+        );
+    }
+    for table in V37_TABLES.iter().copied().chain(V38_PROJECTION_TABLES) {
         let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "SELECT COUNT(*) FROM {table} WHERE space_id = $1"
         )))
@@ -1045,16 +1010,28 @@ async fn a_version_thirty_seven_rich_source_rebuilds_all_projection_tables() {
         .fetch_one(&target.admin)
         .await
         .unwrap();
-        assert!(count > 0, "rich v37 rebuild left {table} empty");
+        assert!(count > 0, "trusted v38 source left {table} empty");
         assert!(
-            report.contains(&format!("{table}: 0 -> {count}")),
-            "{table} missing from rebuild report: {report}"
+            report.contains(&format!("{table}: {count} -> {count}")),
+            "trusted v38 source should copy {table} directly rather than rebuild: {report}"
         );
     }
     assert!(
-        report.matches("checksum:").count() >= V37_TABLES.len() + V38_TABLES.len(),
+        report.matches("checksum:").count()
+            >= V37_TABLES.len() + V38_TABLES.len() + V38_PROJECTION_TABLES.len(),
         "{report}"
     );
+    for table in RETIRED_V39_TABLES {
+        let present: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
+            .bind(table)
+            .fetch_one(&target.admin)
+            .await
+            .unwrap();
+        assert!(
+            !present,
+            "fresh v39 PostgreSQL target must not create retired {table}"
+        );
+    }
     let marker: String =
         sqlx::query_scalar("SELECT value FROM meta WHERE space_id = $1 AND key = 'projection_seq'")
             .bind(*seed.space.as_uuid())
@@ -1062,11 +1039,71 @@ async fn a_version_thirty_seven_rich_source_rebuilds_all_projection_tables() {
             .await
             .unwrap();
     assert_eq!(marker, last.to_string());
+    assert_success(&migrate(&target, &seed.root, true, false, &[]));
     target.cleanup().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_version_thirty_seven_source_requires_empty_v38_tables() {
+async fn a_pre_contract_target_with_retired_identity_rows_fails_closed() {
+    let Some(target) = PgTarget::new().await else {
+        eprintln!("skipping migrate-db: NEHA_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let directory = tempfile::tempdir().unwrap();
+    let seed = seed_space(&directory.path().join("home"), Id::new()).await;
+    initialize_target(&target, &directory.path().join("credential.json"));
+    sqlx::query("UPDATE neha_schema SET version = 38, min_reader_version = 38")
+        .execute(&target.admin)
+        .await
+        .unwrap();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "CREATE TABLE sessions \
+         (space_id UUID NOT NULL, id TEXT NOT NULL, token_hash BYTEA NOT NULL, \
+          account_id TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, \
+          created_at BIGINT NOT NULL, last_seen BIGINT NOT NULL, passkey_id BYTEA, \
+          PRIMARY KEY(space_id, id));\n\
+         ALTER TABLE sessions OWNER TO {};\n\
+         ALTER TABLE sessions ENABLE ROW LEVEL SECURITY;\n\
+         ALTER TABLE sessions FORCE ROW LEVEL SECURITY;\n\
+         CREATE POLICY neha_space_isolation ON sessions \
+         USING (space_id = neha_current_space_id()) \
+         WITH CHECK (space_id = neha_current_space_id());\n\
+         GRANT SELECT, INSERT, UPDATE, DELETE ON sessions TO {};\n",
+        target.owner, target.role
+    )))
+    .execute(&target.admin)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO sessions \
+         (space_id, id, token_hash, account_id, kind, name, created_at, last_seen) \
+         VALUES ($1, 'stale', $2, 'acc', 'browser', '', 1, 1)",
+    )
+    .bind(*seed.space.as_uuid())
+    .bind([1_u8; 32].as_slice())
+    .execute(&target.admin)
+    .await
+    .unwrap();
+
+    let refused = migrate(&target, &seed.root, false, false, &[]);
+    assert!(!refused.status.success());
+    assert!(
+        stderr(&refused).contains("already contains Neha data"),
+        "{}",
+        stderr(&refused)
+    );
+    let refused_resume = migrate(&target, &seed.root, false, true, &[]);
+    assert!(!refused_resume.status.success());
+    assert!(
+        stderr(&refused_resume).contains("sessions is not empty"),
+        "{}",
+        stderr(&refused_resume)
+    );
+    target.cleanup().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_version_thirty_seven_source_is_refused_before_any_target_write() {
     let Some(target) = PgTarget::new().await else {
         eprintln!("skipping migrate-db: NEHA_TEST_DATABASE_URL is not set");
         return;
@@ -1085,70 +1122,10 @@ async fn a_version_thirty_seven_source_requires_empty_v38_tables() {
         .unwrap();
     source.close().await.unwrap();
 
-    assert_success(&migrate(&target, &seed.root, false, false, &[]));
-    for table in V37_TABLES {
-        let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-            "SELECT COUNT(*) FROM {table} WHERE space_id = $1"
-        )))
-        .bind(*seed.space.as_uuid())
-        .fetch_one(&target.admin)
-        .await
-        .unwrap();
-        let expected = if table == "space_entities" { 2 } else { 0 };
-        assert_eq!(count, expected, "v37 target rebuild populated {table}");
-    }
-    target.cleanup().await;
-
-    let Some(target) = PgTarget::new().await else {
-        return;
-    };
-    let mut source = open_sqlite(&database).await;
-    sqlx::query(
-        "INSERT INTO run_metadata (run, model_name, thinking_level) \
-         VALUES ('run-1', 'model', 'high')",
-    )
-    .execute(&mut source)
-    .await
-    .unwrap();
-    source.close().await.unwrap();
     let refused = migrate(&target, &seed.root, false, false, &[]);
     assert!(!refused.status.success());
     assert!(
-        stderr(&refused).contains("schema 37 source table run_metadata must be empty"),
-        "{}",
-        stderr(&refused)
-    );
-    assert!(
-        !target.initialized().await,
-        "invalid source initialized the target"
-    );
-    target.cleanup().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_version_thirty_six_source_is_refused_before_any_target_write() {
-    let Some(target) = PgTarget::new().await else {
-        eprintln!("skipping migrate-db: NEHA_TEST_DATABASE_URL is not set");
-        return;
-    };
-    let directory = tempfile::tempdir().unwrap();
-    let seed = seed_space(&directory.path().join("home"), Id::new()).await;
-    let database = seed.root.join("db").join(neha_space::SPACE_DATABASE_FILE);
-    let mut source = open_sqlite(&database).await;
-    sqlx::query("PRAGMA user_version = 36")
-        .execute(&mut source)
-        .await
-        .unwrap();
-    sqlx::query("UPDATE meta SET value = '36' WHERE key = 'min_reader_version'")
-        .execute(&mut source)
-        .await
-        .unwrap();
-    source.close().await.unwrap();
-
-    let refused = migrate(&target, &seed.root, false, false, &[]);
-    assert!(!refused.status.success());
-    assert!(
-        stderr(&refused).contains("is not the supported baseline 37 or 38"),
+        stderr(&refused).contains("is not the supported baseline 38 or 39"),
         "{}",
         stderr(&refused)
     );
@@ -1160,7 +1137,7 @@ async fn a_version_thirty_six_source_is_refused_before_any_target_write() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_expanded_v37_target_keeps_matching_minimum_reader_versions() {
+async fn an_expanded_v38_target_keeps_matching_minimum_reader_versions() {
     let Some(target) = PgTarget::new().await else {
         eprintln!("skipping migrate-db: NEHA_TEST_DATABASE_URL is not set");
         return;
@@ -1168,7 +1145,7 @@ async fn an_expanded_v37_target_keeps_matching_minimum_reader_versions() {
     let directory = tempfile::tempdir().unwrap();
     let seed = seed_space(&directory.path().join("home"), Id::new()).await;
     initialize_target(&target, &directory.path().join("credential.json"));
-    sqlx::query("UPDATE neha_schema SET version = 37, min_reader_version = 37")
+    sqlx::query("UPDATE neha_schema SET version = 38, min_reader_version = 38")
         .execute(&target.admin)
         .await
         .unwrap();
@@ -1187,7 +1164,7 @@ async fn an_expanded_v37_target_keeps_matching_minimum_reader_versions() {
     .fetch_one(&target.admin)
     .await
     .unwrap();
-    assert_eq!(minimum, "37");
+    assert_eq!(minimum, "38");
     assert_success(&migrate(&target, &seed.root, true, false, &[]));
     target.cleanup().await;
 }
@@ -1203,6 +1180,7 @@ async fn unsupported_target_matrices_are_refused_before_any_rows_migrate() {
 
     for case in [
         "host9",
+        "v37-target",
         "minimum-null",
         "missing-v37",
         "missing-v38",
@@ -1219,6 +1197,12 @@ async fn unsupported_target_matrices_are_refused_before_any_rows_migrate() {
                     .await
                     .unwrap();
             }
+            "v37-target" => {
+                sqlx::query("UPDATE neha_schema SET version = 37, min_reader_version = 37")
+                    .execute(&target.admin)
+                    .await
+                    .unwrap();
+            }
             "minimum-null" => {
                 sqlx::query("UPDATE neha_schema SET min_reader_version = NULL")
                     .execute(&target.admin)
@@ -1226,7 +1210,7 @@ async fn unsupported_target_matrices_are_refused_before_any_rows_migrate() {
                     .unwrap();
             }
             "missing-v37" => {
-                sqlx::query("UPDATE neha_schema SET version = 37, min_reader_version = 37")
+                sqlx::query("UPDATE neha_schema SET version = 38, min_reader_version = 38")
                     .execute(&target.admin)
                     .await
                     .unwrap();
@@ -1240,7 +1224,7 @@ async fn unsupported_target_matrices_are_refused_before_any_rows_migrate() {
                 }
             }
             "missing-v38" => {
-                sqlx::query("UPDATE neha_schema SET version = 37, min_reader_version = 37")
+                sqlx::query("UPDATE neha_schema SET version = 38, min_reader_version = 38")
                     .execute(&target.admin)
                     .await
                     .unwrap();
@@ -1254,7 +1238,7 @@ async fn unsupported_target_matrices_are_refused_before_any_rows_migrate() {
                 }
             }
             "stale-minimum" => {
-                sqlx::query("UPDATE neha_schema SET min_reader_version = 37")
+                sqlx::query("UPDATE neha_schema SET min_reader_version = 38")
                     .execute(&target.admin)
                     .await
                     .unwrap();
@@ -1284,183 +1268,6 @@ async fn unsupported_target_matrices_are_refused_before_any_rows_migrate() {
         }
         target.cleanup().await;
     }
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_version_thirty_seven_source_rebuilds_instead_of_copying_planted_rows() {
-    let Some(target) = PgTarget::new().await else {
-        eprintln!("skipping migrate-db: NEHA_TEST_DATABASE_URL is not set");
-        return;
-    };
-    let directory = tempfile::tempdir().unwrap();
-    let seed = seed_space(&directory.path().join("home"), Id::new()).await;
-    let database = seed.root.join("db").join(neha_space::SPACE_DATABASE_FILE);
-    let mut source = open_sqlite(&database).await;
-    sqlx::query("PRAGMA user_version = 37")
-        .execute(&mut source)
-        .await
-        .unwrap();
-    sqlx::query("UPDATE meta SET value = '37' WHERE key = 'min_reader_version'")
-        .execute(&mut source)
-        .await
-        .unwrap();
-    // A schema 37 source may carry a stale cache. The target must replay the
-    // events and ignore every planted cache row, even when the marker looks
-    // trustworthy.
-    let mut tx = source.begin().await.unwrap();
-    for _ in 0..1_001 {
-        let entity_id = Id::new();
-        sqlx::query(
-            "INSERT INTO space_entities (kind, entity_id, dto_version, data_json, updated_seq) \
-             VALUES ('user', ?, 1, ?, 1)",
-        )
-        .bind(entity_id.to_string())
-        .bind(json!({"entity":"user","id":entity_id}).to_string())
-        .execute(&mut *tx)
-        .await
-        .unwrap();
-    }
-    tx.commit().await.unwrap();
-    sqlx::query(
-        "INSERT INTO space_entities (kind, entity_id, dto_version, data_json, updated_seq) \
-         VALUES ('space_settings', 'singleton', 1, '{\"entity\":\"space_settings\"}', 1)",
-    )
-    .execute(&mut source)
-    .await
-    .unwrap();
-    sqlx::query(
-        "INSERT INTO meta (key, value) VALUES \
-         ('projection_seq', '1'), ('hot_state_manifest_version', '3'), \
-         ('max_authority_kind_version', '36') \
-         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-    )
-    .execute(&mut source)
-    .await
-    .unwrap();
-    sqlx::query(
-        "INSERT INTO proj_messages \
-         (message_id, chat_id, thread_id, run_id, author, acting_id, text, text_folded, \
-          file_id, card_json, at, seq, reply_to_id, handoff_json, runs_json, mentions_json, \
-          all_bots, compacted, compacted_summary) \
-         VALUES ('planted-message', 'chat-1', NULL, NULL, '{}', NULL, 'Hello', 'hello', \
-          NULL, NULL, 1, 1, NULL, NULL, '[]', '[]', 0, 0, NULL)",
-    )
-    .execute(&mut source)
-    .await
-    .unwrap();
-    sqlx::query(
-        "INSERT INTO proj_files \
-         (file_id, chat_id, name, name_folded, media_type, sha256, size, author, acting_id, at, seq) \
-         VALUES ('planted-file', 'chat-1', 'Hello.txt', 'hello.txt', 'text/plain', ?, 5, '{}', NULL, 1, 1)",
-    )
-    .bind("0".repeat(64))
-    .execute(&mut source)
-    .await
-    .unwrap();
-    sqlx::query(
-        "INSERT INTO proj_file_scopes \
-         (chat_id, file_id, name, name_folded, media_type, sha256, size, author, acting_id, at, seq) \
-         VALUES ('chat-1', 'planted-file', 'Hello.txt', 'hello.txt', 'text/plain', ?, 5, '{}', NULL, 1, 1)",
-    )
-    .bind("0".repeat(64))
-    .execute(&mut source)
-    .await
-    .unwrap();
-    sqlx::query(
-        "INSERT INTO proj_messages_fts (message_id, chat_id, text_folded) \
-         VALUES ('planted-message', 'chat-1', 'hello')",
-    )
-    .execute(&mut source)
-    .await
-    .unwrap();
-    let planted: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM space_entities")
-        .fetch_one(&mut source)
-        .await
-        .unwrap();
-    assert_eq!(planted, 1_002, "the stale cache must be planted");
-    source.close().await.unwrap();
-
-    let migrated = migrate(&target, &seed.root, false, false, &[]);
-    assert_success(&migrated);
-    let report = stdout(&migrated);
-    // A rebuilt table reports zero copied source rows; its target count comes
-    // from the replay oracle.
-    assert!(report.contains("space_entities: 0 -> 2"), "{report}");
-    assert!(report.contains("proj_messages: 0 -> 0"), "{report}");
-    assert!(report.contains("proj_files: 0 -> 0"), "{report}");
-    assert!(report.contains("proj_file_scopes: 0 -> 0"), "{report}");
-    assert!(report.matches("checksum:").count() >= 3, "{report}");
-    assert!(report.contains("run_reasoning: 0 -> 0"), "{report}");
-    assert!(report.contains("run_metadata: 0 -> 0"), "{report}");
-    let entities: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM space_entities WHERE space_id = $1")
-            .bind(*seed.space.as_uuid())
-            .fetch_one(&target.admin)
-            .await
-            .unwrap();
-    assert_eq!(
-        entities, 2,
-        "the target replays settings and the joined User"
-    );
-    let planted_messages: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM proj_messages WHERE space_id = $1 AND message_id = 'planted-message'",
-    )
-    .bind(*seed.space.as_uuid())
-    .fetch_one(&target.admin)
-    .await
-    .unwrap();
-    assert_eq!(planted_messages, 0, "a v37 cache row must not be copied");
-    for table in ["proj_files", "proj_file_scopes"] {
-        let planted: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-            "SELECT COUNT(*) FROM {table} WHERE space_id = $1"
-        )))
-        .bind(*seed.space.as_uuid())
-        .fetch_one(&target.admin)
-        .await
-        .unwrap();
-        assert_eq!(planted, 0, "a v37 {table} row must not be copied");
-    }
-    let pg_fts: bool = sqlx::query_scalar("SELECT to_regclass('proj_messages_fts') IS NULL")
-        .fetch_one(&target.admin)
-        .await
-        .unwrap();
-    assert!(pg_fts, "migrate-db must not copy the SQLite FTS table");
-    assert_success(&migrate(&target, &seed.root, true, false, &[]));
-
-    // Rebuilt rows are verified against the source replay oracle, not copied.
-    let (rebuilt_id, rebuilt_json): (String, String) = sqlx::query_as(
-        "SELECT entity_id, data_json FROM space_entities \
-         WHERE space_id = $1 AND kind = 'user'",
-    )
-    .bind(*seed.space.as_uuid())
-    .fetch_one(&target.admin)
-    .await
-    .unwrap();
-    sqlx::query(
-        "UPDATE space_entities SET data_json = '{\"tampered\":true}' \
-         WHERE space_id = $1 AND entity_id = $2",
-    )
-    .bind(*seed.space.as_uuid())
-    .bind(&rebuilt_id)
-    .execute(&target.admin)
-    .await
-    .unwrap();
-    let refused = migrate(&target, &seed.root, true, false, &[]);
-    assert!(!refused.status.success());
-    assert!(
-        stderr(&refused).contains("space_entities checksum differs"),
-        "{}",
-        stderr(&refused)
-    );
-    sqlx::query("UPDATE space_entities SET data_json = $3 WHERE space_id = $1 AND entity_id = $2")
-        .bind(*seed.space.as_uuid())
-        .bind(&rebuilt_id)
-        .bind(&rebuilt_json)
-        .execute(&target.admin)
-        .await
-        .unwrap();
-    assert_success(&migrate(&target, &seed.root, true, false, &[]));
-    target.cleanup().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1938,7 +1745,7 @@ async fn a_migrated_space_restarts_with_its_identity_and_auxiliary_data() {
     let report = stdout(&migrated);
     assert!(report.contains("projection: match"), "{report}");
     assert!(report.contains("push_subscriptions: 1 -> 1"), "{report}");
-    assert!(report.contains("passkeys: 1 -> 1"), "{report}");
+    assert!(report.contains("vault_values: 1 -> 1"), "{report}");
     assert!(report.contains("space_secrets: 2 -> 2"), "{report}");
     let host: (i64, i64) = sqlx::query_as("SELECT version, min_reader_version FROM host_schema")
         .fetch_one(&target.admin)

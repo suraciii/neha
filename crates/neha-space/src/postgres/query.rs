@@ -987,25 +987,25 @@ mod tests {
     fn scopes_joins_and_subqueries_at_their_own_depth() {
         assert_eq!(
             adapt_sql(
-                "SELECT a.id FROM sessions s JOIN accounts a ON a.id = s.account_id WHERE s.id = ?"
+                "SELECT a.id FROM account_identities i JOIN accounts a ON a.id = i.account_id WHERE i.subject = ?"
             )
             .0,
-            "SELECT a.id FROM sessions s JOIN accounts a ON a.id = s.account_id WHERE s.id = $2 AND s.space_id = $1 AND a.space_id = $1 "
+            "SELECT a.id FROM account_identities i JOIN accounts a ON a.id = i.account_id WHERE i.subject = $2 AND i.space_id = $1 AND a.space_id = $1 "
         );
         assert_eq!(
             adapt_sql(
-                "SELECT ? FROM accounts WHERE EXISTS (SELECT 1 FROM sessions WHERE account_id = ?)"
+                "SELECT ? FROM accounts WHERE EXISTS (SELECT 1 FROM account_identities WHERE account_id = ?)"
             )
             .0,
-            "SELECT $2 FROM accounts WHERE EXISTS (SELECT 1::bigint FROM sessions WHERE account_id = $3 AND sessions.space_id = $1 ) AND accounts.space_id = $1 "
+            "SELECT $2 FROM accounts WHERE EXISTS (SELECT 1::bigint FROM account_identities WHERE account_id = $3 AND account_identities.space_id = $1 ) AND accounts.space_id = $1 "
         );
     }
 
     #[test]
     fn translates_sqlite_insert_and_begin() {
         assert_eq!(
-            adapt_sql("INSERT OR IGNORE INTO tokens (token_hash) VALUES (?)").0,
-            "INSERT INTO tokens (space_id, token_hash) VALUES ($1, $2) ON CONFLICT DO NOTHING"
+            adapt_sql("INSERT OR IGNORE INTO computer_tokens (token_hash) VALUES (?)").0,
+            "INSERT INTO computer_tokens (space_id, token_hash) VALUES ($1, $2) ON CONFLICT DO NOTHING"
         );
         assert_eq!(adapt_sql("BEGIN IMMEDIATE").0, "BEGIN");
     }

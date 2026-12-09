@@ -1865,15 +1865,17 @@ mod tests {
             ))
             .await
             .unwrap();
-        let has_snapshots: bool =
-            sqlx::query_scalar("SELECT to_regclass('space_snapshots') IS NOT NULL")
+        for table in crate::postgres::RETIRED_SPACE_TABLES {
+            let present: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
+                .bind(table)
                 .fetch_one(&*pool)
                 .await
                 .unwrap();
-        assert!(
-            !has_snapshots,
-            "fresh schema 38 baseline must not create space_snapshots"
-        );
+            assert!(
+                !present,
+                "fresh schema 39 baseline must not create retired {table}"
+            );
+        }
 
         drop(projected);
         Arc::try_unwrap(record)

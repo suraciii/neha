@@ -726,15 +726,15 @@ Every Local Computer MUST pair again. External File-store bytes and Worker conta
 
 Expand MUST preserve every global and per-Space minimum reader version. The [Space design](../space/design.md#postgresql-expand-and-contract) owns the independent Space and Host version gates.
 
-For Space schema 38, expand MUST accept Space versions 36 through 38 and Host versions 10 through 12. It MUST install any missing schema 37, schema 38, and Host schema 11 and 12 objects. It MUST preserve existing Spaces, rows, and any pre-contract legacy snapshot table until contract.
+For Space schema 39, expand MUST accept Space versions 37 through 39 and Host versions 10 through 12. It MUST install any missing schema 37, schema 38, and Host schema 11 and 12 objects. It MUST preserve existing Spaces, rows, and any pre-contract retired Space tables (`space_snapshots` and the 7 retired Space-local identity tables) until contract.
 
-| Space state before expand | `--expand` result | Schema 38 startup | Schema 37 rollback |
+| Space state before expand | `--expand` result | Schema 39 startup | Schema 38 rollback |
 | --- | --- | --- | --- |
-| 36/36, with or without schema 37 objects | Install missing objects; keep 36/36 | Accept only with schema 37 and schema 38 objects | Accept after expand |
-| 37/37 | Install missing objects; keep 37/37 | Accept only with schema 37 and schema 38 objects | Accept |
-| 38/38 | Install missing objects; keep 38/38 | Accept only with schema 37 and schema 38 objects | Refuse as too new |
+| 37/37, with or without schema 37/38 objects | Install missing objects; keep 37/37 | Accept only with schema 37 and schema 38 objects | Accept after expand |
+| 38/38 | Install missing objects; keep 38/38 | Accept only with schema 37 and schema 38 objects | Accept |
+| 39/39 | Install missing objects; keep 39/39 | Accept only with schema 37 and schema 38 objects | Refuse as too new |
 
-A fresh PostgreSQL baseline MUST use Space version 38 and minimum reader version 38. A schema 38 Pod MUST refuse missing schema 37 or schema 38 objects and name `migrate-schema --expand`. It MUST refuse a Space baseline older than 36 or a Host baseline older than 10 without rebasing it.
+A fresh PostgreSQL baseline MUST use Space version 39 and minimum reader version 39. A schema 39 Pod MUST refuse missing schema 37 or schema 38 objects and name `migrate-schema --expand`. It MUST refuse a Space baseline older than 37 or a Host baseline older than 10 without rebasing it.
 
 `--contract` MUST accept each dimension only in a supported expanded or contracted state with all schema 37, schema 38, and Host schema 11 and 12 objects present. It MUST refuse an older physical version, missing expanded objects, or any other minimum reader version.
 
@@ -742,7 +742,7 @@ For a gate refusal, the error MUST name the found Space and Host versions when e
 
 Contract that advances an expanded dimension MUST refuse while an active N-1 Space Pod heartbeats. The refusal MUST name the active N-1 Cluster Pods. Host Pods do not register in `cluster_nodes`, so the Operator MUST complete their rollout before contract.
 
-After the checks pass, contract MUST drop the retired transitional `space_snapshots` table and advance each expanded dimension and minimum reader version to its target. It MUST align each Space's `meta.min_reader_version`. When already at target versions, contract MUST drop any remaining `space_snapshots` table and succeed idempotently.
+After the checks pass, contract MUST drop the 7 retired Space-local identity tables (`tokens`, `sessions`, `device_logins`, `invitations`, `invitation_notices`, `authenticators`, `passkeys`) and any lingering transitional `space_snapshots` table, then advance each expanded dimension and minimum reader version to its target. It MUST align each Space's `meta.min_reader_version`. When already at target versions, contract MUST drop any remaining retired tables and succeed idempotently.
 
 `neha migrate-db --data <root> [--dry-run] [--resume]` migrates a stopped SQLite Deployment with `host/` and `spaces/<space_id>/` to PostgreSQL. It MUST refuse an old flat single-Space home and MUST NOT adopt that layout.
 
@@ -756,7 +756,7 @@ For a single Space, the command MUST write the source identity to `state/postgre
 
 After replay, the command MUST rebuild `space_next_wakeups` from the projected Automations, queued Automation Runs, and pending expiries. A Space with no due work MUST have no row.
 
-The target MUST be Space 38/min38 or expanded Space 37/min37 with the schema 37 and schema 38 objects. The Host dimension MUST be fresh Host 12/min12, expanded Host 11/min11 with the Host schema 12 objects, or expanded Host 10/min10 with both the Host schema 11 and 12 objects. Any other matrix MUST be refused before row migration.
+The target MUST be Space 39/min39 or expanded Space 38/min38 with the schema 37 and schema 38 objects. The Host dimension MUST be fresh Host 12/min12, expanded Host 11/min11 with the Host schema 12 objects, or expanded Host 10/min10 with both the Host schema 11 and 12 objects. Any other matrix MUST be refused before row migration.
 
 If the source Host contains any confirmed Authenticator, the target Host MUST
 be fresh 12/12. Dry-run, migration, and resume MUST refuse an expanded Host
@@ -769,13 +769,11 @@ It MUST copy `space_master_keys` under the same KEK, or reseal the same master k
 
 Migration MUST tighten an existing `secrets/master.key` to owner-only permissions. A dry run MUST leave those permissions unchanged.
 
-The command MUST skip transitional `space_snapshots` and ephemeral `space_leases`; replay rebuilds the projection and runtime startup creates ownership state. Except for the FTS names below, it MUST reject an unknown source table instead of skipping it.
+The command MUST skip transitional `space_snapshots`, ephemeral `space_leases`, and the 7 retired Space-local identity tables (`tokens`, `sessions`, `device_logins`, `invitations`, `invitation_notices`, `authenticators`, `passkeys`); replay rebuilds projections, runtime startup creates ownership state, and retired Space identity tables are not copied. Except for the FTS names below, it MUST reject an unknown source table instead of skipping it.
 
-The command MUST accept a Space source at schema 37 or 38. A schema 36 or older source MUST be refused.
+The command MUST accept a Space source at schema 38 or 39. A schema 37 or older source MUST be refused.
 
-A schema 37 source's `space_entities` and projection rows MUST NOT be copied; the target MUST rebuild the entity cache and every projection table by replaying the source events.
-
-A schema 38 source MUST copy `space_entities`, the 13 core projection tables, `proj_file_scopes`, and `proj_message_cursors` when present. A schema 38 source that predates either additive projection MAY omit it; the target MUST rebuild every projection table from the copied events.
+A schema 38 or 39 source MUST copy `space_entities`, the 13 core projection tables, `proj_file_scopes`, `proj_message_cursors`, and the schema 38 auxiliary/billing tables when present and certified. An early schema 38 source that predates either additive projection MAY omit it; the target MUST rebuild every projection table from the copied events.
 
 The command MUST verify sorted SHA-256 checksums for `space_entities` and every projection table before commit, including `proj_file_scopes` and `proj_message_cursors`. A rebuilt projection MUST be checked against the source's replayed projection.
 

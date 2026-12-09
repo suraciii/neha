@@ -1,9 +1,7 @@
 use anyhow::{Context as _, Result};
 use neha::id::Id;
 use neha_space::schema::SCHEMA_VERSION;
-use neha_space::test_support::postgres::{
-    HOST_SCHEMA_VERSION, V37_TABLES, V38_PROJECTION_TABLES, V38_TABLES,
-};
+use neha_space::test_support::postgres::{HOST_SCHEMA_VERSION, RETIRED_V39_TABLES, V37_TABLES};
 use reqwest::Client;
 use serde_json::json;
 use sqlx::Connection as _;
@@ -17,8 +15,36 @@ use super::pg_test;
 use super::support::{Process, cli, cli_stdout, process_log};
 use super::{BINARY, cluster_env, database_url};
 
-// The real N-1 binary selected by NEHA_TEST_OLD_REF is Host schema 10.
-const OLD_HOST_SCHEMA_VERSION: i64 = 10;
+// The real N-1 v38 binary selected by NEHA_TEST_OLD_REF is Host schema 12.
+const OLD_HOST_SCHEMA_VERSION: i64 = HOST_SCHEMA_VERSION;
+
+const CREATE_RETIRED_V39_SQL: &str = "\
+    CREATE TABLE IF NOT EXISTS tokens (space_id UUID NOT NULL, token_hash BYTEA NOT NULL, account_id TEXT NOT NULL, created_at BIGINT NOT NULL, PRIMARY KEY(space_id, token_hash));\n\
+    CREATE TABLE IF NOT EXISTS sessions (space_id UUID NOT NULL, id TEXT NOT NULL, token_hash BYTEA NOT NULL, account_id TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, created_at BIGINT NOT NULL, last_seen BIGINT NOT NULL, passkey_id BYTEA, PRIMARY KEY(space_id, id));\n\
+    CREATE UNIQUE INDEX IF NOT EXISTS sessions_token ON sessions(space_id, token_hash);\n\
+    CREATE INDEX IF NOT EXISTS sessions_account ON sessions(space_id, account_id);\n\
+    CREATE TABLE IF NOT EXISTS device_logins (space_id UUID NOT NULL, device_id TEXT NOT NULL, code_hash BYTEA NOT NULL, poll_hash BYTEA NOT NULL, token_hash BYTEA NOT NULL, client TEXT NOT NULL, source TEXT NOT NULL DEFAULT '', created_at BIGINT NOT NULL, expires_at BIGINT NOT NULL, tries BIGINT NOT NULL, owner TEXT, command TEXT, denied_at BIGINT, PRIMARY KEY(space_id, device_id));\n\
+    CREATE UNIQUE INDEX IF NOT EXISTS device_logins_unclaimed_code_live ON device_logins(space_id, code_hash) WHERE owner IS NULL AND denied_at IS NULL;\n\
+    CREATE UNIQUE INDEX IF NOT EXISTS device_logins_command ON device_logins(space_id, command) WHERE command IS NOT NULL;\n\
+    CREATE TABLE IF NOT EXISTS invitations (space_id UUID NOT NULL, id TEXT NOT NULL, secret_hash BYTEA NOT NULL, created_by TEXT NOT NULL, created_at BIGINT NOT NULL, expires_at BIGINT NOT NULL, claimed_by TEXT, label TEXT NOT NULL DEFAULT '', PRIMARY KEY(space_id, id));\n\
+    CREATE UNIQUE INDEX IF NOT EXISTS invitations_secret ON invitations(space_id, secret_hash);\n\
+    CREATE INDEX IF NOT EXISTS invitations_expires_at ON invitations(space_id, expires_at);\n\
+    CREATE TABLE IF NOT EXISTS invitation_notices (space_id UUID NOT NULL, command_id TEXT NOT NULL, event_command TEXT NOT NULL, author TEXT NOT NULL, created_at BIGINT NOT NULL, PRIMARY KEY(space_id, command_id));\n\
+    CREATE TABLE IF NOT EXISTS authenticators (space_id UUID NOT NULL, account_id TEXT NOT NULL, sealed BYTEA NOT NULL, confirmed BIGINT NOT NULL, last_step BIGINT NOT NULL DEFAULT -1, created_at BIGINT NOT NULL, PRIMARY KEY(space_id, account_id));\n\
+    CREATE TABLE IF NOT EXISTS passkeys (space_id UUID NOT NULL, credential_id BYTEA NOT NULL, account_id TEXT NOT NULL, passkey TEXT NOT NULL, created_at BIGINT NOT NULL, name TEXT, PRIMARY KEY(space_id, credential_id));\n\
+    CREATE INDEX IF NOT EXISTS passkeys_account ON passkeys(space_id, account_id);\n";
+
+const CREATE_SPACE_SNAPSHOTS_SQL: &str = "\
+    CREATE TABLE IF NOT EXISTS space_snapshots \
+    (space_id UUID PRIMARY KEY, schema_version BIGINT NOT NULL, \
+     state_format_version INTEGER NOT NULL, seq BIGINT NOT NULL, state_blob BYTEA NOT NULL);\n\
+    ALTER TABLE space_snapshots ENABLE ROW LEVEL SECURITY;\n\
+    ALTER TABLE space_snapshots FORCE ROW LEVEL SECURITY;\n\
+    DROP POLICY IF EXISTS neha_space_isolation ON space_snapshots;\n\
+    CREATE POLICY neha_space_isolation ON space_snapshots \
+    USING (space_id = neha_current_space_id()) \
+    WITH CHECK (space_id = neha_current_space_id());\n\
+    GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE space_snapshots TO neha_runtime;\n";
 
 struct Rollout {
     _root: TempDir,
@@ -49,58 +75,36 @@ impl Rollout {
         let runtime_url = database_url(&base_url, &schema, "neha_runtime", "neha_runtime");
         let admin_url = database_url(&base_url, &schema, "", "");
 
-        // The fixture starts from the current full baseline. Re-create the
-        // transitional `space_snapshots` table the real N-1 v37 binary expects
-        // before `--contract` retires it, and keep every schema 37 object so
-        // the real N-1 binary can start before expand.
-        sqlx::raw_sql(
-            "CREATE TABLE IF NOT EXISTS space_snapshots \
-             (space_id UUID PRIMARY KEY, schema_version BIGINT NOT NULL, \
-              state_format_version INTEGER NOT NULL, seq BIGINT NOT NULL, state_blob BYTEA NOT NULL);\n\
-             ALTER TABLE space_snapshots ENABLE ROW LEVEL SECURITY;\n\
-             ALTER TABLE space_snapshots FORCE ROW LEVEL SECURITY;\n\
-             DROP POLICY IF EXISTS neha_space_isolation ON space_snapshots;\n\
-             CREATE POLICY neha_space_isolation ON space_snapshots \
-             USING (space_id = neha_current_space_id()) \
-             WITH CHECK (space_id = neha_current_space_id());\n\
-             GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE space_snapshots TO neha_runtime;\n",
-        )
-        .execute(&admin)
-        .await?;
-        for table in V38_TABLES.into_iter().chain(V38_PROJECTION_TABLES) {
-            sqlx::query(sqlx::AssertSqlSafe(format!(
-                "DROP TABLE IF EXISTS {table} CASCADE"
-            )))
+        // The fixture starts from the current full v39 baseline (which already
+        // contains V37/V38 Space tables and Host v12 tables). Re-create the 7
+        // retired v38 Space identity tables with forced RLS and runtime grants
+        // so the database matches a real pre-contract v38 baseline. For an N-2
+        // (v37) fixture, also re-create transitional `space_snapshots`.
+        let mut setup_sql = String::from(CREATE_RETIRED_V39_SQL);
+        for table in RETIRED_V39_TABLES {
+            setup_sql.push_str(&format!(
+                "ALTER TABLE {table} ENABLE ROW LEVEL SECURITY;\n\
+                 ALTER TABLE {table} FORCE ROW LEVEL SECURITY;\n\
+                 DROP POLICY IF EXISTS neha_space_isolation ON {table};\n\
+                 CREATE POLICY neha_space_isolation ON {table} \
+                 USING (space_id = neha_current_space_id()) \
+                 WITH CHECK (space_id = neha_current_space_id());\n\
+                 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE {table} TO neha_runtime;\n"
+            ));
+        }
+        if space_version == SCHEMA_VERSION - 2 {
+            setup_sql.push_str(CREATE_SPACE_SNAPSHOTS_SQL);
+        }
+        sqlx::raw_sql(sqlx::AssertSqlSafe(setup_sql))
             .execute(&admin)
             .await?;
-        }
-        for table in [
-            "host_device_logins",
-            "host_authenticators",
-            "host_passkeys",
-            "host_deployment_config",
-            "host_providers",
-            "host_models",
-            "host_space_credits",
-            "host_account_initial_credits",
-            "host_space_credit_grants",
-            "host_deployment_usage",
-        ] {
-            sqlx::query(sqlx::AssertSqlSafe(format!(
-                "DROP TABLE IF EXISTS {table} CASCADE"
-            )))
-            .execute(&admin)
-            .await?;
-        }
-        // The old binary is the schema N-1 build. A 37/37 fixture is its fresh
-        // baseline; 36/36 with the preserved schema 37 objects is the baseline
-        // left by the previous release's expand Job.
+        // The old binary is the schema N-1 (v38 / Host 12) build. A 38/38
+        // fixture is its fresh baseline; 37/37 with preserved v37/v38 objects
+        // is the baseline left by the previous release's expand Job.
         sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
             .bind(space_version)
             .execute(&admin)
             .await?;
-        // The pinned N-1 binary is Host 10. Keep the expanded Host 10/min10
-        // row and its additive Host 11 objects so both binaries can start.
         sqlx::query("UPDATE host_schema SET version = $1, min_reader_version = $1")
             .bind(OLD_HOST_SCHEMA_VERSION)
             .execute(&admin)
@@ -234,14 +238,6 @@ impl Rollout {
         .context("real N-1 Space open deadline")?
     }
 
-    async fn snapshot_version(&self, space_id: Id) -> Result<Option<i64>> {
-        sqlx::query_scalar("SELECT schema_version FROM space_snapshots WHERE space_id = $1")
-            .bind(space_id.as_uuid())
-            .fetch_optional(&self.admin)
-            .await
-            .map_err(Into::into)
-    }
-
     async fn meta_min_reader(&self, space_id: Id) -> Result<i64> {
         let value: String = sqlx::query_scalar(
             "SELECT value FROM meta WHERE space_id = $1 AND key = 'min_reader_version'",
@@ -346,6 +342,13 @@ async fn expand_keeps_physical_n_minus_one_and_real_old_binary_starts() -> Resul
             OLD_HOST_SCHEMA_VERSION
         )
     );
+    for table in RETIRED_V39_TABLES {
+        let present: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
+            .bind(table)
+            .fetch_one(&rollout.admin)
+            .await?;
+        assert!(present, "expand must keep retired {table} until contract");
+    }
     let mut old = rollout
         .start_space(&rollout.old_binary, "old-after-expand")
         .await?;
@@ -372,21 +375,18 @@ async fn expand_while_the_real_old_writer_is_live_keeps_it_serving() -> Result<(
     // The expand Job runs while the real N-1 writer still owns the Space.
     cli_stdout(&rollout.migrate("--expand").await?)?;
     assert!(old.is_running()?, "expand stopped the live N-1 writer");
-    let scopes: bool = sqlx::query_scalar("SELECT to_regclass('proj_file_scopes') IS NOT NULL")
-        .fetch_one(&rollout.admin)
-        .await?;
-    assert!(scopes, "expand did not install the File-scope table");
-
-    // A version 2 marker is the old writer's append gate and must survive; a
-    // version 3 marker cannot certify the table that was just created and is
-    // cleared so the new writer rebuilds from seq0.
+    for table in RETIRED_V39_TABLES {
+        let present: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
+            .bind(table)
+            .fetch_one(&rollout.admin)
+            .await?;
+        assert!(
+            present,
+            "expand dropped {table} while the live N-1 writer was serving"
+        );
+    }
     let after = rollout.projection_markers(space_id).await?;
-    if before.1.as_deref() == Some("2") {
-        assert_eq!(after, before, "expand cleared a live version 2 marker");
-    }
-    if before.1.as_deref() == Some("3") {
-        assert_eq!(after.0, None, "expand kept an uncertified version 3 marker");
-    }
+    assert_eq!(after, before, "expand changed live projection markers");
     rollout.open_space(&old, space_id).await?;
     old.stop()?;
     host.stop()?;
@@ -395,7 +395,7 @@ async fn expand_while_the_real_old_writer_is_live_keeps_it_serving() -> Result<(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "real PostgreSQL N/N-1 rollout; run with just test-chaos"]
-async fn expand_accepts_a_previously_expanded_v36_baseline() -> Result<()> {
+async fn expand_accepts_a_previously_expanded_v37_baseline() -> Result<()> {
     let rollout = Rollout::start_with_space_version(SCHEMA_VERSION - 2).await?;
     assert_eq!(
         rollout.versions().await?,
@@ -428,18 +428,27 @@ async fn expand_accepts_a_previously_expanded_v36_baseline() -> Result<()> {
     sqlx::query(
         "INSERT INTO space_snapshots \
          (space_id, schema_version, state_format_version, seq, state_blob) \
-         VALUES ($1, 36, 1, 7, $2)",
+         VALUES ($1, 37, 1, 7, $2)",
     )
     .bind(*preserved.as_uuid())
     .bind(b"preserved snapshot".as_slice())
     .execute(&rollout.admin)
     .await?;
+    sqlx::query(
+        "INSERT INTO sessions \
+         (space_id, id, token_hash, account_id, kind, name, created_at, last_seen) \
+         VALUES ($1, 'preserved-session', $2, 'acc', 'browser', '', 1, 1)",
+    )
+    .bind(*preserved.as_uuid())
+    .bind([1_u8; 32].as_slice())
+    .execute(&rollout.admin)
+    .await?;
     let mut old_before = rollout
-        .start_space(&rollout.old_binary, "old-before-v36-expand")
+        .start_space(&rollout.old_binary, "old-before-v37-expand")
         .await?;
     assert!(
         old_before.is_running()?,
-        "the fixture is not a usable schema 37 expanded baseline"
+        "the fixture is not a usable schema 38 expanded v37 baseline"
     );
     old_before.stop()?;
     let output = cli_stdout(&rollout.migrate("--expand").await?)?;
@@ -478,18 +487,31 @@ async fn expand_accepts_a_previously_expanded_v36_baseline() -> Result<()> {
     .await?;
     assert_eq!(
         snapshot,
-        (36, 1, 7, b"preserved snapshot".to_vec()),
+        (37, 1, 7, b"preserved snapshot".to_vec()),
         "expand changed the existing snapshot"
     );
+    let session_count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM sessions WHERE space_id = $1")
+            .bind(*preserved.as_uuid())
+            .fetch_one(&rollout.admin)
+            .await?;
+    assert_eq!(session_count, 1, "expand changed existing sessions");
+    for table in RETIRED_V39_TABLES {
+        let present: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
+            .bind(table)
+            .fetch_one(&rollout.admin)
+            .await?;
+        assert!(present, "expand dropped retired {table} on v37 baseline");
+    }
     let mut old = rollout
-        .start_space(&rollout.old_binary, "old-after-v36-expand")
+        .start_space(&rollout.old_binary, "old-after-v37-expand")
         .await?;
     assert!(old.is_running()?, "the real N-1 binary could not roll back");
     old.stop()?;
     let mut new = rollout
-        .start_space(Path::new(BINARY), "new-after-v36-expand")
+        .start_space(Path::new(BINARY), "new-after-v37-expand")
         .await?;
-    assert!(new.is_running()?, "the N binary rejected expanded v36");
+    assert!(new.is_running()?, "the N binary rejected expanded v37");
     new.stop()?;
     rollout.cleanup().await
 }
@@ -522,14 +544,16 @@ async fn contract_refuses_while_real_n_minus_one_pod_heartbeats() -> Result<()> 
             OLD_HOST_SCHEMA_VERSION
         )
     );
-    let snapshots_present: bool =
-        sqlx::query_scalar("SELECT to_regclass('space_snapshots') IS NOT NULL")
+    for table in RETIRED_V39_TABLES {
+        let present: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
+            .bind(table)
             .fetch_one(&rollout.admin)
             .await?;
-    assert!(
-        snapshots_present,
-        "refused contract must keep space_snapshots for the live N-1 Pod"
-    );
+        assert!(
+            present,
+            "refused contract must keep {table} for the live N-1 Pod"
+        );
+    }
 
     old.stop()?;
     rollout.cleanup().await
@@ -537,8 +561,14 @@ async fn contract_refuses_while_real_n_minus_one_pod_heartbeats() -> Result<()> 
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "real PostgreSQL N/N-1 rollout; run with just test-chaos"]
-async fn new_binary_completes_expand_and_contract_drops_snapshots_and_blocks_old() -> Result<()> {
+async fn new_binary_completes_expand_and_contract_drops_retired_tables_and_blocks_old() -> Result<()>
+{
     let rollout = Rollout::start().await?;
+    // Also plant `space_snapshots` to prove contract cleans up any lingering
+    // v37 transitional snapshot table alongside the 7 retired v39 tables.
+    sqlx::raw_sql(CREATE_SPACE_SNAPSHOTS_SQL)
+        .execute(&rollout.admin)
+        .await?;
     cli_stdout(&rollout.migrate("--expand").await?)?;
     let mut new = rollout
         .start_space(Path::new(BINARY), "new-after-expand")
@@ -562,11 +592,13 @@ async fn new_binary_completes_expand_and_contract_drops_snapshots_and_blocks_old
             HOST_SCHEMA_VERSION
         )
     );
-    let snapshots_dropped: bool =
-        sqlx::query_scalar("SELECT to_regclass('space_snapshots') IS NULL")
+    for table in RETIRED_V39_TABLES.into_iter().chain(["space_snapshots"]) {
+        let dropped: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NULL")
+            .bind(table)
             .fetch_one(&rollout.admin)
             .await?;
-    assert!(snapshots_dropped, "contract must drop space_snapshots");
+        assert!(dropped, "contract must drop {table}");
+    }
     // Repeat contract must be idempotent.
     cli_stdout(&rollout.migrate("--contract").await?)?;
 
@@ -576,7 +608,7 @@ async fn new_binary_completes_expand_and_contract_drops_snapshots_and_blocks_old
         .await;
     assert!(
         old_after.is_err(),
-        "real N-1 binary must not start after v38 contract"
+        "real N-1 binary must not start after v39 contract"
     );
 
     new.stop()?;
@@ -587,6 +619,10 @@ async fn new_binary_completes_expand_and_contract_drops_snapshots_and_blocks_old
 #[ignore = "real PostgreSQL N/N-1 rollout; run with just test-chaos"]
 async fn contract_without_expand_refuses() -> Result<()> {
     let rollout = Rollout::start().await?;
+    // Drop a required v38 projection table to simulate an unexpanded baseline.
+    sqlx::query("DROP TABLE proj_file_scopes")
+        .execute(&rollout.admin)
+        .await?;
     let refused = rollout.migrate("--contract").await?;
     assert!(
         !refused.status.success(),
@@ -602,7 +638,7 @@ async fn contract_without_expand_refuses() -> Result<()> {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "real PostgreSQL N/N-1 rollout; run with just test-chaos"]
-async fn real_old_binary_opens_a_space_with_old_snapshot_and_meta_after_expand() -> Result<()> {
+async fn real_old_binary_opens_a_space_after_expand_and_rollback() -> Result<()> {
     anyhow::ensure!(
         std::env::var_os("NEHA_TEST_S3_ENDPOINT").is_some(),
         "NEHA_TEST_S3_ENDPOINT is required to open a real Space"
@@ -614,29 +650,24 @@ async fn real_old_binary_opens_a_space_with_old_snapshot_and_meta_after_expand()
         .start_space(&rollout.old_binary, "old-space-before-expand")
         .await?;
     rollout.open_space(&old, space_id).await?;
-    assert_eq!(
-        rollout.snapshot_version(space_id).await?,
-        Some(SCHEMA_VERSION - 1)
-    );
     assert_eq!(rollout.meta_min_reader(space_id).await?, SCHEMA_VERSION - 1);
     old.stop()?;
     host.stop()?;
 
     cli_stdout(&rollout.migrate("--expand").await?)?;
-    sqlx::query("DELETE FROM space_snapshots WHERE space_id = $1")
-        .bind(*space_id.as_uuid())
-        .execute(&rollout.admin)
-        .await?;
+    for table in RETIRED_V39_TABLES {
+        let present: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
+            .bind(table)
+            .fetch_one(&rollout.admin)
+            .await?;
+        assert!(present, "expand dropped {table} before contract");
+    }
+    assert_eq!(rollout.meta_min_reader(space_id).await?, SCHEMA_VERSION - 1);
     let mut new = rollout
         .start_space(Path::new(BINARY), "new-space-after-expand")
         .await?;
     rollout.open_space(&new, space_id).await?;
     new.stop()?;
-    assert_eq!(
-        rollout.snapshot_version(space_id).await?,
-        None,
-        "N stops writing CBOR snapshots so an N-1 rollback rebuilds cleanly from events"
-    );
     assert_eq!(rollout.meta_min_reader(space_id).await?, SCHEMA_VERSION - 1);
     let mut reopened = rollout
         .start_space(&rollout.old_binary, "old-space-after-expand")
