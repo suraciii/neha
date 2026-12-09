@@ -315,9 +315,14 @@ async fn a_denied_action_continues_the_run() {
         format!("Denied {approval} for run {run_id}.")
     );
     let shown = wait_for_run_status(&computer.home, &computer.credential, &run_id, "succeeded");
+    let read = run(
+        &computer.home,
+        &computer.credential,
+        &["chat", "read", &computer.chat],
+    );
     assert!(
-        shown.contains("I continued without it."),
-        "the Model continues without the denied action:\n{shown}"
+        read.contains("I continued without it."),
+        "the Model continues without the denied action:\n{read}\n{shown}"
     );
     assert!(
         !shown.contains("shell (succeeded)"),
