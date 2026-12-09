@@ -206,8 +206,8 @@ enum Top {
         #[command(subcommand)]
         command: computer::ComputerCommand,
     },
-    /// Run the local container Worker backend for a Local Space.
-    Supervisor(#[command(flatten)] supervisor::Supervisor),
+    /// Run the Docker Worker backend for a Local or Standalone Space.
+    Supervisor(#[command(flatten)] Box<supervisor::Supervisor>),
     /// List Chats and exchange Messages.
     Chat {
         #[command(subcommand)]
@@ -360,7 +360,7 @@ async fn run_command(cli: Cli) -> Result<()> {
         Top::Quota { command } => usage::quota(command).await,
         Top::Bot { command } => bot::run(command).await,
         Top::Computer { command } => computer::run(command).await,
-        Top::Supervisor(command) => supervisor::run(command).await,
+        Top::Supervisor(command) => supervisor::run(*command).await,
         Top::Chat { command } => chats::chat(command).await,
         Top::Group { command } => chats::group(command).await,
         Top::Task { command } => board::task(command).await,

@@ -1,16 +1,18 @@
-//! The local Docker Supervisor behind a Local Space's Hosted Computers.
+//! The Docker Supervisor behind Neha's Hosted Computers (Local and Standalone).
 //!
-//! A Local Space has no Docker socket. This crate owns one: it creates, starts,
-//! stops, resets, and deletes one container per Hosted Computer, and forwards
-//! the Worker's own channel and Bot CLI traffic through a narrow loopback
-//! bridge. The Space keeps using the same `/v1/workers` contract it uses for a
-//! containerized Hosted Deployment; only the backend changes.
+//! A Space has no Docker socket. This crate owns one: it creates, starts,
+//! stops, resets, and deletes one container per Hosted Computer.
+//!
+//! - In [`RuntimeMode::Local`] (default), it serves a desktop Local Space with
+//!   a loopback control API, a narrow bridge proxy (`bridge`), per-Computer
+//!   named volumes, and `neha.local.supervisor=1` ownership isolation.
+//! - In [`RuntimeMode::Standalone`], it serves a containerized/single-host
+//!   deployment with pre-existing Docker networks (`EgressMode`), symlink-safe
+//!   host bind mounts or shared named-volume `Subpath` storage (`workspace`),
+//!   and graceful shutdown that leaves running Workers untouched.
 //!
 //! The lifecycle logic takes the Docker API as a [`docker::Docker`] trait, so
-//! its tests run the same requests against a recorded engine. The bridge is
-//! the security boundary: it forwards only Worker and Bot CLI routes, requires
-//! a Bearer token, and stamps `Via` plus `X-Forwarded-For` so a container can
-//! never use a Local ticket to escalate to the host's pairing path.
+//! its tests run the same requests against a recorded engine.
 
 pub mod bridge;
 pub mod config;
@@ -21,8 +23,9 @@ pub mod platform;
 pub mod startup;
 pub mod supervisor;
 pub mod worker;
+pub mod workspace;
 
-pub use config::{Config, Resources};
+pub use config::{Config, EgressMode, Resources, RuntimeMode, StandaloneConfig, StorageBackend};
 pub use error::Error;
 pub use startup::{Running, StartupError, start};
 pub use supervisor::{ResetState, Settings, Supervisor};

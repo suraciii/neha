@@ -423,23 +423,43 @@ impl DaemonVersion {
         })
     }
 
-    /// Refuses a daemon older than the contract requires.
+    /// Refuses a daemon older than the contract requires for named-volume modes.
     pub fn require_supported(&self) -> Result<(), String> {
-        if api_version_at_least(&self.api_version) {
+        self.require_at_least(MINIMUM_API_VERSION)
+    }
+
+    /// Refuses a daemon older than `minimum`.
+    pub fn require_at_least(&self, minimum: (u32, u32)) -> Result<(), String> {
+        if api_version_at_least_version(&self.api_version, minimum) {
             return Ok(());
         }
-        Err(format!(
-            "Docker API {} is older than {}.{}. The local Supervisor mounts each Computer's Workspace from a named volume and refuses to start against an older engine; upgrade Docker Desktop, OrbStack, Colima, or Docker Engine (26.0 or newer) and try again.",
-            self.api_version, MINIMUM_API_VERSION.0, MINIMUM_API_VERSION.1
-        ))
+        if minimum == MINIMUM_API_VERSION {
+            Err(format!(
+                "Docker API {} is older than {}.{}. The Supervisor requires Docker API {}.{} or newer for named-volume mounts and refuses to start against an older engine; upgrade Docker Desktop, OrbStack, Colima, or Docker Engine (26.0 or newer) and try again.",
+                self.api_version, minimum.0, minimum.1, minimum.0, minimum.1
+            ))
+        } else {
+            Err(format!(
+                "Docker API {} is older than {}.{}. Upgrade Docker Engine and try again.",
+                self.api_version, minimum.0, minimum.1
+            ))
+        }
     }
 }
 
-/// Whether a Docker `ApiVersion` reaches the minimum contract version.
+/// Whether a Docker `ApiVersion` reaches the minimum named-volume contract version.
 ///
 /// The daemon reports `major.minor`; any other shape is unknown and refused.
 #[must_use]
 pub fn api_version_at_least(value: &str) -> bool {
+    api_version_at_least_version(value, MINIMUM_API_VERSION)
+}
+
+/// Whether a Docker `ApiVersion` reaches `minimum`.
+///
+/// The daemon reports `major.minor`; any other shape is unknown and refused.
+#[must_use]
+pub fn api_version_at_least_version(value: &str, minimum: (u32, u32)) -> bool {
     let value = value.trim();
     let mut parts = value.split('.');
     let (Some(major), Some(minor), None) = (parts.next(), parts.next(), parts.next()) else {
@@ -453,7 +473,7 @@ pub fn api_version_at_least(value: &str) -> bool {
         return false;
     }
     match (major.parse::<u32>(), minor.parse::<u32>()) {
-        (Ok(major), Ok(minor)) => (major, minor) >= MINIMUM_API_VERSION,
+        (Ok(major), Ok(minor)) => (major, minor) >= minimum,
         _ => false,
     }
 }
@@ -461,15 +481,24 @@ pub fn api_version_at_least(value: &str) -> bool {
 /// The Docker client for one endpoint.
 pub struct HttpDocker {
     client: reqwest::Client,
+    stream_client: reqwest::Client,
     origin: String,
     api_version: String,
 }
+
+/// The timeout establishing a connection to the Docker daemon may take.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The timeout one control request may take.
 ///
 /// A container start and a Workspace cleanup both finish well inside this; a
 /// hung daemon fails the request instead of wedging a Space request forever.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// The per-chunk idle timeout for long-running streaming calls such as image
+/// pulls (`POST /images/create`). There is no total-request timeout so large
+/// Worker images never abort mid-download while still progressing.
+const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// The short timeout a startup probe gets.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
@@ -478,47 +507,33 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 const MAX_PROGRESS_BUFFER: usize = 4 * 1024 * 1024;
 
 impl HttpDocker {
-    /// Builds a client for one daemon endpoint.
+    /// Builds a client for one daemon endpoint using the default API version.
     pub fn connect(host: &DockerHost) -> Result<Self, DockerError> {
-        let builder = reqwest::Client::builder()
-            .timeout(REQUEST_TIMEOUT)
-            .redirect(Policy::none());
-        let (client, origin) = match host {
-            DockerHost::Http(origin) => (
-                builder.build().map_err(|error| {
-                    DockerError::transport(format!("the Docker client cannot be built: {error}"))
-                })?,
-                origin.clone(),
-            ),
-            DockerHost::Unix(path) => {
-                #[cfg(unix)]
-                {
-                    (
-                        builder
-                            .unix_socket(path.as_path())
-                            .build()
-                            .map_err(|error| {
-                                DockerError::transport(format!(
-                                    "the Docker client cannot use {}: {error}",
-                                    path.display()
-                                ))
-                            })?,
-                        "http://localhost".to_owned(),
-                    )
-                }
-                #[cfg(not(unix))]
-                {
-                    return Err(DockerError::transport(format!(
-                        "the Docker endpoint {} is a Unix socket, which this platform cannot open; set DOCKER_HOST to an http:// endpoint",
-                        path.display()
-                    )));
-                }
-            }
-        };
+        Self::connect_with_version(host, API_VERSION)
+    }
+
+    /// Builds a client for one daemon endpoint using an explicit API version
+    /// prefix such as `v1.43` or `v1.45`.
+    pub fn connect_with_version(
+        host: &DockerHost,
+        api_version: impl Into<String>,
+    ) -> Result<Self, DockerError> {
+        Self::connect_with_timeouts(host, api_version, REQUEST_TIMEOUT, STREAM_IDLE_TIMEOUT)
+    }
+
+    fn connect_with_timeouts(
+        host: &DockerHost,
+        api_version: impl Into<String>,
+        request_timeout: Duration,
+        stream_idle_timeout: Duration,
+    ) -> Result<Self, DockerError> {
+        let (client, origin) = build_http_client(host, Some(request_timeout), None)?;
+        let (stream_client, _) = build_http_client(host, None, Some(stream_idle_timeout))?;
         Ok(Self {
             client,
+            stream_client,
             origin,
-            api_version: API_VERSION.to_owned(),
+            api_version: api_version.into(),
         })
     }
 
@@ -581,6 +596,15 @@ impl HttpDocker {
         request: &DockerRequest,
         versioned: bool,
     ) -> Result<reqwest::RequestBuilder, DockerError> {
+        self.builder_with(&self.client, request, versioned)
+    }
+
+    fn builder_with(
+        &self,
+        client: &reqwest::Client,
+        request: &DockerRequest,
+        versioned: bool,
+    ) -> Result<reqwest::RequestBuilder, DockerError> {
         let path = if versioned {
             format!("/{}{}", self.api_version, request.path)
         } else {
@@ -589,7 +613,7 @@ impl HttpDocker {
         let url = format!("{}{}", self.origin, path);
         let method = reqwest::Method::from_bytes(request.method.as_str().as_bytes())
             .map_err(|error| DockerError::transport(format!("unknown Docker method: {error}")))?;
-        Ok(self.client.request(method, url))
+        Ok(client.request(method, url))
     }
 
     /// Reads a JSON progress stream to its end.
@@ -683,7 +707,7 @@ impl Docker for HttpDocker {
     fn stream<'a>(&'a self, request: DockerRequest) -> BoxFuture<'a, Result<(), DockerError>> {
         Box::pin(async move {
             let response = self
-                .builder(&request, true)?
+                .builder_with(&self.stream_client, &request, true)?
                 .send()
                 .await
                 .map_err(|error| {
@@ -704,6 +728,54 @@ impl Docker for HttpDocker {
     }
 }
 
+fn build_http_client(
+    host: &DockerHost,
+    total_timeout: Option<Duration>,
+    read_timeout: Option<Duration>,
+) -> Result<(reqwest::Client, String), DockerError> {
+    let mut builder = reqwest::Client::builder()
+        .connect_timeout(CONNECT_TIMEOUT)
+        .redirect(Policy::none());
+    if let Some(timeout) = total_timeout {
+        builder = builder.timeout(timeout);
+    }
+    if let Some(timeout) = read_timeout {
+        builder = builder.read_timeout(timeout);
+    }
+    match host {
+        DockerHost::Http(origin) => Ok((
+            builder.build().map_err(|error| {
+                DockerError::transport(format!("the Docker client cannot be built: {error}"))
+            })?,
+            origin.clone(),
+        )),
+        DockerHost::Unix(path) => {
+            #[cfg(unix)]
+            {
+                Ok((
+                    builder
+                        .unix_socket(path.as_path())
+                        .build()
+                        .map_err(|error| {
+                            DockerError::transport(format!(
+                                "the Docker client cannot use {}: {error}",
+                                path.display()
+                            ))
+                        })?,
+                    "http://localhost".to_owned(),
+                ))
+            }
+            #[cfg(not(unix))]
+            {
+                Err(DockerError::transport(format!(
+                    "the Docker endpoint {} is a Unix socket, which this platform cannot open; set DOCKER_HOST to an http:// endpoint",
+                    path.display()
+                )))
+            }
+        }
+    }
+}
+
 /// The daemon the Supervisor starts against.
 pub struct ConnectedDocker {
     /// The client every lifecycle request uses.
@@ -712,7 +784,7 @@ pub struct ConnectedDocker {
     pub version: DaemonVersion,
 }
 
-/// Finds and checks a Docker daemon.
+/// Finds and checks a Docker daemon using the default API version.
 ///
 /// Every endpoint is tried in order. A daemon older than [`MINIMUM_API_VERSION`]
 /// is not skipped: the endpoint that answered is the one the machine would use,
@@ -720,6 +792,16 @@ pub struct ConnectedDocker {
 pub async fn connect(
     env: Option<&str>,
     home: Option<&Path>,
+) -> Result<ConnectedDocker, DockerError> {
+    connect_with_version(env, home, API_VERSION).await
+}
+
+/// Finds and checks a Docker daemon, configuring the returned client with
+/// `api_version` (such as `v1.43` for bind mounts or `v1.45` for volumes).
+pub async fn connect_with_version(
+    env: Option<&str>,
+    home: Option<&Path>,
+    api_version: &str,
 ) -> Result<ConnectedDocker, DockerError> {
     let hosts = DockerHost::candidates(env, home)?;
     if hosts.is_empty() {
@@ -729,7 +811,7 @@ pub async fn connect(
     }
     let mut attempts = Vec::with_capacity(hosts.len());
     for host in hosts {
-        let client = match HttpDocker::connect(&host) {
+        let client = match HttpDocker::connect_with_version(&host, api_version) {
             Ok(client) => client,
             Err(error) => {
                 attempts.push(format!("{}: {error}", host.describe()));
@@ -1109,6 +1191,114 @@ mod tests {
             .unwrap_err();
         assert!(error.to_string().contains("HTTP 500"), "{error}");
         assert!(error.to_string().contains("registry broke"), "{error}");
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn each_mount_mode_selects_its_docker_api_version() {
+        use axum::Json;
+        use axum::Router;
+        use axum::routing::get;
+        use serde_json::json;
+
+        let app = Router::new()
+            .route(
+                "/v1.43/ping",
+                get(|| async { Json(json!({"api": "v1.43"})) }),
+            )
+            .route(
+                "/v1.45/ping",
+                get(|| async { Json(json!({"api": "v1.45"})) }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let task = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        let host = DockerHost::Http(format!("http://{address}"));
+
+        let bind_client = HttpDocker::connect_with_version(&host, "v1.43").unwrap();
+        assert_eq!(
+            bind_client.call(DockerRequest::get("/ping")).await.unwrap()["api"],
+            "v1.43"
+        );
+        let volume_client = HttpDocker::connect_with_version(&host, "v1.45").unwrap();
+        assert_eq!(
+            volume_client
+                .call(DockerRequest::get("/ping"))
+                .await
+                .unwrap()["api"],
+            "v1.45"
+        );
+        task.abort();
+    }
+
+    #[test]
+    fn bind_mode_accepts_api_1_43_and_refuses_older() {
+        let v143 = DaemonVersion {
+            api_version: "1.43".to_owned(),
+            version: Some("24.0".to_owned()),
+        };
+        assert!(v143.require_at_least((1, 43)).is_ok());
+        assert!(v143.require_at_least((1, 45)).is_err());
+
+        let v142 = DaemonVersion {
+            api_version: "1.42".to_owned(),
+            version: Some("23.0".to_owned()),
+        };
+        assert!(v142.require_at_least((1, 43)).is_err());
+    }
+
+    #[tokio::test]
+    async fn image_pull_stream_is_not_aborted_by_the_control_request_timeout() {
+        use axum::Router;
+        use axum::body::Body;
+        use axum::routing::post;
+        use futures_util::stream;
+
+        let app = Router::new().route(
+            "/v1.45/images/create",
+            post(|| async {
+                // Emit 5 chunks 40ms apart (~200ms total): well past the 80ms
+                // control request timeout, well within the 500ms stream idle
+                // timeout.
+                let chunks = stream::unfold(0_u8, |step| async move {
+                    if step >= 5 {
+                        return None;
+                    }
+                    tokio::time::sleep(Duration::from_millis(40)).await;
+                    let line = format!("{{\"status\":\"layer {step}\"}}\n");
+                    Some((Ok::<_, std::io::Error>(line), step + 1))
+                });
+                Body::from_stream(chunks)
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let task = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        let host = DockerHost::Http(format!("http://{address}"));
+        let client = HttpDocker::connect_with_timeouts(
+            &host,
+            API_VERSION,
+            Duration::from_millis(80),
+            Duration::from_millis(500),
+        )
+        .unwrap();
+
+        // A normal control call against the same slow stream times out at 80ms.
+        assert!(
+            client
+                .call(DockerRequest::post("/images/create?fromImage=slow"))
+                .await
+                .is_err()
+        );
+        // The streaming pull client has no total-request timeout and succeeds.
+        client
+            .stream(DockerRequest::post("/images/create?fromImage=slow"))
+            .await
+            .unwrap();
         task.abort();
     }
 }

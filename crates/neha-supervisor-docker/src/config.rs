@@ -1,37 +1,333 @@
-//! Startup settings for the local Supervisor and the bridge proxy.
+//! Startup settings for the Docker Supervisor (Local and Standalone modes).
 //!
-//! Every value has a default that works on a developer machine. The command
-//! line overrides a default; [`Config::validate`] refuses a combination that
-//! would widen the Supervisor's reach beyond this machine.
+//! Every value has a default that works out of the box for its runtime mode.
+//! The command line overrides a default; [`Config::validate`] refuses illegal
+//! combinations before any socket is bound.
 
 use std::net::{IpAddr, SocketAddr};
+use std::path::{Component, Path, PathBuf};
 
-/// The Docker API version every versioned request uses.
+/// The Docker API version used for per-Computer and shared named-volume modes.
 ///
-/// Named-volume mounts work on older engines, but the local Supervisor keeps
-/// one floor so a deployment cannot silently change behavior: Docker Engine
-/// 26.0 was the first release with API 1.45.
+/// Named-volume `VolumeOptions.Subpath` mounts require Docker Engine 26.0
+/// (API 1.45), and Local mode keeps the same floor so behavior never shifts
+/// silently across engines.
 pub const API_VERSION: &str = "v1.45";
 
-/// The oldest Docker API version the local Supervisor starts against.
+/// The Docker API version used for Standalone host bind-mount mode.
+pub const BIND_API_VERSION: &str = "v1.43";
+
+/// The oldest Docker API version accepted for Local and shared-volume modes.
 pub const MINIMUM_API_VERSION: (u32, u32) = (1, 45);
+
+/// The oldest Docker API version accepted for Standalone host bind-mount mode.
+pub const MINIMUM_BIND_API_VERSION: (u32, u32) = (1, 43);
 
 /// The port the control API listens on by default.
 pub const DEFAULT_PORT: u16 = 8787;
 
-/// The port the bridge proxy listens on by default.
+/// The port the Local bridge proxy listens on by default.
 pub const DEFAULT_BRIDGE_PORT: u16 = 8790;
 
-/// The prefix of the named volume that holds one Computer's Workspace.
+/// The prefix of the named volume that holds one Local Computer's Workspace.
 pub const DEFAULT_VOLUME_PREFIX: &str = "neha-local-ws";
 
-/// The Linux bridge network that holds local Workers.
+/// The Linux bridge network that holds Local Workers.
 pub const DEFAULT_NETWORK: &str = "neha-local-workers";
 
-/// The Worker image a local Supervisor pulls when the Space names none.
+/// The Worker image a Standalone Supervisor uses when neither the environment
+/// nor the Space names one.
+pub const DEFAULT_STANDALONE_IMAGE: &str = "neha-worker:dev";
+
+/// The Space URL a Standalone Worker dials when `NEHA_SPACE_URL` is unset.
+pub const DEFAULT_SPACE_URL: &str = "http://localhost";
+
+/// The Docker network a Standalone Worker joins under `restricted` egress.
+pub const DEFAULT_INTERNAL_NETWORK: &str = "neha-internal";
+
+/// The Docker network a Standalone Worker joins under `auto` or `open` egress.
+pub const DEFAULT_PUBLIC_NETWORK: &str = "neha-workers";
+
+/// The container mount point for single-Space Workspaces in Standalone mode.
+pub const DEFAULT_WORKSPACES_DIR: &str = "/workspaces";
+
+/// The container mount point for hosted multi-Space Workspaces in Standalone mode.
+pub const DEFAULT_SPACES_DIR: &str = "/spaces";
+
+/// The Worker image a Local Supervisor pulls when the Space names none.
 #[must_use]
 pub fn default_image() -> String {
     format!("ghcr.io/suraciii/neha-worker:{}", env!("CARGO_PKG_VERSION"))
+}
+
+/// Which deployment topology the Docker Supervisor serves.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum RuntimeMode {
+    /// Desktop Local Space: loopback-only control API, loopback/gateway
+    /// bridge proxy, `PUT /v1/local-space` registration, per-Computer volumes,
+    /// `neha.local.supervisor=1` ownership marker, stops owned Workers on exit.
+    #[default]
+    Local,
+    /// Containerized/single-host Standalone Space: non-loopback control API
+    /// allowed, no bridge proxy, pre-existing Docker networks selected by
+    /// egress mode, host-bind or shared-volume `Subpath` storage, leaves
+    /// running Workers alive on graceful shutdown.
+    Standalone,
+}
+
+impl RuntimeMode {
+    /// Parses `NEHA_SUPERVISOR_MODE` / `--mode`.
+    pub fn parse(value: &str) -> Result<Self, ConfigError> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "local" => Ok(Self::Local),
+            "standalone" => Ok(Self::Standalone),
+            other => Err(ConfigError::Invalid(format!(
+                "NEHA_SUPERVISOR_MODE must be local or standalone, not {other:?}"
+            ))),
+        }
+    }
+
+    /// The canonical CLI and environment spelling.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Local => "local",
+            Self::Standalone => "standalone",
+        }
+    }
+}
+
+/// Which Docker network a Standalone Worker joins.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum EgressMode {
+    /// Default: joins the public worker bridge network.
+    #[default]
+    Auto,
+    /// Explicit public worker bridge network.
+    Open,
+    /// Joins only the internal Space network (no internet egress).
+    Restricted,
+}
+
+impl EgressMode {
+    /// Parses `NEHA_WORKER_EGRESS`.
+    pub fn parse(value: &str) -> Result<Self, ConfigError> {
+        match value.trim() {
+            "auto" => Ok(Self::Auto),
+            "open" => Ok(Self::Open),
+            "restricted" => Ok(Self::Restricted),
+            _ => Err(ConfigError::Invalid(
+                "NEHA_WORKER_EGRESS must be auto, restricted, or open".to_owned(),
+            )),
+        }
+    }
+
+    /// The canonical environment spelling.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Open => "open",
+            Self::Restricted => "restricted",
+        }
+    }
+}
+
+/// How the Supervisor stores, clears, and mounts each Computer's Workspace.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum StorageBackend {
+    /// Local mode: one Docker named volume per Computer (and Space).
+    PerComputerVolume {
+        /// The prefix of each Computer's Workspace volume.
+        volume_prefix: String,
+    },
+    /// Standalone host bind-mount mode (Docker API >= 1.43).
+    HostBind {
+        /// Absolute host path to the deployment data directory, joined lexically.
+        host_data_dir: PathBuf,
+        /// Container mount point of the single-Space Workspaces tree.
+        workspaces_dir: PathBuf,
+        /// Container mount point of the multi-Space Spaces tree.
+        spaces_dir: PathBuf,
+    },
+    /// Standalone shared named-volume `Subpath` mode (Docker API >= 1.45).
+    SharedVolumeSubpath {
+        /// Shared Docker named volume holding single-Space Workspaces.
+        workspaces_volume: Option<String>,
+        /// Shared Docker named volume holding hosted Spaces' Workspaces.
+        spaces_volume: Option<String>,
+        /// Container mount point of `workspaces_volume`.
+        workspaces_dir: PathBuf,
+        /// Container mount point of `spaces_volume`.
+        spaces_dir: PathBuf,
+    },
+}
+
+impl StorageBackend {
+    /// The Docker API version prefix every versioned request uses.
+    #[must_use]
+    pub const fn api_version(&self) -> &'static str {
+        match self {
+            Self::HostBind { .. } => BIND_API_VERSION,
+            Self::PerComputerVolume { .. } | Self::SharedVolumeSubpath { .. } => API_VERSION,
+        }
+    }
+
+    /// The oldest Docker daemon API version this storage mode accepts.
+    #[must_use]
+    pub const fn minimum_api_version(&self) -> (u32, u32) {
+        match self {
+            Self::HostBind { .. } => MINIMUM_BIND_API_VERSION,
+            Self::PerComputerVolume { .. } | Self::SharedVolumeSubpath { .. } => {
+                MINIMUM_API_VERSION
+            }
+        }
+    }
+
+    /// Validates storage backend settings before any socket or Docker call.
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        match self {
+            Self::PerComputerVolume { volume_prefix } => {
+                if !is_docker_name(volume_prefix) {
+                    return Err(ConfigError::Invalid(
+                        "the Workspace volume prefix is not a Docker volume name".to_owned(),
+                    ));
+                }
+            }
+            Self::HostBind {
+                host_data_dir,
+                workspaces_dir,
+                spaces_dir,
+            } => {
+                if !is_absolute_posix_path(host_data_dir) {
+                    return Err(ConfigError::Invalid(
+                        "NEHA_HOST_DATA_DIR must be the absolute host path to the deployment data directory"
+                            .to_owned(),
+                    ));
+                }
+                validate_container_dir(workspaces_dir, "NEHA_CONTAINER_WORKSPACES_DIR")?;
+                validate_container_dir(spaces_dir, "NEHA_CONTAINER_SPACES_DIR")?;
+            }
+            Self::SharedVolumeSubpath {
+                workspaces_volume,
+                spaces_volume,
+                workspaces_dir,
+                spaces_dir,
+            } => {
+                if workspaces_volume.is_none() && spaces_volume.is_none() {
+                    return Err(ConfigError::Invalid(
+                        "NEHA_WORKSPACES_VOLUME or NEHA_SPACES_VOLUME is required in volume mode"
+                            .to_owned(),
+                    ));
+                }
+                for name in [workspaces_volume, spaces_volume].into_iter().flatten() {
+                    if !is_docker_name(name) {
+                        return Err(ConfigError::Invalid(format!(
+                            "{name:?} is not a Docker volume name"
+                        )));
+                    }
+                }
+                if let (Some(workspaces), Some(spaces)) = (workspaces_volume, spaces_volume)
+                    && workspaces == spaces
+                {
+                    return Err(ConfigError::Invalid(
+                        "NEHA_WORKSPACES_VOLUME and NEHA_SPACES_VOLUME must be different volumes"
+                            .to_owned(),
+                    ));
+                }
+                validate_container_dir(workspaces_dir, "NEHA_CONTAINER_WORKSPACES_DIR")?;
+                validate_container_dir(spaces_dir, "NEHA_CONTAINER_SPACES_DIR")?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Networking and host settings specific to [`RuntimeMode::Standalone`].
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct StandaloneConfig {
+    /// Internal URL Workers dial to reach the Space (`NEHA_SPACE_URL`).
+    pub space_url: String,
+    /// Optional deployment domain / `Host` header (`NEHA_PUBLIC_HOST`).
+    pub public_host: Option<String>,
+    /// Internal-only Docker network (`NEHA_WORKER_INTERNAL_NETWORK`).
+    pub internal_network: String,
+    /// Public-egress Docker worker bridge (`NEHA_WORKER_PUBLIC_NETWORK`).
+    pub public_network: String,
+    /// Worker egress policy (`NEHA_WORKER_EGRESS`).
+    pub egress: EgressMode,
+}
+
+impl Default for StandaloneConfig {
+    fn default() -> Self {
+        Self {
+            space_url: DEFAULT_SPACE_URL.to_owned(),
+            public_host: None,
+            internal_network: DEFAULT_INTERNAL_NETWORK.to_owned(),
+            public_network: DEFAULT_PUBLIC_NETWORK.to_owned(),
+            egress: EgressMode::Auto,
+        }
+    }
+}
+
+impl StandaloneConfig {
+    /// Returns the Docker network selected by [`Self::egress`].
+    #[must_use]
+    pub fn selected_network(&self) -> &str {
+        match self.egress {
+            EgressMode::Restricted => &self.internal_network,
+            EgressMode::Auto | EgressMode::Open => &self.public_network,
+        }
+    }
+
+    fn validate(&mut self) -> Result<(), ConfigError> {
+        self.space_url = self.space_url.trim().to_owned();
+        if self.space_url.is_empty()
+            || self
+                .space_url
+                .chars()
+                .any(|character| character.is_whitespace() || character.is_control())
+        {
+            return Err(ConfigError::Invalid(
+                "NEHA_SPACE_URL must be an http:// or https:// URL".to_owned(),
+            ));
+        }
+        let parsed = reqwest::Url::parse(&self.space_url).map_err(|_| {
+            ConfigError::Invalid(format!(
+                "NEHA_SPACE_URL {:?} is not an http:// or https:// URL",
+                self.space_url
+            ))
+        })?;
+        if !matches!(parsed.scheme(), "http" | "https")
+            || parsed.host_str().is_none()
+            || parsed.fragment().is_some()
+        {
+            return Err(ConfigError::Invalid(format!(
+                "NEHA_SPACE_URL {:?} must be an http:// or https:// URL with a host",
+                self.space_url
+            )));
+        }
+        self.public_host = self
+            .public_host
+            .take()
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty());
+        if let Some(public_host) = &self.public_host {
+            crate::worker::validate_public_host(public_host, None, None)
+                .map_err(|error| ConfigError::Invalid(error.to_string()))?;
+        }
+        if !is_docker_name(&self.internal_network) {
+            return Err(ConfigError::Invalid(
+                "NEHA_WORKER_INTERNAL_NETWORK is not a Docker network name".to_owned(),
+            ));
+        }
+        if !is_docker_name(&self.public_network) {
+            return Err(ConfigError::Invalid(
+                "NEHA_WORKER_PUBLIC_NETWORK is not a Docker network name".to_owned(),
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// The resources every Worker receives.
@@ -153,6 +449,29 @@ pub fn is_docker_name(value: &str) -> bool {
     value.len() <= 255 && bytes.all(|byte| byte.is_ascii_alphanumeric() || b"_.-".contains(&byte))
 }
 
+/// Whether a host path is a non-empty absolute POSIX path without `..` segments.
+#[must_use]
+pub fn is_absolute_posix_path(path: &Path) -> bool {
+    let Some(text) = path.to_str() else {
+        return false;
+    };
+    if !text.starts_with('/') || text.contains('\0') {
+        return false;
+    }
+    !path
+        .components()
+        .any(|component| matches!(component, Component::ParentDir))
+}
+
+fn validate_container_dir(path: &Path, name: &str) -> Result<(), ConfigError> {
+    if path.as_os_str().is_empty() || path.to_str().is_some_and(|text| text.contains('\0')) {
+        return Err(ConfigError::Invalid(format!(
+            "{name} must name a directory"
+        )));
+    }
+    Ok(())
+}
+
 /// One startup refusal, before any socket is bound.
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
@@ -161,29 +480,33 @@ pub enum ConfigError {
     Invalid(String),
 }
 
-/// The settings the local Supervisor runs with.
+/// The settings the Docker Supervisor runs with.
 ///
 /// The command line fills every field; the crate validates before a socket is
 /// bound. Public fields keep the command line a straight translation of its
 /// flags instead of a second configuration vocabulary.
 #[derive(Clone, Debug)]
 pub struct Config {
+    /// Whether this Supervisor serves a Local Space or a Standalone deployment.
+    pub mode: RuntimeMode,
     /// The Bearer token the Space must present.
     pub token: String,
-    /// The loopback address of the control API.
+    /// The control API's bind address (loopback-only in Local mode).
     pub bind: SocketAddr,
-    /// The bridge's address; `None` lets the platform choose. The platform
-    /// decides which addresses are allowed: loopback on macOS and Windows, the
-    /// Docker network's live gateway on Linux.
+    /// The Local bridge's address; `None` lets the platform choose.
     pub bridge_bind: Option<IpAddr>,
-    /// The bridge's port; zero asks the operating system for a free port.
+    /// The Local bridge's port; zero asks the operating system for a free port.
     pub bridge_port: u16,
     /// The Worker image when a Space names none.
     pub image: String,
-    /// The prefix of each Computer's Workspace volume.
-    pub volume_prefix: String,
-    /// The Docker bridge network that holds Workers on Linux.
+    /// Whether `ensure_worker` pulls a missing Worker image automatically.
+    pub pull_missing: bool,
+    /// How Workspaces are stored, cleared, and mounted into Workers.
+    pub storage: StorageBackend,
+    /// The Docker bridge network that holds Local Workers on Linux.
     pub network: String,
+    /// Networking and host settings used in [`RuntimeMode::Standalone`].
+    pub standalone: StandaloneConfig,
     /// The resources every Worker receives.
     pub resources: Resources,
     /// The Docker endpoint; `None` probes the daemon's well-known sockets.
@@ -193,13 +516,18 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            mode: RuntimeMode::Local,
             token: String::new(),
             bind: SocketAddr::from(([127, 0, 0, 1], DEFAULT_PORT)),
             bridge_bind: None,
             bridge_port: DEFAULT_BRIDGE_PORT,
             image: default_image(),
-            volume_prefix: DEFAULT_VOLUME_PREFIX.to_owned(),
+            pull_missing: true,
+            storage: StorageBackend::PerComputerVolume {
+                volume_prefix: DEFAULT_VOLUME_PREFIX.to_owned(),
+            },
             network: DEFAULT_NETWORK.to_owned(),
+            standalone: StandaloneConfig::default(),
             resources: Resources::default(),
             docker_host: None,
         }
@@ -224,12 +552,36 @@ impl Config {
                 "the Supervisor token must not contain whitespace or control characters".to_owned(),
             ));
         }
-        if !self.bind.ip().is_loopback() {
-            return Err(ConfigError::Invalid(format!(
-                "the control API must bind a loopback address, not {}",
-                self.bind.ip()
-            )));
+        match self.mode {
+            RuntimeMode::Local => {
+                if !self.bind.ip().is_loopback() {
+                    return Err(ConfigError::Invalid(format!(
+                        "the control API must bind a loopback address, not {}",
+                        self.bind.ip()
+                    )));
+                }
+                if !matches!(self.storage, StorageBackend::PerComputerVolume { .. }) {
+                    return Err(ConfigError::Invalid(
+                        "Local mode requires per-Computer named volume storage".to_owned(),
+                    ));
+                }
+                if !is_docker_name(&self.network) {
+                    return Err(ConfigError::Invalid(
+                        "the Worker network is not a Docker network name".to_owned(),
+                    ));
+                }
+            }
+            RuntimeMode::Standalone => {
+                if matches!(self.storage, StorageBackend::PerComputerVolume { .. }) {
+                    return Err(ConfigError::Invalid(
+                        "Standalone mode requires host bind or shared volume Subpath storage"
+                            .to_owned(),
+                    ));
+                }
+                self.standalone.validate()?;
+            }
         }
+        self.storage.validate()?;
         self.image = self.image.trim().to_owned();
         if self.image.is_empty()
             || self
@@ -239,16 +591,6 @@ impl Config {
         {
             return Err(ConfigError::Invalid(
                 "the Worker image is not an image reference".to_owned(),
-            ));
-        }
-        if !is_docker_name(&self.volume_prefix) {
-            return Err(ConfigError::Invalid(
-                "the Workspace volume prefix is not a Docker volume name".to_owned(),
-            ));
-        }
-        if !is_docker_name(&self.network) {
-            return Err(ConfigError::Invalid(
-                "the Worker network is not a Docker network name".to_owned(),
             ));
         }
         if self.resources.memory_bytes < 1
@@ -276,6 +618,9 @@ mod tests {
         assert_eq!(memory_size("2G", "size").unwrap(), 2 * 1024 * 1024 * 1024);
         assert_eq!(memory_size("123", "size").unwrap(), 123);
         assert_eq!(memory_size("1.5g", "size").unwrap(), 1_610_612_736);
+        assert_eq!(memory_size("512m", "size").unwrap(), 512 * 1024 * 1024);
+        assert_eq!(memory_size("1g", "size").unwrap(), 1024 * 1024 * 1024);
+        assert_eq!(memory_size("1024", "size").unwrap(), 1024);
         assert!(memory_size("", "size").is_err());
         assert!(memory_size("x", "size").is_err());
         assert!(memory_size("-1", "size").is_err());
@@ -311,12 +656,20 @@ mod tests {
             parse_bind("127.0.0.1", DEFAULT_PORT).unwrap(),
             SocketAddr::from(([127, 0, 0, 1], DEFAULT_PORT))
         );
+        assert_eq!(
+            parse_bind("0.0.0.0", 9001).unwrap(),
+            SocketAddr::from(([0, 0, 0, 0], 9001))
+        );
+        assert_eq!(
+            parse_bind("0.0.0.0:9002", 9001).unwrap(),
+            SocketAddr::from(([0, 0, 0, 0], 9002))
+        );
         assert!(parse_bind("localhost", DEFAULT_PORT).is_err());
         assert!(parse_bind("127.0.0.1:not-a-port", DEFAULT_PORT).is_err());
     }
 
     #[test]
-    fn configuration_refuses_a_wildcard_control_api() {
+    fn local_configuration_refuses_a_wildcard_control_api() {
         let config = Config {
             token: "secret".to_owned(),
             ..Config::default()
@@ -334,6 +687,84 @@ mod tests {
             ..Config::default()
         };
         assert!(missing_token.validate().is_err());
+    }
+
+    #[test]
+    fn standalone_configuration_allows_wildcard_bind_and_validates_storage_and_egress() {
+        let bind_config = Config {
+            mode: RuntimeMode::Standalone,
+            token: "secret".to_owned(),
+            bind: SocketAddr::from(([0, 0, 0, 0], DEFAULT_PORT)),
+            image: DEFAULT_STANDALONE_IMAGE.to_owned(),
+            pull_missing: false,
+            storage: StorageBackend::HostBind {
+                host_data_dir: PathBuf::from("/var/lib/neha/data"),
+                workspaces_dir: PathBuf::from("/workspaces"),
+                spaces_dir: PathBuf::from("/spaces"),
+            },
+            ..Config::default()
+        };
+        assert_eq!(bind_config.storage.api_version(), "v1.43");
+        assert_eq!(bind_config.storage.minimum_api_version(), (1, 43));
+        assert!(bind_config.clone().validate().is_ok());
+
+        // Relative or empty NEHA_HOST_DATA_DIR is refused in HostBind mode.
+        for bad_dir in ["", "relative/data", "/var/lib/../data"] {
+            let mut bad = bind_config.clone();
+            bad.storage = StorageBackend::HostBind {
+                host_data_dir: PathBuf::from(bad_dir),
+                workspaces_dir: PathBuf::from("/workspaces"),
+                spaces_dir: PathBuf::from("/spaces"),
+            };
+            assert!(bad.validate().is_err(), "{bad_dir:?} must be refused");
+        }
+
+        // Shared volume mode requires distinct valid Docker volume names and API 1.45.
+        let mut volume_config = bind_config.clone();
+        volume_config.storage = StorageBackend::SharedVolumeSubpath {
+            workspaces_volume: Some("neha-workspaces".to_owned()),
+            spaces_volume: Some("neha-spaces".to_owned()),
+            workspaces_dir: PathBuf::from("/workspaces"),
+            spaces_dir: PathBuf::from("/spaces"),
+        };
+        assert_eq!(volume_config.storage.api_version(), "v1.45");
+        assert_eq!(volume_config.storage.minimum_api_version(), (1, 45));
+        assert!(volume_config.clone().validate().is_ok());
+
+        let mut duplicate = volume_config.clone();
+        duplicate.storage = StorageBackend::SharedVolumeSubpath {
+            workspaces_volume: Some("neha-workspaces".to_owned()),
+            spaces_volume: Some("neha-workspaces".to_owned()),
+            workspaces_dir: PathBuf::from("/workspaces"),
+            spaces_dir: PathBuf::from("/spaces"),
+        };
+        let error = duplicate.validate().unwrap_err().to_string();
+        assert!(error.contains("different volumes"), "{error}");
+
+        let mut invalid_name = volume_config.clone();
+        invalid_name.storage = StorageBackend::SharedVolumeSubpath {
+            workspaces_volume: Some("-bad".to_owned()),
+            spaces_volume: None,
+            workspaces_dir: PathBuf::from("/workspaces"),
+            spaces_dir: PathBuf::from("/spaces"),
+        };
+        assert!(invalid_name.validate().is_err());
+
+        // Egress modes select the expected Docker network.
+        assert_eq!(EgressMode::parse("auto").unwrap(), EgressMode::Auto);
+        assert_eq!(EgressMode::parse("open").unwrap(), EgressMode::Open);
+        assert_eq!(
+            EgressMode::parse("restricted").unwrap(),
+            EgressMode::Restricted
+        );
+        assert!(EgressMode::parse("sometimes").is_err());
+
+        let mut standalone = StandaloneConfig::default();
+        assert_eq!(standalone.selected_network(), DEFAULT_PUBLIC_NETWORK);
+        standalone.egress = EgressMode::Open;
+        assert_eq!(standalone.selected_network(), DEFAULT_PUBLIC_NETWORK);
+        standalone.egress = EgressMode::Restricted;
+        assert_eq!(standalone.selected_network(), DEFAULT_INTERNAL_NETWORK);
     }
 
     #[test]

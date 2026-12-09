@@ -31,6 +31,7 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png",
 x11rb = { version = "0.13", features = ["xtest"] }
 opendal = { version = "0.59", default-features = false, features = ["services-fs", "services-s3", "executors-tokio", "http-transport-reqwest"] }
 reqwest = { version = "0.13", default-features = false }
+rustix = { version = "1", features = ["fs"] }
 serde = "1"
 serde_json = "1"
 thiserror = "2"

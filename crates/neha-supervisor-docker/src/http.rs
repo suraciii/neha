@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use axum::body::Bytes;
 use axum::extract::{Path, Request, State};
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
@@ -18,6 +18,7 @@ use axum::{Json, Router};
 use serde_json::{Value, json};
 use subtle::ConstantTimeEq as _;
 
+use crate::config::RuntimeMode;
 use crate::error::Error;
 use crate::supervisor::Supervisor;
 use crate::worker::{CreateWorker, identifier};
@@ -46,8 +47,14 @@ impl AppState {
 }
 
 /// Builds the Supervisor router.
+///
+/// Only `GET /healthz` is public. Every other route — including unknown paths
+/// and disallowed methods — runs through Bearer authentication first so an
+/// unauthenticated caller cannot probe routes. `PUT /v1/local-space` is
+/// registered only in [`RuntimeMode::Local`].
 pub fn router(state: Arc<AppState>) -> Router {
-    let protected = Router::new()
+    let mut app = Router::new()
+        .route("/healthz", get(health))
         .route("/v1/workers", post(create_worker))
         .route("/v1/workers/{computer}/start", post(start_worker))
         .route("/v1/workers/{computer}/stop", post(stop_worker))
@@ -59,12 +66,11 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route(
             "/v1/spaces/{space_id}/workers",
             delete(delete_space_workers),
-        )
-        .route("/v1/local-space", put(register_space))
-        .layer(from_fn_with_state(Arc::clone(&state), authorize));
-    Router::new()
-        .route("/healthz", get(health))
-        .merge(protected)
+        );
+    if state.supervisor.mode() == RuntimeMode::Local {
+        app = app.route("/v1/local-space", put(register_space));
+    }
+    app.layer(from_fn_with_state(Arc::clone(&state), authorize))
         .with_state(state)
 }
 
@@ -73,6 +79,12 @@ async fn health() -> Response {
 }
 
 async fn authorize(State(state): State<Arc<AppState>>, request: Request, next: Next) -> Response {
+    if request.method() == Method::GET && request.uri().path() == "/healthz" {
+        return next.run(request).await;
+    }
+    if state.token.is_empty() {
+        return Error::Unauthorized.into_response();
+    }
     let provided = request
         .headers()
         .get(header::AUTHORIZATION)
@@ -306,9 +318,9 @@ fn record_epoch(state: &AppState, headers: &HeaderMap) {
 }
 
 /// Reads the first `space_id` value, ignoring a blank one as the Supervisor
-/// contract does.
+/// contract does, and refusing invalid percent-encoding or non-UTF-8 bytes.
 fn space_id_query(query: Option<&str>) -> Result<Option<String>, Error> {
-    let values = query_values(query, "space_id");
+    let values = query_values(query, "space_id")?;
     let Some(value) = values.into_iter().next() else {
         return Ok(None);
     };
@@ -323,7 +335,7 @@ fn space_id_query(query: Option<&str>) -> Result<Option<String>, Error> {
 
 /// Reads `keep_data`, which defaults to `true` and accepts one boolean value.
 fn keep_data_query(query: Option<&str>) -> Result<bool, Error> {
-    let values = query_values(query, "keep_data");
+    let values = query_values(query, "keep_data")?;
     if values.is_empty() {
         return Ok(true);
     }
@@ -335,21 +347,23 @@ fn keep_data_query(query: Option<&str>) -> Result<bool, Error> {
     Ok(values[0] == "true")
 }
 
-fn query_values(query: Option<&str>, name: &str) -> Vec<String> {
+fn query_values(query: Option<&str>, name: &str) -> Result<Vec<String>, Error> {
     let Some(query) = query else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
-    query
-        .split('&')
-        .filter(|pair| !pair.is_empty())
-        .filter_map(|pair| {
-            let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
-            (form_decode(key) == name).then(|| form_decode(value))
-        })
-        .collect()
+    let mut values = Vec::new();
+    for pair in query.split('&').filter(|pair| !pair.is_empty()) {
+        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+        let key = form_decode(key)?;
+        let value = form_decode(value)?;
+        if key == name {
+            values.push(value);
+        }
+    }
+    Ok(values)
 }
 
-fn form_decode(value: &str) -> String {
+fn form_decode(value: &str) -> Result<String, Error> {
     let bytes = value.as_bytes();
     let mut decoded = Vec::with_capacity(bytes.len());
     let mut index = 0;
@@ -359,16 +373,21 @@ fn form_decode(value: &str) -> String {
                 decoded.push(b' ');
                 index += 1;
             }
-            b'%' if index + 2 < bytes.len() => {
-                if let (Some(high), Some(low)) =
-                    (hex_value(bytes[index + 1]), hex_value(bytes[index + 2]))
-                {
-                    decoded.push((high << 4) | low);
-                    index += 3;
-                } else {
-                    decoded.push(bytes[index]);
-                    index += 1;
+            b'%' => {
+                if index + 2 >= bytes.len() {
+                    return Err(Error::BadRequest(
+                        "the query string is not valid percent-encoding".to_owned(),
+                    ));
                 }
+                let (Some(high), Some(low)) =
+                    (hex_value(bytes[index + 1]), hex_value(bytes[index + 2]))
+                else {
+                    return Err(Error::BadRequest(
+                        "the query string is not valid percent-encoding".to_owned(),
+                    ));
+                };
+                decoded.push((high << 4) | low);
+                index += 3;
             }
             byte => {
                 decoded.push(byte);
@@ -376,7 +395,8 @@ fn form_decode(value: &str) -> String {
             }
         }
     }
-    String::from_utf8(decoded).unwrap_or_default()
+    String::from_utf8(decoded)
+        .map_err(|_| Error::BadRequest("the query string is not valid UTF-8".to_owned()))
 }
 
 fn hex_value(byte: u8) -> Option<u8> {
@@ -492,11 +512,17 @@ mod tests {
         });
         let registration = Arc::new(std::sync::RwLock::new(None));
         let settings = Settings {
+            mode: RuntimeMode::Local,
             image: "neha-worker:test".to_owned(),
-            volume_prefix: "neha-local-ws".to_owned(),
+            pull_missing: true,
+            storage: crate::config::StorageBackend::PerComputerVolume {
+                volume_prefix: "neha-local-ws".to_owned(),
+            },
             network: "bridge".to_owned(),
             extra_hosts: vec!["host.docker.internal:host-gateway".to_owned()],
             bridge_port: 8790,
+            space_url: None,
+            public_host: None,
             resources: Resources::default(),
         };
         let supervisor = Arc::new(Supervisor::new(docker.clone(), settings, registration));
@@ -582,6 +608,26 @@ mod tests {
                 HttpRequest::builder()
                     .method(Method::POST)
                     .uri("/v1/workers")
+                    .body(create_body())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            response.status(),
+            StatusCode::UNAUTHORIZED,
+            "missing token header must be refused"
+        );
+
+        // Even if AppState is constructed with an empty token, `"Bearer "` is refused.
+        let (sup, _, _) = supervisor(Box::new(created_handler));
+        let empty_token_app = router(Arc::new(AppState::new(sup, "")));
+        let response = empty_token_app
+            .oneshot(
+                HttpRequest::builder()
+                    .method(Method::POST)
+                    .uri("/v1/workers")
+                    .header(header::AUTHORIZATION, "Bearer ")
                     .body(create_body())
                     .unwrap(),
             )
@@ -840,12 +886,212 @@ mod tests {
         assert!(keep_data_query(Some("keep_data=true&keep_data=false")).is_err());
         assert!(keep_data_query(Some("keep_data=1")).is_err());
         assert_eq!(
-            query_values(Some("a=1&b=two+words&c=%41"), "b"),
+            query_values(Some("a=1&b=two+words&c=%41"), "b").unwrap(),
             vec!["two words".to_owned()]
         );
         assert_eq!(
-            query_values(Some("a=1&b=two+words&c=%41"), "c"),
+            query_values(Some("a=1&b=two+words&c=%41"), "c").unwrap(),
             vec!["A".to_owned()]
+        );
+        assert!(space_id_query(Some("space_id=%ff")).is_err());
+        assert!(space_id_query(Some("space_id=%2")).is_err());
+        assert!(space_id_query(Some("space_id=%zz")).is_err());
+        assert!(keep_data_query(Some("keep_data=%ff")).is_err());
+    }
+
+    #[tokio::test]
+    async fn unauthenticated_requests_answer_401_before_routing() {
+        let (app, _, _) = app(true);
+        for (method, path) in [
+            (Method::GET, "/v1/unknown"),
+            (Method::GET, "/v1/workers"),
+            (Method::POST, "/healthz"),
+            (Method::PUT, "/v1/local-space"),
+            (
+                Method::DELETE,
+                "/v1/spaces/01a22339-d491-72c4-96c4-aa076e308e2f/workers",
+            ),
+            (
+                Method::DELETE,
+                "/v1/spaces/01a22339-d491-72c4-96c4-aa076e308e2f/workers/extra",
+            ),
+        ] {
+            let response = app
+                .clone()
+                .oneshot(
+                    HttpRequest::builder()
+                        .method(method.clone())
+                        .uri(path)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                response.status(),
+                StatusCode::UNAUTHORIZED,
+                "{method} {path} must require auth before routing"
+            );
+            assert!(body_text(response).await.is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn invalid_utf8_query_and_invalid_batch_delete_paths_answer_400_or_404() {
+        let (app, _, docker) = app(true);
+        let space = "01a22339-d491-72c4-96c4-aa076e308e2f";
+        for (method, path) in [
+            (
+                Method::GET,
+                format!("/v1/workers/{COMPUTER}/reset?space_id=%ff"),
+            ),
+            (
+                Method::POST,
+                format!("/v1/workers/{COMPUTER}/start?space_id=%ff"),
+            ),
+            (
+                Method::DELETE,
+                format!("/v1/workers/{COMPUTER}?space_id=%ff"),
+            ),
+            (
+                Method::DELETE,
+                format!("/v1/spaces/{space}/workers?keep_data=%ff"),
+            ),
+            (
+                Method::DELETE,
+                format!("/v1/spaces/{space}/workers?keep_data=true&keep_data=false"),
+            ),
+            (
+                Method::DELETE,
+                format!("/v1/spaces/{space}/workers?keep_data=maybe"),
+            ),
+            (Method::POST, "/v1/workers/%2e%2e/reset".to_owned()),
+            (Method::DELETE, "/v1/spaces/%2e%2e/workers".to_owned()),
+            (
+                Method::DELETE,
+                format!("/v1/spaces/{}/workers", &space[..space.len() - 1]),
+            ),
+            (
+                Method::DELETE,
+                format!("/v1/spaces/{}/workers", space.to_uppercase()),
+            ),
+        ] {
+            let response = app
+                .clone()
+                .oneshot(request(method.clone(), &path))
+                .await
+                .unwrap();
+            assert_eq!(
+                response.status(),
+                StatusCode::BAD_REQUEST,
+                "{method} {path} must return 400"
+            );
+        }
+        let extra = app
+            .clone()
+            .oneshot(request(
+                Method::DELETE,
+                &format!("/v1/spaces/{space}/workers/extra"),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(extra.status(), StatusCode::NOT_FOUND);
+        assert!(docker.calls.lock().unwrap().is_empty());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn standalone_router_omits_local_space_and_accepts_create_and_reset_bodies() {
+        let host_data = tempfile::TempDir::new().unwrap();
+        let workspaces = tempfile::TempDir::new().unwrap();
+        let spaces = tempfile::TempDir::new().unwrap();
+        let docker = Arc::new(FakeDocker {
+            calls: Mutex::new(Vec::new()),
+            handler: Box::new(created_handler),
+            stream_handler: None,
+        });
+        let settings = Settings {
+            mode: RuntimeMode::Standalone,
+            image: "neha-worker:dev".to_owned(),
+            pull_missing: false,
+            storage: crate::config::StorageBackend::HostBind {
+                host_data_dir: host_data.path().to_path_buf(),
+                workspaces_dir: workspaces.path().to_path_buf(),
+                spaces_dir: spaces.path().to_path_buf(),
+            },
+            network: "neha-workers".to_owned(),
+            extra_hosts: Vec::new(),
+            bridge_port: 0,
+            space_url: Some("http://space:7337".to_owned()),
+            public_host: Some("neha.example.com".to_owned()),
+            resources: Resources::default(),
+        };
+        let sup = Arc::new(Supervisor::new(
+            docker,
+            settings,
+            Arc::new(std::sync::RwLock::new(None)),
+        ));
+        let app = router(Arc::new(AppState::new(sup, TOKEN)));
+
+        // PUT /v1/local-space is absent in Standalone mode.
+        let put_local = HttpRequest::builder()
+            .method(Method::PUT)
+            .uri("/v1/local-space")
+            .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+            .body(Body::from(
+                json!({"url": "http://host.docker.internal:8790", "host": "localhost:7337"})
+                    .to_string(),
+            ))
+            .unwrap();
+        assert_eq!(
+            app.clone().oneshot(put_local).await.unwrap().status(),
+            StatusCode::NOT_FOUND
+        );
+
+        // POST /v1/workers succeeds immediately without registration.
+        let create = HttpRequest::builder()
+            .method(Method::POST)
+            .uri("/v1/workers")
+            .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+            .body(create_body())
+            .unwrap();
+        let response = app.clone().oneshot(create).await.unwrap();
+        assert_eq!(response.status(), StatusCode::CREATED);
+        assert_eq!(body_text(response).await, r#"{"container":"container-id"}"#);
+
+        // POST /v1/workers/{id}/reset accepts both empty body and `{}`.
+        for (expected_gen, body) in [(1_u64, Body::empty()), (2_u64, Body::from("{}"))] {
+            let reset = HttpRequest::builder()
+                .method(Method::POST)
+                .uri(format!("/v1/workers/{COMPUTER}/reset"))
+                .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+                .body(body)
+                .unwrap();
+            let response = app.clone().oneshot(reset).await.unwrap();
+            assert_eq!(response.status(), StatusCode::ACCEPTED);
+            assert_eq!(
+                serde_json::from_str::<Value>(&body_text(response).await).unwrap(),
+                json!({"generation": expected_gen})
+            );
+        }
+
+        // DELETE /v1/spaces/{id}/workers without query defaults to keep_data=true.
+        let space = "01a22339-d491-72c4-96c4-aa076e308e2f";
+        let space_ws = spaces.path().join(space).join("workspaces");
+        std::fs::create_dir_all(&space_ws).unwrap();
+        std::fs::write(space_ws.join("sentinel.txt"), "keep").unwrap();
+        let response = app
+            .clone()
+            .oneshot(request(
+                Method::DELETE,
+                &format!("/v1/spaces/{space}/workers"),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        assert_eq!(
+            std::fs::read_to_string(space_ws.join("sentinel.txt")).unwrap(),
+            "keep"
         );
     }
 }
