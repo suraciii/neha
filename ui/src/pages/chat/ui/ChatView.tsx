@@ -4,7 +4,9 @@ import type {
   Message,
   ProviderScope,
   QuotaStatusResult,
+  SpaceSettings,
   TaskView,
+  ThinkingLevel,
   ThreadSummary,
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
@@ -442,6 +444,22 @@ export default function ChatView(props: ChatViewProps) {
         })
         .catch(() => {
           // Older Spaces or offline states omit quota_status; keep chat uninterrupted.
+        });
+    },
+  );
+
+  // The Space resolves the level a following Bot runs at. The composer's
+  // Model value names it, so the reader sees the level without opening the
+  // Bot panel. A failed read leaves the level out rather than guessing.
+  const [spaceDefaultThinking, setSpaceDefaultThinking] = createSignal<ThinkingLevel | null>(null);
+  createEffect(
+    () => props.models?.find((model) => model.is_default)?.id ?? "",
+    () => {
+      if (typeof props.commands?.command !== "function") return;
+      void Promise.resolve(props.commands.command<SpaceSettings>("space_settings"))
+        .then((answer) => setSpaceDefaultThinking(answer?.default_thinking ?? null))
+        .catch(() => {
+          // The value still names the Model when this optional read fails.
         });
     },
   );
@@ -920,6 +938,16 @@ export default function ChatView(props: ChatViewProps) {
                       models={props.models}
                       providers={props.providers ?? []}
                       vendors={props.vendors ?? []}
+                      privateBot={
+                        props.bot.access.kind === "owner_only" &&
+                        !(props.groups ?? []).some((group) =>
+                          group.members.some(
+                            (member) =>
+                              member.member.kind === "bot" && member.member.id === props.bot?.id,
+                          ),
+                        )
+                      }
+                      defaultThinking={spaceDefaultThinking()}
                       busy={props.submitting}
                       onModel={props.onBotModel}
                     />

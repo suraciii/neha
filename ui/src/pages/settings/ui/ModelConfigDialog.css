@@ -55,7 +55,7 @@
   }
 
   .model-config__preset {
-    min-height: 24px;
+    min-height: 32px;
     padding: 0 8px;
     border: 1px solid var(--line);
     border-radius: var(--r-pill);
@@ -80,7 +80,7 @@
     align-items: center;
     align-self: flex-start;
     gap: 3px;
-    min-height: 24px;
+    min-height: 32px;
     color: var(--ink-4);
     font-size: var(--text-sm);
   }
@@ -141,7 +141,7 @@
     align-items: center;
     align-self: flex-start;
     gap: 4px;
-    min-height: 24px;
+    min-height: 32px;
     color: var(--ink-3);
     font-size: var(--text-sm);
   }
@@ -163,6 +163,11 @@
     }
     .model-config__level {
       grid-template-columns: 96px minmax(0, 1fr);
+    }
+    .model-config__preset,
+    .model-config__reset,
+    .model-config__disclosure {
+      min-height: 40px;
     }
   }
 }

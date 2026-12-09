@@ -291,7 +291,9 @@ The body keeps one search field with its mark at the start and one row per Model
 
 A Model row carries two lines: a 14px medium display name with the standard Badge for default and deprecated, then the identifier in `--font-mono` at 13px beside one `ModelCaps` line.
 
-The capability line uses the same marks everywhere: the short context (`200K`, `1M`), a 14px icon for image reading, a 14px wrench for tool calling, a 14px sparkle for thinking, and the rate from the same formatter. A capability the Model lacks is left out rather than crossed out.
+The capability line uses the same marks everywhere: the short context (`200K`, `1M`), a 14px icon for image reading, a 14px wrench for tool calling, a 14px sparkle for thinking, and the rate from the same formatter.
+
+A capability the Model lacks is left out rather than crossed out; a Model whose values are conservative defaults carries one quiet info mark.
 
 The gear opens the Model configuration dialog, which uses the medium 520px dialog and the standard foot. Its sections are hairline-separated, its headings are 13px semibold `--ink-3`, and the two-column field grid collapses to one column at 560px. The dialog is the only surface that edits a Model's resolved fields.
 

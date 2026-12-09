@@ -12,6 +12,7 @@ import type {
   SpaceInvitation,
   SpaceMember,
   SpaceQuotaGetResult,
+  ThinkingLevel,
   UsagePeriod,
   UsageSummaryResult,
   User,
@@ -67,6 +68,9 @@ export interface SettingsState {
   standingWorkPaused: boolean;
   // Whether the Space allows Members to configure Personal Providers.
   allowPersonalProviders: boolean;
+  // The level a Bot that follows the Space default runs at, as the Space
+  // resolved it. Absent until the policy read answers.
+  defaultThinking: ThinkingLevel | null;
   // Usage & quota reads owned by the Settings dialog.
   usagePeriod: UsagePeriod;
   myUsage: UsageSummaryResult | null;
@@ -121,6 +125,7 @@ export function emptySettingsState(): SettingsState {
     welcomeBot: true,
     standingWorkPaused: false,
     allowPersonalProviders: true,
+    defaultThinking: null,
     usagePeriod: "month",
     myUsage: null,
     myUsageStatus: "idle",

@@ -52,10 +52,19 @@ function mappingLevels(override: ModelOverrides["thinking"] | undefined | null) 
 }
 
 function samePricing(left: ModelPricing | null | undefined, right: ModelPricing | null): boolean {
+  // An absent cache rate and an explicit zero charge the same; treating them
+  // as different made an untouched free Model save a new pricing override.
   const normal = (pricing: ModelPricing | null | undefined) =>
     pricing === null || pricing === undefined
       ? null
-      : [pricing.input, pricing.output, pricing.cache_read ?? null, pricing.cache_write ?? null];
+      : [
+          pricing.input,
+          pricing.output,
+          pricing.cache_read ?? 0,
+          pricing.cache_write ?? 0,
+          pricing.reasoning ?? null,
+          JSON.stringify(pricing.context_over_200k ?? null),
+        ];
   return JSON.stringify(normal(left)) === JSON.stringify(normal(right));
 }
 
@@ -143,12 +152,19 @@ export default function ModelConfigDialog(props: ModelConfigDialogProps) {
     if (input === null || output === null) return { pricing: null, ok: false };
     if (cacheReadRaw !== "" && read === null) return { pricing: null, ok: false };
     if (cacheWriteRaw !== "" && write === null) return { pricing: null, ok: false };
+    // The dialog edits the four headline rates; every other part of the
+    // Model's price schedule (reasoning, long-context tiers) stays as it was.
+    const current = model().pricing;
     return {
       pricing: {
         input,
         output,
         ...(read !== null ? { cache_read: read } : {}),
         ...(write !== null ? { cache_write: write } : {}),
+        ...(current?.reasoning != null ? { reasoning: current.reasoning } : {}),
+        ...(current?.context_over_200k != null
+          ? { context_over_200k: current.context_over_200k }
+          : {}),
       },
       ok: true,
     };
@@ -236,18 +252,23 @@ export default function ModelConfigDialog(props: ModelConfigDialogProps) {
     </Show>
   );
 
+  // The visible word stays the action; the accessible name says which field
+  // and Model it resets, so several rows never share one name.
   const resetButton = (name: ModelOverrideField, label: string) => (
     <Show when={customized(name)}>
       <button
         class="model-config__reset"
         type="button"
         aria-pressed={reset(name) ? "true" : "false"}
-        aria-label={t("settings.models.config.resetField")}
+        aria-label={t("model.field.resetFor", {
+          field: label,
+          name: model().display_name ?? model().name,
+        })}
         disabled={props.busy}
         onClick={() => toggleReset(name)}
       >
         <Icon name="repeat" size="sm" />
-        {label}
+        {t("settings.models.config.resetField")}
       </button>
     </Show>
   );
@@ -312,7 +333,7 @@ export default function ModelConfigDialog(props: ModelConfigDialogProps) {
                 </For>
               </span>
             </Show>
-            {resetButton("context_limit", t("settings.models.config.resetField"))}
+            {resetButton("context_limit", t("model.field.context_limit"))}
           </div>
           <div class="model-config__field">
             <label class="field">
@@ -331,7 +352,7 @@ export default function ModelConfigDialog(props: ModelConfigDialogProps) {
                 onInput={(event) => setMaxOutput(event.currentTarget.value)}
               />
             </label>
-            {resetButton("max_output", t("settings.models.config.resetField"))}
+            {resetButton("max_output", t("model.field.max_output"))}
           </div>
         </div>
         <Show when={!contextValid()}>
@@ -359,7 +380,7 @@ export default function ModelConfigDialog(props: ModelConfigDialogProps) {
           <span>{t("bot.model.readsImages")}</span>
           {field("reads_images")}
         </label>
-        {resetButton("reads_images", t("settings.models.config.resetField"))}
+        {resetButton("reads_images", t("model.field.reads_images"))}
         <label class="check model-config__check">
           <input
             type="checkbox"
@@ -371,7 +392,7 @@ export default function ModelConfigDialog(props: ModelConfigDialogProps) {
           <span>{t("bot.model.callsTools")}</span>
           {field("tools")}
         </label>
-        {resetButton("tools", t("settings.models.config.resetField"))}
+        {resetButton("tools", t("model.field.tools"))}
         <Show when={model().is_default}>
           <p class="field__hint field__hint--warn">{t("model.metadata.defaultTools")}</p>
         </Show>
@@ -450,7 +471,7 @@ export default function ModelConfigDialog(props: ModelConfigDialogProps) {
               </Show>
             </div>
           </Show>
-          {resetButton("thinking", t("settings.models.config.resetField"))}
+          {resetButton("thinking", t("model.field.thinking"))}
         </section>
       </Show>
 
@@ -543,7 +564,7 @@ export default function ModelConfigDialog(props: ModelConfigDialogProps) {
             </div>
           </Show>
         </Show>
-        {resetButton("pricing", t("settings.models.config.resetField"))}
+        {resetButton("pricing", t("model.field.pricing"))}
       </section>
 
       <Show

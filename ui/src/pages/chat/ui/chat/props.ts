@@ -50,6 +50,8 @@ export interface ChatViewProps {
   providers?: Provider[];
   // The catalog vendors, so a Provider groups under the name Readers know.
   vendors?: CatalogVendor[];
+  // The Space's Groups, so a Bot in one is not offered a Personal Model.
+  groups?: Group[];
   // The command transport the Chat's Page Cards and Page viewer read through.
   commands: Commands;
   // Moves when the record reports a Page change. Every Page Card, and the Page

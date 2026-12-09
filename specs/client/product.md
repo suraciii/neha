@@ -842,7 +842,11 @@ The Chat shows the Model the open Bot works with as a quiet capsule under its co
 
 The Bot's owner opens the same chooser there and changes the Model or level without leaving the Chat. A reader who does not own the Bot sees the value without a control and a note that only the owner changes it. A Group shows no capsule, because its Messages name more than one Bot.
 
-The Model picker lists connected Models grouped by source when more than one source exists: Deployment hosted Models (with remaining Space credit), Space Providers, and the owner's Personal Providers (private Bots only). A row marks a Model that cannot read images, is deprecated, or has metadata unavailable. A Model that cannot call tools remains visible and cannot be chosen.
+The Model picker lists connected Models grouped by source when more than one source exists: Deployment hosted Models (with remaining Space credit), Space Providers, and the owner's Personal Providers (private Bots only).
+
+Each row shows the abilities the Model has — its context window, image reading, tool calling, thinking, and rate — and marks a deprecated Model or a Personal Model this Bot MUST NOT use.
+
+A Model whose capabilities are conservative defaults carries a quiet info mark. A Model that cannot call tools remains visible and cannot be chosen.
 
 Without one of its own, the Bot uses the Space's default, which an Admin sets in Settings. [Model](../model/product.md#choosing) covers the choice.
 

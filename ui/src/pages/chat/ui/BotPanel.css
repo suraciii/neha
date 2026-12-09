@@ -580,8 +580,16 @@
     font-weight: 500;
   }
 
+  .bot-model__meta-line {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+  }
+
   .bot-model__meta {
     max-width: none;
+    min-width: 0;
     margin: 0;
     text-align: start;
   }

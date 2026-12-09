@@ -236,6 +236,7 @@ export function createSettings(deps: SettingsDeps) {
             ? `${deployment.root_origin.replace(/\/$/, "")}/account`
             : null,
         welcomeBot: space.welcome_bot,
+        defaultThinking: space.default_thinking ?? null,
         standingWorkPaused: space.standing_work_paused,
         allowPersonalProviders: space.allow_personal_providers ?? true,
         spaceSettingsLoaded: true,

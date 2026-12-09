@@ -229,7 +229,7 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
   // break; the first one becomes the Provider's default Model.
   const manualNames = createMemo(() =>
     model()
-      .split(/[,，\n]/)
+      .split(/[,，\s]+/)
       .map((name) => name.trim())
       .filter((name, index, all) => name !== "" && all.indexOf(name) === index),
   );
@@ -897,9 +897,10 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
           <Show when={manualOpen()}>
             <label class="field">
               <span class="field__label">{t("setup.model")}</span>
-              <input
-                class="input mono"
+              <textarea
+                class="input mono provider-manual__input"
                 name="model"
+                rows={2}
                 placeholder="example-chat"
                 value={model()}
                 onInput={(event) => {
@@ -953,7 +954,11 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
                 <button
                   class="link-btn"
                   type="button"
-                  onClick={() => setMetadataVendor(entry().id)}
+                  onClick={() => {
+                    touchCustom();
+                    setMetadataVendor(entry().id);
+                    invalidateCustomPreview();
+                  }}
                 >
                   {t("settings.providers.metadataVendor.use", { vendor: entry().name })}
                 </button>

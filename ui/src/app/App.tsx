@@ -830,19 +830,12 @@ export default function App() {
     model: string | null,
     thinking: ThinkingLevel | null,
   ): Promise<boolean> {
-    const known =
-      chatState.bots.find((entry) => entry.id === bot) ??
-      (chatState.activeBot?.id === bot ? chatState.activeBot : undefined);
-    const patch: Record<string, unknown> = {};
-    if (model !== (known?.model ?? null)) {
-      if (model === null) patch.reset_model = true;
-      else patch.model = model;
-    }
-    if (thinking !== (known?.thinking ?? null)) {
-      if (thinking === null) patch.reset_thinking = true;
-      else patch.thinking = thinking;
-    }
-    if (Object.keys(patch).length === 0) return true;
+    // The write states the pair the reader chose. Diffing here would compare
+    // against a roster that may still show the value before an earlier write,
+    // so a quick A → B → A would look unchanged and leave B in the record.
+    const patch: Record<string, unknown> = model === null ? { reset_model: true } : { model };
+    if (thinking === null) patch.reset_thinking = true;
+    else patch.thinking = thinking;
     updateSettings({ managing: true, manageError: null });
     try {
       await commands.command("bot_update", { bot, ...patch });
@@ -1343,6 +1336,7 @@ export default function App() {
                               models={shellState.models}
                               providers={shellState.providers}
                               vendors={vendors()}
+                              groups={chatState.groups}
                               commands={commands}
                               pageEvents={pageEvents()}
                               taskEvents={taskEvents()}

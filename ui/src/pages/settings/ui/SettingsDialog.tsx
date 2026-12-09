@@ -140,6 +140,8 @@ export interface SettingsDialogState {
   standingWorkPaused?: boolean;
   /** From SettingsState.allowPersonalProviders. */
   allowPersonalProviders?: boolean;
+  /** From SettingsState.defaultThinking. */
+  defaultThinking?: ThinkingLevel | null;
   /** Usage and quota slices. */
   usagePeriod?: UsagePeriod;
   myUsage?: UsageSummaryResult | null;
@@ -634,6 +636,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                     catalogLoadStatus={props.state.catalogLoadStatus}
                     providersStatus={props.state.providersStatus}
                     deploymentCredit={props.state.quotaStatus?.deployment_credit ?? null}
+                    defaultThinking={props.state.defaultThinking}
                     vendors={props.state.vendors}
                     catalog={props.state.catalog}
                     admin={props.state.account.is_admin}

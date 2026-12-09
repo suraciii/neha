@@ -6,7 +6,7 @@
 import { createMemo, createSignal, For, Show } from "solid-js";
 import type { CatalogVendor, Model, Provider, ProviderScope, ThinkingLevel } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import { deprecated } from "@/shared/lib/domain";
+import { deprecated, metadataUnavailable } from "@/shared/lib/domain";
 import { modelThinks, providerDisplayName } from "@/shared/lib/modelPresentation";
 import Icon from "@/shared/ui/Icon";
 import ModelCaps from "@/shared/ui/ModelCaps";
@@ -133,6 +133,11 @@ export default function BotModelPicker(props: BotModelPickerProps) {
   const personalBlocked = (model: Model) =>
     (model.scope ?? "space") === "personal" && props.privateBot === false;
 
+  // A Model that cannot call tools, or a Personal Model this Bot may not use,
+  // stays in the list but cannot be chosen. Every path that picks a Model asks
+  // this one question, including Enter on the search field.
+  const selectable = (model: Model) => model.tools && !personalBlocked(model);
+
   const noMatch = () => query().trim() !== "" && groups().length === 0;
 
   const followsDefault = () => props.models.some((model) => model.is_default);
@@ -175,9 +180,9 @@ export default function BotModelPicker(props: BotModelPickerProps) {
     if (gone()) return props.modelName ?? t("bot.model.unavailable");
     const model =
       props.model === ""
-        ? `${t("bot.model.follow")} · ${
-            defaultModel()?.display_name ?? defaultModel()?.name ?? t("bot.model.default")
-          }`
+        ? t("bot.model.follow.current", {
+            model: defaultModel()?.display_name ?? defaultModel()?.name ?? t("bot.model.default"),
+          })
         : (props.models.find((known) => known.id === props.model)?.display_name ??
           props.models.find((known) => known.id === props.model)?.name ??
           props.model);
@@ -187,6 +192,10 @@ export default function BotModelPicker(props: BotModelPickerProps) {
 
   function chooseModel(model: string) {
     if (!picking() || props.busy) return;
+    if (model !== "") {
+      const picked = props.models.find((known) => known.id === model);
+      if (picked === undefined || !selectable(picked)) return;
+    }
     props.onModel(model);
   }
 
@@ -231,9 +240,11 @@ export default function BotModelPicker(props: BotModelPickerProps) {
   // chooser with one answer behaves everywhere else.
   function onSearchKeyDown(event: KeyboardEvent) {
     if (event.isComposing || event.key !== "Enter") return;
-    const matches = groups().reduce((count, group) => count + group.models.length, 0);
-    const only = groups()[0]?.models[0];
-    if (matches !== 1 || only === undefined) return;
+    const matches = groups()
+      .flatMap((group) => group.models)
+      .filter((model) => selectable(model));
+    const only = matches[0];
+    if (matches.length !== 1 || only === undefined) return;
     event.preventDefault();
     chooseModel(only.id);
   }
@@ -349,12 +360,24 @@ export default function BotModelPicker(props: BotModelPickerProps) {
                           name="bot_model"
                           value={model.id}
                           checked={props.model === model.id}
-                          disabled={props.busy || !model.tools || personalBlocked(model)}
+                          disabled={props.busy || !selectable(model)}
                           onChange={() => chooseModel(model.id)}
                         />
                         <span class="bot-model__text">
                           <span class="bot-model__name">{model.display_name ?? model.name}</span>
-                          <ModelCaps model={model} class="bot-model__meta" />
+                          <span class="bot-model__meta-line">
+                            <ModelCaps model={model} class="bot-model__meta" />
+                            <Show when={metadataUnavailable(model)}>
+                              <span
+                                class="model-note"
+                                role="img"
+                                aria-label={t("model.metadataUnavailable")}
+                                title={t("model.metadataUnavailable")}
+                              >
+                                <Icon name="info" size="sm" />
+                              </span>
+                            </Show>
+                          </span>
                           <Show when={deprecated(model) || personalBlocked(model)}>
                             <span class="bot-model__marks">
                               <Show when={deprecated(model)}>

@@ -78,6 +78,7 @@ const models: Model[] = [
     pricing: { input: 3_000_000, output: 15_000_000 },
   }),
   model("local", "local-model", "p2", { display: "Local Model", tools: false }),
+  model("gateway", "gateway-fast", "p2", { display: "Gateway Fast" }),
 ];
 
 function picker(): HTMLElement | null {
@@ -181,15 +182,34 @@ describe("BotModelPicker", () => {
     renderPicker({ model: "claude", onModel, onThinking });
     const surface = open();
 
+    const gateway = [...surface.querySelectorAll<HTMLLabelElement>(".bot-model__row")].find((row) =>
+      row.textContent?.includes("Gateway Fast"),
+    );
+    if (!gateway) throw new Error("no Gateway Fast row");
+    flush(() => fireEvent.click(gateway.querySelector('input[type="radio"]') as HTMLInputElement));
+    expect(onModel).toHaveBeenCalledWith("gateway");
+    expect(picker()).not.toBeNull();
+  });
+
+  it("cannot choose a Model that cannot call tools, even from search Enter", () => {
+    const onModel = vi.fn();
+    renderPicker({ model: "claude", onModel });
+    const surface = open();
+    const search = surface.querySelector<HTMLInputElement>('input[type="search"]');
+    if (!search) throw new Error("no search field");
+
+    fireEvent.input(search, { target: { value: "local-model" } });
+    flush();
+    fireEvent.keyDown(search, { key: "Enter" });
+    expect(onModel).not.toHaveBeenCalled();
+
     const local = [...surface.querySelectorAll<HTMLLabelElement>(".bot-model__row")].find((row) =>
       row.textContent?.includes("Local Model"),
     );
     if (!local) throw new Error("no Local Model row");
-    flush(() => fireEvent.click(local.querySelector('input[type="radio"]') as HTMLInputElement));
-    expect(onModel).toHaveBeenCalledWith("local");
-    expect(picker()).not.toBeNull();
-    // A Model that cannot call tools cannot be chosen.
     expect(local.querySelector("input")?.disabled).toBe(true);
+    flush(() => fireEvent.click(local.querySelector('input[type="radio"]') as HTMLInputElement));
+    expect(onModel).not.toHaveBeenCalled();
   });
 
   it("offers the levels the chosen Model accepts as one segmented row", () => {
@@ -246,6 +266,36 @@ describe("BotModelPicker", () => {
     expect(trigger().getAttribute("aria-label")).toBe(
       "Model Claude Sonnet 4 · Medium. Change the Model",
     );
+  });
+
+  it("cannot choose a Personal Model for a Bot that is not private", () => {
+    const onModel = vi.fn();
+    const personal = model("personal", "personal-model", "p1", {
+      display: "Personal Model",
+      scope: "personal",
+    });
+    const [modelId] = createSignal("");
+    render(() => (
+      <BotModelPicker
+        models={[...models, personal]}
+        providers={providers}
+        vendors={vendors}
+        privateBot={false}
+        model={modelId()}
+        thinking=""
+        levels={[]}
+        busy={false}
+        onModel={onModel}
+        onThinking={() => {}}
+      />
+    ));
+    const surface = open();
+    const search = surface.querySelector<HTMLInputElement>('input[type="search"]');
+    if (!search) throw new Error("no search field");
+    fireEvent.input(search, { target: { value: "personal-model" } });
+    flush();
+    fireEvent.keyDown(search, { key: "Enter" });
+    expect(onModel).not.toHaveBeenCalled();
   });
 
   it("blocks a Personal Model for a Bot that is not private", () => {

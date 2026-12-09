@@ -1,7 +1,8 @@
 import { createSignal, Show } from "solid-js";
 import type { Model, ModelOverrideField, ModelOverrides } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import { deprecated } from "@/shared/lib/domain";
+import { deprecated, metadataUnavailable } from "@/shared/lib/domain";
+import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
 import ModelCaps from "@/shared/ui/ModelCaps";
 import ModelConfigDialog from "../ModelConfigDialog";
@@ -43,6 +44,16 @@ export default function ModelRow(props: {
               <span class="model-row__id mono">{model().name}</span>
             </Show>
             <ModelCaps model={model()} />
+            <Show when={metadataUnavailable(model(), props.vendor)}>
+              <span
+                class="model-note"
+                role="img"
+                aria-label={t("model.metadataUnavailable")}
+                title={t("model.metadataUnavailable")}
+              >
+                <Icon name="info" size="sm" />
+              </span>
+            </Show>
           </div>
         </div>
         <div class="model-row__actions">

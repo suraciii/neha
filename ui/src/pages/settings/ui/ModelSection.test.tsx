@@ -51,7 +51,12 @@ function model(
   id: string,
   name: string,
   provider: string,
-  options: { tools?: boolean; isDefault?: boolean; overrides?: ModelOverrides } = {},
+  options: {
+    tools?: boolean;
+    isDefault?: boolean;
+    overrides?: ModelOverrides;
+    pricing?: Model["pricing"];
+  } = {},
 ): Model {
   return {
     id,
@@ -66,6 +71,7 @@ function model(
     thinking_levels: [],
     is_default: options.isDefault ?? false,
     overrides: options.overrides,
+    pricing: options.pricing,
   };
 }
 
@@ -180,11 +186,12 @@ afterEach(() => {
 });
 
 describe("the default Model card", () => {
-  it("states the Space default and opens its chooser", async () => {
-    const view = renderSection();
+  it("states the Space default, its reasoning level, and opens its chooser", async () => {
+    const view = renderSection({ defaultThinking: "low" });
     const card = view.container.querySelector(".model-default-card");
     expect(card?.textContent).toContain("Space default");
     expect(card?.textContent).toContain("GPT-4o");
+    expect(card?.textContent).toContain("Default reasoning: Low.");
     const trigger = openPicker(view);
     await waitFor(() => expect(document.activeElement).toBe(pickerSearch()));
     expect(trigger.getAttribute("aria-expanded")).toBe("true");
@@ -410,12 +417,72 @@ describe("connected Providers", () => {
     expect(within(dialog).getByText("Customized")).toBeTruthy();
     flush(() =>
       fireEvent.click(
-        within(dialog).getAllByRole("button", { name: "Reset" })[0] as HTMLButtonElement,
+        within(dialog).getAllByRole("button", { name: /^Reset / })[0] as HTMLButtonElement,
       ),
     );
     flush(() => fireEvent.click(within(dialog).getByRole("button", { name: "Save changes" })));
     await waitFor(() => expect(onReset).toHaveBeenCalledWith("m3", ["context_limit"]));
     expect(onSet).not.toHaveBeenCalled();
+  });
+});
+
+describe("Model pricing", () => {
+  it("does not state an override for a free Model the Admin left alone", async () => {
+    const onSet = vi.fn(async () => true);
+    const onReset = vi.fn(async () => true);
+    const priced = models.map((entry) =>
+      entry.id === "m3" ? model("m3", "o3", "p1", { pricing: { input: 0, output: 0 } }) : entry,
+    );
+    const view = renderSection({ models: priced, onSet, onReset });
+    const card = view.container.querySelector<HTMLElement>(".provider-card");
+    if (!card) throw new Error("no Provider card");
+    fireEvent.click(within(card).getByRole("button", { name: /Models/ }));
+    flush();
+    fireEvent.click(within(card).getByRole("button", { name: "Configure o3" }));
+    flush();
+    const dialog = document.querySelector<HTMLElement>(".model-config");
+    if (!dialog) throw new Error("no configuration dialog");
+    flush(() => fireEvent.click(within(dialog).getByRole("button", { name: "Save changes" })));
+    await waitFor(() => expect(document.querySelector(".model-config")).toBeNull());
+    expect(onSet).not.toHaveBeenCalled();
+    expect(onReset).not.toHaveBeenCalled();
+  });
+
+  it("keeps a price schedule's reasoning and long-context tiers", async () => {
+    const onSet = vi.fn(async () => true);
+    const priced = models.map((entry) =>
+      entry.id === "m3"
+        ? model("m3", "o3", "p1", {
+            pricing: {
+              input: 3_000_000,
+              output: 15_000_000,
+              reasoning: 5_000_000,
+              context_over_200k: { input: 6_000_000, output: 30_000_000 },
+            },
+          })
+        : entry,
+    );
+    const view = renderSection({ models: priced, onSet });
+    const card = view.container.querySelector<HTMLElement>(".provider-card");
+    if (!card) throw new Error("no Provider card");
+    fireEvent.click(within(card).getByRole("button", { name: /Models/ }));
+    flush();
+    fireEvent.click(within(card).getByRole("button", { name: "Configure o3" }));
+    flush();
+    const dialog = document.querySelector<HTMLElement>(".model-config");
+    if (!dialog) throw new Error("no configuration dialog");
+    const rate = dialog.querySelector<HTMLInputElement>('input[name="model_pricing_input"]');
+    if (!rate) throw new Error("no input rate");
+    flush(() => fireEvent.input(rate, { target: { value: "4" } }));
+    flush(() => fireEvent.click(within(dialog).getByRole("button", { name: "Save changes" })));
+    await waitFor(() => expect(onSet).toHaveBeenCalled());
+    const overrides = (onSet.mock.calls[0] as unknown as [string, ModelOverrides])[1];
+    expect(overrides.pricing).toMatchObject({
+      input: 4_000_000,
+      output: 15_000_000,
+      reasoning: 5_000_000,
+      context_over_200k: { input: 6_000_000, output: 30_000_000 },
+    });
   });
 });
 

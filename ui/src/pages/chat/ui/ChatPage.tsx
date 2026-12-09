@@ -54,6 +54,7 @@ export interface ChatPageProps {
   models?: Model[];
   providers?: Provider[];
   vendors?: CatalogVendor[];
+  groups?: Group[];
   commands: Commands;
   // Moves when the record reports a Page change, so Page Cards and an open
   // Page viewer read their Page again.
@@ -478,6 +479,7 @@ export default function ChatPage(props: ChatPageProps) {
                 models={props.models}
                 providers={props.providers}
                 vendors={props.vendors}
+                groups={props.groups}
                 commands={commands}
                 pageEvents={props.pageEvents}
                 taskEvents={props.taskEvents}

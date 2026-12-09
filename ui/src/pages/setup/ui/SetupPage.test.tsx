@@ -243,6 +243,30 @@ describe("first run", () => {
     );
   });
 
+  it("accepts several manually named Models on separate lines", async () => {
+    let submitted: CustomProviderInput | null = null;
+    const view = page({
+      vendors: [],
+      onProvider: async (value) => {
+        submitted = value;
+        return true;
+      },
+    });
+
+    input(
+      view.container.querySelector('[name="base_url"]') as HTMLInputElement,
+      "https://api.acme.test/v1",
+    );
+    input(view.container.querySelector('[name="api_key"]') as HTMLInputElement, "sk-test");
+    input(
+      view.container.querySelector('textarea[name="model"]') as HTMLTextAreaElement,
+      "alpha\nbeta",
+    );
+    click(view.getByRole("button", { name: "Connect Provider" }));
+    await waitFor(() => expect(submitted?.models).toEqual(["alpha", "beta"]));
+    expect((submitted as CustomProviderInput | null)?.model).toBe("alpha");
+  });
+
   it("connects the Models picked from a custom endpoint's discovery list", async () => {
     let submitted: CustomProviderInput | null = null;
     const view = page({

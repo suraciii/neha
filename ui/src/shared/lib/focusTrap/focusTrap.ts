@@ -7,13 +7,19 @@
 const FOCUSABLE =
   'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])';
 
-// A modal may open another modal above itself, such as Settings opening one
-// Model's configuration. The nested dialog holds its own keyboard, so the
-// surface underneath must not pull the focus back into itself.
-function inNestedDialog(node: Node | null, panel: HTMLElement | undefined): boolean {
-  const element = node instanceof Element ? node : (node?.parentElement ?? null);
-  const dialog = element?.closest<HTMLElement>(".dialog");
-  return dialog !== null && dialog !== undefined && dialog.isConnected && dialog !== panel;
+// Every open modal holds the keyboard in turn. Only the one that opened last
+// acts: a surface underneath must not pull focus out of the dialog above it,
+// and the dialog above must still take a stray focus back from the surface
+// underneath. Traps release in the order they started, so the last connected
+// one is the topmost.
+const activeTraps: FocusTrap[] = [];
+
+function holdsKeyboard(trap: FocusTrap): boolean {
+  for (let at = activeTraps.length - 1; at >= 0; at -= 1) {
+    const panel = activeTraps[at]?.panel();
+    if (panel !== undefined && panel.isConnected) return panel === trap.panel();
+  }
+  return true;
 }
 
 // An open portaled popover renders above the modal that opened it, so its
@@ -42,6 +48,7 @@ export function firstFocusable(panel: HTMLElement | undefined): HTMLElement | un
 
 /** Holds the keyboard in `trap` until the answer is called. */
 export function holdFocusIn(trap: FocusTrap): () => void {
+  activeTraps.push(trap);
   const focusable = (): HTMLElement[] => {
     const panel = trap.panel();
     if (!panel) return [];
@@ -51,7 +58,7 @@ export function holdFocusIn(trap: FocusTrap): () => void {
   function holdKey(event: KeyboardEvent) {
     // Escape closes the surface through the client's keyboard layer, which
     // registers while the surface covers the client.
-    if (event.key !== "Tab") return;
+    if (event.key !== "Tab" || !holdsKeyboard(trap)) return;
     const items = focusable();
     const first = items[0];
     const last = items[items.length - 1];
@@ -63,7 +70,6 @@ export function holdFocusIn(trap: FocusTrap): () => void {
     }
     const panel = trap.panel();
     const active = document.activeElement;
-    if (inNestedDialog(active, panel)) return;
     if (inOwnedPopover(active, trap.panel())) return;
     const inside = panel !== undefined && active instanceof Node && panel.contains(active);
     if (!inside) {
@@ -82,8 +88,8 @@ export function holdFocusIn(trap: FocusTrap): () => void {
   function holdFocus(event: FocusEvent) {
     const panel = trap.panel();
     const target = event.target;
+    if (!holdsKeyboard(trap)) return;
     if (!panel?.isConnected || !(target instanceof Node) || panel.contains(target)) return;
-    if (inNestedDialog(target, panel)) return;
     if (inOwnedPopover(target, panel)) return;
     (trap.fallback() ?? focusable()[0])?.focus();
   }
@@ -93,5 +99,7 @@ export function holdFocusIn(trap: FocusTrap): () => void {
   return () => {
     document.removeEventListener("keydown", holdKey, true);
     document.removeEventListener("focusin", holdFocus, true);
+    const at = activeTraps.indexOf(trap);
+    if (at !== -1) activeTraps.splice(at, 1);
   };
 }

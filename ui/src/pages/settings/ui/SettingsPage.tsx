@@ -237,6 +237,9 @@ export default function SettingsPage(props: SettingsPageProps) {
           get allowPersonalProviders() {
             return props.state.allowPersonalProviders;
           },
+          get defaultThinking() {
+            return props.state.defaultThinking;
+          },
           get usagePeriod() {
             return props.state.usagePeriod;
           },

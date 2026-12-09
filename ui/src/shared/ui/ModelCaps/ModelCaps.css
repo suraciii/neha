@@ -36,4 +36,18 @@
     width: 14px;
     height: 14px;
   }
+
+  /* A quiet note beside the capability line: a Model whose values are the
+     conservative defaults, not catalog metadata. */
+  .model-note {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    color: var(--ink-4);
+  }
+
+  .model-note .icon {
+    width: 14px;
+    height: 14px;
+  }
 }

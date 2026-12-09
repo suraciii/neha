@@ -133,6 +133,7 @@ export default function PersonalModelsSection(props: {
                   busy={props.busy}
                   open={openProvider() === provider.id}
                   onToggle={(open) => setOpenProvider(open ? provider.id : null)}
+                  maintain={props.allowPersonalProviders}
                   armedRemove={armedRemove()}
                   onArmRemove={(id: string) => setArmedRemove(id)}
                   onCancelRemove={() => setArmedRemove(null)}

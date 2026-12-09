@@ -14,10 +14,19 @@ export default function ChatModelValue(props: {
   models: Model[];
   providers: Provider[];
   vendors: CatalogVendor[];
+  // Whether this Bot is strictly private (owner_only and not in any Group).
+  // A Personal Model is usable only from such a Bot.
+  privateBot?: boolean;
+  // The Space's resolved default thinking level, when the Bot follows it.
+  defaultThinking?: ThinkingLevel | null;
   busy: boolean;
   onModel: (model: string | null, thinking: ThinkingLevel | null) => Promise<boolean>;
 }) {
   const owner = () => props.bot.owner === props.account.id;
+  const [saving, setSaving] = createSignal(false);
+  // Only the newest write may clear or restore the value: a slower earlier
+  // answer must not overwrite the choice the reader made after it.
+  let saveRequest = 0;
   // The value answers the press at once. The record's event may take a moment
   // to replace the Bot the page holds, so the chosen pair stands in until the
   // record agrees; a refused write puts the Bot's own value back.
@@ -45,27 +54,32 @@ export default function ChatModelValue(props: {
     if (gone()) return props.bot.model_name ?? t("bot.model.unavailable");
     const model =
       current().model === ""
-        ? (props.models.find((known) => known.is_default)?.display_name ??
-          props.models.find((known) => known.is_default)?.name ??
-          t("bot.model.default"))
+        ? t("bot.model.follow.current", {
+            model:
+              props.models.find((known) => known.is_default)?.display_name ??
+              props.models.find((known) => known.is_default)?.name ??
+              t("bot.model.default"),
+          })
         : (props.models.find((known) => known.id === current().model)?.display_name ??
           props.models.find((known) => known.id === current().model)?.name ??
           props.bot.model_name ??
           current().model);
-    const level = current().thinking;
+    const level = current().thinking || props.defaultThinking || "";
     return level === "" ? model : `${model} · ${t(`level.${level as ThinkingLevel}`)}`;
   }
 
   async function save(model: string, thinking: string) {
-    if (props.busy || !owner()) return;
-    const held = current();
-    if (held.model === model && held.thinking === thinking) return;
+    if (props.busy || saving() || !owner()) return;
+    const request = ++saveRequest;
     setRefused(false);
     setPending({ model, thinking });
+    setSaving(true);
     const saved = await props.onModel(
       model === "" ? null : model,
       thinking === "" ? null : (thinking as ThinkingLevel),
     );
+    if (request !== saveRequest) return;
+    setSaving(false);
     if (!saved) {
       setPending(null);
       setRefused(true);
@@ -104,12 +118,13 @@ export default function ChatModelValue(props: {
           models={props.models}
           providers={props.providers}
           vendors={props.vendors}
-          privateBot={props.bot.access.kind === "owner_only"}
+          privateBot={props.privateBot}
           model={current().model}
           modelName={props.bot.model_name ?? undefined}
           thinking={current().thinking}
+          defaultThinking={props.defaultThinking ?? null}
           levels={levels()}
-          busy={props.busy}
+          busy={props.busy || saving()}
           onModel={pickModel}
           onThinking={pickThinking}
         />

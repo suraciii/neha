@@ -222,6 +222,15 @@
     padding-top: var(--sp-1);
   }
 
+  /* A manual Model entry accepts several identifiers, so it is a short
+     multi-line field rather than one line that swallows line breaks. */
+  .provider-manual__input {
+    height: auto;
+    min-height: 44px;
+    padding-block: 8px;
+    resize: vertical;
+  }
+
   /* A narrow dialog or phone column stacks the pair of form actions. */
   @container (max-width: 440px) {
     .provider-connect__actions {

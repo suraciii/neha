@@ -4430,8 +4430,15 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       const page = chatState.pageBot;
       const refreshedPage =
         page === null ? null : (listed.find((bot) => bot.id === page.id) ?? page);
+      // The open Chat reads its Bot from activeBot, which this read also keeps
+      // current: another client's Model change, or this client's own write,
+      // must reach the composer rather than waiting for a reload.
+      const active = chatState.activeBot;
+      const refreshedActive =
+        active === null ? null : (listed.find((bot) => bot.id === active.id) ?? active);
       updateChat({
         bots: listed,
+        ...(refreshedActive === active ? {} : { activeBot: refreshedActive }),
         ...(refreshedPage === page ? {} : { pageBot: refreshedPage }),
       });
       const reading = chatState.activeChat;

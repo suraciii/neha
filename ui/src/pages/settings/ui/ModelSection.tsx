@@ -57,6 +57,8 @@ export interface ModelSectionProps {
   catalogLoadStatus: SettingsReadStatus;
   providersStatus: SettingsReadStatus;
   deploymentCredit?: SpaceCreditSummary | null;
+  // The level a Bot that follows the Space default runs at.
+  defaultThinking?: ThinkingLevel | null;
   admin: boolean;
   busy: boolean;
   onCatalog: () => Promise<boolean>;
@@ -339,6 +341,12 @@ export default function ModelSection(props: ModelSectionProps) {
             {defaultModel()
               ? t("settings.models.default.summary.hint")
               : t("settings.models.default.none.text")}
+            <Show when={defaultModel() && props.defaultThinking}>
+              {" "}
+              {t("settings.models.default.thinking", {
+                level: t(`level.${props.defaultThinking as ThinkingLevel}`),
+              })}
+            </Show>
           </p>
           <Show when={props.deploymentCredit}>
             {(credit) => (

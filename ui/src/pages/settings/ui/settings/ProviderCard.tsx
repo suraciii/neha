@@ -48,6 +48,9 @@ export default function ProviderCard(props: {
   // left it in rather than collapsing under them.
   open: boolean;
   onToggle: (open: boolean) => void;
+  // A disabled Personal Provider may still be removed, but not edited or
+  // refreshed until an Admin allows Personal Providers again.
+  maintain?: boolean;
 }) {
   const [query, setQuery] = createSignal("");
   const [replacing, setReplacing] = createSignal(false);
@@ -103,27 +106,31 @@ export default function ProviderCard(props: {
                     label={t("settings.models.provider.more", { name: name() })}
                     actionClass="icon-btn"
                     items={[
-                      {
-                        label: t("settings.providers.refresh"),
-                        icon: "repeat",
-                        disabled: props.busy,
-                        onSelect: () => {
-                          props.onToggle(true);
-                          void props.onRefresh(props.provider.id);
-                        },
-                      },
-                      {
-                        label: t("settings.providers.replace"),
-                        icon: "key",
-                        disabled: props.busy,
-                        onSelect: () => {
-                          props.onToggle(true);
-                          setReplacing(true);
-                        },
-                      },
+                      ...(props.maintain === false
+                        ? []
+                        : [
+                            {
+                              label: t("settings.providers.refresh"),
+                              icon: "repeat" as const,
+                              disabled: props.busy,
+                              onSelect: () => {
+                                props.onToggle(true);
+                                void props.onRefresh(props.provider.id);
+                              },
+                            },
+                            {
+                              label: t("settings.providers.replace"),
+                              icon: "key" as const,
+                              disabled: props.busy,
+                              onSelect: () => {
+                                props.onToggle(true);
+                                setReplacing(true);
+                              },
+                            },
+                          ]),
                       {
                         label: t("settings.providers.remove"),
-                        icon: "trash",
+                        icon: "trash" as const,
                         danger: true,
                         disabled: props.busy,
                         onSelect: () => props.onArmRemove(props.provider.id),
@@ -219,6 +226,7 @@ export default function ProviderCard(props: {
                     protocol={props.provider.protocol}
                     admin={props.admin}
                     busy={props.busy}
+                    configurable={props.maintain !== false}
                     onSet={props.onSet}
                     onReset={props.onReset}
                     onDefault={props.onDefault}

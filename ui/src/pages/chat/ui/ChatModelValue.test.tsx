@@ -84,6 +84,23 @@ describe("the Chat's Model value", () => {
     await waitFor(() => expect(view.container.textContent).toContain("GPT-4o"));
   });
 
+  it("names the level a following Bot runs at", () => {
+    const following = { ...bot("u1"), model: null, thinking: null } as Bot;
+    const view = render(() => (
+      <ChatModelValue
+        account={account("u1")}
+        bot={following}
+        models={models}
+        providers={providers}
+        vendors={vendors}
+        defaultThinking="low"
+        busy={false}
+        onModel={async () => true}
+      />
+    ));
+    expect(view.container.textContent).toContain("Follow default · GPT-4o · Low");
+  });
+
   it("puts the Bot's value back when the Space refuses the choice", async () => {
     const onModel = vi.fn(async () => false);
     const view = render(() => (
@@ -107,6 +124,24 @@ describe("the Chat's Model value", () => {
     flush(() => fireEvent.click(row.querySelector('input[type="radio"]') as HTMLInputElement));
     await waitFor(() => expect(view.getByRole("alert").textContent).toContain("did not save"));
     expect(view.container.textContent).toContain("GPT-5 · Medium");
+  });
+
+  it("names the default level in a shared Bot's value too", () => {
+    const following = { ...bot("u1"), model: null, thinking: null } as Bot;
+    const view = render(() => (
+      <ChatModelValue
+        account={account("u2")}
+        bot={following}
+        models={models}
+        providers={providers}
+        vendors={vendors}
+        defaultThinking="low"
+        busy={false}
+        onModel={async () => false}
+      />
+    ));
+    const value = view.container.querySelector(".chat-model__value--readonly");
+    expect(value?.textContent).toBe("Follow default · GPT-4o · Low");
   });
 
   it("shows a shared Bot's value without a control that would refuse the write", () => {
