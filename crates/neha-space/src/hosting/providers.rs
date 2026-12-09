@@ -1,30 +1,20 @@
-//! Control Plane Deployment hosted Providers, Models, Space credit pools, and
-//! the `DelegatedModels` implementation used by delegated Spaces.
+//! Control Plane Deployment hosted Providers, API key sealing, Model
+//! discovery/publishing, and Space-facing Model resolution (DP6).
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 
 use neha::id::Id;
-use neha::surface::{
-    ModelFieldSources, ModelSource, ProviderDiscoveryMode, ProviderProtocol, SpaceCreditSummary,
-    UsagePeriod,
-};
+use neha::surface::{ModelFieldSources, ModelSource, ProviderDiscoveryMode, ProviderProtocol};
 use neha::time::Timestamp;
-use neha::usage::{ModelPricing, ProviderScope, Usage};
+use neha::usage::{ModelPricing, ProviderScope};
 use serde::{Deserialize, Serialize};
 
-use crate::billing::{build_credit_summary, period_start_micros};
 use crate::model::discover_models;
 use crate::net::destination_is_allowed;
-use crate::server::{
-    BoxFuture, DelegatedModels, DeploymentModelCatalog, DeploymentModelRuntime,
-    DeploymentUsageDebit,
-};
+use crate::server::{DeploymentModelCatalog, DeploymentModelRuntime};
 use crate::state::{ModelView, ProviderView, legacy_thinking_levels};
 
-use super::store::{
-    HostDeploymentConfig, HostError, HostModelRecord, HostProviderRecord, HostSpaceCreditGrant,
-    HostSpaceCreditRecord,
-};
+use super::store::{HostDeploymentConfig, HostModelRecord, HostProviderRecord};
 use super::{HostAccount, Hosting, HostingError};
 
 const FALLBACK_CONTEXT_LIMIT: u32 = 128_000;
@@ -106,17 +96,6 @@ pub struct AdminUpdateModelRequest {
     pub max_output: Option<u32>,
 }
 
-/// Request payload for updating global Deployment billing policy.
-#[derive(Clone, Debug, Default, Deserialize)]
-pub struct AdminBillingConfigPatch {
-    #[serde(default)]
-    pub managed_models_paused: Option<bool>,
-    #[serde(default)]
-    pub default_initial_credit_micro_usd: Option<u64>,
-    #[serde(default)]
-    pub default_model_id: Option<Option<Id>>,
-}
-
 /// Public Operator-facing view of a Deployment Provider (never exposes API keys).
 #[derive(Clone, Debug, Serialize)]
 pub struct AdminProviderView {
@@ -151,81 +130,15 @@ pub struct AdminModelView {
     pub updated_at: i64,
 }
 
-/// Operator-facing view of one Space's credit balance.
+/// Summary of one catalog vendor available when connecting a Deployment Provider.
 #[derive(Clone, Debug, Serialize)]
-pub struct AdminSpaceCreditRow {
-    pub space_id: Id,
-    pub space_name: String,
-    pub space_address: String,
-    pub space_status: String,
-    pub owner_email: String,
-    pub granted_micro_usd: u64,
-    pub spent_micro_usd: u64,
-    pub remaining_micro_usd: u64,
-    pub suspended: bool,
-    pub updated_at: i64,
-}
-
-/// Overview returned by `GET /api/host/admin/credits`.
-#[derive(Clone, Debug, Serialize)]
-pub struct AdminCreditsOverview {
-    pub config: HostDeploymentConfig,
-    pub total_granted_micro_usd: u64,
-    pub total_spent_micro_usd: u64,
-    pub active_remaining_exposure_micro_usd: u64,
-    pub deleted_frozen_remaining_micro_usd: u64,
-    pub spaces: Vec<AdminSpaceCreditRow>,
-}
-
-/// Detail returned by `GET /api/host/admin/credits/{space_id}`.
-#[derive(Clone, Debug, Serialize)]
-pub struct AdminSpaceCreditDetail {
-    pub space: AdminSpaceCreditRow,
-    pub grants: Vec<HostSpaceCreditGrant>,
-}
-
-/// Operator-facing Deployment hosted Model usage summary.
-#[derive(Clone, Debug, Serialize)]
-pub struct AdminUsageSummary {
-    pub period: UsagePeriod,
-    pub total_cost_micro_usd: u64,
-    pub cache_savings_micro_usd: u64,
-    pub active_remaining_exposure_micro_usd: u64,
-    pub usage: Usage,
-    pub calls: u64,
-    pub daily: Vec<AdminDailyUsage>,
-    pub by_space: Vec<AdminSpaceUsageRow>,
-    pub by_model: Vec<AdminModelUsageRow>,
-}
-
-#[derive(Clone, Debug, Serialize)]
-pub struct AdminDailyUsage {
-    pub day: String,
-    pub cost_micro_usd: u64,
-    pub tokens: u64,
-    pub calls: u64,
-}
-
-#[derive(Clone, Debug, Serialize)]
-pub struct AdminSpaceUsageRow {
-    pub space_id: Id,
-    pub space_name: String,
-    pub space_address: String,
-    pub calls: u64,
-    pub usage: Usage,
-    pub cost_micro_usd: u64,
-    pub remaining_micro_usd: u64,
-}
-
-#[derive(Clone, Debug, Serialize)]
-pub struct AdminModelUsageRow {
-    pub provider_id: Id,
-    pub provider_name: String,
-    pub model_name: String,
-    pub calls: u64,
-    pub usage: Usage,
-    pub cost_micro_usd: u64,
-    pub cache_savings_micro_usd: u64,
+pub struct AdminCatalogVendor {
+    pub id: String,
+    pub name: String,
+    pub protocol: Option<ProviderProtocol>,
+    pub base_url: Option<String>,
+    pub model_count: usize,
+    pub priced_model_count: usize,
 }
 
 fn host_provider_to_view(provider: &HostProviderRecord) -> ProviderView {
@@ -278,17 +191,6 @@ fn host_model_to_view(model: &HostModelRecord, is_default: bool) -> ModelView {
         scope: ProviderScope::Deployment,
         is_default,
     }
-}
-
-/// Summary of one catalog vendor available when connecting a Deployment Provider.
-#[derive(Clone, Debug, Serialize)]
-pub struct AdminCatalogVendor {
-    pub id: String,
-    pub name: String,
-    pub protocol: Option<ProviderProtocol>,
-    pub base_url: Option<String>,
-    pub model_count: usize,
-    pub priced_model_count: usize,
 }
 
 impl Hosting {
@@ -840,555 +742,122 @@ impl Hosting {
         })
     }
 
-    /// Updates global Deployment billing configuration (pause kill switch, initial credit, default model).
-    pub async fn admin_update_billing_config(
+    /// Builds the Space-facing Deployment Model catalog for one Space.
+    pub(super) async fn delegated_catalog(
         &self,
-        operator: &HostAccount,
-        patch: AdminBillingConfigPatch,
-    ) -> Result<HostDeploymentConfig, HostingError> {
-        Self::require_operator(operator, "only an Operator manages Deployment billing")?;
-        self.reject_single_origin_mutation()?;
-        let mut config = self.store.deployment_config().await?;
-        if let Some(paused) = patch.managed_models_paused {
-            config.managed_models_paused = paused;
-        }
-        if let Some(initial) = patch.default_initial_credit_micro_usd {
-            config.default_initial_credit_micro_usd = initial;
-        }
-        if let Some(default_model_id) = patch.default_model_id {
-            if let Some(id) = default_model_id {
-                let model = self
-                    .store
-                    .host_model(id)
-                    .await?
-                    .ok_or(HostingError::NotFound("no such Deployment Model"))?;
-                if !model.published || !model.tools {
-                    return Err(HostingError::Message(
-                        "the Deployment default Model must be published and support tool calls"
-                            .to_owned(),
-                    ));
-                }
-            }
-            config.default_model_id = default_model_id;
-        }
-        config.updated_at = Timestamp::now().as_microseconds();
-        self.store.set_deployment_config(&config).await?;
-        Ok(config)
-    }
-
-    /// Lists all Spaces and their Deployment credit balances with committed exposure totals.
-    pub async fn admin_list_space_credits(
-        &self,
-        operator: &HostAccount,
-    ) -> Result<AdminCreditsOverview, HostingError> {
-        Self::require_operator(operator, "only an Operator views Space credits")?;
-        let config = self.store.deployment_config().await?;
-        let spaces = self.store.all_space_rows().await?;
-        let accounts: HashMap<Id, String> = self
-            .store
-            .all_accounts()
-            .await?
-            .into_iter()
-            .map(|a| {
-                let label = a.email.or(a.username).unwrap_or(a.display_name);
-                (a.id, label)
-            })
-            .collect();
-        let credits: HashMap<Id, HostSpaceCreditRecord> = self
-            .store
-            .list_space_credits()
-            .await?
-            .into_iter()
-            .map(|c| (c.space_id, c))
-            .collect();
-
-        let mut total_granted = 0u64;
-        let mut total_spent = 0u64;
-        let mut active_remaining = 0u64;
-        let mut deleted_frozen = 0u64;
-        let mut rows = Vec::with_capacity(spaces.len());
-
-        for space in spaces {
-            let credit = credits
-                .get(&space.id)
-                .cloned()
-                .unwrap_or_else(|| HostSpaceCreditRecord {
-                    space_id: space.id,
-                    ..HostSpaceCreditRecord::default()
-                });
-            let remaining = credit
-                .granted_micro_usd
-                .saturating_sub(credit.spent_micro_usd);
-            total_granted = total_granted.saturating_add(credit.granted_micro_usd);
-            total_spent = total_spent.saturating_add(credit.spent_micro_usd);
-            if space.deleted_at.is_some() || space.status == "deleted" {
-                deleted_frozen = deleted_frozen.saturating_add(remaining);
-            } else {
-                active_remaining = active_remaining.saturating_add(remaining);
-            }
-            rows.push(AdminSpaceCreditRow {
-                space_id: space.id,
-                space_name: space.name,
-                space_address: space.address,
-                space_status: space.status,
-                owner_email: accounts
-                    .get(&space.owner_account_id)
-                    .cloned()
-                    .unwrap_or_default(),
-                granted_micro_usd: credit.granted_micro_usd,
-                spent_micro_usd: credit.spent_micro_usd,
-                remaining_micro_usd: remaining,
-                suspended: credit.suspended,
-                updated_at: credit.updated_at,
-            });
-        }
-        rows.sort_by(|a, b| {
-            b.remaining_micro_usd
-                .cmp(&a.remaining_micro_usd)
-                .then_with(|| a.space_name.cmp(&b.space_name))
-        });
-
-        Ok(AdminCreditsOverview {
-            config,
-            total_granted_micro_usd: total_granted,
-            total_spent_micro_usd: total_spent,
-            active_remaining_exposure_micro_usd: active_remaining,
-            deleted_frozen_remaining_micro_usd: deleted_frozen,
-            spaces: rows,
-        })
-    }
-
-    /// Returns one Space's credit balance and immutable grant/revoke audit ledger.
-    pub async fn admin_space_credit_detail(
-        &self,
-        operator: &HostAccount,
         space_id: Id,
-    ) -> Result<AdminSpaceCreditDetail, HostingError> {
-        Self::require_operator(operator, "only an Operator views Space credits")?;
-        let space = self
+    ) -> Result<DeploymentModelCatalog, String> {
+        let config = self
             .store
-            .space(space_id)
-            .await?
-            .ok_or(HostingError::NotFound("no such Space"))?;
-        let owner_email = self
+            .deployment_config()
+            .await
+            .map_err(|error| error.to_string())?;
+        let credit = self
             .store
-            .account(space.owner_account_id)
-            .await?
-            .and_then(|a| a.email.or(a.username))
-            .unwrap_or_default();
-        let credit =
-            self.store
-                .space_credit(space_id)
-                .await?
-                .unwrap_or_else(|| HostSpaceCreditRecord {
-                    space_id,
-                    ..HostSpaceCreditRecord::default()
-                });
-        let remaining = credit
-            .granted_micro_usd
-            .saturating_sub(credit.spent_micro_usd);
-        let grants = self.store.list_space_credit_grants(space_id).await?;
-        Ok(AdminSpaceCreditDetail {
-            space: AdminSpaceCreditRow {
-                space_id: space.id,
-                space_name: space.name,
-                space_address: space.address,
-                space_status: space.status,
-                owner_email,
-                granted_micro_usd: credit.granted_micro_usd,
-                spent_micro_usd: credit.spent_micro_usd,
-                remaining_micro_usd: remaining,
-                suspended: credit.suspended,
-                updated_at: credit.updated_at,
-            },
-            grants,
-        })
-    }
-
-    /// Grants positive Deployment credit to one Space (Operator only).
-    pub async fn admin_grant_space_credit(
-        &self,
-        operator: &HostAccount,
-        space_id: Id,
-        amount_micro_usd: u64,
-        note: Option<&str>,
-    ) -> Result<HostSpaceCreditRecord, HostingError> {
-        Self::require_operator(operator, "only an Operator grants Space credits")?;
-        self.reject_single_origin_mutation()?;
-        let space = self
-            .store
-            .space(space_id)
-            .await?
-            .ok_or(HostingError::NotFound("no such Space"))?;
-        if space.deleted_at.is_some() || space.status == "deleted" {
-            return Err(HostingError::Message(
-                "cannot grant credit to a deleted Space; restore it first".to_owned(),
-            ));
-        }
-        let note = note.map(str::trim).filter(|n| !n.is_empty());
-        Ok(self
-            .store
-            .grant_space_credit(space_id, amount_micro_usd, note, operator.id)
-            .await?)
-    }
-
-    /// Revokes remaining Deployment credit from one Space (Operator only).
-    pub async fn admin_revoke_space_credit(
-        &self,
-        operator: &HostAccount,
-        space_id: Id,
-        amount_micro_usd: u64,
-        note: Option<&str>,
-    ) -> Result<HostSpaceCreditRecord, HostingError> {
-        Self::require_operator(operator, "only an Operator revokes Space credits")?;
-        self.reject_single_origin_mutation()?;
-        self.store
-            .space(space_id)
-            .await?
-            .ok_or(HostingError::NotFound("no such Space"))?;
-        let note = note.map(str::trim).filter(|n| !n.is_empty());
-        Ok(self
-            .store
-            .revoke_space_credit(space_id, amount_micro_usd, note, operator.id)
-            .await?)
-    }
-
-    /// Suspends or resumes one Space's access to Deployment hosted Models (Operator only).
-    pub async fn admin_set_space_credit_suspended(
-        &self,
-        operator: &HostAccount,
-        space_id: Id,
-        suspended: bool,
-    ) -> Result<HostSpaceCreditRecord, HostingError> {
-        Self::require_operator(operator, "only an Operator suspends Space credits")?;
-        self.reject_single_origin_mutation()?;
-        self.store
-            .space(space_id)
-            .await?
-            .ok_or(HostingError::NotFound("no such Space"))?;
-        Ok(self
-            .store
-            .set_space_credit_suspended(space_id, suspended)
-            .await?)
-    }
-
-    /// Returns Deployment hosted Model usage analytics across Spaces (Operator only).
-    /// Contains only Deployment Model metrics — never Space/Personal spend or chat content.
-    pub async fn admin_deployment_usage(
-        &self,
-        operator: &HostAccount,
-        period: UsagePeriod,
-        space_filter: Option<Id>,
-    ) -> Result<AdminUsageSummary, HostingError> {
-        Self::require_operator(operator, "only an Operator views Deployment usage")?;
-        let now = Timestamp::now();
-        let since = period_start_micros(period, now);
-        let rows = self
-            .store
-            .list_deployment_usage(since, space_filter)
-            .await?;
-        let spaces: HashMap<Id, (String, String, bool)> = self
-            .store
-            .all_space_rows()
-            .await?
-            .into_iter()
-            .map(|s| {
-                let deleted = s.deleted_at.is_some() || s.status == "deleted";
-                (s.id, (s.name, s.address, deleted))
-            })
-            .collect();
-        let credits: HashMap<Id, HostSpaceCreditRecord> = self
-            .store
-            .list_space_credits()
-            .await?
-            .into_iter()
-            .map(|c| (c.space_id, c))
-            .collect();
-        let providers: HashMap<Id, String> = self
+            .space_credit(space_id)
+            .await
+            .map_err(|error| error.to_string())?;
+        let ever_funded = credit
+            .as_ref()
+            .is_some_and(|c| c.granted_micro_usd > 0 || c.suspended);
+        let funded = !config.managed_models_paused
+            && credit
+                .as_ref()
+                .is_some_and(|c| !c.suspended && c.granted_micro_usd > c.spent_micro_usd);
+        let providers = self
             .store
             .list_host_providers()
-            .await?
+            .await
+            .map_err(|error| error.to_string())?;
+        let enabled_providers: HashMap<Id, HostProviderRecord> = providers
             .into_iter()
-            .map(|p| (p.id, p.name))
+            .filter(|provider| provider.enabled)
+            .map(|provider| (provider.id, provider))
             .collect();
-
-        let active_remaining_exposure_micro_usd: u64 = credits
-            .values()
-            .filter(|c| {
-                spaces
-                    .get(&c.space_id)
-                    .is_some_and(|(_, _, deleted)| !deleted)
-            })
-            .map(|c| c.granted_micro_usd.saturating_sub(c.spent_micro_usd))
-            .fold(0u64, u64::saturating_add);
-
-        let mut total_cost = 0u64;
-        let mut cache_savings = 0u64;
-        let mut total_usage = Usage::default();
-        let mut calls = 0u64;
-        let mut daily_map: BTreeMap<String, AdminDailyUsage> = BTreeMap::new();
-        let mut space_map: HashMap<Id, (u64, Usage, u64)> = HashMap::new();
-        let mut model_map: HashMap<(Id, String), (u64, Usage, u64, u64)> = HashMap::new();
-
-        for row in rows {
-            calls = calls.saturating_add(1);
-            total_cost = total_cost.saturating_add(row.cost_micro_usd);
-            cache_savings = cache_savings.saturating_add(row.cache_savings_micro_usd);
-            total_usage += row.usage;
-
-            let day = daily_map
-                .entry(row.day_key.clone())
-                .or_insert_with(|| AdminDailyUsage {
-                    day: row.day_key,
-                    cost_micro_usd: 0,
-                    tokens: 0,
-                    calls: 0,
-                });
-            day.cost_micro_usd = day.cost_micro_usd.saturating_add(row.cost_micro_usd);
-            day.tokens = day.tokens.saturating_add(row.usage.budgeted());
-            day.calls = day.calls.saturating_add(1);
-
-            let space_entry = space_map
-                .entry(row.space_id)
-                .or_insert_with(|| (0, Usage::default(), 0));
-            space_entry.0 = space_entry.0.saturating_add(1);
-            space_entry.1 += row.usage;
-            space_entry.2 = space_entry.2.saturating_add(row.cost_micro_usd);
-
-            let model_entry = model_map
-                .entry((row.provider_id, row.model_name))
-                .or_insert_with(|| (0, Usage::default(), 0, 0));
-            model_entry.0 = model_entry.0.saturating_add(1);
-            model_entry.1 += row.usage;
-            model_entry.2 = model_entry.2.saturating_add(row.cost_micro_usd);
-            model_entry.3 = model_entry.3.saturating_add(row.cache_savings_micro_usd);
+        if enabled_providers.is_empty() {
+            return Ok(DeploymentModelCatalog::default());
         }
-
-        let mut by_space: Vec<AdminSpaceUsageRow> = space_map
+        let models = self
+            .store
+            .list_host_models(None)
+            .await
+            .map_err(|error| error.to_string())?;
+        let published: Vec<HostModelRecord> = models
             .into_iter()
-            .map(|(space_id, (calls, usage, cost))| {
-                let (space_name, space_address) = spaces
-                    .get(&space_id)
-                    .map(|(n, a, _)| (n.clone(), a.clone()))
-                    .unwrap_or_else(|| ("Deleted Space".to_owned(), String::new()));
-                let remaining = credits
-                    .get(&space_id)
-                    .map_or(0, |c| c.granted_micro_usd.saturating_sub(c.spent_micro_usd));
-                AdminSpaceUsageRow {
-                    space_id,
-                    space_name,
-                    space_address,
-                    calls,
-                    usage,
-                    cost_micro_usd: cost,
-                    remaining_micro_usd: remaining,
-                }
+            .filter(|model| {
+                model.published
+                    && model.pricing.is_some()
+                    && enabled_providers.contains_key(&model.provider_id)
             })
             .collect();
-        by_space.sort_by_key(|a| std::cmp::Reverse(a.cost_micro_usd));
-
-        let mut by_model: Vec<AdminModelUsageRow> = model_map
-            .into_iter()
-            .map(
-                |((provider_id, model_name), (calls, usage, cost, savings))| AdminModelUsageRow {
-                    provider_id,
-                    provider_name: providers
-                        .get(&provider_id)
-                        .cloned()
-                        .unwrap_or_else(|| "Deployment".to_owned()),
-                    model_name,
-                    calls,
-                    usage,
-                    cost_micro_usd: cost,
-                    cache_savings_micro_usd: savings,
-                },
-            )
-            .collect();
-        by_model.sort_by_key(|a| std::cmp::Reverse(a.cost_micro_usd));
-
-        Ok(AdminUsageSummary {
-            period,
-            total_cost_micro_usd: total_cost,
-            cache_savings_micro_usd: cache_savings,
-            active_remaining_exposure_micro_usd,
-            usage: total_usage,
-            calls,
-            daily: daily_map.into_values().collect(),
-            by_space,
-            by_model,
-        })
-    }
-}
-
-impl DelegatedModels for Hosting {
-    fn catalog(&self, space_id: Id) -> BoxFuture<'_, Result<DeploymentModelCatalog, String>> {
-        Box::pin(async move {
-            let config = self
-                .store
-                .deployment_config()
-                .await
-                .map_err(|error| error.to_string())?;
-            let credit = self
-                .store
-                .space_credit(space_id)
-                .await
-                .map_err(|error| error.to_string())?;
-            let ever_funded = credit
-                .as_ref()
-                .is_some_and(|c| c.granted_micro_usd > 0 || c.suspended);
-            let funded = !config.managed_models_paused
-                && credit
-                    .as_ref()
-                    .is_some_and(|c| !c.suspended && c.granted_micro_usd > c.spent_micro_usd);
-            let providers = self
-                .store
-                .list_host_providers()
-                .await
-                .map_err(|error| error.to_string())?;
-            let enabled_providers: HashMap<Id, HostProviderRecord> = providers
-                .into_iter()
-                .filter(|provider| provider.enabled)
-                .map(|provider| (provider.id, provider))
-                .collect();
-            if enabled_providers.is_empty() {
-                return Ok(DeploymentModelCatalog::default());
-            }
-            let models = self
-                .store
-                .list_host_models(None)
-                .await
-                .map_err(|error| error.to_string())?;
-            let published: Vec<HostModelRecord> = models
-                .into_iter()
-                .filter(|model| {
-                    model.published
-                        && model.pricing.is_some()
-                        && enabled_providers.contains_key(&model.provider_id)
-                })
-                .collect();
-            if published.is_empty() {
-                return Ok(DeploymentModelCatalog::default());
-            }
-            let default_model_id = config
-                .default_model_id
-                .filter(|id| published.iter().any(|model| model.id == *id && model.tools))
-                .or_else(|| {
-                    published
-                        .iter()
-                        .find(|model| model.tools)
-                        .map(|model| model.id)
-                });
-            let active_provider_ids: HashSet<Id> =
-                published.iter().map(|model| model.provider_id).collect();
-            let mut provider_views: Vec<ProviderView> = enabled_providers
-                .values()
-                .filter(|provider| active_provider_ids.contains(&provider.id))
-                .map(host_provider_to_view)
-                .collect();
-            provider_views.sort_by_key(|a| a.id);
-            let model_views: Vec<ModelView> = published
-                .iter()
-                .map(|model| host_model_to_view(model, default_model_id == Some(model.id)))
-                .collect();
-            Ok(DeploymentModelCatalog {
-                providers: provider_views,
-                models: model_views,
-                default_model_id,
-                funded,
-                ever_funded,
-            })
-        })
-    }
-
-    fn resolve_runtime(
-        &self,
-        _space_id: Id,
-        model_id: Id,
-    ) -> BoxFuture<'_, Result<Option<DeploymentModelRuntime>, String>> {
-        Box::pin(async move {
-            let Some(model) = self
-                .store
-                .host_model(model_id)
-                .await
-                .map_err(|error| error.to_string())?
-            else {
-                return Ok(None);
-            };
-            if !model.published || model.pricing.is_none() {
-                return Ok(None);
-            }
-            let Some(provider) = self
-                .store
-                .host_provider(model.provider_id)
-                .await
-                .map_err(|error| error.to_string())?
-            else {
-                return Ok(None);
-            };
-            if !provider.enabled {
-                return Ok(None);
-            }
-            let api_key = self
-                .open_provider_key(provider.id, &provider.sealed_api_key)
-                .map_err(|error| error.to_string())?;
-            Ok(Some(DeploymentModelRuntime {
-                provider: host_provider_to_view(&provider),
-                model: host_model_to_view(&model, false),
-                api_key,
-            }))
-        })
-    }
-
-    fn space_credit(
-        &self,
-        space_id: Id,
-    ) -> BoxFuture<'_, Result<Option<SpaceCreditSummary>, String>> {
-        Box::pin(async move {
-            let config = self
-                .store
-                .deployment_config()
-                .await
-                .map_err(|error| error.to_string())?;
-            let credit = self
-                .store
-                .space_credit(space_id)
-                .await
-                .map_err(|error| error.to_string())?;
-            if credit.is_none() && !config.managed_models_paused {
-                let has_published = self
-                    .store
-                    .list_host_models(None)
-                    .await
-                    .map_err(|error| error.to_string())?
-                    .into_iter()
-                    .any(|model| model.published && model.pricing.is_some());
-                if !has_published {
-                    return Ok(None);
-                }
-            }
-            let record = credit.unwrap_or(HostSpaceCreditRecord {
-                space_id,
-                ..HostSpaceCreditRecord::default()
+        if published.is_empty() {
+            return Ok(DeploymentModelCatalog::default());
+        }
+        let default_model_id = config
+            .default_model_id
+            .filter(|id| published.iter().any(|model| model.id == *id && model.tools))
+            .or_else(|| {
+                published
+                    .iter()
+                    .find(|model| model.tools)
+                    .map(|model| model.id)
             });
-            Ok(Some(build_credit_summary(
-                record.granted_micro_usd,
-                record.spent_micro_usd,
-                record.suspended,
-                config.managed_models_paused,
-            )))
+        let active_provider_ids: HashSet<Id> =
+            published.iter().map(|model| model.provider_id).collect();
+        let mut provider_views: Vec<ProviderView> = enabled_providers
+            .values()
+            .filter(|provider| active_provider_ids.contains(&provider.id))
+            .map(host_provider_to_view)
+            .collect();
+        provider_views.sort_by_key(|a| a.id);
+        let model_views: Vec<ModelView> = published
+            .iter()
+            .map(|model| host_model_to_view(model, default_model_id == Some(model.id)))
+            .collect();
+        Ok(DeploymentModelCatalog {
+            providers: provider_views,
+            models: model_views,
+            default_model_id,
+            funded,
+            ever_funded,
         })
     }
 
-    fn record_debit(&self, debit: DeploymentUsageDebit) -> BoxFuture<'_, Result<(), String>> {
-        Box::pin(async move {
-            self.store
-                .record_deployment_usage(&debit)
-                .await
-                .map(|_| ())
-                .map_err(|error| match error {
-                    HostError::Database(e) => e.to_string(),
-                    other => other.to_string(),
-                })
-        })
+    /// Resolves one published Deployment Model and transiently unseals its API
+    /// key in memory for an in-process Space runtime call.
+    pub(super) async fn delegated_resolve_runtime(
+        &self,
+        model_id: Id,
+    ) -> Result<Option<DeploymentModelRuntime>, String> {
+        let Some(model) = self
+            .store
+            .host_model(model_id)
+            .await
+            .map_err(|error| error.to_string())?
+        else {
+            return Ok(None);
+        };
+        if !model.published || model.pricing.is_none() {
+            return Ok(None);
+        }
+        let Some(provider) = self
+            .store
+            .host_provider(model.provider_id)
+            .await
+            .map_err(|error| error.to_string())?
+        else {
+            return Ok(None);
+        };
+        if !provider.enabled {
+            return Ok(None);
+        }
+        let api_key = self
+            .open_provider_key(provider.id, &provider.sealed_api_key)
+            .map_err(|error| error.to_string())?;
+        Ok(Some(DeploymentModelRuntime {
+            provider: host_provider_to_view(&provider),
+            model: host_model_to_view(&model, false),
+            api_key,
+        }))
     }
 }

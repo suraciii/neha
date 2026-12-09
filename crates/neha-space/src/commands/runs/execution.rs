@@ -507,23 +507,26 @@ fn build_run_usage_meter(
         None => (None, None),
     };
     let is_group = matches!(pending.chat, crate::state::ConversationView::Group(_));
-    Arc::new(crate::billing::RunUsageMeter::new(
-        deps.store.record().clone(),
-        deps.expiry.clock(),
-        delegated_models,
-        space_id,
-        pending.acting,
-        pending.bot.id,
-        pending.bot.name.clone(),
-        pending.run,
-        crate::billing::call_kind_for_run(pending.origin, is_group),
-        pending.provider.scope,
-        pending.provider.id,
-        crate::billing::provider_label(&pending.provider),
-        pending.model.id,
-        pending.model.name.clone(),
-        pending.model.pricing.clone(),
-    ))
+    Arc::new(
+        crate::billing::RunUsageMeter::new(
+            deps.store.record().clone(),
+            deps.expiry.clock(),
+            delegated_models,
+            space_id,
+            pending.acting,
+            pending.bot.id,
+            pending.bot.name.clone(),
+            pending.run,
+            crate::billing::call_kind_for_run(pending.origin, is_group),
+            pending.provider.scope,
+            pending.provider.id,
+            crate::billing::provider_label(&pending.provider),
+            pending.model.id,
+            pending.model.name.clone(),
+            pending.model.pricing.clone(),
+        )
+        .with_reservations(Arc::clone(&deps.plane.quota_reservations)),
+    )
 }
 
 pub(crate) async fn finish_run(deps: &RunDeps, pending: PendingRun) -> Result<Finished, ApiError> {

@@ -17,7 +17,7 @@ A subdomain is one class of problem: the same actor wanting the same outcome, fa
 | Library | Supporting | Reading again what a Bot made | Library: Page (versions); the Library view lists Pages and delivered Files |
 | Vault | Supporting | Letting a Bot use a credential without seeing it | Vault: Vault entry; MCP server credentials are held the same way |
 | Plugin | Supporting | Adding MCP tools and Skills to Bots, and distributing them | Plugin: Plugin, the Space's Skills, MCP server |
-| Model access | Generic | Choosing what a Bot thinks with | Model access: Provider, Model |
+| Model access | Generic | Choosing what a Bot thinks with and metering its spend | Model access: Provider (Personal, Space, Deployment), Model, Usage ledger, Space Member quota, Deployment credit |
 | Client, CLI | Generic | Reaching a Space from anywhere | Delivery layer, not a context: no aggregates; conforms to the Command surface |
 
 A Grant is not one context's aggregate: each resource owns the Grants over it, and Identity supplies the Accounts and roles they name.
@@ -40,7 +40,7 @@ Each row reads from the downstream context to the one it depends on. Partners de
 | Messaging | Space / Record | Depends: Record and File bytes |
 | Board | Messaging, Bot | Depends: a Task is a Card on a Group Root Message, and the Bots that run it |
 | Vault | Space / Record, Identity | Depends: storage and the master key; the owner's Account |
-| Model access | Space / Record | Depends: the Space holds Providers and Models |
+| Model access | Space / Record, Control Plane | Depends: the Space holds Space and Personal Providers, usage ledgers, and Member quotas; the Control Plane holds Deployment Providers, Space credits, and the Deployment usage ledger |
 | Plugin | Space / Record, Vault | Depends: Plugin installation writes Events; MCP credentials live in the Vault |
 | Client, CLI | Identity | Holds a User's Session; a Bot's shell holds a Run token |
 | Client | Messaging | Depends: the Chat view |
@@ -67,7 +67,7 @@ One Control Plane and one or more Spaces, run either locally on a User's machine
 _Avoid_: installation, instance, site
 
 **Control Plane**:
-The authority that owns a Deployment's Accounts, credentials, Sessions, invitations, and Space directory. Each Space owns its business data and delegates identity and Membership changes to the Control Plane.
+The authority that owns a Deployment's Accounts, credentials, Sessions, invitations, Space directory, Deployment Providers, Space credit balances, and Deployment usage ledger. Each Space owns its business data and delegates identity, Membership changes, and Deployment Model execution and debits to the Control Plane.
 _Avoid_: host server, identity service, deployment root
 
 **Account**:
@@ -135,7 +135,7 @@ A User who belongs to a Space without administering it: uses the Space, reads it
 _Avoid_: regular user, participant, non-admin
 
 **Operator**:
-The party that runs a Deployment: supplies its infrastructure and origin, disables or resumes Accounts and Spaces, and manages Accounts and Space lifecycle. A single-Space Deployment's Space Owner is its Operator, and ownership transfer transfers Operator; a multi-Space Deployment's Operator is separate from Space ownership. Only an Operator may reset another User's Authenticator, never their own.
+The party that runs a Deployment: supplies its infrastructure and origin, disables or resumes Accounts and Spaces, manages Accounts and Space lifecycle, and administers Deployment Providers, published Models, and Space credit balances. A single-Space Deployment's Space Owner is its Operator, and ownership transfer transfers Operator; a multi-Space Deployment's Operator is separate from Space ownership. Only an Operator may reset another User's Authenticator, never their own.
 _Avoid_: sysadmin, system administrator, deployment owner
 
 **Space quota**:

@@ -100,6 +100,7 @@ fn is_safe_deployment_model_error(error: &ModelError) -> bool {
         | ModelError::Truncated { .. }
         | ModelError::Filtered { .. }
         | ModelError::BudgetExceeded(_)
+        | ModelError::QuotaExceeded(_)
         | ModelError::Thinking(_) => true,
         ModelError::Retried { source, .. } => is_safe_deployment_model_error(source),
         ModelError::Unauthorized
@@ -108,8 +109,8 @@ fn is_safe_deployment_model_error(error: &ModelError) -> bool {
         | ModelError::Transport
         | ModelError::StreamEnded { .. }
         | ModelError::ProviderStream { .. }
-        | ModelError::Empty
-        | ModelError::Protocol
+        | ModelError::Empty { .. }
+        | ModelError::Protocol { .. }
         | ModelError::Provider(_)
         | ModelError::Request(_) => false,
     }
@@ -194,38 +195,15 @@ impl neha_loop::Model for SpaceModel<'_> {
                 continuation: request.continuation,
                 allow_empty: request.allow_empty,
             };
-            if let Some(meter) = &self.meter
-                && let Err(detail) = meter.check_allowed().await
-            {
-                return Err(neha_loop::ModelFailure {
-                    code: neha::error::ErrorCode::Quota,
-                    detail,
-                    usage: neha::usage::Usage::default(),
-                    context_too_large: false,
-                    budget_exceeded: true,
-                });
-            }
-            let outcome = if let Some(guard) = self.budget {
-                self.client.chat_with_guard(request, guard).await
-            } else {
-                self.client.chat(request).await
-            };
+            let meter_ref = self.meter.as_deref();
+            let outcome = self
+                .client
+                .chat_with_controls(request, self.budget, meter_ref)
+                .await;
             let reply = match outcome {
-                Ok(reply) => {
-                    if let Some(meter) = &self.meter {
-                        meter
-                            .record_call(reply.usage, reply.reported_cost_micro_usd)
-                            .await;
-                    }
-                    reply
-                }
+                Ok(reply) => reply,
                 Err(error) => {
                     let failure_usage = error.usage().unwrap_or_default();
-                    if let Some(meter) = &self.meter
-                        && !failure_usage.is_empty()
-                    {
-                        meter.record_call(failure_usage, None).await;
-                    }
                     let raw_detail = error.to_string();
                     let is_deployment = self
                         .meter
@@ -430,6 +408,9 @@ mod tests {
             "unsupported thinking".to_owned()
         )));
 
+        assert!(is_safe_deployment_model_error(&ModelError::QuotaExceeded(
+            "monthly limit reached".to_owned()
+        )));
         assert!(!is_safe_deployment_model_error(&ModelError::Unauthorized));
         assert!(!is_safe_deployment_model_error(&ModelError::Provider(
             "Insufficient Balance".to_owned()
@@ -446,7 +427,267 @@ mod tests {
                 message: "org-123 suspended".to_owned(),
                 retryable: false,
                 usage: neha::usage::Usage::default(),
+                reported_cost_micro_usd: None,
             }
         ));
+    }
+
+    #[tokio::test]
+    async fn empty_retries_bill_each_attempt_individually_without_tier_overbilling_and_recheck_quota()
+     {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use neha::id::Id;
+        use neha::usage::{ModelPricing, ProviderScope, TierPricing, UsageCallKind};
+
+        use crate::billing::{QuotaReservations, RunUsageMeter, StoredQuotaPolicy};
+
+        // Pricing: $1/1M input (<=200K), $10/1M input (>200K tier), $0 output.
+        // Two 150K-token attempts MUST bill $0.15 + $0.15 = $0.30 (two ledger rows),
+        // NEVER summed to 300K at the >200K tier ($3.00).
+        let pricing = ModelPricing {
+            input: 1_000_000,
+            output: 0,
+            cache_read: None,
+            cache_write: None,
+            reasoning: None,
+            context_over_200k: Some(Box::new(TierPricing {
+                input: 10_000_000,
+                output: 0,
+                cache_read: None,
+                cache_write: None,
+            })),
+        };
+
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let seen = Arc::clone(&attempts);
+        let app = Router::new().route(
+            "/v1/chat/completions",
+            post(move || {
+                let seen = Arc::clone(&seen);
+                async move {
+                    let attempt = seen.fetch_add(1, Ordering::SeqCst);
+                    let body = if attempt == 0 {
+                        // Empty reply that still consumed 150K prompt tokens!
+                        concat!(
+                            "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":150000,\"completion_tokens\":0}}\n\n",
+                            "data: [DONE]\n\n",
+                        )
+                    } else {
+                        concat!(
+                            "data: {\"choices\":[{\"delta\":{\"content\":\"recovered\"}}]}\n\n",
+                            "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":150000,\"completion_tokens\":0}}\n\n",
+                            "data: [DONE]\n\n",
+                        )
+                    };
+                    event_stream(body)
+                }
+            }),
+        );
+        let (base, task) = provider(app).await;
+        let client = ModelClient::fast_retry().unwrap();
+
+        let dir = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::open(dir.path()).unwrap();
+        let store = Arc::new(crate::store::Store::open(&home).await.unwrap());
+        let clock: Arc<dyn crate::expiry::Clock> = Arc::new(crate::expiry::SystemClock);
+        let reservations = Arc::new(QuotaReservations::default());
+        let user_id = Id::new();
+
+        let meter = Arc::new(
+            RunUsageMeter::new(
+                Arc::clone(&store),
+                Arc::clone(&clock),
+                None,
+                None,
+                user_id,
+                Id::new(),
+                "Bot".to_owned(),
+                Id::new(),
+                UsageCallKind::Chat,
+                ProviderScope::Space,
+                Id::new(),
+                "Provider".to_owned(),
+                Id::new(),
+                "tiered-model".to_owned(),
+                Some(pricing.clone()),
+            )
+            .with_reservations(Arc::clone(&reservations)),
+        );
+        let model = SpaceModel::new(
+            &client,
+            &base,
+            "sk-test",
+            "tiered-model",
+            "test-provider",
+            ProviderProtocol::ChatCompletions,
+            None,
+        )
+        .with_usage_meter(meter);
+
+        let reply = neha_loop::Model::complete(&model, request()).await.unwrap();
+        assert_eq!(attempts.load(Ordering::SeqCst), 2);
+        assert_eq!(reply.content.as_deref(), Some("recovered"));
+        assert_eq!(
+            reply.usage.uncached_input, 300_000,
+            "returned ModelReply.usage preserves cumulative step tokens"
+        );
+
+        let rows = store
+            .usage_records(Some(user_id), None, false)
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 2, "each upstream attempt writes its own row");
+        assert!(
+            rows.iter().all(|row| row.cost_micro_usd == 150_000),
+            "each 150K attempt must bill at <=200K tier ($0.15), not >200K tier: {rows:?}"
+        );
+        task.abort();
+
+        // Now verify quota is RE-CHECKED before a retry: Member has $0.10 limit;
+        // attempt 0 returns Empty consuming $0.15, so attempt 1 MUST be refused
+        // with ErrorCode::Quota BEFORE hitting the upstream provider again.
+        let retry_hits = Arc::new(AtomicUsize::new(0));
+        let seen2 = Arc::clone(&retry_hits);
+        let app2 = Router::new().route(
+            "/v1/chat/completions",
+            post(move || {
+                let seen2 = Arc::clone(&seen2);
+                async move {
+                    seen2.fetch_add(1, Ordering::SeqCst);
+                    event_stream(concat!(
+                        "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":150000,\"completion_tokens\":0}}\n\n",
+                        "data: [DONE]\n\n",
+                    ))
+                }
+            }),
+        );
+        let (base2, task2) = provider(app2).await;
+        let capped_user = Id::new();
+        store
+            .set_quota_policy(&StoredQuotaPolicy {
+                default_monthly_limit_micro_usd: Some(100_000), // $0.10
+                ..StoredQuotaPolicy::default()
+            })
+            .await
+            .unwrap();
+        let meter2 = Arc::new(
+            RunUsageMeter::new(
+                Arc::clone(&store),
+                clock,
+                None,
+                None,
+                capped_user,
+                Id::new(),
+                "Bot".to_owned(),
+                Id::new(),
+                UsageCallKind::Chat,
+                ProviderScope::Space,
+                Id::new(),
+                "Provider".to_owned(),
+                Id::new(),
+                "tiered-model".to_owned(),
+                Some(pricing),
+            )
+            .with_reservations(reservations),
+        );
+        let model2 = SpaceModel::new(
+            &client,
+            &base2,
+            "sk-test",
+            "tiered-model",
+            "test-provider",
+            ProviderProtocol::ChatCompletions,
+            None,
+        )
+        .with_usage_meter(meter2);
+
+        let failure = neha_loop::Model::complete(&model2, request())
+            .await
+            .unwrap_err();
+        assert_eq!(failure.code, neha::error::ErrorCode::Quota);
+        assert!(failure.budget_exceeded);
+        assert_eq!(
+            retry_hits.load(Ordering::SeqCst),
+            1,
+            "retry attempt must be blocked by quota re-check before calling upstream"
+        );
+        let capped_rows = store
+            .usage_records(Some(capped_user), None, false)
+            .await
+            .unwrap();
+        assert_eq!(capped_rows.len(), 1);
+        assert_eq!(capped_rows[0].cost_micro_usd, 150_000);
+        task2.abort();
+    }
+
+    #[tokio::test]
+    async fn responses_incomplete_unknown_reason_and_empty_preserve_usage_and_cost() {
+        use neha::id::Id;
+        use neha::usage::{ModelPricing, ProviderScope, UsageCallKind};
+
+        use crate::billing::RunUsageMeter;
+
+        let app = Router::new().route(
+            "/v1/responses",
+            post(|| async {
+                event_stream(concat!(
+                    "data: {\"type\":\"response.incomplete\",\"response\":{\"incomplete_details\":{\"reason\":\"vendor_custom_stop\"},\"usage\":{\"input_tokens\":1000,\"output_tokens\":200,\"cost\":0.0123}}}\n\n",
+                    "data: [DONE]\n\n",
+                ))
+            }),
+        );
+        let (base, task) = provider(app).await;
+        let client = ModelClient::fast_retry().unwrap();
+
+        let dir = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::open(dir.path()).unwrap();
+        let store = Arc::new(crate::store::Store::open(&home).await.unwrap());
+        let user_id = Id::new();
+        let meter = Arc::new(RunUsageMeter::new(
+            Arc::clone(&store),
+            Arc::new(crate::expiry::SystemClock),
+            None,
+            None,
+            user_id,
+            Id::new(),
+            "Bot".to_owned(),
+            Id::new(),
+            UsageCallKind::Chat,
+            ProviderScope::Space,
+            Id::new(),
+            "Provider".to_owned(),
+            Id::new(),
+            "resp-model".to_owned(),
+            Some(ModelPricing {
+                input: 1_000_000,
+                output: 1_000_000,
+                ..ModelPricing::free()
+            }),
+        ));
+        let model = SpaceModel::new(
+            &client,
+            &base,
+            "sk-test",
+            "resp-model",
+            "test-provider",
+            ProviderProtocol::OpenAiResponses,
+            None,
+        )
+        .with_usage_meter(meter);
+
+        let failure = neha_loop::Model::complete(&model, request())
+            .await
+            .unwrap_err();
+        assert_eq!(failure.usage.uncached_input, 1_000);
+        assert_eq!(failure.usage.output, 200);
+        let rows = store
+            .usage_records(Some(user_id), None, false)
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].cost_micro_usd, 12_300);
+        assert_eq!(rows[0].pricing_status, neha::usage::PricingStatus::Reported);
+        task.abort();
     }
 }

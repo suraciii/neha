@@ -22,7 +22,7 @@ Every Provider belongs to one of three scopes:
 | Space | Space Owner or Admin | The Space | Every Member of the Space | Space monthly Member quota |
 | Deployment | Operator on the Control Plane | The Operator | Spaces with positive Deployment credit | Space Deployment credit balance and Space monthly Member quota |
 
-A Space Admin MAY disable Personal Providers for the Space in Space Settings. When disabled, Users MUST NOT add Personal Providers, and existing Personal Models fail preflight until re-enabled.
+A Space Admin MAY disable Personal Providers for the Space in Space Settings. When disabled, Users MUST NOT add, edit, or refresh Personal Providers, and existing Personal Models fail preflight until re-enabled; Users MAY still remove their Personal Providers.
 
 A Personal Provider belongs to one Space and is deleted when its owner leaves or is removed from that Space. Its historical usage ledger entries stay intact.
 
@@ -151,6 +151,8 @@ An explicit `$0` free price (`input = 0`, `output = 0`) is distinct from unprice
 For Personal and Space Models, a Provider response that natively reports exact call cost overrides rate-table estimation with status `reported`. For Deployment Models, the Operator's published Model pricing is always authoritative.
 
 An Operator MUST NOT publish an unpriced Deployment Model for Space consumption. Explicit `$0` free Deployment Models are permitted.
+
+Under a Space Member's finite monthly spending limit, Neha MUST refuse calls to an unpriced Space Model until an Admin sets its price or marks it Free (`$0`). Explicit `$0` free Space Models are permitted; Members without a finite monthly limit MAY still use unpriced Space Models.
 
 ## Choosing
 

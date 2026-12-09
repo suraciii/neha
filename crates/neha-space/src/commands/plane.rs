@@ -241,6 +241,8 @@ pub struct CommandPlane {
     /// Deployment hosted Models and Space credit accounting, when this Space
     /// runs under a Control Plane that hosts Models.
     pub(crate) models: Option<Arc<dyn DelegatedModels>>,
+    /// Per-Space in-memory tracker for active in-flight Model call reservations.
+    pub(crate) quota_reservations: Arc<crate::billing::QuotaReservations>,
     pub(crate) browser_host: String,
     pub(crate) public_url: Option<String>,
 }
@@ -323,6 +325,7 @@ impl CommandPlane {
             directory: self.directory.as_ref(),
             space_id: &self.space_id,
             models: self.models.as_ref(),
+            quota_reservations: &self.quota_reservations,
         }
     }
 

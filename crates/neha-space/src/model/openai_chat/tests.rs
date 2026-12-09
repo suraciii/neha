@@ -237,7 +237,7 @@ async fn a_length_finish_releases_no_tool_call() {
     let error = client.chat(request(&base, "sk-test")).await;
 
     match error {
-        Err(ModelError::Truncated { usage }) => {
+        Err(ModelError::Truncated { usage, .. }) => {
             assert_eq!(usage.budgeted(), 52);
         }
         other => panic!("expected a truncated stream, got {other:?}"),
@@ -261,7 +261,7 @@ async fn an_empty_stream_is_an_empty_reply() {
 
     let error = client.chat(request(&base, "sk-test")).await;
 
-    assert!(matches!(error, Err(ModelError::Empty)));
+    assert!(matches!(error, Err(ModelError::Empty { .. })));
     let mut allowed = request(&base, "sk-test");
     allowed.allow_empty = true;
     let reply = client.chat(allowed).await.unwrap();

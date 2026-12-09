@@ -995,7 +995,7 @@ pub(super) async fn provider_refresh(
             .get(&provider)
             .cloned()
             .ok_or_else(|| ApiError::not_found("no such Provider"))?;
-        require_provider_write_access(&view, account, "refreshes a Provider")?;
+        require_provider_write_access(&state, &view, account, "refreshes a Provider", false)?;
         let old: Vec<ModelView> = state
             .models
             .values()
@@ -1516,7 +1516,7 @@ async fn edit_model(
         if provider_view.owner.is_some() && provider_view.owner != Some(account.id) {
             return Err(ApiError::not_found("no such Model"));
         }
-        require_provider_write_access(&provider_view, account, action)?;
+        require_provider_write_access(&state, &provider_view, account, action, false)?;
         (selected, provider_view)
     };
     let provider_id = selected.provider;
@@ -1785,7 +1785,13 @@ pub(super) async fn model_thinking_set(
         if provider.owner.is_some() && provider.owner != Some(account.id) {
             return Err(ApiError::not_found("no such Model"));
         }
-        require_provider_write_access(provider, account, "changes a Model's thinking levels")?;
+        require_provider_write_access(
+            &state,
+            provider,
+            account,
+            "changes a Model's thinking levels",
+            false,
+        )?;
         let catalog_backed = matches!(selected.source, Some(ModelSource::Catalog { .. }));
         (
             provider_protocol(provider)?,

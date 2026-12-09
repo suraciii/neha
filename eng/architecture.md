@@ -98,7 +98,7 @@ A Computer connects out and listens on no network port. Control and data share o
 
 ### Model access
 
-The built-in loop's Model calls leave from the Space, never from a Computer. One thin adapter serves each protocol, OpenAI Chat Completions, OpenAI Responses, or Anthropic Messages, and a provider-neutral vocabulary sits between the adapters and the Bot loop. [Model](../specs/model/design.md) states the Laws.
+The built-in loop's Model calls leave from the Space, never from a Computer. One thin adapter serves each protocol, OpenAI Chat Completions, OpenAI Responses, or Anthropic Messages, and a provider-neutral vocabulary sits between the adapters and the Bot loop. On a multi-Space Deployment, the Space resolves published Deployment Models, credit balances, and idempotent credit debits in-process through the Control Plane's `DelegatedModels` seam, unsealing Deployment Provider API keys only in memory for the upstream call while keeping per-Space in-flight quota reservations inside the Space's single-writer runtime. [Model](../specs/model/design.md) states the Laws.
 
 ### Tool access
 
@@ -106,7 +106,7 @@ Calls to an MCP server leave from the Space too, with a credential from the Vaul
 
 ## Record and storage
 
-Each Space keeps its Record in one database behind a storage seam: SQLite by default for Local and Standalone, or PostgreSQL (optional for Standalone, mandatory for Cluster). The Record is an append-only log plus projections. The Control Plane keeps every Account, Host Session, credential, and invitation in its own database.
+Each Space keeps its Record in one database behind a storage seam: SQLite by default for Local and Standalone, or PostgreSQL (optional for Standalone, mandatory for Cluster). The Record is an append-only log plus projections, alongside auxiliary billing tables (`usage_records`, `space_quota_policy`, and `space_member_quotas`) that record immutable per-attempt Model usage and Space Member spending limits. The Control Plane keeps every Account, Host Session, credential, invitation, Deployment Provider, Space credit balance, credit grant ledger, and Deployment usage ledger in its own database, sealing Deployment Provider API keys under the Control Plane's `host.key` so Operator credentials never enter any Space database or backup.
 
 Space-local identity tables are dead objects at Space schema 38. Runtime code does not read or write them; SQLite contraction and the PostgreSQL contract rollout belong to a follow-up schema change.
 

@@ -389,7 +389,9 @@ fn print_usage_summary(summary: &UsageSummaryResult, space_scope: bool) {
         );
     }
     if !summary.unpriced_space_models.is_empty() {
-        println!("  Warning: unpriced Space Models (do not count toward quotas):");
+        println!(
+            "  Warning: unpriced Space Models (blocked for Members with a monthly limit until priced or marked Free $0):"
+        );
         for hint in &summary.unpriced_space_models {
             println!(
                 "    - {} ({})",
@@ -479,7 +481,7 @@ fn print_space_quota(view: &SpaceQuotaGetResult) {
     }
     if !view.unpriced_space_models.is_empty() {
         println!(
-            "  Warning: {} Space Model(s) have no pricing set.",
+            "  Warning: {} runnable Space Model(s) have no pricing set (blocked for Members with a monthly limit until priced or marked Free $0).",
             view.unpriced_space_models.len()
         );
     }

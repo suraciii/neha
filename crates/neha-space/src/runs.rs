@@ -35,9 +35,7 @@ mod runtime;
 pub(crate) use runtime::{McpDiscoveryFailure, ScreenOffer, discover_server_tools};
 
 pub(crate) use lifecycle::start_run;
-pub use lifecycle::{
-    ContinuePlan, PendingRun, RecoveryPlan, fail_denied_run, fail_queued_run, resume_pending,
-};
+pub use lifecycle::{ContinuePlan, PendingRun, RecoveryPlan, fail_denied_run, fail_queued_run};
 pub(crate) use lifecycle::{
     fail_resume, fail_run, fail_run_locked, known_usage, resume_pending_with_billing, run_is_active,
 };
@@ -1728,6 +1726,7 @@ async fn work(
                         &deps.state,
                         &deps.secrets,
                         deps.plane.delegated_models(),
+                        Some(&deps.plane.quota_reservations),
                         deps.expiry.clock().now(),
                         &run,
                     )

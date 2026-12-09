@@ -387,6 +387,10 @@ pub enum StandingOutcome {
     Skipped {
         /// Why it did not start.
         reason: StandingSkipReason,
+        /// Optional actionable explanation (such as which spending limit
+        /// triggered and when it resets).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
     },
     /// A Watcher checked its command and found no change (its first check too).
     Checked {

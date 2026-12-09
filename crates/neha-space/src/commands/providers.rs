@@ -26,16 +26,27 @@ use super::{
 };
 
 /// Checks whether `account` may modify `provider` (`owner` for Personal, Admin for Space).
+///
+/// When `allow_disabled_personal` is `false`, mutating or refreshing a Personal
+/// Provider is refused while Personal Providers are disabled for the Space.
+/// Removal passes `true` so owners can still clean up existing Personal Providers.
 pub(super) fn require_provider_write_access(
+    state: &State,
     provider: &ProviderView,
     account: &Account,
     admin_action: &str,
+    allow_disabled_personal: bool,
 ) -> Result<(), ApiError> {
     if let Some(owner) = provider.owner {
-        if owner == account.id {
-            return Ok(());
+        if owner != account.id {
+            return Err(ApiError::not_found("no such Provider"));
         }
-        return Err(ApiError::not_found("no such Provider"));
+        if !allow_disabled_personal && !state.allow_personal_providers() {
+            return Err(ApiError::forbidden(
+                "Personal Providers are disabled in this Space",
+            ));
+        }
+        return Ok(());
     }
     if !account.is_admin {
         return Err(ApiError::forbidden(format!(
@@ -300,7 +311,13 @@ pub(super) async fn provider_update(
             .providers
             .get(&arguments.provider)
             .ok_or_else(|| ApiError::not_found("no such Provider"))?;
-        require_provider_write_access(provider, account, "replaces a Provider's key")?;
+        require_provider_write_access(
+            &state,
+            provider,
+            account,
+            "replaces a Provider's key",
+            false,
+        )?;
         provider.owner
     };
     // The key keeps its bytes; a value that is only whitespace names no key.
@@ -410,7 +427,7 @@ pub(super) async fn provider_remove(
             .providers
             .get(&provider)
             .ok_or_else(|| ApiError::not_found("no such Provider"))?;
-        require_provider_write_access(view, account, "removes a Provider")?;
+        require_provider_write_access(&state, view, account, "removes a Provider", true)?;
         view.owner
     };
     let mut data = json!({"provider": provider});

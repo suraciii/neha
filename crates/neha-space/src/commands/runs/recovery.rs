@@ -110,6 +110,7 @@ pub(crate) async fn resume_run(
             state,
             secrets,
             plane.delegated_models(),
+            Some(&plane.quota_reservations),
             deps.expiry.clock().now(),
             run,
         )
@@ -132,6 +133,7 @@ pub(crate) async fn resume_run(
                 state,
                 secrets,
                 plane.delegated_models(),
+                Some(&plane.quota_reservations),
                 deps.expiry.clock().now(),
                 run,
             )
@@ -222,6 +224,7 @@ pub(crate) async fn resume_run(
             state,
             secrets,
             plane.delegated_models(),
+            Some(&plane.quota_reservations),
             deps.expiry.clock().now(),
             run,
         )

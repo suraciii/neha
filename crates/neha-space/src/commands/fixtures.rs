@@ -67,6 +67,7 @@ pub(super) struct TestSpace {
     pub(super) signin_start: tokio::sync::Mutex<()>,
     pub(super) oauth: crate::oauth::OAuthClient,
     pub(super) browser_origin: String,
+    pub(super) quota_reservations: Arc<crate::billing::QuotaReservations>,
     // Dropped last: it holds the directories the rest of the Space uses.
     pub(super) _directory: tempfile::TempDir,
 }
@@ -146,6 +147,7 @@ impl TestSpace {
             signin_start: tokio::sync::Mutex::new(()),
             oauth: crate::oauth::OAuthClient::new(),
             browser_origin: "http://neha-test.localhost:8080".to_owned(),
+            quota_reservations: Arc::new(crate::billing::QuotaReservations::default()),
             _directory: directory,
         }
     }
@@ -191,6 +193,7 @@ impl TestSpace {
     pub(super) fn context(&self) -> CommandContext<'_> {
         CommandContext {
             models: None,
+            quota_reservations: &self.quota_reservations,
             store: &self.store,
             state: &self.state,
             runtime: &self.runtime,

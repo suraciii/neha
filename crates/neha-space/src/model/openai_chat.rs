@@ -114,7 +114,10 @@ pub(super) async fn chat_completions(
             finished = true;
             break;
         }
-        let chunk: Chunk = serde_json::from_str(data).map_err(|_| ModelError::Protocol)?;
+        let chunk: Chunk = serde_json::from_str(data).map_err(|_| ModelError::Protocol {
+            usage,
+            reported_cost_micro_usd,
+        })?;
         if let Some(error) = &chunk.error {
             // Only the error's own protocol fields decide what a frame
             // means; an over-long input asks for a compaction, anything
@@ -130,13 +133,24 @@ pub(super) async fn chat_completions(
                     "stop" | "tool_calls" | "function_call" => finished = true,
                     "length" => {
                         finished = true;
-                        finish_failure = Some(ModelError::Truncated { usage });
+                        finish_failure = Some(ModelError::Truncated {
+                            usage,
+                            reported_cost_micro_usd,
+                        });
                     }
                     "content_filter" => {
                         finished = true;
-                        finish_failure = Some(ModelError::Filtered { usage });
+                        finish_failure = Some(ModelError::Filtered {
+                            usage,
+                            reported_cost_micro_usd,
+                        });
                     }
-                    _ => return Err(ModelError::Protocol),
+                    _ => {
+                        return Err(ModelError::Protocol {
+                            usage,
+                            reported_cost_micro_usd,
+                        });
+                    }
                 }
             }
             if finish_failure.is_none() {
@@ -185,14 +199,26 @@ pub(super) async fn chat_completions(
     }
     if let Some(mut failure) = finish_failure {
         match &mut failure {
-            ModelError::Truncated { usage: reported }
-            | ModelError::Filtered { usage: reported } => *reported = usage,
+            ModelError::Truncated {
+                usage: reported,
+                reported_cost_micro_usd: cost,
+            }
+            | ModelError::Filtered {
+                usage: reported,
+                reported_cost_micro_usd: cost,
+            } => {
+                *reported = usage;
+                *cost = reported_cost_micro_usd;
+            }
             _ => {}
         }
         return Err(failure);
     }
     if !finished {
-        return Err(ModelError::StreamEnded { usage });
+        return Err(ModelError::StreamEnded {
+            usage,
+            reported_cost_micro_usd,
+        });
     }
     let tool_calls: Vec<ChatToolCall> = calls.into_values().collect();
     let reasoning = if reasoning_text.is_empty() {
@@ -207,7 +233,10 @@ pub(super) async fn chat_completions(
         })
     };
     if text.is_empty() && tool_calls.is_empty() && !request.allow_empty {
-        return Err(ModelError::Empty);
+        return Err(ModelError::Empty {
+            usage,
+            reported_cost_micro_usd,
+        });
     }
 
     Ok(ChatReply {

@@ -356,6 +356,17 @@ impl State {
         self.allow_personal_providers_setting.unwrap_or(true)
     }
 
+    /// Returns whether `bot` currently belongs to any Group in this Space.
+    #[must_use]
+    pub(crate) fn bot_in_any_group(&self, bot: Id) -> bool {
+        self.groups.values().any(|group| {
+            group
+                .members
+                .iter()
+                .any(|member| member.member == neha::record::GroupMemberRef::Bot { id: bot })
+        })
+    }
+
     /// Returns whether a run can still act, so a credential is issued for it.
     ///
     /// A run that has not started yet can, because the environment is minted

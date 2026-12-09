@@ -61,6 +61,7 @@ fn manual_firing(work: Id, bot: Id, owner: Id, at: Timestamp, seq: i64) -> Event
             "manual": true,
             "outcome": StandingOutcome::Skipped {
                 reason: neha::record::StandingSkipReason::Throttled,
+                detail: None,
             },
         }),
         seq,
@@ -1028,6 +1029,7 @@ fn paused_and_done_work_bound_manual_occurrences_and_resume_equivalently() {
                     "manual": true,
                     "outcome": StandingOutcome::Skipped {
                         reason: neha::record::StandingSkipReason::Throttled,
+                        detail: None,
                     },
                 }),
                 seq,
@@ -1706,6 +1708,7 @@ fn a_seeded_two_hundred_event_commit_sequence_matches_full_wakeups() {
                     "manual": true,
                     "outcome": StandingOutcome::Skipped {
                         reason: neha::record::StandingSkipReason::Throttled,
+                        detail: None,
                     },
                 }),
                 seq,

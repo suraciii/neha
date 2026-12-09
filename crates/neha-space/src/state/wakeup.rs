@@ -599,18 +599,16 @@ impl WakeupState {
                     &work.trigger,
                     StandingTrigger::Schedule(schedule) if schedule.at.is_some()
                 );
-                let preserve_due = data.outcome
-                    == StandingOutcome::Skipped {
-                        reason: StandingSkipReason::Throttled,
+                let preserve_due = matches!(
+                    data.outcome,
+                    StandingOutcome::Skipped {
+                        reason: StandingSkipReason::Throttled
+                            | StandingSkipReason::Paused
+                            | StandingSkipReason::BotUnavailable
+                            | StandingSkipReason::QuotaExceeded,
+                        ..
                     }
-                    || matches!(
-                        data.outcome,
-                        StandingOutcome::Skipped {
-                            reason: StandingSkipReason::Paused
-                                | StandingSkipReason::BotUnavailable
-                                | StandingSkipReason::QuotaExceeded
-                        }
-                    );
+                );
                 let started = match data.outcome {
                     StandingOutcome::Started { run, .. } => Some(run),
                     StandingOutcome::Checked { .. } | StandingOutcome::Skipped { .. } => None,

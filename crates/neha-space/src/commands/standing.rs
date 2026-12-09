@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 
 use crate::identity::Account;
 use crate::server::ApiError;
-use crate::standing::StandingOps;
+use crate::standing::{StandingOps, StandingQuota};
 use crate::state::State;
 
 use super::runs::RunLog;
@@ -22,6 +22,11 @@ fn ops<'a>(context: &'a CommandContext<'a>) -> StandingOps<'a> {
         expiry: &context.expiry,
         control: context.standing,
         server: None,
+        quota: Some(StandingQuota {
+            store: context.store,
+            delegated_models: context.delegated_models(),
+            reservations: context.quota_reservations,
+        }),
     }
 }
 
@@ -242,6 +247,11 @@ pub(crate) async fn tool(
         expiry: &log.expiry,
         control: log.standing,
         server: None,
+        quota: Some(StandingQuota {
+            store: &plane.store,
+            delegated_models: plane.delegated_models(),
+            reservations: &plane.quota_reservations,
+        }),
     };
     let command = Id::from_deterministic(0, &[b"standing-tool", action.as_uuid().as_bytes()]);
     let fingerprint = format!("standing-tool:{command}");

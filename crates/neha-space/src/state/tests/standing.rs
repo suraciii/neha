@@ -51,7 +51,8 @@ fn a_bot_unavailable_skip_keeps_the_due_time() {
     assert_eq!(
         state.standing_history(work, 20)[0].outcome,
         StandingOutcome::Skipped {
-            reason: StandingSkipReason::BotUnavailable
+            reason: StandingSkipReason::BotUnavailable,
+            detail: None,
         }
     );
 }

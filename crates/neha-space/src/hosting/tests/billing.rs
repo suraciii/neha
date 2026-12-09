@@ -350,14 +350,17 @@ async fn deployment_providers_space_credits_metering_and_initial_credit_anti_abu
     assert_eq!(paused.status(), StatusCode::OK);
     let record = server.store.record();
     let delegated_ref: Arc<dyn DelegatedModels> = Arc::clone(&hosting) as Arc<dyn DelegatedModels>;
-    let check = crate::billing::check_quota_allowed(
-        record.as_ref(),
-        Some(&delegated_ref),
-        Some(space_b_id),
-        ProviderScope::Deployment,
-        owner_local.id,
-        neha::time::Timestamp::now(),
-    )
+    let check = crate::billing::check_quota_allowed(crate::billing::QuotaCheckContext {
+        store: record.as_ref(),
+        delegated_models: Some(&delegated_ref),
+        space_id: Some(space_b_id),
+        reservations: None,
+        scope: ProviderScope::Deployment,
+        model_name: "hosted-pro",
+        model_priced: true,
+        acting_user: owner_local.id,
+        now: neha::time::Timestamp::now(),
+    })
     .await;
     assert!(check.is_err(), "global pause must block Deployment calls");
 
@@ -379,14 +382,17 @@ async fn deployment_providers_space_credits_metering_and_initial_credit_anti_abu
         )
         .await;
     assert_eq!(suspended.status(), StatusCode::OK);
-    let check = crate::billing::check_quota_allowed(
-        record.as_ref(),
-        Some(&delegated_ref),
-        Some(space_b_id),
-        ProviderScope::Deployment,
-        owner_local.id,
-        neha::time::Timestamp::now(),
-    )
+    let check = crate::billing::check_quota_allowed(crate::billing::QuotaCheckContext {
+        store: record.as_ref(),
+        delegated_models: Some(&delegated_ref),
+        space_id: Some(space_b_id),
+        reservations: None,
+        scope: ProviderScope::Deployment,
+        model_name: "hosted-pro",
+        model_priced: true,
+        acting_user: owner_local.id,
+        now: neha::time::Timestamp::now(),
+    })
     .await;
     assert!(check.is_err(), "Space suspend must block Deployment calls");
 
@@ -399,14 +405,17 @@ async fn deployment_providers_space_credits_metering_and_initial_credit_anti_abu
             json!({ "suspended": false }),
         )
         .await;
-    let check = crate::billing::check_quota_allowed(
-        record.as_ref(),
-        Some(&delegated_ref),
-        Some(space_b_id),
-        ProviderScope::Deployment,
-        owner_local.id,
-        neha::time::Timestamp::now(),
-    )
+    let check = crate::billing::check_quota_allowed(crate::billing::QuotaCheckContext {
+        store: record.as_ref(),
+        delegated_models: Some(&delegated_ref),
+        space_id: Some(space_b_id),
+        reservations: None,
+        scope: ProviderScope::Deployment,
+        model_name: "hosted-pro",
+        model_priced: true,
+        acting_user: owner_local.id,
+        now: neha::time::Timestamp::now(),
+    })
     .await;
     assert!(check.is_ok(), "resumed funded Space must be allowed");
 
@@ -484,5 +493,165 @@ async fn deployment_providers_space_credits_metering_and_initial_credit_anti_abu
         unchanged["pricing"]["input"],
         json!(99_000_000),
         "rejected PATCH must not half-persist pricing changes"
+    );
+}
+
+#[tokio::test]
+async fn deleted_space_model_in_automation_is_not_misclassified_as_quota_exceeded() {
+    let fixture = Fixture::start_multi().await;
+    let root_cookie = fixture.set_up().await;
+    let (_member, member_cookie) = fixture.account_cookie("builder@example.com", 2).await;
+
+    // Operator publishes a Deployment Model, while Space has $0 Deployment credit.
+    let added = fixture
+        .post(
+            "/api/host/admin/providers",
+            DOMAIN,
+            Some(&root_cookie),
+            json!({
+                "name": "Hosted OpenAI",
+                "protocol": "chat_completions",
+                "base_url": "https://api.openai.com/v1",
+                "api_key": "sk-operator-secret-key",
+                "models": [
+                    {
+                        "name": "hosted-pro",
+                        "tools": true,
+                        "pricing": { "input": 2000000, "output": 8000000 },
+                        "published": true
+                    }
+                ]
+            }),
+        )
+        .await;
+    assert_eq!(added.status(), StatusCode::OK);
+
+    // Member creates a Space with $0 Deployment credit and opens it.
+    let created = fixture
+        .post(
+            "/api/host/spaces",
+            DOMAIN,
+            Some(&member_cookie),
+            json!({ "name": "SpaceWithDeletedModel" }),
+        )
+        .await
+        .json::<Value>()
+        .await
+        .unwrap();
+    let space_id: Id = created["space"]["id"].as_str().unwrap().parse().unwrap();
+    let server = fixture
+        ._running
+        .space_server_for_test(space_id)
+        .expect("Space is open");
+    let owner_local = server
+        .identity
+        .owner_account()
+        .await
+        .unwrap()
+        .expect("Space owner");
+
+    // Owner connects a Space Provider with a custom Space Model, creates a Bot pinned
+    // to that Space Model, creates an Automation, and then deletes the Space Provider.
+    let added_provider = execute_test_command(
+        &server,
+        &owner_local,
+        CommandCall::ProviderAdd(neha::surface::ProviderAdd {
+            declarations: vec![neha::surface::ModelDeclaration {
+                name: "ephemeral-space-model".to_owned(),
+                overrides: neha::surface::ModelOverrides {
+                    context_limit: Some(128_000),
+                    max_output: Some(4_096),
+                    reads_images: Some(false),
+                    tools: Some(true),
+                    thinking: None,
+                    pricing: Some(ModelPricing::free()),
+                },
+            }],
+            metadata_vendor: None,
+            protocol: neha::surface::ProviderProtocol::ChatCompletions,
+            base_url: "https://space-provider.example.com/v1".to_owned(),
+            api_key: "sk-space-secret".to_owned(),
+            models: Vec::new(),
+            default_model: Some("ephemeral-space-model".to_owned()),
+            thinking: None,
+            vendor: None,
+            discover: false,
+            selected_models: Vec::new(),
+            personal: false,
+        }),
+    )
+    .await
+    .expect("add Space Provider");
+    let space_provider_id: Id = serde_json::from_value(added_provider["provider"].clone()).unwrap();
+    let space_model_id: Id =
+        serde_json::from_value(added_provider["models"][0]["id"].clone()).unwrap();
+
+    let bot_res = execute_test_command(
+        &server,
+        &owner_local,
+        CommandCall::BotCreate(neha::surface::BotCreate {
+            name: "BotWithDeletedModel".to_owned(),
+            model: Some(space_model_id),
+            computer: None,
+            thinking: None,
+            instructions: None,
+            picture: None,
+        }),
+    )
+    .await
+    .expect("create Bot");
+    let bot_id: Id = serde_json::from_value(bot_res["bot"]["id"].clone()).unwrap();
+    let chat_id: Id = serde_json::from_value(bot_res["chat"]["id"].clone()).unwrap();
+
+    let work = server
+        .standing_ops()
+        .create(
+            Id::new(),
+            format!("standing-create:{}", Id::new()),
+            bot_id,
+            chat_id,
+            owner_local.id,
+            "Deleted model schedule".to_owned(),
+            neha::record::StandingTrigger::Schedule(neha::record::StandingSchedule {
+                every_seconds: Some(300),
+                ..neha::record::StandingSchedule::default()
+            }),
+            "do work".to_owned(),
+            "UTC".to_owned(),
+        )
+        .await
+        .expect("create Automation");
+
+    // Delete the Space Provider so `space_model_id` no longer exists.
+    execute_test_command(
+        &server,
+        &owner_local,
+        CommandCall::ProviderRemove {
+            provider: space_provider_id,
+        },
+    )
+    .await
+    .expect("remove Space Provider");
+
+    // Firing the Automation must NOT falsely skip as `QuotaExceeded` (which used to
+    // happen when any unknown bot model ID defaulted to ProviderScope::Deployment).
+    let fired = server
+        .standing_ops()
+        .fire(
+            work.work,
+            neha::time::Timestamp::now(),
+            true,
+            Id::new(),
+            None,
+            None,
+        )
+        .await
+        .expect("fire Automation");
+    assert!(
+        matches!(
+            fired,
+            crate::standing::FireResult::Fired(neha::record::StandingOutcome::Started { .. })
+        ),
+        "deleted Space Model must queue and fail with missing-model semantics, not QuotaExceeded: {fired:?}"
     );
 }

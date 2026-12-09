@@ -98,6 +98,8 @@ struct AnthropicUsage {
     cache_creation_input_tokens: Option<u64>,
     #[serde(default)]
     output_tokens_details: Option<AnthropicOutputDetails>,
+    #[serde(default)]
+    cost: Option<f64>,
 }
 
 /// The thinking portion of the output Anthropic Messages reports.
@@ -108,7 +110,7 @@ struct AnthropicOutputDetails {
 }
 
 impl AnthropicUsage {
-    fn apply(self, usage: &mut Usage) {
+    fn apply(self, usage: &mut Usage, reported_cost_micro_usd: &mut Option<u64>) {
         if let Some(tokens) = self.input_tokens {
             usage.uncached_input = tokens;
         }
@@ -123,6 +125,9 @@ impl AnthropicUsage {
         }
         if let Some(details) = self.output_tokens_details {
             usage.reasoning = details.thinking_tokens;
+        }
+        if let Some(cost) = self.cost.and_then(neha::usage::usd_f64_to_micro_usd) {
+            *reported_cost_micro_usd = Some(cost);
         }
     }
 }
@@ -508,6 +513,7 @@ async fn read_anthropic_stream(
     let mut finished_blocks: std::collections::BTreeMap<u64, Value> =
         std::collections::BTreeMap::new();
     let mut usage = Usage::default();
+    let mut reported_cost_micro_usd: Option<u64> = None;
     let mut stop_reason: Option<String> = None;
     let mut finished = false;
 
@@ -517,7 +523,10 @@ async fn read_anthropic_stream(
         if data.is_empty() {
             continue;
         }
-        let value: Value = serde_json::from_str(data).map_err(|_| ModelError::Protocol)?;
+        let value: Value = serde_json::from_str(data).map_err(|_| ModelError::Protocol {
+            usage,
+            reported_cost_micro_usd,
+        })?;
         let kind = value
             .get("type")
             .and_then(Value::as_str)
@@ -525,39 +534,63 @@ async fn read_anthropic_stream(
         match kind {
             "message_start" => {
                 let Some(message) = value.get("message") else {
-                    return Err(ModelError::Protocol);
+                    return Err(ModelError::Protocol {
+                        usage,
+                        reported_cost_micro_usd,
+                    });
                 };
                 if let Some(reported) = message.get("usage") {
                     let reported: AnthropicUsage = serde_json::from_value(reported.clone())
-                        .map_err(|_| ModelError::Protocol)?;
-                    reported.apply(&mut usage);
+                        .map_err(|_| ModelError::Protocol {
+                            usage,
+                            reported_cost_micro_usd,
+                        })?;
+                    reported.apply(&mut usage, &mut reported_cost_micro_usd);
                 }
             }
             "content_block_start" => {
-                let index = value
-                    .get("index")
-                    .and_then(Value::as_u64)
-                    .ok_or(ModelError::Protocol)?;
+                let index =
+                    value
+                        .get("index")
+                        .and_then(Value::as_u64)
+                        .ok_or(ModelError::Protocol {
+                            usage,
+                            reported_cost_micro_usd,
+                        })?;
                 let Some(block) = value.get("content_block") else {
-                    return Err(ModelError::Protocol);
+                    return Err(ModelError::Protocol {
+                        usage,
+                        reported_cost_micro_usd,
+                    });
                 };
                 blocks.insert(index, AnthropicBlock::start(block));
             }
             "content_block_delta" => {
-                let index = value
-                    .get("index")
-                    .and_then(Value::as_u64)
-                    .ok_or(ModelError::Protocol)?;
+                let index =
+                    value
+                        .get("index")
+                        .and_then(Value::as_u64)
+                        .ok_or(ModelError::Protocol {
+                            usage,
+                            reported_cost_micro_usd,
+                        })?;
                 let Some(delta) = value.get("delta") else {
-                    return Err(ModelError::Protocol);
+                    return Err(ModelError::Protocol {
+                        usage,
+                        reported_cost_micro_usd,
+                    });
                 };
                 blocks.entry(index).or_default().push_delta(delta);
             }
             "content_block_stop" => {
-                let index = value
-                    .get("index")
-                    .and_then(Value::as_u64)
-                    .ok_or(ModelError::Protocol)?;
+                let index =
+                    value
+                        .get("index")
+                        .and_then(Value::as_u64)
+                        .ok_or(ModelError::Protocol {
+                            usage,
+                            reported_cost_micro_usd,
+                        })?;
                 if let Some(block) = blocks.get(&index)
                     && let Some(finished) = block.finish()
                 {
@@ -570,8 +603,11 @@ async fn read_anthropic_stream(
                 }
                 if let Some(reported) = value.get("usage") {
                     let reported: AnthropicUsage = serde_json::from_value(reported.clone())
-                        .map_err(|_| ModelError::Protocol)?;
-                    reported.apply(&mut usage);
+                        .map_err(|_| ModelError::Protocol {
+                            usage,
+                            reported_cost_micro_usd,
+                        })?;
+                    reported.apply(&mut usage, &mut reported_cost_micro_usd);
                 }
             }
             "message_stop" => finished = true,
@@ -584,6 +620,7 @@ async fn read_anthropic_stream(
                 return Err(ModelError::ProviderStream {
                     message: provider_error(&value, data),
                     usage,
+                    reported_cost_micro_usd,
                     retryable: anthropic_error_retryable(&value),
                 });
             }
@@ -593,13 +630,26 @@ async fn read_anthropic_stream(
 
     if let Some(reason) = stop_reason {
         match reason.as_str() {
-            "max_tokens" => return Err(ModelError::Truncated { usage }),
-            "refusal" => return Err(ModelError::Filtered { usage }),
+            "max_tokens" => {
+                return Err(ModelError::Truncated {
+                    usage,
+                    reported_cost_micro_usd,
+                });
+            }
+            "refusal" => {
+                return Err(ModelError::Filtered {
+                    usage,
+                    reported_cost_micro_usd,
+                });
+            }
             _ => {}
         }
     }
     if !finished {
-        return Err(ModelError::StreamEnded { usage });
+        return Err(ModelError::StreamEnded {
+            usage,
+            reported_cost_micro_usd,
+        });
     }
 
     let text: String = blocks
@@ -639,7 +689,10 @@ async fn read_anthropic_stream(
         })
     };
     if text.is_empty() && tool_calls.is_empty() && !request.allow_empty {
-        return Err(ModelError::Empty);
+        return Err(ModelError::Empty {
+            usage,
+            reported_cost_micro_usd,
+        });
     }
     let continuation = if tool_calls.is_empty() {
         None
@@ -662,7 +715,7 @@ async fn read_anthropic_stream(
         reasoning,
         tool_calls,
         usage,
-        reported_cost_micro_usd: None,
+        reported_cost_micro_usd,
         continuation,
     })
 }

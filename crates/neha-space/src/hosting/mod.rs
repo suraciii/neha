@@ -8,11 +8,12 @@
 //! directory through `SpaceBackend` and never reads its Vault or File bytes.
 
 pub mod address;
-mod billing;
 mod control;
+mod credits;
 mod directory;
 mod key;
 mod membership;
+mod providers;
 mod routes;
 mod runtime;
 mod security;
@@ -54,11 +55,13 @@ use crate::space_backend::{SpaceBackend, SpaceBackendError, SqliteSpaceBackend};
 
 pub(crate) use transport::SharedTransport;
 
-pub use billing::{
-    AdminAddProviderRequest, AdminBillingConfigPatch, AdminCatalogVendor, AdminCreditsOverview,
-    AdminDailyUsage, AdminModelDeclaration, AdminModelUsageRow, AdminModelView, AdminProviderView,
-    AdminSpaceCreditDetail, AdminSpaceCreditRow, AdminSpaceUsageRow, AdminUpdateModelRequest,
-    AdminUsageSummary,
+pub use credits::{
+    AdminBillingConfigPatch, AdminCreditsOverview, AdminDailyUsage, AdminModelUsageRow,
+    AdminSpaceCreditDetail, AdminSpaceCreditRow, AdminSpaceUsageRow, AdminUsageSummary,
+};
+pub use providers::{
+    AdminAddProviderRequest, AdminCatalogVendor, AdminModelDeclaration, AdminModelView,
+    AdminProviderView, AdminUpdateModelRequest,
 };
 pub use store::{
     DATABASE_FILE as HOST_DATABASE_FILE, DeviceApproval, DeviceLoginPreview, DeviceLoginStart,
