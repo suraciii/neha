@@ -24,7 +24,9 @@ permissions:
   actions: read
 
 concurrency:
-  # A branch dispatch must not cancel the scheduled main run.
+  # A branch dispatch must not cancel the scheduled main run. A dispatch on
+  # main still replaces it; the next schedule rebuilds because only scheduled
+  # runs advance the baseline below.
   group: nightly-installer-${{ github.ref }}
   cancel-in-progress: true
 
@@ -36,14 +38,15 @@ jobs:
     outputs:
       changed: ${{ steps.compare.outputs.changed }}
     steps:
-      # The last successful run records the commit it saw.
+      # The last successful scheduled run records the commit it saw. Manual
+      # dispatches may build one platform, so they must not skip the others.
       - name: Compare main with the last nightly
         id: compare
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          last=$(gh run list --workflow=nightly.yml --branch=main --status=success \
+          last=$(gh run list --workflow=nightly.yml --branch=main --event=schedule --status=success \
             --limit=1 --json headSha --jq '.[0].headSha // ""')
           changed=true
           if [ -n "$last" ] && [ "$last" = "$GITHUB_SHA" ]; then changed=false; fi
@@ -611,9 +614,9 @@ jobs:
         shell: bash
         run: rm -f "$RUNNER_TEMP/AuthKey.p8"
 
-  # The x86_64 cross-link check used to run on every main push. It needs a
-  # scarce hosted macOS runner, so it runs once a night with the packaging work
-  # instead of doubling main's macOS runner requests.
+  # The x86_64 cross-link check used to run after every platform-changing main
+  # push. It needs a scarce hosted macOS runner, so it runs once a night with
+  # the packaging work instead of doubling main's macOS runner requests.
   macos-intel:
     name: macOS Intel link
     needs: changes
