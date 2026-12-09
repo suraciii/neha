@@ -189,10 +189,13 @@ where
         return Err("an approval is answered by its acting User".to_owned());
     }
 
+    // The card records whether its action could last when it was written. An
+    // older policy offered a tool-wide answer for writes today's policy asks
+    // one at a time, and replay keeps the answer the record holds; the answer
+    // command checks today's policy before it writes a lasting decision.
     if approval.reason == ApprovalReason::SpaceManagement
         && data.lasting
-        && neha_loop::tools::space_management_lasting_scope(&approval.tool, &approval.arguments)
-            .is_none()
+        && approval.lasting_scope.is_none()
     {
         return Err("a one-shot Space management approval cannot last".to_owned());
     }

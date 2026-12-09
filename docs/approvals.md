@@ -69,9 +69,9 @@ A Deny rejects that one action; the run continues. The Bot receives a result tha
 
 ## Answer in a Group
 
-A Group Approval appears in the Group where the request was made. Every member sees it, but only the Acting User can answer it.
+A Group Approval appears in the Group where the request was made. Every member sees it; any User with Post or Manage can answer, and a Read-only User cannot.
 
-The Acting User sees the action, a redacted summary, and the cautions the Space records. A sensitive value never appears.
+A User who can answer sees the action, a redacted summary, and the cautions the Space records. A sensitive value never appears.
 
 Other members see a read-only card with the Bot, tool, cautions, and the User the Approval waits for. They see no action arguments, command summary, directory, or working directory, and they get no answer controls.
 
@@ -115,7 +115,7 @@ target/debug/neha rule remove "$RULE_ID"
 
 An Ask rule makes the Bot ask before that kind of action, and an Allow rule lets it proceed without asking. A `run_skill_script` Approval rule names a skill and a script instead of a prefix, so `--skill` and `--script` go with `--tool run_skill_script`. An Approval rule for an MCP server's tool names the server and the tool's original name, so `--server` goes with `--tool <tool>` and no prefix; without `--server`, an MCP tool's name matches every enabled server that offers that tool, and a name no enabled server that the acting User can reach lists is refused as unknown. `neha rule list` shows an Approval rule's server by name, and a script Approval rule's skill and script, so two servers that offer the same tool are told apart and a script Approval rule never reads as covering every script.
 
-An Approval rule about a Computer action belongs to a Bot on a Local Computer, and a Hosted Computer refuses one. A screen action on a Hosted Computer asks only for an Ask rule you add, and that rule names the screen tool. An Approval rule with a shared tool name is no screen Approval rule. An Approval rule about a Space-served call — a skill's script or an MCP server's tool — is recorded for a Bot on either Computer, because the Space asks for those calls whatever the Computer.
+An Approval rule about a Computer action is recorded for a Bot on either Computer. On a Hosted Computer an Ask rule makes that action wait in the sandbox; a screen Ask rule names the screen tool. An Approval rule with a shared tool name is no screen Approval rule. An Approval rule about a Space-served call — a skill's script or an MCP server's tool — is recorded for a Bot on either Computer, because the Space asks for those calls whatever the Computer.
 
 When both match, the more specific Approval rule wins: an Approval rule with a command or path prefix beats one with only the tool, a longer prefix beats a shorter one, and a skill and script beat both. If they are equally specific, the Ask rule wins.
 

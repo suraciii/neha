@@ -4947,6 +4947,7 @@ async fn double_scrubbing_cached_tool_description_does_not_nest_markers() {
             model_visible: false,
             app_visible: true,
             destructive_hint: true,
+            read_only_hint: None,
         },
         &secrets,
     );
@@ -5015,6 +5016,7 @@ fn declaration_carries_detects_encoded_credentials_and_connection_metadata() {
             model_visible: true,
             app_visible: true,
             destructive_hint: false,
+            read_only_hint: None,
         }
     };
 

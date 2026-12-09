@@ -1433,10 +1433,41 @@ fn a_card_hides_always_allow_until_a_rule_asked() {
         rendered.contains("reason: first use of your Local Computer"),
         "{rendered}"
     );
-    // The first use of a Local Computer cannot be covered by a lasting
-    // rule, so its card neither offers nor describes Always allow.
+    // A first use without the owner's named scope neither offers nor
+    // describes Always allow.
     assert_eq!(first_use.options(), "[a]llow / [d]eny / [q]uit");
     assert!(!rendered.contains("Always allow"), "{rendered}");
+}
+
+#[test]
+fn the_machine_owner_may_always_allow_their_bots_in_the_terminal() {
+    let mut card = approval_card("shell", "first_use_local");
+    card.lasting_scope =
+        LastingScope::Named("every Bot of yours on this Local Computer".to_owned());
+    assert_eq!(card.options(), "[a]llow / [A]lways allow / [d]eny / [q]uit");
+    let rendered = card.render();
+    assert!(
+        rendered.contains("Always allow covers: every Bot of yours on this Local Computer"),
+        "{rendered}"
+    );
+
+    // The terminal accepts the owner's A, and the scope words come from the
+    // Space rather than a locally derived command prefix.
+    let mut input = std::io::Cursor::new(b"A\n");
+    let mut output = Vec::new();
+    assert_eq!(
+        read_decision(&card, &mut input, &mut output).unwrap(),
+        Decision::AlwaysAllow
+    );
+}
+
+#[test]
+fn a_local_computer_scope_reads_as_the_owner_answer() {
+    let scope = json!({"local_computer": {"computer": Id::new()}});
+    assert_eq!(
+        super::scope_text(&scope).unwrap(),
+        "every Bot of yours on this Local Computer"
+    );
 }
 
 #[test]

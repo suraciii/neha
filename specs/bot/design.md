@@ -238,7 +238,7 @@ The tools construct a `CommandContext` through the shared `CommandPlane` and cal
 
 A management Approval has no lasting scope for deletion, a Model or thinking change, an instructions change, a Group grant change, or adding another human User. The command handler and projection both refuse `lasting=true` for those cards.
 
-Other writes MAY derive a tool-only Allow rule. A User MAY add an Ask or Allow rule for a management tool, and an Allow rule never covers deletion, a Group grant change, an instructions change, or a Model or thinking change.
+A card an Ask rule raises MAY derive a tool-only Allow rule. A User MAY add an Ask or Allow rule for a management tool, and an Allow rule never covers deletion, a Group grant change, an instructions change, a Model or thinking change, or a Run no User started.
 
 In a Group, only the Acting User or the Bot's owner MAY answer a management Approval. The projection enforces the same audience. Other Group writers retain the ordinary Approval rules for non-management actions.
 

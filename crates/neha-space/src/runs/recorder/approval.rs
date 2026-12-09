@@ -108,6 +108,10 @@ pub(super) fn plan_approval(
         ));
     }
     let explicit_ask = matching.iter().any(|rule| rule.effect == RuleEffect::Ask);
+    // A form a prefix cannot judge must not slip through the Hosted early
+    // allow: a compound command can miss the prefix of an Ask rule it must
+    // still respect. The ordinary rule logic below answers it.
+    let ambiguous = ambiguous_rule_at(call, &tool_rules, log.cwd.as_deref(), style);
     // A local app action runs only on the consent this run recorded, or on a
     // lasting rule the answer to that consent wrote. A rule that merely shares
     // a screen tool's name is no consent.
@@ -125,7 +129,7 @@ pub(super) fn plan_approval(
             mcp: None,
         }));
     }
-    if !local && !explicit_ask {
+    if !local && !explicit_ask && !ambiguous {
         // A Hosted Computer is an isolated sandbox, so its built-in actions
         // never ask by themselves. A User who wants to be asked writes an
         // explicit Ask rule for the tool, which still asks through the ordinary
@@ -164,7 +168,7 @@ pub(super) fn plan_approval(
         (ApprovalReason::FirstUseLocal, None, false)
     } else if script_first && !ask_rule_names_it {
         (ApprovalReason::FirstScriptRun, None, false)
-    } else if ambiguous_rule_at(call, &tool_rules, log.cwd.as_deref(), style) {
+    } else if ambiguous {
         // A form a prefix rule cannot judge is never allowed by a rule: with any
         // rule for its tool it goes to the User instead. No rule actually
         // matched, so none is named or removed later.

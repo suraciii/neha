@@ -832,6 +832,19 @@ fn every_entity_kind_round_trips_with_defaults_and_checks_its_identity() {
         json!({"bot":bot,"user":user,"server":server,"tool":"read"}),
         &tuple_json(&[json!(bot), json!(user), json!(server), json!("read")])
     );
+    roundtrip!(
+        OwnerComputer,
+        OwnerComputerDto,
+        json!({"owner":user,"computer":computer}),
+        &tuple_json(&[json!(user), json!(computer)])
+    );
+    roundtrip!(LocalRun, RunIdDto, json!({"run":run}), &run.to_string());
+    roundtrip!(
+        RunDeniedCalls,
+        RunDeniedCallsDto,
+        json!({"run":run,"calls":[]}),
+        &run.to_string()
+    );
     roundtrip!(ScreenRun, RunIdDto, json!({"run":run}), &run.to_string());
     roundtrip!(
         AppControlRun,

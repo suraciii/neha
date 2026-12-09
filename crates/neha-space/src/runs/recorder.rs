@@ -709,6 +709,9 @@ async fn approve_mcp(
             .mcps_of(run.bot, recorder.log.acting)
             .iter()
             .any(|enabled| enabled.server == tool.server);
+        // A User's lasting answer only travels between Bots of theirs. A Bot
+        // someone else owns is not theirs to trust with this answer.
+        let cross_bot_allowed = state.owned_bot(run.bot, recorder.log.acting).is_some();
         if !enabled {
             return Ok(neha_loop::Authorization::Refuse(
                 "the MCP server is no longer enabled for this Bot".to_owned(),
@@ -745,6 +748,7 @@ async fn approve_mcp(
         let cross_allow: Vec<RuleView> = state
             .rules
             .iter()
+            .filter(|_| cross_bot_allowed)
             .filter(|rule| rule.bot != run.bot && rule.effect == RuleEffect::Allow)
             .filter(|rule| rule.user == recorder.log.acting)
             .filter(|rule| rule.server == Some(tool.server) && rule.tool == tool.tool)
@@ -1199,7 +1203,8 @@ impl Recorder for RunRecorder<'_> {
                 let computer = run.computer.unwrap_or(bot.computer);
                 let view = state.computers.get(&computer)?;
                 (view.kind == "local"
-                    && !state.first_use_allowed(bot.id, self.log.acting, computer))
+                    && !state.first_use_allowed(bot.id, self.log.acting, computer)
+                    && !state.local_run_allowed(self.log.run))
                 .then_some((bot.id, self.log.acting, computer))
             })
         };
@@ -2137,10 +2142,14 @@ impl RunRecorder<'_> {
                     neha_loop::Dispatched::default(),
                 ));
             }
+            // A Board Task Run was queued by the Board, not by a Message the
+            // Acting User read right now: its management writes stay strict.
+            let attended =
+                state.attended(&run) && !matches!(run.origin, neha::record::RunOrigin::BoardTask);
             let risk = neha_loop::tools::space_management_risk(
                 &call.tool,
                 &call.arguments,
-                state.attended(&run),
+                attended,
                 named_bots_owned(&state, run.acting, &call.arguments),
             );
             let always_asks =
@@ -2176,12 +2185,15 @@ impl RunRecorder<'_> {
             let decided_allow = decision == Some(Decision::Allow);
             let runs = matches!(risk, neha_loop::tools::SpaceManagementRisk::Allow)
                 && decision != Some(Decision::Wait);
-            if runs || (!always_asks && decided_allow) {
+            // A lasting Allow rule answers a card an attended Run raised, but
+            // a Run no User started asks every management write: an automation
+            // never quietly creates Bots or changes configuration.
+            if runs || (attended && !always_asks && decided_allow) {
                 return Ok(neha_loop::Authorization::Allow(
                     neha_loop::Dispatched::default(),
                 ));
             }
-            let lasting_scope = if always_asks {
+            let lasting_scope = if always_asks || !attended {
                 None
             } else {
                 neha_loop::tools::space_management_lasting_scope(&call.tool, &call.arguments)

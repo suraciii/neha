@@ -394,9 +394,7 @@ describe("ApprovalCard", () => {
     expect(allowed.container.querySelector(".approval__actions")).toBeNull();
 
     const denied = card({ ...firstUse, decided: false });
-    expect(element(denied.container, ".approval__outcome").textContent).toBe(
-      "Action denied; the Bot continues",
-    );
+    expect(element(denied.container, ".approval__outcome").textContent).toBe("Action denied");
     expect(denied.container.querySelector(".approval__actions")).toBeNull();
   });
 

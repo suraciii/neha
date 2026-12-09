@@ -1024,7 +1024,7 @@ describe("ChatView", () => {
 
     expect(texts(screen.container, ".approval__outcome")).toEqual([
       "Action approved",
-      "Action denied; the Bot continues",
+      "Action denied",
       "Approval expired",
     ]);
     // No waiting card is left, so no actions are offered anywhere.

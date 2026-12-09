@@ -1,6 +1,7 @@
 //! First-use approvals and lasting rules through the real service.
 
 use super::*;
+use neha::record::QuestionDecision;
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_local_run_asks_before_its_first_action() {
@@ -283,6 +284,104 @@ async fn denying_a_local_action_continues_the_run_and_asks_again() {
     local.device.close(None).await.unwrap();
     local.provider_task.abort();
     local.socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_denied_action_does_not_end_a_run_that_asks_its_own_question() {
+    let (_dir, running, invite) = running().await;
+    let (mut local, _recorded) = local_bot_recording(
+        &running,
+        &invite,
+        vec![
+            tool("shell", json!({"command": "pwd"})),
+            tool("ask_user", json!({"text": "Continue without it?"})),
+            text("Done after the question."),
+        ],
+    )
+    .await;
+    let run = run_of(&submit(&mut local.socket, local.chat, "run pwd", None).await);
+    let approval: Id =
+        serde_json::from_value(approval_for_run(&mut local.socket, run).await["approval"].clone())
+            .unwrap();
+    decide_approval(&mut local.socket, approval, false, false).await;
+
+    // The denial resumes the Run; the Model asks its own Question, and that
+    // wait is not mistaken for the denied card the old pump used to fail.
+    wait_status(&mut local.socket, run, "waiting").await;
+    let requested = run_events(&running, run, EventKind::QuestionRequested).await;
+    assert_eq!(requested.len(), 1, "the Run asked its own Question");
+    let question: Id = serde_json::from_value(requested[0].data["question"].clone()).unwrap();
+    command(
+        &mut local.socket,
+        Id::new(),
+        CommandCall::QuestionDecide {
+            question,
+            decision: QuestionDecision::Answered {
+                text: "yes".to_owned(),
+                option: None,
+            },
+        },
+    )
+    .await;
+    assert_eq!(
+        wait_run(&mut local.socket, run).await["status"],
+        "succeeded",
+        "the denied action never failed the Run behind the Question"
+    );
+    assert_eq!(
+        last_message(&mut local.socket, local.chat).await["text"],
+        "Done after the question."
+    );
+
+    local.device.close(None).await.unwrap();
+    local.provider_task.abort();
+    local.socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hosted_ask_rule_still_asks_for_an_ambiguous_command() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (base, provider_task) = scripted_provider(vec![
+        tool(
+            "shell",
+            json!({"command": "ls; rm -rf /tmp/neha-approval-marker"}),
+        ),
+        text("continued without it"),
+    ])
+    .await;
+    let (bot, chat, _computer) = tool_bot(&mut socket, base).await;
+    command(
+        &mut socket,
+        Id::new(),
+        add_rule(
+            bot,
+            neha::record::RuleEffect::Ask,
+            "shell",
+            Some("rm"),
+            None,
+        ),
+    )
+    .await;
+
+    // The command misses the Ask rule's prefix, but its form can bypass the
+    // rule: a Hosted Bot must ask instead of running it on the early allow.
+    let run = run_of(&submit(&mut socket, chat, "clean up", None).await);
+    wait_status(&mut socket, run, "waiting").await;
+    let approval = approval_for_run(&mut socket, run).await;
+    assert_eq!(approval["reason"], "rule");
+    assert_eq!(approval["ambiguous"], true);
+    decide_approval(&mut socket, id_of(&approval["approval"]), false, false).await;
+    assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
+    assert!(
+        started_actions(&running, run).await.is_empty(),
+        "the ambiguous shell command never ran"
+    );
+
+    socket.close(None).await.unwrap();
+    provider_task.abort();
     running.shutdown().await;
 }
 
@@ -2691,31 +2790,27 @@ async fn a_rule_names_a_declared_tool() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_hosted_bot_records_no_rule() {
+async fn a_hosted_bot_accepts_ask_rules_but_no_screen_allow() {
     let (_dir, running, invite) = running().await;
     let mut socket = admin_socket(&running, &invite).await;
     let created = command(&mut socket, Id::new(), add_bot("Scout", None)).await;
     let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
 
-    // A Hosted Computer never asks, so a rule there would never match.
+    // A Hosted Computer runs its sandbox actions without asking, so an Ask
+    // rule is exactly how the User tightens one of them.
     let before = running.test_fields().store.last_seq().await.unwrap();
-    let refused = try_command(
+    let added = command(
         &mut socket,
         Id::new(),
-        add_rule(bot, neha::record::RuleEffect::Allow, "shell", None, None),
+        add_rule(bot, neha::record::RuleEffect::Ask, "shell", None, None),
     )
     .await;
+    assert!(added["rule"].is_string(), "{added}");
     assert!(
-        matches!(refused, Err((ErrorCode::InvalidArgument, ref message))
-                if message.contains("Hosted Computer never asks")),
-        "{refused:?}"
+        running.test_fields().store.last_seq().await.unwrap() > before,
+        "the Ask rule is recorded"
     );
-    assert_eq!(
-        running.test_fields().store.last_seq().await.unwrap(),
-        before
-    );
-    // A screen rule is never written by a rule command: the first screen use
-    // asks the User, and that answer writes the rules that cover the screen.
+    // A screen Allow rule still comes from consent, not from a rule command.
     let refused = try_command(
         &mut socket,
         Id::new(),
@@ -2730,20 +2825,25 @@ async fn a_hosted_bot_records_no_rule() {
     .await;
     assert!(
         matches!(refused, Err((ErrorCode::InvalidArgument, ref message))
-                if message.contains("first screen use")),
+                if message.contains("screen rule comes from the answer")),
         "{refused:?}"
     );
-    assert_eq!(
-        running.test_fields().store.last_seq().await.unwrap(),
-        before
-    );
+
+    // An Ask rule for a screen tool is accepted too.
+    let added = command(
+        &mut socket,
+        Id::new(),
+        add_rule(bot, neha::record::RuleEffect::Ask, "left_click", None, None),
+    )
+    .await;
+    assert!(added["rule"].is_string(), "{added}");
     let rules = command(
         &mut socket,
         Id::new(),
         CommandCall::RuleList { bot: Some(bot) },
     )
     .await;
-    assert!(rules.as_array().unwrap().is_empty());
+    assert_eq!(rules.as_array().unwrap().len(), 2, "{rules}");
     socket.close(None).await.unwrap();
     running.shutdown().await;
 }

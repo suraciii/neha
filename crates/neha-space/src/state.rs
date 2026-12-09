@@ -2060,8 +2060,9 @@ pub struct State {
     /// script. The first run of each asks; the query ignores the Bot, so one
     /// User's answer covers their other Bots on the same machine.
     pub script_runs: HashSet<(Id, Id, Id, String)>,
-    /// The (Bot, acting User, server, tool) that already called a server's
-    /// tool; the first call of each asks.
+    /// The (Bot, acting User, server, tool) that called a server's tool, as
+    /// historical `ActionStarted` events projected it. The approval gate no
+    /// longer reads it: a lasting Allow rule is the consent that counts.
     pub mcp_calls: HashSet<(Id, Id, Id, String)>,
     /// The runs in which a User allowed a screen action. A non-lasting allow
     /// covers every later screen action of that run, so the record's decision

@@ -31,8 +31,6 @@ struct ResolvedRule {
     existing: Option<crate::state::RuleView>,
     /// Whether the caller owns the Bot.
     owned: bool,
-    /// Whether the Bot works on a Hosted Computer.
-    hosted: bool,
     skill: Option<Id>,
     script: Option<String>,
     server: Option<Id>,
@@ -113,11 +111,8 @@ pub(crate) async fn rule_add(
     if !resolved.owned {
         return Err(ApiError::not_found("no such Bot"));
     }
-    // A Hosted Computer runs inside its sandbox with no approval step, so a
-    // rule about a Computer action would never match there: refuse to record
-    // one the User would believe was in force. A call the Space serves itself
-    // — a skill's script or an MCP server's tool — has its own approvals on
-    // every Computer kind, so a rule about it is recorded.
+    // A User's Ask rule tightens a Hosted Computer's sandbox actions too, so
+    // a Computer-action rule is recorded for either Computer kind.
     if effect == RuleEffect::Allow
         && resolved.server.is_none()
         && matches!(
@@ -129,19 +124,6 @@ pub(crate) async fn rule_add(
     {
         return Err(ApiError::invalid_argument(
             "an Allow rule never covers this Space management action",
-        ));
-    }
-    if resolved.hosted
-        && resolved.server.is_none()
-        && neha_loop::tools::is_builtin(&rule.tool)
-        && !neha_loop::tools::is_space_management(&rule.tool)
-        && !neha_loop::tools::is_screen(&rule.tool)
-        && rule.tool != neha_loop::tools::RUN_SKILL_SCRIPT
-    {
-        return Err(ApiError::invalid_argument(
-            "a rule about a Computer action applies only to a Bot on a Local Computer; \
-             a Hosted Computer never asks. A skill's script and an MCP server's tool are \
-             Space-served calls, so a rule about them is allowed on either Computer.",
         ));
     }
     if let Some(existing) = resolved.existing {
@@ -586,16 +568,9 @@ fn resolve_rule(
         })
         .cloned();
     let owned = state.owned_bot(bot, account).is_some();
-    let hosted = state.bots.get(&bot).is_some_and(|view| {
-        state
-            .computers
-            .get(&view.computer)
-            .is_some_and(|computer| computer.kind == "hosted")
-    });
     Ok(ResolvedRule {
         existing,
         owned,
-        hosted,
         skill,
         script,
         server,

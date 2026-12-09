@@ -800,7 +800,23 @@ impl WakeupState {
                         allow: data.allow,
                     },
                 )?;
-                if data.allow {
+                if run.wait.status() == RunStatus::Running {
+||||||| parent of c87a00b1 (fix(space): keep approval history and unattended doors closed)
+                run.approval = None;
+                if run.wait.status() == RunStatus::Running {
+                    run.status = RunStatus::Running;
+=======
+                run.approval = None;
+                let terminal = matches!(
+                    run.status,
+                    RunStatus::Succeeded | RunStatus::Failed | RunStatus::Cancelled
+                );
+                // An allow may revive a terminal Run; a denial never does,
+                // because it rejects one action that already ended with the
+                // Run. Otherwise both answers resume it: the Model continues
+                // without the denied action.
+                if data.allow || !terminal {
+                    run.status = RunStatus::Running;
                     self.revive_run(data.run)?;
                 } else {
                     self.cleanup_terminal_run(data.run);

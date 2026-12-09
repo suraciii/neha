@@ -70,7 +70,7 @@ In a Run the User started, creating a Bot or a Group, subscribing a Bot, changin
 
 Deleting a Bot, changing its instructions, changing a Group grant, and adding another person to a Group always require one Allow. The Space refuses a lasting answer for those actions.
 
-Other writes MAY offer Always allow, which covers later calls of that management tool; an Approval in a Group still cannot create a lasting Approval rule.
+A card an Ask rule raises MAY offer Always allow, which covers later calls of that management tool; an Approval in a Group still cannot create a lasting Approval rule.
 
 No management tool changes `manage_bots`, sharing, file access, a Computer, enabled Skills, or MCP servers. The owner changes those settings directly. This boundary prevents a Bot from granting itself or a new Bot management authority.
 
@@ -319,7 +319,9 @@ It also asks before the first action it runs on a Local Computer, once for each 
 
 A Hosted Computer is the Space's own sandbox. A Bot runs shell, file, screen, and enabled skill-script actions there without asking; only an Ask rule the User sets makes one wait.
 
-An MCP tool that declares itself read-only, and whose name the Space reads as a read, runs without asking. Every other MCP tool asks until the User allows it for good. An Always allow covers that server's tool for every Bot the User owns that has the server enabled.
+An MCP tool that declares itself read-only, or whose name the Space reads as a read, runs without asking. A destructive hint or a write verb in the name still makes it a write.
+
+Every other MCP tool asks until the User allows it for good. An Always allow covers that server's tool for every Bot the User owns that has the server enabled.
 
 On a Local Computer, a skill's script asks before its first run for the Acting User and that script, whatever Bot runs it.
 
@@ -339,7 +341,7 @@ An Always allow that would grant a folder is refused when the Bot's Computer ser
 
 An Ask rule makes the Bot ask before a kind of action, and an Allow rule lets it proceed without asking. Which Approval rule wins, which forms an Approval rule cannot judge, and what an Always allow writes follow [design](design.md#approvals).
 
-An Ask or Allow rule covers an action or a call the Space answers, never a memory write. An Approval rule a User adds about an action the Bot's Computer runs belongs to a Bot on a Local Computer; a Hosted Computer refuses one.
+An Ask or Allow rule covers an action or a call the Space answers, never a memory write. An Approval rule a User adds about an action the Bot's Computer runs is recorded for either Computer kind; on a Hosted Computer an Ask rule is how the User tightens an action the sandbox runs without asking.
 
 An Approval rule for a call the Space answers itself — a skill's script or an MCP server's tool — belongs to a Bot on either Computer, because that call asks on both.
 

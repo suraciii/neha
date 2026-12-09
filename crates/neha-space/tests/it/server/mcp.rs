@@ -1540,9 +1540,8 @@ async fn a_builtin_rule_needs_no_discovery_on_either_computer() {
     .await;
     assert!(made["rule"].is_string(), "{made}");
 
-    // The one built-in a Hosted Computer can never ask for is a Computer
-    // action; a Space-served built-in, a skill's script, is accepted there,
-    // and the refusal of the Computer action says so.
+    // A Hosted Computer's built-in actions run without asking, so an Ask
+    // rule is how the User tightens one; neither rule needs MCP discovery.
     let (hosted, _chat, _computer) =
         tool_bot(&mut socket, "http://127.0.0.1:1/v1".to_owned()).await;
     let added = command(
@@ -1570,7 +1569,7 @@ async fn a_builtin_rule_needs_no_discovery_on_either_computer() {
     .await;
     assert!(made["rule"].is_string(), "{made}");
 
-    let refused = try_command(
+    let made = command(
         &mut socket,
         Id::new(),
         add_rule(
@@ -1582,12 +1581,7 @@ async fn a_builtin_rule_needs_no_discovery_on_either_computer() {
         ),
     )
     .await;
-    assert!(
-        matches!(refused, Err((ErrorCode::InvalidArgument, ref message))
-                if message.contains("Hosted Computer never asks")
-                    && message.contains("Space-served")),
-        "the refusal names the rule a Hosted Computer can have: {refused:?}"
-    );
+    assert!(made["rule"].is_string(), "{made}");
 
     socket.close(None).await.unwrap();
     running.shutdown().await;

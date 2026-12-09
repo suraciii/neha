@@ -638,7 +638,7 @@ An Approval rule naming a tool outside the loop MUST be offered by an MCP server
 
 An Approval rule that names no server matches that tool on every server that offers it. One that names a server matches only that server's tool.
 
-An Approval rule for a Computer Action belongs to a Bot on a Local Computer; a Bot on a Hosted Computer is refused. An Approval rule for `run_skill_script` or an MCP server's tool belongs to a Bot on either Computer.
+An Approval rule for a Computer Action applies to either Computer kind; on a Hosted Computer an Ask rule makes that action wait. An Approval rule for `run_skill_script` or an MCP server's tool belongs to a Bot on either Computer.
 
 A shell Approval rule can name how the command starts. A file tool with a path, such as `read_file`, `write_file`, or `list_files`, can name a path prefix.
 

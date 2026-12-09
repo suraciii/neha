@@ -3996,45 +3996,6 @@ async fn answer_screen_text(device: &mut Socket, output: &str) -> WireAction {
     action
 }
 
-/// Seeds one lasting rule of any effect in the running Space's record.
-///
-/// The command surface refuses a Computer-action rule on a Hosted Computer; a
-/// record can still hold one from a Bot that used to live on a Local
-/// Computer, so a test writes the shape the command refuses.
-async fn seed_rule_with(running: &Running, bot: Id, tool: &str, effect: neha::record::RuleEffect) {
-    let owner = {
-        let state = running.test_fields().state.read().unwrap();
-        *state.users.keys().next().expect("the Space has an Admin")
-    };
-    let rule = Id::new();
-    running
-        .append_for_test(AppendRequest::new(
-            Id::new(),
-            "seed-rule",
-            vec![
-                EventDraft::new(
-                    EventKind::RuleAdded,
-                    Author::User(owner),
-                    json!({
-                        "rule": rule,
-                        "bot": bot,
-                        "user": owner,
-                        "effect": effect,
-                        "tool": tool,
-                        "command_prefix": null,
-                        "path_prefix": null,
-                        "server": null,
-                        "skill": null,
-                        "script": null,
-                    }),
-                )
-                .acting(owner),
-            ],
-        ))
-        .await
-        .unwrap();
-}
-
 /// Seeds one lasting rule about a skill's script in the running Space's record.
 ///
 /// The command surface writes such a rule for a normal skill flow; tests use

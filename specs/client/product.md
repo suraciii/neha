@@ -846,7 +846,7 @@ For a Bot on a Local Computer, the Computer tab shows the folders it can write a
 
 Turning full access on states the risk and asks the owner to confirm, as the CLI does at a terminal. [Computer](../computer/product.md#what-a-bot-can-do) owns the access model.
 
-The Rules & memory tab lists the Bot's Ask and Allow rules under **Approval rules**, and the owner removes them there. The panel adds Approval rules for Actions the Bot's Computer runs, and those Approval rules belong to a Local Computer: a Hosted Computer takes none of them.
+The Rules & memory tab lists the Bot's Ask and Allow rules under **Approval rules**, and the owner removes them there. The panel adds Approval rules for Actions the Bot's Computer runs on either Computer kind; on a Hosted Computer an Ask rule makes the sandbox ask.
 
 For a Bot on a Hosted Computer, Rules & memory still lists and removes Approval rules for calls the Space answers — a Skill's script or an MCP server's tool — which apply on either Computer. [Bot](../bot/product.md#asking-before-an-action) owns what an Approval rule covers.
 

@@ -969,6 +969,22 @@ pub(crate) struct McpCallDto {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct OwnerComputerDto {
+    #[serde(default)]
+    pub(crate) owner: Id,
+    #[serde(default)]
+    pub(crate) computer: Id,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct RunDeniedCallsDto {
+    #[serde(default)]
+    pub(crate) run: Id,
+    #[serde(default)]
+    pub(crate) calls: Vec<crate::state::DeniedCallKey>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct ScreenGenerationDto {
     #[serde(default)]
     pub(crate) computer: Id,
@@ -1055,6 +1071,9 @@ pub(crate) enum EntityKindName {
     FirstUse,
     ScriptRun,
     McpCall,
+    OwnerComputer,
+    LocalRun,
+    RunDeniedCalls,
     ScreenRun,
     AppControlRun,
     ScreenGeneration,
@@ -1065,7 +1084,7 @@ pub(crate) enum EntityKindName {
 
 impl EntityKindName {
     #[allow(dead_code)]
-    pub(crate) const ALL: [Self; 43] = [
+    pub(crate) const ALL: [Self; 46] = [
         Self::SpaceSettings,
         Self::User,
         Self::Bot,
@@ -1103,6 +1122,9 @@ impl EntityKindName {
         Self::FirstUse,
         Self::ScriptRun,
         Self::McpCall,
+        Self::OwnerComputer,
+        Self::LocalRun,
+        Self::RunDeniedCalls,
         Self::ScreenRun,
         Self::AppControlRun,
         Self::ScreenGeneration,
@@ -1150,6 +1172,9 @@ impl EntityKindName {
             Self::FirstUse => "first_use",
             Self::ScriptRun => "script_run",
             Self::McpCall => "mcp_call",
+            Self::OwnerComputer => "owner_computer",
+            Self::LocalRun => "local_run",
+            Self::RunDeniedCalls => "run_denied_calls",
             Self::ScreenRun => "screen_run",
             Self::AppControlRun => "app_control_run",
             Self::ScreenGeneration => "screen_generation",
@@ -1207,6 +1232,9 @@ pub(crate) enum EntityPayload {
     FirstUse(FirstUseDto),
     ScriptRun(ScriptRunDto),
     McpCall(McpCallDto),
+    OwnerComputer(OwnerComputerDto),
+    LocalRun(RunIdDto),
+    RunDeniedCalls(RunDeniedCallsDto),
     ScreenRun(RunIdDto),
     AppControlRun(RunIdDto),
     ScreenGeneration(ScreenGenerationDto),
@@ -1255,6 +1283,9 @@ impl EntityPayload {
             Self::FirstUse(_) => EntityKindName::FirstUse,
             Self::ScriptRun(_) => EntityKindName::ScriptRun,
             Self::McpCall(_) => EntityKindName::McpCall,
+            Self::OwnerComputer(_) => EntityKindName::OwnerComputer,
+            Self::LocalRun(_) => EntityKindName::LocalRun,
+            Self::RunDeniedCalls(_) => EntityKindName::RunDeniedCalls,
             Self::ScreenRun(_) => EntityKindName::ScreenRun,
             Self::AppControlRun(_) => EntityKindName::AppControlRun,
             Self::ScreenGeneration(_) => EntityKindName::ScreenGeneration,
@@ -1343,6 +1374,13 @@ impl EntityPayload {
             EntityKindName::FirstUse => Self::FirstUse(decode_json(kind, entity_id, data_json)?),
             EntityKindName::ScriptRun => Self::ScriptRun(decode_json(kind, entity_id, data_json)?),
             EntityKindName::McpCall => Self::McpCall(decode_json(kind, entity_id, data_json)?),
+            EntityKindName::OwnerComputer => {
+                Self::OwnerComputer(decode_json(kind, entity_id, data_json)?)
+            }
+            EntityKindName::LocalRun => Self::LocalRun(decode_json(kind, entity_id, data_json)?),
+            EntityKindName::RunDeniedCalls => {
+                Self::RunDeniedCalls(decode_json(kind, entity_id, data_json)?)
+            }
             EntityKindName::ScreenRun => Self::ScreenRun(decode_json(kind, entity_id, data_json)?),
             EntityKindName::AppControlRun => {
                 Self::AppControlRun(decode_json(kind, entity_id, data_json)?)
@@ -1507,6 +1545,13 @@ impl EntityPayload {
                 check_tuple_id(kind, entity_id, &tuple[2], dto.server)?;
                 check_tuple_string(kind, entity_id, &tuple[3], &dto.tool)?;
             }
+            Self::OwnerComputer(dto) => {
+                let tuple = tuple(entity_id, 2)?;
+                check_tuple_id(kind, entity_id, &tuple[0], dto.owner)?;
+                check_tuple_id(kind, entity_id, &tuple[1], dto.computer)?;
+            }
+            Self::LocalRun(dto) => check_id(kind, entity_id, dto.run)?,
+            Self::RunDeniedCalls(dto) => check_id(kind, entity_id, dto.run)?,
             Self::ScreenRun(dto) => check_id(kind, entity_id, dto.run)?,
             Self::AppControlRun(dto) => check_id(kind, entity_id, dto.run)?,
             Self::ScreenGeneration(dto) => {

@@ -394,6 +394,14 @@ where
     let group = state.group(&run.chat).is_some();
     let bot = run.bot;
     let pair = run.computer.map(|computer| (computer, bot));
+    // Only a Local Computer gates a skill's first script run. A Hosted
+    // Computer's scripts run without a consent, so their actions must not
+    // grant the Acting User a Local script's first-run answer.
+    let local = run
+        .computer
+        .or_else(|| state.bot(&bot).map(|bot| bot.computer))
+        .and_then(|computer| state.computer(&computer))
+        .is_some_and(|computer| computer.kind == "local");
     // The action start checkpoints the calls the step already
     // skipped before it: a restart before the step completes reads
     // them at their positions instead of matching their tools
@@ -402,6 +410,7 @@ where
         state.insert_wait_skip(data.run, data.skipped.clone());
     }
     if !group
+        && local
         && let (Some(skill), Some(script), Some(acting)) = (data.skill, data.script.clone(), acting)
     {
         state.insert_script_run((bot, acting, skill, script));
@@ -1435,6 +1444,18 @@ impl State {
             .values()
             .filter(|run| {
                 run.bot == bot && keep(run) && self.resume_kind(run) == Some(ResumeKind::Denied)
+||||||| parent of c87a00b1 (fix(space): keep approval history and unattended doors closed)
+                self.latest_approval(run.id)
+                    .is_some_and(|approval| approval.decided == Some(false))
+=======
+                // Only the card the Run still waits on may end it: a denial
+                // that already resumed the Run leaves a later Question alone.
+                let Some(waiting) = run.approval else {
+                    return false;
+                };
+                self.latest_approval(run.id).is_some_and(|approval| {
+                    approval.approval == waiting && approval.decided == Some(false)
+                })
             })
             .min_by_key(|run| run.seq)
     }

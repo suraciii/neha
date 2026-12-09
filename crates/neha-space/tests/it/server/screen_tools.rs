@@ -118,9 +118,13 @@ async fn an_explicit_ask_rule_still_asks_for_a_screen_tool() {
     let (base, provider_task) =
         scripted_provider(vec![tool("screenshot", json!({})), text("done")]).await;
     let (bot, chat, device) = worker_bot(&mut socket, &running, &tokens, base, true).await;
-    // The command surface refuses a screen rule; a record written before that
-    // refusal can hold one, and it tightens the sandbox again.
-    seed_rule_with(&running, bot, "screenshot", neha::record::RuleEffect::Ask).await;
+    // A User's Ask rule tightens the Hosted sandbox for that screen tool.
+    command(
+        &mut socket,
+        Id::new(),
+        add_rule(bot, neha::record::RuleEffect::Ask, "screenshot", None, None),
+    )
+    .await;
 
     let run = run_of(&submit(&mut socket, chat, "look at the screen", None).await);
     wait_status(&mut socket, run, "waiting").await;

@@ -3209,12 +3209,16 @@ async fn a_model_or_thinking_change_is_never_covered_by_a_management_allow_rule(
     enable_management(&mut fixture.local).await;
     let (_created, work, _) = create_work(&mut fixture).await;
 
-    // The first unattended update asks; Always allow writes the tool rule.
+    // The first unattended update asks, and offers no lasting answer: a Run
+    // the User did not start always asks again.
     watch_twice(&mut fixture, work).await;
     let card = wait_management_card(&fixture, |_| true).await;
-    assert!(card.lasting_scope.is_some(), "a reversible rename may last");
+    assert!(
+        card.lasting_scope.is_none(),
+        "an unattended card offers no lasting answer"
+    );
     let first = card.run;
-    decide_approval(&mut fixture.local.socket, card.approval, true, true).await;
+    decide_approval(&mut fixture.local.socket, card.approval, true, false).await;
     fixture
         .wait_for("the first prompt run to finish", || {
             fixture
@@ -3224,21 +3228,19 @@ async fn a_model_or_thinking_change_is_never_covered_by_a_management_allow_rule(
                 .is_some_and(|run| run.status == RunStatus::Succeeded)
         })
         .await;
-    assert!(
-        fixture
-            .running
-            .test_fields()
-            .store
-            .events_from(neha::seq::Seq::ZERO, 100_000)
-            .await
-            .unwrap()
-            .events
-            .iter()
-            .any(|event| event.kind == EventKind::RuleAdded
-                && event.data["tool"] == json!(neha_loop::tools::SPACE_UPDATE_BOT)
-                && event.data["effect"] == json!("allow")),
-        "Always allow wrote the tool rule"
-    );
+    // A User's hand-written tool rule still never covers a Model change.
+    command(
+        &mut fixture.local.socket,
+        Id::new(),
+        add_rule(
+            fixture.local.bot,
+            neha::record::RuleEffect::Allow,
+            neha_loop::tools::SPACE_UPDATE_BOT,
+            None,
+            None,
+        ),
+    )
+    .await;
 
     // A Model change is a boundary the rule never covers: the next changed
     // check's prompt Run asks again.

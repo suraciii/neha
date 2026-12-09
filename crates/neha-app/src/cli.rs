@@ -700,6 +700,9 @@ fn scope_text(scope: &Value) -> Option<String> {
         let server = server.get("server")?.as_str()?;
         return Some(format!("this tool of {server}"));
     }
+    if kind.get("local_computer").is_some() {
+        return Some("every Bot of yours on this Local Computer".to_owned());
+    }
     if let Some(grant) = kind.get("grant") {
         let folder = grant.get("folder")?.as_str()?;
         return Some(format!("writes under {folder}"));
@@ -794,6 +797,14 @@ impl ApprovalCard {
     /// possible; the User never grants a lasting rule without seeing its
     /// reach.
     fn always_scope(&self) -> Option<String> {
+        // The first use of a Local Computer offers a lasting answer only when
+        // the Space named it: the machine owner's "all my Bots" answer.
+        if self.reason == "first_use_local" {
+            return match &self.lasting_scope {
+                LastingScope::Named(scope) => Some(escape_text(scope)),
+                LastingScope::Unavailable | LastingScope::Missing => None,
+            };
+        }
         if self.group
             || self.reason != "rule"
                 && self.reason != "grant"
@@ -846,7 +857,7 @@ impl ApprovalCard {
         } else if self.reason == "first_script_run" {
             "the first run of a skill's script".to_owned()
         } else if self.reason == "first_mcp_call" {
-            "the first call of an MCP server's tool".to_owned()
+            "an MCP tool that writes and you have not allowed for good".to_owned()
         } else if self.reason == "first_screen_use" {
             "the Bot asks to use the screen".to_owned()
         } else {
@@ -920,7 +931,7 @@ enum Decision {
     Allow,
     /// Allow this kind of action from now on.
     AlwaysAllow,
-    /// Deny the action; the run stops.
+    /// Deny the action; the run continues without it.
     Deny,
     /// Leave the run waiting.
     Quit,

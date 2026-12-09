@@ -3,6 +3,228 @@
 use super::*;
 
 #[test]
+fn an_older_space_management_lasting_answer_still_replays() {
+    let (state, owner, bot, chat) = bot_state(1);
+    let computer = state.bots[&bot].computer;
+    let run = Id::new();
+    let approval = Id::new();
+    let rule = Id::new();
+    let mut state = state;
+    // The record this test replays starts with the Space it was written in.
+    let mut record = vec![
+        event(
+            EventKind::ComputerCreated,
+            Author::User(owner),
+            serde_json::json!({
+                "computer": computer,
+                "owner": owner,
+                "kind": "hosted",
+                "workspace": "/tmp/workspace",
+            }),
+            1,
+        ),
+        event(
+            EventKind::BotCreated,
+            Author::User(owner),
+            serde_json::json!({
+                "bot": bot,
+                "owner": owner,
+                "name": "Scout",
+                "computer": computer,
+                "chat": chat,
+            }),
+            2,
+        ),
+        event(
+            EventKind::ChatCreated,
+            Author::User(owner),
+            serde_json::json!({"chat": chat, "owner": owner, "bot": bot}),
+            3,
+        ),
+    ];
+    apply_recorded(
+        &mut state,
+        &mut record,
+        acted_event(
+            EventKind::RunQueued,
+            Author::Bot(bot),
+            owner,
+            run_data(chat, bot, run),
+            10,
+        ),
+    );
+    apply_recorded(
+        &mut state,
+        &mut record,
+        acted_event(
+            EventKind::RunStarted,
+            Author::Bot(bot),
+            owner,
+            run_data(chat, bot, run),
+            11,
+        ),
+    );
+    // The record was written when adding another User to a Group offered a
+    // tool-wide lasting answer. Today the same card asks one time only, and
+    // replay must keep the answer the record holds instead of refusing it.
+    let mut requested = approval_requested(chat, bot, computer, owner, run, approval);
+    requested["reason"] = serde_json::json!("space_management");
+    requested["tool"] = serde_json::json!(neha_loop::tools::SPACE_ADD_GROUP_MEMBER);
+    requested["arguments"] = serde_json::json!({
+        "group": Id::new(),
+        "member": {"kind": "user", "id": Id::new()},
+    });
+    requested["summary"] = serde_json::json!("space_add_group_member");
+    requested["lasting_scope"] =
+        serde_json::json!({"tool": {"tool": neha_loop::tools::SPACE_ADD_GROUP_MEMBER}});
+    requested["lasting_scope_display"] =
+        serde_json::json!({"tool": {"tool": neha_loop::tools::SPACE_ADD_GROUP_MEMBER}});
+    apply_recorded(
+        &mut state,
+        &mut record,
+        acted_event(
+            EventKind::ApprovalRequested,
+            Author::Bot(bot),
+            owner,
+            requested,
+            12,
+        ),
+    );
+    let mut decided = approval_decided(run, approval, true, owner);
+    decided["lasting"] = serde_json::json!(true);
+    decided["rule"] = serde_json::json!(rule);
+    apply_recorded(
+        &mut state,
+        &mut record,
+        acted_event(
+            EventKind::ApprovalDecided,
+            Author::User(owner),
+            owner,
+            decided,
+            13,
+        ),
+    );
+    apply_recorded(
+        &mut state,
+        &mut record,
+        acted_event(
+            EventKind::RuleAdded,
+            Author::User(owner),
+            owner,
+            serde_json::json!({
+                "rule": rule,
+                "bot": bot,
+                "user": owner,
+                "effect": "allow",
+                "tool": neha_loop::tools::SPACE_ADD_GROUP_MEMBER,
+            }),
+            14,
+        ),
+    );
+    assert_eq!(state.rules.len(), 1);
+    assert_eq!(state.approval(approval).unwrap().decided, Some(true));
+
+    // The whole record rebuilds to the same state on a cold start.
+    let mut replayed = State::default();
+    for event in &record {
+        replayed.apply(event).unwrap();
+    }
+    assert_eq!(replayed.rules.len(), 1);
+    assert_eq!(replayed.approval(approval).unwrap().decided, Some(true));
+}
+
+#[test]
+fn a_hosted_script_run_grants_no_local_first_run() {
+    let (mut state, owner, hosted_bot, hosted_chat) = bot_state(1);
+    let skill = Id::new();
+    let hosted_run = Id::new();
+    let mut seq = start_run(&mut state, hosted_bot, owner, hosted_chat, hosted_run, 10);
+    state
+        .apply(&acted_event(
+            EventKind::ActionStarted,
+            Author::Bot(hosted_bot),
+            owner,
+            serde_json::json!({
+                "run": hosted_run,
+                "step": 1,
+                "action": Id::new(),
+                "tool": "run_skill_script",
+                "arguments": {"skill": skill, "script": "run.sh"},
+                "skill": skill,
+                "script": "run.sh",
+            }),
+            seq,
+        ))
+        .unwrap();
+    assert!(
+        state.script_runs.is_empty(),
+        "a Hosted script asks nothing, so it grants no Local first run"
+    );
+
+    // The same script on a Local Computer is the first run that asks, and its
+    // action records the consent that later Bots of the User reuse.
+    let computer = Id::new();
+    state
+        .apply(&event(
+            EventKind::ComputerCreated,
+            Author::User(owner),
+            serde_json::json!({
+                "computer": computer,
+                "owner": owner,
+                "kind": "local",
+                "workspace": "/tmp/local",
+            }),
+            20,
+        ))
+        .unwrap();
+    let bot = Id::new();
+    let chat = Id::new();
+    state
+        .apply(&event(
+            EventKind::BotCreated,
+            Author::User(owner),
+            serde_json::json!({
+                "bot": bot,
+                "owner": owner,
+                "name": "Runner",
+                "computer": computer,
+                "chat": chat,
+            }),
+            21,
+        ))
+        .unwrap();
+    state
+        .apply(&event(
+            EventKind::ChatCreated,
+            Author::User(owner),
+            serde_json::json!({"chat": chat, "owner": owner, "bot": bot}),
+            22,
+        ))
+        .unwrap();
+    let run = Id::new();
+    seq = start_run(&mut state, bot, owner, chat, run, 30);
+    state
+        .apply(&acted_event(
+            EventKind::ActionStarted,
+            Author::Bot(bot),
+            owner,
+            serde_json::json!({
+                "run": run,
+                "step": 1,
+                "action": Id::new(),
+                "tool": "run_skill_script",
+                "arguments": {"skill": skill, "script": "run.sh"},
+                "skill": skill,
+                "script": "run.sh",
+            }),
+            seq,
+        ))
+        .unwrap();
+    assert!(state.script_run_allowed(owner, skill, "run.sh"));
+    assert_eq!(state.script_runs.len(), 1);
+}
+
+#[test]
 fn removing_a_rule_twice_replays_as_a_noop() {
     let (mut state, owner, bot, _chat) = bot_state(1);
     let rule = Id::new();
@@ -850,8 +1072,10 @@ fn a_group_answer_keeps_its_consent_inside_the_run() {
             seq,
         ))
         .unwrap();
-    assert!(!state.app_control_runs.contains(&run));
-    assert!(!state.screen_run_allowed(run));
+    // The screen and app-control consents stay with their Run, as the
+    // certified entities hold them; the Run-scoped first use does not.
+    assert!(state.app_control_runs.contains(&run));
+    assert!(state.screen_run_allowed(run));
     assert!(!state.local_run_allowed(run));
 }
 

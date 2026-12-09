@@ -496,6 +496,17 @@ pub(crate) fn hydrate_hot_state_checked(
             EntityPayload::AppControlRun(dto) => {
                 state.app_control_runs.insert(dto.run);
             }
+            EntityPayload::OwnerComputer(dto) => {
+                state
+                    .owner_computer_allowed
+                    .insert((dto.owner, dto.computer));
+            }
+            EntityPayload::LocalRun(dto) => {
+                state.local_runs.insert(dto.run);
+            }
+            EntityPayload::RunDeniedCalls(dto) => {
+                state.run_denied_calls.insert(dto.run, dto.calls);
+            }
             EntityPayload::ScreenGeneration(dto) => {
                 *state.screen_generation_entry_or_default((dto.computer, dto.bot)) = dto.generation;
             }
@@ -853,6 +864,41 @@ pub(crate) fn verify_hot_state_parity(hydrated: &State, replayed: &State) -> Res
         "app_control_runs",
         hydrated.app_control_runs,
         replayed.app_control_runs
+    );
+    check_eq!(
+        "owner_computer_allowed",
+        hydrated.owner_computer_allowed,
+        replayed.owner_computer_allowed
+    );
+    check_eq!(
+        "local_runs",
+        hydrated
+            .local_runs
+            .iter()
+            .copied()
+            .filter(|run| active_runs.contains_key(run))
+            .collect::<std::collections::HashSet<_>>(),
+        replayed
+            .local_runs
+            .iter()
+            .copied()
+            .filter(|run| active_runs.contains_key(run))
+            .collect::<std::collections::HashSet<_>>()
+    );
+    check_eq!(
+        "run_denied_calls",
+        hydrated
+            .run_denied_calls
+            .iter()
+            .filter(|(run, _)| active_runs.contains_key(run))
+            .map(|(run, calls)| (*run, calls.clone()))
+            .collect::<HashMap<_, _>>(),
+        replayed
+            .run_denied_calls
+            .iter()
+            .filter(|(run, _)| active_runs.contains_key(run))
+            .map(|(run, calls)| (*run, calls.clone()))
+            .collect::<HashMap<_, _>>()
     );
     check_eq!(
         "replies",
