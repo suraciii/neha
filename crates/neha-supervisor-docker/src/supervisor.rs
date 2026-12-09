@@ -20,7 +20,9 @@ use tokio::sync::{
 
 use crate::bridge::LocalSpace;
 use crate::config::{Resources, RuntimeMode, StorageBackend};
-use crate::docker::{Docker, DockerRequest, ImageReference, encode_component, encode_query};
+use crate::docker::{
+    Docker, DockerError, DockerRequest, ImageReference, encode_component, encode_query,
+};
 use crate::error::Error;
 use crate::worker::{
     CreateWorker, LOCAL_OWNER_LABEL, LOCAL_OWNER_VALUE, WorkerTarget, container_name,
@@ -407,7 +409,7 @@ impl Supervisor {
     pub async fn stop_worker(&self, computer: &str, space_id: Option<&str>) -> Result<(), Error> {
         let _operation = self.locks.computer(space_id, computer)?;
         let id = self.worker_id(computer, space_id).await?;
-        self.container_action(&id, "stop").await
+        self.stop_container(&id).await.map_err(Error::from)
     }
 
     /// Clears a stopped Computer's Workspace and returns the generation.
@@ -575,13 +577,7 @@ impl Supervisor {
                 .ok_or_else(|| Error::Docker("Docker returned no container id".to_owned()))?;
             // A Worker that already stopped answers 304, which is not a failure;
             // one that disappeared between the list and the stop is gone.
-            if let Err(error) = self
-                .docker
-                .call(DockerRequest::post(format!(
-                    "/containers/{}/stop",
-                    encode_component(id)
-                )))
-                .await
+            if let Err(error) = self.stop_container(id).await
                 && !error.is_not_found()
             {
                 return Err(error.into());
@@ -642,14 +638,7 @@ impl Supervisor {
                 .and_then(Value::as_str)
                 .filter(|id| !id.is_empty())
                 .ok_or_else(|| Error::Docker("Docker returned no container id".to_owned()))?;
-            match self
-                .docker
-                .call(DockerRequest::post(format!(
-                    "/containers/{}/stop",
-                    encode_component(id)
-                )))
-                .await
-            {
+            match self.stop_container(id).await {
                 Ok(_) => stopped += 1,
                 Err(error) if error.is_not_found() => {}
                 Err(error) => tracing::warn!(
@@ -886,10 +875,37 @@ impl Supervisor {
         container_id(&info)
     }
 
+    /// Starts a Worker container (start-only).
+    ///
+    /// A start has no graceful window to shorten, so it carries no query. A
+    /// stop is not a plain action: it must carry the graceful-stop timeout
+    /// through [`Self::stop_container`] so it stays inside the Space's HTTP
+    /// budget.
     async fn container_action(&self, id: &str, action: &str) -> Result<(), Error> {
         self.docker
             .call(DockerRequest::post(format!(
                 "/containers/{}/{action}",
+                encode_component(id)
+            )))
+            .await?;
+        Ok(())
+    }
+
+    /// Stops one Worker with an explicit graceful-stop timeout.
+    ///
+    /// Docker's default stop wait is 10s, the same budget as the Space's HTTP
+    /// client, so a stop on a busy engine can time out client-side while the
+    /// container keeps stopping. The Space then clears `provisioned` and
+    /// creates again before the old container is gone, which answers `409` and
+    /// stalls its serial reconcile loop. The Worker exits on `SIGTERM` within
+    /// milliseconds and its desktop teardown is bounded at 1s, so `t=3` leaves
+    /// room for that teardown and makes Docker's `SIGKILL` the backstop well
+    /// inside the client budget. Every stop goes through this helper, so the
+    /// timeout cannot drift between call sites.
+    async fn stop_container(&self, id: &str) -> Result<(), DockerError> {
+        self.docker
+            .call(DockerRequest::post(format!(
+                "/containers/{}/stop?t=3",
                 encode_component(id)
             )))
             .await?;
@@ -1846,9 +1862,12 @@ mod tests {
                 container["State"]["Running"] = json!(true);
                 return Ok(Value::Null);
             }
+            // Every stop carries the Supervisor's graceful-stop timeout; an
+            // untimed stop falls through to the unexpected-request answer so a
+            // regression fails the test that relied on Docker's default.
             if let Some(id) = path
                 .strip_prefix("/containers/")
-                .and_then(|rest| rest.strip_suffix("/stop"))
+                .and_then(|rest| rest.strip_suffix("/stop?t=3"))
             {
                 let mut state = self.state.lock().unwrap();
                 let container = state
@@ -2792,8 +2811,16 @@ mod tests {
         let supervisor = supervisor(Arc::clone(&fake), true);
         supervisor.start_worker(COMPUTER, None).await.unwrap();
         supervisor.stop_worker(COMPUTER, None).await.unwrap();
-        assert!(fake.calls_matching("/start").len() == 1);
-        assert!(fake.calls_matching("/stop").len() == 1);
+        let starts = fake.calls_matching("/start");
+        let stops = fake.calls_matching("/stop");
+        assert_eq!(starts.len(), 1);
+        assert_eq!(stops.len(), 1);
+        // The stop timeout keeps Docker's graceful window inside the Space's
+        // 10s HTTP budget; a start has no window to shorten and must stay
+        // unparameterized.
+        let name = container_name(COMPUTER);
+        assert_eq!(starts[0].path, format!("/containers/seeded-{name}/start"));
+        assert_eq!(stops[0].path, format!("/containers/seeded-{name}/stop?t=3"));
         assert!(matches!(
             supervisor.start_worker(OTHER, None).await,
             Err(Error::Docker(message)) if message.contains("no such worker")
@@ -2815,7 +2842,7 @@ mod tests {
         assert_eq!(stops.len(), 1);
         assert_eq!(
             stops[0].path,
-            format!("/containers/seeded-{}/stop", container_name(COMPUTER))
+            format!("/containers/seeded-{}/stop?t=3", container_name(COMPUTER))
         );
         let list = fake.calls_matching("/containers/json");
         assert_eq!(list.len(), 1);
@@ -3691,7 +3718,7 @@ mod tests {
                                 if request.method == DockerMethod::Get {
                                     return Ok(json!([{"Id": "one"}, {"Id": "two"}]));
                                 }
-                                if request.path == "/containers/two/stop" {
+                                if request.path == "/containers/two/stop?t=3" {
                                     return Err(DockerError::http(&request, 500, "daemon error"));
                                 }
                                 Ok(Value::Null)
@@ -3753,7 +3780,7 @@ mod tests {
                         DockerMethod::Get
                     ]
                 );
-                assert_eq!(calls[1].1, "/containers/gone/stop");
+                assert_eq!(calls[1].1, "/containers/gone/stop?t=3");
                 assert_eq!(calls[2].1, "/containers/gone?force=1");
             }
 
