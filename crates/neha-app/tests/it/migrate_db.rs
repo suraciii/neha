@@ -2147,13 +2147,34 @@ async fn resume_rolls_back_and_dry_run_detects_tampering() {
         .execute(&target.admin)
         .await
         .unwrap();
+    // Simulate an expanded pre-contract target that still carries legacy `space_snapshots`:
+    // both catalog enumeration and `--resume` non-empty refusal must cover it cleanly.
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "CREATE TABLE space_snapshots \
+         (space_id UUID PRIMARY KEY, schema_version BIGINT NOT NULL, \
+          state_format_version INTEGER NOT NULL, seq BIGINT NOT NULL, state_blob BYTEA NOT NULL);\n\
+         ALTER TABLE space_snapshots OWNER TO {};\n\
+         ALTER TABLE space_snapshots ENABLE ROW LEVEL SECURITY;\n\
+         ALTER TABLE space_snapshots FORCE ROW LEVEL SECURITY;\n\
+         CREATE POLICY neha_space_isolation ON space_snapshots \
+         USING (space_id = neha_current_space_id()) \
+         WITH CHECK (space_id = neha_current_space_id());\n\
+         CREATE POLICY space_snapshots_migrate_read ON space_snapshots \
+         FOR SELECT TO neha_migrate_reader USING (true);\n\
+         GRANT SELECT ON space_snapshots TO neha_migrate_reader;\n\
+         GRANT SELECT, INSERT, UPDATE, DELETE ON space_snapshots TO {};\n",
+        target.owner, target.role
+    )))
+    .execute(&target.admin)
+    .await
+    .unwrap();
     sqlx::query(
         "INSERT INTO space_snapshots \
          (space_id, schema_version, state_format_version, seq, state_blob) \
-         VALUES ($1, $2, 2, 0, $3)",
+         VALUES ($1, $2, 6, 0, $3)",
     )
     .bind(*seed.space.as_uuid())
-    .bind(neha_space::SCHEMA_VERSION)
+    .bind(neha_space::SCHEMA_VERSION - 1)
     .bind(Vec::<u8>::new())
     .execute(&target.admin)
     .await
@@ -2161,7 +2182,7 @@ async fn resume_rolls_back_and_dry_run_detects_tampering() {
     let snapshot = migrate(&target, &seed.root, false, true, &[]);
     assert!(!snapshot.status.success());
     assert!(stderr(&snapshot).contains("space_snapshots is not empty"));
-    sqlx::query("DELETE FROM space_snapshots")
+    sqlx::query("DROP TABLE space_snapshots")
         .execute(&target.admin)
         .await
         .unwrap();

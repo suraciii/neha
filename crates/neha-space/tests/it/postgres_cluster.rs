@@ -341,7 +341,6 @@ async fn an_old_owner_is_fenced_from_every_write_and_supervisor_stop() {
         fixture.count("space_secrets").await,
         fixture.count("push_subscriptions").await,
         fixture.count("vault_values").await,
-        fixture.count("space_snapshots").await,
         fixture.count("space_quota_policy").await,
         fixture.count("space_member_quotas").await,
     );
@@ -540,9 +539,8 @@ async fn an_old_owner_is_fenced_from_every_write_and_supervisor_stop() {
     assert_eq!(fixture.count("space_secrets").await, counts.3);
     assert_eq!(fixture.count("push_subscriptions").await, counts.4);
     assert_eq!(fixture.count("vault_values").await, counts.5);
-    assert_eq!(fixture.count("space_snapshots").await, counts.6);
-    assert_eq!(fixture.count("space_quota_policy").await, counts.7);
-    assert_eq!(fixture.count("space_member_quotas").await, counts.8);
+    assert_eq!(fixture.count("space_quota_policy").await, counts.6);
+    assert_eq!(fixture.count("space_member_quotas").await, counts.7);
     append(&second, "new-owner").await.unwrap();
     assert_eq!(fixture.count("events").await, counts.0 + 1);
     supervisor_task.abort();

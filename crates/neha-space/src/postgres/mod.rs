@@ -11,7 +11,6 @@ pub(crate) mod lease;
 mod migrate_schema;
 mod query;
 mod schema;
-pub(crate) mod snapshot;
 
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
@@ -35,10 +34,9 @@ pub(crate) use query::{
     space_query_scalar, space_raw_query, space_raw_query_as, space_raw_query_scalar,
 };
 pub(crate) use schema::{
-    SPACE_TABLES, host_v11_schema_present, host_v12_schema_present, initialize, v37_tables_present,
-    v38_tables_present,
+    SPACE_TABLES, host_v11_schema_present, host_v12_schema_present, initialize, table_exists,
+    v37_tables_present, v38_tables_present,
 };
-pub(crate) use snapshot::STATE_FORMAT_VERSION;
 
 static POOLS: LazyLock<Mutex<HashMap<String, Arc<PgPool>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));

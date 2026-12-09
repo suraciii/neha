@@ -18,6 +18,7 @@ use std::error::Error;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use neha::event::EventClass;
@@ -25,7 +26,7 @@ use neha::id::Id;
 use neha::record::{Author, EventKind, KIND_VERSION};
 use neha_space::home::Home;
 use neha_space::state::State;
-use neha_space::store::Store;
+use neha_space::store::{ProjectedStore, Store};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqliteSynchronous};
@@ -72,6 +73,13 @@ struct Row {
     runs: usize,
     steps: usize,
     actions: usize,
+    certify: Duration,
+    cold_open: Duration,
+    cold_rss_kib: u64,
+    cold_peak_kib: u64,
+    cold_messages: usize,
+    cold_runs: usize,
+    passivate_us: u64,
     sqlite: String,
 }
 
@@ -399,6 +407,21 @@ struct ReplayReport {
     actions: usize,
 }
 
+#[derive(Deserialize, Serialize)]
+struct CertifyReport {
+    certify_millis: u64,
+}
+
+#[derive(Deserialize, Serialize)]
+struct ColdOpenReport {
+    open_micros: u64,
+    rss_kib: u64,
+    peak_kib: u64,
+    hot_messages: usize,
+    hot_runs: usize,
+    passivate_micros: u64,
+}
+
 #[derive(Clone, Copy)]
 enum Mode {
     /// Measure every record size, each in fresh child processes.
@@ -407,6 +430,10 @@ enum Mode {
     Seed,
     /// Replay one seeded record and print its replay report.
     Replay,
+    /// Certify durable entity and projection tables once for a seeded record.
+    Certify,
+    /// Measure entities-only cold open, RSS, and O(1) passivation in a clean process.
+    ColdOpen,
 }
 
 struct Args {
@@ -422,6 +449,8 @@ fn parse_args() -> Result<Args, String> {
         match arg.as_str() {
             "--seed" => mode = Mode::Seed,
             "--replay" => mode = Mode::Replay,
+            "--certify" => mode = Mode::Certify,
+            "--cold-open" => mode = Mode::ColdOpen,
             // `cargo bench` passes `--bench` to a harness-less benchmark.
             "--bench" => {}
             "--events" => {
@@ -439,10 +468,13 @@ fn parse_args() -> Result<Args, String> {
     let counts = counts.unwrap_or_else(|| COUNTS.to_vec());
     match mode {
         Mode::All => {}
-        Mode::Seed | Mode::Replay if counts.len() != 1 => {
-            return Err("--seed and --replay take exactly one --events value".to_owned());
+        Mode::Seed | Mode::Replay | Mode::Certify | Mode::ColdOpen if counts.len() != 1 => {
+            return Err(
+                "--seed, --replay, --certify, and --cold-open take exactly one --events value"
+                    .to_owned(),
+            );
         }
-        Mode::Seed | Mode::Replay => {}
+        Mode::Seed | Mode::Replay | Mode::Certify | Mode::ColdOpen => {}
     }
     Ok(Args { mode, counts })
 }
@@ -465,6 +497,18 @@ async fn main() {
             );
         }),
         Mode::Replay => run_replay(args.counts[0]).await.map(|report| {
+            println!(
+                "{}",
+                serde_json::to_string(&report).expect("a report is JSON")
+            );
+        }),
+        Mode::Certify => run_certify(args.counts[0]).await.map(|report| {
+            println!(
+                "{}",
+                serde_json::to_string(&report).expect("a report is JSON")
+            );
+        }),
+        Mode::ColdOpen => run_cold_open(args.counts[0]).await.map(|report| {
             println!(
                 "{}",
                 serde_json::to_string(&report).expect("a report is JSON")
@@ -500,6 +544,8 @@ async fn run_all(counts: &[usize]) -> Result<(), Box<dyn Error>> {
 fn scenario(events: usize) -> Result<Row, Box<dyn Error>> {
     let seed: SeedReport = serde_json::from_value(child_output("--seed", events)?)?;
     let replay: ReplayReport = serde_json::from_value(child_output("--replay", events)?)?;
+    let certify: CertifyReport = serde_json::from_value(child_output("--certify", events)?)?;
+    let cold: ColdOpenReport = serde_json::from_value(child_output("--cold-open", events)?)?;
     Ok(Row {
         events: seed.events,
         seed: Duration::from_millis(seed.seed_millis),
@@ -512,6 +558,13 @@ fn scenario(events: usize) -> Result<Row, Box<dyn Error>> {
         runs: replay.runs,
         steps: replay.steps,
         actions: replay.actions,
+        certify: Duration::from_millis(certify.certify_millis),
+        cold_open: Duration::from_micros(cold.open_micros),
+        cold_rss_kib: cold.rss_kib,
+        cold_peak_kib: cold.peak_kib,
+        cold_messages: cold.hot_messages,
+        cold_runs: cold.hot_runs,
+        passivate_us: cold.passivate_micros,
         sqlite: seed.sqlite,
     })
 }
@@ -675,6 +728,48 @@ async fn run_replay(events: usize) -> Result<ReplayReport, Box<dyn Error>> {
     })
 }
 
+async fn run_certify(events: usize) -> Result<CertifyReport, Box<dyn Error>> {
+    let home = Home::open(home_path(events))?;
+    let store = Arc::new(Store::open(&home).await?);
+    let started = Instant::now();
+    let projected = ProjectedStore::open(Arc::clone(&store)).await?;
+    let certify_millis = millis(started.elapsed());
+    projected.checkpoint().await?;
+    drop(projected);
+    drop(store);
+    Ok(CertifyReport { certify_millis })
+}
+
+async fn run_cold_open(events: usize) -> Result<ColdOpenReport, Box<dyn Error>> {
+    let home = Home::open(home_path(events))?;
+    let rss_before = resident_kib();
+    let started = Instant::now();
+    let store = Arc::new(Store::open(&home).await?);
+    let projected = ProjectedStore::open(Arc::clone(&store)).await?;
+    let open_micros = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
+    let rss_after = resident_kib();
+    let peak_kib = peak_resident_kib();
+    let (hot_messages, hot_runs) = {
+        let state = projected.shared_state();
+        let guard = state.read().expect("state lock");
+        (guard.messages.len(), guard.runs.len())
+    };
+    let passivate_started = Instant::now();
+    projected.checkpoint().await?;
+    let passivate_micros =
+        u64::try_from(passivate_started.elapsed().as_micros()).unwrap_or(u64::MAX);
+    drop(projected);
+    drop(store);
+    Ok(ColdOpenReport {
+        open_micros,
+        rss_kib: rss_after.saturating_sub(rss_before),
+        peak_kib,
+        hot_messages,
+        hot_runs,
+        passivate_micros,
+    })
+}
+
 fn millis(duration: Duration) -> u64 {
     u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
 }
@@ -706,6 +801,24 @@ fn print_table(rows: &[Row]) {
         )
         .expect("a String write cannot fail");
         println!("{line}");
+    }
+    println!();
+    println!(
+        "| events | certify | cold open (entities) | cold RSS delta | cold peak RSS | hot msgs | hot runs | passivate |"
+    );
+    println!("|--:|--:|--:|--:|--:|--:|--:|--:|");
+    for row in rows {
+        println!(
+            "| {} | {:.2}s | {:.2}ms | {:.1} MiB | {:.1} MiB | {} | {} | {:.2}ms |",
+            row.events,
+            row.certify.as_secs_f64(),
+            row.cold_open.as_secs_f64() * 1_000.0,
+            row.cold_rss_kib as f64 / 1024.0,
+            row.cold_peak_kib as f64 / 1024.0,
+            row.cold_messages,
+            row.cold_runs,
+            row.passivate_us as f64 / 1_000.0,
+        );
     }
     println!();
     println!(

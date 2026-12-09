@@ -14,13 +14,9 @@ use super::schema::{
     OLDEST_SUPPORTED_HOST_VERSION, OLDEST_SUPPORTED_SPACE_VERSION, column_exists,
     enable_space_security, ensure_cluster_schema, ensure_host_schema, ensure_migrate_reader,
     ensure_v37_schema, ensure_v38_schema, grant_runtime_role, host_v11_schema_present,
-    table_exists,
+    host_v12_schema_present, quote_pg_identifier, table_exists, v37_tables_present,
+    v38_tables_present,
 };
-
-/// Schema 38 stays expanded until Phase 1B retires the snapshot read path.
-pub(crate) const V38_CONTRACT_READY: bool = false;
-const V38_CONTRACT_DEFERRED: &str =
-    "v38 contract is deferred until Phase 1B snapshot retirement; no schema versions were changed";
 
 /// The rollout phase to run.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -66,19 +62,33 @@ fn contract_state(
     host_version: i64,
     host_minimum: Option<i64>,
 ) -> ContractState {
-    if space_version < SCHEMA_VERSION - 1 || host_version < HOST_SCHEMA_VERSION - 1 {
+    if space_version < OLDEST_SUPPORTED_SPACE_VERSION
+        || host_version < OLDEST_SUPPORTED_HOST_VERSION
+    {
         return ContractState::TooOld;
     }
     let at_target = |version, minimum, target| version == target && minimum == Some(target);
-    let expanded = |version, minimum, target| version == target - 1 && minimum == Some(target - 1);
+    let expanded = |version, minimum, oldest, target| {
+        version >= oldest && version < target && minimum == Some(version)
+    };
     if at_target(space_version, space_minimum, SCHEMA_VERSION)
         && at_target(host_version, host_minimum, HOST_SCHEMA_VERSION)
     {
         ContractState::AlreadyContracted
     } else if (at_target(space_version, space_minimum, SCHEMA_VERSION)
-        || expanded(space_version, space_minimum, SCHEMA_VERSION))
+        || expanded(
+            space_version,
+            space_minimum,
+            OLDEST_SUPPORTED_SPACE_VERSION,
+            SCHEMA_VERSION,
+        ))
         && (at_target(host_version, host_minimum, HOST_SCHEMA_VERSION)
-            || expanded(host_version, host_minimum, HOST_SCHEMA_VERSION))
+            || expanded(
+                host_version,
+                host_minimum,
+                OLDEST_SUPPORTED_HOST_VERSION,
+                HOST_SCHEMA_VERSION,
+            ))
     {
         ContractState::Ready
     } else {
@@ -111,9 +121,6 @@ impl fmt::Display for SchemaMigrationReport {
 pub async fn migrate_schema(
     phase: SchemaMigration,
 ) -> Result<SchemaMigrationReport, PostgresError> {
-    if phase == SchemaMigration::Contract && !V38_CONTRACT_READY {
-        return Err(PostgresError::Config(V38_CONTRACT_DEFERRED.to_owned()));
-    }
     let url = std::env::var("NEHA_PG_INIT_DATABASE_URL")
         .ok()
         .or_else(|| std::env::var("NEHA_DATABASE_URL").ok())
@@ -168,9 +175,6 @@ async fn apply(
         }
         .into());
     }
-    if phase == SchemaMigration::Contract && !V38_CONTRACT_READY {
-        return Err(PostgresError::Config(V38_CONTRACT_DEFERRED.to_owned()));
-    }
 
     let (space_minimum, host_minimum, updated_spaces, old_nodes) = match phase {
         SchemaMigration::Expand => {
@@ -214,9 +218,11 @@ async fn apply(
             match contract_state(space_version, space_min, host_version, host_min) {
                 ContractState::TooOld => {
                     return Err(PostgresError::Config(format!(
-                        "contract requires Space {}/Host {} or one older; found Space {}/Host {}; run migrate-schema --expand first",
-                        SCHEMA_VERSION - 1,
-                        HOST_SCHEMA_VERSION - 1,
+                        "contract requires Space {} through {} and Host {} through {}; found Space {}/Host {}; run migrate-schema --expand first",
+                        OLDEST_SUPPORTED_SPACE_VERSION,
+                        SCHEMA_VERSION,
+                        OLDEST_SUPPORTED_HOST_VERSION,
+                        HOST_SCHEMA_VERSION,
                         space_version,
                         host_version
                     )));
@@ -228,16 +234,20 @@ async fn apply(
                     ));
                 }
                 ContractState::AlreadyContracted => {
+                    verify_contract_objects_present(connection).await?;
+                    drop_retired_snapshot_table(connection).await?;
                     let updated_spaces = align_space_meta(connection, SCHEMA_VERSION).await?;
                     (SCHEMA_VERSION, HOST_SCHEMA_VERSION, updated_spaces, 0)
                 }
                 ContractState::Ready => {
+                    verify_contract_objects_present(connection).await?;
                     let old_nodes = old_active_nodes(connection).await?;
                     if old_nodes != 0 {
                         return Err(PostgresError::Config(format!(
                             "contract refused: {old_nodes} active N-1 Cluster Pods still heartbeat"
                         )));
                     }
+                    drop_retired_snapshot_table(connection).await?;
                     write_versions(connection, SCHEMA_VERSION, HOST_SCHEMA_VERSION).await?;
                     let updated_spaces = align_space_meta(connection, SCHEMA_VERSION).await?;
                     (SCHEMA_VERSION, HOST_SCHEMA_VERSION, updated_spaces, 0)
@@ -276,6 +286,35 @@ pub(crate) async fn expand(connection: &mut PgConnection) -> Result<(), Postgres
     ensure_migrate_reader(connection).await?;
     enable_space_security(connection).await?;
     grant_runtime_role(connection).await?;
+    Ok(())
+}
+
+async fn verify_contract_objects_present(
+    connection: &mut PgConnection,
+) -> Result<(), PostgresError> {
+    if !v37_tables_present(connection).await?
+        || !v38_tables_present(connection).await?
+        || !host_v11_schema_present(connection).await?
+        || !host_v12_schema_present(connection).await?
+    {
+        return Err(PostgresError::Config(
+            "contract requires schema 37, schema 38, and Host schema 11/12 objects; run migrate-schema --expand first"
+                .to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+async fn drop_retired_snapshot_table(connection: &mut PgConnection) -> Result<(), PostgresError> {
+    let schema: String = sqlx::query_scalar("SELECT current_schema()")
+        .fetch_one(&mut *connection)
+        .await?;
+    let schema = quote_pg_identifier(&schema);
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "DROP TABLE IF EXISTS {schema}.space_snapshots"
+    )))
+    .execute(&mut *connection)
+    .await?;
     Ok(())
 }
 
@@ -424,9 +463,25 @@ mod tests {
                 ContractState::NotExpanded,
             ),
             (
-                "Space too old",
+                "Space expanded from N-2",
                 space - 2,
                 Some(space - 2),
+                host,
+                Some(host),
+                ContractState::Ready,
+            ),
+            (
+                "Host expanded from H-2",
+                space,
+                Some(space),
+                host - 2,
+                Some(host - 2),
+                ContractState::Ready,
+            ),
+            (
+                "Space too old",
+                space - 3,
+                Some(space - 3),
                 host,
                 Some(host),
                 ContractState::TooOld,
@@ -435,8 +490,8 @@ mod tests {
                 "Host too old",
                 space,
                 Some(space),
-                host - 2,
-                Some(host - 2),
+                host - 3,
+                Some(host - 3),
                 ContractState::TooOld,
             ),
             (
@@ -524,6 +579,14 @@ mod tests {
              VALUES ($1, 'preserved', 'Preserved', 'owner', 'active', 0)",
         )
         .bind(space.to_string())
+        .execute(&admin)
+        .await
+        .unwrap();
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS space_snapshots \
+             (space_id UUID PRIMARY KEY, schema_version BIGINT NOT NULL, \
+              state_format_version INTEGER NOT NULL, seq BIGINT NOT NULL, state_blob BYTEA NOT NULL)",
+        )
         .execute(&admin)
         .await
         .unwrap();
@@ -727,7 +790,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn postgres_v38_expand_is_idempotent_restores_security_and_defers_contract() {
+    async fn postgres_v38_expand_and_contract_drop_snapshots_and_advance_versions() {
         let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
             eprintln!("skipping PostgreSQL schema rollout: NEHA_TEST_DATABASE_URL is not set");
             return;
@@ -738,7 +801,7 @@ mod tests {
             // tests while exercising the configured runtime-role grant.
             let output = Command::new(std::env::current_exe().unwrap())
                 .args([
-                    "postgres_v38_expand_is_idempotent_restores_security_and_defers_contract",
+                    "postgres_v38_expand_and_contract_drop_snapshots_and_advance_versions",
                     "--nocapture",
                 ])
                 .env(CHILD_ENV, "1")
@@ -760,7 +823,16 @@ mod tests {
         let mut connection = admin.acquire().await.unwrap();
         let mut transaction = connection.begin().await.unwrap();
 
-        // Start from a real v37 baseline: none of the additive objects exists.
+        // Start from a real v37 baseline: none of the additive objects exists,
+        // and the transitional `space_snapshots` table is still present.
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS space_snapshots \
+             (space_id UUID PRIMARY KEY, schema_version BIGINT NOT NULL, \
+              state_format_version INTEGER NOT NULL, seq BIGINT NOT NULL, state_blob BYTEA NOT NULL)",
+        )
+        .execute(&mut *transaction)
+        .await
+        .unwrap();
         for table in V37_TABLES
             .iter()
             .copied()
@@ -806,6 +878,18 @@ mod tests {
         );
 
         let mut transaction = admin.begin().await.unwrap();
+        let unexpanded_contract = apply(&mut transaction, SchemaMigration::Contract)
+            .await
+            .unwrap_err();
+        assert!(
+            unexpanded_contract
+                .to_string()
+                .contains("migrate-schema --expand"),
+            "{unexpanded_contract}"
+        );
+        transaction.rollback().await.unwrap();
+
+        let mut transaction = admin.begin().await.unwrap();
         sqlx::query("DROP TABLE IF EXISTS space_worker_cleanups")
             .execute(&mut *transaction)
             .await
@@ -845,7 +929,14 @@ mod tests {
         .execute(&mut *transaction)
         .await
         .unwrap();
-        for table in SPACE_TABLES {
+        sqlx::query(
+            "CREATE TRIGGER neha_assign_space_id BEFORE INSERT ON space_snapshots \
+             FOR EACH ROW EXECUTE FUNCTION neha_assign_space_id()",
+        )
+        .execute(&mut *transaction)
+        .await
+        .unwrap();
+        for table in SPACE_TABLES.iter().copied().chain(["space_snapshots"]) {
             sqlx::query(sqlx::AssertSqlSafe(format!(
                 "REVOKE ALL ON TABLE {table} FROM neha_runtime"
             )))
@@ -878,7 +969,7 @@ mod tests {
             "expand must not rewrite Space metadata"
         );
 
-        for table in SPACE_TABLES {
+        for table in SPACE_TABLES.iter().copied().chain(["space_snapshots"]) {
             let (enabled, forced): (bool, bool) = sqlx::query_as(
                 "SELECT relrowsecurity, relforcerowsecurity FROM pg_class \
                  WHERE oid = to_regclass($1)",
@@ -935,7 +1026,7 @@ mod tests {
         );
         transaction.commit().await.unwrap();
 
-        for table in SPACE_TABLES {
+        for table in SPACE_TABLES.iter().copied().chain(["space_snapshots"]) {
             let (select, insert, update, delete): (bool, bool, bool, bool) = sqlx::query_as(
                 "SELECT has_table_privilege('neha_runtime', $1, 'SELECT'), \
                  has_table_privilege('neha_runtime', $1, 'INSERT'), \
@@ -958,27 +1049,203 @@ mod tests {
             assert_eq!(count, 0, "runtime role saw rows in RLS-scoped {table}");
         }
 
+        // Verify pre-contract cold-Space purge clears legacy `space_snapshots` rows.
+        let pre_contract_purged = neha::id::Id::new();
+        {
+            let mut tx = admin.begin().await.unwrap();
+            sqlx::query("SELECT set_config('neha.space_id', $1, true)")
+                .bind(pre_contract_purged.to_string())
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            sqlx::query(
+                "INSERT INTO space_snapshots \
+                 (space_id, schema_version, state_format_version, seq, state_blob) \
+                 VALUES ($1, 37, 6, 1, $2)",
+            )
+            .bind(*pre_contract_purged.as_uuid())
+            .bind(b"legacy".as_slice())
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+            tx.commit().await.unwrap();
+        }
+        purge(&admin, pre_contract_purged).await.unwrap();
+        let remaining_legacy: i64 = {
+            let mut tx = admin.begin().await.unwrap();
+            sqlx::query("SELECT set_config('neha.space_id', $1, true)")
+                .bind(pre_contract_purged.to_string())
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            let count =
+                sqlx::query_scalar("SELECT COUNT(*) FROM space_snapshots WHERE space_id = $1")
+                    .bind(*pre_contract_purged.as_uuid())
+                    .fetch_one(&mut *tx)
+                    .await
+                    .unwrap();
+            tx.commit().await.unwrap();
+            count
+        };
+        assert_eq!(
+            remaining_legacy, 0,
+            "pre-contract purge must delete legacy space_snapshots rows"
+        );
+
+        let space = neha::id::Id::new();
         let mut transaction = admin.begin().await.unwrap();
-        let error = apply(&mut transaction, SchemaMigration::Contract)
+        sqlx::query(
+            "INSERT INTO host_spaces \
+             (id, address, name, owner_account_id, status, created_at) \
+             VALUES ($1, 'contracted', 'Contracted', 'owner', 'active', 0)",
+        )
+        .bind(space.to_string())
+        .execute(&mut *transaction)
+        .await
+        .unwrap();
+        sqlx::query("SELECT set_config('neha.space_id', $1, true)")
+            .bind(space.to_string())
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO meta (space_id, key, value) VALUES ($1, 'min_reader_version', $2)",
+        )
+        .bind(*space.as_uuid())
+        .bind((SCHEMA_VERSION - 1).to_string())
+        .execute(&mut *transaction)
+        .await
+        .unwrap();
+        // An active N-1 pod blocks contract and leaves versions and `space_snapshots` intact.
+        let old_pod = uuid::Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO cluster_nodes (pod_id, pod_addr, last_heartbeat, draining, app_version) \
+             VALUES ($1, '10.0.0.2:8080', now(), false, '0.0.0-old')",
+        )
+        .bind(old_pod)
+        .execute(&mut *transaction)
+        .await
+        .unwrap();
+        let blocked = apply(&mut transaction, SchemaMigration::Contract)
             .await
             .unwrap_err();
         assert!(matches!(
-            error,
+            blocked,
             PostgresError::Config(ref message)
-                if message.contains("deferred until Phase 1B snapshot retirement")
+                if message.contains("active N-1 Cluster Pods still heartbeat")
         ));
         assert_eq!(
             read_version(&mut transaction, "neha_schema").await.unwrap(),
             (SCHEMA_VERSION - 1, Some(SCHEMA_VERSION - 1))
         );
+        let snapshots_still_present: bool =
+            sqlx::query_scalar("SELECT to_regclass('space_snapshots') IS NOT NULL")
+                .fetch_one(&mut *transaction)
+                .await
+                .unwrap();
+        assert!(
+            snapshots_still_present,
+            "refused contract must keep space_snapshots"
+        );
+
+        // Once N-1 pods drain and expire, contract drops `space_snapshots`,
+        // advances versions, aligns per-Space meta, and is idempotent.
+        sqlx::query("DELETE FROM cluster_nodes WHERE pod_id = $1")
+            .bind(old_pod)
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+        let contracted = apply(&mut transaction, SchemaMigration::Contract)
+            .await
+            .unwrap();
+        assert_eq!(contracted.space_version, SCHEMA_VERSION);
+        assert_eq!(contracted.space_min_reader_version, SCHEMA_VERSION);
+        assert_eq!(contracted.host_version, HOST_SCHEMA_VERSION);
+        assert_eq!(contracted.host_min_reader_version, HOST_SCHEMA_VERSION);
+        assert_eq!(contracted.updated_spaces, 1);
+        assert_eq!(
+            read_version(&mut transaction, "neha_schema").await.unwrap(),
+            (SCHEMA_VERSION, Some(SCHEMA_VERSION))
+        );
         assert_eq!(
             read_version(&mut transaction, "host_schema").await.unwrap(),
             (HOST_SCHEMA_VERSION, Some(HOST_SCHEMA_VERSION))
         );
+        let snapshots_dropped: bool =
+            sqlx::query_scalar("SELECT to_regclass('space_snapshots') IS NULL")
+                .fetch_one(&mut *transaction)
+                .await
+                .unwrap();
+        assert!(snapshots_dropped, "contract must drop space_snapshots");
+        sqlx::query("SELECT set_config('neha.space_id', $1, true)")
+            .bind(space.to_string())
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+        let aligned: String = sqlx::query_scalar(
+            "SELECT value FROM meta WHERE space_id = $1 AND key = 'min_reader_version'",
+        )
+        .bind(*space.as_uuid())
+        .fetch_one(&mut *transaction)
+        .await
+        .unwrap();
+        assert_eq!(aligned, SCHEMA_VERSION.to_string());
+        let repeated = apply(&mut transaction, SchemaMigration::Contract)
+            .await
+            .unwrap();
+        assert_eq!(repeated, contracted, "contract must be idempotent");
+
+        // On an already-contracted 38/38 + 12/12 database:
+        // 1) A lingering `space_snapshots` table is dropped idempotently.
+        sqlx::query(
+            "CREATE TABLE space_snapshots \
+             (space_id UUID PRIMARY KEY, schema_version BIGINT NOT NULL, \
+              state_format_version INTEGER NOT NULL, seq BIGINT NOT NULL, state_blob BYTEA NOT NULL)",
+        )
+        .execute(&mut *transaction)
+        .await
+        .unwrap();
+        let cleaned = apply(&mut transaction, SchemaMigration::Contract)
+            .await
+            .unwrap();
+        assert_eq!(cleaned, contracted);
+        let lingering_dropped: bool = !super::table_exists(&mut transaction, "space_snapshots")
+            .await
+            .unwrap();
+        assert!(
+            lingering_dropped,
+            "already-contracted --contract must drop a lingering space_snapshots table"
+        );
+        // 2) Missing required objects are refused even at 38/38 + 12/12.
+        sqlx::query("SAVEPOINT missing_object_check")
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+        sqlx::query("DROP TABLE proj_file_scopes")
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+        let incomplete_contract = apply(&mut transaction, SchemaMigration::Contract)
+            .await
+            .unwrap_err();
+        assert!(
+            incomplete_contract
+                .to_string()
+                .contains("migrate-schema --expand"),
+            "{incomplete_contract}"
+        );
+        sqlx::query("ROLLBACK TO SAVEPOINT missing_object_check")
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
 
         // Put one synthetic row in every new table so purge proves that the
         // shared catalog, not only the legacy tables, is fully cleared.
-        let space = neha::id::Id::new();
+        sqlx::query("SELECT set_config('neha.space_id', $1, true)")
+            .bind(space.to_string())
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
         for table in V37_TABLES.into_iter().chain(V38_TABLES) {
             let columns: Vec<(String, String)> = sqlx::query_as(
                 "SELECT column_name, data_type FROM information_schema.columns \

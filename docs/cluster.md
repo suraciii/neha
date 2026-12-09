@@ -294,12 +294,11 @@ version 4 marker. A version 2 marker survives so a still-running older writer
 can keep appending. Each Space replays its record from seq0 and rebuilds its
 entity cache and every projection table, including both File tables and the
 Message cursor log, before it certifies the new manifest. It preserves existing
-Spaces, snapshots, and rows.
+Spaces, rows, and any pre-contract legacy `space_snapshots` table until contract.
 
-The manifest 4 writer is ready with that expansion: after the expand Job a
-normal rolling restart of the schema 38 Space Pods is sufficient. No contract
-phase or manifest-specific gate precedes the rollout; the v38 contract remains
-deferred to the Phase 1B snapshot retirement.
+After the expand Job, roll out the schema 38 Pods, wait for every N-1 Space Pod
+to exit, and run the contract Job to drop the retired `space_snapshots` table
+and advance the physical and minimum reader versions to Space 38 / Host 12.
 
 | Space state before expand | Space `version` after expand | Space `min_reader_version` after expand |
 | --- | --- | --- |
@@ -335,18 +334,19 @@ and schema 38 objects present. Missing objects cause a refusal that names
 rebaseline to 38.
 
 A schema 37 Pod can restart on 36/36 or 37/37 after expand. It refuses 38/38 as
-too new. Snapshots written during either expanded window use the physical Space
-schema version.
+too new. Schema 38 Pods activate from `space_entities` and do not write CBOR
+snapshots; an N-1 rollback rebuilds cleanly from `events`.
 
-Do not run the contract Job for schema 38. `neha migrate-schema --contract`
-refuses with `v38 contract is deferred until Phase 1B snapshot retirement` and
-changes no version. Phase 1B enables contract after the projection read and
-write paths are complete and the snapshot retirement is safe.
+Run the contract Job only after every N-1 Space and Host Pod has exited.
+`neha migrate-schema --contract` verifies all expanded objects are present and
+no active N-1 Space Pod heartbeats, drops the retired `space_snapshots` table,
+and advances `neha_schema` to 38/38, `host_schema` to 12/12, and every Space's
+`meta.min_reader_version` to 38.
 
 An N Pod also refuses an unexpanded Host schema 11 database and a Host schema
 10 database without its schema 11 objects. After expand, the Host 11/min11 or
-Host 10/min10 rows stay unchanged through repeated N Pod startups until a
-future contract Job advances them.
+Host 10/min10 rows stay unchanged through repeated N Pod startups until the
+contract Job advances them to 12/12.
 
 Authenticator enrollment stays fenced during that expanded window. Start and
 confirm return `schema_upgrade_required` until the physical Host baseline is
@@ -367,8 +367,8 @@ start the new image before the expand Job commits.
 
 1. Publish the new image and update the `images:` tag in
    `deploy/k8s/overlays/cluster/kustomization.yaml`,
-   `deploy/k8s/overlays/cluster/jobs/expand/kustomization.yaml`. Update the
-   contract Job image only for a future contract-ready release.
+   `deploy/k8s/overlays/cluster/jobs/expand/kustomization.yaml`, and
+   `deploy/k8s/overlays/cluster/jobs/contract/kustomization.yaml`.
 2. Apply the release's NetworkPolicies before the expand Job. An existing
    `default-deny` policy otherwise still omits the migration Job labels from
    the previous release:
@@ -397,12 +397,15 @@ start the new image before the expand Job commits.
    kubectl -n neha-system rollout status deployment/neha-supervisor --timeout=300s
    ```
 
-5. For schema 38, stop after the Space rollout. Do not create the contract
-   Job; it refuses until Phase 1B. Delete the immutable expand Job if no
-   retry is needed:
+5. Once every N-1 Space and Host Pod has exited, run the contract Job to drop
+   the retired `space_snapshots` table and advance the physical and minimum
+   reader versions. Then clean up the completed migration Jobs:
 
    ```bash
-   kubectl -n neha-system delete job neha-schema-expand --ignore-not-found
+   kubectl -n neha-system delete job neha-schema-contract --ignore-not-found
+   kubectl apply -k deploy/k8s/overlays/cluster/jobs/contract
+   kubectl -n neha-system wait --for=condition=complete job/neha-schema-contract --timeout=300s
+   kubectl -n neha-system delete job neha-schema-expand neha-schema-contract --ignore-not-found
    ```
 
 Let N be the new Space schema version and H be the new Host schema version. The
@@ -413,8 +416,7 @@ The expand phase adds only backward-compatible objects. It leaves each physical
 schema version unchanged. It also preserves every global and per-Space minimum
 reader version.
 
-For a future contract-ready release, use the order for the schemas in the
-release. Schema 38 stops after the rollout:
+Use the rollout order for the schemas in the release:
 
 | Upgrade | Required order |
 | --- | --- |
@@ -425,22 +427,22 @@ release. Schema 38 stops after the rollout:
 A Space-only upgrade keeps the Host at H. A Host-only upgrade keeps the Space at
 N.
 
-A future contract Job will accept each dimension only at its target version and
-minimum reader version, or one version below both. It will refuse any other
-gate state and name `migrate-schema --expand` as the required phase.
+The contract Job accepts each dimension only in a supported expanded or
+contracted state with all required objects present. It refuses any other gate
+state and names `migrate-schema --expand` as the required phase.
 
-A future contract that advances either dimension will refuse while an active
-N-1 Space Pod heartbeats. Host Pods do not register in `cluster_nodes`, so
-finish the Host rollout before contract.
+Contract that advances either dimension refuses while an active N-1 Space Pod
+heartbeats. Host Pods do not register in `cluster_nodes`, so finish the Host
+rollout before contract.
 
-After the checks pass, a future contract Job will advance each expanded
-dimension to its target and raise both minimum reader versions. It also aligns
-each Space's `meta.min_reader_version` with the global Space minimum. Schema 38
-expand drops no old column or table.
+After the checks pass, the contract Job drops `space_snapshots`, advances each
+expanded dimension to its target, and raises both minimum reader versions. It
+also aligns each Space's `meta.min_reader_version` with the global Space
+minimum. Schema 38 expand drops no old column or table.
 
 A paused process can outlive its heartbeat. PostgreSQL fencing rejects its
-writes after another Owner takes over. A future destructive contract must also
-prove that no old process can resume before it drops a column or table.
+writes after another Owner takes over. Confirm no old Pod remains scheduled
+before running a destructive contract that drops a column or table.
 
 ### Drain a node
 
@@ -540,9 +542,8 @@ assertion.
 
 An N Pod accepts the N-1 physical baseline or the previous release's expanded
 N-2 baseline only when all required objects exist. Otherwise it needs
-`migrate-schema --expand`. An N-1 Pod after a future contract is too new and
-needs a rollback or a restored backup. Schema 38 contract is deferred and
-changes no version. A future physical contract is deliberately irreversible
+`migrate-schema --expand`. An N-1 Pod after contract is too new and needs a
+rollback or a restored backup. A physical contract is deliberately irreversible
 without operator action.
 Read both versions in the refusal and do not lower the gate by hand while old
 Pods run.

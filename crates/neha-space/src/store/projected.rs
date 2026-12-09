@@ -318,7 +318,7 @@ impl ProjectedStore {
 
     /// Updates the wakeup index and verifies projection continuity in O(1),
     /// then releases the record without cloning or serializing State.
-    pub(crate) async fn checkpoint(&self) -> Result<(), StoreError> {
+    pub async fn checkpoint(&self) -> Result<(), StoreError> {
         self.drain().await;
         let checkpoint = (|| {
             let state =
@@ -1871,14 +1871,14 @@ mod tests {
             ))
             .await
             .unwrap();
-        let snapshot_count: i64 =
-            crate::postgres::space_query_scalar(space, "SELECT COUNT(*) FROM space_snapshots")
+        let has_snapshots: bool =
+            sqlx::query_scalar("SELECT to_regclass('space_snapshots') IS NOT NULL")
                 .fetch_one(&*pool)
                 .await
                 .unwrap();
-        assert_eq!(
-            snapshot_count, 0,
-            "live commits must not serialize transitional CBOR snapshots"
+        assert!(
+            !has_snapshots,
+            "fresh schema 38 baseline must not create space_snapshots"
         );
 
         drop(projected);
@@ -1899,15 +1899,6 @@ mod tests {
             assert!(state.messages.is_empty());
         }
         reopened.checkpoint().await.unwrap();
-        let snapshot_count_after_checkpoint: i64 =
-            crate::postgres::space_query_scalar(space, "SELECT COUNT(*) FROM space_snapshots")
-                .fetch_one(&*pool)
-                .await
-                .unwrap();
-        assert_eq!(
-            snapshot_count_after_checkpoint, 0,
-            "O(1) checkpoint must not serialize a CBOR snapshot"
-        );
     }
 
     #[cfg(feature = "postgres")]
@@ -2002,15 +1993,6 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(next_due, due.as_microseconds());
-        let snapshot_count: i64 =
-            crate::postgres::space_query_scalar(space, "SELECT COUNT(*) FROM space_snapshots")
-                .fetch_one(&*pool)
-                .await
-                .unwrap();
-        assert_eq!(
-            snapshot_count, 0,
-            "O(1) passivation must not write a CBOR snapshot"
-        );
         let reopened = ProjectedStore::open(Arc::new(
             Store::open_postgres((*pool).clone(), space).await.unwrap(),
         ))

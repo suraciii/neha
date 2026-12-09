@@ -1,7 +1,9 @@
 use anyhow::{Context as _, Result};
 use neha::id::Id;
 use neha_space::schema::SCHEMA_VERSION;
-use neha_space::test_support::postgres::{V37_TABLES, V38_PROJECTION_TABLES, V38_TABLES};
+use neha_space::test_support::postgres::{
+    HOST_SCHEMA_VERSION, V37_TABLES, V38_PROJECTION_TABLES, V38_TABLES,
+};
 use reqwest::Client;
 use serde_json::json;
 use sqlx::Connection as _;
@@ -47,9 +49,24 @@ impl Rollout {
         let runtime_url = database_url(&base_url, &schema, "neha_runtime", "neha_runtime");
         let admin_url = database_url(&base_url, &schema, "", "");
 
-        // The fixture starts from the current full baseline. Keep every schema
-        // 37 object so the real N-1 binary can start before expand; only the
-        // schema 38 auxiliary tables belong to the new release.
+        // The fixture starts from the current full baseline. Re-create the
+        // transitional `space_snapshots` table the real N-1 v37 binary expects
+        // before `--contract` retires it, and keep every schema 37 object so
+        // the real N-1 binary can start before expand.
+        sqlx::raw_sql(
+            "CREATE TABLE IF NOT EXISTS space_snapshots \
+             (space_id UUID PRIMARY KEY, schema_version BIGINT NOT NULL, \
+              state_format_version INTEGER NOT NULL, seq BIGINT NOT NULL, state_blob BYTEA NOT NULL);\n\
+             ALTER TABLE space_snapshots ENABLE ROW LEVEL SECURITY;\n\
+             ALTER TABLE space_snapshots FORCE ROW LEVEL SECURITY;\n\
+             DROP POLICY IF EXISTS neha_space_isolation ON space_snapshots;\n\
+             CREATE POLICY neha_space_isolation ON space_snapshots \
+             USING (space_id = neha_current_space_id()) \
+             WITH CHECK (space_id = neha_current_space_id());\n\
+             GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE space_snapshots TO neha_runtime;\n",
+        )
+        .execute(&admin)
+        .await?;
         for table in V38_TABLES.into_iter().chain(V38_PROJECTION_TABLES) {
             sqlx::query(sqlx::AssertSqlSafe(format!(
                 "DROP TABLE IF EXISTS {table} CASCADE"
@@ -479,17 +496,20 @@ async fn expand_accepts_a_previously_expanded_v36_baseline() -> Result<()> {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "real PostgreSQL N/N-1 rollout; run with just test-chaos"]
-async fn contract_is_deferred_even_with_active_real_n_minus_one() -> Result<()> {
+async fn contract_refuses_while_real_n_minus_one_pod_heartbeats() -> Result<()> {
     let rollout = Rollout::start().await?;
     cli_stdout(&rollout.migrate("--expand").await?)?;
     let mut old = rollout
         .start_space(&rollout.old_binary, "old-before-contract")
         .await?;
     let refused = rollout.migrate("--contract").await?;
-    assert!(!refused.status.success(), "v38 contract was accepted");
+    assert!(
+        !refused.status.success(),
+        "contract accepted an active N-1 Pod"
+    );
     assert!(
         String::from_utf8_lossy(&refused.stderr)
-            .contains("deferred until Phase 1B snapshot retirement"),
+            .contains("active N-1 Cluster Pods still heartbeat"),
         "{}",
         String::from_utf8_lossy(&refused.stderr)
     );
@@ -502,6 +522,14 @@ async fn contract_is_deferred_even_with_active_real_n_minus_one() -> Result<()> 
             OLD_HOST_SCHEMA_VERSION
         )
     );
+    let snapshots_present: bool =
+        sqlx::query_scalar("SELECT to_regclass('space_snapshots') IS NOT NULL")
+            .fetch_one(&rollout.admin)
+            .await?;
+    assert!(
+        snapshots_present,
+        "refused contract must keep space_snapshots for the live N-1 Pod"
+    );
 
     old.stop()?;
     rollout.cleanup().await
@@ -509,7 +537,7 @@ async fn contract_is_deferred_even_with_active_real_n_minus_one() -> Result<()> 
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "real PostgreSQL N/N-1 rollout; run with just test-chaos"]
-async fn new_binary_accepts_expand_and_contract_remains_deferred() -> Result<()> {
+async fn new_binary_completes_expand_and_contract_drops_snapshots_and_blocks_old() -> Result<()> {
     let rollout = Rollout::start().await?;
     cli_stdout(&rollout.migrate("--expand").await?)?;
     let mut new = rollout
@@ -517,30 +545,47 @@ async fn new_binary_accepts_expand_and_contract_remains_deferred() -> Result<()>
         .await?;
     assert!(new.is_running()?, "the N binary started after expand");
 
-    let refused = rollout.migrate("--contract").await?;
-    assert!(!refused.status.success());
+    let output = cli_stdout(&rollout.migrate("--contract").await?)?;
     assert!(
-        String::from_utf8_lossy(&refused.stderr)
-            .contains("deferred until Phase 1B snapshot retirement")
+        output.contains(&format!(
+            "Space schema: {SCHEMA_VERSION}; minimum reader: {SCHEMA_VERSION}"
+        )),
+        "{output}"
     );
-    assert!(new.is_running()?, "the N Pod stayed ready");
+    assert!(new.is_running()?, "the N Pod stayed ready across contract");
+    assert_eq!(
+        rollout.versions().await?,
+        (
+            SCHEMA_VERSION,
+            SCHEMA_VERSION,
+            HOST_SCHEMA_VERSION,
+            HOST_SCHEMA_VERSION
+        )
+    );
+    let snapshots_dropped: bool =
+        sqlx::query_scalar("SELECT to_regclass('space_snapshots') IS NULL")
+            .fetch_one(&rollout.admin)
+            .await?;
+    assert!(snapshots_dropped, "contract must drop space_snapshots");
+    // Repeat contract must be idempotent.
+    cli_stdout(&rollout.migrate("--contract").await?)?;
+
+    // A real N-1 binary started after contract must refuse as too new.
+    let old_after = rollout
+        .start_space(&rollout.old_binary, "old-after-contract")
+        .await;
     assert!(
-        rollout.versions().await?
-            == (
-                SCHEMA_VERSION - 1,
-                SCHEMA_VERSION - 1,
-                OLD_HOST_SCHEMA_VERSION,
-                OLD_HOST_SCHEMA_VERSION
-            ),
-        "deferred contract changed a version"
+        old_after.is_err(),
+        "real N-1 binary must not start after v38 contract"
     );
+
     new.stop()?;
     rollout.cleanup().await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "real PostgreSQL N/N-1 rollout; run with just test-chaos"]
-async fn contract_without_expand_is_deferred() -> Result<()> {
+async fn contract_without_expand_refuses() -> Result<()> {
     let rollout = Rollout::start().await?;
     let refused = rollout.migrate("--contract").await?;
     assert!(
@@ -548,8 +593,7 @@ async fn contract_without_expand_is_deferred() -> Result<()> {
         "contract accepted an unexpanded schema"
     );
     assert!(
-        String::from_utf8_lossy(&refused.stderr)
-            .contains("deferred until Phase 1B snapshot retirement"),
+        String::from_utf8_lossy(&refused.stderr).contains("migrate-schema --expand"),
         "{}",
         String::from_utf8_lossy(&refused.stderr)
     );

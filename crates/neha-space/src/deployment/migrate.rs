@@ -96,10 +96,9 @@ const HOST_TABLE_MAP: [(&str, &str); 21] = [
 const COPY_BATCH_ROWS: usize = 500;
 const CHECKSUM_BATCH_ROWS: usize = 1_000;
 const MIGRATE_READER_ROLE: &str = "neha_migrate_reader";
-const MIGRATE_CATALOG_TABLES: [&str; 5] = [
+const MIGRATE_CATALOG_TABLES: [&str; 4] = [
     "space_cursors",
     "space_leases",
-    "space_snapshots",
     "space_master_keys",
     "space_next_wakeups",
 ];
@@ -1968,8 +1967,10 @@ async fn target_space_ids(
             .fetch_one(&mut *connection)
             .await?;
         let schema = quote_ident(&schema);
+        let has_legacy_snapshots = table_exists(connection, "space_snapshots").await?;
         let query = MIGRATE_CATALOG_TABLES
-            .iter()
+            .into_iter()
+            .chain(has_legacy_snapshots.then_some("space_snapshots"))
             .map(|table| format!("SELECT space_id FROM {schema}.{table}"))
             .collect::<Vec<_>>()
             .join(" UNION ");

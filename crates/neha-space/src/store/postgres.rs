@@ -23,11 +23,9 @@ use crate::commit::CommitPlan;
 use crate::ownership::OwnershipGuard;
 use crate::postgres::cluster::{self, ClusterNode};
 use crate::postgres::lease::SpaceLease;
-use crate::postgres::snapshot;
 use crate::postgres::{
-    SPACE_TABLES, STATE_FORMAT_VERSION, space_query, space_query_scalar, space_raw_query,
-    space_raw_query_as, space_raw_query_scalar, space_semaphore, verify_runtime_role,
-    verify_schema_versions,
+    SPACE_TABLES, space_query, space_query_scalar, space_raw_query, space_raw_query_as,
+    space_raw_query_scalar, space_semaphore, verify_runtime_role, verify_schema_versions,
 };
 use crate::projection::{
     CompactionRow, FileRow, MARKER_KEYS, MessageRow, PageRow, ProjectionMetadata, RunRow, RunScope,
@@ -190,12 +188,11 @@ impl PostgresStore {
         verify_schema_versions(&pool)
             .await
             .map_err(|error| StoreError::Corrupt(error.to_string()))?;
-        // Projection manifest 4 is this build's writer contract and needs only
-        // the expanded schema 38 tables that admission verified above. The v38
-        // contract phase stays deferred to the Phase 1B snapshot retirement and
-        // is unrelated to startup. An N-1 writer that meets manifest 4 refuses
-        // its own append and rebuilds from seq0 rather than writing over the
-        // cursor log.
+        // The current projection manifest is this build's writer contract and
+        // needs only the expanded schema 38 tables that admission verified
+        // above. The v38 contract phase is separate and does not gate startup.
+        // An N-1 writer that meets a newer manifest refuses its own append and
+        // rebuilds from seq0 rather than writing over newer projection tables.
         let node = if let Some(node) = node {
             node
         } else {
@@ -1286,12 +1283,8 @@ impl PostgresStore {
         Ok((state, last))
     }
 
-    /// Restores a cold snapshot or replays a best-effort consistent snapshot.
+    /// Replays every committed event in sequence order into `projection`.
     pub async fn replay(&self, projection: &mut dyn Projection) -> Result<Seq, StoreError> {
-        let (state, seq) = read_projection_with_cursor(&self.pool, self.space_id).await?;
-        if projection.restore_snapshot(&state).is_ok() {
-            return Ok(seq);
-        }
         let mut cursor = Seq::ZERO;
         loop {
             let page = self.events_from(cursor, PAGE_SIZE).await?;
@@ -1774,29 +1767,6 @@ impl PostgresStore {
         self.close_without_checkpoint_locked().await
     }
 
-    /// Writes a legacy CBOR snapshot for read-fallback compatibility tests.
-    #[cfg(test)]
-    pub(crate) async fn write_snapshot(
-        &self,
-        state: &State,
-        seq: Seq,
-        next_wakeup_at: Option<Timestamp>,
-    ) -> Result<(), StoreError> {
-        if self.closed.load(Ordering::SeqCst) {
-            return Ok(());
-        }
-        let _write = self.write_lock.lock().await;
-        let _permit = self.semaphore.clone().acquire_owned().await.unwrap();
-        if self.closed.load(Ordering::SeqCst) {
-            return Ok(());
-        }
-        let (mut transaction, _) = self.begin_write().await?;
-        write_snapshot(&mut transaction, self.space_id, seq, state).await?;
-        cluster::write_next_wakeup(&mut transaction, self.space_id, next_wakeup_at).await?;
-        transaction.commit().await?;
-        Ok(())
-    }
-
     async fn close_without_checkpoint_locked(&self) -> Result<(), StoreError> {
         if self.closed.load(Ordering::SeqCst) {
             return Ok(());
@@ -1874,41 +1844,8 @@ async fn initialize_metadata(
     Ok(scope)
 }
 
-fn restore_snapshot(row: Option<PgRow>) -> Result<(State, Seq), StoreError> {
-    let mut state = State::default();
-    let mut cursor = Seq::ZERO;
-    if let Some(row) = row {
-        let schema_version: i64 = row.try_get("schema_version")?;
-        let format_version: i32 = row.try_get("state_format_version")?;
-        let seq: i64 = row.try_get("seq")?;
-        let blob: Vec<u8> = row.try_get("state_blob")?;
-        if schema_version <= crate::schema::build_schema_version()
-            && format_version == STATE_FORMAT_VERSION
-        {
-            match snapshot::decode(&blob) {
-                Ok(decoded) => {
-                    state = decoded;
-                    cursor = Seq::from_i64(seq).ok_or_else(|| corrupt("snapshot cursor"))?;
-                }
-                Err(reason) => {
-                    tracing::warn!(target: "neha::startup", reason, "discarding an incompatible Space snapshot");
-                }
-            }
-        } else {
-            tracing::warn!(
-                target: "neha::startup",
-                schema_version,
-                format_version,
-                "discarding an incompatible Space snapshot"
-            );
-        }
-    }
-    Ok((state, cursor))
-}
-
 /// Loads a leased Space projection with startup's strict physical-continuity
-/// proof. Cold readers use `read_projection` and its single best-effort
-/// snapshot instead.
+/// proof by replaying committed events from sequence zero.
 #[cfg(test)]
 pub(crate) async fn load_projection(
     pool: &PgPool,
@@ -1939,16 +1876,8 @@ pub(crate) async fn load_projection(
             last.as_i64()
         )));
     }
-    let row = space_query(
-        space_id,
-        "SELECT schema_version, state_format_version, seq, state_blob FROM space_snapshots",
-    )
-    .fetch_optional(pool)
-    .await?;
-    let (mut state, mut cursor) = restore_snapshot(row)?;
-    if cursor > last {
-        return Err(corrupt("snapshot cursor is ahead of last_seq"));
-    }
+    let mut state = State::default();
+    let mut cursor = Seq::ZERO;
     while cursor < last {
         let page = read_raw_events(pool, space_id, cursor, PAGE_SIZE).await?;
         if page.next <= cursor {
@@ -1981,13 +1910,8 @@ pub(crate) async fn read_projection_with_cursor(
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
         .execute(&mut *transaction)
         .await?;
-    let row = space_query(
-        space_id,
-        "SELECT schema_version, state_format_version, seq, state_blob FROM space_snapshots",
-    )
-    .fetch_optional(&mut *transaction)
-    .await?;
-    let (mut state, mut cursor) = restore_snapshot(row)?;
+    let mut state = State::default();
+    let mut cursor = Seq::ZERO;
     loop {
         let page = read_events_from(&mut transaction, space_id, cursor, PAGE_SIZE).await?;
         for event in &page.events {
@@ -2050,6 +1974,18 @@ pub(crate) async fn purge(pool: &PgPool, space_id: Id) -> Result<(), StoreError>
             .execute(&mut *transaction)
             .await?;
     }
+    // Clear any legacy transitional snapshot row in `current_schema()` if
+    // purging during an expanded rollout before `--contract` drops
+    // `space_snapshots`.
+    if crate::postgres::table_exists(&mut transaction, "space_snapshots")
+        .await
+        .map_err(|error| StoreError::Corrupt(error.to_string()))?
+    {
+        space_raw_query(space_id, "DELETE FROM space_snapshots WHERE space_id = $1")
+            .bind(*space_id.as_uuid())
+            .execute(&mut *transaction)
+            .await?;
+    }
     transaction.commit().await?;
     Ok(())
 }
@@ -2060,37 +1996,6 @@ fn purge_tables() -> impl Iterator<Item = &'static str> {
         .iter()
         .copied()
         .filter(|table| *table != "space_leases")
-}
-
-#[cfg(test)]
-async fn write_snapshot(
-    transaction: &mut PgConnection,
-    space_id: Id,
-    seq: Seq,
-    state: &State,
-) -> Result<(), StoreError> {
-    let blob = snapshot::encode(state).map_err(StoreError::Corrupt)?;
-    // During an expand rollout the physical baseline stays at N-1. Binding the
-    // snapshot to that value keeps a real N-1 binary able to read it after a
-    // rollback, while a fresh N baseline still writes N.
-    let schema_version: i64 = sqlx::query_scalar("SELECT version FROM neha_schema")
-        .fetch_one(&mut *transaction)
-        .await?;
-    space_query(
-        space_id,
-        "INSERT INTO space_snapshots (schema_version, state_format_version, seq, state_blob) \
-         VALUES (?, ?, ?, ?) \
-         ON CONFLICT(space_id) DO UPDATE SET schema_version = excluded.schema_version, \
-         state_format_version = excluded.state_format_version, seq = excluded.seq, \
-         state_blob = excluded.state_blob",
-    )
-    .bind(schema_version)
-    .bind(STATE_FORMAT_VERSION)
-    .bind(seq.as_i64())
-    .bind(blob)
-    .execute(transaction)
-    .await?;
-    Ok(())
 }
 
 async fn insert_event(
@@ -6631,16 +6536,6 @@ impl RecordBackend for PostgresStore {
         Box::pin(self.close_projected(seq, next_wakeup_at))
     }
 
-    #[cfg(test)]
-    fn write_snapshot<'a>(
-        &'a self,
-        state: &'a State,
-        seq: Seq,
-        next_wakeup_at: Option<Timestamp>,
-    ) -> BoxFuture<'a, Result<(), StoreError>> {
-        Box::pin(self.write_snapshot(state, seq, next_wakeup_at))
-    }
-
     #[cfg(feature = "test-support")]
     fn release(&self) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(self.lease.release())
@@ -7326,21 +7221,6 @@ mod tests {
         .expect("writers did not reach the write lock");
     }
 
-    async fn full_replay(store: &PostgresStore) -> State {
-        let mut state = State::default();
-        let mut cursor = Seq::ZERO;
-        loop {
-            let page = store.events_from(cursor, 256).await.unwrap();
-            for event in &page.events {
-                state.apply(event).unwrap();
-            }
-            if page.next <= cursor {
-                return state;
-            }
-            cursor = page.next;
-        }
-    }
-
     #[tokio::test]
     async fn event_reads_wait_for_the_space_fairness_permit() {
         let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
@@ -7537,39 +7417,21 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn passivation_writes_one_snapshot_and_releases_the_lease() {
+    async fn passivation_verifies_projection_marker_and_releases_the_lease() {
         let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
             eprintln!("skipping PostgreSQL passivation test: NEHA_TEST_DATABASE_URL is not set");
             return;
         };
-        let (pool, schema) = test_pool(&url).await.unwrap();
-        let admin = crate::postgres::test_admin_pool(&url, &schema)
-            .await
-            .unwrap();
-        sqlx::query(
-            "CREATE TABLE snapshot_write_count (space_id UUID PRIMARY KEY, writes BIGINT NOT NULL)",
-        )
-        .execute(&admin)
-        .await
-        .unwrap();
-        sqlx::query(
-            "CREATE OR REPLACE FUNCTION count_snapshot_write() RETURNS TRIGGER LANGUAGE plpgsql SECURITY DEFINER AS $$ \
-             BEGIN \
-               INSERT INTO snapshot_write_count (space_id, writes) VALUES (NEW.space_id, 1) \
-               ON CONFLICT (space_id) DO UPDATE SET writes = snapshot_write_count.writes + 1; \
-               RETURN NEW; \
-             END $$",
-        )
-        .execute(&admin)
-        .await
-        .unwrap();
-        sqlx::query(
-            "CREATE TRIGGER count_snapshot_write AFTER INSERT OR UPDATE ON space_snapshots \
-             FOR EACH ROW EXECUTE FUNCTION count_snapshot_write()",
-        )
-        .execute(&admin)
-        .await
-        .unwrap();
+        let (pool, _schema) = test_pool(&url).await.unwrap();
+        let has_snapshots: bool =
+            sqlx::query_scalar("SELECT to_regclass('space_snapshots') IS NOT NULL")
+                .fetch_one(&*pool)
+                .await
+                .unwrap();
+        assert!(
+            !has_snapshots,
+            "fresh schema 38 baseline must not create retired space_snapshots"
+        );
 
         let space = Id::new();
         let record = Arc::new(
@@ -7595,23 +7457,11 @@ mod tests {
             .unwrap();
         store.prepare_passivation().await.unwrap();
 
-        let writes: i64 = sqlx::query_scalar(
-            "SELECT COALESCE(SUM(writes), 0)::BIGINT FROM snapshot_write_count WHERE space_id = $1",
-        )
-        .bind(space.as_uuid())
-        .fetch_one(&admin)
-        .await
-        .unwrap();
-        assert_eq!(
-            writes, 0,
-            "O(1) passivation must not serialize any CBOR snapshot"
-        );
         let lease = crate::postgres::cluster::lease_for_test(&pool, space)
             .await
             .unwrap()
             .unwrap();
         assert!(lease.0.is_none(), "passivation releases the writer lease");
-        admin.close().await;
     }
 
     #[tokio::test]
@@ -7927,382 +7777,6 @@ mod tests {
                 "{kind:?} must refresh the wakeup index"
             );
         }
-    }
-
-    #[tokio::test]
-    async fn snapshots_bind_the_physical_schema_version_during_expand() {
-        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
-            eprintln!(
-                "skipping PostgreSQL snapshot version test: NEHA_TEST_DATABASE_URL is not set"
-            );
-            return;
-        };
-        let (pool, _schema) = test_pool(&url).await.unwrap();
-        let space = Id::new();
-        let user = Id::new();
-        let mut state = State::default();
-        state.users.insert(
-            user,
-            crate::state::UserView {
-                id: user,
-                display_name: "Ada".to_owned(),
-                role: neha::role::Role::Owner,
-                authenticator: false,
-            },
-        );
-
-        let mut transaction = (*pool).clone().begin().await.unwrap();
-        write_snapshot(&mut transaction, space, Seq::ZERO, &state)
-            .await
-            .unwrap();
-        transaction.commit().await.unwrap();
-        let fresh: i64 = space_query_scalar(space, "SELECT schema_version FROM space_snapshots")
-            .fetch_one(&*pool)
-            .await
-            .unwrap();
-        assert_eq!(fresh, SCHEMA_VERSION);
-
-        // The expanded physical baseline is N-1. The snapshot write must read
-        // it from this same transaction rather than from the build constant.
-        let mut transaction = (*pool).clone().begin().await.unwrap();
-        crate::postgres::pg_query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
-            .bind(SCHEMA_VERSION - 1)
-            .execute(&mut *transaction)
-            .await
-            .unwrap();
-        write_snapshot(&mut transaction, space, Seq::ZERO, &state)
-            .await
-            .unwrap();
-        transaction.commit().await.unwrap();
-        let expanded: i64 = space_query_scalar(space, "SELECT schema_version FROM space_snapshots")
-            .fetch_one(&*pool)
-            .await
-            .unwrap();
-        assert_eq!(expanded, SCHEMA_VERSION - 1);
-        space_raw_query(
-            space,
-            "INSERT INTO space_cursors (space_id, last_seq) VALUES ($1, 0) \
-             ON CONFLICT(space_id) DO UPDATE SET last_seq = 0",
-        )
-        .bind(*space.as_uuid())
-        .execute(&*pool)
-        .await
-        .unwrap();
-        let (loaded, cursor) = load_projection(&pool, space).await.unwrap();
-        assert_eq!(
-            loaded, state,
-            "N accepts the N-1 snapshot written during expand"
-        );
-        assert_eq!(cursor, Seq::ZERO);
-    }
-
-    #[tokio::test]
-    async fn snapshots_match_full_replay_and_incompatible_ones_fall_back() {
-        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
-            eprintln!("skipping PostgreSQL snapshot test: NEHA_TEST_DATABASE_URL is not set");
-            return;
-        };
-        let (pool, _schema) = test_pool(&url).await.unwrap();
-        let space = Id::new();
-        let store = PostgresStore::open((*pool).clone(), space).await.unwrap();
-        let user = Id::new();
-        store
-            .append(AppendRequest::new(
-                Id::new(),
-                "snapshot:owner",
-                vec![EventDraft::new(
-                    EventKind::UserJoined,
-                    Author::User(user),
-                    json!({"display_name": "Ada", "is_admin": true}),
-                )],
-            ))
-            .await
-            .unwrap();
-        for _ in 0..5 {
-            let events = (0..1_000).map(|_| event()).collect::<Vec<_>>();
-            store
-                .append(AppendRequest::new(Id::new(), "snapshot:events", events))
-                .await
-                .unwrap();
-        }
-        let expected_state = full_replay(&store).await;
-        let expected = serde_json::to_value(&expected_state).unwrap();
-        let mut transaction = (*pool).clone().begin().await.unwrap();
-        write_snapshot(
-            &mut transaction,
-            space,
-            Seq::from_i64(5_001).unwrap(),
-            &expected_state,
-        )
-        .await
-        .unwrap();
-        transaction.commit().await.unwrap();
-        store.close().await.unwrap();
-
-        let restored = PostgresStore::open((*pool).clone(), space).await.unwrap();
-        let mut state = State::default();
-        assert_eq!(
-            restored.replay(&mut state).await.unwrap(),
-            Seq::from_i64(5_001).unwrap()
-        );
-        assert_eq!(serde_json::to_value(&state).unwrap(), expected);
-        restored.close().await.unwrap();
-
-        space_query(space, "UPDATE space_snapshots SET state_format_version = ?")
-            .bind(999)
-            .execute(&*pool)
-            .await
-            .unwrap();
-        let fallback = PostgresStore::open((*pool).clone(), space).await.unwrap();
-        let mut state = State::default();
-        fallback.replay(&mut state).await.unwrap();
-        assert_eq!(serde_json::to_value(&state).unwrap(), expected);
-        fallback.close().await.unwrap();
-    }
-
-    #[tokio::test]
-    async fn loading_an_old_snapshot_prunes_finished_replay_state() {
-        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
-            eprintln!("skipping PostgreSQL snapshot prune test: NEHA_TEST_DATABASE_URL is not set");
-            return;
-        };
-        let (pool, _schema) = test_pool(&url).await.unwrap();
-        let space = Id::new();
-        let store = PostgresStore::open((*pool).clone(), space).await.unwrap();
-        let bot = Id::new();
-        let user = Id::new();
-        let run = Id::new();
-        let reply_message = Id::new();
-        let usage = neha::usage::Usage {
-            uncached_input: 10,
-            cache_read: 2,
-            cache_write: 1,
-            output: 3,
-            reasoning: 4,
-        };
-        store
-            .append(AppendRequest::new(
-                Id::new(),
-                "snapshot:stale-finished-run",
-                vec![
-                    EventDraft::new(
-                        EventKind::RunStarted,
-                        Author::Bot(bot),
-                        json!({
-                            "run": run,
-                            "chat": Id::new(),
-                            "bot": bot,
-                            "command": Id::new(),
-                            "message": Id::new(),
-                        }),
-                    )
-                    .acting(user),
-                    EventDraft::new(
-                        EventKind::RunReply,
-                        Author::Bot(bot),
-                        json!({
-                            "run": run,
-                            "step": 1,
-                            "content": "done",
-                            "calls": [],
-                            "usage": usage,
-                        }),
-                    )
-                    .acting(user),
-                    EventDraft::new(
-                        EventKind::RunFinished,
-                        Author::Bot(bot),
-                        json!({
-                            "run": run,
-                            "status": "succeeded",
-                            "reply": reply_message,
-                            "usage": usage,
-                        }),
-                    )
-                    .acting(user),
-                ],
-            ))
-            .await
-            .unwrap();
-        let expected = full_replay(&store).await;
-
-        // Simulate a snapshot written before finished Runs released these
-        // recovery inputs. The format stays compatible and must be pruned on
-        // load rather than invalidated cluster-wide.
-        let mut snapshot_state = expected.clone();
-        snapshot_state.replies.insert(
-            run,
-            vec![neha::record::RunReply {
-                consumed_deliveries: Vec::new(),
-                run,
-                step: 1,
-                consumed_steers: Vec::new(),
-                content: Some("done".to_owned()),
-                calls: Vec::new(),
-                usage: Some(usage),
-                decision: None,
-            }],
-        );
-        snapshot_state.run_steers.insert(run, vec![Id::new()]);
-        snapshot_state
-            .vault_answers
-            .insert((run, 1, "vault-call".to_owned()), "vault answer".to_owned());
-        snapshot_state.memory_answers.insert(
-            (run, 1, "memory-call".to_owned()),
-            "memory answer".to_owned(),
-        );
-        let mut transaction = (*pool).clone().begin().await.unwrap();
-        write_snapshot(
-            &mut transaction,
-            space,
-            Seq::from_i64(3).unwrap(),
-            &snapshot_state,
-        )
-        .await
-        .unwrap();
-        transaction.commit().await.unwrap();
-        store.close().await.unwrap();
-
-        let (loaded, cursor) = load_projection(&pool, space).await.unwrap();
-        assert_eq!(cursor, Seq::from_i64(3).unwrap());
-        assert!(!loaded.replies.contains_key(&run));
-        assert!(!loaded.run_steers.contains_key(&run));
-        assert!(loaded.vault_answers.is_empty());
-        assert!(loaded.memory_answers.is_empty());
-        assert_eq!(loaded.runs[&run].status, crate::state::RunStatus::Succeeded);
-        assert_eq!(loaded.runs[&run].reply, Some(reply_message));
-        assert_eq!(loaded.runs[&run].usage, Some(usage));
-        assert_eq!(loaded, expected, "snapshot pruning agrees with full replay");
-
-        // The snapshot row still holds the old shape. Append a tail event and
-        // load again so the snapshot-plus-tail path is covered too.
-        let restored = PostgresStore::open((*pool).clone(), space).await.unwrap();
-        restored
-            .append(AppendRequest::new(
-                Id::new(),
-                "snapshot:stale-tail",
-                vec![event()],
-            ))
-            .await
-            .unwrap();
-        let (tail_loaded, tail_cursor) = load_projection(&pool, space).await.unwrap();
-        assert_eq!(tail_cursor, Seq::from_i64(4).unwrap());
-        assert_eq!(tail_loaded, expected);
-        restored.close().await.unwrap();
-    }
-
-    #[tokio::test]
-    async fn a_snapshot_keeps_event_derived_runtime_fields_across_a_tail() {
-        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
-            eprintln!(
-                "skipping PostgreSQL snapshot runtime test: NEHA_TEST_DATABASE_URL is not set"
-            );
-            return;
-        };
-        let (pool, _schema) = test_pool(&url).await.unwrap();
-        let space = Id::new();
-        let store = PostgresStore::open((*pool).clone(), space).await.unwrap();
-        let user = Id::new();
-        let run = Id::new();
-        let work = Id::new();
-        store
-            .append(AppendRequest::new(
-                Id::new(),
-                "snapshot:runtime-owner",
-                vec![EventDraft::new(
-                    EventKind::UserJoined,
-                    Author::User(user),
-                    json!({"display_name": "Ada", "is_admin": true}),
-                )],
-            ))
-            .await
-            .unwrap();
-        let mut snapshot_state = full_replay(&store).await;
-        snapshot_state.resume_notes.insert(run, "resume".to_owned());
-        snapshot_state.recovered_runs.insert(run);
-        snapshot_state.final_recovered_runs.insert(user);
-        snapshot_state.standing_work.insert(
-            work,
-            crate::state::StandingWorkView {
-                work,
-                bot: user,
-                conversation: user,
-                creator: user,
-                name: "watch".to_owned(),
-                trigger: neha::record::StandingTrigger::Watch(neha::record::StandingWatch {
-                    command: "true".to_owned(),
-                    every_seconds: 900,
-                }),
-                prompt: "check".to_owned(),
-                time_zone: "UTC".to_owned(),
-                paused: false,
-                done: false,
-                next_due: None,
-                failures: 2,
-                seq: Seq::from_i64(1).unwrap(),
-                trigger_generation: 9,
-                last_failed_run: Some(run),
-                fingerprint: Some("f".repeat(64)),
-            },
-        );
-        let mut transaction = (*pool).clone().begin().await.unwrap();
-        write_snapshot(
-            &mut transaction,
-            space,
-            Seq::from_i64(1).unwrap(),
-            &snapshot_state,
-        )
-        .await
-        .unwrap();
-        transaction.commit().await.unwrap();
-        store.close().await.unwrap();
-
-        let restored = PostgresStore::open((*pool).clone(), space).await.unwrap();
-        restored
-            .append(AppendRequest::new(
-                Id::new(),
-                "snapshot:runtime-tail",
-                vec![event()],
-            ))
-            .await
-            .unwrap();
-        let mut state = State::default();
-        assert_eq!(
-            restored.replay(&mut state).await.unwrap(),
-            Seq::from_i64(2).unwrap()
-        );
-        assert_eq!(state.resume_notes.get(&run), Some(&"resume".to_owned()));
-        assert!(state.recovered_runs.contains(&run));
-        assert!(state.final_recovered_runs.contains(&user));
-        let standing = state.standing_work.get(&work).unwrap();
-        assert_eq!(standing.trigger_generation, 9);
-        assert_eq!(standing.last_failed_run, Some(run));
-        assert_eq!(standing.fingerprint, Some("f".repeat(64)));
-        restored.close().await.unwrap();
-
-        let cold = PostgresStore::open((*pool).clone(), space).await.unwrap();
-        let mut cold_state = State::default();
-        assert_eq!(
-            cold.replay(&mut cold_state).await.unwrap(),
-            Seq::from_i64(2).unwrap()
-        );
-        assert_eq!(cold_state.resume_note(run), Some("resume"));
-        let mut runtime = crate::state::runtime::RuntimeEphemeralState::default();
-        assert_eq!(
-            runtime.take_resume_note(&cold_state, run),
-            Some("resume".to_owned())
-        );
-        assert_eq!(cold_state.resume_note(run), Some("resume"));
-        assert!(cold_state.recovered_runs.contains(&run));
-        assert_eq!(
-            cold_state
-                .standing_work
-                .get(&work)
-                .unwrap()
-                .trigger_generation,
-            9
-        );
-        cold.close().await.unwrap();
     }
 
     #[tokio::test]
@@ -8901,6 +8375,20 @@ mod tests {
             .await
             .unwrap();
 
+        // Build and certify the projections once so subsequent opens measure
+        // the steady-state entities-only cold-start path.
+        let certify_record: Arc<dyn RecordBackend> =
+            Arc::new(PostgresStore::open((*pool).clone(), space).await.unwrap());
+        let certify_store = Arc::new(Store::from_backend(certify_record, None));
+        let certify_started = std::time::Instant::now();
+        let certified = crate::store::ProjectedStore::open(Arc::clone(&certify_store))
+            .await
+            .unwrap();
+        let rebuild_elapsed = certify_started.elapsed();
+        certified.prepare_passivation().await.unwrap();
+        drop(certified);
+        drop(certify_store);
+
         let expected_master_key =
             open_master_key(&[0x42_u8; 32], &scope, &sealed_master_key).unwrap();
         let mut unseal_samples = Vec::new();
@@ -8913,6 +8401,21 @@ mod tests {
 
         let mut samples = Vec::new();
         let mut secrets_samples = Vec::new();
+        let mut passivation_samples = Vec::new();
+        let mut hot_message_counts = Vec::new();
+        let read_rss_kib = || -> u64 {
+            std::fs::read_to_string("/proc/self/status")
+                .ok()
+                .and_then(|status| {
+                    status
+                        .lines()
+                        .find_map(|line| line.strip_prefix("VmRSS:"))
+                        .and_then(|val| val.split_whitespace().next())
+                        .and_then(|val| val.parse().ok())
+                })
+                .unwrap_or(0)
+        };
+        let mut rss_after_open_kib = Vec::new();
         for _ in 0..5 {
             let started = std::time::Instant::now();
             let record: Arc<dyn RecordBackend> =
@@ -8924,15 +8427,18 @@ mod tests {
                     .await
                     .unwrap();
             secrets_samples.push(secrets_started.elapsed());
-            let mut state = State::default();
-            reopened.replay(&mut state).await.unwrap();
-            samples.push(started.elapsed());
-            drop(secrets);
-            Arc::try_unwrap(reopened)
-                .unwrap_or_else(|_| panic!("the benchmark still holds its reopened Store"))
-                .close()
+            let projected = crate::store::ProjectedStore::open(Arc::clone(&reopened))
                 .await
                 .unwrap();
+            samples.push(started.elapsed());
+            hot_message_counts.push(projected.shared_state().read().unwrap().messages.len());
+            rss_after_open_kib.push(read_rss_kib());
+            let passivate_started = std::time::Instant::now();
+            projected.prepare_passivation().await.unwrap();
+            passivation_samples.push(passivate_started.elapsed());
+            drop(projected);
+            drop(secrets);
+            drop(reopened);
         }
 
         let record: Arc<dyn RecordBackend> =
@@ -8961,6 +8467,7 @@ mod tests {
             .close()
             .await
             .unwrap();
+        eprintln!("PostgreSQL 100k-event first-open projection rebuild: {rebuild_elapsed:?}");
         eprintln!(
             "PostgreSQL 100k-event full replay after KEK load: {:?}",
             replay_started.elapsed()
@@ -8968,6 +8475,8 @@ mod tests {
         unseal_samples.sort();
         secrets_samples.sort();
         samples.sort();
+        passivation_samples.sort();
+        rss_after_open_kib.sort();
         eprintln!(
             "PostgreSQL 100k-event KEK unseal samples: {unseal_samples:?}; median: {:?}",
             unseal_samples[2]
@@ -8977,8 +8486,16 @@ mod tests {
             secrets_samples[2]
         );
         eprintln!(
-            "PostgreSQL 100k-event cold-start samples: {samples:?}; median: {:?}",
+            "PostgreSQL 100k-event entities-only cold-start samples: {samples:?}; median: {:?}",
             samples[2]
+        );
+        eprintln!(
+            "PostgreSQL 100k-event O(1) passivation samples: {passivation_samples:?}; median: {:?}",
+            passivation_samples[2]
+        );
+        eprintln!(
+            "PostgreSQL 100k-event hot message counts: {hot_message_counts:?}; VmRSS median: {:.1} MiB",
+            rss_after_open_kib[2] as f64 / 1024.0
         );
     }
 

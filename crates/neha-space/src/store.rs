@@ -44,13 +44,6 @@ pub use read::ThreadSnapshot;
 pub trait Projection: Send {
     /// Applies one event, or reports why it does not fit.
     fn apply(&mut self, event: &Event) -> Result<(), String>;
-
-    /// Restores a backend snapshot when this projection supports it.
-    ///
-    /// Backends without snapshots keep the default and replay every event.
-    fn restore_snapshot(&mut self, _state: &crate::state::State) -> Result<(), String> {
-        Err("this projection does not accept a snapshot".to_owned())
-    }
 }
 
 /// A request to append the events of one command.
@@ -918,16 +911,6 @@ pub(crate) trait RecordBackend: ReadBackend + Send + Sync {
         _next_wakeup_at: Option<neha::time::Timestamp>,
     ) -> BoxFuture<'a, Result<(), StoreError>> {
         Box::pin(self.close())
-    }
-    /// Writes a legacy CBOR snapshot for read-fallback compatibility tests.
-    #[cfg(test)]
-    fn write_snapshot<'a>(
-        &'a self,
-        _state: &'a State,
-        _seq: Seq,
-        _next_wakeup_at: Option<neha::time::Timestamp>,
-    ) -> BoxFuture<'a, Result<(), StoreError>> {
-        Box::pin(async { Ok(()) })
     }
     /// Releases the writer lease without deleting its monotonic row.
     #[cfg(feature = "test-support")]
@@ -1819,19 +1802,6 @@ impl Store {
         next_wakeup_at: Option<neha::time::Timestamp>,
     ) -> Result<(), StoreError> {
         self.backend.close_projected(seq, next_wakeup_at).await
-    }
-
-    /// Writes a legacy CBOR snapshot for read-fallback compatibility tests.
-    #[cfg(test)]
-    pub(crate) async fn write_snapshot(
-        &self,
-        state: &State,
-        seq: Seq,
-        next_wakeup_at: Option<neha::time::Timestamp>,
-    ) -> Result<(), StoreError> {
-        self.backend
-            .write_snapshot(state, seq, next_wakeup_at)
-            .await
     }
 
     /// Persists one immutable usage billing row idempotently.

@@ -992,26 +992,26 @@ mod tests {
         let first = file(Id::new(), chat, 1, "first");
         let second = file(Id::new(), chat, 2, "second");
         let files = HistoryCollection::from_complete([first.clone(), second.clone()]);
-        let encoded = serde_cbor_2::to_vec(&files).unwrap();
-        let legacy = serde_cbor_2::to_vec(&vec![first.clone(), second.clone()]).unwrap();
+        let encoded = serde_json::to_vec(&files).unwrap();
+        let legacy = serde_json::to_vec(&vec![first.clone(), second.clone()]).unwrap();
         assert_eq!(encoded, legacy);
 
-        let decoded: HistoryCollection<FileView> = serde_cbor_2::from_slice(&legacy).unwrap();
+        let decoded: HistoryCollection<FileView> = serde_json::from_slice(&legacy).unwrap();
         assert_eq!(decoded, files);
         assert_eq!(decoded.get(chat, first.id), Some(&first));
 
         let last = file(first.id, chat, 3, "last");
         let duplicate =
-            serde_cbor_2::to_vec(&vec![first.clone(), last.clone(), second.clone()]).unwrap();
-        let decoded: HistoryCollection<FileView> = serde_cbor_2::from_slice(&duplicate).unwrap();
+            serde_json::to_vec(&vec![first.clone(), last.clone(), second.clone()]).unwrap();
+        let decoded: HistoryCollection<FileView> = serde_json::from_slice(&duplicate).unwrap();
         assert_eq!(decoded.len(), 2);
         assert_eq!(decoded.get(chat, first.id), Some(&last));
         assert_eq!(ids(&decoded), vec![second.id, first.id]);
 
         let foreign_chat = Id::new();
         let foreign = file(first.id, foreign_chat, 4, "foreign");
-        let legacy = serde_cbor_2::to_vec(&vec![first.clone(), foreign.clone()]).unwrap();
-        let decoded: HistoryCollection<FileView> = serde_cbor_2::from_slice(&legacy).unwrap();
+        let legacy = serde_json::to_vec(&vec![first.clone(), foreign.clone()]).unwrap();
+        let decoded: HistoryCollection<FileView> = serde_json::from_slice(&legacy).unwrap();
         assert_eq!(decoded.len(), 2);
         assert_eq!(decoded.get(chat, first.id), Some(&first));
         assert_eq!(decoded.get(foreign_chat, first.id), Some(&foreign));
@@ -1019,6 +1019,6 @@ mod tests {
         let mut partial = HistoryCollection::preloaded([first], HashSet::new());
         assert_eq!(partial.try_iter().err(), Some(HistoryError::Incomplete));
         assert_eq!(partial.retain(|_| true), Err(HistoryError::Incomplete));
-        assert!(serde_cbor_2::to_vec(&partial).is_err());
+        assert!(serde_json::to_vec(&partial).is_err());
     }
 }

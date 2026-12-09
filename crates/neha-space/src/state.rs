@@ -2238,6 +2238,7 @@ impl State {
     }
 
     /// Rebuilds the derived Page authorization index from Page records.
+    #[cfg(any(test, feature = "postgres"))]
     pub(crate) fn rebuild_page_acls(&mut self) {
         self.page_acls = self
             .pages
@@ -2483,12 +2484,6 @@ pub(crate) fn app_context_prompt(entries: &[neha::record::AppContextEntry]) -> S
 }
 
 impl Projection for State {
-    fn restore_snapshot(&mut self, state: &State) -> Result<(), String> {
-        *self = state.clone();
-        self.rebuild_page_acls();
-        Ok(())
-    }
-
     fn apply(&mut self, event: &Event) -> Result<(), String> {
         apply_event::<State>(self, event)
     }

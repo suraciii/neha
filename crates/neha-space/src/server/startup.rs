@@ -2402,8 +2402,8 @@ mod projected_store_tests {
             }))
             .unwrap(),
         );
-        let snapshot = serde_cbor_2::to_vec(&state).unwrap();
-        let decoded: SpaceState = serde_cbor_2::from_slice(&snapshot).unwrap();
+        let encoded = serde_json::to_vec(&state).unwrap();
+        let decoded: SpaceState = serde_json::from_slice(&encoded).unwrap();
 
         let workspaces = migrate_legacy_hosted_workspaces(&home, &decoded, false, None).unwrap();
 

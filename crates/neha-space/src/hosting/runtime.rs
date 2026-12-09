@@ -1976,17 +1976,6 @@ mod tests {
             );
             if passivate {
                 hosting.unload_runtime(space, true, true).await.unwrap();
-                let snapshots: i64 = crate::postgres::space_query_scalar(
-                    space,
-                    "SELECT COUNT(*) FROM space_snapshots",
-                )
-                .fetch_one(&*pool)
-                .await
-                .unwrap();
-                assert_eq!(
-                    snapshots, 0,
-                    "O(1) passivation must not write a CBOR snapshot"
-                );
             } else {
                 hosting.drain_space(space).await;
             }

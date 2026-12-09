@@ -969,11 +969,6 @@ mod tests {
     }
 
     async fn break_history_before_marker(pool: &PgPool, space: Id) -> String {
-        space_raw_query(space, "DELETE FROM space_snapshots WHERE space_id = $1")
-            .bind(*space.as_uuid())
-            .execute(pool)
-            .await
-            .unwrap();
         let original: String = space_raw_query_scalar(
             space,
             "SELECT data FROM events WHERE space_id = $1 AND seq = 1",
