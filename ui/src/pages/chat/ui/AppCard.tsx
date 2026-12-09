@@ -10,6 +10,7 @@ import type {
 import { locale, t } from "@/shared/i18n";
 import { openShortcutLayer } from "@/shared/lib/shortcuts";
 import type { ResolvedTheme } from "@/shared/lib/theme";
+import Icon from "@/shared/ui/Icon";
 import { clearAppContext, setAppContext } from "../model/appContext";
 import {
   CARD_HOST_INFO,
@@ -205,6 +206,12 @@ function proxyNoticeOf(value: unknown): ProxyNotice | null {
 export default function AppCard(props: AppCardProps) {
   let container: HTMLDivElement | undefined;
   let frame: HTMLIFrameElement | undefined;
+  let expandButton: HTMLButtonElement | undefined;
+  let exitButton: HTMLButtonElement | undefined;
+  // Identifies this mounted Card instance so closing one pane (e.g. ThreadView)
+  // never clears model context written by a sibling mounted copy of the same
+  // Group root Message in the Stream.
+  const contextOwner = Symbol("app-card");
   // The observer that reports the room the Card's frame really has. It is
   // installed once the container exists, and it also watches the frame, whose
   // height changes when a confirmation or sign-in row is added above it.
@@ -456,14 +463,25 @@ export default function AppCard(props: AppCardProps) {
     publishHostContext(hostContext());
   }
 
+  // The reader asked to expand the Card from its inline host control.
+  function enterFullscreen() {
+    if (displayMode() === "fullscreen" || failed() || source() === null) return;
+    setDisplayMode("fullscreen");
+    queueMicrotask(() => exitButton?.focus());
+  }
+
   // The reader left fullscreen: the Card returns to its Message, and the app is
   // told the room it has there. The frame element never moves, so the app's
   // document and state survive the switch.
   function exitFullscreen() {
     if (displayMode() !== "fullscreen") return;
+    const active = document.activeElement;
+    const shouldRestore =
+      active === null || active === document.body || (container?.contains(active) ?? false);
     // The context effect sends the new mode and room once the flush lays the
     // frame out at its inline height again.
     setDisplayMode("inline");
+    if (shouldRestore) queueMicrotask(() => expandButton?.focus());
   }
 
   // Escape leaves fullscreen while fullscreen is the surface that covers the
@@ -616,8 +634,8 @@ export default function AppCard(props: AppCardProps) {
         }
         const text = cardModelContext(params);
         // The request replaces the previous context: an empty one clears it.
-        if (text === null) clearAppContext(props.conversation, props.message);
-        else setAppContext(props.conversation, props.message, text);
+        if (text === null) clearAppContext(props.conversation, props.message, contextOwner);
+        else setAppContext(props.conversation, props.message, text, contextOwner);
         answer(id, {});
         return;
       }
@@ -668,8 +686,10 @@ export default function AppCard(props: AppCardProps) {
           return;
         }
         // The app hears the mode the host took, then the same change reaches it
-        // as host context like any other.
-        setDisplayMode(mode);
+        // as host context like any other. Returning to inline routes through
+        // `exitFullscreen` so keyboard focus returns to the inline toggle.
+        if (mode === "inline") exitFullscreen();
+        else setDisplayMode("fullscreen");
         answer(id, { mode });
         return;
       }
@@ -736,7 +756,7 @@ export default function AppCard(props: AppCardProps) {
     revoked = true;
     documentGeneration += 1;
     // The document that held the state is gone with the relay.
-    clearAppContext(props.conversation, props.message);
+    clearAppContext(props.conversation, props.message, contextOwner);
     setProxyReady(false);
     setFailed(true);
     // A document that left what the host mounted cannot fill the viewport: the
@@ -887,7 +907,7 @@ export default function AppCard(props: AppCardProps) {
   onCleanup(() => {
     // A Card that leaves takes its Model context with it: a stale state must
     // not reach a later Message after the app that produced it is gone.
-    clearAppContext(props.conversation, props.message);
+    clearAppContext(props.conversation, props.message, contextOwner);
     if (teardownTimer !== 0) {
       window.clearTimeout(teardownTimer);
       teardownTimer = 0;
@@ -912,11 +932,32 @@ export default function AppCard(props: AppCardProps) {
       class={`app-card${displayMode() === "fullscreen" ? " app-card--fullscreen" : ""}`}
       ref={container}
     >
-      <Show when={displayMode() === "fullscreen"}>
+      <Show when={!failed() && source() !== null}>
         <div class="app-card__bar">
-          <button class="btn btn--quiet app-card__exit" type="button" onClick={exitFullscreen}>
-            {t("chat.card.fullscreen.exit")}
-          </button>
+          <Show
+            when={displayMode() === "fullscreen"}
+            fallback={
+              <button
+                ref={expandButton}
+                class="btn btn--quiet btn--compact app-card__expand"
+                type="button"
+                onClick={enterFullscreen}
+              >
+                <Icon name="expand" size="sm" />
+                {t("chat.card.fullscreen.enter")}
+              </button>
+            }
+          >
+            <button
+              ref={exitButton}
+              class="btn btn--quiet btn--compact app-card__exit"
+              type="button"
+              onClick={exitFullscreen}
+            >
+              <Icon name="collapse" size="sm" />
+              {t("chat.card.fullscreen.exit")}
+            </button>
+          </Show>
         </div>
       </Show>
       <Show when={!failed()}>

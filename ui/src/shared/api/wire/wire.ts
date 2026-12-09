@@ -871,6 +871,8 @@ export interface MessageRoute {
   mentions?: string[];
   allBots?: boolean;
   replyTo?: string | null;
+  // The Thread a Group reply belongs to (client-side scoping only, never sent).
+  thread?: string | null;
 }
 
 // What a send left behind. `sent` names a Message the Space took, `failed` one

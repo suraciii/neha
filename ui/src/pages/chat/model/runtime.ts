@@ -72,7 +72,7 @@ import { messageFor, providerWriteError } from "@/shared/lib/errors";
 import { clearCursor, readCursor, saveCursor } from "@/shared/lib/session";
 import { hasUsage, usageFrom } from "@/shared/lib/usage";
 import { type CustomProviderInput, customProviderArguments } from "@/shared/ui/ProviderConnectForm";
-import { appContextFor } from "./appContext";
+import { appContextFor, appContextKey } from "./appContext";
 import {
   approvalAudience,
   approvalConversation,
@@ -3940,10 +3940,20 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     if (!isGroup(chat) && !chatState.activeBot) return "failed";
     if (!text && !file) return "failed";
     const generation = runGeneration;
+    const replyTo = route?.replyTo ?? null;
+    const replied = replyTo ? chatState.messages.find((message) => message.id === replyTo) : null;
+    const threadId =
+      route?.thread ?? replied?.thread_id ?? replied?.id ?? (isGroup(chat) ? replyTo : null);
     // The open apps' latest state at the moment the reader sends. It is read
     // before the optimistic Message re-renders the stream, which may retire
     // a Card: its state belongs to this send, which the reader already made.
-    const appContext = appContextFor(chat.id);
+    // In a Group, each Thread is its own context boundary, so a new top-level
+    // Thread carries none and a reply reads only its own Thread's open apps.
+    const appContext = isGroup(chat)
+      ? threadId
+        ? appContextFor(appContextKey(chat.id, threadId))
+        : []
+      : appContextFor(appContextKey(chat.id));
 
     updateChat({ submitting: true });
     updateShell({ error: null });
@@ -3964,9 +3974,6 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       });
     }
 
-    const replyTo = route?.replyTo ?? null;
-    const replied = replyTo ? chatState.messages.find((message) => message.id === replyTo) : null;
-    const threadId = replied?.thread_id ?? replied?.id;
     const optimistic: Message = {
       id: `optimistic-${Date.now()}`,
       chat: chat.id,

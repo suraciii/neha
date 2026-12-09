@@ -2,13 +2,27 @@ import { fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_CARD_CSP, liveRetained, MAX_CARD_BYTES } from "@/pages/chat";
-import { appContextFor } from "@/pages/chat/model/appContext";
-import type { Card, FileSummary, Message } from "@/shared/api";
+import {
+  appContextFor,
+  appContextKey,
+  clearAppContext,
+  setAppContext,
+} from "@/pages/chat/model/appContext";
+import type { Card, FileSummary, Group, Message, ThreadSummary } from "@/shared/api";
 import { ProtocolError } from "@/shared/api";
 import { setLocale, t } from "@/shared/i18n";
 import { setTheme } from "@/shared/lib/theme";
 import { appCard, appFile, appHtml, serveFiles, space } from "@/test/fakeSpace";
-import { drain, element, openChat, record, useView, type View } from "@/test/view";
+import {
+  drain,
+  element,
+  openChat,
+  record,
+  rosterRow,
+  setViewWidth,
+  useView,
+  type View,
+} from "@/test/view";
 
 vi.mock("@/shared/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/shared/api")>()),
@@ -1632,5 +1646,274 @@ describe("App with an app Card", () => {
     await waitFor(() =>
       expect(view.container.querySelector("iframe.app-card__frame")).toBeTruthy(),
     );
+  });
+
+  it("expands the same frame fullscreen from the host control and restores focus on exit", async () => {
+    const view = await openCard();
+    const { frame, spy } = await mountedApp(view);
+    await handshake(frame, spy);
+
+    // Every mounted Card offers a quiet host-side expand control inline, even
+    // when the app itself draws no fullscreen button.
+    const expand = element<HTMLButtonElement>(view, ".app-card__expand");
+    expect(expand.textContent).toContain(t("chat.card.fullscreen.enter"));
+    expect(view.container.querySelector(".app-card__exit")).toBeNull();
+
+    expand.focus();
+    fireEvent.click(expand);
+    await waitFor(() => expect(view.container.querySelector(".app-card--fullscreen")).toBeTruthy());
+    expect(view.container.querySelector("iframe.app-card__frame")).toBe(frame);
+    expect(frame.isConnected).toBe(true);
+    expect(view.container.querySelector(".app-card__expand")).toBeNull();
+    const exit = element<HTMLButtonElement>(view, ".app-card__exit");
+    await waitFor(() => expect(document.activeElement).toBe(exit));
+    await waitFor(() =>
+      expect(
+        postsToApp(spy)
+          .filter((item) => item.method === "ui/notifications/host-context-changed")
+          .at(-1)?.params?.displayMode,
+      ).toBe("fullscreen"),
+    );
+
+    fireEvent.click(exit);
+    await waitFor(() => expect(view.container.querySelector(".app-card--fullscreen")).toBeNull());
+    expect(view.container.querySelector("iframe.app-card__frame")).toBe(frame);
+    expect(frame.style.height).toBe("320px");
+    await waitFor(() =>
+      expect(
+        postsToApp(spy)
+          .filter((item) => item.method === "ui/notifications/host-context-changed")
+          .at(-1)?.params?.displayMode,
+      ).toBe("inline"),
+    );
+    await waitFor(() =>
+      expect(document.activeElement).toBe(element<HTMLButtonElement>(view, ".app-card__expand")),
+    );
+
+    // Escape and an app-initiated return to inline both restore focus to the
+    // inline expand control without remounting the frame.
+    fireEvent.click(element<HTMLButtonElement>(view, ".app-card__expand"));
+    await waitFor(() => expect(view.container.querySelector(".app-card--fullscreen")).toBeTruthy());
+    fireEvent.keyDown(document, { key: "Escape" });
+    await waitFor(() => expect(view.container.querySelector(".app-card--fullscreen")).toBeNull());
+    await waitFor(() =>
+      expect(document.activeElement).toBe(element<HTMLButtonElement>(view, ".app-card__expand")),
+    );
+
+    fireEvent.click(element<HTMLButtonElement>(view, ".app-card__expand"));
+    await waitFor(() => expect(view.container.querySelector(".app-card--fullscreen")).toBeTruthy());
+    fromCard(frame, {
+      jsonrpc: "2.0",
+      id: 64,
+      method: "ui/request-display-mode",
+      params: { mode: "inline" },
+    });
+    await waitFor(() => expect(view.container.querySelector(".app-card--fullscreen")).toBeNull());
+    expect(view.container.querySelector("iframe.app-card__frame")).toBe(frame);
+    await waitFor(() =>
+      expect(document.activeElement).toBe(element<HTMLButtonElement>(view, ".app-card__expand")),
+    );
+  });
+
+  it("scopes a Group Thread app's model context to replies in that Thread, never new Group Threads", async () => {
+    setViewWidth(1440);
+    serveFiles();
+    const group: Group = {
+      id: "g1",
+      owner: "u1",
+      name: "Launch",
+      created: "2026-01-01T00:00:00.000Z",
+      members: [
+        { member: { kind: "user", id: "u1" }, role: "manage" },
+        {
+          member: { kind: "bot", id: "b1" },
+          added_by: "u1",
+          role: "post",
+          subscription: "mentions",
+        },
+      ],
+      status: "idle",
+      active_runs: [],
+    };
+    const root: Message = {
+      id: "t1",
+      chat: "g1",
+      author: { kind: "user", id: "u1" },
+      acting: null,
+      text: "Kickoff notes",
+      at: "2026-01-01T09:00:00.000Z",
+      seq: "10",
+      run: null,
+      runs: [],
+      mentions: [],
+      all_bots: false,
+      file: null,
+    };
+    const reply: Message = {
+      id: "r1",
+      chat: "g1",
+      author: { kind: "bot", id: "b1" },
+      acting: "u1",
+      text: "Here is the board.",
+      at: "2026-01-01T09:01:00.000Z",
+      seq: "11",
+      run: null,
+      runs: [],
+      mentions: [],
+      all_bots: false,
+      file: null,
+      thread_id: "t1",
+      reply_to: "t1",
+      card: { ...appCard, server: "s1" },
+    };
+    const threadSummary: ThreadSummary = {
+      thread: {
+        id: "t1",
+        chat: "g1",
+        author: root.author,
+        preview: root.text,
+        created: root.at,
+        created_seq: root.seq,
+        reply_count: 1,
+        latest: {
+          author: reply.author,
+          preview: reply.text,
+          at: reply.at,
+          seq: reply.seq,
+        },
+        participants: [root.author, reply.author],
+        last_activity: reply.at,
+        last_activity_seq: reply.seq,
+      },
+      status: "idle",
+    };
+    const rootTwo: Message = {
+      id: "t2",
+      chat: "g1",
+      author: { kind: "user", id: "u1" },
+      acting: null,
+      text: "Other thread",
+      at: "2026-01-01T09:02:00.000Z",
+      seq: "12",
+      run: null,
+      runs: [],
+      mentions: [],
+      all_bots: false,
+      file: null,
+    };
+    const threadTwoSummary: ThreadSummary = {
+      thread: {
+        id: "t2",
+        chat: "g1",
+        author: rootTwo.author,
+        preview: rootTwo.text,
+        created: rootTwo.at,
+        created_seq: rootTwo.seq,
+        reply_count: 0,
+        latest: null,
+        participants: [rootTwo.author],
+        last_activity: rootTwo.at,
+        last_activity_seq: rootTwo.seq,
+      },
+      status: "idle",
+    };
+    space.groups = [group];
+    space.groupMessages = [root, reply, rootTwo];
+    space.groupThreads = [threadSummary, threadTwoSummary];
+    space.files = [{ ...appFile, chat: "g1" }];
+    space.fileContents = { [appFile.id]: appHtml };
+
+    const view = await openChat();
+    flush(() => fireEvent.click(rosterRow(view, "Launch")));
+    await waitFor(() =>
+      expect(element(view, ".chat__name--group").textContent).toContain("Launch"),
+    );
+    await waitFor(() => expect(view.container.querySelector(".chat__loading")).toBeNull());
+    await drain();
+
+    // Open Thread t1 alongside the Group Stream on a wide viewport.
+    flush(() => fireEvent.click(element(view, '[data-message="t1"] .group-thread-root')));
+    const thread = await waitFor(() => element<HTMLElement>(view, ".thread-view"));
+    const frame = await waitFor(() => {
+      const found = thread.querySelector<HTMLIFrameElement>("iframe.app-card__frame");
+      if (!found) throw new Error("no thread card frame");
+      return found;
+    });
+    const spy = spyPosts(frame);
+    fromProxy(frame, { neha: "sandbox-ready" });
+    await waitFor(() => expect(mountNotice(spy)).toBeTruthy());
+    await handshake(frame, spy);
+
+    fromCard(frame, {
+      jsonrpc: "2.0",
+      id: 91,
+      method: "ui/update-model-context",
+      params: { content: [{ type: "text", text: "Edited diagram in thread t1." }] },
+    });
+    await waitFor(() => expect(postsToApp(spy).find((item) => item.id === 91)?.result).toEqual({}));
+    expect(appContextFor(appContextKey("g1", "t1"))).toEqual([
+      { message: "r1", text: "Edited diagram in thread t1." },
+    ]);
+    expect(appContextFor("g1")).toEqual([]);
+
+    // Replying inside Thread t1 carries t1's mounted app state.
+    const threadComposer = thread.querySelector<HTMLFormElement>(".composer");
+    const threadInput = thread.querySelector<HTMLTextAreaElement>(".composer__input");
+    if (!threadComposer || !threadInput) throw new Error("no Thread composer");
+    flush(() => fireEvent.input(threadInput, { target: { value: "Follow-up in thread t1" } }));
+    fireEvent.submit(threadComposer);
+    await waitFor(() =>
+      expect(space.appContextsSent).toEqual([
+        {
+          chat: "g1",
+          entries: [{ message: "r1", text: "Edited diagram in thread t1." }],
+        },
+      ]),
+    );
+
+    // Sending a new top-level Group Thread in the Stream composer while Thread
+    // t1 is still open side by side must not inherit Thread t1's app state.
+    const streamComposer = Array.from(
+      view.container.querySelectorAll<HTMLFormElement>("form.composer"),
+    ).find((form) => !form.closest(".thread-view"));
+    if (!streamComposer) throw new Error("no Group Stream composer");
+    const streamInput = streamComposer.querySelector<HTMLTextAreaElement>(".composer__input");
+    if (!streamInput) throw new Error("no Group Stream composer input");
+    flush(() => fireEvent.input(streamInput, { target: { value: "Unrelated new thread" } }));
+    fireEvent.submit(streamComposer);
+    await waitFor(() =>
+      expect(space.sent).toContainEqual({ chat: "g1", text: "Unrelated new thread" }),
+    );
+    expect(space.appContextsSent).toHaveLength(1);
+
+    // Replying inside sibling Thread t2 never inherits Thread t1's app state.
+    const streamOwner = Symbol("stream-card");
+    const paneOwner = Symbol("pane-card");
+    setAppContext(appContextKey("g1", "t1"), "r1", "Still owned by stream", streamOwner);
+    // Closing another mounted copy of the same Card does not wipe the owner's state.
+    clearAppContext(appContextKey("g1", "t1"), "r1", paneOwner);
+    expect(appContextFor(appContextKey("g1", "t1"))).toEqual([
+      { message: "r1", text: "Still owned by stream" },
+    ]);
+    flush(() => fireEvent.click(element(view, '[data-message="t2"] .group-thread-root')));
+    const threadTwo = await waitFor(() => {
+      const found = element<HTMLElement>(view, ".thread-view");
+      expect(found.textContent).toContain("Other thread");
+      return found;
+    });
+    const threadTwoComposer = threadTwo.querySelector<HTMLFormElement>(".composer");
+    const threadTwoInput = threadTwo.querySelector<HTMLTextAreaElement>(".composer__input");
+    if (!threadTwoComposer || !threadTwoInput) throw new Error("no sibling Thread composer");
+    flush(() => fireEvent.input(threadTwoInput, { target: { value: "Reply in thread t2" } }));
+    fireEvent.submit(threadTwoComposer);
+    await waitFor(() =>
+      expect(space.sent).toContainEqual({
+        chat: "g1",
+        text: "Reply in thread t2",
+        reply_to: "t2",
+      }),
+    );
+    expect(space.appContextsSent).toHaveLength(1);
+    clearAppContext(appContextKey("g1", "t1"), "r1", streamOwner);
   });
 });

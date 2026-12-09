@@ -511,7 +511,7 @@ describe("ChatView", () => {
     fireEvent.submit(element<HTMLFormElement>(screen.container, ".composer"));
 
     await waitFor(() => expect(routes).toHaveLength(1));
-    expect(routes[0]).toEqual({ mentions: ["b1"], allBots: false, replyTo: "m1" });
+    expect(routes[0]).toEqual({ mentions: ["b1"], allBots: false, replyTo: "m1", thread: "m1" });
   });
 
   it("stays live while a Run works, with no mode control", () => {

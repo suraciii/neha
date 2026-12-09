@@ -73,7 +73,22 @@ pub(crate) async fn message_send(
         .groups
         .contains_key(&arguments.chat);
     let lookups = load_send_lookups(context.store, &arguments, is_group).await?;
-    check_send_rules(context, &arguments, account.id, is_group, &lookups)?;
+    let intended_thread = if is_group {
+        lookups
+            .reply
+            .as_ref()
+            .map(|message| message.thread_id.unwrap_or(message.id))
+    } else {
+        None
+    };
+    check_send_rules(
+        context,
+        &arguments,
+        account.id,
+        is_group,
+        intended_thread,
+        &lookups,
+    )?;
     let mut arguments = arguments;
     if !arguments.app_context.is_empty() {
         arguments.app_context =
@@ -102,11 +117,6 @@ pub(crate) async fn message_send(
             lookups.file_in_scope,
         )?;
         vec![bot.id]
-    };
-    let intended_thread = if is_group {
-        lookups.reply.as_ref().and_then(|message| message.thread_id)
-    } else {
-        None
     };
     let (mut plan, question_candidates) = stable_lock_plan(
         context,
@@ -334,6 +344,7 @@ fn check_send_rules(
     arguments: &MessageSend,
     account: Id,
     is_group: bool,
+    intended_thread: Option<Id>,
     lookups: &SendLookups,
 ) -> Result<(), ApiError> {
     if is_group && arguments.cwd.is_some() {
@@ -355,7 +366,6 @@ fn check_send_rules(
             ));
         }
         require_readable_conversation(&state, arguments.chat, account)?;
-        validate_app_context(&lookups.app_context_messages, &arguments.app_context)?;
         if is_group
             && !state
                 .group_role(arguments.chat, account)
@@ -375,23 +385,40 @@ fn check_send_rules(
     if arguments.reply_to.is_some() {
         require_reply(lookups.reply.is_some())?;
     }
+    validate_app_context(
+        &lookups.app_context_messages,
+        is_group,
+        intended_thread,
+        &arguments.app_context,
+    )?;
     Ok(())
 }
 
 /// Checks the interactive apps' context one send attaches to its Message.
 ///
 /// The text is bounded and never becomes Chat text. Each entry names an app
-/// Card in the same Conversation, so a client cannot attach a state to an
-/// unrelated Message or reuse one entry twice.
+/// Card in the same Conversation (and, in a Group, in the same Thread), so a
+/// client cannot attach a state to an unrelated Message or borrow another
+/// Thread's open app.
 fn validate_app_context(
     messages: &std::collections::HashMap<Id, crate::state::MessageView>,
+    is_group: bool,
+    intended_thread: Option<Id>,
     entries: &[neha::record::AppContextEntry],
 ) -> Result<(), ApiError> {
+    if entries.is_empty() {
+        return Ok(());
+    }
     if entries.len() > neha::record::MAX_APP_CONTEXT_ENTRIES {
         return Err(ApiError::invalid_argument(format!(
             "a Message carries at most {} app context entries",
             neha::record::MAX_APP_CONTEXT_ENTRIES
         )));
+    }
+    if is_group && intended_thread.is_none() {
+        return Err(ApiError::invalid_argument(
+            "a new Group Thread carries no app context from another Thread",
+        ));
     }
     let mut seen = std::collections::HashSet::new();
     for entry in entries {
@@ -413,6 +440,14 @@ fn validate_app_context(
         {
             return Err(ApiError::invalid_argument(
                 "an app context Message carries no app Card",
+            ));
+        }
+        if is_group
+            && let Some(target_thread) = intended_thread
+            && named.thread_id.unwrap_or(named.id) != target_thread
+        {
+            return Err(ApiError::invalid_argument(
+                "an app context Message is not in this Thread",
             ));
         }
     }

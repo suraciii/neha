@@ -14,6 +14,7 @@ import { t } from "@/shared/i18n";
 import { botStateOf } from "@/shared/lib/botState";
 import { messageFor } from "@/shared/lib/errors";
 import Icon from "@/shared/ui/Icon";
+import { appContextKey } from "../model/appContext";
 import { SubagentPanel } from "./chat/ChatHeader";
 import Composer from "./chat/Composer";
 import { createChatIdentity } from "./chat/identity";
@@ -312,7 +313,7 @@ export default function ThreadView(props: ThreadViewProps) {
       const outcome = await props.onSend(
         text,
         file,
-        { ...route, replyTo: route?.replyTo ?? props.thread },
+        { ...route, replyTo: route?.replyTo ?? props.thread, thread: props.thread },
         inFlightMode,
         onSent,
       );
@@ -363,10 +364,7 @@ export default function ThreadView(props: ThreadViewProps) {
 
   const messageProps = (): ChatViewProps => ({
     ...props,
-    conversationId: `${props.group.id}:${props.thread}`,
-    // The Message a reply sends goes to the Group, so an app Card's context
-    // is keyed by the Group's Conversation rather than the Thread's identity.
-    appContextConversation: props.group.id,
+    conversationId: appContextKey(props.group.id, props.thread),
     conversationLoaded: !loading() && error() === null,
     bot: null,
     messages: messages(),

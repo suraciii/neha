@@ -18,6 +18,7 @@ import Icon from "@/shared/ui/Icon";
 import Markdown from "@/shared/ui/Markdown";
 import MemberPictures from "@/shared/ui/MemberPictures";
 import TaskCard from "@/shared/ui/TaskCard";
+import { appContextKey } from "../../model/appContext";
 import { isAudienceApproval } from "../../model/approvals";
 import { cardFile } from "../../model/cards";
 import { computerCanControl } from "../../model/computer";
@@ -76,7 +77,6 @@ type MessageTimelineProps = Pick<
   | "onOpenRun"
   | "onOpenPlugins"
   | "conversationId"
-  | "appContextConversation"
 > & {
   identity: ChatIdentity;
   status: ChatStatusView;
@@ -478,9 +478,24 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                                 card={card()}
                                 file={cardFile(props.files, card().file)}
                                 message={message.id}
-                                conversation={props.appContextConversation ?? props.conversationId}
+                                conversation={
+                                  props.group && props.onOpenThread
+                                    ? appContextKey(props.group.id, message.thread_id ?? message.id)
+                                    : props.conversationId
+                                }
                                 commands={props.commands}
-                                onSend={(text) => props.onSend(text, null)}
+                                onSend={(text) =>
+                                  props.onSend(
+                                    text,
+                                    null,
+                                    props.group && props.onOpenThread
+                                      ? {
+                                          replyTo: message.id,
+                                          thread: message.thread_id ?? message.id,
+                                        }
+                                      : undefined,
+                                  )
+                                }
                                 onOpenPlugins={props.onOpenPlugins}
                                 closing={hidden()}
                                 onClosed={() => timeline.removeRow(row)}
