@@ -296,6 +296,11 @@ entity cache and every projection table, including both File tables and the
 Message cursor log, before it certifies the new manifest. It preserves existing
 Spaces, snapshots, and rows.
 
+The manifest 4 writer is ready with that expansion: after the expand Job a
+normal rolling restart of the schema 38 Space Pods is sufficient. No contract
+phase or manifest-specific gate precedes the rollout; the v38 contract remains
+deferred to the Phase 1B snapshot retirement.
+
 | Space state before expand | Space `version` after expand | Space `min_reader_version` after expand |
 | --- | --- | --- |
 | Schema 36, with or without schema 37 objects | 36 | 36 |

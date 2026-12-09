@@ -268,7 +268,7 @@ async fn apply(
     })
 }
 
-pub(super) async fn expand(connection: &mut PgConnection) -> Result<(), PostgresError> {
+pub(crate) async fn expand(connection: &mut PgConnection) -> Result<(), PostgresError> {
     ensure_cluster_schema(connection).await?;
     ensure_host_schema(connection).await?;
     ensure_v37_schema(connection).await?;

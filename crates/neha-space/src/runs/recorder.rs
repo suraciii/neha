@@ -57,8 +57,8 @@ mod compaction;
 mod mcp;
 use approval::ApprovalPlan;
 pub(crate) use compaction::{
-    Compactor, FlushedNote, KEPT_TEXT_PERCENT, snapshot_bot_replied_since, summary_message,
-    summary_up_to_at,
+    Compactor, FlushedNote, KEPT_TEXT_PERCENT, mid_run_cut, snapshot_bot_replied_since,
+    summary_message, summary_up_to_at,
 };
 pub(crate) use mcp::{ExposedMcpTool, McpCatalog, mcp_call_identity_matches};
 
@@ -1810,30 +1810,16 @@ impl Recorder for RunRecorder<'_> {
         }
         // The projection the run started with is the prefix of its Messages:
         // the summary of the Chat's earlier cut (when one exists) and the Chat
-        // Messages after it. Only that prefix is summarized; every run turn
-        // stays in the projection so a resume can rebuild it from the record.
+        // Messages after it, both in the prompt's last-wins order. Only that
+        // prefix is summarized; every run turn stays in the projection so a
+        // resume can rebuild it from the record.
         let first = usize::from(prior.is_some());
-        let history_len = first + visible.len();
-        if history_len == 0 || messages.len() < history_len + 1 {
+        let Some((cut, summarized)) = mid_run_cut(messages, &visible, first) else {
             return Ok(None);
-        }
-        // The cut keeps the most recent 16% of the Chat history's text raw.
-        let keep = neha_loop::chars_of(&messages[1..=history_len]) * KEPT_TEXT_PERCENT / 100;
-        let mut kept = 0;
-        let mut cut = history_len;
-        for index in (1..=history_len).rev() {
-            kept += neha_loop::message_chars(&messages[index]);
-            cut = index;
-            if kept >= keep {
-                break;
-            }
-        }
-        // The span must cover at least one Chat Message: a cut on the summary
-        // alone advances no boundary.
-        let summarized = (cut - 1).saturating_sub(first);
-        if summarized == 0 {
-            return Ok(None);
-        }
+        };
+        // The boundary is the summarized Message's own cursor, never its
+        // position in the Chat history: a repeated ID keeps its earlier cursor
+        // out of the prompt, so a position would name the wrong record row.
         let up_to_seq = visible[summarized - 1].0;
         let up_to_at = Some(visible[summarized - 1].1);
         // One silent turn writes what the Bot has not written down; then the

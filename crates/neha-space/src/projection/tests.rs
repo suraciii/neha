@@ -1,7 +1,7 @@
 //! Projection planner and writer behavior tests.
 
 use std::cell::Cell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use neha::id::Id;
@@ -16,10 +16,12 @@ use tempfile::tempdir;
 use crate::entities::{EntityKindName, EntityPayload};
 use crate::home::Home;
 use crate::state::{
-    ApprovalView, Change, ChatStatus, ChatView, MessageView, PageRecord, PageView, State,
-    StateCollections, StateDelta, Touch, VecAppend, VecBaseChange,
+    ApprovalView, Change, ChatStatus, ChatView, CompactionView, MessageView, PageRecord, PageView,
+    State, StateCollections, StateDelta, Touch, VecAppend, VecBaseChange,
 };
-use crate::store::read::{CursorHistoryRequest, HandoffBudgetRequest};
+use crate::store::read::{
+    CursorHistoryRequest, HandoffBudgetRequest, HistorySnapshot, MESSAGE_COLUMNS,
+};
 use crate::store::{AppendRequest, ProjectedStore, Store};
 
 use super::write_sqlite_projections as write_projections;
@@ -1522,8 +1524,10 @@ async fn sqlite_repeated_message_id_in_one_batch_keeps_the_last_row() {
     assert_eq!(text, "second");
     assert_eq!(stored_seq, 6);
     assert_eq!(count(&pool, "events").await, 6);
-    // The append-only cursor log keeps both writes at their own cursors, and
-    // the bounded read returns them in record order.
+    // The append-only cursor log keeps both writes at their own cursors. The
+    // bounded reader returns the prompt's last-wins set, so the whole range
+    // yields only the later write and an earlier range yields only the earlier
+    // one.
     let cursors: Vec<(String, i64, Option<String>)> = sqlx::query_as(
         "SELECT text, seq, bot_id FROM proj_message_cursors \
          WHERE chat_id = ? ORDER BY seq",
@@ -1552,14 +1556,279 @@ async fn sqlite_repeated_message_id_in_one_batch_keeps_the_last_row() {
         .unwrap();
     assert_eq!(
         rows.iter().map(|row| row.seq).collect::<Vec<_>>(),
-        [Seq::from_i64(5).unwrap(), Seq::from_i64(6).unwrap()],
-        "both cursors of one Message ID are readable in record order"
+        [Seq::from_i64(6).unwrap()],
+        "the range keeps the last write of one Message ID"
     );
     assert!(
         rows.iter()
             .all(|row| row.id == message && row.bot.is_none())
     );
     assert!(rows.iter().all(|row| row.speaks_to_the_model));
+    let earlier = record
+        .reader()
+        .cursor_messages(CursorHistoryRequest {
+            chat,
+            after: Seq::from_i64(4).unwrap(),
+            upto: Seq::from_i64(5).unwrap(),
+            thread: None,
+            group: false,
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        earlier.iter().map(|row| row.seq).collect::<Vec<_>>(),
+        [Seq::from_i64(5).unwrap()],
+        "a range before the rewrite keeps the earlier cursor"
+    );
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn sqlite_compaction_cut_and_recovery_follow_the_prompt_last_wins_set() {
+    let (directory, record, projected) = sqlite_store().await;
+    let pool = pool(&directory).await;
+    let owner = Id::new();
+    let bot = Id::new();
+    let computer = Id::new();
+    let chat = Id::new();
+    let repeated = Id::new();
+    let other = Id::new();
+    let long = Id::new();
+    let first_text = "a".repeat(100);
+    let second_text = format!("{}2", "a".repeat(99));
+    let other_text = "b".repeat(100);
+    let long_text = "c".repeat(100);
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "projection:compaction-alignment-setup".to_owned(),
+            vec![
+                EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(owner),
+                    json!({"display_name":"Owner","is_admin":true}),
+                ),
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(owner),
+                    json!({"computer":computer,"owner":owner,"kind":"hosted","workspace":"/tmp/run"}),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(owner),
+                    json!({"bot":bot,"owner":owner,"name":"Scout","computer":computer,"chat":chat}),
+                ),
+                EventDraft::new(
+                    EventKind::ChatCreated,
+                    Author::User(owner),
+                    json!({"chat":chat,"owner":owner,"bot":bot}),
+                ),
+            ],
+        ))
+        .await
+        .unwrap();
+    // A5, B6, A7 and C8: one Message ID is written again before the Run
+    // starts, so the prompt sees the last-wins set (B6, A7, C8).
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "projection:compaction-alignment".to_owned(),
+            vec![
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({"message":repeated,"chat":chat,"text":first_text}),
+                ),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({"message":other,"chat":chat,"text":other_text}),
+                ),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({"message":repeated,"chat":chat,"text":second_text}),
+                ),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({"message":long,"chat":chat,"text":long_text}),
+                ),
+            ],
+        ))
+        .await
+        .unwrap();
+    let load_messages = || {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_as::<sqlx::Sqlite, MessageRow>(sqlx::AssertSqlSafe(format!(
+                "SELECT {MESSAGE_COLUMNS} FROM proj_messages WHERE chat_id = ? ORDER BY seq"
+            )))
+            .bind(chat.to_string())
+            .fetch_all(&pool)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|row| row.into_view().unwrap())
+            .collect::<Vec<MessageView>>()
+        }
+    };
+    let prompt_messages = load_messages().await;
+    assert_eq!(
+        prompt_messages
+            .iter()
+            .map(|message| message.seq)
+            .collect::<Vec<_>>(),
+        [6, 7, 8].map(|seq| Seq::from_i64(seq).unwrap()),
+        "the prompt holds the last-wins rows"
+    );
+    let visible_rows = record
+        .reader()
+        .cursor_messages(CursorHistoryRequest {
+            chat,
+            after: Seq::ZERO,
+            upto: Seq::from_i64(8).unwrap(),
+            thread: None,
+            group: false,
+        })
+        .await
+        .unwrap();
+    let visible: Vec<(Seq, Timestamp)> = visible_rows
+        .iter()
+        .filter(|message| message.speaks_to_the_model)
+        .map(|message| (message.seq, message.at))
+        .collect();
+    assert_eq!(
+        visible_rows
+            .iter()
+            .map(|message| (message.id, message.seq))
+            .collect::<Vec<_>>(),
+        prompt_messages
+            .iter()
+            .map(|message| (message.id, message.seq))
+            .collect::<Vec<_>>(),
+        "the recorder's cursor history is the prompt's last-wins set"
+    );
+    let snapshot = HistorySnapshot {
+        run: Id::new(),
+        chat,
+        group: false,
+        bot,
+        acting: owner,
+        cutoff: Seq::from_i64(8).unwrap(),
+        messages: prompt_messages.clone(),
+        files: HashMap::new(),
+        compactions: Vec::new(),
+        runs: HashMap::new(),
+        consumed_messages: Vec::new(),
+    };
+    let history = crate::runs::history_messages_from_snapshot(&snapshot, &State::default(), None);
+    assert_eq!(history.len(), 3);
+    let mut messages = vec![neha_loop::model::Message::system("system")];
+    messages.extend(history);
+    // A longer turn after the Chat history: the cut keeps it raw, so the
+    // summarized prefix must end on a real Chat cursor.
+    messages.push(neha_loop::model::Message::user("current ".repeat(50)));
+    let (cut, summarized) =
+        crate::runs::mid_run_cut(&messages, &visible, 0).expect("a mid-run cut");
+    assert_eq!(summarized, 2);
+    assert_eq!(
+        visible[summarized - 1].0,
+        prompt_messages[cut - 2].seq,
+        "the boundary is the summarized prompt entry's own cursor"
+    );
+    assert_eq!(visible[summarized - 1].0, Seq::from_i64(7).unwrap());
+    assert_ne!(
+        visible[summarized - 1].0,
+        Seq::from_i64(5).unwrap(),
+        "the repeated ID's earlier cursor is not a boundary candidate"
+    );
+    // The start-of-run compaction summarizes the same last-wins prefix.
+    let plan = crate::runs::compaction_span_from_snapshot(&snapshot, &State::default(), None)
+        .expect("a start-of-run span");
+    assert_eq!(plan.up_to_seq, Seq::from_i64(7).unwrap());
+
+    // Record the boundary through the real append path, then add the turn the
+    // cut kept raw. A resumed prompt must contain the summary once and the
+    // later Messages once each.
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "projection:compaction-alignment-commit".to_owned(),
+            vec![EventDraft::new(
+                EventKind::ChatCompacted,
+                Author::Bot(bot),
+                json!({"chat":chat,"bot":bot,"up_to_seq":plan.up_to_seq,"summary":"earlier summary"}),
+            )
+            .acting(owner)],
+        ))
+        .await
+        .unwrap();
+    let later_text = "d".repeat(100);
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "projection:compaction-alignment-later".to_owned(),
+            vec![EventDraft::new(
+                EventKind::MessageAdded,
+                Author::User(owner),
+                json!({"message":Id::new(),"chat":chat,"text":later_text}),
+            )],
+        ))
+        .await
+        .unwrap();
+    let cutoff = record.last_seq().await.unwrap();
+    let recovered_messages = load_messages().await;
+    let compaction: CompactionView =
+        sqlx::query_as::<sqlx::Sqlite, CompactionRow>(sqlx::AssertSqlSafe(
+            "SELECT chat_id, thread_id, thread_key, bot_id, up_to_seq, summary, seq              FROM proj_compactions WHERE chat_id = ?",
+        ))
+        .bind(chat.to_string())
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+        .into_view()
+        .unwrap();
+    let recovered_snapshot = HistorySnapshot {
+        run: Id::new(),
+        chat,
+        group: false,
+        bot,
+        acting: owner,
+        cutoff,
+        messages: recovered_messages,
+        files: HashMap::new(),
+        compactions: vec![compaction],
+        runs: HashMap::new(),
+        consumed_messages: Vec::new(),
+    };
+    let recovered =
+        crate::runs::history_messages_from_snapshot(&recovered_snapshot, &State::default(), None);
+    assert_eq!(recovered.len(), 3, "summary plus the two later Messages");
+    let texts = recovered
+        .iter()
+        .map(|message| message.content.clone().unwrap_or_default())
+        .collect::<Vec<_>>();
+    assert!(
+        texts[0].contains("Summary of earlier messages") && texts[0].contains("through seq 7"),
+        "{texts:?}"
+    );
+    assert_eq!(
+        texts.iter().filter(|text| **text == long_text).count(),
+        1,
+        "the kept Message appears once"
+    );
+    assert_eq!(
+        texts.iter().filter(|text| **text == later_text).count(),
+        1,
+        "the later Message appears once"
+    );
+    assert!(
+        texts
+            .iter()
+            .all(|text| *text != first_text && *text != second_text && *text != other_text),
+        "the summarized Messages do not repeat: {texts:?}"
+    );
     pool.close().await;
 }
 
@@ -1860,6 +2129,110 @@ async fn sqlite_handoff_budget_counts_the_thread_s_automatic_handoffs() {
 }
 
 #[tokio::test]
+async fn sqlite_handoff_budget_uses_the_thread_index_and_ignores_other_threads() {
+    let (directory, record, projected) = sqlite_store().await;
+    let pool = pool(&directory).await;
+    let (setup, ids) = group_setup();
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "projection:handoff-index-setup".to_owned(),
+            setup,
+        ))
+        .await
+        .unwrap();
+    let budget_sql = "SELECT COUNT(*) FROM proj_message_cursors \
+         WHERE chat_id = ? AND thread_id = ? AND handoff_json IS NOT NULL \
+           AND seq > (SELECT COALESCE(MAX(seq), 0) FROM proj_message_cursors \
+                      WHERE chat_id = ? AND thread_id = ? AND bot_id IS NULL)";
+    let plan = || {
+        let pool = pool.clone();
+        async move {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "EXPLAIN QUERY PLAN {budget_sql}"
+            )))
+            .bind(ids.group.to_string())
+            .bind(ids.root.to_string())
+            .bind(ids.group.to_string())
+            .bind(ids.root.to_string())
+            .fetch_all(&pool)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|row| row.get::<String, _>("detail"))
+            .collect::<Vec<_>>()
+        }
+    };
+    let before = plan().await;
+    assert!(
+        before
+            .iter()
+            .any(|detail| detail.contains("proj_message_cursors_chat_thread_seq")),
+        "the handoff budget reads the Thread index: {before:?}"
+    );
+
+    // A sibling Thread in the same Chat grows without touching this plan or
+    // the budget answer.
+    let mut transaction = pool.begin().await.unwrap();
+    for chunk in 0..200 {
+        let mut sql = String::from(
+            "INSERT INTO proj_message_cursors \
+             (chat_id, message_id, seq, at, thread_id, bot_id, author, reply_to_id, \
+              handoff_json, text, file_id, card_json) VALUES ",
+        );
+        for row in 0..50 {
+            if row > 0 {
+                sql.push(',');
+            }
+            sql.push_str(
+                "(?,'x',?,1,'sibling-thread',NULL,'{\"kind\":\"user\",\"id\":\"x\"}',NULL,NULL,'x',NULL,NULL)",
+            );
+        }
+        let mut query = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()));
+        for row in 0..50 {
+            let value = chunk * 50 + row + 1;
+            query = query
+                .bind(ids.group.to_string())
+                .bind(i64::from(value) + 1_000);
+        }
+        query.execute(&mut *transaction).await.unwrap();
+    }
+    transaction.commit().await.unwrap();
+    let after = plan().await;
+    assert_eq!(before, after, "the sibling Thread changed the query plan");
+
+    // One handoff follows the latest human Message in this Thread; the one
+    // before it does not count.
+    for (seq, handoff) in [(100_i64, Some("{}")), (101, None), (102, Some("{}"))] {
+        sqlx::query(
+            "INSERT INTO proj_message_cursors \
+             (chat_id, message_id, seq, at, thread_id, bot_id, author, reply_to_id, \
+              handoff_json, text, file_id, card_json) \
+             VALUES (?, ?, ?, 1, ?, ?, '{\"kind\":\"user\",\"id\":\"x\"}', NULL, ?, 'x', NULL, NULL)",
+        )
+        .bind(ids.group.to_string())
+        .bind(format!("budget-{seq}"))
+        .bind(seq)
+        .bind(ids.root.to_string())
+        .bind(if handoff.is_some() { Some(ids.bot.to_string()) } else { None })
+        .bind(handoff.map(str::to_owned))
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    let budget = record
+        .reader()
+        .handoff_count(HandoffBudgetRequest {
+            chat: ids.group,
+            thread: Some(ids.root),
+        })
+        .await
+        .unwrap();
+    assert_eq!(budget, 1);
+    pool.close().await;
+}
+
+#[tokio::test]
 async fn sqlite_cursor_range_ignores_a_hundred_thousand_unrelated_rows() {
     let (directory, record, projected) = sqlite_store().await;
     let (setup, ids) = private_corpus();
@@ -1939,6 +2312,17 @@ async fn sqlite_a_manifest_three_database_rebuilds_the_cursor_log_and_signs_four
         ))
         .await
         .unwrap();
+    let expected: Vec<(String, String, i64)> = {
+        let pool = pool(&directory).await;
+        let rows =
+            sqlx::query_as("SELECT message_id, text, seq FROM proj_message_cursors ORDER BY seq")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        pool.close().await;
+        rows
+    };
+    assert_eq!(expected.len(), 2);
     drop(projected);
     drop(record);
     {
@@ -1947,6 +2331,27 @@ async fn sqlite_a_manifest_three_database_rebuilds_the_cursor_log_and_signs_four
             .execute(&pool)
             .await
             .unwrap();
+        // An old writer's rebuild can leave the cursor table untouched while
+        // signing manifest 3. Corrupt it so only a real seq0 replay restores
+        // the concrete rows.
+        sqlx::query("UPDATE proj_message_cursors SET text = 'corrupt'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM proj_message_cursors WHERE seq = ?")
+            .bind(expected[1].2)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO proj_message_cursors \
+             (chat_id, message_id, seq, at, thread_id, bot_id, author, reply_to_id, \
+              handoff_json, text, file_id, card_json) \
+             VALUES ('stale-chat', 'stale-message', 1, 1, NULL, NULL, '{}', NULL, NULL, 'stale', NULL, NULL)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
         pool.close().await;
     }
 
@@ -1964,12 +2369,15 @@ async fn sqlite_a_manifest_three_database_rebuilds_the_cursor_log_and_signs_four
     assert_eq!(manifest.as_deref(), Some(HOT_STATE_MANIFEST_VERSION));
     assert_eq!(count(&pool, "proj_messages").await, 2);
     assert_eq!(count(&pool, "proj_message_cursors").await, 2);
-    let cursors: Vec<String> =
-        sqlx::query_scalar("SELECT text FROM proj_message_cursors ORDER BY seq")
+    let rebuilt: Vec<(String, String, i64)> =
+        sqlx::query_as("SELECT message_id, text, seq FROM proj_message_cursors ORDER BY seq")
             .fetch_all(&pool)
             .await
             .unwrap();
-    assert_eq!(cursors.len(), 2);
+    assert_eq!(
+        rebuilt, expected,
+        "the replay restores the concrete cursors"
+    );
     drop(projected);
     pool.close().await;
 }

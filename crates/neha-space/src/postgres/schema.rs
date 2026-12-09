@@ -186,6 +186,7 @@ const V38_SCHEMA: &[&str] = &[
     "CREATE INDEX IF NOT EXISTS proj_file_scopes_file ON proj_file_scopes(space_id, file_id)",
     "CREATE TABLE IF NOT EXISTS proj_message_cursors (space_id UUID NOT NULL, chat_id TEXT NOT NULL, message_id TEXT NOT NULL, seq BIGINT NOT NULL, at BIGINT NOT NULL, thread_id TEXT, bot_id TEXT, author TEXT NOT NULL, reply_to_id TEXT, handoff_json TEXT, text TEXT NOT NULL, file_id TEXT, card_json TEXT, PRIMARY KEY(space_id, chat_id, message_id, seq))",
     "CREATE INDEX IF NOT EXISTS proj_message_cursors_chat_seq ON proj_message_cursors(space_id, chat_id, seq)",
+    "CREATE INDEX IF NOT EXISTS proj_message_cursors_chat_thread_seq ON proj_message_cursors(space_id, chat_id, thread_id, seq)",
     "CREATE TABLE IF NOT EXISTS usage_records (space_id UUID NOT NULL, id TEXT NOT NULL, idempotency_key TEXT NOT NULL, created_at BIGINT NOT NULL, month_key TEXT NOT NULL, day_key TEXT NOT NULL, acting_user_id TEXT NOT NULL, bot_id TEXT, bot_name TEXT, run_id TEXT, call_kind TEXT NOT NULL, provider_scope TEXT NOT NULL, provider_id TEXT NOT NULL, provider_name TEXT NOT NULL, model_name TEXT NOT NULL, uncached_input BIGINT NOT NULL, cache_read BIGINT NOT NULL, cache_write BIGINT NOT NULL, output BIGINT NOT NULL, reasoning BIGINT NOT NULL, cost_micro_usd BIGINT NOT NULL, cache_savings_micro_usd BIGINT NOT NULL, pricing_status TEXT NOT NULL, deployment_synced INTEGER NOT NULL DEFAULT 1, PRIMARY KEY(space_id, id))",
     "CREATE UNIQUE INDEX IF NOT EXISTS usage_records_idempotency ON usage_records(space_id, idempotency_key)",
     "CREATE INDEX IF NOT EXISTS usage_records_month_user_scope ON usage_records(space_id, month_key, acting_user_id, provider_scope)",
@@ -2632,6 +2633,18 @@ mod tests {
         .await
         .unwrap();
         assert!(index.contains("(space_id, chat_id, seq)"), "{index}");
+        let thread_index: String = sqlx::query_scalar(
+            "SELECT indexdef FROM pg_indexes \
+             WHERE schemaname = current_schema() \
+               AND indexname = 'proj_message_cursors_chat_thread_seq'",
+        )
+        .fetch_one(&admin)
+        .await
+        .unwrap();
+        assert!(
+            thread_index.contains("(space_id, chat_id, thread_id, seq)"),
+            "{thread_index}"
+        );
         let (rls, forced): (bool, bool) = sqlx::query_as(
             "SELECT relrowsecurity, relforcerowsecurity FROM pg_class \
              WHERE oid = 'proj_message_cursors'::regclass",

@@ -267,6 +267,41 @@ fn transcript(messages: &[LoopMessage]) -> String {
 /// The share of the original text a compaction keeps raw, in percent.
 pub(crate) const KEPT_TEXT_PERCENT: u64 = 16;
 
+/// Returns the prompt index of the first turn a mid-run compaction keeps and
+/// how many Chat Messages it summarizes.
+///
+/// `visible` is the Chat history exactly as the prompt holds it: one entry per
+/// Message ID in last-wins form, ordered by cursor. `messages` starts with the
+/// system turn, so `messages[1 + summary + index]` is `visible[index]`. This is
+/// the same mapping `history_parts` reads from a projected snapshot, and the
+/// returned cut makes the summarized prefix end at a real cursor. `None` means
+/// the cut would summarize no Chat Message.
+pub(crate) fn mid_run_cut(
+    messages: &[LoopMessage],
+    visible: &[(Seq, Timestamp)],
+    summary: usize,
+) -> Option<(usize, usize)> {
+    let history_len = summary + visible.len();
+    if history_len == 0 || messages.len() < history_len + 1 {
+        return None;
+    }
+    // The cut keeps the most recent 16% of the Chat history's text raw.
+    let keep = neha_loop::chars_of(&messages[1..=history_len]) * KEPT_TEXT_PERCENT / 100;
+    let mut kept = 0;
+    let mut cut = history_len;
+    for index in (1..=history_len).rev() {
+        kept += neha_loop::message_chars(&messages[index]);
+        cut = index;
+        if kept >= keep {
+            break;
+        }
+    }
+    // The span must cover at least one Chat Message: a cut on the summary
+    // alone advances no boundary.
+    let summarized = (cut - 1).saturating_sub(summary);
+    (summarized > 0).then_some((cut, summarized))
+}
+
 /// Returns the Message a compaction's summary enters the projection as.
 ///
 /// A summary is data, not an instruction: the header says what it is even when

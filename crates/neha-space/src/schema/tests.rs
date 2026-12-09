@@ -493,6 +493,13 @@ async fn the_message_cursor_projection_is_fresh_expanded_and_marker_resetting() 
     .await
     .unwrap();
     assert_eq!(index, ["chat_id", "seq"]);
+    let thread_index: Vec<String> = sqlx::query_scalar(
+        "SELECT name FROM pragma_index_info('proj_message_cursors_chat_thread_seq') ORDER BY seqno",
+    )
+    .fetch_all(&mut connection)
+    .await
+    .unwrap();
+    assert_eq!(thread_index, ["chat_id", "thread_id", "seq"]);
 
     // A schema 38 database written before this table existed carries a marker
     // that cannot certify it. The expansion creates the table and drops the

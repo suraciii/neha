@@ -26,6 +26,8 @@ use crate::config::DeploymentMode;
 use crate::config::Storage;
 use crate::home::Home;
 
+#[cfg(test)]
+pub(crate) use migrate_schema::expand;
 pub use migrate_schema::{SchemaMigration, SchemaMigrationReport, migrate_schema};
 #[allow(unused_imports)]
 pub(crate) use query::{

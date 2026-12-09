@@ -15,9 +15,13 @@ use crate::schema;
 /// Message cursor. A writer that cannot sign this version must not reuse a
 /// version 3 marker: such a marker cannot prove the cursor log, and the append
 /// gate refuses it rather than letting a rebuilt projection overwrite the new
-/// table's rows. Because the bump makes an N-1 writer refuse appends, a
-/// PostgreSQL Space starts with it only after the schema 38 contract; the
-/// PostgreSQL store owns that startup gate.
+/// table's rows.
+///
+/// The manifest is a writer contract, not a rollout phase: a Space starts with
+/// version 4 as soon as its schema 38 expansion includes
+/// `proj_message_cursors`. The deferred v38 contract phase is separate and does
+/// not gate startup. An N-1 writer that meets version 4 refuses its own append
+/// and rebuilds from seq0, so a rolling restart after `--expand` is sufficient.
 pub(crate) const HOT_STATE_MANIFEST_VERSION: &str = "4";
 
 /// The greatest authority schema version understood by the v37/1 writer.
@@ -161,6 +165,20 @@ pub(crate) fn validate_append_marker(
     manifest: Option<&str>,
     expected_seq: Seq,
 ) -> Result<(), String> {
+    validate_append_marker_at_version(marker, manifest, expected_seq, HOT_STATE_MANIFEST_VERSION)
+}
+
+/// The append gate one writer version implements.
+///
+/// Tests use an older `supported` value to prove the takeover contract: a
+/// writer that met manifest 4 refuses its own append and rebuilds instead of
+/// signing its older manifest over the cursor log.
+fn validate_append_marker_at_version(
+    marker: Option<&str>,
+    manifest: Option<&str>,
+    expected_seq: Seq,
+    supported: &str,
+) -> Result<(), String> {
     match marker {
         None if expected_seq == Seq::ZERO && manifest.is_none() => Ok(()),
         None if expected_seq == Seq::ZERO => Err(
@@ -179,7 +197,7 @@ pub(crate) fn validate_append_marker(
                     "projection_seq {seq:?} does not match cursor {expected_seq:?}; restart to rebuild projections"
                 ));
             }
-            if manifest != Some(HOT_STATE_MANIFEST_VERSION) {
+            if manifest != Some(supported) {
                 return Err(
                     "hot_state_manifest_version is missing or older than this writer; restart to rebuild projections"
                         .to_owned(),
@@ -315,6 +333,16 @@ mod tests {
         assert!(
             validate_append_marker(Some("broken"), manifest, Seq::from_i64(1).unwrap()).is_err()
         );
+    }
+
+    #[test]
+    fn a_manifest_three_writer_refuses_a_manifest_four_marker() {
+        let one = Seq::from_i64(1).unwrap();
+        assert!(
+            validate_append_marker_at_version(Some("1"), Some("4"), one, "3").is_err(),
+            "the N-1 writer must refuse the append and rebuild"
+        );
+        assert!(validate_append_marker_at_version(Some("1"), Some("3"), one, "3").is_ok());
     }
 
     #[test]

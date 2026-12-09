@@ -75,10 +75,12 @@ pub(crate) struct HistoryRequest {
     pub(crate) include_subagent_catalog: bool,
 }
 
-/// One bounded range of a Conversation's append-only Message cursors.
+/// One bounded range of a Conversation's Message history in prompt form.
 ///
-/// The range is pushed into SQL so a history read of a busy Chat never loads
-/// the cursors outside the compaction span it names.
+/// The read returns exactly the rows a history snapshot reads from `proj_messages`:
+/// for each Message ID, its latest cursor inside the range (last-wins), ordered
+/// by cursor. The range is pushed into SQL so a busy Chat never loads the
+/// cursors outside the compaction span it names.
 #[derive(Clone, Debug)]
 pub(crate) struct CursorHistoryRequest {
     pub(crate) chat: Id,

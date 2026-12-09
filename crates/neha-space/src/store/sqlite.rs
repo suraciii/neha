@@ -3606,22 +3606,33 @@ async fn read_cursor_messages(
     connection: &mut SqliteConnection,
     request: CursorHistoryRequest,
 ) -> Result<Vec<CursorMessage>, StoreError> {
+    // The prompt and its history snapshot read the last-wins `proj_messages`
+    // rows. Keep the same set here: one cursor per Message ID, its latest
+    // cursor inside the range, so a repeated ID's older cursor never stands in
+    // for a different prompt entry.
     let mut sql = String::from(
         "SELECT chat_id, message_id, seq, at, thread_id, bot_id, author, \
                 reply_to_id, handoff_json, text, file_id, card_json \
-         FROM proj_message_cursors WHERE chat_id = ? AND seq > ? AND seq <= ?",
+         FROM proj_message_cursors cursor \
+         WHERE cursor.chat_id = ? AND cursor.seq > ? AND cursor.seq <= ? \
+           AND cursor.seq = (SELECT MAX(latest.seq) FROM proj_message_cursors latest \
+                             WHERE latest.chat_id = cursor.chat_id \
+                               AND latest.message_id = cursor.message_id \
+                               AND latest.seq > ? AND latest.seq <= ?)",
     );
     if request.group {
         if request.thread.is_some() {
-            sql.push_str(" AND thread_id = ?");
+            sql.push_str(" AND cursor.thread_id = ?");
         } else {
-            sql.push_str(" AND thread_id IS NULL");
+            sql.push_str(" AND cursor.thread_id IS NULL");
         }
     }
-    sql.push_str(" ORDER BY seq ASC, message_id ASC");
+    sql.push_str(" ORDER BY cursor.seq ASC, cursor.message_id ASC");
     let mut query =
         sqlx::query_as::<sqlx::Sqlite, MessageCursorRow>(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(request.chat.to_string())
+            .bind(request.after.as_i64())
+            .bind(request.upto.as_i64())
             .bind(request.after.as_i64())
             .bind(request.upto.as_i64());
     if request.group

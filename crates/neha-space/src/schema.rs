@@ -546,7 +546,7 @@ const VERSION_THIRTY_EIGHT_FILE_SCOPE_STATEMENTS: [&str; 2] = [
 /// A row is keyed by `(chat_id, message_id, seq)`, so one Message ID written
 /// again at a later cursor keeps both rows. `bot_id` is set only when a Bot
 /// wrote the Message; the handoff budget filters human Messages through it.
-const VERSION_THIRTY_EIGHT_MESSAGE_CURSOR_STATEMENTS: [&str; 2] = [
+const VERSION_THIRTY_EIGHT_MESSAGE_CURSOR_STATEMENTS: [&str; 3] = [
     "CREATE TABLE IF NOT EXISTS proj_message_cursors (\
          chat_id TEXT NOT NULL, message_id TEXT NOT NULL, seq BIGINT NOT NULL, \
          at BIGINT NOT NULL, thread_id TEXT, bot_id TEXT, author TEXT NOT NULL, \
@@ -555,6 +555,10 @@ const VERSION_THIRTY_EIGHT_MESSAGE_CURSOR_STATEMENTS: [&str; 2] = [
          PRIMARY KEY (chat_id, message_id, seq))",
     "CREATE INDEX IF NOT EXISTS proj_message_cursors_chat_seq \
       ON proj_message_cursors(chat_id, seq)",
+    // The handoff budget reads one Thread's Messages; a Chat with many Threads
+    // must not widen that scan.
+    "CREATE INDEX IF NOT EXISTS proj_message_cursors_chat_thread_seq \
+      ON proj_message_cursors(chat_id, thread_id, seq)",
 ];
 
 /// Additive schema 38 billing ledger and Space Member monthly quota tables.
@@ -602,6 +606,7 @@ pub(crate) const VERSION_THIRTY_EIGHT_STATEMENTS: &[&str] = &[
     VERSION_THIRTY_EIGHT_FILE_SCOPE_STATEMENTS[1],
     VERSION_THIRTY_EIGHT_MESSAGE_CURSOR_STATEMENTS[0],
     VERSION_THIRTY_EIGHT_MESSAGE_CURSOR_STATEMENTS[1],
+    VERSION_THIRTY_EIGHT_MESSAGE_CURSOR_STATEMENTS[2],
     VERSION_THIRTY_EIGHT_BILLING_STATEMENTS[0],
     VERSION_THIRTY_EIGHT_BILLING_STATEMENTS[1],
     VERSION_THIRTY_EIGHT_BILLING_STATEMENTS[2],
@@ -1016,21 +1021,28 @@ async fn ensure_v38_message_cursors(connection: &mut SqliteConnection) -> Result
     )
     .fetch_one(&mut *connection)
     .await?;
-    if present != 0 {
-        return Ok(());
+    if present == 0 {
+        for statement in VERSION_THIRTY_EIGHT_MESSAGE_CURSOR_STATEMENTS {
+            sqlx::query(sqlx::AssertSqlSafe(statement))
+                .execute(&mut *connection)
+                .await?;
+        }
+        sqlx::query(
+            "DELETE FROM meta WHERE key IN \
+             ('projection_seq', 'hot_state_manifest_version', 'max_authority_kind_version') \
+             AND EXISTS (SELECT 1 FROM meta WHERE key = 'hot_state_manifest_version' AND value = '4')",
+        )
+        .execute(&mut *connection)
+        .await?;
+    } else {
+        // An expanded database from the first schema 38 build has the table
+        // without the Thread index; add it idempotently.
+        sqlx::query(sqlx::AssertSqlSafe(
+            VERSION_THIRTY_EIGHT_MESSAGE_CURSOR_STATEMENTS[2],
+        ))
+        .execute(&mut *connection)
+        .await?;
     }
-    for statement in VERSION_THIRTY_EIGHT_MESSAGE_CURSOR_STATEMENTS {
-        sqlx::query(sqlx::AssertSqlSafe(statement))
-            .execute(&mut *connection)
-            .await?;
-    }
-    sqlx::query(
-        "DELETE FROM meta WHERE key IN \
-         ('projection_seq', 'hot_state_manifest_version', 'max_authority_kind_version') \
-         AND EXISTS (SELECT 1 FROM meta WHERE key = 'hot_state_manifest_version' AND value = '4')",
-    )
-    .execute(&mut *connection)
-    .await?;
     Ok(())
 }
 

@@ -69,15 +69,6 @@ const PG_MAX_BIND_PARAMETERS: usize = 65_535;
 const PG_SEARCH_FIXED_PARAMETERS: usize = 5;
 const PG_SEARCH_CHAT_CHUNK: usize = PG_MAX_BIND_PARAMETERS - PG_SEARCH_FIXED_PARAMETERS;
 
-/// Whether a PostgreSQL Space may run with projection manifest 4.
-///
-/// The bump makes an N-1 writer refuse appends, so a shared Cluster must have
-/// completed the schema 38 contract before a Space starts with this build. The
-/// 1B snapshot retirement owns flipping this together with `V38_CONTRACT_READY`;
-/// until then the startup path refuses to serve rather than strand an older
-/// Pod. Test builds compile the gate open so they can exercise the new tables.
-const MANIFEST_WRITER_READY: bool = cfg!(any(test, feature = "test-support"));
-
 /// The PostgreSQL Record backend.
 ///
 /// Record writes take `write_lock` before the Space semaphore. Identity writes
@@ -195,15 +186,12 @@ impl PostgresStore {
         verify_schema_versions(&pool)
             .await
             .map_err(|error| StoreError::Corrupt(error.to_string()))?;
-        // The manifest bump makes an N-1 writer refuse appends. A shared
-        // Cluster must therefore complete the schema 38 contract before any
-        // Space starts with this build; the contract gate owns that flip.
-        if !MANIFEST_WRITER_READY {
-            return Err(StoreError::Corrupt(
-                "this build writes projection manifest 4; a PostgreSQL Space starts only after the schema 38 contract is complete"
-                    .to_owned(),
-            ));
-        }
+        // Projection manifest 4 is this build's writer contract and needs only
+        // the expanded schema 38 tables that admission verified above. The v38
+        // contract phase stays deferred to the Phase 1B snapshot retirement and
+        // is unrelated to startup. An N-1 writer that meets manifest 4 refuses
+        // its own append and rebuilds from seq0 rather than writing over the
+        // cursor log.
         let node = if let Some(node) = node {
             node
         } else {
@@ -3558,20 +3546,29 @@ async fn read_cursor_messages(
     space_id: Id,
     request: CursorHistoryRequest,
 ) -> Result<Vec<CursorMessage>, StoreError> {
+    // The prompt and its history snapshot read the last-wins `proj_messages`
+    // rows. Keep the same set here: one cursor per Message ID, its latest
+    // cursor inside the range, so a repeated ID's older cursor never stands in
+    // for a different prompt entry.
     let mut sql = String::from(
         "SELECT chat_id, message_id, seq, at, thread_id, bot_id, author, \
                 reply_to_id, handoff_json, text, file_id, card_json \
-         FROM proj_message_cursors \
-         WHERE space_id = $1 AND chat_id = $2 AND seq > $3 AND seq <= $4",
+         FROM proj_message_cursors cursor \
+         WHERE cursor.space_id = $1 AND cursor.chat_id = $2 \
+           AND cursor.seq > $3 AND cursor.seq <= $4 \
+           AND cursor.seq = (SELECT MAX(latest.seq) FROM proj_message_cursors latest \
+                             WHERE latest.space_id = $1 AND latest.chat_id = $2 \
+                               AND latest.message_id = cursor.message_id \
+                               AND latest.seq > $3 AND latest.seq <= $4)",
     );
     if request.group {
         if request.thread.is_some() {
-            sql.push_str(" AND thread_id = $5");
+            sql.push_str(" AND cursor.thread_id = $5");
         } else {
-            sql.push_str(" AND thread_id IS NULL");
+            sql.push_str(" AND cursor.thread_id IS NULL");
         }
     }
-    sql.push_str(" ORDER BY seq ASC, message_id ASC");
+    sql.push_str(" ORDER BY cursor.seq ASC, cursor.message_id ASC");
     let mut query = space_raw_query_as::<MessageCursorRow>(space_id, &sql)
         .bind(*space_id.as_uuid())
         .bind(request.chat.to_string())

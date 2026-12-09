@@ -1486,6 +1486,65 @@ async fn assert_postgres_run_scope_rows_are_gone(pool: &sqlx::PgPool, space: Id,
 }
 
 #[cfg(feature = "postgres")]
+/// The startup gate is the real lease/manifest/trust path, not a compile-time
+/// switch: every build compiles this code. A fresh schema 38 Space and one
+/// repaired by the owner expansion open; a missing additive projection refuses
+/// and names the expansion, and adding it back lets a rolling restart proceed.
+#[tokio::test]
+async fn postgres_startup_opens_after_expand_and_refuses_without_the_additive_projection() {
+    let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+        return;
+    };
+    let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
+    let admin = crate::postgres::test_admin_pool(&url, &schema)
+        .await
+        .unwrap();
+    crate::postgres::initialize(&admin).await.unwrap();
+    let space = Id::new();
+
+    // A fresh schema 38 Space opens with the manifest 4 writer; the deferred
+    // v38 contract is not part of startup.
+    Store::open_postgres((*pool).clone(), space)
+        .await
+        .unwrap()
+        .close()
+        .await
+        .unwrap();
+
+    // Without the additive projection the runtime admission refuses and names
+    // the owner-side expansion, exactly as a Pod without the owner URL sees it.
+    sqlx::query("DROP TABLE proj_message_cursors")
+        .execute(&admin)
+        .await
+        .unwrap();
+    let error = match Store::open_postgres((*pool).clone(), space).await {
+        Ok(_) => panic!("startup accepted a schema without the cursor table"),
+        Err(error) => error,
+    };
+    assert!(
+        error.to_string().contains("migrate-schema --expand"),
+        "{error}"
+    );
+
+    // Expand repairs the schema; a normal rolling restart then opens the Space.
+    let mut connection = admin.acquire().await.unwrap();
+    crate::postgres::expand(&mut connection).await.unwrap();
+    drop(connection);
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA {schema} TO neha_runtime"
+    )))
+    .execute(&admin)
+    .await
+    .unwrap();
+    Store::open_postgres((*pool).clone(), space)
+        .await
+        .unwrap()
+        .close()
+        .await
+        .unwrap();
+    pool.close().await;
+}
+
 #[tokio::test]
 async fn postgres_incremental_projection_rows_match_full_rebuild_for_complex_corpus() {
     let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
@@ -1792,6 +1851,180 @@ async fn postgres_manifest_two_rebuilds_both_file_projections() {
         .close()
         .await
         .unwrap();
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn postgres_manifest_three_takeover_rebuilds_the_cursor_log_each_time() {
+    let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+        return;
+    };
+    let (pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();
+    let space = Id::new();
+    let owner = Id::new();
+    let bot = Id::new();
+    let computer = Id::new();
+    let chat = Id::new();
+    let first = Id::new();
+    let second = Id::new();
+    let drafts = vec![
+        EventDraft::new(
+            EventKind::UserJoined,
+            Author::User(owner),
+            json!({"display_name":"Owner","is_admin":true}),
+        ),
+        EventDraft::new(
+            EventKind::ComputerCreated,
+            Author::User(owner),
+            json!({"computer":computer,"owner":owner,"kind":"hosted","workspace":"/tmp/recovery"}),
+        ),
+        EventDraft::new(
+            EventKind::BotCreated,
+            Author::User(owner),
+            json!({"bot":bot,"owner":owner,"name":"Recovery","computer":computer,"chat":chat}),
+        ),
+        EventDraft::new(
+            EventKind::ChatCreated,
+            Author::User(owner),
+            json!({"chat":chat,"owner":owner,"bot":bot}),
+        ),
+        EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(owner),
+            json!({"message":first,"chat":chat,"text":"first"}),
+        ),
+        EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(owner),
+            json!({"message":second,"chat":chat,"text":"second"}),
+        ),
+    ];
+    let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
+    let projected = ProjectedStore::open(Arc::clone(&record)).await.unwrap();
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "recovery:pg-cursor-takeover".to_owned(),
+            drafts,
+        ))
+        .await
+        .unwrap();
+    let expected: Vec<(String, String, i64)> = crate::postgres::space_raw_query_as(
+        space,
+        "SELECT message_id, text, seq FROM proj_message_cursors \
+         WHERE space_id = $1 ORDER BY seq",
+    )
+    .bind(*space.as_uuid())
+    .fetch_all(&*pool)
+    .await
+    .unwrap();
+    assert_eq!(expected.len(), 2);
+    drop(projected);
+    Arc::try_unwrap(record)
+        .ok()
+        .expect("the record is no longer shared")
+        .close()
+        .await
+        .unwrap();
+
+    // A rollback to the previous writer leaves its manifest 3 marker and a
+    // rebuilt cursor table it never wrote. The next open must replay from seq0,
+    // restore the concrete rows and sign manifest 4 again.
+    let rollback = |pool: &sqlx::PgPool, second_seq: i64| {
+        let pool = pool.clone();
+        async move {
+            crate::postgres::space_raw_query(
+                space,
+                "UPDATE meta SET value = '3' \
+                 WHERE space_id = $1 AND key = 'hot_state_manifest_version'",
+            )
+            .bind(*space.as_uuid())
+            .execute(&pool)
+            .await
+            .unwrap();
+            crate::postgres::space_raw_query(
+                space,
+                "UPDATE proj_message_cursors SET text = 'corrupt' WHERE space_id = $1",
+            )
+            .bind(*space.as_uuid())
+            .execute(&pool)
+            .await
+            .unwrap();
+            crate::postgres::space_raw_query(
+                space,
+                "DELETE FROM proj_message_cursors WHERE space_id = $1 AND seq = $2",
+            )
+            .bind(*space.as_uuid())
+            .bind(second_seq)
+            .execute(&pool)
+            .await
+            .unwrap();
+            crate::postgres::space_raw_query(
+                space,
+                "INSERT INTO proj_message_cursors \
+                 (space_id, chat_id, message_id, seq, at, thread_id, bot_id, author, \
+                  reply_to_id, handoff_json, text, file_id, card_json) \
+                 VALUES ($1, 'stale-chat', 'stale-message', 1, 1, NULL, NULL, '{}', \
+                         NULL, NULL, 'stale', NULL, NULL)",
+            )
+            .bind(*space.as_uuid())
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+    };
+    let reopen = |pool: &sqlx::PgPool, expected: Vec<(String, String, i64)>| {
+        let pool = pool.clone();
+        async move {
+            let record = Arc::new(Store::open_postgres(pool.clone(), space).await.unwrap());
+            let projected = ProjectedStore::open(Arc::clone(&record)).await.unwrap();
+            let manifest: String = crate::postgres::space_raw_query_scalar(
+                space,
+                "SELECT value FROM meta \
+                 WHERE space_id = $1 AND key = 'hot_state_manifest_version'",
+            )
+            .bind(*space.as_uuid())
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert_eq!(manifest, crate::projection::HOT_STATE_MANIFEST_VERSION);
+            let rebuilt: Vec<(String, String, i64)> = crate::postgres::space_raw_query_as(
+                space,
+                "SELECT message_id, text, seq FROM proj_message_cursors \
+                 WHERE space_id = $1 ORDER BY seq",
+            )
+            .bind(*space.as_uuid())
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+            assert_eq!(
+                rebuilt, expected,
+                "the replay restores the concrete cursors"
+            );
+            drop(projected);
+            Arc::try_unwrap(record)
+                .ok()
+                .expect("the record is no longer shared")
+                .close()
+                .await
+                .unwrap();
+        }
+    };
+
+    rollback(&pool, expected[1].2).await;
+    reopen(&pool, expected.clone()).await;
+    // The second takeover repeats the cycle: 3 -> 4 again.
+    rollback(&pool, expected[1].2).await;
+    crate::postgres::space_raw_query(
+        space,
+        "DELETE FROM proj_message_cursors WHERE space_id = $1",
+    )
+    .bind(*space.as_uuid())
+    .execute(&*pool)
+    .await
+    .unwrap();
+    reopen(&pool, expected).await;
+    pool.close().await;
 }
 
 #[cfg(feature = "postgres")]
