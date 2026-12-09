@@ -881,9 +881,10 @@ pub(crate) fn compaction_span_from_snapshot(
         return None;
     }
     let up_to_seq = messages[cut - first - 1].seq;
+    projected.truncate(cut);
 
     Some(CompactionSpan {
-        span: projected[..cut].to_vec(),
+        span: projected,
         up_to_seq,
         thread,
     })

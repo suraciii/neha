@@ -645,6 +645,12 @@ pub(crate) const V38_PENDING_DELIVERY_INDEX: &str = "CREATE INDEX IF NOT EXISTS 
 /// Supports one Bot's active Subagent lanes without scanning terminal Runs.
 pub(crate) const V38_ACTIVE_SUBAGENT_INDEX: &str = "CREATE INDEX IF NOT EXISTS proj_runs_active_subagent ON proj_runs(bot_id, subagent, seq) WHERE subagent IS NOT NULL AND status IN ('queued', 'running', 'waiting')";
 
+/// Supports active Standing Work Runs without scanning terminal Runs.
+pub(crate) const V38_STANDING_ACTIVE_INDEX: &str = "CREATE INDEX IF NOT EXISTS proj_runs_standing_active ON proj_runs(standing_work_id, seq) WHERE origin = 'standing_work' AND status IN ('queued', 'running', 'waiting')";
+
+/// Supports quiet Standing Work occurrence lookups without scanning normal Runs.
+pub(crate) const V38_STANDING_QUIET_INDEX: &str = "CREATE INDEX IF NOT EXISTS proj_runs_standing_quiet ON proj_runs(standing_work_id, standing_scheduled_at, seq) WHERE quiet = 1";
+
 /// Additive columns applied to an already expanded schema 37 database.
 const V37_RUN_COLUMN_STATEMENTS: [&str; 6] = [
     "ALTER TABLE proj_runs ADD COLUMN subagent TEXT",
@@ -967,6 +973,24 @@ async fn ensure_v37_columns(connection: &mut SqliteConnection) -> Result<(), Sch
             .execute(&mut *connection)
             .await?;
         sqlx::query(V38_ACTIVE_SUBAGENT_INDEX)
+            .execute(&mut *connection)
+            .await?;
+    }
+    if [
+        "origin",
+        "status",
+        "standing_work_id",
+        "standing_scheduled_at",
+        "quiet",
+        "seq",
+    ]
+    .iter()
+    .all(|column| columns.iter().any(|known| known == column))
+    {
+        sqlx::query(V38_STANDING_ACTIVE_INDEX)
+            .execute(&mut *connection)
+            .await?;
+        sqlx::query(V38_STANDING_QUIET_INDEX)
             .execute(&mut *connection)
             .await?;
     }

@@ -180,14 +180,8 @@ pub(crate) async fn compact_history(
     else {
         return (history, history_cursors);
     };
-    let mut projection = Vec::with_capacity(history.len() + 1);
-    projection.push(LoopMessage::system(system_prompt_with_skills(
-        state,
-        pending,
-        &offered.skills,
-    )));
-    projection.extend(history.iter().cloned());
-    if neha_loop::estimate_tokens(&projection, &offered.tools) < threshold {
+    let system = LoopMessage::system(system_prompt_with_skills(state, pending, &offered.skills));
+    if neha_loop::estimate_tokens_with_system(Some(&system), &history, &offered.tools) < threshold {
         return (history, history_cursors);
     }
     // The Bot-reply gate keeps the event history: every Bot write in the

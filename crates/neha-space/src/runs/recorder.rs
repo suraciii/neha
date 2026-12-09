@@ -887,21 +887,49 @@ impl Recorder for RunRecorder<'_> {
     }
 
     async fn steers(&mut self) -> Result<Vec<neha_loop::Steer>, LoopError> {
+        let (run_chat, steer_ids) = {
+            let state = self
+                .log
+                .state
+                .read()
+                .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
+            let Some(chat) = state.runs.get(&self.log.run).map(|run| run.chat) else {
+                return Ok(Vec::new());
+            };
+            let ids = state.unconsumed_steers(self.log.run);
+            if ids.is_empty() {
+                return Ok(Vec::new());
+            }
+            (chat, ids)
+        };
+        let projected = self
+            .log
+            .store
+            .reader()
+            .steer_messages(run_chat, steer_ids.clone())
+            .await
+            .map_err(|error| LoopError::Record(format!("the steers cannot be read: {error}")))?;
         let state = self
             .log
             .state
             .read()
             .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
-        let mut steers = Vec::new();
-        let run_chat = state.runs.get(&self.log.run).map(|run| run.chat);
-        for message in state.unconsumed_steers(self.log.run) {
-            let Some(view) = run_chat.and_then(|chat| state.message(message, chat)) else {
+        let mut steers = Vec::with_capacity(steer_ids.len());
+        for message in steer_ids {
+            let text = if let Some(view) = projected.messages.get(&message) {
+                let mut text = projected.model_text(view);
+                if let Some(hot) = state.message(view.id, view.chat)
+                    && hot.seq == view.seq
+                {
+                    text.push_str(&crate::state::app_context_prompt(&hot.app_context));
+                }
+                text
+            } else if let Some(hot) = state.message(message, run_chat) {
+                state.model_text(hot)
+            } else {
                 continue;
             };
-            steers.push(neha_loop::Steer {
-                message,
-                text: state.model_text(view),
-            });
+            steers.push(neha_loop::Steer { message, text });
         }
         Ok(steers)
     }

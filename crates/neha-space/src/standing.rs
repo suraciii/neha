@@ -27,7 +27,9 @@ use crate::commands::apply;
 use crate::config::LimitsConfig;
 use crate::expiry::Expiry;
 use crate::server::{ApiError, FanoutRouter, SpaceServer};
-use crate::state::{RunStatus, StandingWorkView, State};
+#[cfg(any(feature = "postgres", test))]
+use crate::state::State;
+use crate::state::{RunStatus, StandingWorkView};
 #[cfg(any(test, feature = "test-support"))]
 use crate::store::Store;
 use crate::store::read::StandingBaselineRequest;
@@ -47,6 +49,13 @@ pub(crate) trait StandingAppend: Send + Sync {
         _request: StandingBaselineRequest,
     ) -> BoxFuture<'_, Result<Option<neha_computer::ShellOutput>, StoreError>> {
         Box::pin(async { Ok(None) })
+    }
+
+    /// Returns the projection reader when backed by an authoritative
+    /// `ProjectedStore`. Bare `Store` test fixtures return `None` and fall back
+    /// to Hot `State`.
+    fn standing_reader(&self) -> Option<crate::store::StoreReader> {
+        None
     }
 }
 
@@ -81,6 +90,10 @@ impl StandingAppend for ProjectedStore {
     ) -> BoxFuture<'_, Result<Option<neha_computer::ShellOutput>, StoreError>> {
         Box::pin(async move { self.record().reader().standing_baseline(request).await })
     }
+
+    fn standing_reader(&self) -> Option<crate::store::StoreReader> {
+        Some(self.record().reader())
+    }
 }
 
 impl StandingAppend for Arc<ProjectedStore> {
@@ -96,6 +109,10 @@ impl StandingAppend for Arc<ProjectedStore> {
         request: StandingBaselineRequest,
     ) -> BoxFuture<'_, Result<Option<neha_computer::ShellOutput>, StoreError>> {
         self.as_ref().standing_baseline(request)
+    }
+
+    fn standing_reader(&self) -> Option<crate::store::StoreReader> {
+        self.as_ref().standing_reader()
     }
 }
 
@@ -317,13 +334,10 @@ impl<'a> StandingOps<'a> {
         let view = self.manageable(account, work)?;
         let _gate = self.runs.gate(view.bot).await;
         let queued: Vec<crate::state::RunView> = self
-            .state
-            .read()
-            .map_err(|_| ApiError::internal("state lock"))?
-            .standing_active_runs(work)
+            .active_runs_for(Some(work))
+            .await?
             .into_iter()
             .filter(|run| run.status == RunStatus::Queued && run.started.is_none())
-            .cloned()
             .collect();
         let mut drafts = Vec::new();
         for run in queued {
@@ -503,39 +517,28 @@ impl<'a> StandingOps<'a> {
         result_user: Option<Id>,
     ) -> Result<FireResult, ApiError> {
         let fingerprint = fingerprint.unwrap_or_else(|| format!("standing-fire:{command}"));
-        let (work, existing_check) = {
+        let work = {
             let state = self
                 .state
                 .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
-            let work = state
+            state
                 .standing_work
                 .get(&work_id)
                 .cloned()
-                .ok_or_else(|| ApiError::not_found("no such Standing Work"))?;
-            let existing_check = state
-                .runs
-                .values()
-                .find(|run| {
-                    run.quiet
-                        && run.standing_work == Some(work_id)
-                        && run.standing_scheduled_at == Some(scheduled_at)
-                })
-                .cloned();
-            (work, existing_check)
+                .ok_or_else(|| ApiError::not_found("no such Standing Work"))?
         };
         if work.done {
             return Err(ApiError::invalid_argument(
                 "the Standing Work already finished",
             ));
         }
-        if let Some(check) = existing_check {
-            return Ok(FireResult::Check(check.id));
+        let occurrence = self.occurrence(work_id, scheduled_at).await?;
+        if let Some(check_id) = occurrence.check_run {
+            return Ok(FireResult::Check(check_id));
         }
-        if state_has_firing(self.state, work_id, scheduled_at)? {
-            return Ok(FireResult::Fired(
-                self.firing_outcome(work_id, scheduled_at)?,
-            ));
+        if let Some(firing) = occurrence.firing {
+            return Ok(FireResult::Fired(firing.outcome));
         }
         // Group member removal takes this same Bot gate. Keep it from the
         // admission decision through the append so a revoked creator can never
@@ -600,22 +603,18 @@ impl<'a> StandingOps<'a> {
                 )
             }
         };
-        let superseded = if manual {
+        let superseded = if manual || bot_online {
             None
         } else {
-            self.state
-                .read()
-                .map_err(|_| ApiError::internal("state lock"))?
-                .standing_active_runs(work_id)
+            self.active_runs_for(Some(work_id))
+                .await?
                 .into_iter()
                 .find(|run| {
                     run.status == RunStatus::Queued
                         && run
                             .standing_scheduled_at
                             .is_some_and(|at| at < scheduled_at)
-                        && !bot_online
                 })
-                .cloned()
         };
         if let Some(run) = superseded {
             self.cancel_superseded(&run).await?;
@@ -740,6 +739,11 @@ impl<'a> StandingOps<'a> {
         excluded: Option<Id>,
         check_quota: bool,
     ) -> Result<Admission, ApiError> {
+        let active_all = self.active_runs_for(None).await?;
+        let work_has_active = active_all
+            .iter()
+            .any(|run| run.standing_work == Some(work.work));
+        let active_count = active_all.len();
         let bot_model = {
             let state = self
                 .state
@@ -762,11 +766,10 @@ impl<'a> StandingOps<'a> {
             if !state.can_act_in_conversation(work.conversation, work.bot, work.creator) {
                 return Ok(Admission::PauseAndSkip);
             }
-            if check_active && !state.standing_active_runs(work.work).is_empty() {
+            if check_active && work_has_active {
                 return Ok(Admission::Skip(StandingSkipReason::Active, None));
             }
-            if state.standing_active_count()
-                >= self.control.limits.standing_work_concurrent as usize
+            if active_count >= self.control.limits.standing_work_concurrent as usize
                 || state.standing_admitted_in_hour_excluding(self.expiry.clock().now(), excluded)
                     >= self.control.limits.standing_work_per_hour as usize
             {
@@ -896,9 +899,13 @@ impl<'a> StandingOps<'a> {
     ) -> Result<FireResult, ApiError> {
         let (reason, detail, pause) = match admission {
             Admission::Ready => {
-                return Ok(FireResult::Fired(
-                    self.firing_outcome(work.work, scheduled_at)?,
-                ));
+                let outcome = self
+                    .occurrence(work.work, scheduled_at)
+                    .await?
+                    .firing
+                    .map(|firing| firing.outcome)
+                    .ok_or_else(|| ApiError::internal("the Standing Work firing vanished"))?;
+                return Ok(FireResult::Fired(outcome));
             }
             Admission::Skip(reason, detail) => (reason, detail, false),
             Admission::PauseAndSkip => (StandingSkipReason::Paused, None, true),
@@ -1035,24 +1042,99 @@ impl<'a> StandingOps<'a> {
         .acting(work.creator))
     }
 
-    /// Returns the recorded outcome of an existing firing.
-    fn firing_outcome(
+    /// Reads active (`queued`, `running`, `waiting`) Standing Work Runs via
+    /// `proj_runs_standing_active` and point-reads each candidate from Hot.
+    async fn active_runs_for(
+        &self,
+        work: Option<Id>,
+    ) -> Result<Vec<crate::state::RunView>, ApiError> {
+        if let Some(reader) = self.store.standing_reader() {
+            let ids = reader
+                .standing_active_runs(work)
+                .await
+                .map_err(crate::commands::store_error)?;
+            let state = self
+                .state
+                .read()
+                .map_err(|_| ApiError::internal("state lock"))?;
+            return Ok(ids
+                .into_iter()
+                .filter_map(|id| state.runs.get(&id))
+                .filter(|run| {
+                    run.origin == RunOrigin::StandingWork
+                        && matches!(
+                            run.status,
+                            RunStatus::Queued | RunStatus::Running | RunStatus::Waiting
+                        )
+                        && work.is_none_or(|work| run.standing_work == Some(work))
+                })
+                .cloned()
+                .collect());
+        }
+        let state = self
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        Ok(match work {
+            Some(work) => state
+                .standing_active_runs(work)
+                .into_iter()
+                .filter(|run| run.origin == RunOrigin::StandingWork)
+                .cloned()
+                .collect(),
+            None => {
+                let mut runs: Vec<crate::state::RunView> = state
+                    .runs
+                    .values()
+                    .filter(|run| {
+                        run.origin == RunOrigin::StandingWork
+                            && matches!(
+                                run.status,
+                                RunStatus::Queued | RunStatus::Running | RunStatus::Waiting
+                            )
+                    })
+                    .cloned()
+                    .collect();
+                runs.sort_by_key(|run| run.seq);
+                runs
+            }
+        })
+    }
+
+    /// Point-reads the firing and/or quiet check for one Standing Work
+    /// occurrence, falling back to Hot on bare-`Store` test fixtures.
+    async fn occurrence(
         &self,
         work: Id,
         scheduled_at: Timestamp,
-    ) -> Result<StandingOutcome, ApiError> {
-        self.state
+    ) -> Result<crate::store::read::StandingOccurrence, ApiError> {
+        if let Some(reader) = self.store.standing_reader() {
+            return reader
+                .standing_occurrence(work, scheduled_at)
+                .await
+                .map_err(crate::commands::store_error);
+        }
+        let state = self
+            .state
             .read()
-            .map_err(|_| ApiError::internal("state lock"))?
-            .standing_firings
-            .get(&work)
-            .and_then(|history| {
-                history
-                    .iter()
-                    .find(|firing| firing.scheduled_at == scheduled_at)
-                    .map(|firing| firing.outcome.clone())
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let firing = state.standing_firings.get(&work).and_then(|history| {
+            history
+                .iter()
+                .find(|firing| firing.scheduled_at == scheduled_at)
+                .cloned()
+        });
+        let check_run = state
+            .runs
+            .values()
+            .filter(|run| {
+                run.quiet
+                    && run.standing_work == Some(work)
+                    && run.standing_scheduled_at == Some(scheduled_at)
             })
-            .ok_or_else(|| ApiError::internal("the Standing Work firing vanished"))
+            .min_by_key(|run| run.seq)
+            .map(|run| run.id);
+        Ok(crate::store::read::StandingOccurrence { firing, check_run })
     }
 
     /// Completes a quiet check from its recorded Action output.
@@ -1077,9 +1159,6 @@ impl<'a> StandingOps<'a> {
             let scheduled_at = run
                 .standing_scheduled_at
                 .ok_or_else(|| ApiError::internal("the check has no scheduled time"))?;
-            if state.standing_fired(work_id, scheduled_at) {
-                return Ok(());
-            }
             if !state.standing_work.contains_key(&work_id) {
                 return Ok(());
             }
@@ -1096,6 +1175,14 @@ impl<'a> StandingOps<'a> {
                 baseline_request,
             )
         };
+        if self
+            .occurrence(work_id, scheduled_at)
+            .await?
+            .firing
+            .is_some()
+        {
+            return Ok(());
+        }
         // Terminal history can leave Hot state. Legacy rows without Watcher
         // identity return None and keep the existing Hot comparison below.
         let projected = if current.is_some() {
@@ -1318,14 +1405,14 @@ impl<'a> StandingOps<'a> {
     /// Ends queued Standing Work that never started within 24 hours.
     pub async fn scan_stale(&self) -> Result<(), ApiError> {
         let now = self.expiry.clock().now();
+        let active_runs = self.active_runs_for(None).await?;
         let stale: Vec<(Id, Id, Id, Option<Timestamp>, bool)> = {
             let state = self
                 .state
                 .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
-            state
-                .runs
-                .values()
+            active_runs
+                .into_iter()
                 .filter(|run| {
                     run.origin == RunOrigin::StandingWork
                         && run.status == RunStatus::Queued
@@ -1362,7 +1449,7 @@ impl<'a> StandingOps<'a> {
             let work = self.view(work_id)?;
             let mut drafts = Vec::new();
             if let Some(at) = scheduled_at
-                && !state_has_firing(self.state, work_id, at)?
+                && self.occurrence(work_id, at).await?.firing.is_none()
             {
                 drafts.push(self.fired_draft(
                     &work,
@@ -1492,17 +1579,6 @@ enum Admission {
 
 fn invalid_event(error: neha::record::EventDataError) -> ApiError {
     ApiError::invalid_argument(error.to_string())
-}
-
-fn state_has_firing(
-    state: crate::state::StateRef<'_>,
-    work: Id,
-    scheduled_at: Timestamp,
-) -> Result<bool, ApiError> {
-    Ok(state
-        .read()
-        .map_err(|_| ApiError::internal("state lock"))?
-        .standing_fired(work, scheduled_at))
 }
 
 fn shell_fingerprint(shell: &neha::record::ShellOutput) -> String {
@@ -1655,10 +1731,21 @@ pub(crate) fn next_due(
 }
 
 /// The latest unhandled due instant at or before `now`.
+#[cfg(test)]
 pub(crate) fn latest_due(
     state: &State,
     work: &StandingWorkView,
     now: Timestamp,
+) -> Option<Timestamp> {
+    latest_due_with(work, now, |cursor| {
+        state.standing_fired(work.work, cursor) || state.standing_check_exists(work.work, cursor)
+    })
+}
+
+fn latest_due_with(
+    work: &StandingWorkView,
+    now: Timestamp,
+    mut is_handled: impl FnMut(Timestamp) -> bool,
 ) -> Option<Timestamp> {
     let mut cursor = work.next_due?;
     let mut latest = None;
@@ -1666,9 +1753,7 @@ pub(crate) fn latest_due(
         if cursor > now {
             break;
         }
-        if !state.standing_fired(work.work, cursor)
-            && !state.standing_check_exists(work.work, cursor)
-        {
+        if !is_handled(cursor) {
             latest = Some(cursor);
         }
         let Some(next) = next_due(&work.trigger, cursor, &work.time_zone) else {
@@ -1680,6 +1765,7 @@ pub(crate) fn latest_due(
 }
 
 /// The next unhandled due instant, used to re-arm after a throttled occurrence.
+#[cfg(any(feature = "postgres", test))]
 pub(crate) fn next_unhandled(state: &State, work: &StandingWorkView) -> Option<Timestamp> {
     let mut cursor = work.next_due?;
     for _ in 0..200_000 {
@@ -1720,18 +1806,23 @@ pub(crate) async fn spawn(server: Arc<SpaceServer>) -> Result<JoinHandle<()>, St
         let _decision = server.standing.lock.lock().await;
         let ops = server.standing_ops();
         ops.scan_stale().await.map_err(|error| error.to_string())?;
-        tick(&server, &ops)
+        tick(&server, &ops, true)
             .await
             .map_err(|error| error.to_string())?;
     }
     Ok(tokio::spawn(async move {
         let mut backoff = Duration::ZERO;
+        let mut pending_check_recovery = false;
         loop {
             if server.is_closed() {
                 return;
             }
             let now = server.expiry.clock().now();
-            let next = next_wake(&server, now);
+            let next = if pending_check_recovery {
+                Some(now)
+            } else {
+                next_wake(&server, now)
+            };
             let clock = server.expiry.clock();
             tokio::select! {
                 _ = stopping.recv() => return,
@@ -1740,20 +1831,34 @@ pub(crate) async fn spawn(server: Arc<SpaceServer>) -> Result<JoinHandle<()>, St
                         if server.is_closed() {
                             return;
                         }
-                        if let Err(error) = on_event(&server, &event).await {
+                        if let Err(error) = on_event(&server, &event, pending_check_recovery).await {
+                            pending_check_recovery = true;
                             backoff = next_backoff(backoff);
                             tracing::warn!(target: "neha::standing", event = "standing.failed", error_message = %error, "cannot process Standing Work");
                             let retry = Timestamp::from_microseconds(server.expiry.clock().now().as_microseconds() + i64::try_from(backoff.as_micros()).unwrap_or(i64::MAX)).unwrap_or(Timestamp::UNIX_EPOCH);
-                            server.expiry.clock().sleep_until(retry).await;
+                            tokio::select! {
+                                _ = stopping.recv() => return,
+                                _ = server.expiry.clock().sleep_until(retry) => {}
+                            }
                         } else {
                             backoff = Duration::ZERO;
+                            pending_check_recovery = false;
                         }
                     }
                     Err(RecvError::Lagged(_)) => {
                         let _decision = server.standing.lock.lock().await;
-                        if let Err(error) = tick(&server, &server.standing_ops()).await {
+                        if let Err(error) = tick(&server, &server.standing_ops(), true).await {
+                            pending_check_recovery = true;
                             backoff = next_backoff(backoff);
                             tracing::warn!(target: "neha::standing", event = "standing.failed", error_message = %error, "cannot scan Standing Work");
+                            let retry = Timestamp::from_microseconds(server.expiry.clock().now().as_microseconds() + i64::try_from(backoff.as_micros()).unwrap_or(i64::MAX)).unwrap_or(Timestamp::UNIX_EPOCH);
+                            tokio::select! {
+                                _ = stopping.recv() => return,
+                                _ = server.expiry.clock().sleep_until(retry) => {}
+                            }
+                        } else {
+                            backoff = Duration::ZERO;
+                            pending_check_recovery = false;
                         }
                     }
                     Err(RecvError::Closed) => return,
@@ -1772,13 +1877,18 @@ pub(crate) async fn spawn(server: Arc<SpaceServer>) -> Result<JoinHandle<()>, St
                     if server.is_closed() {
                         return;
                     }
-                    if let Err(error) = tick(&server, &server.standing_ops()).await {
+                    if let Err(error) = tick(&server, &server.standing_ops(), true).await {
+                        pending_check_recovery = true;
                         backoff = next_backoff(backoff);
                         tracing::warn!(target: "neha::standing", event = "standing.failed", error_message = %error, "cannot fire Standing Work");
                         let retry = Timestamp::from_microseconds(server.expiry.clock().now().as_microseconds() + i64::try_from(backoff.as_micros()).unwrap_or(i64::MAX)).unwrap_or(Timestamp::UNIX_EPOCH);
-                        server.expiry.clock().sleep_until(retry).await;
+                        tokio::select! {
+                            _ = stopping.recv() => return,
+                            _ = server.expiry.clock().sleep_until(retry) => {}
+                        }
                     } else {
                         backoff = Duration::ZERO;
+                        pending_check_recovery = false;
                     }
                 }
             }
@@ -1786,7 +1896,11 @@ pub(crate) async fn spawn(server: Arc<SpaceServer>) -> Result<JoinHandle<()>, St
     }))
 }
 
-async fn on_event(server: &Arc<SpaceServer>, event: &Event) -> Result<(), String> {
+async fn on_event(
+    server: &Arc<SpaceServer>,
+    event: &Event,
+    recover_checks: bool,
+) -> Result<(), String> {
     let _decision = server.standing.lock.lock().await;
     if server.is_closed() {
         return Ok(());
@@ -1816,10 +1930,14 @@ async fn on_event(server: &Arc<SpaceServer>, event: &Event) -> Result<(), String
             }
         }
     }
-    tick(server, &ops).await
+    tick(server, &ops, recover_checks).await
 }
 
-async fn tick(server: &Arc<SpaceServer>, ops: &StandingOps<'_>) -> Result<(), String> {
+async fn tick(
+    server: &Arc<SpaceServer>,
+    ops: &StandingOps<'_>,
+    recover_checks: bool,
+) -> Result<(), String> {
     if server.is_closed() {
         return Ok(());
     }
@@ -1841,15 +1959,29 @@ async fn tick(server: &Arc<SpaceServer>, ops: &StandingOps<'_>) -> Result<(), St
             .map_err(|error| error.to_string())?;
     }
     let now = server.expiry.clock().now();
-    let due: Vec<(Id, Timestamp)> = {
+    let candidate_works: Vec<(StandingWorkView, Timestamp)> = {
         let state = server.state.read().map_err(|_| "state lock".to_owned())?;
         state
             .standing_work
             .values()
             .filter(|work| !work.paused && !work.done)
-            .filter_map(|work| latest_due(&state, work, now).map(|at| (work.work, at)))
+            .filter_map(|work| {
+                let first = work.next_due?;
+                (first <= now).then(|| (work.clone(), first))
+            })
             .collect()
     };
+    let mut due = Vec::new();
+    let reader = server.store.reader();
+    for (work, first) in candidate_works {
+        let handled = reader
+            .standing_handled_occurrences(work.work, first, Some(now))
+            .await
+            .map_err(|error| error.to_string())?;
+        if let Some(at) = latest_due_with(&work, now, |cursor| handled.contains(&cursor)) {
+            due.push((work.work, at));
+        }
+    }
     for (work, at) in due {
         if server.is_closed() {
             return Ok(());
@@ -1861,84 +1993,68 @@ async fn tick(server: &Arc<SpaceServer>, ops: &StandingOps<'_>) -> Result<(), St
     }
     // A crash may have committed a quiet run's end without its firing. Rebuild
     // the outcome from the recorded Action rather than executing the command again.
-    let checks: Vec<Id> = {
-        let state = server.state.read().map_err(|_| "state lock".to_owned())?;
-        state
-            .runs
-            .values()
-            .filter(|run| {
-                run.quiet
-                    && matches!(
-                        run.status,
-                        RunStatus::Succeeded | RunStatus::Failed | RunStatus::Cancelled
-                    )
-                    && run.standing_work.is_some_and(|work| {
-                        run.standing_scheduled_at
-                            .is_some_and(|at| !state.standing_fired(work, at))
-                    })
-            })
-            .map(|run| run.id)
-            .collect()
-    };
-    for check in checks {
-        if server.is_closed() {
-            return Ok(());
-        }
-        ops.complete_check(check)
+    if recover_checks {
+        let candidate_checks = reader
+            .standing_unfired_checks()
             .await
             .map_err(|error| error.to_string())?;
+        let checks: Vec<Id> = {
+            let state = server.state.read().map_err(|_| "state lock".to_owned())?;
+            candidate_checks
+                .into_iter()
+                .filter(|id| {
+                    state.runs.get(id).is_some_and(|run| {
+                        run.quiet
+                            && matches!(
+                                run.status,
+                                RunStatus::Succeeded | RunStatus::Failed | RunStatus::Cancelled
+                            )
+                    })
+                })
+                .collect()
+        };
+        for check in checks {
+            if server.is_closed() {
+                return Ok(());
+            }
+            ops.complete_check(check)
+                .await
+                .map_err(|error| error.to_string())?;
+        }
     }
-    wake_standing_bots(server);
+    wake_standing_bots(server).await?;
     Ok(())
 }
 
-fn wake_standing_bots(server: &Arc<SpaceServer>) {
-    let bots: Vec<Id> = server
-        .state
-        .read()
-        .ok()
-        .map(|state| {
-            let mut bots: Vec<Id> = state
-                .runs
-                .values()
-                .filter(|run| {
-                    run.origin == RunOrigin::StandingWork && run.status == RunStatus::Queued
-                })
-                .map(|run| run.bot)
-                .collect();
-            bots.sort_unstable();
-            bots.dedup();
-            bots
-        })
-        .unwrap_or_default();
+async fn wake_standing_bots(server: &Arc<SpaceServer>) -> Result<(), String> {
+    let active_ids = server
+        .store
+        .reader()
+        .standing_active_runs(None)
+        .await
+        .map_err(|error| error.to_string())?;
+    let bots: Vec<Id> = if active_ids.is_empty() {
+        Vec::new()
+    } else {
+        let state = server.state.read().map_err(|_| "state lock".to_owned())?;
+        let mut bots: Vec<Id> = active_ids
+            .into_iter()
+            .filter_map(|id| state.runs.get(&id))
+            .filter(|run| run.origin == RunOrigin::StandingWork && run.status == RunStatus::Queued)
+            .map(|run| run.bot)
+            .collect();
+        bots.sort_unstable();
+        bots.dedup();
+        bots
+    };
     for bot in bots {
         server.runs.enqueue(server, bot);
     }
+    Ok(())
 }
 
 fn next_wake(server: &SpaceServer, now: Timestamp) -> Option<Timestamp> {
-    let state = server.state.read().ok()?;
-    let mut next = state
-        .standing_work
-        .values()
-        .filter(|work| !work.paused && !work.done)
-        .filter_map(|work| next_unhandled(&state, work))
-        .min();
-    for run in state.runs.values() {
-        if run.origin == RunOrigin::StandingWork
-            && run.status == RunStatus::Queued
-            && run.started.is_none()
-            && let Some(at) = run.standing_scheduled_at
-        {
-            let stale =
-                Timestamp::from_microseconds(at.as_microseconds().saturating_add(STALE_MICROS))
-                    .unwrap_or(Timestamp::UNIX_EPOCH);
-            if stale > now {
-                next = Some(next.map_or(stale, |current| current.min(stale)));
-            }
-        }
-    }
-    next
+    server.store.next_standing_wake(now).ok().flatten()
 }
 
 /// Returns the earliest durable wakeup represented by one projection.
