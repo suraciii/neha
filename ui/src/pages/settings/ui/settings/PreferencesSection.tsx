@@ -60,6 +60,12 @@ const APPROVAL_CHOICES: {
     hint: "settings.approvals.neverAsk.hint",
     icon: "pause",
   },
+  {
+    value: "auto",
+    label: "settings.approvals.auto",
+    hint: "settings.approvals.auto.hint",
+    icon: "eye",
+  },
 ];
 
 export default function PreferencesSection(props: {

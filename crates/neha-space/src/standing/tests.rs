@@ -1808,6 +1808,7 @@ fn the_durable_wakeup_includes_a_waiting_requests_expiry() {
         cautions: Vec::new(),
         decided: None,
         expires_at: Some(due),
+        review_reason: None,
         expired: false,
         handoff: false,
         seq: Seq::from_i64(1).unwrap(),

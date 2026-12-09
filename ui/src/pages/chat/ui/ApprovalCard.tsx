@@ -305,6 +305,14 @@ export default function ApprovalCard(props: ApprovalCardProps) {
 
       <p class="approval__reason">{reason()}</p>
 
+      <Show when={props.approval.review_reason}>
+        {(reviewed) => (
+          <p class="approval__reason">
+            {t("chat.approval.reason.review", { reason: escapeControls(reviewed()) })}
+          </p>
+        )}
+      </Show>
+
       <Show when={offeredScope()}>{(line) => <p class="approval__scope">{line()}</p>}</Show>
 
       <Show

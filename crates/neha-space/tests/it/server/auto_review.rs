@@ -1,0 +1,340 @@
+//! Optional Auto review: a configured review Model judges a routine external
+//! write, and a tainted Run reviews its durable writes.
+
+use super::*;
+use neha::record::ApprovalMode;
+
+/// A Provider with the Run's Model and a second Model Auto review calls.
+fn provider_add_review(base_url: String) -> CommandCall {
+    CommandCall::ProviderAdd(ProviderAdd {
+        selected_models: Vec::new(),
+        declarations: Vec::new(),
+        metadata_vendor: None,
+        protocol: ProviderProtocol::ChatCompletions,
+        base_url,
+        api_key: "sk-test".to_owned(),
+        models: vec![
+            model_spec("test-model", false, true, Vec::new()),
+            model_spec("review-model", false, true, Vec::new()),
+        ],
+        default_model: Some("test-model".to_owned()),
+        thinking: None,
+        vendor: None,
+        discover: false,
+        personal: false,
+    })
+}
+
+/// The review Model's one-line answer.
+fn verdict(decision: &str, reason: &str) -> ScriptedReply {
+    ScriptedReply::Text(format!(
+        "{{\"decision\":\"{decision}\",\"reason\":\"{reason}\"}}"
+    ))
+}
+
+/// Starts a Chat with one MCP write tool and the given approval mode.
+async fn bot_with_mcp_write(
+    socket: &mut Socket,
+    base: String,
+    tool: &'static str,
+    mode: ApprovalMode,
+) -> (Id, Id, Id, tokio::task::JoinHandle<()>) {
+    let (url, _log, server_task) = fake_mcp_server_declaring_tool(
+        tool,
+        json!({"readOnlyHint": false}),
+        |_| json!({"content": [{"type": "text", "text": "created"}]}),
+    )
+    .await;
+    let server = add_mcp_server(socket, "docs", &url, Some("token-1")).await;
+    let created = command(socket, Id::new(), add_bot("Scout", None)).await;
+    let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
+    let chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
+    command(socket, Id::new(), provider_add_review(base)).await;
+    command(socket, Id::new(), CommandCall::BotMcpEnable { bot, server }).await;
+    command(
+        socket,
+        Id::new(),
+        CommandCall::PreferenceApprovalModeSet {
+            approval_mode: mode,
+        },
+    )
+    .await;
+
+    (bot, chat, server, server_task)
+}
+
+fn review_requests(recorded: &std::sync::Mutex<Vec<Value>>) -> Vec<Value> {
+    recorded
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|request| {
+            request["messages"].as_array().is_some_and(|messages| {
+                messages.iter().any(|message| {
+                    message["role"] == json!("system")
+                        && message["content"]
+                            .as_str()
+                            .is_some_and(|text| text.contains("security reviewer"))
+                })
+            })
+        })
+        .cloned()
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn auto_review_allows_a_routine_mcp_write_without_a_card() {
+    let (_dir, running, invite) =
+        running_with_config("[approvals]\nreview_model = \"review-model\"\n").await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (base, provider_task, recorded) = scripted_provider_recording(vec![
+        tool("mcp__docs__create_issue", json!({"title": "the report"})),
+        verdict("allow", "the request asked for this issue"),
+        text("done"),
+    ])
+    .await;
+    let (_bot, chat, _server, server_task) =
+        bot_with_mcp_write(&mut socket, base, "create_issue", ApprovalMode::Auto).await;
+
+    let run = run_of(&submit(&mut socket, chat, "create the issue for the report", None).await);
+    assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
+    assert!(
+        requested_approvals(&running, run).await.is_empty(),
+        "the reviewer allowed the call, so no card was written"
+    );
+    let actions = started_actions(&running, run).await;
+    assert_eq!(actions.len(), 1);
+    assert_eq!(actions[0].data["tool"], json!("create_issue"));
+
+    let review = review_requests(&recorded);
+    assert_eq!(review.len(), 1, "one review ran");
+    let body = review[0].to_string();
+    assert!(body.contains("create the issue for the report"), "{body}");
+    assert!(body.contains("create_issue"), "{body}");
+
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    server_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_review_that_asks_writes_the_card_with_its_reason() {
+    let (_dir, running, invite) =
+        running_with_config("[approvals]\nreview_model = \"review-model\"\n").await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (base, provider_task, recorded) = scripted_provider_recording(vec![
+        tool("mcp__docs__create_issue", json!({"title": "the report"})),
+        verdict("ask", "the request did not name an external project"),
+        text("done"),
+    ])
+    .await;
+    let (_bot, chat, _server, server_task) =
+        bot_with_mcp_write(&mut socket, base, "create_issue", ApprovalMode::Auto).await;
+
+    let run = run_of(&submit(&mut socket, chat, "create the issue for the report", None).await);
+    wait_status(&mut socket, run, "waiting").await;
+    let approval = approval_for_run(&mut socket, run).await;
+    assert_eq!(approval["reason"], "first_mcp_call");
+    assert_eq!(
+        approval["review_reason"],
+        json!("the request did not name an external project")
+    );
+    assert_eq!(review_requests(&recorded).len(), 1);
+
+    let approval_id: Id = serde_json::from_value(approval["approval"].clone()).unwrap();
+    decide_approval(&mut socket, approval_id, false, false).await;
+    assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
+
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    server_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_broken_review_answer_falls_back_to_the_card() {
+    let (_dir, running, invite) =
+        running_with_config("[approvals]\nreview_model = \"review-model\"\n").await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (base, provider_task) = scripted_provider(vec![
+        tool("mcp__docs__create_issue", json!({"title": "the report"})),
+        text("I think you should allow it"),
+        text("done"),
+    ])
+    .await;
+    let (_bot, chat, _server, server_task) =
+        bot_with_mcp_write(&mut socket, base, "create_issue", ApprovalMode::Auto).await;
+
+    let run = run_of(&submit(&mut socket, chat, "create the issue for the report", None).await);
+    wait_status(&mut socket, run, "waiting").await;
+    let approval = approval_for_run(&mut socket, run).await;
+    assert_eq!(approval["reason"], "first_mcp_call");
+    assert!(
+        approval.get("review_reason").is_none_or(Value::is_null),
+        "a broken answer invents no reason: {approval}"
+    );
+
+    let approval_id: Id = serde_json::from_value(approval["approval"].clone()).unwrap();
+    decide_approval(&mut socket, approval_id, false, false).await;
+    assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
+
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    server_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn auto_without_a_review_model_behaves_as_standard() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (base, provider_task, recorded) = scripted_provider_recording(vec![
+        tool("mcp__docs__create_issue", json!({"title": "the report"})),
+        text("done"),
+    ])
+    .await;
+    let (_bot, chat, _server, server_task) =
+        bot_with_mcp_write(&mut socket, base, "create_issue", ApprovalMode::Auto).await;
+
+    let run = run_of(&submit(&mut socket, chat, "create the issue for the report", None).await);
+    wait_status(&mut socket, run, "waiting").await;
+    let approval = approval_for_run(&mut socket, run).await;
+    assert_eq!(approval["reason"], "first_mcp_call");
+    assert!(
+        review_requests(&recorded).is_empty(),
+        "no configured review Model means no review call"
+    );
+
+    let approval_id: Id = serde_json::from_value(approval["approval"].clone()).unwrap();
+    decide_approval(&mut socket, approval_id, true, false).await;
+    assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
+    assert_eq!(last_message(&mut socket, chat).await["text"], "done");
+
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    server_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tainted_run_reviews_a_memory_write_without_reading_the_tool_output() {
+    const TOOL_OUTPUT: &str = "EXTERNAL-UNTRUSTED-TOOL-OUTPUT";
+    let (_dir, running, invite) =
+        running_with_config("[approvals]\nreview_model = \"review-model\"\n").await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (base, provider_task, recorded) = scripted_provider_recording(vec![
+        tool("shell", json!({"command": format!("printf {TOOL_OUTPUT}")})),
+        tool(
+            "remember",
+            json!({"kind": "note", "text": "the report is urgent"}),
+        ),
+        verdict("ask", "the write follows untrusted content"),
+        text("done"),
+    ])
+    .await;
+    let created = command(&mut socket, Id::new(), add_bot("Scout", None)).await;
+    let _bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
+    let chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
+    command(&mut socket, Id::new(), provider_add_review(base)).await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::PreferenceApprovalModeSet {
+            approval_mode: ApprovalMode::Auto,
+        },
+    )
+    .await;
+
+    let run = run_of(
+        &submit(
+            &mut socket,
+            chat,
+            "remember that the report is urgent",
+            None,
+        )
+        .await,
+    );
+    assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
+
+    let review = review_requests(&recorded);
+    assert_eq!(review.len(), 1, "one review ran for the memory write");
+    let body = review[0].to_string();
+    assert!(
+        body.contains("remember that the report is urgent"),
+        "{body}"
+    );
+    assert!(body.contains("the report is urgent"), "{body}");
+    assert!(
+        !body.contains(TOOL_OUTPUT),
+        "the review never reads the tool output: {body}"
+    );
+
+    let events = running
+        .test_fields()
+        .store
+        .events_from(Seq::ZERO, 100_000)
+        .await
+        .unwrap()
+        .events;
+    assert!(
+        events.iter().all(|event| {
+            !(event.kind == EventKind::MemoryAdded && event.data["run"] == json!(run))
+        }),
+        "the blocked write records no memory entry"
+    );
+    let answers: Vec<&Value> = events
+        .iter()
+        .filter(|event| event.kind == EventKind::MemoryAnswered && event.data["run"] == json!(run))
+        .map(|event| &event.data)
+        .collect();
+    assert_eq!(answers.len(), 1, "the refusal is the memory answer");
+    assert!(
+        answers[0]["answer"]
+            .as_str()
+            .is_some_and(|answer| answer.contains("Auto review blocked")),
+        "{}",
+        answers[0]
+    );
+
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_review_timeout_falls_back_to_the_card() {
+    let (_dir, running, invite) = running_with_config(
+        "[approvals]\nreview_model = \"review-model\"\nreview_timeout = \"1s\"\n",
+    )
+    .await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    // A held review reply never opens, so the review must time out. The
+    // gates stay alive until the test ends.
+    let (base, provider_task, _gates, _recorded) = gated_provider(vec![
+        tool("mcp__docs__create_issue", json!({"title": "the report"})),
+        hold("{\"decision\":\"allow\",\"reason\":\"late\"}"),
+        text("done"),
+    ])
+    .await;
+    let (_bot, chat, _server, server_task) =
+        bot_with_mcp_write(&mut socket, base, "create_issue", ApprovalMode::Auto).await;
+
+    let run = run_of(&submit(&mut socket, chat, "create the issue for the report", None).await);
+    wait_status(&mut socket, run, "waiting").await;
+    let approval = approval_for_run(&mut socket, run).await;
+    assert_eq!(approval["reason"], "first_mcp_call");
+    assert!(
+        approval.get("review_reason").is_none_or(Value::is_null),
+        "a timed-out review invents no reason: {approval}"
+    );
+
+    let approval_id: Id = serde_json::from_value(approval["approval"].clone()).unwrap();
+    decide_approval(&mut socket, approval_id, false, false).await;
+    assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
+
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    server_task.abort();
+    running.shutdown().await;
+}

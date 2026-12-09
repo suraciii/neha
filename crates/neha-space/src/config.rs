@@ -34,6 +34,8 @@ pub struct Config {
     /// Where the Space may install a package from, and which package indexes
     /// it may read.
     pub plugins: PluginsConfig,
+    /// How Auto review judges an action that would otherwise ask.
+    pub approvals: ApprovalsConfig,
     /// Limits for work that waits without its User.
     pub limits: LimitsConfig,
 }
@@ -52,6 +54,8 @@ pub struct SpaceConfig {
     /// Where the Space may install a package from, and which package indexes
     /// it may read.
     pub plugins: PluginsConfig,
+    /// How Auto review judges an action that would otherwise ask.
+    pub approvals: ApprovalsConfig,
     /// Limits for work that waits without its User.
     pub limits: LimitsConfig,
 }
@@ -613,6 +617,28 @@ impl Default for PluginsConfig {
     }
 }
 
+/// How Auto review judges an action that would otherwise ask.
+///
+/// Auto review is optional: without a `review_model` a User who chose Auto
+/// keeps the Standard rules. The timeout bounds one review call, so a slow
+/// reviewer falls back to asking instead of stalling the Run.
+#[derive(Clone, Debug)]
+pub struct ApprovalsConfig {
+    /// The Space Model Auto review calls, when the Operator configured one.
+    pub review_model: Option<String>,
+    /// How long one review call may take.
+    pub review_timeout: Duration,
+}
+
+impl Default for ApprovalsConfig {
+    fn default() -> Self {
+        Self {
+            review_model: None,
+            review_timeout: Duration::from_secs(10),
+        }
+    }
+}
+
 /// What the Space does with the scripts a skill carries.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SkillsConfig {
@@ -747,6 +773,7 @@ impl Config {
                 instructions_only: document.skills.instructions_only.unwrap_or(false),
             },
             plugins: document.plugins.into_plugins()?,
+            approvals: document.approvals.into_approvals()?,
             limits: document.limits.into_limits()?,
         })
     }
@@ -758,6 +785,7 @@ impl Config {
             policy,
             skills: self.skills,
             plugins: self.plugins.clone(),
+            approvals: self.approvals.clone(),
             limits: self.limits,
         }
     }
@@ -934,6 +962,8 @@ struct Document {
     #[serde(default)]
     plugins: PluginsSettings,
     #[serde(default)]
+    approvals: ApprovalsSettings,
+    #[serde(default)]
     limits: LimitsSettings,
 }
 
@@ -1019,6 +1049,66 @@ impl PluginsSettings {
 struct SkillsSettings {
     /// Whether skills are instructions only, so their scripts never run.
     instructions_only: Option<bool>,
+}
+
+/// The `[approvals]` section.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ApprovalsSettings {
+    review_model: Option<String>,
+    review_timeout: Option<String>,
+}
+
+impl ApprovalsSettings {
+    fn into_approvals(self) -> Result<ApprovalsConfig, ConfigError> {
+        let default = ApprovalsConfig::default();
+        let review_model = match self.review_model {
+            None => None,
+            Some(value) => {
+                let value = value.trim();
+                if value.is_empty() || value.len() > 256 || value.chars().any(char::is_control) {
+                    return Err(ConfigError::Invalid(
+                        "approvals.review_model must be 1 to 256 printable bytes".to_owned(),
+                    ));
+                }
+                Some(value.to_owned())
+            }
+        };
+        let review_timeout = match self.review_timeout {
+            None => default.review_timeout,
+            Some(text) => parse_review_timeout(&text).ok_or_else(|| {
+                ConfigError::Invalid(
+                    "approvals.review_timeout must be a duration from 1 second to 30 seconds"
+                        .to_owned(),
+                )
+            })?,
+        };
+
+        Ok(ApprovalsConfig {
+            review_model,
+            review_timeout,
+        })
+    }
+}
+
+/// Parses the compact duration of one Auto review call.
+///
+/// A review holds a Run, so the value is seconds from 1 through 30: a longer
+/// call falls back to asking instead of making the User wait.
+fn parse_review_timeout(text: &str) -> Option<Duration> {
+    let text = text.trim();
+    let digits_end = text
+        .find(|character: char| !character.is_ascii_digit())
+        .unwrap_or(text.len());
+    let amount = text[..digits_end].parse::<u64>().ok()?;
+    let unit = text[digits_end..].trim();
+    if !matches!(unit, "s" | "sec" | "secs" | "second" | "seconds") {
+        return None;
+    }
+
+    (1..=30)
+        .contains(&amount)
+        .then(|| Duration::from_secs(amount))
 }
 
 /// The `[limits]` section, before its duration is checked.

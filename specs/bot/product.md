@@ -345,6 +345,20 @@ An Ask or Allow rule covers an action or a call the Space answers, never a memor
 
 An Approval rule for a call the Space answers itself — a skill's script or an MCP server's tool — belongs to a Bot on either Computer, because that call asks on both.
 
+A User MAY choose Auto review. The Space then asks the configured review Model whether a routine external write serves the User's request.
+
+A review that allows the call runs it and writes no card. A review that asks, fails, times out, or cannot reach a Space Model keeps the card.
+
+Auto review considers an MCP write no lasting Allow covers and a Space management write in an Unattended Run. It MUST NOT allow the first use of a Local Computer, app control, a folder Grant, deleting a Bot, changing a Bot's instructions, changing a Group grant, or adding or removing a human in a Group. Those always ask.
+
+Auto review with no configured review Model MUST behave as Standard.
+
+A Run is tainted once it reads text it did not write: a server's tool answer, shell output, a file read, a skill's script, a screen or app snapshot, or another person's Message in a Group.
+
+A tainted Run MUST review a durable write before it runs: a memory write, a Standing Work write, and an MCP call no lasting Allow covers.
+
+The review MUST read only the User's original Message, the Bot's name and role, and the call's scrubbed arguments. It MUST NOT read a tool result, a file, or another Message. A failed review of a durable write MUST refuse the write and record the refusal as its result.
+
 A Run whose request waits for an answer keeps no place in the queue, so runs already queued behind it go on. A Message sent to the Chat queues a new Run without stopping the waiting Run, unless it answers an open Question.
 
 A Deny rejects that one action. The Bot receives a result saying the User denied it and MUST NOT retry the same action. The run continues, and the Bot MAY take another approach or explain.

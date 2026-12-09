@@ -4,8 +4,8 @@ use std::time::Duration;
 use neha::id::Id;
 
 use super::{
-    Config, ConfigError, PluginsConfig, S3Storage, Storage, StorageSettings,
-    deployment_storage_lookup, host_config_storage,
+    ApprovalsConfig, Config, ConfigError, DeploymentPolicy, PluginsConfig, S3Storage, Storage,
+    StorageSettings, deployment_storage_lookup, host_config_storage,
 };
 use crate::home::Home;
 
@@ -823,6 +823,83 @@ fn run_max_actions_rejects_out_of_range_values_and_names_the_key() {
                 .to_string()
                 .contains("limits.run_max_actions is from 1 through 100000"),
             "{value}: {error}"
+        );
+    }
+}
+
+#[test]
+fn approval_review_defaults_to_no_model_and_ten_seconds() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = Home::open(dir.path()).unwrap();
+
+    let config = load_without_env(&home).unwrap();
+
+    assert_eq!(config.approvals.review_model, None);
+    assert_eq!(config.approvals.review_timeout, Duration::from_secs(10));
+    assert_eq!(
+        config
+            .runtime(DeploymentPolicy::default())
+            .approvals
+            .review_timeout,
+        Duration::from_secs(10)
+    );
+    assert_eq!(
+        ApprovalsConfig::default().review_timeout,
+        Duration::from_secs(10)
+    );
+}
+
+#[test]
+fn approval_review_accepts_a_model_and_a_bounded_timeout() {
+    let (_dir, home) = home_with(
+        "[approvals]\nreview_model = \" review-model \"\nreview_timeout = \"2 seconds\"\n",
+    );
+
+    let config = load_without_env(&home).unwrap();
+
+    assert_eq!(
+        config.approvals.review_model.as_deref(),
+        Some("review-model")
+    );
+    assert_eq!(config.approvals.review_timeout, Duration::from_secs(2));
+    let runtime = config.runtime(DeploymentPolicy::default());
+    assert_eq!(
+        runtime.approvals.review_model.as_deref(),
+        Some("review-model")
+    );
+    assert_eq!(runtime.approvals.review_timeout, Duration::from_secs(2));
+    for (text, seconds) in [("1s", 1), ("30s", 30), ("10 sec", 10)] {
+        let (_dir, home) = home_with(&format!("[approvals]\nreview_timeout = \"{text}\"\n"));
+        assert_eq!(
+            load_without_env(&home).unwrap().approvals.review_timeout,
+            Duration::from_secs(seconds),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn approval_review_rejects_invalid_values_and_wrong_types() {
+    for text in ["0s", "31s", "1m", "1.5s", "-1s", "soon"] {
+        let (_dir, home) = home_with(&format!("[approvals]\nreview_timeout = \"{text}\"\n"));
+        let error = load_without_env(&home).unwrap_err();
+        assert!(
+            error.to_string().contains(
+                "approvals.review_timeout must be a duration from 1 second to 30 seconds"
+            ),
+            "{text:?}: {error}"
+        );
+    }
+    for document in [
+        "[approvals]\nreview_timeout = 10\n",
+        "[approvals]\nreview_model = 5\n",
+        "[approvals]\nreview_model = \"  \"\n",
+        "[approvals]\nreview_timeout_seconds = 10\n",
+    ] {
+        let (_dir, home) = home_with(document);
+        assert!(
+            load_without_env(&home).is_err(),
+            "a bad approvals value must refuse the start: {document:?}"
         );
     }
 }

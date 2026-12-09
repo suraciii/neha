@@ -264,6 +264,15 @@ pub(crate) async fn finish_quiet_run(
         standing_aside: Mutex::new(None),
         plane: Some(Arc::clone(plane)),
     };
+    // A quiet check reads no history: its own shell result taints it while it
+    // runs, and a recorded Action rebuilds that from the record.
+    let tainted = match state.read() {
+        Ok(state) => state
+            .runs
+            .get(&pending.run)
+            .is_some_and(crate::runs::auto_review::run_tainted),
+        Err(_) => true,
+    };
     let mut recorder = RunRecorder {
         log: log.clone(),
         model_name: pending.model.name.clone(),
@@ -275,6 +284,7 @@ pub(crate) async fn finish_quiet_run(
         pending_takeover: None,
         recorded_takeover_wait: false,
         compactor: Compactor::new(model, &pending, provider_protocol(&pending.provider)?),
+        tainted,
     };
     let arguments = json!({"command": command});
     let parsed = neha_loop::tools::action(neha_loop::tools::SHELL, &arguments.to_string())

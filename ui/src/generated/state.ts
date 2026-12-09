@@ -273,6 +273,10 @@ decided: boolean | null,
  */
 expires_at: string | null, 
 /**
+ * The sentence Auto review gave for asking, when it raised the card.
+ */
+review_reason?: string, 
+/**
  * Whether the request expired without an answer.
  */
 expired?: boolean, 

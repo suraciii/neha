@@ -3017,3 +3017,72 @@ fn a_cancelled_child_is_not_a_reconcile_candidate() {
     assert_eq!(candidates.len(), 1);
     assert_eq!(candidates[0].id, succeeded);
 }
+
+#[test]
+fn a_resumed_run_rebuilds_its_taint_from_its_finished_actions() {
+    let (mut state, owner, bot, chat) = bot_state(1);
+    let run = Id::new();
+    let data = run_data(chat, bot, run);
+    state
+        .apply(&acted_event(
+            EventKind::RunQueued,
+            Author::Bot(bot),
+            owner,
+            data.clone(),
+            4,
+        ))
+        .unwrap();
+    state
+        .apply(&acted_event(
+            EventKind::RunStarted,
+            Author::Bot(bot),
+            owner,
+            data,
+            5,
+        ))
+        .unwrap();
+    let mut seq = 6;
+
+    // The Run's own state — a plan write — never taints it; a shell result may
+    // carry external text, so the record rebuilds the taint a resume keeps.
+    for (index, tool) in ["plan", "shell"].into_iter().enumerate() {
+        let action = Id::new();
+        state
+            .apply(&acted_event(
+                EventKind::ActionStarted,
+                Author::Bot(bot),
+                owner,
+                serde_json::json!({
+                    "run": run,
+                    "step": 1,
+                    "action": action,
+                    "tool": tool,
+                    "arguments": {},
+                }),
+                seq,
+            ))
+            .unwrap();
+        state
+            .apply(&acted_event(
+                EventKind::ActionFinished,
+                Author::Bot(bot),
+                owner,
+                serde_json::json!({
+                    "run": run,
+                    "step": 1,
+                    "action": action,
+                    "tool": tool,
+                    "status": "succeeded",
+                    "output": "answer",
+                }),
+                seq + 1,
+            ))
+            .unwrap();
+        seq += 2;
+        assert_eq!(
+            crate::runs::auto_review::run_tainted(state.runs.get(&run).unwrap()),
+            index == 1,
+            "{tool}"
+        );
+    }
+}

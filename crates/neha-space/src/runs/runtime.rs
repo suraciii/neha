@@ -1874,6 +1874,9 @@ pub(crate) async fn execute_run<R: RunActionRuntime>(
         space_model = space_model.with_usage_meter(step_meter);
         compactor = compactor.with_usage_meter(compaction_meter);
     }
+    // A resumed Run rebuilds its taint from the record, so a restart cannot
+    // launder a Run that already read untrusted text.
+    let tainted = super::auto_review::starting_taint(store, state, pending.run).await;
     let mut recorder = RunRecorder {
         log: log.clone(),
         model_name: pending.model.name.clone(),
@@ -1885,6 +1888,7 @@ pub(crate) async fn execute_run<R: RunActionRuntime>(
         pending_takeover: None,
         recorded_takeover_wait: false,
         compactor,
+        tainted,
     };
     let (tools, skills) = (offered.tools, offered.skills);
     // A run that resumes after a User held its screen observes the screen

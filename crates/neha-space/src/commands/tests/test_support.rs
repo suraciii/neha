@@ -522,5 +522,6 @@ pub(super) fn vault_recorder<'a>(
             &request,
             super::super::provider_protocol(&request.provider).unwrap(),
         ),
+        tainted: false,
     }
 }

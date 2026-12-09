@@ -24,7 +24,7 @@ Account, passkey, Authenticator, Session, password, device-code, and Operator op
 
 Space Members and Space invitation operations use `/api/space/*`, which the Space delegates to the Control Plane. Role changes and ownership transfers remain `user_set_role` and `user_transfer` on the Command surface and write Record Events.
 
-The CLI never forwards an identity command to the Command surface. [Space design](../space/design.md#versions) owns protocol version 27 and lists the identity commands the surface omits.
+The CLI never forwards an identity command to the Command surface. [Space design](../space/design.md#versions) owns protocol version 28 and lists the identity commands the surface omits.
 
 ## Management
 

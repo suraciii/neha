@@ -73,7 +73,7 @@ A command is accepted when the Space holds it, committed when the record holds i
 
 ### Versions
 
-A caller MUST speak the Space's protocol version 27. The Space refuses another version and names both in its refusal, before it accepts a command. An older client receives the upgrade refusal rather than a JSON decoding error for a removed command.
+A caller MUST speak the Space's protocol version 28. The Space refuses another version and names both in its refusal, before it accepts a command. An older client receives the upgrade refusal rather than a JSON decoding error for a removed command.
 
 The Command surface carries none of these identity commands:
 
@@ -166,6 +166,10 @@ A File's bytes live in the File store. A single-Space Deployment names the store
 A multi-Space Deployment names one Deployment store, and each Space's objects live under one derived prefix of it.
 
 A multi-Space Deployment resolves its File store from `NEHA_STORAGE_*`, then `<root>/host/config.toml`, then the deployment root `config.toml`, then the local default. Each hosted Space writes under `<base prefix>/spaces/<space_id>/`; the base prefix is empty for a Space that owns a deployment-level empty prefix. Two Spaces MUST NOT share a File store prefix.
+
+A Space's `<home>/config.toml` MAY name an Auto review Model in `[approvals]`. `review_model` is a Model identifier or a Provider's Model name, and `review_timeout` is a duration from 1 second through 30 seconds that defaults to 10 seconds.
+
+An absent section, an unresolvable Model, or a missing Provider key keeps Auto review at the Standard rules; the start does not fail. The file refuses an unknown key or an invalid value.
 
 The deployment checks the File store before it serves: credentials or configuration the store rejects refuse the start, and a store that is only unreachable lets the deployment start while File operations answer unavailable.
 
@@ -337,7 +341,7 @@ A role change names an Admin or Member role, never the Space Owner. The Space Ow
 
 The record also holds `neha.user.in_flight_mode`, the User and how that User's Messages behave while a Bot's Run works. It is a Presentation Event authored by the User it names, and it covers that User alone.
 
-The record also holds `neha.user.approval_mode`, the User and how often that User's Bots ask before acting. It is a Presentation Event authored by the User it names, and it covers that User alone.
+The record also holds `neha.user.approval_mode`, the User and how often that User's Bots ask before acting: `standard`, `never_ask`, or `auto`. It is a Presentation Event authored by the User it names, and it covers that User alone.
 
 ## Invitation Events
 
@@ -359,7 +363,7 @@ The record holds these kinds for Approvals and Approval rules:
 | --- | --- |
 | `neha.run.reply` | A step's reply: its content, calls, usage, and the steered Messages it consumed |
 | `neha.run.steered` | A User Message that joined the Bot's one working Run for the Conversation and Acting User |
-| `neha.approval.requested` | The Computer when the action runs on one and otherwise the MCP server, the call's index, the action, its arguments, the summary, the reason, the Approval rule that asked when one did, whether an ambiguous form raised it, the lasting scope, and the cautions the Space names |
+| `neha.approval.requested` | The Computer when the action runs on one and otherwise the MCP server, the call's index, the action, its arguments, the summary, the reason, the Approval rule that asked when one did, whether an ambiguous form raised it, the lasting scope, the cautions the Space names, and the Auto review sentence when one raised it |
 | `neha.approval.decided` | The answer, and the Approval rule a lasting answer added |
 | `neha.rule.added` | A lasting Ask rule or Allow rule |
 | `neha.rule.removed` | A lasting Approval rule removed |

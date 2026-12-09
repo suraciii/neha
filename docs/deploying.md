@@ -178,6 +178,23 @@ An unknown key or invalid value refuses startup. The error names the key and, wh
 
 This file is an Operator control, not a product Settings surface. The Admin-wide Automation pause is in Settings.
 
+### Auto review
+
+An Operator may name one Space Model as the Auto review Model in the same file. A User who chose Auto review then has routine external writes judged by that Model; [Approvals](approvals.md#auto-review) owns the behavior.
+
+```toml
+[approvals]
+review_model = "gpt-5-mini"
+review_timeout = "10s"
+```
+
+| Key | Default | Allowed value | What it controls |
+| --- | --- | --- | --- |
+| `review_model` | none | 1 through 256 printable bytes | Model identifier, or a Provider's Model name, that Auto review calls |
+| `review_timeout` | `"10s"` | Duration from 1 through 30 seconds | How long one review call may take before the card asks |
+
+The Model must belong to a Space Provider. A Personal Model is never a review Model. An absent `review_model`, an unknown Model, or a missing Provider key keeps Auto review at the Standard rules instead of refusing the start.
+
 ## Limits
 
 - The listener stays on loopback. Do not expose port 7337.
