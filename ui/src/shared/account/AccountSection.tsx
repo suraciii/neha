@@ -96,8 +96,9 @@ export default function AccountSection(props: {
   const [desktopRoot, setDesktopRoot] = createSignal<string | null | undefined>(undefined);
   const [yourSpacesError, setYourSpacesError] = createSignal<string | null>(null);
   const [hostIdentity, setHostIdentity] = createSignal<
-    (HostAccount & { has_authenticator: boolean }) | null
+    (HostAccount & { has_authenticator: boolean; has_password?: boolean }) | null
   >(null);
+  const needsCurrentPassword = () => hostIdentity()?.has_password !== false;
   const [verifyRequested, setVerifyRequested] = createSignal(false);
   const [verifyCode, setVerifyCode] = createSignal("");
   const [verifyError, setVerifyError] = createSignal<string | null>(null);
@@ -236,7 +237,7 @@ export default function AccountSection(props: {
     if (props.busy) return;
     setPasswordError(null);
     setPasswordChanged(false);
-    if (currentPassword() === "" || newPassword() === "") {
+    if ((needsCurrentPassword() && currentPassword() === "") || newPassword() === "") {
       setPasswordError(t("settings.account.password.empty"));
       return;
     }
@@ -245,11 +246,14 @@ export default function AccountSection(props: {
       return;
     }
     props.onNote(null);
-    if (await props.onChangePassword(currentPassword(), newPassword())) {
+    if (
+      await props.onChangePassword(needsCurrentPassword() ? currentPassword() : "", newPassword())
+    ) {
       setCurrentPassword("");
       setNewPassword("");
       setAgainPassword("");
       setPasswordChanged(true);
+      void refreshHostIdentity();
     }
   }
 
@@ -503,19 +507,29 @@ export default function AccountSection(props: {
               void changePassword();
             }}
           >
-            <h3 class="panel__subtitle">{t("settings.account.password.title")}</h3>
-            <p class="panel__note">{t("settings.account.password.hint")}</p>
-            <label class="field">
-              <span class="field__label">{t("settings.account.password.current")}</span>
-              <input
-                class="input"
-                name="current_password"
-                type="password"
-                autocomplete="current-password"
-                value={currentPassword()}
-                onInput={(event) => setCurrentPassword(event.currentTarget.value)}
-              />
-            </label>
+            <h3 class="panel__subtitle">
+              {needsCurrentPassword()
+                ? t("settings.account.password.title")
+                : t("settings.account.password.setTitle")}
+            </h3>
+            <p class="panel__note">
+              {needsCurrentPassword()
+                ? t("settings.account.password.hint")
+                : t("settings.account.password.setHint")}
+            </p>
+            <Show when={needsCurrentPassword()}>
+              <label class="field">
+                <span class="field__label">{t("settings.account.password.current")}</span>
+                <input
+                  class="input"
+                  name="current_password"
+                  type="password"
+                  autocomplete="current-password"
+                  value={currentPassword()}
+                  onInput={(event) => setCurrentPassword(event.currentTarget.value)}
+                />
+              </label>
+            </Show>
             <div class="field-row">
               <label class="field">
                 <span class="field__label">{t("settings.account.password.new")}</span>
@@ -552,7 +566,11 @@ export default function AccountSection(props: {
             </Show>
             <div class="panel__foot panel__foot--end">
               <button class="btn btn--primary" type="submit" disabled={props.busy}>
-                {props.busy ? t("common.working") : t("settings.account.password.action")}
+                {props.busy
+                  ? t("common.working")
+                  : needsCurrentPassword()
+                    ? t("settings.account.password.action")
+                    : t("settings.account.password.setAction")}
                 <Icon name="arrow-right" size="sm" />
               </button>
             </div>

@@ -52,6 +52,10 @@ pub struct SpaceDirectoryInvitation {
     pub status: String,
     /// The optional note naming its intended recipient.
     pub label: Option<String>,
+    /// Maximum distinct Accounts this invitation admits (`0` = unlimited).
+    pub max_uses: u32,
+    /// How many Accounts have consumed this invitation so far.
+    pub use_count: u32,
 }
 
 /// The one-time answer that creates a Space invitation.
@@ -189,6 +193,7 @@ pub trait SpaceDirectory: Send + Sync {
         space_id: &'a str,
         caller_session: Id,
         label: Option<&'a str>,
+        max_uses: u32,
         request_id: Option<&'a str>,
     ) -> BoxFuture<'a, Result<SpaceDirectoryInvitationCreated, SpaceDirectoryError>>;
 
@@ -212,6 +217,8 @@ pub trait SpaceDirectory: Send + Sync {
 pub(super) struct CreateInvitation {
     /// The optional recipient note.
     pub label: Option<String>,
+    /// Optional use cap (`1` by default, `0` for unlimited).
+    pub max_uses: Option<u32>,
     /// The optional caller-supplied idempotency key.
     pub request_id: Option<String>,
 }
@@ -343,10 +350,7 @@ pub(super) async fn create_invitation(
     body: Bytes,
 ) -> Result<Json<SpaceDirectoryInvitationCreated>, ApiError> {
     let request = if body.is_empty() {
-        CreateInvitation {
-            label: None,
-            request_id: None,
-        }
+        CreateInvitation::default()
     } else {
         serde_json::from_slice::<CreateInvitation>(&body)
             .map_err(|_| ApiError::invalid_argument("invalid JSON body"))?
@@ -378,6 +382,9 @@ pub(super) async fn create_invitation(
                 &server.space_id,
                 session.id,
                 request.label.as_deref(),
+                request
+                    .max_uses
+                    .unwrap_or(crate::hosting::DEFAULT_SPACE_INVITATION_MAX_USES),
                 request_id.as_deref(),
             )
             .await
@@ -470,6 +477,7 @@ impl SpaceDirectory for UnavailableSpaceDirectory {
         _space_id: &'a str,
         _caller_session: Id,
         _label: Option<&'a str>,
+        _max_uses: u32,
         _request_id: Option<&'a str>,
     ) -> BoxFuture<'a, Result<SpaceDirectoryInvitationCreated, SpaceDirectoryError>> {
         Box::pin(async { Err(SpaceDirectoryError::not_found("no Settings directory")) })

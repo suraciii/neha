@@ -42,7 +42,19 @@ export interface HostAccount {
   status?: string;
   created_at?: number;
   has_authenticator?: boolean;
+  has_password?: boolean;
 }
+
+export type RegistrationMode = "invite_only" | "open";
+
+export interface AdmissionSettings {
+  registration_mode: RegistrationMode;
+  default_space_quota: number;
+}
+
+export type EmailOtpResult = (HostAccount & { created?: boolean; url?: string }) | LoginChallenge;
+
+export type OpenRegisterResult = HostAccount & { url?: string };
 
 /** Deployment capabilities read from the Control Plane, never guessed by the client. */
 export interface DeploymentConfig {
@@ -51,6 +63,9 @@ export interface DeploymentConfig {
   address_mode: "single_origin" | "subdomain";
   require_email: boolean;
   email_delivery: boolean;
+  email_otp_enabled?: boolean;
+  registration_mode?: RegistrationMode;
+  default_space_quota?: number;
   passkey_enabled: boolean;
   default_space_id: string | null;
   root_origin: string;
@@ -119,6 +134,8 @@ export interface SpaceInvitation {
   expires_at: number;
   status: SpaceInvitationStatus;
   label: string | null;
+  max_uses?: number;
+  use_count?: number;
 }
 
 export interface CreatedSpaceInvitation {
@@ -236,7 +253,10 @@ export interface Session {
 export const api = {
   me: () => apiRequest<Account>("/api/me"),
   deploymentConfig: () => apiRequest<DeploymentConfig>("/api/host/config"),
-  hostMe: () => apiRequest<HostAccount & { has_authenticator: boolean }>("/api/host/me"),
+  hostMe: () =>
+    apiRequest<HostAccount & { has_authenticator: boolean; has_password?: boolean }>(
+      "/api/host/me",
+    ),
   // Ends this client's session, or every session of the account, and clears
   // the session cookie the browser holds.
   logout: (all: boolean) =>
@@ -259,6 +279,40 @@ export const api = {
     apiRequest<HostAccount>("/api/host/login/totp", {
       method: "POST",
       body: JSON.stringify({ challenge, code }),
+    }),
+  requestLoginCode: (email: string) =>
+    apiRequest<{ sent: boolean }>("/api/host/login/code/request", {
+      method: "POST",
+      body: JSON.stringify({ email }),
+    }),
+  verifyLoginCode: (email: string, code: string, displayName?: string): Promise<EmailOtpResult> =>
+    apiRequest<EmailOtpResult>("/api/host/login/code/verify", {
+      method: "POST",
+      body: JSON.stringify({
+        email,
+        code,
+        ...(displayName ? { display_name: displayName } : {}),
+      }),
+    }),
+  registerOpen: (body: {
+    email?: string;
+    username?: string;
+    display_name?: string;
+    password: string;
+    code?: string;
+  }): Promise<OpenRegisterResult> =>
+    apiRequest<OpenRegisterResult>("/api/host/register", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  adminAdmission: () => apiRequest<AdmissionSettings>("/api/host/admin/admission"),
+  updateAdminAdmission: (patch: {
+    registration_mode?: RegistrationMode;
+    default_space_quota?: number;
+  }) =>
+    apiRequest<AdmissionSettings>("/api/host/admin/admission", {
+      method: "PATCH",
+      body: JSON.stringify(patch),
     }),
   passkeys: () => apiRequest<PasskeyView[]>("/api/host/passkeys"),
   removePasskey: (id: string) =>
@@ -376,10 +430,14 @@ export const api = {
       method: "POST",
     }),
   spaceInvitations: () => apiRequest<SpaceInvitation[]>("/api/space/invitations"),
-  createSpaceInvitation: (label: string, requestId: string) =>
+  createSpaceInvitation: (label: string, requestId: string, maxUses?: number) =>
     apiRequest<CreatedSpaceInvitation>("/api/space/invitations", {
       method: "POST",
-      body: JSON.stringify({ label, request_id: requestId }),
+      body: JSON.stringify({
+        label,
+        request_id: requestId,
+        ...(maxUses !== undefined ? { max_uses: maxUses } : {}),
+      }),
     }),
   revokeSpaceInvitation: (id: string) =>
     apiRequestVoid(`/api/space/invitations/${encodeURIComponent(id)}/revoke`, {

@@ -483,7 +483,7 @@ async fn a_v5_database_gains_memberships_and_invitations_without_losing_sessions
         .await
         .expect("a new Account");
     let (token, _) = store
-        .create_space_invitation(account_id, space_id, Duration::from_secs(60), None)
+        .create_space_invitation(account_id, space_id, Duration::from_secs(60), None, 1)
         .await
         .expect("a Space invitation");
     let (_, newly_joined) = store
@@ -662,7 +662,7 @@ async fn one_space_invitation_admits_exactly_one_account() {
         .await
         .expect("the active Space");
     let (token, _) = store
-        .create_space_invitation(owner.id, space_id, Duration::from_secs(60), None)
+        .create_space_invitation(owner.id, space_id, Duration::from_secs(60), None, 1)
         .await
         .expect("the invitation");
     let first_id = first.id;
@@ -743,7 +743,7 @@ async fn a_v8_database_keeps_invitations_and_revocation_closes_the_member_slot()
         .await
         .expect("the active Space");
     let (token, invitation) = store
-        .create_space_invitation(owner.id, space_id, Duration::from_secs(60), None)
+        .create_space_invitation(owner.id, space_id, Duration::from_secs(60), None, 1)
         .await
         .expect("the invitation");
     store.pool.close().await;
@@ -822,7 +822,7 @@ async fn a_failed_space_registration_rolls_back_every_write_and_keeps_its_code()
         .await
         .expect("the active Space");
     let (token, invitation) = store
-        .create_space_invitation(owner.id, space_id, Duration::from_secs(60), None)
+        .create_space_invitation(owner.id, space_id, Duration::from_secs(60), None, 1)
         .await
         .expect("the invitation");
     let purpose = super::space_invitation_code_purpose(invitation.id);
@@ -1927,7 +1927,7 @@ async fn a_local_space_invitation_creates_a_username_account_and_membership() {
         .await
         .expect("the active Space");
     let (token, invitation) = store
-        .create_space_invitation(owner.id, space_id, Duration::from_secs(60), None)
+        .create_space_invitation(owner.id, space_id, Duration::from_secs(60), None, 1)
         .await
         .expect("the invitation");
     let (account, session, joined) = store
@@ -1949,7 +1949,7 @@ async fn a_local_space_invitation_creates_a_username_account_and_membership() {
         Some("member")
     );
     let (second_token, _) = store
-        .create_space_invitation(owner.id, space_id, Duration::from_secs(60), None)
+        .create_space_invitation(owner.id, space_id, Duration::from_secs(60), None, 1)
         .await
         .expect("another invitation");
     assert!(matches!(

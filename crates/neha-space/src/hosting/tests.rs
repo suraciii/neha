@@ -24,6 +24,7 @@ use super::{
 };
 
 mod admin;
+mod admission;
 mod billing;
 mod identity;
 mod invitations;
@@ -128,6 +129,31 @@ fn each_deployment_policy_states_its_own_sign_in_and_egress_rules() {
         no_domain.is_err(),
         "a multi-Space deployment needs a domain"
     );
+
+    // Explicit private-endpoint overrides apply cleanly without forking deployment policy.
+    assert!(
+        hosted_multi
+            .clone()
+            .with_private_endpoints(Some(true))
+            .security
+            .allow_private_endpoints
+    );
+    assert!(
+        !local
+            .clone()
+            .with_private_endpoints(Some(false))
+            .security
+            .allow_private_endpoints
+    );
+    assert_eq!(
+        crate::config::RegistrationMode::parse("open").unwrap(),
+        crate::config::RegistrationMode::Open
+    );
+    assert_eq!(
+        crate::config::RegistrationMode::parse("invite-only").unwrap(),
+        crate::config::RegistrationMode::InviteOnly
+    );
+    assert!(crate::config::RegistrationMode::parse("bogus").is_err());
 }
 
 #[tokio::test]

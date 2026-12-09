@@ -4,7 +4,14 @@ import { t } from "@/shared/i18n";
 import { getPasskey, passkeySupported } from "@/shared/lib/webauthn";
 import AlternateSpaceNameForm from "./AlternateSpaceNameForm";
 import AuthShell from "./AuthShell";
-import { clearFragment, entryError, identifierLabel, openAnswer, safeReturnTo } from "./model";
+import {
+  clearFragment,
+  entryError,
+  identifierLabel,
+  normalizeCode,
+  openAnswer,
+  safeReturnTo,
+} from "./model";
 
 export interface LoginViewProps {
   config: DeploymentConfig | null;
@@ -15,9 +22,16 @@ export interface LoginViewProps {
   onAuthed?: (account: HostAccount) => void | Promise<void>;
 }
 
+type AuthMode = "password" | "otp" | "register";
+
 export default function LoginView(props: LoginViewProps) {
+  const [mode, setMode] = createSignal<AuthMode>("password");
   const [identifier, setIdentifier] = createSignal("");
+  const [displayName, setDisplayName] = createSignal("");
   const [password, setPassword] = createSignal("");
+  const [emailCode, setEmailCode] = createSignal("");
+  const [emailCodeSent, setEmailCodeSent] = createSignal(false);
+  const [sendingCode, setSendingCode] = createSignal(false);
   const [challenge, setChallenge] = createSignal<string | null>(null);
   const [totp, setTotp] = createSignal("");
   const [pending, setPending] = createSignal(false);
@@ -26,19 +40,39 @@ export default function LoginView(props: LoginViewProps) {
   const [nameTakenAccount, setNameTakenAccount] = createSignal<HostAccount | null>(null);
   const browserPasskey = createMemo(passkeySupported);
   const needsCode = () => challenge() !== null;
+  const openRegistration = () =>
+    props.config?.registration_mode === "open" && !props.invitationToken;
+  const emailOtpEnabled = () => props.config?.email_otp_enabled === true && !props.invitationToken;
   const canUsePasskey = () =>
-    props.config?.passkey_enabled === true && !needsCode() && browserPasskey();
+    mode() === "password" &&
+    props.config?.passkey_enabled === true &&
+    !needsCode() &&
+    browserPasskey();
   const passkeyUnavailable = () =>
-    props.config?.passkey_enabled === true && !needsCode() && !browserPasskey();
+    mode() === "password" &&
+    props.config?.passkey_enabled === true &&
+    !needsCode() &&
+    !browserPasskey();
+
+  function switchMode(next: AuthMode) {
+    setMode(next);
+    setChallenge(null);
+    setTotp("");
+    setEmailCode("");
+    setEmailCodeSent(false);
+    setError(null);
+    setNote(null);
+  }
 
   function restoreReturn() {
     const target = safeReturnTo(props.returnTo ?? "");
     if (target !== "") window.history.replaceState(null, "", target);
   }
 
-  async function finish(account: HostAccount) {
+  async function finish(account: HostAccount, spaceUrl?: string) {
     setPassword("");
     setTotp("");
+    setEmailCode("");
     restoreReturn();
     if (props.invitationToken) {
       clearFragment();
@@ -59,14 +93,36 @@ export default function LoginView(props: LoginViewProps) {
         throw reason;
       }
     }
+    if (spaceUrl && !props.returnTo) {
+      openAnswer(spaceUrl);
+      return;
+    }
     await props.onAuthed?.(account);
   }
 
   function backToPassword() {
     setChallenge(null);
     setTotp("");
+    setEmailCodeSent(false);
+    setEmailCode("");
     setError(null);
     setNote(null);
+  }
+
+  async function sendEmailOtp() {
+    if (pending() || sendingCode() || identifier().trim() === "") return;
+    setSendingCode(true);
+    setError(null);
+    setNote(null);
+    try {
+      await api.requestLoginCode(identifier().trim());
+      setEmailCodeSent(true);
+      setNote(t("auth.otp.sent"));
+    } catch (reason) {
+      setError(entryError(reason, mode() === "register" ? "register" : "login"));
+    } finally {
+      setSendingCode(false);
+    }
   }
 
   async function submit(event: SubmitEvent) {
@@ -82,6 +138,33 @@ export default function LoginView(props: LoginViewProps) {
         await finish(account);
         return;
       }
+      if (mode() === "otp") {
+        if (!emailCodeSent()) {
+          await api.requestLoginCode(identifier().trim());
+          setEmailCodeSent(true);
+          setNote(t("auth.otp.sent"));
+          return;
+        }
+        const result = await api.verifyLoginCode(identifier().trim(), emailCode().trim());
+        if ("totp_required" in result) {
+          setChallenge(result.challenge);
+          setTotp("");
+          return;
+        }
+        await finish(result, result.url);
+        return;
+      }
+      if (mode() === "register") {
+        const isEmail = props.config?.require_email === true;
+        const result = await api.registerOpen({
+          ...(isEmail ? { email: identifier().trim() } : { username: identifier().trim() }),
+          ...(displayName().trim() ? { display_name: displayName().trim() } : {}),
+          password: password(),
+          ...(emailOtpEnabled() ? { code: emailCode().trim() } : {}),
+        });
+        await finish(result, result.url);
+        return;
+      }
       const result = await api.login(identifier().trim(), password());
       if ("totp_required" in result) {
         setChallenge(result.challenge);
@@ -94,7 +177,7 @@ export default function LoginView(props: LoginViewProps) {
         backToPassword();
         setNote(t("auth.totp.timeout"));
       } else {
-        setError(entryError(reason, "login"));
+        setError(entryError(reason, mode() === "register" ? "register" : "login"));
       }
     } finally {
       setPending(false);
@@ -148,25 +231,40 @@ export default function LoginView(props: LoginViewProps) {
     }
   }
 
+  const title = () => {
+    if (nameTakenAccount()) return t("auth.spaceInvite.nameTakenTitle");
+    if (needsCode()) return t("auth.totp.title");
+    if (mode() === "otp") {
+      return openRegistration() ? t("auth.otp.titleOpen") : t("auth.otp.title");
+    }
+    if (mode() === "register") return t("auth.register.title");
+    return t("auth.login.title");
+  };
+
+  const hint = () => {
+    if (nameTakenAccount()) {
+      return t("auth.spaceInvite.nameTakenHint", {
+        account: nameTakenAccount()?.email ?? nameTakenAccount()?.username ?? "",
+      });
+    }
+    if (needsCode()) return t("auth.totp.hint");
+    if (mode() === "otp") {
+      return openRegistration() ? t("auth.otp.hintOpen") : t("auth.otp.hint");
+    }
+    if (mode() === "register") return t("auth.register.hint");
+    return t("auth.login.hint");
+  };
+
+  const submitLabel = () => {
+    if (pending()) return t("auth.working");
+    if (needsCode()) return t("auth.totp.action");
+    if (mode() === "otp") return emailCodeSent() ? t("auth.otp.action") : t("auth.otp.send");
+    if (mode() === "register") return t("auth.register.action");
+    return t("auth.login.action");
+  };
+
   return (
-    <AuthShell
-      title={
-        nameTakenAccount()
-          ? t("auth.spaceInvite.nameTakenTitle")
-          : needsCode()
-            ? t("auth.totp.title")
-            : t("auth.login.title")
-      }
-      hint={
-        nameTakenAccount()
-          ? t("auth.spaceInvite.nameTakenHint", {
-              account: nameTakenAccount()?.email ?? nameTakenAccount()?.username ?? "",
-            })
-          : needsCode()
-            ? t("auth.totp.hint")
-            : t("auth.login.hint")
-      }
-    >
+    <AuthShell title={title()} hint={hint()}>
       <Show when={props.deviceCode}>
         {(code) => (
           <div class="banner auth__banner" role="status">
@@ -200,22 +298,100 @@ export default function LoginView(props: LoginViewProps) {
                         required
                         disabled={pending()}
                         value={identifier()}
-                        onInput={(event) => setIdentifier(event.currentTarget.value)}
+                        onInput={(event) => {
+                          setIdentifier(event.currentTarget.value);
+                          if (emailCodeSent()) {
+                            setEmailCodeSent(false);
+                            setEmailCode("");
+                          }
+                        }}
                       />
                     </label>
-                    <label class="field">
-                      <span class="field__label">{t("auth.password")}</span>
-                      <input
-                        class="input"
-                        name="password"
-                        type="password"
-                        autocomplete="current-password"
-                        required
-                        disabled={pending()}
-                        value={password()}
-                        onInput={(event) => setPassword(event.currentTarget.value)}
-                      />
-                    </label>
+                    <Show when={mode() === "otp" && emailCodeSent()}>
+                      <label class="field">
+                        <span class="field__label">{t("auth.verification.code")}</span>
+                        <input
+                          class="input mono"
+                          name="email_code"
+                          inputmode="numeric"
+                          autocomplete="one-time-code"
+                          pattern="[0-9]{6}"
+                          maxlength={6}
+                          required
+                          disabled={pending()}
+                          autofocus
+                          value={emailCode()}
+                          onInput={(event) =>
+                            setEmailCode(normalizeCode(event.currentTarget.value))
+                          }
+                        />
+                      </label>
+                    </Show>
+                    <Show when={mode() === "register" && emailOtpEnabled()}>
+                      <div class="auth__actions">
+                        <button
+                          class="btn btn--quiet"
+                          type="button"
+                          disabled={pending() || sendingCode() || identifier().trim() === ""}
+                          onClick={() => void sendEmailOtp()}
+                        >
+                          {sendingCode()
+                            ? t("auth.working")
+                            : emailCodeSent()
+                              ? t("auth.verification.resend")
+                              : t("auth.verification.send")}
+                        </button>
+                      </div>
+                      <Show when={emailCodeSent()}>
+                        <label class="field">
+                          <span class="field__label">{t("auth.verification.code")}</span>
+                          <input
+                            class="input mono"
+                            name="register_code"
+                            inputmode="numeric"
+                            autocomplete="one-time-code"
+                            pattern="[0-9]{6}"
+                            maxlength={6}
+                            required
+                            disabled={pending()}
+                            value={emailCode()}
+                            onInput={(event) =>
+                              setEmailCode(normalizeCode(event.currentTarget.value))
+                            }
+                          />
+                        </label>
+                      </Show>
+                    </Show>
+                    <Show when={mode() === "register"}>
+                      <label class="field">
+                        <span class="field__label">{t("auth.register.displayName")}</span>
+                        <input
+                          class="input"
+                          name="display_name"
+                          autocomplete="name"
+                          maxlength={64}
+                          disabled={pending()}
+                          value={displayName()}
+                          onInput={(event) => setDisplayName(event.currentTarget.value)}
+                        />
+                      </label>
+                    </Show>
+                    <Show when={mode() !== "otp"}>
+                      <label class="field">
+                        <span class="field__label">{t("auth.password")}</span>
+                        <input
+                          class="input"
+                          name="password"
+                          type="password"
+                          autocomplete={mode() === "register" ? "new-password" : "current-password"}
+                          minlength={mode() === "register" ? 8 : undefined}
+                          required
+                          disabled={pending()}
+                          value={password()}
+                          onInput={(event) => setPassword(event.currentTarget.value)}
+                        />
+                      </label>
+                    </Show>
                   </>
                 }
               >
@@ -252,12 +428,14 @@ export default function LoginView(props: LoginViewProps) {
                   </p>
                 )}
               </Show>
-              <button class="btn btn--primary btn--wide" type="submit" disabled={pending()}>
-                {pending()
-                  ? t("auth.working")
-                  : needsCode()
-                    ? t("auth.totp.action")
-                    : t("auth.login.action")}
+              <button
+                class="btn btn--primary btn--wide"
+                type="submit"
+                disabled={
+                  pending() || (mode() === "register" && emailOtpEnabled() && !emailCodeSent())
+                }
+              >
+                {submitLabel()}
               </button>
               <Show when={needsCode()}>
                 <div class="auth__actions">
@@ -269,13 +447,27 @@ export default function LoginView(props: LoginViewProps) {
                   >
                     {t("auth.totp.back")}
                   </button>
+                  <Show when={mode() === "password"}>
+                    <button
+                      class="link-btn"
+                      type="button"
+                      disabled={pending()}
+                      onClick={() => void resend()}
+                    >
+                      {t("auth.totp.resend")}
+                    </button>
+                  </Show>
+                </div>
+              </Show>
+              <Show when={!needsCode() && mode() === "otp" && emailCodeSent()}>
+                <div class="auth__actions">
                   <button
                     class="link-btn"
                     type="button"
-                    disabled={pending()}
-                    onClick={() => void resend()}
+                    disabled={pending() || sendingCode()}
+                    onClick={() => void sendEmailOtp()}
                   >
-                    {t("auth.totp.resend")}
+                    {t("auth.verification.resend")}
                   </button>
                 </div>
               </Show>
@@ -294,9 +486,39 @@ export default function LoginView(props: LoginViewProps) {
                   {t("auth.passkey.browserUnavailable")}
                 </p>
               </Show>
+              <Show when={!needsCode() && emailOtpEnabled()}>
+                <button
+                  class="link-btn"
+                  type="button"
+                  disabled={pending()}
+                  onClick={() => switchMode(mode() === "otp" ? "password" : "otp")}
+                >
+                  {mode() === "otp"
+                    ? t("auth.otp.usePassword")
+                    : openRegistration()
+                      ? t("auth.otp.useCodeOpen")
+                      : t("auth.otp.useCode")}
+                </button>
+              </Show>
+              <Show when={!needsCode() && openRegistration()}>
+                <button
+                  class="link-btn"
+                  type="button"
+                  disabled={pending()}
+                  onClick={() => switchMode(mode() === "register" ? "password" : "register")}
+                >
+                  {mode() === "register"
+                    ? t("auth.register.haveAccount")
+                    : t("auth.register.switch")}
+                </button>
+              </Show>
             </form>
             <Show
-              when={props.config?.require_email === true && props.config.email_delivery === true}
+              when={
+                mode() === "password" &&
+                props.config?.require_email === true &&
+                props.config.email_delivery === true
+              }
             >
               <a class="auth__link" href="/reset">
                 {t("host.login.forgot")}

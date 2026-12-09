@@ -67,8 +67,11 @@ pub(super) enum InvitationCommand {
         /// A short label naming who the invitation is for, shown by `list`.
         #[arg(long = "for")]
         r#for: Option<String>,
+        /// Maximum Accounts this link may admit (`0` for unlimited, up to 10000).
+        #[arg(long, default_value_t = 1)]
+        max_uses: u32,
     },
-    /// List the invitations that still admit one User.
+    /// List the Space's invitations and their usage counts.
     List,
     /// Revoke a pending invitation.
     Revoke {
@@ -1164,12 +1167,13 @@ fn read_secret(prompt: &str, variable: &str) -> Result<String> {
 pub(super) async fn invitation(command: InvitationCommand) -> Result<()> {
     let credential = Credential::load()?;
     match command {
-        InvitationCommand::Create { r#for } => {
+        InvitationCommand::Create { r#for, max_uses } => {
             let label = r#for
                 .as_deref()
                 .map(str::trim)
                 .filter(|label| !label.is_empty());
-            let (url, invitation) = host::create_space_invitation(&credential, label).await?;
+            let (url, invitation) =
+                host::create_space_invitation(&credential, label, max_uses).await?;
             if let Some(url) = url {
                 println!("Invitation: {url}");
             } else {
@@ -1178,7 +1182,15 @@ pub(super) async fn invitation(command: InvitationCommand) -> Result<()> {
                 );
             }
             println!("Expires: {}", instant(Some(invitation.expires_at)));
-            println!("The link admits one Account as a Member and is shown only once.");
+            match invitation.max_uses {
+                0 => println!(
+                    "The link admits multiple Accounts as Members until revoked or expired and is shown only once."
+                ),
+                1 => println!("The link admits one Account as a Member and is shown only once."),
+                max => println!(
+                    "The link admits up to {max} Accounts as Members and is shown only once."
+                ),
+            }
         }
         InvitationCommand::List => {
             let invitations = host::space_invitations(&credential).await?;
@@ -1187,8 +1199,13 @@ pub(super) async fn invitation(command: InvitationCommand) -> Result<()> {
             } else {
                 for invitation in invitations {
                     let label = invitation.label.as_deref().unwrap_or("");
+                    let uses = if invitation.max_uses == 0 {
+                        format!("{}/unlimited", invitation.use_count)
+                    } else {
+                        format!("{}/{}", invitation.use_count, invitation.max_uses)
+                    };
                     println!(
-                        "{}{}  {}  created {}  expires {}",
+                        "{}{}  {}  uses {}  created {}  expires {}",
                         invitation.id,
                         if label.is_empty() {
                             String::new()
@@ -1196,6 +1213,7 @@ pub(super) async fn invitation(command: InvitationCommand) -> Result<()> {
                             format!(" for {}", crate::cli::escape_text(label))
                         },
                         invitation.status,
+                        uses,
                         instant(Some(invitation.created_at)),
                         instant(Some(invitation.expires_at))
                     );

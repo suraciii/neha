@@ -1,5 +1,5 @@
 import { createEffect, createSignal, onSettled, Show } from "solid-js";
-import type { HostAccount } from "@/shared/api";
+import type { AdmissionSettings, HostAccount, RegistrationMode } from "@/shared/api";
 import {
   fragmentToken,
   LoginView,
@@ -171,6 +171,25 @@ export default function HostApp() {
     adminBilling.disarmBilling();
     if (tab === "models") void adminBilling.loadAdminModels();
     if (tab === "credits") void adminBilling.loadAdminCredits();
+  }
+
+  async function saveAdmission(mode: RegistrationMode, defaultSpaceQuota: number): Promise<void> {
+    await withBusy(async () => {
+      const updated = await call<AdmissionSettings>("PATCH", "/api/host/admin/admission", {
+        registration_mode: mode,
+        default_space_quota: defaultSpaceQuota,
+      });
+      setConfig((current) =>
+        current
+          ? {
+              ...current,
+              registration_mode: updated.registration_mode,
+              default_space_quota: updated.default_space_quota,
+            }
+          : current,
+      );
+      setNotice(t("host.admin.admission.saved"));
+    });
   }
 
   const ownedSpaceCount = () =>
@@ -859,6 +878,9 @@ export default function HostApp() {
                     restoreSpace={restoreSpace}
                     invitationControls={invitationControls}
                     billing={adminBilling}
+                    registrationMode={known().registration_mode ?? "invite_only"}
+                    defaultSpaceQuota={known().default_space_quota ?? 1}
+                    onSaveAdmission={saveAdmission}
                   />
                 </Show>
               </Show>

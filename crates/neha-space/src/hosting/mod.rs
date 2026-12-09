@@ -64,12 +64,12 @@ pub use providers::{
     AdminProviderView, AdminUpdateModelRequest,
 };
 pub use store::{
-    DATABASE_FILE as HOST_DATABASE_FILE, DeviceApproval, DeviceLoginPreview, DeviceLoginStart,
-    DeviceLoginState, HostAccount, HostDeploymentConfig, HostError, HostInvitation,
-    HostModelRecord, HostProviderRecord, HostSession, HostSpace, HostSpaceCreditGrant,
-    HostSpaceCreditRecord, HostSpaceInvitation, HostSpaceInvitationSummary, HostSpaceMember,
-    HostStore, SCHEMA_VERSION as HOST_SCHEMA_VERSION, SessionRevocation, SpaceInvitationStatus,
-    SpaceLeave,
+    DATABASE_FILE as HOST_DATABASE_FILE, DEFAULT_SPACE_INVITATION_MAX_USES, DeviceApproval,
+    DeviceLoginPreview, DeviceLoginStart, DeviceLoginState, HostAccount, HostDeploymentConfig,
+    HostError, HostInvitation, HostModelRecord, HostProviderRecord, HostSession, HostSpace,
+    HostSpaceCreditGrant, HostSpaceCreditRecord, HostSpaceInvitation, HostSpaceInvitationSummary,
+    HostSpaceMember, HostStore, MAX_SPACE_INVITATION_MAX_USES,
+    SCHEMA_VERSION as HOST_SCHEMA_VERSION, SessionRevocation, SpaceInvitationStatus, SpaceLeave,
 };
 
 use address::validate;
@@ -227,6 +227,8 @@ pub use store::DELETED_SPACE_RETENTION as SPACE_RETENTION;
 const SPACE_PURGE_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 /// How long one email verification or password-reset code lives.
 const EMAIL_CODE_TTL: Duration = Duration::from_secs(5 * 60);
+/// The shared `email_codes` purpose for passwordless sign-in and open sign-up codes.
+const EMAIL_OTP_PURPOSE: &str = "email_otp";
 /// The self-test mode's answer to a password-reset request.
 const EMAIL_UNCONFIGURED: &str = "email delivery is not configured";
 /// The fixed refusal for email-only invitation registration on a Local deployment.
@@ -324,6 +326,47 @@ pub enum SpaceInvitationRegistration {
     },
 }
 
+/// Resolved Deployment admission settings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct AdmissionSettings {
+    /// Whether new Accounts require an invitation (`invite_only`) or may self-register (`open`).
+    pub registration_mode: crate::config::RegistrationMode,
+    /// Space quota granted to self-registered Accounts (`0` in single-Space Deployments).
+    pub default_space_quota: u32,
+}
+
+/// The outcome of completing a one-time Email code sign-in or open sign-up.
+#[derive(Clone, Debug)]
+pub enum EmailOtpOutcome {
+    /// The Account signed in (or was created in `open` mode) with a fresh Host Session.
+    Session {
+        /// The signed-in Account.
+        account: HostAccount,
+        /// The raw Host Session token to store in the browser cookie.
+        token: String,
+        /// Whether this call created a brand-new Account.
+        created: bool,
+        /// Optional immediate Space URL (or handoff URL) to open.
+        space_url: Option<String>,
+    },
+    /// The existing Account has a confirmed Authenticator; a TOTP code finishes sign-in.
+    Authenticator {
+        /// The one-time challenge identifier.
+        challenge: String,
+    },
+}
+
+/// The outcome of open self-registration with a password.
+#[derive(Clone, Debug)]
+pub struct OpenRegistration {
+    /// The newly created Account.
+    pub account: HostAccount,
+    /// The raw Host Session token.
+    pub token: String,
+    /// Optional immediate Space URL (or handoff URL) to open.
+    pub space_url: Option<String>,
+}
+
 /// A running multi-Space deployment.
 pub struct RunningHosting {
     /// The address the listener bound.
@@ -377,6 +420,8 @@ pub struct Hosting {
     workers_disabled: bool,
     unfreeze_timeout: Duration,
     max_spaces: Option<u32>,
+    env_registration_mode: crate::config::RegistrationMode,
+    env_default_space_quota: u32,
     gateway_url: std::sync::OnceLock<String>,
     #[cfg(feature = "postgres")]
     cluster_node: Option<Arc<crate::postgres::cluster::ClusterNode>>,
@@ -700,6 +745,11 @@ impl Hosting {
         let authenticators =
             crate::authenticator::Challenges::with_backend(Arc::clone(&auth_state), "host");
         let security = policy.security;
+        let env_default_space_quota = if matches!(policy.ux_mode, crate::config::UxMode::Multi) {
+            1
+        } else {
+            0
+        };
         Arc::new(Self {
             policy,
             storage: config.storage.clone(),
@@ -736,6 +786,8 @@ impl Hosting {
             workers_disabled: false,
             unfreeze_timeout: Duration::from_secs(10),
             max_spaces: None,
+            env_registration_mode: crate::config::RegistrationMode::InviteOnly,
+            env_default_space_quota,
             gateway_url: std::sync::OnceLock::new(),
             #[cfg(feature = "postgres")]
             cluster_node: None,
@@ -892,6 +944,13 @@ impl Hosting {
             }
             _ => None,
         };
+        let private_endpoints_override = crate::config::private_endpoints_override_from_env()
+            .map_err(|error| HostingError::Message(error.to_string()))?;
+        let env_registration_mode = crate::config::RegistrationMode::from_env()
+            .map_err(|error| HostingError::Message(error.to_string()))?;
+        let env_default_space_quota = crate::config::default_space_quota_from_env()
+            .map_err(|error| HostingError::Message(error.to_string()))?
+            .unwrap_or(if config.multi_space { 1 } else { 0 });
         let policy = DeploymentPolicy::resolve(
             deployment,
             config.multi_space,
@@ -900,7 +959,8 @@ impl Hosting {
             crate::config::containerized_space(),
             max_spaces,
         )
-        .map_err(|error| HostingError::Message(error.to_string()))?;
+        .map_err(|error| HostingError::Message(error.to_string()))?
+        .with_private_endpoints(private_endpoints_override);
         validate_cluster_single_origin_origin(deployment, config.multi_space, &origin)?;
         let max_spaces = if config.multi_space {
             max_spaces
@@ -1037,6 +1097,8 @@ impl Hosting {
             workers_disabled,
             unfreeze_timeout: Duration::from_secs(10),
             max_spaces,
+            env_registration_mode,
+            env_default_space_quota,
             gateway_url: std::sync::OnceLock::new(),
             #[cfg(feature = "postgres")]
             cluster_node,
@@ -1223,6 +1285,11 @@ impl Hosting {
         let authenticators =
             crate::authenticator::Challenges::with_backend(Arc::clone(&auth_state), "host");
         let security = policy.security;
+        let env_default_space_quota = if matches!(policy.ux_mode, crate::config::UxMode::Multi) {
+            1
+        } else {
+            0
+        };
         let hosting = Arc::new(Self {
             policy,
             storage: config.storage.clone(),
@@ -1259,6 +1326,8 @@ impl Hosting {
             workers_disabled,
             unfreeze_timeout: Duration::from_secs(2),
             max_spaces: None,
+            env_registration_mode: crate::config::RegistrationMode::InviteOnly,
+            env_default_space_quota,
             gateway_url: std::sync::OnceLock::new(),
             cluster_node: node,
             cluster_pool: Some(pool.clone()),
@@ -1611,9 +1680,10 @@ impl Hosting {
         account: &HostAccount,
         space_id: Id,
         label: Option<&str>,
+        max_uses: u32,
     ) -> Result<(String, HostSpaceInvitation), HostingError> {
         let (url, invitation) = self
-            .create_space_invitation_with(account, space_id, label, None, None)
+            .create_space_invitation_with(account, space_id, label, max_uses, None, None)
             .await?;
         Ok((
             url.ok_or(HostingError::Message(
@@ -1629,6 +1699,7 @@ impl Hosting {
         account: &HostAccount,
         space_id: Id,
         label: Option<&str>,
+        max_uses: u32,
         request_id: Option<&str>,
     ) -> Result<(Option<String>, HostSpaceInvitation), HostingError> {
         let requested_id = request_id.map(|request_id| {
@@ -1641,8 +1712,15 @@ impl Hosting {
                 ],
             )
         });
-        self.create_space_invitation_with(account, space_id, label, Some(&self.key), requested_id)
-            .await
+        self.create_space_invitation_with(
+            account,
+            space_id,
+            label,
+            max_uses,
+            Some(&self.key),
+            requested_id,
+        )
+        .await
     }
 
     async fn create_space_invitation_with(
@@ -1650,6 +1728,7 @@ impl Hosting {
         account: &HostAccount,
         space_id: Id,
         label: Option<&str>,
+        max_uses: u32,
         token_key: Option<&[u8; 32]>,
         requested_id: Option<Id>,
     ) -> Result<(Option<String>, HostSpaceInvitation), HostingError> {
@@ -1677,6 +1756,7 @@ impl Hosting {
                         space_id,
                         SPACE_INVITATION_TTL,
                         label,
+                        max_uses,
                         requested_id,
                         token_key,
                     )
@@ -1684,7 +1764,13 @@ impl Hosting {
             }
             None => self
                 .store
-                .create_space_invitation(account.id, space_id, SPACE_INVITATION_TTL, label)
+                .create_space_invitation(
+                    account.id,
+                    space_id,
+                    SPACE_INVITATION_TTL,
+                    label,
+                    max_uses,
+                )
                 .await
                 .map(|(token, invitation)| (Some(token), invitation))?,
         };
@@ -1943,7 +2029,7 @@ impl Hosting {
             .await?
             .filter(|space| space.status == "active")
             .ok_or(HostError::Invitation("the Space is no longer available"))?;
-        if invitation.used_at.is_some() {
+        if invitation.is_exhausted() {
             return Err(HostError::Invitation("the invitation is not valid or has expired").into());
         }
         if let Some(email) = &email
@@ -2740,10 +2826,440 @@ impl Hosting {
             .email
             .as_deref()
             .ok_or_else(Self::invalid_email_code)?;
-        self.store
+        let verified = self
+            .store
             .verify_account_email(account.id, email, code)
             .await?
-            .ok_or_else(Self::invalid_email_code)
+            .ok_or_else(Self::invalid_email_code)?;
+        self.grant_initial_credit_if_eligible(&verified).await;
+        Ok(verified)
+    }
+
+    /// Grants the one-time initial Deployment credit to the first active owned
+    /// Space of a verified multi-Space Account if not yet granted.
+    async fn grant_initial_credit_if_eligible(&self, account: &HostAccount) {
+        if !self.config.multi_space || (self.verification_required() && !account.email_verified) {
+            return;
+        }
+        let Ok(spaces) = self.store.spaces_for_owner(account.id).await else {
+            return;
+        };
+        if let Some(first_owned) = spaces.into_iter().find(|space| space.status == "active") {
+            let _ = self
+                .store
+                .grant_initial_credit_once(account.id, first_owned.id)
+                .await;
+        }
+    }
+
+    /// Returns the resolved admission settings for this Deployment.
+    pub async fn admission_settings(&self) -> Result<AdmissionSettings, HostingError> {
+        let stored = self.store.deployment_config().await?;
+        let registration_mode = stored
+            .registration_mode
+            .unwrap_or(self.env_registration_mode);
+        let default_space_quota = if self.single_origin() {
+            0
+        } else {
+            stored
+                .default_space_quota
+                .unwrap_or(self.env_default_space_quota)
+        };
+        Ok(AdmissionSettings {
+            registration_mode,
+            default_space_quota,
+        })
+    }
+
+    /// Updates Deployment admission settings under Operator authority.
+    pub async fn update_admission_settings(
+        &self,
+        operator: &HostAccount,
+        registration_mode: Option<crate::config::RegistrationMode>,
+        default_space_quota: Option<u32>,
+    ) -> Result<AdmissionSettings, HostingError> {
+        Self::require_operator(operator, "only an Operator can change admission settings")?;
+        if let Some(quota) = default_space_quota
+            && quota > 100
+        {
+            return Err(HostingError::Message(
+                "default_space_quota must be at most 100".to_owned(),
+            ));
+        }
+        let mut config = self.store.deployment_config().await?;
+        if let Some(mode) = registration_mode {
+            config.registration_mode = Some(mode);
+        }
+        if let Some(quota) = default_space_quota
+            && !self.single_origin()
+        {
+            config.default_space_quota = Some(quota);
+        }
+        config.updated_at = Timestamp::now().as_microseconds();
+        self.store.set_deployment_config(&config).await?;
+        self.admission_settings().await
+    }
+
+    /// Returns whether an Account currently has a non-empty password hash.
+    pub async fn has_password(&self, account: Id) -> Result<bool, HostingError> {
+        Ok(self
+            .store
+            .account_password_hash(account)
+            .await?
+            .is_some_and(|hash| !hash.is_empty()))
+    }
+
+    /// Sends a one-time sign-in / open-registration Email code.
+    ///
+    /// Always succeeds cleanly after rate-limit checks and delivers asynchronously
+    /// so neither status nor response timing reveals whether an email exists in
+    /// `invite_only` mode.
+    pub async fn request_email_otp(
+        self: &Arc<Self>,
+        source: IpAddr,
+        email: &str,
+    ) -> Result<(), HostingError> {
+        if !self.policy.security.require_email {
+            return Err(HostingError::Message(
+                EMAIL_INVITATIONS_UNAVAILABLE.to_owned(),
+            ));
+        }
+        if self.config.mailer.is_none() {
+            return Err(HostingError::Message(EMAIL_UNCONFIGURED.to_owned()));
+        }
+        let email = store::normalize_email(email)?;
+        self.reserve_code_request(source, &email).await?;
+        let existing = self.store.account_by_email(&email).await?;
+        let should_send = match existing {
+            Some((account, _)) => account.status == "active",
+            None => {
+                self.admission_settings().await?.registration_mode
+                    == crate::config::RegistrationMode::Open
+            }
+        };
+        if !should_send {
+            return Ok(());
+        }
+        let code = self
+            .store
+            .create_email_code(EMAIL_OTP_PURPOSE, &email, EMAIL_CODE_TTL)
+            .await?;
+        let hosting = Arc::clone(self);
+        tokio::spawn(async move {
+            let delivery = hosting
+                .send_mail(
+                    &email,
+                    "Your Neha sign-in code",
+                    &format!(
+                        "Use this code to sign in to Neha:\n\n{code}\n\nThe code expires in 5 minutes."
+                    ),
+                )
+                .await;
+            if let Err(error) = delivery {
+                tracing::warn!(
+                    target: "neha::hosting",
+                    event = "hosting.email.failed",
+                    purpose = EMAIL_OTP_PURPOSE,
+                    error = %error,
+                    "failed to deliver Email code"
+                );
+            }
+        });
+        Ok(())
+    }
+
+    /// Completes one-time Email code sign-in, or creates a passwordless verified
+    /// Account when `registration_mode` is `open`.
+    pub async fn verify_email_otp(
+        self: &Arc<Self>,
+        source: IpAddr,
+        email: &str,
+        code: &str,
+        display_name: Option<&str>,
+        client: SessionClient,
+    ) -> Result<EmailOtpOutcome, HostingError> {
+        if !self.policy.security.require_email {
+            return Err(HostingError::Message(
+                EMAIL_INVITATIONS_UNAVAILABLE.to_owned(),
+            ));
+        }
+        if self.config.mailer.is_none() {
+            return Err(HostingError::Message(EMAIL_UNCONFIGURED.to_owned()));
+        }
+        let email = store::normalize_email(email)?;
+        let client = Self::normalize_login_client(client)?;
+        let budget = self.reserve_login_attempt(source, &email).await?;
+        if let Some((mut account, password_hash)) = self.store.account_by_email(&email).await? {
+            if account.status != "active" {
+                return Err(Self::invalid_email_code());
+            }
+            if !self
+                .store
+                .consume_email_code(EMAIL_OTP_PURPOSE, &email, code)
+                .await?
+            {
+                return Err(Self::invalid_email_code());
+            }
+            if !account.email_verified {
+                self.store.mark_email_verified(account.id).await?;
+                account.email_verified = true;
+                self.grant_initial_credit_if_eligible(&account).await;
+            }
+            let token = match self
+                .issue_host_session_checked(account.id, &password_hash, &client.kind, &client.name)
+                .await
+            {
+                Ok(token) => {
+                    self.settle_login_success(&budget).await?;
+                    token
+                }
+                Err(HostingError::Host(HostError::AuthenticatorRequired)) => {
+                    self.refund_login_attempt(&budget).await?;
+                    let stored = self
+                        .store
+                        .authenticator(account.id)
+                        .await?
+                        .filter(|stored| stored.confirmed)
+                        .ok_or(HostingError::Host(HostError::SignInChanged))?;
+                    let challenge = self
+                        .authenticators
+                        .issue(
+                            crate::passkey::Principal {
+                                id: account.id,
+                                display_name: account.display_name,
+                            },
+                            client,
+                            password_hash,
+                            stored.sealed_seed,
+                        )
+                        .await;
+                    return Ok(EmailOtpOutcome::Authenticator { challenge });
+                }
+                Err(HostingError::Host(HostError::AccountDisabled)) => {
+                    self.refund_login_attempt(&budget).await?;
+                    return Err(Self::invalid_email_code());
+                }
+                Err(error) => return Err(error),
+            };
+            return Ok(EmailOtpOutcome::Session {
+                account,
+                token,
+                created: false,
+                space_url: None,
+            });
+        }
+
+        let admission = self.admission_settings().await?;
+        if admission.registration_mode != crate::config::RegistrationMode::Open {
+            return Err(Self::invalid_email_code());
+        }
+        if !self
+            .store
+            .check_email_code(EMAIL_OTP_PURPOSE, &email, code)
+            .await?
+        {
+            return Err(Self::invalid_email_code());
+        }
+        self.reserve_open_register(source).await?;
+        let display_name = derive_display_name(display_name, &email);
+        let session_token = store::random_token();
+        let session_hash = store::hash_token(&session_token);
+        let (account, session) = self
+            .store
+            .create_open_account(
+                Some(&email),
+                None,
+                &display_name,
+                "",
+                admission.default_space_quota,
+                true,
+                &session_hash,
+                &client.kind,
+                &client.name,
+                Some((EMAIL_OTP_PURPOSE, code)),
+            )
+            .await
+            .map_err(|error| match error {
+                HostError::Invalid(message)
+                    if message.starts_with("the email code is not valid") =>
+                {
+                    Self::invalid_email_code()
+                }
+                other => other.into(),
+            })?;
+        self.settle_login_success(&budget).await?;
+        let space_url = self.complete_open_onboarding(&account, &session).await;
+        Ok(EmailOtpOutcome::Session {
+            account,
+            token: session_token,
+            created: true,
+            space_url,
+        })
+    }
+
+    /// Registers a new Account directly when `registration_mode` is `open`.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn register_open(
+        self: &Arc<Self>,
+        source: IpAddr,
+        email: Option<&str>,
+        username: Option<&str>,
+        display_name: Option<&str>,
+        password: &str,
+        code: Option<&str>,
+        client: SessionClient,
+    ) -> Result<OpenRegistration, HostingError> {
+        let admission = self.admission_settings().await?;
+        if admission.registration_mode != crate::config::RegistrationMode::Open {
+            return Err(HostingError::RegistrationClosed);
+        }
+        if password.len() < crate::identity::MIN_PASSWORD_BYTES {
+            return Err(HostingError::Message(
+                "a password is at least 8 characters".to_owned(),
+            ));
+        }
+        let client = Self::normalize_login_client(client)?;
+        let (email, username, resolved_name) = if self.policy.security.require_email {
+            let email = store::normalize_email(
+                email.ok_or_else(|| HostingError::Message("an email is required".to_owned()))?,
+            )?;
+            let name = derive_display_name(display_name, &email);
+            HostStore::validate_signup(&email, &name)?;
+            (Some(email), None, name)
+        } else {
+            let username = store::normalize_username(username.ok_or_else(|| {
+                HostingError::Message("a username is 1 to 64 printable characters".to_owned())
+            })?)?;
+            let name = match display_name.map(str::trim) {
+                Some(name) if !name.is_empty() => name.to_owned(),
+                _ => username.clone(),
+            };
+            HostStore::validate_local_signup(&username, &name)?;
+            (None, Some(username), name)
+        };
+        self.reserve_open_register(source).await?;
+        let require_code = self.policy.security.require_email && self.verification_required();
+        if let Some(email) = &email
+            && require_code
+            && !self
+                .store
+                .check_email_code(EMAIL_OTP_PURPOSE, email, code.unwrap_or_default())
+                .await?
+        {
+            return Err(Self::invalid_email_code());
+        }
+        let permit = Arc::clone(&self.password_work)
+            .acquire_owned()
+            .await
+            .map_err(|_| HostingError::Message("the deployment is shutting down".to_owned()))?;
+        let password_owned = password.to_owned();
+        let hash = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            crate::identity::hash_password(&password_owned)
+        })
+        .await
+        .map_err(|_| HostingError::Message("password work was interrupted".to_owned()))??;
+        let session_token = store::random_token();
+        let session_hash = store::hash_token(&session_token);
+        let email_otp = if require_code {
+            Some((EMAIL_OTP_PURPOSE, code.unwrap_or_default()))
+        } else {
+            None
+        };
+        let (account, session) = self
+            .store
+            .create_open_account(
+                email.as_deref(),
+                username.as_deref(),
+                &resolved_name,
+                &hash,
+                admission.default_space_quota,
+                require_code,
+                &session_hash,
+                &client.kind,
+                &client.name,
+                email_otp,
+            )
+            .await
+            .map_err(|error| match error {
+                HostError::Invalid(message)
+                    if message.starts_with("the email code is not valid") =>
+                {
+                    Self::invalid_email_code()
+                }
+                other => other.into(),
+            })?;
+        let space_url = self.complete_open_onboarding(&account, &session).await;
+        Ok(OpenRegistration {
+            account,
+            token: session_token,
+            space_url,
+        })
+    }
+
+    /// Joins the default Space in `SingleOrigin`, or creates a personal Space
+    /// when `space_quota >= 1` in `Subdomain`, returning the URL to open.
+    async fn complete_open_onboarding(
+        self: &Arc<Self>,
+        account: &HostAccount,
+        session: &HostSession,
+    ) -> Option<String> {
+        if self.single_origin() {
+            let Ok(Some(space_id)) = self.default_space_id().await else {
+                return None;
+            };
+            if self
+                .store
+                .add_space_member(space_id, account.id)
+                .await
+                .is_err()
+            {
+                return None;
+            }
+            // Retry with a disambiguated suffix if another Member already holds
+            // the same display name so open sign-up never stalls on a collision.
+            let mut candidate: Option<String> = None;
+            for attempt in 0..8 {
+                match self
+                    .enter_space_named(account, session, space_id, candidate.as_deref())
+                    .await
+                {
+                    Ok(url) => return Some(url),
+                    Err(HostingError::SpaceNameTaken) => {
+                        candidate = Some(disambiguate_name(&account.display_name, attempt + 2));
+                    }
+                    Err(error) => {
+                        tracing::warn!(
+                            target: "neha::hosting",
+                            event = "hosting.open_signup.space_join_failed",
+                            account = %account.id,
+                            space = %space_id,
+                            error = %error,
+                            "could not enter default Space after open registration"
+                        );
+                        return None;
+                    }
+                }
+            }
+            return None;
+        }
+        if account.space_quota == 0 {
+            return None;
+        }
+        let space_name = personal_space_name(&account.display_name);
+        match self.create_space(account, &space_name, None).await {
+            Ok(space) => self.enter_space(account, session, space.id).await.ok(),
+            Err(error) => {
+                tracing::warn!(
+                    target: "neha::hosting",
+                    event = "hosting.open_signup.space_create_failed",
+                    account = %account.id,
+                    error = %error,
+                    "could not create default personal Space after open registration"
+                );
+                None
+            }
+        }
     }
 
     /// Delivers one message through the configured HTTP gateway.
@@ -3130,6 +3646,12 @@ impl Hosting {
         };
         let (account, password_hash) = match found {
             Some((account, hash)) => {
+                if hash.is_empty() {
+                    // Spend the same Argon2 work for passwordless Accounts as
+                    // unknown identifiers or wrong passwords.
+                    let _ = crate::identity::password_matches(dummy_hash(), password);
+                    return Ok(None);
+                }
                 if !crate::identity::password_matches(&hash, password) || account.status != "active"
                 {
                     return Ok(None);
@@ -3308,7 +3830,9 @@ impl Hosting {
             .map_err(|_| HostingError::Message("the deployment is shutting down".to_owned()))?;
         let new_hash = tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            if !crate::identity::password_matches(&old_hash, &current_password) {
+            if !old_hash.is_empty()
+                && !crate::identity::password_matches(&old_hash, &current_password)
+            {
                 return Ok(None);
             }
             crate::identity::hash_password(&new_password).map(Some)
@@ -3962,6 +4486,9 @@ pub enum HostingError {
     /// Another Space Member already uses the requested display name.
     #[error("display name is taken")]
     SpaceNameTaken,
+    /// Open self-registration is disabled on this Deployment.
+    #[error("open registration is closed; join with an invitation")]
+    RegistrationClosed,
     /// The Space Owner must open before the requested Member name can be applied.
     #[error("the Space Owner is not ready; retry joining with the same Space name")]
     MemberProvisionPending,
@@ -4085,6 +4612,47 @@ pub mod test_support {
         crate::crypto::seal(key, seed, &super::security::authenticator_aad(account))
             .expect("a test Authenticator seed seals")
     }
+}
+
+/// Picks a clean display name from an explicit value or falls back to the email local part.
+fn derive_display_name(explicit: Option<&str>, email: &str) -> String {
+    if let Some(name) = explicit.map(str::trim).filter(|name| !name.is_empty()) {
+        return name.chars().take(MAX_DISPLAY_NAME_CHARS).collect();
+    }
+    let local = email
+        .split('@')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .chars()
+        .filter(|ch| !ch.is_control())
+        .take(MAX_DISPLAY_NAME_CHARS)
+        .collect::<String>();
+    if local.is_empty() {
+        "User".to_owned()
+    } else {
+        local
+    }
+}
+
+/// Appends a short numeric suffix while keeping the display name within `MAX_DISPLAY_NAME_CHARS`.
+fn disambiguate_name(base: &str, suffix: usize) -> String {
+    let tag = format!(" {suffix}");
+    let max_base = MAX_DISPLAY_NAME_CHARS.saturating_sub(tag.chars().count());
+    let prefix: String = base.trim().chars().take(max_base).collect();
+    format!("{prefix}{tag}")
+}
+
+/// Derives a default personal Space name for a newly self-registered Account.
+fn personal_space_name(display_name: &str) -> String {
+    let trimmed = display_name.trim();
+    if trimmed.is_empty() {
+        return "Personal".to_owned();
+    }
+    let suffix = "'s Space";
+    let max_base = 64usize.saturating_sub(suffix.chars().count());
+    let prefix: String = trimmed.chars().take(max_base).collect();
+    format!("{prefix}{suffix}")
 }
 
 #[cfg(test)]

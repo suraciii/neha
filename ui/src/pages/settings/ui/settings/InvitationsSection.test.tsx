@@ -56,7 +56,7 @@ describe("InvitationsSection", () => {
     flush(() => fireEvent.click(view.getByRole("button", { name: "Create invitation" })));
 
     await waitFor(() => expect(view.getByText(created.url ?? "")).toBeTruthy());
-    expect(onInvite).toHaveBeenCalledWith("Grace");
+    expect(onInvite).toHaveBeenCalledWith("Grace", 1);
     expect(view.getByRole("img", { name: "Invitation QR code" })).toBeTruthy();
   });
 
@@ -90,5 +90,42 @@ describe("InvitationsSection", () => {
     flush(() => fireEvent.click(view.getByRole("button", { name: "Confirm revoke" })));
 
     await waitFor(() => expect(onRevokeInvitation).toHaveBeenCalledWith("i1"));
+  });
+
+  it("creates a multi-use Space invitation and displays usage counts", async () => {
+    const multi: SpaceInvitation = {
+      ...invitation,
+      id: "i2",
+      label: "Team",
+      max_uses: 10,
+      use_count: 2,
+    };
+    const unlimited: SpaceInvitation = {
+      ...invitation,
+      id: "i3",
+      label: "Open",
+      max_uses: 0,
+      use_count: 3,
+    };
+    const onInvite = vi.fn(async () => ({
+      url: "http://neha.test/space-invite#team-secret",
+      invitation: multi,
+    }));
+    const view = renderSection({
+      invitations: [multi, unlimited],
+      onInvite,
+    });
+
+    expect(view.getByText("2 / 10 used")).toBeTruthy();
+    expect(view.getByText("3 used · Unlimited")).toBeTruthy();
+
+    flush(() =>
+      fireEvent.change(view.getByLabelText("Uses"), {
+        target: { value: "10" },
+      }),
+    );
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Create invitation" })));
+
+    await waitFor(() => expect(onInvite).toHaveBeenCalledWith("", 10));
   });
 });

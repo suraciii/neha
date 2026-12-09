@@ -26,8 +26,10 @@ process and are not a tenant security boundary.
 Hosted Spaces allow only remote HTTP MCP servers. A tenant cannot start a local
 subprocess MCP server on the Neha host. In multi-Space mode, Provider, MCP, and
 Plugin-index addresses resolve to public addresses only; loopback, private
-ranges, cloud metadata, environment proxies, and redirects are refused. A
-single-Space deployment keeps its existing network behavior.
+ranges, cloud metadata, environment proxies, and redirects are refused unless
+`NEHA_ALLOW_PRIVATE_ENDPOINTS=1` is explicitly set for a trusted internal
+network. A single-Space deployment allows private endpoints by default unless
+`NEHA_ALLOW_PRIVATE_ENDPOINTS=0` is set.
 
 ## Turn it on
 
@@ -153,7 +155,7 @@ Space and makes it the one later commands use; `neha --target <address>` or
 `NEHA_TARGET=<address>` uses another saved Space for one command.
 
 `neha space rename <address> <name>` changes the name; the address stays.
-`neha invitation create [--for <label>]`, `neha invitation list`, and
+`neha invitation create [--for <label>] [--max-uses <n>]`, `neha invitation list`, and
 `neha invitation revoke <id>` manage the selected Space's invitations through
 `/api/space/*`. `neha user list|role|transfer|remove` manages its Members.
 `neha logout [--all]` ends the Host Session and removes the unified credential;
@@ -249,17 +251,41 @@ Set `NEHA_MAIL_URL` to an HTTPS endpoint that accepts
 deployment follows no redirect and times out after ten seconds.
 
 With a mailer configured, redeeming an Account invitation asks for a six-digit
-code that the page sends to the chosen email. Password reset uses the same
-kind of code. Each code lives five minutes, may be tried five times, and is
-used once. Without `NEHA_MAIL_URL`, a deployment is in self-test mode: Account
-invitations need no email code and password reset reports that email delivery
-is not configured.
+code that the page sends to the chosen email. Password reset and passwordless
+Email OTP sign-in (`/api/host/login/code/request` and `/api/host/login/code/verify`)
+use the same six-digit code mechanism. Each code lives five minutes, may be tried
+five times, and is used once. Without `NEHA_MAIL_URL`, a deployment is in self-test
+mode: Account invitations need no email code, Email OTP is off, and password reset
+reports that email delivery is not configured.
 
 An email address proves ownership only after an Account verifies it. Accounts
 made in self-test mode, and the first Operator, start unverified; they can
 verify from their signed-in root session (or `neha email verify`) before using
-password reset. An
-invitation redemption that required a code marks the new Account verified.
+password reset. An invitation redemption or Email OTP sign-up that required a code
+marks the new Account verified. When `NEHA_MAIL_URL` is configured, automatic
+initial Deployment credits are granted only after email verification.
+
+## Admission policy (invite-only vs. open registration)
+
+Both single-Space and multi-Space Deployments share one Control Plane admission
+policy controlled by `registration_mode` (`invite_only` by default, or `open`)
+and `default_space_quota` (`1` by default in multi-Space mode).
+
+- Set startup defaults with `NEHA_REGISTRATION_MODE=open` (or `invite_only`) and
+  `NEHA_DEFAULT_SPACE_QUOTA=<n>`.
+- Change the live policy without restarting from `/admin` → Invitations (or
+  Settings → Invitations in a single-Space Deployment), or run
+  `neha operator admission --mode open --default-space-quota 1`.
+- In `invite_only` mode, new people join through an Account invitation or a
+  Space invitation; open registration returns `403 registration_closed` and
+  Email OTP requests never reveal whether an email has an Account.
+- In `open` mode, new people can create an Account directly with a password or
+  with a one-time Email OTP code (when `NEHA_MAIL_URL` is configured). A
+  single-Space Deployment adds the new Account to the default Space as a Member;
+  a multi-Space Deployment with `default_space_quota >= 1` creates a starter
+  Space immediately and hands the browser straight into it. Passwordless
+  Accounts can set a password later in Account settings without entering a
+  current password.
 
 A reset request says `sent` even when delivery fails, so it never reveals
 whether an email belongs to an Account; an Operator reads the
@@ -318,7 +344,8 @@ An Account already signed in to the deployment can paste the same link into
 another Space. Both read it with the same rule and open its invitation page at
 the deployment root.
 
-The link admits one Account, existing or new. A new Account starts with no
+The link admits up to its configured `max_uses` Accounts (default `1`, `0` for
+unlimited until revoked or expired), existing or new. A new Account starts with no
 Space quota; the deployment's Space limit still applies to every Member.
 `neha join <link>` handles the invitation without asking which kind it is: a
 new Hosted Account supplies email, display name, password, and an email code
@@ -456,7 +483,7 @@ An Operator may disable a Space. It stops answering and cannot be entered; its
 data, address, and Space Owner's Space quota stay. Resuming serves it again. The same
 page lists Account invitations and creates or revokes one.
 
-The commands are also available as `neha operator accounts`,
+The commands are also available as `neha operator admission`, `neha operator accounts`,
 `neha operator account disable|resume`, `neha operator spaces`,
 `neha operator space disable|resume`, `neha operator space restore`, and
 `neha operator address release`.

@@ -562,7 +562,7 @@ async fn space_invitations_enforce_ownership_validity_and_space_status() {
         ._running
         .hosting
         .store()
-        .create_space_invitation(owner_key, space_key, Duration::ZERO, None)
+        .create_space_invitation(owner_key, space_key, Duration::ZERO, None, 1)
         .await
         .expect("an expired invitation");
     assert_eq!(
@@ -679,7 +679,7 @@ async fn space_invitation_list_is_owner_only_metadata_and_revoked_links_are_inva
         ._running
         .hosting
         .store()
-        .create_space_invitation(owner_id, space_key, Duration::ZERO, None)
+        .create_space_invitation(owner_id, space_key, Duration::ZERO, None, 1)
         .await
         .expect("an expired invitation");
     let used = fixture
@@ -709,7 +709,7 @@ async fn space_invitation_list_is_owner_only_metadata_and_revoked_links_are_inva
     assert_eq!(statuses, ["expired", "pending", "revoked", "used"]);
     for row in rows {
         let object = row.as_object().expect("an invitation object");
-        assert_eq!(object.len(), 8, "{row}");
+        assert_eq!(object.len(), 10, "{row}");
         for field in [
             "id",
             "created_by",
@@ -719,9 +719,12 @@ async fn space_invitation_list_is_owner_only_metadata_and_revoked_links_are_inva
             "revoked_at",
             "status",
             "label",
+            "max_uses",
+            "use_count",
         ] {
             assert!(object.contains_key(field), "{row} lacks {field}");
         }
+        assert_eq!(row["max_uses"], json!(1));
         assert_eq!(row["created_by"], owner_id.to_string());
         assert!(row["created_at"].as_i64().is_some());
         assert!(row["expires_at"].as_i64().is_some());
@@ -872,7 +875,7 @@ async fn space_invitation_revoke_enforces_pending_state_ownership_and_origin() {
         ._running
         .hosting
         .store()
-        .create_space_invitation(owner_id, space_key, Duration::ZERO, None)
+        .create_space_invitation(owner_id, space_key, Duration::ZERO, None, 1)
         .await
         .expect("an expired invitation");
     assert_eq!(
@@ -1116,7 +1119,7 @@ async fn self_test_space_invitation_registration_creates_an_account_without_a_co
         ._running
         .hosting
         .store()
-        .create_space_invitation(owner_id, space_key, Duration::ZERO, None)
+        .create_space_invitation(owner_id, space_key, Duration::ZERO, None, 1)
         .await
         .expect("an expired invitation");
     assert_eq!(

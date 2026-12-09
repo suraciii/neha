@@ -68,6 +68,18 @@ pub(super) enum OperatorCommand {
         #[command(subcommand)]
         command: OperatorCreditCommand,
     },
+    /// Show or update the Deployment registration admission policy.
+    Admission {
+        /// Registration mode: invite-only (or invite_only) or open.
+        #[arg(long)]
+        mode: Option<String>,
+        /// Default Space quota granted to openly registered Accounts.
+        #[arg(long)]
+        default_space_quota: Option<u32>,
+        /// Print raw JSON instead of text.
+        #[arg(long)]
+        json: bool,
+    },
     /// Show Deployment hosted Model usage and total committed credit exposure.
     Usage {
         /// Narrow to one Space by id or address.
@@ -294,6 +306,11 @@ pub(super) async fn run(command: OperatorCommand) -> Result<()> {
         OperatorCommand::Provider { command } => operator_provider(command).await,
         OperatorCommand::Model { command } => operator_model(command).await,
         OperatorCommand::Credit { command } => operator_credit(command).await,
+        OperatorCommand::Admission {
+            mode,
+            default_space_quota,
+            json,
+        } => operator_admission(mode, default_space_quota, json).await,
         OperatorCommand::Usage {
             space,
             period,
@@ -1044,6 +1061,40 @@ async fn operator_usage(space: Option<String>, period: &str, json: bool) -> Resu
     Ok(())
 }
 
+async fn operator_admission(
+    mode: Option<String>,
+    default_space_quota: Option<u32>,
+    raw_json: bool,
+) -> Result<()> {
+    let credential = load_operator().await?;
+    let settings = if mode.is_none() && default_space_quota.is_none() {
+        host::admin_admission(&credential).await?
+    } else {
+        let mut patch = serde_json::Map::new();
+        if let Some(raw_mode) = mode {
+            let normalized = match raw_mode.trim().to_ascii_lowercase().as_str() {
+                "invite_only" | "invite-only" | "closed" => "invite_only",
+                "open" => "open",
+                other => {
+                    bail!("unknown registration mode {other:?}; choose `invite-only` or `open`")
+                }
+            };
+            patch.insert("registration_mode".to_owned(), json!(normalized));
+        }
+        if let Some(quota) = default_space_quota {
+            patch.insert("default_space_quota".to_owned(), json!(quota));
+        }
+        host::admin_update_admission(&credential, &Value::Object(patch)).await?
+    };
+    if raw_json {
+        println!("{}", serde_json::to_string_pretty(&settings)?);
+    } else {
+        println!("Registration mode: {}", settings.registration_mode);
+        println!("Default Space quota: {}", settings.default_space_quota);
+    }
+    Ok(())
+}
+
 /// Reads the bearer token from a raw token or an invitation URL.
 fn invitation_token(link_or_token: &str, deployment: &str) -> Result<String> {
     if !link_or_token.contains('#') && !link_or_token.contains("://") {
@@ -1243,6 +1294,28 @@ mod tests {
             Top::Operator {
                 command: OperatorCommand::Revoke { id }
             } if id == "invitation-id"
+        ));
+
+        let command = Cli::try_parse_from([
+            "neha",
+            "operator",
+            "admission",
+            "--mode",
+            "open",
+            "--default-space-quota",
+            "2",
+        ])
+        .unwrap()
+        .command;
+        assert!(matches!(
+            command,
+            Top::Operator {
+                command: OperatorCommand::Admission {
+                    mode,
+                    default_space_quota: Some(2),
+                    json: false,
+                }
+            } if mode.as_deref() == Some("open")
         ));
 
         let command = Cli::try_parse_from(["neha", "operator", "accept", "token"])

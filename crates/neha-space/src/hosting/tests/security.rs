@@ -234,6 +234,9 @@ async fn local_setup_identifier_login_and_single_origin_config_use_usernames() {
             "domain": "localhost",
             "origin": fixture.origin,
             "email_verification": false,
+            "registration_mode": "invite_only",
+            "default_space_quota": 0,
+            "email_otp_enabled": false,
             "account": null,
         })
     );
@@ -352,6 +355,9 @@ async fn hosted_config_and_identifier_login_keep_email_accounts() {
             "domain": DOMAIN,
             "origin": ORIGIN,
             "email_verification": false,
+            "registration_mode": "invite_only",
+            "default_space_quota": 1,
+            "email_otp_enabled": false,
             "account": null,
         })
     );

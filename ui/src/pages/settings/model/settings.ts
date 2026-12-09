@@ -23,7 +23,6 @@ import type {
   ProviderPreviewResult,
   ProviderProtocol,
   QuotaStatusResult,
-  SpaceInvitation,
   SpaceMember,
   SpaceQuotaGetResult,
   SpaceSettings,
@@ -614,20 +613,24 @@ export function createSettings(deps: SettingsDeps) {
     return reason;
   }
 
-  let invitationRequest: { label: string; id: string } | null = null;
+  let invitationRequest: { label: string; maxUses: number; id: string } | null = null;
 
-  async function createInvitation(label: string): Promise<CreatedSpaceInvitation | null> {
+  async function createInvitation(
+    label: string,
+    maxUses = 1,
+  ): Promise<CreatedSpaceInvitation | null> {
     const write = ++invitationWriteRequest;
     patch({ managing: true, manageError: null });
     try {
-      if (invitationRequest?.label !== label) {
+      if (invitationRequest?.label !== label || invitationRequest.maxUses !== maxUses) {
         invitationRequest = {
           label,
+          maxUses,
           id: typeof crypto.randomUUID === "function" ? crypto.randomUUID() : uuidv7(),
         };
       }
       const requestId = invitationRequest.id;
-      const answer = await api.createSpaceInvitation(label, requestId);
+      const answer = await api.createSpaceInvitation(label, requestId, maxUses);
       // The list is a follow-up, not part of returning the one-time answer.
       // An older write still asks for the current list, but only the newest
       // write may publish its local answer or management state.

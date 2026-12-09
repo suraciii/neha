@@ -16,7 +16,7 @@ Owned by identity. Every Deployment's Control Plane owns Accounts, Host Sessions
 4. A device on another machine validates the Space's certificate against the system trust store before it connects; without a public certificate it checks a key it received from a signed-in User.
 5. The Control Plane stores only a hash of a token, never its plaintext.
 6. A browser keeps its Host Session token only in an HttpOnly cookie. Any other client sends the token in the Authorization header.
-7. An Account invitation or Space invitation admits one Account, and the Control Plane stores only a hash of its secret.
+7. An Account invitation admits one Account, a Space invitation admits up to its configured use limit (one by default), and the Control Plane stores only a hash of each secret.
 
 ## Passkey
 
@@ -81,7 +81,9 @@ A socket whose own Host Session is revoked sends one `unauthorized` error and cl
 
 `POST /api/host/logout` ends the current Host Session, or every Session of the Account with `{ "all": true }`. The Control Plane then ends every derived Space credential and clears the browser's Host Session cookie.
 
-A password change verifies the current password, stores the new Argon2id hash, ends the Account's other Sessions, and answers with their identifiers so their sockets close. The calling Session stays.
+A password change verifies the current password, stores the new Argon2id hash, ends the Account's other Sessions, and keeps the calling Session.
+
+An Account created without a password (through Email code sign-up) stores an empty password hash that never matches password sign-in, and MAY set its first password without supplying a current password.
 
 A retried Session or password operation returns its recorded redacted answer without repeating the effect. The Control Plane never stores a password or password guess in that answer.
 
@@ -155,13 +157,24 @@ The Record enforces one Space Owner on replay. A role change and transfer serial
 
 Every Account invitation and Space invitation lives in the Control Plane. A Space exposes its Members and Invitations operations under `/api/space/*` and delegates them to the Control Plane, scoped to that Space.
 
-A Space invitation admits one Account as a Member. Any number of Space invitations MAY wait at once, each admits once, and the Control Plane returns its secret only in the live answer that creates it.
+A Space invitation admits up to `max_uses` distinct Accounts as Members (`1` by default, `0` for unlimited until expiry or revocation). Any number of Space invitations MAY wait at once, and the Control Plane returns each secret only in the live answer that creates it.
 
-The stored answer names the Space invitation and label and omits the secret. A retry after a crash recovers the Space invitation but not its link.
+The stored answer names the Space invitation, its label, and its use limit and count, and omits the secret. A retry after a crash recovers the Space invitation but not its link.
 
 A create or revoke records its redacted answer in the same Control Plane transaction as the Space invitation change. A repeated create makes nothing new, and a new identifier adds a Space invitation while leaving every pending one in place.
 
-Each Space invitation expires seven days after creation, and a used or revoked Space invitation admits no one. An Admin revokes a pending one alone; the others stay.
+Each Space invitation expires seven days after creation, and an exhausted or revoked Space invitation admits no one. An Admin revokes a pending one alone; the others stay.
+
+## Admission and Email code sign-in
+
+The Control Plane stores `registration_mode` (`invite_only` or `open`) and `default_space_quota` in `host_deployment_config`, falling back to deployment environment defaults (`NEHA_REGISTRATION_MODE`, `NEHA_DEFAULT_SPACE_QUOTA`) when unset. An Operator reads and updates them through `GET /api/host/admin/admission` and `PATCH /api/host/admin/admission` in both single-Space and multi-Space Deployments.
+
+One-time Email code sign-in and open sign-up share the `email_otp` purpose in `email_codes` under the same five-minute lifetime, five-attempt cap, and per-address/per-source rate limits as other Email codes:
+
+- `POST /api/host/login/code/request` requires email delivery, applies rate limits, and returns `{ "sent": true }` uniformly. It sends a code when an active Account uses that email, or when `registration_mode` is `open`.
+- `POST /api/host/login/code/verify` consumes the code atomically; for an existing active Account it marks `email_verified`, requires an Authenticator challenge when confirmed, and otherwise issues a Host Session.
+- For an unknown email in `open` mode, `POST /api/host/login/code/verify` creates a passwordless verified Account and Host Session, then runs automatic Space onboarding (joining the default Space in `SingleOrigin`, or creating a personal Space when `default_space_quota >= 1` in `Subdomain`).
+- `POST /api/host/register` requires `registration_mode = open` and creates an Account with a password (requiring an `email_otp` code when email delivery is configured), then completes the same automatic Space onboarding.
 
 Every create and revoke also appends `neha.invitation.changed` to the Space Record, so an Admin's open clients read pending Space invitations again. The Event names no Space invitation and carries no secret.
 

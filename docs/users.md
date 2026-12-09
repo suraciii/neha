@@ -22,14 +22,15 @@ Every signed-in User can read the Members list in Settings, or run `neha user li
 
 An Admin creates a Space invitation in Settings → Invitations. The browser shows the link and its QR code once, when the Space invitation is made. Share the link or the QR code with the person you invite.
 
-Each Space invitation admits one new User as a Member and expires after seven days. Pending Space invitations stay until they are used, revoked, or expired, so you can invite several people at once.
+Each Space invitation defaults to one use, or an Admin can set a higher use limit (including unlimited until revoked or expired) to onboard a team with one link. Every invitation expires after seven days. Pending Space invitations stay until they reach their use limit, are revoked, or expire, so you can invite several people at once.
 
-To remember which link was for whom, give the Space invitation a label when you make it. Settings → Invitations lists each pending Space invitation with its label and expiry, and you revoke one there on its own.
+To remember which link was for whom, give the Space invitation a label when you make it. Settings → Invitations lists each Space invitation with its label, usage count, and expiry, and you can revoke one on its own. In a single-Space Deployment, the Space Owner can also switch Registration between **Invite only** and **Open registration** in Settings → Invitations (or with `neha operator admission --mode open|invite-only`).
 
-You can also create the Space invitation from the CLI, with a label when you want one:
+You can also create the Space invitation from the CLI, with a label and optional `--max-uses` (`0` means unlimited):
 
 ```bash
 target/debug/neha invitation create --for "Alice"
+target/debug/neha invitation create --for "Engineering" --max-uses 20
 ```
 
 The command prints the link once. List the pending Space invitations with their label and expiry, or revoke one before it is used:

@@ -270,7 +270,7 @@ export interface SettingsDialogActions {
   /** From createSettings().refreshCatalog. */
   onCatalog: () => Promise<boolean>;
   /** From createSettings().createInvitation. */
-  onInvite: (label: string) => Promise<CreatedSpaceInvitation | null>;
+  onInvite: (label: string, maxUses?: number) => Promise<CreatedSpaceInvitation | null>;
   /** From createSettings().revokeInvitation. */
   onRevokeInvitation: (invitation: string) => Promise<boolean>;
   /** From createSettings().setUserRole. */
@@ -775,6 +775,16 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                 <InvitationsSection
                   state={sections.invitations}
                   shown={shown() === "invitations" && administers()}
+                  account={props.state.account}
+                  isOperator={
+                    props.state.members.length > 0
+                      ? props.state.members.some(
+                          (member) =>
+                            member.local_user_id === props.state.account.id && member.is_operator,
+                        )
+                      : props.state.account.role === "owner"
+                  }
+                  deployment={props.state.deployment}
                   invitations={props.state.invitations}
                   status={props.state.invitationsStatus}
                   busy={props.state.busy}

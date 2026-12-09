@@ -20,7 +20,10 @@ use subtle::ConstantTimeEq as _;
 
 use crate::identity::SessionClient;
 
-use super::{HostAccount, HostSession, Hosting, HostingError, SpaceInvitationRegistration};
+use super::{
+    DEFAULT_SPACE_INVITATION_MAX_USES, EmailOtpOutcome, HostAccount, HostSession, Hosting,
+    HostingError, SpaceInvitationRegistration,
+};
 
 /// Keeps account, invitation, and Member data out of shared HTTP caches.
 async fn no_store_api(request: axum::extract::Request, next: axum::middleware::Next) -> Response {
@@ -42,6 +45,9 @@ pub(super) fn router(hosting: Arc<Hosting>) -> Router {
         .route("/api/host/setup", post(setup))
         .route("/api/host/login", post(login))
         .route("/api/host/login/totp", post(login_totp))
+        .route("/api/host/login/code/request", post(request_email_otp))
+        .route("/api/host/login/code/verify", post(verify_email_otp))
+        .route("/api/host/register", post(register_open))
         .route("/api/host/passkeys", get(list_passkeys))
         .route(
             "/api/host/passkeys/register/start",
@@ -147,6 +153,10 @@ pub(super) fn router(hosting: Arc<Hosting>) -> Router {
         .route(
             "/api/host/admin/spaces/release-address",
             post(release_address),
+        )
+        .route(
+            "/api/host/admin/admission",
+            get(admin_get_admission).patch(admin_update_admission),
         )
         .route("/api/host/admin/invitations", get(list_invitations))
         .route("/api/host/admin/catalog", get(admin_billing_catalog))
@@ -392,6 +402,11 @@ impl From<HostingError> for HostApiError {
                 "the Space could not be restored; it is still deleted and can be retried",
             ),
             HostingError::SpaceNameTaken => Self::name_taken(),
+            HostingError::RegistrationClosed => Self {
+                status: StatusCode::FORBIDDEN,
+                code: "registration_closed",
+                message: "open registration is closed; join with an invitation".to_owned(),
+            },
             HostingError::CleanupPending => Self {
                 status: StatusCode::SERVICE_UNAVAILABLE,
                 code: "cleanup_pending",
@@ -652,8 +667,47 @@ struct LogoutRequest {
 
 #[derive(Deserialize)]
 struct ChangePasswordRequest {
+    #[serde(default)]
     current: String,
     new: String,
+}
+
+#[derive(Deserialize)]
+struct RequestEmailOtpRequest {
+    email: String,
+}
+
+#[derive(Deserialize)]
+struct VerifyEmailOtpRequest {
+    email: String,
+    code: String,
+    #[serde(default)]
+    display_name: Option<String>,
+    #[serde(default)]
+    client: LoginClient,
+}
+
+#[derive(Deserialize)]
+struct OpenRegisterRequest {
+    #[serde(default)]
+    email: Option<String>,
+    #[serde(default)]
+    username: Option<String>,
+    #[serde(default)]
+    display_name: Option<String>,
+    password: String,
+    #[serde(default)]
+    code: Option<String>,
+    #[serde(default)]
+    client: LoginClient,
+}
+
+#[derive(Deserialize)]
+struct AdminAdmissionPatch {
+    #[serde(default)]
+    registration_mode: Option<crate::config::RegistrationMode>,
+    #[serde(default)]
+    default_space_quota: Option<u32>,
 }
 
 #[derive(Deserialize)]
@@ -684,6 +738,8 @@ struct CreateSpaceRequest {
 struct CreateSpaceInvitationRequest {
     #[serde(default)]
     label: Option<String>,
+    #[serde(default)]
+    max_uses: Option<u32>,
 }
 
 #[derive(Deserialize)]
@@ -867,6 +923,7 @@ async fn config(
         None
     };
     let default_space_id = hosting.default_space_id().await?;
+    let admission = hosting.admission_settings().await?;
     let ux_mode = match hosting.policy.ux_mode {
         crate::config::UxMode::Single => "single",
         crate::config::UxMode::Multi => "multi",
@@ -875,12 +932,16 @@ async fn config(
         crate::config::AddressMode::SingleOrigin { .. } => "single_origin",
         crate::config::AddressMode::Subdomain { .. } => "subdomain",
     };
+    let email_delivery = hosting.mailer().is_some();
     Ok(Json(json!({
         "initialized": initialized,
         "ux_mode": ux_mode,
         "address_mode": address_mode,
         "require_email": hosting.policy.security.require_email,
-        "email_delivery": hosting.mailer().is_some(),
+        "email_delivery": email_delivery,
+        "email_otp_enabled": hosting.policy.security.require_email && email_delivery,
+        "registration_mode": admission.registration_mode.as_str(),
+        "default_space_quota": admission.default_space_quota,
         "passkey_enabled": passkey_enabled(&hosting.public_origin()),
         "default_space_id": default_space_id,
         "root_origin": hosting.public_origin(),
@@ -1513,9 +1574,128 @@ async fn me(
     authed: HostAuthed,
 ) -> Result<Json<Value>, HostApiError> {
     let has_authenticator = hosting.has_authenticator(authed.account.id).await?;
+    let has_password = hosting.has_password(authed.account.id).await?;
     let mut account = account_json(&authed.account);
     account["has_authenticator"] = json!(has_authenticator);
+    account["has_password"] = json!(has_password);
     Ok(Json(account))
+}
+
+async fn request_email_otp(
+    State(hosting): State<Arc<Hosting>>,
+    ConnectInfo(source): ConnectInfo<std::net::SocketAddr>,
+    headers: HeaderMap,
+    method: Method,
+    OriginalUri(uri): OriginalUri,
+    Json(request): Json<RequestEmailOtpRequest>,
+) -> Result<Json<Value>, HostApiError> {
+    require_origin(&headers, &hosting)?;
+    let source = hosting.client_ip(source.ip(), &method, &uri, &headers);
+    hosting.request_email_otp(source, &request.email).await?;
+    Ok(Json(json!({ "sent": true })))
+}
+
+async fn verify_email_otp(
+    State(hosting): State<Arc<Hosting>>,
+    ConnectInfo(source): ConnectInfo<std::net::SocketAddr>,
+    headers: HeaderMap,
+    method: Method,
+    OriginalUri(uri): OriginalUri,
+    Json(request): Json<VerifyEmailOtpRequest>,
+) -> Result<Response, HostApiError> {
+    require_origin(&headers, &hosting)?;
+    let source = hosting.client_ip(source.ip(), &method, &uri, &headers);
+    match hosting
+        .verify_email_otp(
+            source,
+            &request.email,
+            &request.code,
+            request.display_name.as_deref(),
+            request.client.into(),
+        )
+        .await?
+    {
+        EmailOtpOutcome::Session {
+            account,
+            token,
+            created,
+            space_url,
+        } => {
+            let mut body = account_json(&account);
+            body["created"] = json!(created);
+            if let Some(url) = space_url {
+                body["url"] = json!(url);
+            }
+            let mut response = Json(body).into_response();
+            set_cookie(&mut response, hosting.session_cookie(&token));
+            Ok(response)
+        }
+        EmailOtpOutcome::Authenticator { challenge } => Ok(Json(json!({
+            "totp_required": true,
+            "challenge": challenge,
+        }))
+        .into_response()),
+    }
+}
+
+async fn register_open(
+    State(hosting): State<Arc<Hosting>>,
+    ConnectInfo(source): ConnectInfo<std::net::SocketAddr>,
+    headers: HeaderMap,
+    method: Method,
+    OriginalUri(uri): OriginalUri,
+    Json(request): Json<OpenRegisterRequest>,
+) -> Result<Response, HostApiError> {
+    require_origin(&headers, &hosting)?;
+    let source = hosting.client_ip(source.ip(), &method, &uri, &headers);
+    let registered = hosting
+        .register_open(
+            source,
+            request.email.as_deref(),
+            request.username.as_deref(),
+            request.display_name.as_deref(),
+            &request.password,
+            request.code.as_deref(),
+            request.client.into(),
+        )
+        .await?;
+    let mut body = account_json(&registered.account);
+    if let Some(url) = registered.space_url {
+        body["url"] = json!(url);
+    }
+    let mut response = (StatusCode::CREATED, Json(body)).into_response();
+    set_cookie(&mut response, hosting.session_cookie(&registered.token));
+    Ok(response)
+}
+
+async fn admin_get_admission(
+    State(hosting): State<Arc<Hosting>>,
+    authed: HostAuthed,
+) -> Result<Json<Value>, HostApiError> {
+    if !authed.account.is_operator {
+        return Err(HostApiError::forbidden(
+            "only an Operator can view admission settings",
+        ));
+    }
+    let settings = hosting.admission_settings().await?;
+    Ok(Json(json!(settings)))
+}
+
+async fn admin_update_admission(
+    State(hosting): State<Arc<Hosting>>,
+    headers: HeaderMap,
+    authed: HostAuthed,
+    Json(request): Json<AdminAdmissionPatch>,
+) -> Result<Json<Value>, HostApiError> {
+    require_origin(&headers, &hosting)?;
+    let settings = hosting
+        .update_admission_settings(
+            &authed.account,
+            request.registration_mode,
+            request.default_space_quota,
+        )
+        .await?;
+    Ok(Json(json!(settings)))
 }
 
 async fn admin_accounts(
@@ -2143,15 +2323,18 @@ async fn create_space_invitation(
         .parse()
         .map_err(|_| HostApiError::not_found("no such Space"))?;
     hosting.sync_space_id(id).await?;
-    let label = if body.is_empty() {
-        None
+    let (label, max_uses) = if body.is_empty() {
+        (None, DEFAULT_SPACE_INVITATION_MAX_USES)
     } else {
-        serde_json::from_slice::<CreateSpaceInvitationRequest>(&body)
-            .map_err(|_| HostApiError::invalid("invalid JSON body"))?
-            .label
+        let parsed = serde_json::from_slice::<CreateSpaceInvitationRequest>(&body)
+            .map_err(|_| HostApiError::invalid("invalid JSON body"))?;
+        (
+            parsed.label,
+            parsed.max_uses.unwrap_or(DEFAULT_SPACE_INVITATION_MAX_USES),
+        )
     };
     let (url, invitation) = hosting
-        .create_space_invitation(&authed.account, id, label.as_deref())
+        .create_space_invitation(&authed.account, id, label.as_deref(), max_uses)
         .await?;
     Ok(Json(json!({"url": url, "invitation": invitation})))
 }

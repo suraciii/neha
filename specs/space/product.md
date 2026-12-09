@@ -63,7 +63,7 @@ The deployment's resolved security policy decides which endpoint classes its Spa
 | --- | --- | --- | --- |
 | Email required | No | Yes | Yes |
 | `stdio` MCP | Allowed | Allowed only outside containers and Cluster | Refused |
-| Private endpoints | Allowed | Allowed, and an Operator MAY tighten it | Refused |
+| Private endpoints | Allowed | Allowed (configurable via `NEHA_ALLOW_PRIVATE_ENDPOINTS`) | Refused by default (configurable via `NEHA_ALLOW_PRIVATE_ENDPOINTS`) |
 | Process master key | Refused | Refused | Refused |
 
 Where private endpoints are allowed, an Operator MAY tighten that policy. A Space MUST enforce the resolved policy for Provider, MCP, and Plugin-index requests, including redirects.
@@ -185,7 +185,7 @@ When a Space enforces Member quotas while runnable unpriced Space Models exist, 
 
 On a multi-Space Deployment, the Operator MAY configure Deployment Providers, published Models with authoritative prices, and per-Space dollar credit balances (`granted`, `spent`, `remaining`).
 
-The Operator MAY grant or revoke credits with an audit note, suspend a Space's hosted access, pause all hosted Models globally, or configure a default initial credit granted at most once per Account.
+The Operator MAY grant or revoke credits with an audit note, suspend a Space's hosted access, pause all hosted Models globally, or configure a default initial credit granted at most once per Account. When email delivery is configured, automatic initial credit is granted only once the Account's email is verified.
 
 Deleting a Space freezes its remaining Deployment credit during seven-day retention and never refunds it on recreation. Control Plane usage ledgers record billing metadata only and MUST NOT store chat content or Bot names.
 

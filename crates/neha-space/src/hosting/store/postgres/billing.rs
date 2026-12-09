@@ -105,7 +105,7 @@ impl PostgresHostStore {
     pub async fn deployment_config(&self) -> Result<HostDeploymentConfig, HostError> {
         let row = pg_query(
             "SELECT managed_models_paused, default_initial_credit_micro_usd, \
-                    default_model_id, updated_at \
+                    default_model_id, registration_mode, default_space_quota, updated_at \
              FROM host_deployment_config WHERE config_key = 'default'",
         )
         .fetch_optional(&self.pool)
@@ -114,6 +114,13 @@ impl PostgresHostStore {
             return Ok(HostDeploymentConfig::default());
         };
         let default_model_id: Option<String> = row.try_get("default_model_id")?;
+        let registration_mode: Option<String> = row.try_get("registration_mode")?;
+        let registration_mode = registration_mode
+            .as_deref()
+            .map(crate::config::RegistrationMode::parse)
+            .transpose()
+            .map_err(|error| HostError::Invalid(error.to_string()))?;
+        let default_space_quota: Option<i64> = row.try_get("default_space_quota")?;
         Ok(HostDeploymentConfig {
             managed_models_paused: row.try_get::<i64, _>("managed_models_paused")? != 0,
             default_initial_credit_micro_usd: u64::try_from(
@@ -121,6 +128,8 @@ impl PostgresHostStore {
             )
             .unwrap_or(0),
             default_model_id: default_model_id.map(parse_id_col).transpose()?,
+            registration_mode,
+            default_space_quota: default_space_quota.and_then(|value| u32::try_from(value).ok()),
             updated_at: row.try_get("updated_at")?,
         })
     }
@@ -132,17 +141,21 @@ impl PostgresHostStore {
         pg_query(
             "INSERT INTO host_deployment_config \
              (config_key, managed_models_paused, default_initial_credit_micro_usd, \
-              default_model_id, updated_at) \
-             VALUES ('default', $1, $2, $3, $4) \
+              default_model_id, registration_mode, default_space_quota, updated_at) \
+             VALUES ('default', $1, $2, $3, $4, $5, $6) \
              ON CONFLICT(config_key) DO UPDATE SET \
                 managed_models_paused = EXCLUDED.managed_models_paused, \
                 default_initial_credit_micro_usd = EXCLUDED.default_initial_credit_micro_usd, \
                 default_model_id = EXCLUDED.default_model_id, \
+                registration_mode = EXCLUDED.registration_mode, \
+                default_space_quota = EXCLUDED.default_space_quota, \
                 updated_at = EXCLUDED.updated_at",
         )
         .bind(i64::from(config.managed_models_paused))
         .bind(i64::try_from(config.default_initial_credit_micro_usd).unwrap_or(i64::MAX))
         .bind(config.default_model_id.map(|id| id.to_string()))
+        .bind(config.registration_mode.map(|mode| mode.as_str()))
+        .bind(config.default_space_quota.map(i64::from))
         .bind(config.updated_at)
         .execute(&self.pool)
         .await?;

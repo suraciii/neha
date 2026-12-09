@@ -398,12 +398,13 @@ impl SpaceDirectory for HostingDirectory {
         space_id: &'a str,
         caller_session: Id,
         label: Option<&'a str>,
+        max_uses: u32,
         request_id: Option<&'a str>,
     ) -> BoxFuture<'a, Result<SpaceDirectoryInvitationCreated, SpaceDirectoryError>> {
         Box::pin(async move {
             let (space, caller) = self.directory_caller(space_id, caller_session).await?;
             let (url, invitation) = self
-                .create_space_invitation_idempotent(&caller, space.id, label, request_id)
+                .create_space_invitation_idempotent(&caller, space.id, label, max_uses, request_id)
                 .await
                 .map_err(directory_error)?;
             let status = match invitation.status(neha::time::Timestamp::now().as_microseconds()) {
@@ -420,6 +421,8 @@ impl SpaceDirectory for HostingDirectory {
                     expires_at: invitation.expires_at,
                     status: status.to_owned(),
                     label: invitation.label,
+                    max_uses: invitation.max_uses,
+                    use_count: invitation.use_count,
                 },
             })
         })
@@ -513,6 +516,8 @@ fn invitation_summary(invitation: HostSpaceInvitationSummary) -> SpaceDirectoryI
         }
         .to_owned(),
         label: invitation.label,
+        max_uses: invitation.max_uses,
+        use_count: invitation.use_count,
     }
 }
 
