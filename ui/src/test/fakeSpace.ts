@@ -5,6 +5,7 @@ import { vi } from "vitest";
 import type {
   Account,
   Approval,
+  ApprovalMode,
   BoardView,
   Bot,
   BotAccess,
@@ -1468,6 +1469,8 @@ export const space = {
   notificationMutes: [] as { scope: NotificationScope; muted: boolean }[],
   // The signed-in User's sending preference, and the mode each send named.
   inFlightMode: "steer" as InFlightMode,
+  // How often the signed-in User's Bots ask before acting.
+  approvalMode: "standard" as ApprovalMode,
   storedNotificationMutes: [] as NotificationList["mutes"],
   presenceReports: [] as { active: boolean; conversation: string | null }[],
   botDeletes: [] as string[],
@@ -1793,6 +1796,7 @@ export const space = {
   // Puts the Space back where a test expects to find it.
   reset() {
     space.inFlightMode = "steer";
+    space.approvalMode = "standard";
     space.helloRelease = null;
     space.outdatedRelease = null;
     space.releaseSends();
@@ -2492,11 +2496,20 @@ export class FakeCommands {
     space.timeouts[name] = timeoutMs;
     switch (name) {
       case "preference_list":
-        return { user: account.id, in_flight_mode: space.inFlightMode } as T;
+        return {
+          user: account.id,
+          in_flight_mode: space.inFlightMode,
+          approval_mode: space.approvalMode,
+        } as T;
       case "preference_set": {
         const mode = (args as { in_flight_mode: InFlightMode }).in_flight_mode;
         space.inFlightMode = mode;
         return { user: account.id, in_flight_mode: mode } as T;
+      }
+      case "preference_approval_mode_set": {
+        const mode = (args as { approval_mode: ApprovalMode }).approval_mode;
+        space.approvalMode = mode;
+        return { user: account.id, approval_mode: mode } as T;
       }
       case "provider_list":
         return space.providers.map((known) => ({ ...known })) as T;

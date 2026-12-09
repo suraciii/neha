@@ -276,6 +276,8 @@ event_kinds! {
         NotificationMuted => "neha.notification.muted",
         /// A User changed how a Message behaves while its Bot's Run works.
         UserInFlightMode => "neha.user.in_flight_mode",
+        /// A User changed how often a Bot asks before acting.
+        UserApprovalMode => "neha.user.approval_mode",
         /// A User chose the Bot that is their default entry point.
         UserPrimaryBotSet => "neha.user.primary_bot_set",
     }

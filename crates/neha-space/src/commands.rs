@@ -540,6 +540,16 @@ pub async fn execute(
             preferences::preference_set(context, account, command_id, fingerprint, in_flight_mode)
                 .await
         }
+        CommandCall::PreferenceApprovalModeSet { approval_mode } => {
+            preferences::preference_set_approval_mode(
+                context,
+                account,
+                command_id,
+                fingerprint,
+                approval_mode,
+            )
+            .await
+        }
         CommandCall::UserPrimaryBotSet { bot } => {
             user_primary_bot_set(context, account, command_id, fingerprint, bot).await
         }

@@ -1,4 +1,4 @@
-import type { Commands, InFlightMode, SpaceSettings } from "@/shared/api";
+import type { ApprovalMode, Commands, InFlightMode, SpaceSettings } from "@/shared/api";
 import type { SettingsState } from "../store";
 
 export interface PreferencesSectionDeps {
@@ -7,6 +7,8 @@ export interface PreferencesSectionDeps {
   state: SettingsState;
   readInFlightMode: () => Promise<void>;
   writeInFlightMode: (mode: InFlightMode) => Promise<void>;
+  readApprovalMode: () => Promise<void>;
+  writeApprovalMode: (mode: ApprovalMode) => Promise<void>;
 }
 
 export function createPreferencesSection(deps: PreferencesSectionDeps) {
@@ -27,6 +29,19 @@ export function createPreferencesSection(deps: PreferencesSectionDeps) {
     try {
       // The shell arbitrates the answer: a newer streamed change wins.
       await deps.writeInFlightMode(mode);
+      patch({ managing: false });
+      return true;
+    } catch (reason) {
+      patch({ manageError: reason, managing: false });
+      return false;
+    }
+  }
+
+  async function setApprovalMode(mode: ApprovalMode): Promise<boolean> {
+    patch({ managing: true, manageError: null });
+    try {
+      // The shell arbitrates the answer: a newer streamed change wins.
+      await deps.writeApprovalMode(mode);
       patch({ managing: false });
       return true;
     } catch (reason) {
@@ -79,6 +94,7 @@ export function createPreferencesSection(deps: PreferencesSectionDeps) {
   return {
     refreshSendingPreference,
     setInFlightMode,
+    setApprovalMode,
     setStandingWorkPaused,
     setAllowPersonalProviders,
   };

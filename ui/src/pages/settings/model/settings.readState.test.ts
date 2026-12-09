@@ -282,6 +282,8 @@ function harness(
       loadMutes: vi.fn(async () => {}),
       readInFlightMode: vi.fn(async () => {}),
       writeInFlightMode: vi.fn(async () => {}),
+      readApprovalMode: vi.fn(async () => {}),
+      writeApprovalMode: vi.fn(async () => {}),
       open: () => route.open,
       section: () => route.section,
     } satisfies SettingsDeps);

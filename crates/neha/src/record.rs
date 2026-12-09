@@ -258,6 +258,10 @@ impl EventKind {
             // How a Message behaves decides no right to read or act: a reader
             // that does not know the preference keeps the default and reads on.
             Self::UserInFlightMode => EventClass::Presentation,
+            // How much a User lets a Bot do without asking decides no right
+            // either: a reader that does not know the preference keeps the
+            // default and asks as it always did.
+            Self::UserApprovalMode => EventClass::Presentation,
             // Which Bot a User opens first decides no right either: it is a
             // pointer into Bots the User already owns, and a reader that does
             // not know it keeps the order it already had.
@@ -554,6 +558,8 @@ pub enum EventData {
     NotificationMuted(NotificationMuted),
     /// A User changed how a Message behaves while a Run works.
     UserInFlightMode(UserInFlightMode),
+    /// A User changed how often a Bot asks before acting.
+    UserApprovalMode(UserApprovalMode),
     /// A User changed the Bot they open first.
     UserPrimaryBotSet(UserPrimaryBotSet),
 }
@@ -919,6 +925,7 @@ impl EventKind {
             Self::StandingWorkStopped => EventData::StandingWorkStopped(decode(data)?),
             Self::NotificationMuted => EventData::NotificationMuted(decode(data)?),
             Self::UserInFlightMode => EventData::UserInFlightMode(decode(data)?),
+            Self::UserApprovalMode => EventData::UserApprovalMode(decode(data)?),
             Self::UserPrimaryBotSet => EventData::UserPrimaryBotSet(decode(data)?),
         };
 
@@ -1007,6 +1014,11 @@ impl EventKind {
                 }
             }
             Self::UserInFlightMode => {
+                if !matches!(author, Author::User(_)) || acting.is_some() {
+                    return Err(EventDataError::Author);
+                }
+            }
+            Self::UserApprovalMode => {
                 if !matches!(author, Author::User(_)) || acting.is_some() {
                     return Err(EventDataError::Author);
                 }
@@ -1203,6 +1215,12 @@ impl EventDraft {
             }
             EventKind::UserInFlightMode => {
                 let data: UserInFlightMode = decode(&self.data)?;
+                if self.author != Author::User(data.user) {
+                    return Err(EventDataError::Author);
+                }
+            }
+            EventKind::UserApprovalMode => {
+                let data: UserApprovalMode = decode(&self.data)?;
                 if self.author != Author::User(data.user) {
                     return Err(EventDataError::Author);
                 }
@@ -1946,6 +1964,17 @@ pub struct UserInFlightMode {
     pub in_flight_mode: InFlightMode,
 }
 
+/// The data of `neha.user.approval_mode`.
+#[derive(Clone, Debug, PartialEq, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct UserApprovalMode {
+    /// The User whose preference changed.
+    pub user: Id,
+    /// How often this User's Bots ask before acting.
+    pub approval_mode: ApprovalMode,
+}
+
 /// The data of `neha.user.primary_bot_set`.
 ///
 /// The pointer is the User's own: it can name only a Bot the User owns, and a
@@ -2479,6 +2508,45 @@ impl InFlightMode {
         match mode {
             "steer" => Some(Self::Steer),
             "queue" => Some(Self::Queue),
+            _ => None,
+        }
+    }
+}
+
+/// How often a User's Bots ask before acting.
+///
+/// A User's preference applies to every Bot that acts for them. Standard keeps
+/// the recorded rules; NeverAsk drops routine confirmations but never the hard
+/// boundaries a Bot cannot cross without the User.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalMode {
+    /// Sandboxed and read-only actions run on their own; external writes and
+    /// this machine's boundaries ask first.
+    #[default]
+    Standard,
+    /// Routine confirmations are skipped; deletion, permission changes, and
+    /// this machine's folder boundary still ask.
+    NeverAsk,
+}
+
+impl ApprovalMode {
+    /// Returns the wire name.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Standard => "standard",
+            Self::NeverAsk => "never_ask",
+        }
+    }
+
+    /// Reads a wire name.
+    #[must_use]
+    pub fn parse(mode: &str) -> Option<Self> {
+        match mode {
+            "standard" => Some(Self::Standard),
+            "never_ask" => Some(Self::NeverAsk),
             _ => None,
         }
     }

@@ -210,6 +210,19 @@ Option numbers start at one. With both an option and text, the answer carries th
 
 At a terminal, `neha chat send` prints the waiting Question and these commands. Without a terminal, it prints the run and Question ids and exits while the run waits.
 
+## Choose how often Bots ask
+
+Settings → Personal → Preferences → Approvals offers two choices. **Standard** is the behavior this guide describes. **Minimal prompts** runs routine actions without asking: an MCP write you have not allowed, the first use of a Local Computer or its apps, and a Local skill's first script run.
+
+Minimal prompts never skips a folder grant or an Ask rule you set. Deleting a Bot, changing its instructions, changing Group permissions, and adding another person to a Group still ask.
+
+The choice belongs to you and applies to every client. Record it from a terminal instead:
+
+```bash
+target/debug/neha preference approval-mode never-ask
+target/debug/neha preference show
+```
+
 ## Limits
 
 - A Model asking for approval on its own is not available.

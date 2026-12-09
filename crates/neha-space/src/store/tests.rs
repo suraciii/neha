@@ -307,6 +307,11 @@ fn draft(kind: EventKind) -> EventDraft {
             Author::User(user),
             serde_json::json!({"user": user, "in_flight_mode": "steer"}),
         ),
+        EventKind::UserApprovalMode => EventDraft::new(
+            kind,
+            Author::User(user),
+            serde_json::json!({"user": user, "approval_mode": "standard"}),
+        ),
         EventKind::GroupBoardSet => EventDraft::new(
             kind,
             Author::User(user),

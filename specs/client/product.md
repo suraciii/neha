@@ -942,7 +942,7 @@ The dialog groups its sections under Personal and Space. Personal appears first.
 
 | Group | Section | What it holds | Who changes it |
 | --- | --- | --- | --- |
-| Personal | [Preferences](#preferences) | Language, Appearance, Sending, and Run details | The signed-in User |
+| Personal | [Preferences](#preferences) | Language, Appearance, Sending, Approvals, and Run details | The signed-in User |
 | Personal | [Usage](#personal-usage) | Personal spend, cache savings, tokens, Runs, and Space monthly quota status | The signed-in User (read-only) |
 | Personal | [Personal Models](#personal-models) | The signed-in User's Personal Providers and pricing overrides | The signed-in User |
 | Personal | [Notifications](#notifications) | The whole-Space mute and this device's push setting | The signed-in User |
@@ -997,7 +997,7 @@ Copy writes the full command to the clipboard. Success says the command was copi
 
 ### Preferences
 
-The Preferences section holds the signed-in User's Language, Appearance, Sending, and Run details choices. [Language](#language) owns the language contract.
+The Preferences section holds the signed-in User's Language, Appearance, Sending, Approvals, and Run details choices. [Language](#language) owns the language contract.
 
 #### Appearance
 
@@ -1018,6 +1018,12 @@ The choice belongs to the User, applies to every client, and changes no Run alre
 The composer adds no per-Message mode. It shows a notice only when a wait or the followed queue changes what sending does. A Run that waits queues the Message instead.
 
 Sending a Message never stops a Run. The Sending subsection states that only Stop ends one.
+
+#### Approvals
+
+The Approvals subsection chooses how often the signed-in User's Bots ask before acting. Standard, the default, asks for the actions [Bot](../bot/product.md#asking-before-an-action) names. Minimal prompts skips routine cards but keeps deletion, permission changes, folder grants, and the User's Ask rules.
+
+The choice belongs to the User and applies to every client. An open Settings dialog takes a change another client records without a reload.
 
 #### Run details preference
 

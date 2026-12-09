@@ -105,6 +105,7 @@ A caller declares the Presentation Event kinds it reads as a capability. The Com
 | `vault_update` | `neha.vault.updated` |
 | `screen` | `neha.computer.control`, `neha.run.waiting`, `neha.run.resumed` |
 | `in_flight_mode` | `neha.user.in_flight_mode` |
+| `approval_mode` | `neha.user.approval_mode` |
 
 A caller that names the `thinking` capability reads a Model's thinking mapping in Provider Event payloads and the `off` thinking level. A caller that does not receives the shape written before those existed: Provider Model Events carry no mapping, and a Bot set to `off` arrives as a level clear.
 
@@ -335,6 +336,8 @@ Each is an Authority Event, so a reader that does not know one stops and asks fo
 A role change names an Admin or Member role, never the Space Owner. The Space Owner authors a role change and a transfer; a transfer makes the receiving User the Space Owner and the transferring User an Admin.
 
 The record also holds `neha.user.in_flight_mode`, the User and how that User's Messages behave while a Bot's Run works. It is a Presentation Event authored by the User it names, and it covers that User alone.
+
+The record also holds `neha.user.approval_mode`, the User and how often that User's Bots ask before acting. It is a Presentation Event authored by the User it names, and it covers that User alone.
 
 ## Invitation Events
 

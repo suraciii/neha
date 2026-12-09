@@ -1387,6 +1387,9 @@ define_state_access! {
     map in_flight_modes : InFlightModes, Id => neha::record::InFlightMode {
         insert insert_in_flight_mode; remove remove_in_flight_mode;
     };
+    map approval_modes : ApprovalModes, Id => neha::record::ApprovalMode {
+        insert insert_approval_mode; remove remove_approval_mode;
+    };
     map primary_bots : PrimaryBots, Id => Id {
         insert insert_primary_bot; remove remove_primary_bot; retain retain_primary_bots;
     };

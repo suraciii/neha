@@ -5,7 +5,7 @@
 //! send. The record is authoritative, so a second device reads the same value.
 
 use neha::id::Id;
-use neha::record::{Author, EventDraft, EventKind, InFlightMode};
+use neha::record::{ApprovalMode, Author, EventDraft, EventKind, InFlightMode};
 use serde_json::json;
 
 use crate::identity::Account;
@@ -18,14 +18,19 @@ pub(super) fn preference_list(
     context: &CommandContext<'_>,
     account: &Account,
 ) -> Result<Outcome, ApiError> {
-    let mode = context
-        .state
-        .read()
-        .map_err(|_| ApiError::internal("state lock"))?
-        .in_flight_mode(account.id);
+    let (mode, approval_mode) = {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        (
+            state.in_flight_mode(account.id),
+            state.approval_mode(account.id),
+        )
+    };
     Ok(Outcome {
         committed: None,
-        result: json!({"in_flight_mode": mode}),
+        result: json!({"in_flight_mode": mode, "approval_mode": approval_mode}),
         queued: Vec::new(),
         events: Vec::new(),
     })
@@ -52,6 +57,43 @@ pub(super) async fn preference_set(
             EventKind::UserInFlightMode,
             Author::User(account.id),
             json!({"user": account.id, "in_flight_mode": in_flight_mode}),
+        )],
+        Some(result.clone()),
+        None,
+    )
+    .await?;
+    if appended.existing {
+        return recorded_outcome(context.store, command_id).await;
+    }
+    Ok(Outcome {
+        committed: appended.events.last().map(|event| event.seq),
+        result,
+        queued: Vec::new(),
+        events: appended.events,
+    })
+}
+
+/// Changes how often the caller's Bots ask before acting.
+pub(super) async fn preference_set_approval_mode(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: String,
+    approval_mode: ApprovalMode,
+) -> Result<Outcome, ApiError> {
+    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+        return Ok(outcome);
+    }
+    let result = json!({"user": account.id, "approval_mode": approval_mode});
+    let appended = append(
+        context.store,
+        context.state,
+        command_id,
+        fingerprint,
+        vec![EventDraft::new(
+            EventKind::UserApprovalMode,
+            Author::User(account.id),
+            json!({"user": account.id, "approval_mode": approval_mode}),
         )],
         Some(result.clone()),
         None,

@@ -2,6 +2,7 @@
 // management reads and writes.
 
 import type {
+  ApprovalMode,
   CatalogStatus,
   CatalogVendor,
   DeploymentConfig,
@@ -81,6 +82,8 @@ export interface SettingsState {
   spaceSettingsLoaded: boolean;
   // How the signed-in User's Messages behave while a Bot's Run works.
   inFlightMode: InFlightMode;
+  // How often the signed-in User's Bots ask before acting.
+  approvalMode: ApprovalMode;
   // Whether this Space runs managed Desktops and how many the caller may hold.
   computersCapability: DesktopCapability;
   // Every Hosted Computer, for the Space Owner or an Admin.
@@ -129,6 +132,7 @@ export function emptySettingsState(): SettingsState {
     quotaStatus: null,
     spaceSettingsLoaded: false,
     inFlightMode: "steer",
+    approvalMode: "standard",
     computersCapability: {
       desktops: false,
       limit: 0,

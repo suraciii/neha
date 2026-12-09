@@ -1203,6 +1203,31 @@ fn remaining_event_kinds_have_representative_successful_delta_paths() {
 }
 
 #[test]
+fn a_users_approval_mode_is_a_state_delta() {
+    let (base, owner, _bot, _chat) = vault_state();
+    let mut direct = base.clone();
+    let mut overlay = OverlayState::new(&base, ReadSet::all());
+    apply_both_ok(
+        &mut direct,
+        &mut overlay,
+        &event(
+            EventKind::UserApprovalMode,
+            Author::User(owner),
+            serde_json::json!({"user": owner, "approval_mode": "never_ask"}),
+            4,
+        ),
+    );
+    let expected = overlay.materialize();
+    let delta = overlay.into_delta();
+    assert_eq!(delta.approval_modes.changes.len(), 1);
+    assert_state_eq_ignoring_ephemeral(&delta.materialize(&base), &expected);
+    assert_eq!(
+        direct.approval_mode(owner),
+        neha::record::ApprovalMode::NeverAsk
+    );
+}
+
+#[test]
 fn delta_test_registry_covers_every_event_kind() {
     let source = concat!(include_str!("overlay.rs"), include_str!("delta.rs"));
     for kind in EventKind::ALL {

@@ -5,6 +5,7 @@ import type { Accessor, StoreSetter } from "solid-js";
 import { createMemo, onSettled, Show } from "solid-js";
 import type {
   Account,
+  ApprovalMode,
   Bot,
   Commands,
   Computer,
@@ -57,6 +58,8 @@ export interface SettingsPageProps {
   // them so its answers obey the same arbitration as the startup read.
   readInFlightMode: () => Promise<void>;
   writeInFlightMode: (mode: InFlightMode) => Promise<void>;
+  readApprovalMode: () => Promise<void>;
+  writeApprovalMode: (mode: ApprovalMode) => Promise<void>;
 }
 
 export default function SettingsPage(props: SettingsPageProps) {
@@ -84,6 +87,8 @@ export default function SettingsPage(props: SettingsPageProps) {
     loadMutes: props.loadMutes,
     readInFlightMode: props.readInFlightMode,
     writeInFlightMode: props.writeInFlightMode,
+    readApprovalMode: props.readApprovalMode,
+    writeApprovalMode: props.writeApprovalMode,
     open,
     section,
   });
@@ -95,6 +100,7 @@ export default function SettingsPage(props: SettingsPageProps) {
       return props.onSpaceMuted;
     },
     onInFlightMode: settings.setInFlightMode,
+    onApprovalMode: settings.setApprovalMode,
     get onClose() {
       return props.onClose;
     },
@@ -305,6 +311,9 @@ export default function SettingsPage(props: SettingsPageProps) {
           },
           get inFlightMode() {
             return props.state.inFlightMode;
+          },
+          get approvalMode() {
+            return props.state.approvalMode;
           },
           get busy() {
             return props.state.managing;

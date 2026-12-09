@@ -1,5 +1,5 @@
 import { createSignal, For, Show } from "solid-js";
-import type { InFlightMode } from "@/shared/api";
+import type { ApprovalMode, InFlightMode } from "@/shared/api";
 import { locale, type MessageKey, setLocale, t } from "@/shared/i18n";
 import { runDetailsEnabled, setRunDetailsEnabled } from "@/shared/lib/runDetails";
 import { setTheme, type ThemePreference, themePreference } from "@/shared/lib/theme";
@@ -42,18 +42,46 @@ const THEME_CHOICES: {
   { value: "dark", label: "settings.appearance.dark", icon: "moon" },
 ];
 
+const APPROVAL_CHOICES: {
+  value: ApprovalMode;
+  label: MessageKey;
+  hint: MessageKey;
+  icon: IconName;
+}[] = [
+  {
+    value: "standard",
+    label: "settings.approvals.standard",
+    hint: "settings.approvals.standard.hint",
+    icon: "shield",
+  },
+  {
+    value: "never_ask",
+    label: "settings.approvals.neverAsk",
+    hint: "settings.approvals.neverAsk.hint",
+    icon: "pause",
+  },
+];
+
 export default function PreferencesSection(props: {
   shown: boolean;
   inFlightMode: InFlightMode;
+  approvalMode: ApprovalMode;
   busy: boolean;
   onInFlightMode: (mode: InFlightMode) => Promise<boolean>;
+  onApprovalMode: (mode: ApprovalMode) => Promise<boolean>;
   onNote: (key: MessageKey | null) => void;
 }) {
   const [error, setError] = createSignal<MessageKey | null>(null);
+  const [approvalError, setApprovalError] = createSignal<MessageKey | null>(null);
 
   async function chooseInFlightMode(mode: InFlightMode) {
     const saved = await props.onInFlightMode(mode);
     setError(saved ? null : "settings.sending.error");
+  }
+
+  async function chooseApprovalMode(mode: ApprovalMode) {
+    const saved = await props.onApprovalMode(mode);
+    setApprovalError(saved ? null : "settings.approvals.error");
   }
 
   return (
@@ -158,6 +186,42 @@ export default function PreferencesSection(props: {
             </For>
           </div>
           <Show when={error()}>
+            {(key) => (
+              <p class="banner banner--error" role="alert">
+                {t(key())}
+              </p>
+            )}
+          </Show>
+        </div>
+
+        <div class="settings-preferences__group">
+          <h3 class="panel__subtitle">{t("settings.approvals.choices")}</h3>
+          <p class="panel__note">{t("settings.approvals.note")}</p>
+          <div class="rows" role="radiogroup" aria-label={t("settings.approvals.choices")}>
+            <For each={APPROVAL_CHOICES}>
+              {(choice) => (
+                <label class="row settings-choice">
+                  <span class="settings-choice__icon">
+                    <Icon name={choice.icon} size="sm" />
+                  </span>
+                  <span class="row__text">
+                    <span class="row__name">{t(choice.label)}</span>
+                    <span class="row__meta">{t(choice.hint)}</span>
+                  </span>
+                  <input
+                    class="settings-choice__input"
+                    type="radio"
+                    name="approval_mode"
+                    value={choice.value}
+                    checked={props.approvalMode === choice.value}
+                    disabled={props.busy}
+                    onChange={() => void chooseApprovalMode(choice.value)}
+                  />
+                </label>
+              )}
+            </For>
+          </div>
+          <Show when={approvalError()}>
             {(key) => (
               <p class="banner banner--error" role="alert">
                 {t(key())}

@@ -3313,6 +3313,7 @@ mod tests {
             EventKind::StandingWorkStopped,
             EventKind::NotificationMuted,
             EventKind::UserInFlightMode,
+            EventKind::UserApprovalMode,
             EventKind::UserPrimaryBotSet,
         ]
     }
