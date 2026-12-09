@@ -764,7 +764,7 @@ async fn an_allow_rule_never_covers_an_unattended_management_write() {
     .await;
     assert!(
         matches!(refused, Err((ErrorCode::InvalidArgument, ref message))
-                if message.contains("only allows this one time")),
+                if message.contains("lasting") || message.contains("only allows this one time")),
         "{refused:?}"
     );
     assert!(

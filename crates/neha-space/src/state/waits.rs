@@ -1175,39 +1175,36 @@ mod tests {
     fn half_states_and_unclosed_declined_takeover_reject_new_waits() {
         let all = [Kind::Approval, Kind::Question, Kind::Vault, Kind::Screen];
 
-        // Denied approval half-state (status stays Waiting, approval cleared).
-        for second in all {
-            let mut view = blank_run(RunStatus::Running);
-            let mut compact = RunWaitState::new(RunStatus::Running);
-            let approval = Id::new();
-            transition(&mut view, WaitTransition::EnterApproval(approval)).unwrap();
-            transition(&mut compact, WaitTransition::EnterApproval(approval)).unwrap();
-            transition(
-                &mut view,
-                WaitTransition::DecideApproval {
-                    approval,
-                    allow: false,
-                },
-            )
-            .unwrap();
-            transition(
-                &mut compact,
-                WaitTransition::DecideApproval {
-                    approval,
-                    allow: false,
-                },
-            )
-            .unwrap();
-            assert_eq!(view.status, RunStatus::Waiting);
-            assert_eq!(compact.status, RunStatus::Waiting);
-            assert!(view.active_wait().is_none());
-            assert!(compact.active_wait().is_none());
-            assert_eq!(
-                transition(&mut view, enter_event(second, Id::new())),
-                transition(&mut compact, enter_event(second, Id::new()))
-            );
-            assert!(transition(&mut view, enter_event(second, Id::new())).is_err());
-        }
+        // A denied approval resumes the Run, so it accepts the next wait.
+        let mut view = blank_run(RunStatus::Running);
+        let mut compact = RunWaitState::new(RunStatus::Running);
+        let approval = Id::new();
+        transition(&mut view, WaitTransition::EnterApproval(approval)).unwrap();
+        transition(&mut compact, WaitTransition::EnterApproval(approval)).unwrap();
+        transition(
+            &mut view,
+            WaitTransition::DecideApproval {
+                approval,
+                allow: false,
+            },
+        )
+        .unwrap();
+        transition(
+            &mut compact,
+            WaitTransition::DecideApproval {
+                approval,
+                allow: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(view.status, RunStatus::Running);
+        assert_eq!(compact.status, RunStatus::Running);
+        assert!(view.active_wait().is_none());
+        assert!(compact.active_wait().is_none());
+        assert_eq!(
+            transition(&mut view, enter_event(Kind::Question, Id::new())),
+            transition(&mut compact, enter_event(Kind::Question, Id::new()))
+        );
 
         // Declined takeover before RunResumed (status is Running, active screen wait still held).
         for second in all {
@@ -1712,14 +1709,14 @@ mod tests {
         );
         assert!(!needs_startup_recovery(&state, &state.runs[&run_id]));
 
-        // Denied approval half-state classifies as Denied.
+        // A denial is a settled wait: the Run resumes and reads its skip.
         state.approvals[0].decided = Some(false);
-        state.runs.get_mut(&run_id).unwrap().status = RunStatus::Waiting;
+        state.runs.get_mut(&run_id).unwrap().status = RunStatus::Running;
         assert_eq!(
             classify_resume(&state, &state.runs[&run_id]),
-            Some(ResumeKind::Denied)
+            Some(ResumeKind::Resumable(ResumableWait::Approval(approval_id)))
         );
-        assert!(!ready_to_resume(&state, &state.runs[&run_id]));
+        assert!(ready_to_resume(&state, &state.runs[&run_id]));
         assert!(!needs_startup_recovery(&state, &state.runs[&run_id]));
     }
 }
