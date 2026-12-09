@@ -1,4 +1,4 @@
-//! Operator invitation controls shared by the home and the administrator view.
+//! Operator invitation controls in the administrator view.
 
 import { createUniqueId, For, Show } from "solid-js";
 import { t } from "@/shared/i18n";
@@ -13,7 +13,6 @@ const invitationStatusKeys = {
 } as const;
 
 export interface OperatorInvitationControlsProps {
-  showListHeading: boolean;
   busy: boolean;
   invitationQuota: string;
   setInvitationQuota: (value: string) => void;
@@ -91,11 +90,6 @@ export default function OperatorInvitationControls(props: OperatorInvitationCont
         )}
       </Show>
 
-      <Show when={props.showListHeading}>
-        <div class="host__invitations-head">
-          <h3>{t("host.operator.list")}</h3>
-        </div>
-      </Show>
       <Show
         when={props.invitations.length > 0}
         fallback={<p class="host__muted">{t("host.operator.empty")}</p>}

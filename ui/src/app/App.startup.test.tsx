@@ -256,7 +256,7 @@ describe("App startup", () => {
     });
     const view = render(() => <App />);
 
-    await waitFor(() => expect(view.container.querySelector(".host__join-space")).toBeTruthy());
+    await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
     expect(location.pathname).toBe("/your-spaces");
     expect(view.container.querySelector(".roster")).toBeNull();
   });

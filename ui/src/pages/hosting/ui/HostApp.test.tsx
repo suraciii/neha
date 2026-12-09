@@ -407,7 +407,7 @@ describe("the Deployment root", () => {
         expect.objectContaining({ body: JSON.stringify({ token: "account-secret" }) }),
       ),
     );
-    await waitFor(() => expect(view.container.querySelector(".host__join-space")).toBeTruthy());
+    await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
   });
 
   it("returns to device approval after signing in from the saved return_to", async () => {
