@@ -286,24 +286,42 @@ class ManifestTests(unittest.TestCase):
 
 
 class BadgingTests(unittest.TestCase):
-    def badging(self, *, version: str = "2026.12.1", code: int = 202_612_001, sdk: int = 24) -> Path:
+    def badging(
+        self,
+        *,
+        version: str = "2026.12.1",
+        code: int = 202_612_001,
+        sdk: int = 24,
+        sdk_line: str | None = "sdkVersion",
+    ) -> Path:
         directory = tempfile.mkdtemp(prefix="neha-badging-")
         self.addCleanup(shutil.rmtree, directory, True)
         path = Path(directory) / "badging.txt"
-        path.write_text(
+        text = (
             "package: name='ai.neha.android' versionCode='"
             f"{code}' versionName='{version}' platformBuildVersionName='16'\n"
-            f"sdkVersion:'{sdk}'\ntargetSdkVersion:'36'\n",
-            encoding="utf-8",
         )
+        if sdk_line is not None:
+            text += f"{sdk_line}:'{sdk}'\n"
+        path.write_text(text + "targetSdkVersion:'36'\n", encoding="utf-8")
         return path
 
-    def test_reads_and_accepts_the_release_identity(self) -> None:
-        path = self.badging()
-        self.assertEqual(
-            release.read_badging(path), ("ai.neha.android", 202_612_001, "2026.12.1", 24)
-        )
-        release.validate_badging(path, version="2026.12.1", min_sdk=24)
+    def test_reads_and_accepts_the_release_identity_for_both_aapt2_spellings(
+        self,
+    ) -> None:
+        for sdk_line in ("sdkVersion", "minSdkVersion"):
+            with self.subTest(sdk_line=sdk_line):
+                path = self.badging(sdk_line=sdk_line)
+                self.assertEqual(
+                    release.read_badging(path),
+                    ("ai.neha.android", 202_612_001, "2026.12.1", 24),
+                )
+                release.validate_badging(path, version="2026.12.1", min_sdk=24)
+
+    def test_rejects_badging_without_a_min_sdk_line(self) -> None:
+        # targetSdkVersion is not the min-SDK contract.
+        with self.assertRaises(release.ReleaseError):
+            release.read_badging(self.badging(sdk_line=None))
 
     def test_checks_a_nightly_identity_when_given_explicitly(self) -> None:
         path = self.badging(version="0.0.412-ci.gfe3c569", code=412, sdk=24)
