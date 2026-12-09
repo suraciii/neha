@@ -72,26 +72,15 @@ async fn a_first_local_action_waits_for_approval() {
         "a first use is not the result of a rule:\n{shown}"
     );
 
-    // A lasting answer cannot cover the first use of a Local Computer.
-    let lasting = cli(
+    // The machine owner's always answer covers every Bot of theirs on this
+    // Local Computer, so the terminal offers and accepts it.
+    let lasting = run(
         &computer.home,
         &computer.credential,
         &["approval", "allow", &approval, "--always"],
     );
-    assert!(!lasting.status.success());
-    let stderr = String::from_utf8_lossy(&lasting.stderr);
-    assert!(
-        stderr.contains("a lasting rule cannot cover the first use of a Local Computer"),
-        "stderr: {stderr}"
-    );
-
-    let allowed = run(
-        &computer.home,
-        &computer.credential,
-        &["approval", "allow", &approval],
-    );
     assert_eq!(
-        allowed.trim(),
+        lasting.trim(),
         format!("Allowed {approval} for run {run_id}.")
     );
     let shown = wait_for_run_status(&computer.home, &computer.credential, &run_id, "succeeded");
@@ -295,16 +284,17 @@ async fn an_always_allow_rule_answers_the_next_action() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_denied_action_ends_the_run() {
+async fn a_denied_action_continues_the_run() {
     if !local_computer_ready() {
         return;
     }
     let (base, script, provider_task) = scripted_provider().await;
-    // A denied run never asks the Model again, so only its tool call is queued.
+    // The denied call reads a fixed result and the Model continues.
     script.call(
         "shell",
         serde_json::json!({"command": "printf x >> denied.txt"}),
     );
+    script.say("I continued without it.");
     let directory = tempfile::tempdir().unwrap();
     let computer = bare_local_computer(directory, &base);
     let folder = computer.workspace.join(&computer.bot);
@@ -324,10 +314,10 @@ async fn a_denied_action_ends_the_run() {
         denied.trim(),
         format!("Denied {approval} for run {run_id}.")
     );
-    let shown = wait_for_run_status(&computer.home, &computer.credential, &run_id, "failed");
+    let shown = wait_for_run_status(&computer.home, &computer.credential, &run_id, "succeeded");
     assert!(
-        shown.contains("  error You denied the action, so I stopped."),
-        "{shown}"
+        shown.contains("I continued without it."),
+        "the Model continues without the denied action:\n{shown}"
     );
     assert!(
         !shown.contains("shell (succeeded)"),
@@ -337,53 +327,6 @@ async fn a_denied_action_ends_the_run() {
         !folder.join("denied.txt").exists(),
         "a denied action writes nothing"
     );
-    let read = run(
-        &computer.home,
-        &computer.credential,
-        &["chat", "read", &computer.chat],
-    );
-    assert!(
-        read.contains("Bot: You denied the action, so I stopped."),
-        "{read}"
-    );
-    let listed = run(&computer.home, &computer.credential, &["approval", "list"]);
-    assert!(listed.trim().is_empty(), "{listed}");
-
-    // A deny does not spend the first use: the same action asks again, and
-    // allowing it then runs it once.
-    script.call(
-        "shell",
-        serde_json::json!({"command": "printf x >> denied.txt"}),
-    );
-    script.say("It ran after a second answer.");
-    let sent = run(
-        &computer.home,
-        &computer.credential,
-        &["chat", "send", "--chat", &computer.chat, "try again"],
-    );
-    assert!(
-        sent.contains("is waiting for approval"),
-        "a deny leaves the first use unapproved:\n{sent}"
-    );
-    let (second_run, second_approval) = waiting_run(&sent);
-    run(
-        &computer.home,
-        &computer.credential,
-        &["approval", "allow", &second_approval],
-    );
-    wait_for_run_status(
-        &computer.home,
-        &computer.credential,
-        &second_run,
-        "succeeded",
-    );
-    assert_eq!(
-        std::fs::read_to_string(folder.join("denied.txt")).unwrap(),
-        "x",
-        "the retried action runs exactly once"
-    );
-
-    drop(computer);
     provider_task.abort();
 }
 
