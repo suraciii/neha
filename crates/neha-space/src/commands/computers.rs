@@ -892,9 +892,13 @@ pub(super) async fn computer_reset(
     let claimed = context.store.claim_command(command_id, &fingerprint).await;
     let claimed = match claimed {
         Ok(claimed) => claimed,
-        Err(error) => return Err(store_error(error)),
+        Err(error) => {
+            wake.release();
+            return Err(store_error(error));
+        }
     };
     if let Some(record) = claimed {
+        wake.release();
         return reset_replayed(record, account, computer);
     }
 
@@ -909,6 +913,8 @@ pub(super) async fn computer_reset(
                 // anyway: they wait on the mark, and the manager wakes them
                 // again when it recovers the result.
                 wake.defuse();
+            } else {
+                wake.release();
             }
             return Err(ApiError::unavailable(format!(
                 "cannot reset the Computer workspace: {}",
@@ -923,6 +929,11 @@ pub(super) async fn computer_reset(
             .to_path_buf();
         let expected = Path::new("workspaces").join(computer.to_string());
         let requested = workspace.clone();
+        // The blocking clear owns the mark: a cancelled awaiter cannot release
+        // the Computer while this task is still writing the Workspace.
+        let clear_runtime = context.runtime.clone();
+        let clear_computer = computer;
+        wake.defuse();
         let cleared = tokio::task::spawn_blocking(move || {
             let workspace = std::fs::canonicalize(&requested)?;
             if workspace != requested
@@ -941,7 +952,11 @@ pub(super) async fn computer_reset(
             if shared {
                 std::fs::create_dir_all(workspace.join("shared"))?;
             }
-            Ok::<_, std::io::Error>(workspace)
+            let result = Ok::<_, std::io::Error>(workspace);
+            if let Ok(mut runtime) = clear_runtime.lock() {
+                runtime.end_reset(clear_computer);
+            }
+            result
         })
         .await;
         let failed = match cleared {
@@ -955,6 +970,9 @@ pub(super) async fn computer_reset(
             )));
         }
     }
+    // The Workspace is ready again: release the mark before the command result
+    // is settled, so a cancellation during that write cannot strand the pumps.
+    wake.release();
     let result = json!({
         "computer": computer,
         "bots": bots,
@@ -1477,42 +1495,79 @@ fn remove_computer_workspace(path: &Path) -> std::io::Result<()> {
     }
 }
 
-/// Clears a Computer's reset mark and wakes the pumps when it is dropped.
+/// Owns a Computer's reset mark through the operation's completion.
+///
+/// The mark is kept unless the caller explicitly releases it. Dropping a
+/// cancelled reset future must not release a Computer whose workspace the
+/// Supervisor or the blocking clear may still be writing: the worker manager
+/// and the next start recover an unresolved mark instead.
+struct ResetMark {
+    runtime: crate::state::SharedRuntime,
+    computer: Id,
+    release: bool,
+}
+
+impl ResetMark {
+    fn new(runtime: crate::state::SharedRuntime, computer: Id) -> Self {
+        Self {
+            runtime,
+            computer,
+            release: false,
+        }
+    }
+
+    /// Releases the mark: the operation is definitively finished.
+    fn release(&mut self) {
+        self.release = true;
+    }
+}
+
+impl Drop for ResetMark {
+    fn drop(&mut self) {
+        if self.release {
+            // Best effort: a poisoned runtime lock already leaves the Space
+            // unhealthy, and the worker manager recovers an unresolved mark.
+            if let Ok(mut runtime) = self.runtime.lock() {
+                runtime.end_reset(self.computer);
+            }
+        }
+    }
+}
+
+/// Releases a Computer's reset mark and wakes the pumps when dropped.
 ///
 /// A reset command returns `Err(ApiError)` on failure and produces no
-/// `Outcome`, so the wake cannot ride on the command surface. The guard owns
-/// both effects on every exit: [`defuse`](ResetWake::defuse) keeps the mark for
-/// a Supervisor result that is still unknown, while the wake always happens.
+/// `Outcome`, so the wake cannot ride on the command surface. The mark is kept
+/// on cancellation (see [`ResetMark`]); an explicit
+/// [`release`](ResetWake::release) settles a completed operation, and
+/// [`defuse`](ResetWake::defuse) hands the mark to the operation that still
+/// owns it.
 struct ResetWake<'a> {
     context: &'a CommandContext<'a>,
-    computer: Id,
-    clear: bool,
+    mark: ResetMark,
 }
 
 impl<'a> ResetWake<'a> {
     fn new(context: &'a CommandContext<'a>, computer: Id) -> Self {
         Self {
             context,
-            computer,
-            clear: true,
+            mark: ResetMark::new(context.runtime.clone(), computer),
         }
     }
 
-    /// Keeps the reset mark for a result the Supervisor has not settled.
+    /// Releases the mark for a definitively finished operation.
+    fn release(&mut self) {
+        self.mark.release();
+    }
+
+    /// Keeps the mark for a result another owner will settle.
     fn defuse(&mut self) {
-        self.clear = false;
+        // The default keeps the mark; named so the call sites state intent.
     }
 }
 
 impl Drop for ResetWake<'_> {
     fn drop(&mut self) {
-        if self.clear {
-            // Best effort: a poisoned runtime lock already leaves the Space
-            // unhealthy, and the worker manager recovers an unresolved mark.
-            if let Ok(mut runtime) = self.context.runtime.lock() {
-                runtime.end_reset(self.computer);
-            }
-        }
         if let Some(deps) = &self.context.run_wake {
             self.context.runs.wake_all_deps(deps);
         }
@@ -1695,6 +1750,33 @@ mod tests {
     use super::super::fixtures::{TestSpace, account};
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_cancelled_reset_keeps_the_workspace_mark_for_recovery() {
+        let runtime: crate::state::SharedRuntime = Default::default();
+        let computer = Id::new();
+        runtime.lock().expect("runtime").begin_reset(computer);
+
+        {
+            let mut completed = ResetMark::new(Arc::clone(&runtime), computer);
+            completed.release();
+        }
+        assert!(
+            !runtime.lock().expect("runtime").is_resetting(computer),
+            "a completed reset releases the mark"
+        );
+
+        runtime.lock().expect("runtime").begin_reset(computer);
+        {
+            // Dropping without release is a cancelled future: the clear may
+            // still be running, so the Computer must stay marked.
+            let _cancelled = ResetMark::new(Arc::clone(&runtime), computer);
+        }
+        assert!(
+            runtime.lock().expect("runtime").is_resetting(computer),
+            "a cancelled reset keeps the mark for the manager and next start"
+        );
+    }
 
     async fn computer_space() -> (TestSpace, Account) {
         let space = TestSpace::open().await;

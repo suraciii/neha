@@ -669,6 +669,52 @@ async fn a_restart_hands_the_admin_a_fresh_local_ticket() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_pending_legacy_import_refuses_local_ticket_pairing() {
+    let (_dir, running, invite) = running().await;
+    let session = join(&running, &invite, "Ada", "correct horse battery").await;
+    let token = session["token"].as_str().unwrap().to_owned();
+    let issued: Value = reqwest::Client::new()
+        .post(format!("{}/api/computer/ticket", running.url()))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let before = running
+        .test_fields()
+        .store
+        .events_from(Seq::ZERO, 10_000)
+        .await
+        .unwrap()
+        .events
+        .len();
+    running.test_fields().secrets.mark_legacy_import_pending();
+
+    let refused = reqwest::Client::new()
+        .post(format!("{}/api/computer/pair", running.url()))
+        .json(&json!({"ticket": issued["ticket"]}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(refused.status(), reqwest::StatusCode::SERVICE_UNAVAILABLE);
+    let after = running
+        .test_fields()
+        .store
+        .events_from(Seq::ZERO, 10_000)
+        .await
+        .unwrap()
+        .events
+        .len();
+    assert_eq!(
+        before, after,
+        "a refused pairing appends no ComputerCreated and stores no credential"
+    );
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_ticket_from_the_endpoint_needs_a_session_and_pairs_once() {
     let (_dir, running, invite) = running().await;
     let unauthenticated = reqwest::Client::new()

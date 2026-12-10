@@ -466,6 +466,17 @@ impl RunLog<'_> {
     /// Writes the notes one silent turn found, in the scope the conversation
     /// decides, and merges the notes each one replaces.
     pub(crate) async fn write_flushed_notes(&self, notes: Vec<FlushedNote>) {
+        if let Some(plane) = self.plane {
+            let context = plane.context(Id::new());
+            if crate::commands::admit_write_gate(&context, self.acting, true, true)
+                .await
+                .is_err()
+            {
+                // A frozen Space or an inactive member must not get silent
+                // compaction notes; the compaction itself may still finish.
+                return;
+            }
+        }
         for note in notes {
             let _write = self.approvals.lock().await;
             let write = {
@@ -1691,6 +1702,15 @@ impl Recorder for RunRecorder<'_> {
                 self.tainted = true;
             }
             return self.history(step, call, request).await;
+        }
+        // A memory write appends the Bot's own record entry, so it crosses the
+        // same write gate as any other Space mutation. It does not pass
+        // `action_started`, so this call owns the member check too.
+        if let Some(plane) = self.log.plane {
+            let context = plane.context(Id::new());
+            crate::commands::admit_write_gate(&context, self.log.acting, true, true)
+                .await
+                .map_err(|error| LoopError::Record(error.to_string()))?;
         }
         // The plan, the write, and its answer hold the Space's write lock, the
         // same one the command surface takes for a memory removal. Two calls

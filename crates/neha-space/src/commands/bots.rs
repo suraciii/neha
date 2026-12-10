@@ -767,6 +767,10 @@ pub(super) async fn bot_move(
     // cannot interleave with another move, or with the pump starting the next
     // run. Global lock order: Bot admit, then Computer assignments.
     let _admit = context.runs.admit(bot).await;
+    // The Computer's sharing and occupancy are read under the assignment lock:
+    // a ComputerUpdate that holds it could otherwise switch this Computer to
+    // Exclusive between the snapshot and the move.
+    let _assignment = context.computer_assignments.lock().await;
     let (bot_view, from_view, to_view) = {
         let state = context
             .state
@@ -796,9 +800,6 @@ pub(super) async fn bot_move(
         }
         (bot_view, from_view, to_view)
     };
-    // One assignment runs at a time, so an exclusive Computer cannot take two
-    // Bots through two concurrent moves.
-    let _assignment = context.computer_assignments.lock().await;
     if bot_view.computer == computer {
         return Err(ApiError::invalid_argument(
             "the Bot already works on that Computer",
