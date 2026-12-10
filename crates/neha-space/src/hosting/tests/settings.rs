@@ -95,7 +95,7 @@ async fn open_runtime(fixture: &Fixture, space_id: Id) -> Arc<crate::hosting::Sp
 
 async fn local_account(fixture: &Fixture, space_id: Id, account: Id) -> crate::identity::Account {
     let runtime = open_runtime(fixture, space_id).await;
-    let subject = fixture._running.hosting.subject(space_id, account);
+    let subject = fixture._running.hosting.cp.subject(space_id, account);
     runtime
         .server
         .identity
@@ -130,6 +130,7 @@ async fn space_settings_members_invitations_and_authenticator_reset_follow_host_
     let owner = fixture
         ._running
         .hosting
+        .cp
         .store()
         .all_accounts()
         .await
@@ -178,7 +179,7 @@ async fn space_settings_members_invitations_and_authenticator_reset_follow_host_
     .expect("promote the Admin");
     drop(runtime);
 
-    let store = &fixture._running.hosting.store;
+    let store = &fixture._running.hosting.cp.store;
     let invited_only = store
         .create_account(
             "invited-only@example.com",
@@ -721,6 +722,7 @@ async fn subdomain_push_enumeration_requires_a_live_space_credential() {
     let first: Id = fixture
         ._running
         .hosting
+        .cp
         .store()
         .sessions_for(member.id)
         .await
@@ -729,6 +731,7 @@ async fn subdomain_push_enumeration_requires_a_live_space_credential() {
     let second = fixture
         ._running
         .hosting
+        .cp
         .store()
         .create_session(
             member.id,
@@ -785,6 +788,7 @@ async fn subdomain_push_enumeration_requires_a_live_space_credential() {
         fixture
             ._running
             .hosting
+            .cp
             .store()
             .session_active(first)
             .await
@@ -804,6 +808,7 @@ async fn subdomain_push_enumeration_requires_a_live_space_credential() {
         fixture
             ._running
             .hosting
+            .cp
             .store()
             .live_space_sessions(space_key)
             .await
@@ -859,6 +864,7 @@ async fn a_revoked_browser_session_cannot_command_or_replay_while_host_lives() {
     let host_session = fixture
         ._running
         .hosting
+        .cp
         .store()
         .sessions_for(member.id)
         .await
@@ -869,6 +875,7 @@ async fn a_revoked_browser_session_cannot_command_or_replay_while_host_lives() {
     fixture
         ._running
         .hosting
+        .cp
         .store()
         .revoke_space_session(space_key, host_session)
         .await
@@ -877,6 +884,7 @@ async fn a_revoked_browser_session_cannot_command_or_replay_while_host_lives() {
         fixture
             ._running
             .hosting
+            .cp
             .store()
             .session_active(host_session)
             .await
@@ -962,6 +970,7 @@ async fn delegated_space_logout_never_reads_or_writes_the_local_sessions_table()
     let session = fixture
         ._running
         .hosting
+        .cp
         .store()
         .sessions_for(member.id)
         .await
@@ -1005,6 +1014,7 @@ async fn delegated_space_logout_never_reads_or_writes_the_local_sessions_table()
         fixture
             ._running
             .hosting
+            .cp
             .store()
             .session_active(session)
             .await
@@ -1240,6 +1250,7 @@ async fn role_and_transfer_events_sync_the_directory_and_sync_failure_is_retryab
     let owner = fixture
         ._running
         .hosting
+        .cp
         .store()
         .all_accounts()
         .await
@@ -1280,6 +1291,7 @@ async fn role_and_transfer_events_sync_the_directory_and_sync_failure_is_retryab
         fixture
             ._running
             .hosting
+            .cp
             .store()
             .space_role(space_key, member.id)
             .await
@@ -1312,6 +1324,7 @@ async fn role_and_transfer_events_sync_the_directory_and_sync_failure_is_retryab
         fixture
             ._running
             .hosting
+            .cp
             .store()
             .space_role(space_key, member.id)
             .await
@@ -1348,6 +1361,7 @@ async fn role_and_transfer_events_sync_the_directory_and_sync_failure_is_retryab
         fixture
             ._running
             .hosting
+            .cp
             .store()
             .space_role(space_key, member.id)
             .await
@@ -1391,6 +1405,7 @@ async fn role_and_transfer_events_sync_the_directory_and_sync_failure_is_retryab
         fixture
             ._running
             .hosting
+            .cp
             .store()
             .space(space_key)
             .await
@@ -1403,6 +1418,7 @@ async fn role_and_transfer_events_sync_the_directory_and_sync_failure_is_retryab
         fixture
             ._running
             .hosting
+            .cp
             .store()
             .account(owner.id)
             .await
@@ -1414,6 +1430,7 @@ async fn role_and_transfer_events_sync_the_directory_and_sync_failure_is_retryab
         !fixture
             ._running
             .hosting
+            .cp
             .store()
             .account(member.id)
             .await
@@ -1548,6 +1565,7 @@ mod remote_refresh_tests {
         space
             .running
             .hosting
+            .cp
             .store()
             .create_operator_token(&crate::hosting::store::hash_token(&setup_token), expires)
             .await
@@ -1555,6 +1573,7 @@ mod remote_refresh_tests {
         let (_owner, session_token) = space
             .running
             .hosting
+            .cp
             .setup_operator(
                 &setup_token,
                 Some("owner@example.com"),

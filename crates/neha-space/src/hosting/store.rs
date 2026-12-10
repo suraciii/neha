@@ -1450,7 +1450,7 @@ pub trait HostBackend: Send + Sync {
     ) -> BoxFuture<'_, Result<bool, HostError>>;
     fn record_deployment_usage<'a>(
         &'a self,
-        debit: &'a crate::server::DeploymentUsageDebit,
+        debit: &'a super::seam::UsageDebit,
     ) -> BoxFuture<'a, Result<bool, HostError>>;
     fn list_deployment_usage(
         &self,
@@ -1459,7 +1459,7 @@ pub trait HostBackend: Send + Sync {
     ) -> BoxFuture<'_, Result<Vec<HostDeploymentUsageRow>, HostError>>;
     fn record_host_compute_usage<'a>(
         &'a self,
-        debit: &'a crate::server::ComputeUsageDebit,
+        debit: &'a super::seam::ComputeUsageDebit,
     ) -> BoxFuture<'a, Result<HostSpaceCreditRecord, HostError>>;
     fn list_host_compute_usage(
         &self,

@@ -30,7 +30,7 @@ async fn delegated_member_provisioning_is_idempotent_and_repairs_a_missing_join(
         .cloned()
         .expect("the open Space");
     let server = &runtime.server;
-    let owner_subject = fixture._running.hosting.subject(space_key, owner_id);
+    let owner_subject = fixture._running.hosting.cp.subject(space_key, owner_id);
     let local_owner = server
         .identity
         .delegated_account(crate::server::DELEGATED_ISSUER, &owner_subject)
@@ -159,7 +159,7 @@ async fn delegated_space_settings_include_hosting_and_keep_general_updates() {
         .await
         .expect("the Owner identity")
         .expect("the local Owner");
-    let subject = fixture._running.hosting.subject(space_key, member.id);
+    let subject = fixture._running.hosting.cp.subject(space_key, member.id);
     let member_local = server
         .identity
         .delegated_account(crate::server::DELEGATED_ISSUER, &subject)
@@ -262,7 +262,7 @@ async fn delegated_spaces_apply_role_and_ownership_and_sync_host_directory() {
         .await
         .expect("the Owner identity")
         .expect("the local Owner");
-    let subject = fixture._running.hosting.subject(space_key, member.id);
+    let subject = fixture._running.hosting.cp.subject(space_key, member.id);
     let member_local = server
         .identity
         .delegated_account(crate::server::DELEGATED_ISSUER, &subject)
@@ -326,7 +326,7 @@ async fn delegated_spaces_apply_role_and_ownership_and_sync_host_directory() {
         .expect("a handoff URL");
     let (_third_host, _third_space_cookie) =
         fixture.exchange_handoff(&third_handoff, address).await;
-    let third_subject = fixture._running.hosting.subject(space_key, third.id);
+    let third_subject = fixture._running.hosting.cp.subject(space_key, third.id);
     let third_local = server
         .identity
         .delegated_account(crate::server::DELEGATED_ISSUER, &third_subject)
@@ -370,6 +370,7 @@ async fn delegated_spaces_apply_role_and_ownership_and_sync_host_directory() {
     let stored = fixture
         ._running
         .hosting
+        .cp
         .store()
         .space(space_key)
         .await
@@ -380,6 +381,7 @@ async fn delegated_spaces_apply_role_and_ownership_and_sync_host_directory() {
         fixture
             ._running
             .hosting
+            .cp
             .store()
             .space_role(space_key, member.id)
             .await
@@ -627,6 +629,7 @@ async fn an_owner_removes_one_member_without_touching_other_spaces() {
     let root_sessions = fixture
         ._running
         .hosting
+        .cp
         .store()
         .session_ids(member.id)
         .await
@@ -777,6 +780,7 @@ async fn an_owner_removes_one_member_without_touching_other_spaces() {
         fixture
             ._running
             .hosting
+            .cp
             .store()
             .session_ids(member.id)
             .await
@@ -889,7 +893,7 @@ async fn concurrent_removals_are_safe_and_revoke_access_before_cleanup_finishes(
             .identity
             .delegated_account(
                 crate::server::DELEGATED_ISSUER,
-                &fixture._running.hosting.subject(space_key, member.id),
+                &fixture._running.hosting.cp.subject(space_key, member.id),
             )
             .await
             .expect("the Member identity")
@@ -1012,6 +1016,7 @@ async fn a_member_leaves_one_space_without_revoking_other_spaces() {
     let root_sessions = fixture
         ._running
         .hosting
+        .cp
         .store()
         .session_ids(member.id)
         .await
@@ -1084,6 +1089,7 @@ async fn a_member_leaves_one_space_without_revoking_other_spaces() {
         fixture
             ._running
             .hosting
+            .cp
             .store()
             .space_membership(first_key, outsider.id)
             .await
@@ -1167,6 +1173,7 @@ async fn a_member_leaves_one_space_without_revoking_other_spaces() {
         fixture
             ._running
             .hosting
+            .cp
             .store()
             .space_membership(first_key, member.id)
             .await
@@ -1177,6 +1184,7 @@ async fn a_member_leaves_one_space_without_revoking_other_spaces() {
         fixture
             ._running
             .hosting
+            .cp
             .store()
             .session_ids(member.id)
             .await
@@ -1283,6 +1291,7 @@ async fn a_member_leaves_one_space_without_revoking_other_spaces() {
         fixture
             ._running
             .hosting
+            .cp
             .store()
             .space_membership(first_key, member.id)
             .await
@@ -1294,6 +1303,7 @@ async fn a_member_leaves_one_space_without_revoking_other_spaces() {
         fixture
             ._running
             .hosting
+            .cp
             .store()
             .space_membership(second_key, member.id)
             .await
@@ -1335,7 +1345,7 @@ async fn a_member_leaves_one_space_without_revoking_other_spaces() {
             .identity
             .delegated_account(
                 crate::server::DELEGATED_ISSUER,
-                &fixture._running.hosting.subject(first_key, member.id),
+                &fixture._running.hosting.cp.subject(first_key, member.id),
             )
             .await
             .expect("the restored Member identity")
@@ -1344,7 +1354,7 @@ async fn a_member_leaves_one_space_without_revoking_other_spaces() {
             .identity
             .delegated_account(
                 crate::server::DELEGATED_ISSUER,
-                &fixture._running.hosting.subject(first_key, outsider.id),
+                &fixture._running.hosting.cp.subject(first_key, outsider.id),
             )
             .await
             .expect("the successor identity")
@@ -1488,6 +1498,7 @@ async fn an_unreadable_space_directory_refuses_leave_without_revoking_membership
         fixture
             ._running
             .hosting
+            .cp
             .store()
             .space_membership(space_key, member.id)
             .await
@@ -1512,6 +1523,7 @@ async fn an_unreadable_space_directory_refuses_leave_without_revoking_membership
         fixture
             ._running
             .hosting
+            .cp
             .store()
             .space_membership(space_key, member.id)
             .await
@@ -1631,7 +1643,7 @@ async fn leaving_a_disabled_space_defers_cleanup_without_starting_it() {
             .identity
             .delegated_account(
                 crate::server::DELEGATED_ISSUER,
-                &fixture._running.hosting.subject(space_key, member.id),
+                &fixture._running.hosting.cp.subject(space_key, member.id),
             )
             .await
             .expect("the Member identity")
@@ -1640,6 +1652,7 @@ async fn leaving_a_disabled_space_defers_cleanup_without_starting_it() {
         let workspace = fixture
             ._running
             .hosting
+            .cp
             .root()
             .join(crate::workers::workspace_path(
                 Some(&space_key.to_string()),
@@ -1716,6 +1729,7 @@ async fn leaving_a_disabled_space_defers_cleanup_without_starting_it() {
         fixture
             ._running
             .hosting
+            .cp
             .store()
             .space_membership(space_key, member.id)
             .await
@@ -1792,7 +1806,7 @@ async fn a_page_made_private_during_leave_is_not_transferred() {
         .cloned()
         .expect("the open Space");
     let server = Arc::clone(&runtime.server);
-    let subject = fixture._running.hosting.subject(space_key, member.id);
+    let subject = fixture._running.hosting.cp.subject(space_key, member.id);
     let (member_local, owner_local, page) = {
         let member_local = server
             .identity
@@ -1918,7 +1932,7 @@ async fn departure_previews_count_the_members_resources_without_names() {
         .cloned()
         .expect("the open Space");
     let server = Arc::clone(&runtime.server);
-    let subject = fixture._running.hosting.subject(space_key, member.id);
+    let subject = fixture._running.hosting.cp.subject(space_key, member.id);
     let member_local = server
         .identity
         .delegated_account(crate::server::DELEGATED_ISSUER, &subject)
@@ -2204,7 +2218,7 @@ async fn a_left_members_existing_computer_channel_stops_on_its_next_frame() {
             .identity
             .delegated_account(
                 crate::server::DELEGATED_ISSUER,
-                &fixture._running.hosting.subject(space_key, member.id),
+                &fixture._running.hosting.cp.subject(space_key, member.id),
             )
             .await
             .expect("the Member identity")
@@ -2284,6 +2298,7 @@ async fn a_left_members_existing_computer_channel_stops_on_its_next_frame() {
     fixture
         ._running
         .hosting
+        .cp
         .store()
         .leave_space(space_key, member.id)
         .await
@@ -2342,7 +2357,7 @@ async fn a_queued_run_ends_instead_of_spinning_after_its_member_leaves() {
             .identity
             .delegated_account(
                 crate::server::DELEGATED_ISSUER,
-                &fixture._running.hosting.subject(space_key, member.id),
+                &fixture._running.hosting.cp.subject(space_key, member.id),
             )
             .await
             .expect("the Member identity")
@@ -2465,6 +2480,7 @@ async fn a_queued_run_ends_instead_of_spinning_after_its_member_leaves() {
         fixture
             ._running
             .hosting
+            .cp
             .store()
             .leave_space(space_key, member.id)
             .await
@@ -2620,7 +2636,7 @@ async fn leaving_cancels_a_shared_bots_started_run_before_resource_cleanup() {
             .identity
             .delegated_account(
                 crate::server::DELEGATED_ISSUER,
-                &fixture._running.hosting.subject(space_key, owner.id),
+                &fixture._running.hosting.cp.subject(space_key, owner.id),
             )
             .await
             .expect("the Owner identity")
@@ -2629,7 +2645,7 @@ async fn leaving_cancels_a_shared_bots_started_run_before_resource_cleanup() {
             .identity
             .delegated_account(
                 crate::server::DELEGATED_ISSUER,
-                &fixture._running.hosting.subject(space_key, other.id),
+                &fixture._running.hosting.cp.subject(space_key, other.id),
             )
             .await
             .expect("the other identity")

@@ -158,17 +158,6 @@ pub(super) enum ControlDelivery {
     Cold,
 }
 
-/// A transaction-scoped cross-Pod lifecycle lock.
-pub(super) enum ChangeLock {
-    /// The local backend has no second process to serialize with.
-    Local,
-    /// PostgreSQL holds the lock until this transaction drops.
-    #[cfg(feature = "postgres")]
-    Postgres {
-        _transaction: sqlx::Transaction<'static, sqlx::Postgres>,
-    },
-}
-
 /// One queued Space notification and the Owner target captured before fencing.
 #[cfg_attr(not(feature = "postgres"), allow(dead_code))]
 #[derive(Clone, Debug)]
@@ -197,41 +186,6 @@ pub(super) enum Owner {
 }
 
 impl Hosting {
-    /// Serializes Account freeze and resume across Host replicas.
-    pub(super) async fn account_change_lock(
-        &self,
-        account: Id,
-    ) -> Result<ChangeLock, HostingError> {
-        self.change_lock(734_220_102, &account.to_string()).await
-    }
-
-    /// Serializes one Space's lifecycle transitions across Host replicas.
-    pub(super) async fn space_change_lock(&self, space: Id) -> Result<ChangeLock, HostingError> {
-        self.change_lock(734_220_103, &space.to_string()).await
-    }
-
-    async fn change_lock(&self, namespace: i32, key: &str) -> Result<ChangeLock, HostingError> {
-        #[cfg(not(feature = "postgres"))]
-        let _ = (namespace, key);
-        #[cfg(feature = "postgres")]
-        if let Some(pool) = &self.cluster_pool {
-            let mut transaction = pool
-                .begin()
-                .await
-                .map_err(|error| HostingError::Message(error.to_string()))?;
-            sqlx::query("SELECT pg_advisory_xact_lock($1, hashtext($2))")
-                .bind(namespace)
-                .bind(key)
-                .execute(&mut *transaction)
-                .await
-                .map_err(|error| HostingError::Message(error.to_string()))?;
-            return Ok(ChangeLock::Postgres {
-                _transaction: transaction,
-            });
-        }
-        Ok(ChangeLock::Local)
-    }
-
     /// Delivers one control request directly to its Owner Pod.
     pub(super) async fn deliver_control(
         &self,
@@ -278,7 +232,7 @@ impl Hosting {
         request: ControlRequest,
         enqueue: bool,
     ) -> Result<ControlDelivery, HostingError> {
-        if !self.proxy.deployment().is_cluster() {
+        if !self.cp.proxy.deployment().is_cluster() {
             self.apply_control(&request, 0).await?;
             return Ok(ControlDelivery::Completed);
         }
@@ -399,12 +353,14 @@ impl Hosting {
             HostingError::Message(format!("the Owner Pod control path: {error}"))
         })?;
         let signature = self
+            .cp
             .proxy
             .sign_internal(&axum::http::Method::POST, &uri, &host)
             .ok_or_else(|| {
                 HostingError::Message("the Gateway secret is not configured".to_owned())
             })?;
         let response = self
+            .cp
             .mail_http
             .post(url)
             .header("host", host)
@@ -440,7 +396,7 @@ impl Hosting {
     /// Returns the current Owner without activating a cold Space.
     #[cfg(feature = "postgres")]
     pub(super) async fn owner(&self, space_id: Id) -> Result<Owner, HostingError> {
-        let Some(pool) = &self.cluster_pool else {
+        let Some(pool) = &self.cp.cluster_pool else {
             return Ok(Owner::Unavailable);
         };
         let row = crate::postgres::space_query(
@@ -527,6 +483,7 @@ impl Hosting {
         match request {
             ControlRequest::Freeze { .. } | ControlRequest::Delete { .. } => {
                 let space = self
+                    .cp
                     .store
                     .space(space_id)
                     .await?
@@ -566,12 +523,13 @@ impl Hosting {
                 Ok(StatusCode::NO_CONTENT)
             }
             ControlRequest::AccountFreeze { account_id, .. } => {
-                if !self.proxy.deployment().is_cluster()
+                if !self.cp.proxy.deployment().is_cluster()
                     && self.spaces.lock().await.get(&space_id).is_none()
                 {
                     return Ok(StatusCode::NO_CONTENT);
                 }
                 let account = self
+                    .cp
                     .store
                     .account(*account_id)
                     .await?
@@ -582,7 +540,7 @@ impl Hosting {
                 let runtime = self.local_runtime(space_id).await?;
                 runtime
                     .server
-                    .freeze_delegated_account(&self.subject(space_id, *account_id))
+                    .freeze_delegated_account(&self.cp.subject(space_id, *account_id))
                     .await
                     .map_err(HostingError::Unavailable)?;
                 Ok(StatusCode::NO_CONTENT)
@@ -598,7 +556,7 @@ impl Hosting {
                     if *stop_work {
                         runtime
                             .server
-                            .stop_delegated_account_work(&self.subject(space_id, *account_id))
+                            .stop_delegated_account_work(&self.cp.subject(space_id, *account_id))
                             .await
                             .map_err(HostingError::Unavailable)?;
                     }
@@ -628,7 +586,7 @@ impl Hosting {
     /// Fans an Account freeze out to every active Owner Pod.
     pub(super) async fn notify_account_frozen(&self, account: Id) -> Result<(), HostingError> {
         let mut failure = None;
-        for space_id in self.account_space_ids(account).await? {
+        for space_id in self.cp.account_space_ids(account).await? {
             if let Err(error) = self
                 .deliver_control(ControlRequest::AccountFreeze {
                     space_id,
@@ -640,42 +598,6 @@ impl Hosting {
             }
         }
         failure.map_or(Ok(()), Err)
-    }
-
-    pub(super) async fn account_space_ids(&self, account: Id) -> Result<Vec<Id>, HostingError> {
-        #[cfg(feature = "postgres")]
-        if let Some(pool) = &self.cluster_pool {
-            let rows = sqlx::query(
-                "SELECT sm.space_id FROM space_members sm \
-                 JOIN host_spaces hs ON hs.id = sm.space_id \
-                 WHERE sm.account_id = $1 AND sm.left_at IS NULL \
-                 AND hs.status = 'active' AND hs.deleted_at IS NULL",
-            )
-            .bind(account.to_string())
-            .fetch_all(pool)
-            .await
-            .map_err(|error| HostingError::AccountDirectoryUnavailable(error.to_string()))?;
-            return rows
-                .into_iter()
-                .map(|row| {
-                    let id: String = row.try_get("space_id").map_err(|error| {
-                        HostingError::AccountDirectoryUnavailable(error.to_string())
-                    })?;
-                    id.parse().map_err(|_| {
-                        HostingError::AccountDirectoryUnavailable("invalid Space id".to_owned())
-                    })
-                })
-                .collect();
-        }
-        Ok(self
-            .store
-            .spaces_for_account(account)
-            .await
-            .map_err(|error| HostingError::AccountDirectoryUnavailable(error.to_string()))?
-            .into_iter()
-            .filter(|space| space.status == "active" && space.deleted_at.is_none())
-            .map(|space| space.id)
-            .collect())
     }
 
     async fn enqueue_control(&self, request: ControlRequest, target: Option<Owner>) {
@@ -700,7 +622,7 @@ impl Hosting {
         if self.control_retries.lock().await.is_empty() {
             return Ok(());
         }
-        let Some(pool) = &self.cluster_pool else {
+        let Some(pool) = &self.cp.cluster_pool else {
             return Ok(());
         };
         let mut transaction = pool
@@ -810,7 +732,7 @@ impl Hosting {
         }
         #[cfg(feature = "postgres")]
         {
-            let Some(pool) = &self.cluster_pool else {
+            let Some(pool) = &self.cp.cluster_pool else {
                 return false;
             };
             match crate::postgres::cluster::pending_worker_cleanup(pool, space_id).await {
@@ -943,7 +865,7 @@ impl Hosting {
     }
 
     async fn internal_control(&self, control: ControlRequest) -> Result<Response, HostingError> {
-        if !self.proxy.deployment().is_cluster() {
+        if !self.cp.proxy.deployment().is_cluster() {
             return Ok(self.apply_control(&control, 0).await?.into_response());
         }
         #[cfg(not(feature = "postgres"))]

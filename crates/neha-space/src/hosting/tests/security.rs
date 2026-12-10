@@ -58,9 +58,9 @@ impl LocalFixture {
             },
             store,
         );
-        Arc::get_mut(&mut hosting)
-            .expect("the test Hosting is not shared yet")
-            .host_schema_version = host_schema_version;
+        crate::hosting::with_control_plane_mut(&mut hosting, |cp| {
+            cp.host_schema_version = host_schema_version;
+        });
         let router = hosting.router();
         let task = tokio::spawn(async move {
             let _ = axum::serve(
@@ -143,6 +143,7 @@ impl LocalFixture {
         let hash = crate::identity::hash_password(password).expect("the password hash");
         let _account = self
             .hosting
+            .cp
             .store()
             .create_local_account(username, username, &hash, operator, 1)
             .await
@@ -247,6 +248,7 @@ async fn local_setup_identifier_login_and_single_origin_config_use_usernames() {
     let account_id: Id = account["id"].as_str().unwrap().parse().unwrap();
     let space_id = fixture
         .hosting
+        .cp
         .default_space_id()
         .await
         .expect("the default Space")
@@ -255,6 +257,7 @@ async fn local_setup_identifier_login_and_single_origin_config_use_usernames() {
         account_id,
         fixture
             .hosting
+            .cp
             .store()
             .space(space_id)
             .await
@@ -393,6 +396,7 @@ async fn hosted_login_honors_a_host_ten_email_rate_entry() {
         let permit = fixture
             ._running
             .hosting
+            .cp
             .auth_state
             .reserve_rate("hosting-login", "owner@example.com", 900, 5, 10_000, now)
             .await
@@ -460,6 +464,7 @@ async fn credential_mutations_reject_a_sibling_origin_before_writing() {
     assert!(
         fixture
             .hosting
+            .cp
             .store()
             .authenticator(account_id)
             .await
@@ -469,6 +474,7 @@ async fn credential_mutations_reject_a_sibling_origin_before_writing() {
     assert!(
         fixture
             .hosting
+            .cp
             .store()
             .passkeys(account_id)
             .await
@@ -505,6 +511,7 @@ async fn authenticator_enrollment_waits_for_the_physical_host_schema_contract() 
     assert!(
         fixture
             .hosting
+            .cp
             .store()
             .authenticator(account_id)
             .await
@@ -529,6 +536,7 @@ async fn authenticator_start_replays_one_waiting_seed_until_confirmation() {
     let first: Value = first.json().await.expect("the first seed");
     let stored = fixture
         .hosting
+        .cp
         .store()
         .authenticator(account_id)
         .await
@@ -545,6 +553,7 @@ async fn authenticator_start_replays_one_waiting_seed_until_confirmation() {
     assert_eq!(second["uri"], first["uri"]);
     let replayed = fixture
         .hosting
+        .cp
         .store()
         .authenticator(account_id)
         .await
@@ -1575,7 +1584,14 @@ async fn space_invitation_labels_round_trip_without_entering_the_link() {
 async fn local_email_invitation_registration_is_refused_without_consuming_anything() {
     let fixture = LocalFixture::start().await;
     let (root_cookie, _) = fixture.set_up().await;
-    let accounts_before = fixture.hosting.store().all_accounts().await.unwrap().len();
+    let accounts_before = fixture
+        .hosting
+        .cp
+        .store()
+        .all_accounts()
+        .await
+        .unwrap()
+        .len();
     let invitation = fixture
         .post(
             "/api/host/invitations",
@@ -1607,12 +1623,20 @@ async fn local_email_invitation_registration_is_refused_without_consuming_anythi
         json!("email invitation registration is unavailable for this deployment")
     );
     assert_eq!(
-        fixture.hosting.store().all_accounts().await.unwrap().len(),
+        fixture
+            .hosting
+            .cp
+            .store()
+            .all_accounts()
+            .await
+            .unwrap()
+            .len(),
         accounts_before
     );
     assert!(
         fixture
             .hosting
+            .cp
             .store()
             .live_invitation_quota(&token)
             .await
@@ -1622,6 +1646,7 @@ async fn local_email_invitation_registration_is_refused_without_consuming_anythi
 
     let space = fixture
         .hosting
+        .cp
         .store()
         .space_by_address(crate::config::DEFAULT_SPACE_ADDRESS)
         .await
@@ -1655,12 +1680,20 @@ async fn local_email_invitation_registration_is_refused_without_consuming_anythi
         json!("email invitation registration is unavailable for this deployment")
     );
     assert_eq!(
-        fixture.hosting.store().all_accounts().await.unwrap().len(),
+        fixture
+            .hosting
+            .cp
+            .store()
+            .all_accounts()
+            .await
+            .unwrap()
+            .len(),
         accounts_before
     );
     assert!(
         !fixture
             .hosting
+            .cp
             .store()
             .space_invitation_info(&token)
             .await
@@ -1677,6 +1710,7 @@ async fn local_login_account_and_source_rate_budgets_are_independent() {
     let hash = crate::identity::hash_password("correct horse battery").unwrap();
     fixture
         .hosting
+        .cp
         .store()
         .create_local_account("ip:127.0.0.1", "Collision", &hash, false, 1)
         .await
@@ -1742,6 +1776,7 @@ async fn sqlite_discovery_failure_returns_503_without_changing_the_password() {
     let account_id: Id = account["id"].as_str().unwrap().parse().unwrap();
     let mut sessions = fixture
         .hosting
+        .cp
         .store()
         .sessions_for(account_id)
         .await
@@ -1749,6 +1784,7 @@ async fn sqlite_discovery_failure_returns_503_without_changing_the_password() {
     let session = sessions.remove(0);
     let old_hash = fixture
         .hosting
+        .cp
         .store()
         .account_password_hash(account_id)
         .await
@@ -1786,6 +1822,7 @@ async fn sqlite_discovery_failure_returns_503_without_changing_the_password() {
     assert!(
         fixture
             .hosting
+            .cp
             .store()
             .session_active(session.id)
             .await
@@ -1794,6 +1831,7 @@ async fn sqlite_discovery_failure_returns_503_without_changing_the_password() {
     assert_eq!(
         fixture
             .hosting
+            .cp
             .store()
             .account_password_hash(account_id)
             .await

@@ -64,9 +64,11 @@ impl Fixture {
         let (pool, schema) = pg_test::test_pool(&url).await.unwrap();
         let admin = pg_test::test_admin_pool(&url, &schema).await.unwrap();
         let control = pg_test::control_pool_from(&pool).await.unwrap();
-        let state = Arc::get_mut(&mut hosting).unwrap();
-        state.cluster_pool = Some((*pool).clone());
-        state.proxy = ProxyConfig::cluster_for_test("control-test-secret", "127.0.0.1/32").unwrap();
+        crate::hosting::with_control_plane_mut(&mut hosting, |cp| {
+            cp.cluster_pool = Some((*pool).clone());
+            cp.proxy =
+                ProxyConfig::cluster_for_test("control-test-secret", "127.0.0.1/32").unwrap();
+        });
         Some(Self {
             _directory: directory,
             hosting,
@@ -361,7 +363,9 @@ async fn non_cluster_account_freeze_without_a_runtime_is_a_noop() {
     let Some(mut fixture) = Fixture::open().await else {
         return;
     };
-    Arc::get_mut(&mut fixture.hosting).unwrap().proxy = ProxyConfig::local_for_test();
+    crate::hosting::with_control_plane_mut(&mut fixture.hosting, |cp| {
+        cp.proxy = ProxyConfig::local_for_test();
+    });
     assert_eq!(
         fixture
             .hosting
@@ -380,7 +384,9 @@ async fn local_apply_failure_is_queued_with_its_target() {
     let node = ClusterNode::start(fixture.control.clone(), "127.0.0.1:1".to_owned())
         .await
         .unwrap();
-    Arc::get_mut(&mut fixture.hosting).unwrap().cluster_node = Some(Arc::clone(&node));
+    crate::hosting::with_runtime_mut(&mut fixture.hosting, |runtime| {
+        runtime.cluster_node = Some(Arc::clone(&node));
+    });
     fixture.set_owner(node.pod_id(), "127.0.0.1:1", 4).await;
     assert!(
         fixture
@@ -456,7 +462,7 @@ async fn postgres_session_revocation_stays_committed_when_owner_lookup_fails() {
     let Some(fixture) = Fixture::open().await else {
         return;
     };
-    let store = fixture.hosting.store();
+    let store = fixture.hosting.cp.store();
     let account = store
         .create_local_account("revocation-owner", "Owner", "hash", false, 1)
         .await
@@ -486,6 +492,7 @@ async fn postgres_session_revocation_stays_committed_when_owner_lookup_fails() {
 
     let error = fixture
         .hosting
+        .cp
         .revoke_session_for_account(account.id, session.id)
         .await
         .unwrap_err();
@@ -517,7 +524,7 @@ async fn postgres_discovery_failure_commits_no_password_change() {
     let Some(fixture) = Fixture::open().await else {
         return;
     };
-    let store = fixture.hosting.store();
+    let store = fixture.hosting.cp.store();
     let password_hash = crate::identity::hash_password("current password").unwrap();
     let account = store
         .create_local_account("discovery-owner", "Owner", &password_hash, false, 1)
@@ -538,6 +545,7 @@ async fn postgres_discovery_failure_commits_no_password_change() {
 
     let error = fixture
         .hosting
+        .cp
         .change_password(
             account.id,
             caller.id,
@@ -568,7 +576,7 @@ async fn postgres_single_session_stop_retries_only_the_failed_space() {
     let Some(fixture) = Fixture::open().await else {
         return;
     };
-    let store = fixture.hosting.store();
+    let store = fixture.hosting.cp.store();
     let account = store
         .create_local_account("stop-owner", "Owner", "hash", false, 1)
         .await
@@ -591,6 +599,7 @@ async fn postgres_single_session_stop_retries_only_the_failed_space() {
 
     let error = fixture
         .hosting
+        .cp
         .revoke_session_for_account(account.id, session.id)
         .await
         .unwrap_err();
@@ -640,7 +649,7 @@ async fn postgres_session_paths_set_stop_work_per_operation_for_every_space() {
     let Some(mut fixture) = Fixture::open().await else {
         return;
     };
-    let store = fixture.hosting.store();
+    let store = fixture.hosting.cp.store();
     let single = store
         .create_local_account("single-stop", "Single", "hash", false, 1)
         .await
@@ -675,6 +684,7 @@ async fn postgres_session_paths_set_stop_work_per_operation_for_every_space() {
         .unwrap();
     fixture
         .hosting
+        .cp
         .revoke_session_for_account(single.id, single_session.id)
         .await
         .unwrap();
@@ -693,6 +703,7 @@ async fn postgres_session_paths_set_stop_work_per_operation_for_every_space() {
         .unwrap();
     fixture
         .hosting
+        .cp
         .revoke_all_sessions(logout.id, logout_session.id)
         .await
         .unwrap();
@@ -721,13 +732,16 @@ async fn postgres_session_paths_set_stop_work_per_operation_for_every_space() {
         .create_session(reset.id, "browser", "", &[19; 32])
         .await
         .unwrap();
-    Arc::get_mut(&mut fixture.hosting).unwrap().config.mailer = Some(Mailer {
-        url: "http://127.0.0.1:1".to_owned(),
-        token: None,
-        from: "no-reply@neha.test".to_owned(),
+    crate::hosting::with_control_plane_mut(&mut fixture.hosting, |cp| {
+        cp.config.mailer = Some(Mailer {
+            url: "http://127.0.0.1:1".to_owned(),
+            token: None,
+            from: "no-reply@neha.test".to_owned(),
+        });
     });
     fixture
         .hosting
+        .cp
         .reset_password(reset_email, &reset_code, "replacement password")
         .await
         .unwrap();

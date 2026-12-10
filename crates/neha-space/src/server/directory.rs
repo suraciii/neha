@@ -11,7 +11,7 @@ use serde::Serialize;
 use std::sync::Arc;
 use ts_rs::TS;
 
-use crate::commands::plane::DepartureImpact;
+use crate::space_backend::DepartureImpact;
 
 use super::{ApiError, Authed, BoxFuture, SpaceServer};
 

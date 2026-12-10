@@ -1,9 +1,11 @@
 //! Offline Space access for the hosting layer.
 //!
 //! SQLite keeps the database under a Space home. The hosting layer asks this
-//! seam for the directory projection and restore cleanup, so it never needs to
-//! know the database file name. A future PostgreSQL implementation can answer
-//! the same two operations from its shared database.
+//! seam for the directory projection, restore cleanup, and one departing
+//! Member's effect counts, so it never needs to know the database file name.
+//! A PostgreSQL implementation answers the same questions from the shared
+//! database, and both implementations share the [`DepartureImpact`] row
+//! accounting with the live command plane.
 
 use std::collections::{HashMap, HashSet};
 use std::io;
@@ -19,12 +21,13 @@ use neha::seq::Seq;
 use sqlx::sqlite::SqliteConnectOptions;
 use sqlx::{Connection as _, Row as _, SqliteConnection};
 use thiserror::Error;
+use ts_rs::TS;
 
 use crate::entities::{EntityKindName, EntityPayload};
 use crate::home::Home;
 use crate::identity::Identity;
 use crate::projection::{ProjectionMetadata, StoredEntityRow};
-use crate::state::State;
+use crate::state::{GroupMemberView, State};
 use crate::store::Store;
 
 #[cfg(feature = "postgres")]
@@ -235,7 +238,7 @@ pub(crate) trait SpaceBackend: Send + Sync {
         &self,
         space_id: Id,
         subject: &str,
-    ) -> BoxFuture<'static, Result<crate::commands::plane::DepartureImpact, SpaceBackendError>>;
+    ) -> BoxFuture<'static, Result<DepartureImpact, SpaceBackendError>>;
 
     /// Clears credentials that must not survive an offline restore.
     fn prepare_restore(&self, space_id: Id) -> BoxFuture<'static, Result<u64, SpaceBackendError>>;
@@ -585,8 +588,7 @@ impl SpaceBackend for SqliteSpaceBackend {
         &self,
         space_id: Id,
         subject: &str,
-    ) -> BoxFuture<'static, Result<crate::commands::plane::DepartureImpact, SpaceBackendError>>
-    {
+    ) -> BoxFuture<'static, Result<DepartureImpact, SpaceBackendError>> {
         let path = self.space_path(space_id);
         let subject = subject.to_owned();
         Box::pin(async move {
@@ -599,11 +601,9 @@ impl SpaceBackend for SqliteSpaceBackend {
                 .delegated_account(crate::server::DELEGATED_ISSUER, &subject)
                 .await?
             else {
-                return Ok(crate::commands::plane::DepartureImpact::default());
+                return Ok(DepartureImpact::default());
             };
-            Ok(crate::commands::plane::DepartureImpact::for_state(
-                &state, account.id,
-            ))
+            Ok(DepartureImpact::for_state(&state, account.id))
         })
     }
 
@@ -669,6 +669,138 @@ async fn remove_worker_tokens(root: &Path) -> Result<(), SpaceBackendError> {
         }
     }
     Ok(())
+}
+
+/// Counts of a Member's Space-side resources that leaving or removal disposes.
+///
+/// The preview names no Bot, Page, Group, or Standing Work: the caller only
+/// learns how much will change.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct DepartureImpact {
+    /// Bots the Member owns.
+    pub owned_bots: usize,
+    /// Owned Bots other Members may use.
+    pub shared_bots: usize,
+    /// Standing Work other Members created on those Bots.
+    pub affected_other_standing_work: usize,
+    /// Shared Pages that move to the Space Owner as read-only.
+    pub shared_pages_to_archive: usize,
+    /// Private Pages that will be deleted.
+    pub private_pages_deleted: usize,
+    /// Groups whose owner must choose an in-Group successor.
+    pub groups_needing_successor: usize,
+}
+
+pub(crate) struct DepartureBotRow<'a> {
+    pub id: Id,
+    pub owner: Id,
+    pub access: &'a neha::record::BotAccess,
+}
+
+pub(crate) struct DepartureStandingWorkRow {
+    pub bot: Id,
+    pub creator: Id,
+}
+
+pub(crate) struct DepartureGroupRow<'a> {
+    pub owner: Id,
+    pub members: &'a [GroupMemberView],
+}
+
+pub(crate) struct DeparturePageRow<'a> {
+    pub owner: Id,
+    pub access: &'a neha::record::PageAccess,
+    pub read_only: bool,
+}
+
+impl DepartureImpact {
+    /// Counts one Account's departure effects from a replayed projection.
+    pub(crate) fn for_state(state: &State, account: Id) -> Self {
+        Self::for_rows(
+            state.bots.values().map(|bot| DepartureBotRow {
+                id: bot.id,
+                owner: bot.owner,
+                access: &bot.access,
+            }),
+            state
+                .standing_work
+                .values()
+                .map(|work| DepartureStandingWorkRow {
+                    bot: work.bot,
+                    creator: work.creator,
+                }),
+            state.groups.values().map(|group| DepartureGroupRow {
+                owner: group.owner,
+                members: &group.members,
+            }),
+            state.page_acls.values().map(|acl| DeparturePageRow {
+                owner: acl.owner,
+                access: &acl.access,
+                read_only: acl.read_only,
+            }),
+            account,
+        )
+    }
+
+    /// Counts departure effects from the same rows used by the replayed State.
+    pub(crate) fn for_rows<'a, B, S, G, P>(
+        bots: B,
+        standing_work: S,
+        groups: G,
+        pages: P,
+        account: Id,
+    ) -> Self
+    where
+        B: IntoIterator<Item = DepartureBotRow<'a>>,
+        S: IntoIterator<Item = DepartureStandingWorkRow>,
+        G: IntoIterator<Item = DepartureGroupRow<'a>>,
+        P: IntoIterator<Item = DeparturePageRow<'a>>,
+    {
+        use neha::record::{BotAccess, GroupMemberRef, PageAccess};
+        let bots: Vec<DepartureBotRow<'a>> = bots.into_iter().collect();
+        let pages: Vec<DeparturePageRow<'a>> = pages.into_iter().collect();
+        let owned_bots: Vec<&DepartureBotRow> =
+            bots.iter().filter(|bot| bot.owner == account).collect();
+        let shared_bots = owned_bots
+            .iter()
+            .filter(|bot| bot.access != &BotAccess::OwnerOnly)
+            .count();
+        let affected_other_standing_work = standing_work
+            .into_iter()
+            .filter(|work| {
+                work.creator != account && owned_bots.iter().any(|bot| bot.id == work.bot)
+            })
+            .count();
+        let shared_pages_to_archive = pages
+            .iter()
+            .filter(|page| {
+                page.owner == account && page.access != &PageAccess::OwnerOnly && !page.read_only
+            })
+            .count();
+        let private_pages_deleted = pages
+            .iter()
+            .filter(|page| page.owner == account && page.access == &PageAccess::OwnerOnly)
+            .count();
+        let groups_needing_successor = groups
+            .into_iter()
+            .filter(|group| {
+                group.owner == account
+                    && group
+                        .members
+                        .iter()
+                        .any(|member| matches!(member.member, GroupMemberRef::User { id } if id != account))
+            })
+            .count();
+        Self {
+            owned_bots: owned_bots.len(),
+            shared_bots,
+            affected_other_standing_work,
+            shared_pages_to_archive,
+            private_pages_deleted,
+            groups_needing_successor,
+        }
+    }
 }
 
 #[cfg(test)]

@@ -7,11 +7,11 @@ use neha::time::Timestamp;
 use crate::postgres::{pg_query, pg_query_scalar};
 
 use super::{HostError, PostgresHostStore};
+use crate::hosting::seam::{ComputeUsageDebit, UsageDebit as DeploymentUsageDebit};
 use crate::hosting::store::{
     HostComputeUsageRow, HostDefaultModelUpdate, HostDeploymentConfig, HostDeploymentUsageRow,
     HostModelRecord, HostProviderRecord, HostSpaceCreditGrant, HostSpaceCreditRecord,
 };
-use crate::server::{ComputeUsageDebit, DeploymentUsageDebit};
 
 use crate::hosting::store::host_rows::{
     ensure_grant_capacity, parse_id_col, positive_micro_usd,

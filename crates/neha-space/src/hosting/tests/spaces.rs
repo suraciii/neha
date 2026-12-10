@@ -114,6 +114,7 @@ async fn hosted_spaces_share_only_their_http_pools() {
             .await;
     let hosting = Arc::clone(&fixture._running.hosting);
     let account = hosting
+        .cp
         .store
         .create_account("shared-pools@example.com", "Owner", "hash", false, 10)
         .await
@@ -140,6 +141,7 @@ async fn hosted_spaces_share_only_their_http_pools() {
         let query = query.to_owned();
         async move {
             let space = hosting
+                .cp
                 .store
                 .reserve_space(Id::new(), &address, &name, account_id, 10, None)
                 .await
@@ -154,6 +156,7 @@ async fn hosted_spaces_share_only_their_http_pools() {
             )
             .expect("the Space catalog config");
             hosting
+                .cp
                 .store
                 .activate_space(space.id)
                 .await
@@ -632,6 +635,7 @@ async fn a_hosted_space_creates_its_worker_with_its_own_authority() {
     let account = fixture
         ._running
         .hosting
+        .cp
         .store
         .create_account("worker@example.com", "Worker", "hash", false, 10)
         .await
@@ -759,6 +763,7 @@ async fn a_hosted_space_creates_its_worker_with_its_own_authority() {
     let operator = fixture
         ._running
         .hosting
+        .cp
         .store
         .create_account("operator@example.com", "Operator", "hash", true, 10)
         .await
@@ -788,6 +793,7 @@ async fn a_hosted_space_creates_its_worker_with_its_own_authority() {
         fixture
             ._running
             .hosting
+            .cp
             .store()
             .space(space.id)
             .await
@@ -835,6 +841,7 @@ async fn a_hosted_space_creates_its_worker_with_its_own_authority() {
         fixture
             ._running
             .hosting
+            .cp
             .store()
             .space(space.id)
             .await
@@ -859,6 +866,7 @@ async fn a_hosted_space_creates_its_worker_with_its_own_authority() {
         fixture
             ._running
             .hosting
+            .cp
             .store()
             .space(space.id)
             .await
@@ -930,6 +938,7 @@ async fn deleting_a_space_stops_it_hides_it_and_releases_quota_immediately() {
         !fixture
             ._running
             .hosting
+            .cp
             .store()
             .sealed_address(address)
             .await
@@ -1041,6 +1050,7 @@ async fn deleting_a_space_stops_it_hides_it_and_releases_quota_immediately() {
     let stored = fixture
         ._running
         .hosting
+        .cp
         .store()
         .space(space_id)
         .await
@@ -1052,6 +1062,7 @@ async fn deleting_a_space_stops_it_hides_it_and_releases_quota_immediately() {
         fixture
             ._running
             .hosting
+            .cp
             .store()
             .active_owned(owner.id)
             .await
@@ -1062,6 +1073,7 @@ async fn deleting_a_space_stops_it_hides_it_and_releases_quota_immediately() {
         fixture
             ._running
             .hosting
+            .cp
             .store()
             .spaces_for_owner(owner.id)
             .await
@@ -1076,6 +1088,7 @@ async fn deleting_a_space_stops_it_hides_it_and_releases_quota_immediately() {
         fixture
             ._running
             .hosting
+            .cp
             .store()
             .sealed_address(address)
             .await
@@ -1146,6 +1159,7 @@ async fn deleting_a_space_stops_it_hides_it_and_releases_quota_immediately() {
         fixture
             ._running
             .hosting
+            .cp
             .store()
             .active_owned(owner.id)
             .await
@@ -1235,12 +1249,14 @@ async fn deleting_a_space_while_it_opens_shuts_down_the_late_runtime() {
     let fixture = Fixture::start().await;
     let hosting = Arc::clone(&fixture._running.hosting);
     let account = hosting
+        .cp
         .store
         .create_account("open-delete@example.com", "Owner", "hash", false, 1)
         .await
         .expect("an account");
     let space_id = Id::new();
     let space = hosting
+        .cp
         .store
         .reserve_space(
             space_id,
@@ -1253,6 +1269,7 @@ async fn deleting_a_space_while_it_opens_shuts_down_the_late_runtime() {
         .await
         .expect("a reserved Space");
     hosting
+        .cp
         .store
         .activate_space(space_id)
         .await
@@ -1389,6 +1406,7 @@ async fn restoring_a_deleted_space_invalidates_only_its_old_credentials_without_
     let deleted = fixture
         ._running
         .hosting
+        .cp
         .store()
         .deleted_spaces()
         .await
@@ -1448,6 +1466,7 @@ async fn restoring_a_deleted_space_invalidates_only_its_old_credentials_without_
         fixture
             ._running
             .hosting
+            .cp
             .store()
             .sealed_address(address)
             .await
@@ -1631,6 +1650,7 @@ async fn a_failed_restore_cleanup_leaves_the_space_deleted_and_retryable() {
         fixture
             ._running
             .hosting
+            .cp
             .store()
             .space(space_id)
             .await
@@ -1737,6 +1757,7 @@ async fn a_symlinked_db_directory_is_rejected_before_legacy_rename() {
         fixture
             ._running
             .hosting
+            .cp
             .store()
             .space(space_id)
             .await
@@ -1809,6 +1830,7 @@ async fn releasing_an_address_never_reuses_one_still_owned_by_a_space_row() {
         !fixture
             ._running
             .hosting
+            .cp
             .store()
             .address_free(retained_address)
             .await
@@ -1920,6 +1942,7 @@ async fn releasing_an_address_never_reuses_one_still_owned_by_a_space_row() {
         fixture
             ._running
             .hosting
+            .cp
             .store()
             .active_owned(owner.id)
             .await
@@ -1973,6 +1996,7 @@ async fn purging_a_deleted_space_removes_its_directory_but_keeps_its_address_sea
         fixture
             ._running
             .hosting
+            .cp
             .store()
             .space(space_id)
             .await
@@ -1983,6 +2007,7 @@ async fn purging_a_deleted_space_removes_its_directory_but_keeps_its_address_sea
         fixture
             ._running
             .hosting
+            .cp
             .store()
             .sealed_address(address)
             .await
@@ -1999,6 +2024,7 @@ async fn purging_a_deleted_space_removes_its_directory_but_keeps_its_address_sea
         fixture
             ._running
             .hosting
+            .cp
             .store()
             .active_owned(owner.id)
             .await
@@ -2047,6 +2073,7 @@ async fn a_failed_purge_keeps_the_row_and_retries_after_the_path_is_repaired() {
         fixture
             ._running
             .hosting
+            .cp
             .store()
             .space(space_id)
             .await
@@ -2072,6 +2099,7 @@ async fn a_failed_purge_keeps_the_row_and_retries_after_the_path_is_repaired() {
         fixture
             ._running
             .hosting
+            .cp
             .store()
             .space(space_id)
             .await
@@ -2083,6 +2111,7 @@ async fn a_failed_purge_keeps_the_row_and_retries_after_the_path_is_repaired() {
         fixture
             ._running
             .hosting
+            .cp
             .store()
             .sealed_address(address)
             .await
@@ -2363,6 +2392,7 @@ fn expired_space_purge_removes_only_its_s3_objects() {
             fixture
                 ._running
                 .hosting
+                .cp
                 .store()
                 .space(first.id)
                 .await
@@ -2373,6 +2403,7 @@ fn expired_space_purge_removes_only_its_s3_objects() {
             fixture
                 ._running
                 .hosting
+                .cp
                 .store()
                 .space(second.id)
                 .await
@@ -2445,6 +2476,7 @@ fn s3_purge_failure_retains_the_row_and_recovers_after_restart() {
             fixture
                 ._running
                 .hosting
+                .cp
                 .store()
                 .space(id)
                 .await
@@ -2486,6 +2518,7 @@ fn s3_purge_failure_retains_the_row_and_recovers_after_restart() {
         assert!(
             recovered
                 .hosting
+                .cp
                 .store()
                 .space(id)
                 .await
@@ -2550,6 +2583,7 @@ async fn host_spaces_batch_syncs_only_drifted_spaces_and_skips_watermark_clean_s
     let member_account = fixture
         ._running
         .hosting
+        .cp
         .store()
         .account_by_email("bob@example.com")
         .await
@@ -2560,7 +2594,11 @@ async fn host_spaces_batch_syncs_only_drifted_spaces_and_skips_watermark_clean_s
         .identity
         .delegated_account(
             crate::server::DELEGATED_ISSUER,
-            &fixture._running.hosting.subject(beta_id, member_account.id),
+            &fixture
+                ._running
+                .hosting
+                .cp
+                .subject(beta_id, member_account.id),
         )
         .await
         .unwrap()
@@ -2583,6 +2621,7 @@ async fn host_spaces_batch_syncs_only_drifted_spaces_and_skips_watermark_clean_s
         fixture
             ._running
             .hosting
+            .cp
             .store()
             .space(alpha_id)
             .await
@@ -2595,6 +2634,7 @@ async fn host_spaces_batch_syncs_only_drifted_spaces_and_skips_watermark_clean_s
         fixture
             ._running
             .hosting
+            .cp
             .store()
             .space(beta_id)
             .await
@@ -2622,6 +2662,7 @@ async fn host_spaces_batch_syncs_only_drifted_spaces_and_skips_watermark_clean_s
     let host_db = fixture
         ._running
         .hosting
+        .cp
         .root()
         .join("host")
         .join(crate::hosting::store::DATABASE_FILE);
@@ -2668,6 +2709,7 @@ async fn host_spaces_batch_syncs_only_drifted_spaces_and_skips_watermark_clean_s
         fixture
             ._running
             .hosting
+            .cp
             .store()
             .space_role(beta_id, member_account.id)
             .await

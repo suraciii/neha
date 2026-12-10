@@ -26,6 +26,7 @@ impl Hosting {
         // Validate before taking or creating a per-Space cleanup lock, so
         // arbitrary Space identifiers cannot grow the lock table.
         let space = self
+            .cp
             .store
             .space(id)
             .await?
@@ -42,6 +43,7 @@ impl Hosting {
         // `space_directory_unavailable` before any Host credential changes.
         if space.status == "disabled" {
             if !self
+                .cp
                 .space_backend
                 .directory_available(space.id)
                 .await
@@ -51,6 +53,7 @@ impl Hosting {
             }
             self.refresh_directory_for(&space).await?;
             let space = self
+                .cp
                 .store
                 .space(id)
                 .await?
@@ -60,6 +63,7 @@ impl Hosting {
             }
         } else if let Ok(()) = self.refresh_directory_for(&space).await {
             let space = self
+                .cp
                 .store
                 .space(id)
                 .await?
@@ -68,7 +72,12 @@ impl Hosting {
                 return Err(HostingError::Host(HostError::SpaceOwnerCannotLeave));
             }
         }
-        if !self.store.space_membership_exists(id, account.id).await? {
+        if !self
+            .cp
+            .store
+            .space_membership_exists(id, account.id)
+            .await?
+        {
             return Err(HostingError::NotFound("no such Space"));
         }
         self.depart_member(id, Some(account.id), account.id, true)
@@ -84,6 +93,7 @@ impl Hosting {
         target_id: Id,
     ) -> Result<(), HostingError> {
         let space = self
+            .cp
             .store
             .space(id)
             .await?
@@ -93,6 +103,7 @@ impl Hosting {
             .ok_or(HostingError::NotFound("no such Space"))?;
         self.refresh_directory_for(&space).await?;
         let space = self
+            .cp
             .store
             .space(id)
             .await?
@@ -100,7 +111,7 @@ impl Hosting {
                 space.deleted_at.is_none() && matches!(space.status.as_str(), "active" | "disabled")
             })
             .ok_or(HostingError::NotFound("no such Space"))?;
-        let caller_role = self.store.space_role(id, owner.id).await?;
+        let caller_role = self.cp.store.space_role(id, owner.id).await?;
         if !matches!(caller_role.as_deref(), Some("owner" | "admin")) {
             return Err(HostingError::NotFound("no such Space"));
         }
@@ -108,7 +119,7 @@ impl Hosting {
             return Err(HostingError::Forbidden("the Space Owner cannot be removed"));
         }
         if caller_role.as_deref() == Some("admin")
-            && self.store.space_role(id, target_id).await?.as_deref() != Some("member")
+            && self.cp.store.space_role(id, target_id).await?.as_deref() != Some("member")
         {
             return Err(HostingError::Forbidden("an Admin removes only a Member"));
         }
@@ -121,7 +132,7 @@ impl Hosting {
         self: &Arc<Self>,
         account: &HostAccount,
         id: Id,
-    ) -> Result<crate::commands::plane::DepartureImpact, HostingError> {
+    ) -> Result<crate::space_backend::DepartureImpact, HostingError> {
         self.departure_impact(id, account.id, account.id, true)
             .await
     }
@@ -132,7 +143,7 @@ impl Hosting {
         owner: &HostAccount,
         id: Id,
         target_id: Id,
-    ) -> Result<crate::commands::plane::DepartureImpact, HostingError> {
+    ) -> Result<crate::space_backend::DepartureImpact, HostingError> {
         self.departure_impact(id, owner.id, target_id, false).await
     }
 
@@ -142,8 +153,9 @@ impl Hosting {
         caller: Id,
         target_id: Id,
         self_leave: bool,
-    ) -> Result<crate::commands::plane::DepartureImpact, HostingError> {
+    ) -> Result<crate::space_backend::DepartureImpact, HostingError> {
         let space = self
+            .cp
             .store
             .space(id)
             .await?
@@ -151,6 +163,7 @@ impl Hosting {
             .ok_or(HostingError::NotFound("no such Space"))?;
         self.refresh_directory_for(&space).await?;
         let space = self
+            .cp
             .store
             .space(id)
             .await?
@@ -162,12 +175,12 @@ impl Hosting {
             if space.owner_account_id == caller {
                 return Err(HostingError::Host(HostError::SpaceOwnerCannotLeave));
             }
-            if !self.store.space_member_active(id, target_id).await? {
+            if !self.cp.store.space_member_active(id, target_id).await? {
                 return Err(HostingError::NotFound("no such Space"));
             }
         } else {
             if !matches!(
-                self.store.space_role(id, caller).await?.as_deref(),
+                self.cp.store.space_role(id, caller).await?.as_deref(),
                 Some("owner" | "admin")
             ) {
                 return Err(HostingError::NotFound("no such Space"));
@@ -175,18 +188,19 @@ impl Hosting {
             if target_id == space.owner_account_id {
                 return Err(HostingError::Forbidden("the Space Owner cannot be removed"));
             }
-            if self.store.space_role(id, caller).await?.as_deref() == Some("admin")
-                && self.store.space_role(id, target_id).await?.as_deref() != Some("member")
+            if self.cp.store.space_role(id, caller).await?.as_deref() == Some("admin")
+                && self.cp.store.space_role(id, target_id).await?.as_deref() != Some("member")
             {
                 return Err(HostingError::Forbidden("an Admin removes only a Member"));
             }
-            if !self.store.space_member_present(id, target_id).await? {
+            if !self.cp.store.space_member_present(id, target_id).await? {
                 return Err(HostingError::NotFound("no such Member"));
             }
         }
-        let subject = self.subject(id, target_id);
+        let subject = self.cp.subject(id, target_id);
         if self.role == super::Role::Host {
             return self
+                .cp
                 .space_backend
                 .departure_impact(id, &subject)
                 .await
@@ -195,10 +209,11 @@ impl Hosting {
                 });
         }
         #[cfg(feature = "postgres")]
-        if self.proxy.deployment().is_cluster()
+        if self.cp.proxy.deployment().is_cluster()
             && !matches!(self.owner(id).await?, super::control::Owner::Local { .. })
         {
             return self
+                .cp
                 .space_backend
                 .departure_impact(id, &subject)
                 .await
@@ -217,7 +232,7 @@ impl Hosting {
             .await
             .map_err(HostingError::Identity)?
         else {
-            return Ok(crate::commands::plane::DepartureImpact::default());
+            return Ok(crate::space_backend::DepartureImpact::default());
         };
         runtime
             .server
@@ -232,6 +247,7 @@ impl Hosting {
         id: Id,
     ) -> Result<Vec<HostSpaceMember>, HostingError> {
         let space = self
+            .cp
             .store
             .space(id)
             .await?
@@ -241,12 +257,12 @@ impl Hosting {
             .ok_or(HostingError::NotFound("no such Space"))?;
         self.sync_space(&space).await?;
         if !matches!(
-            self.store.space_role(id, owner.id).await?.as_deref(),
+            self.cp.store.space_role(id, owner.id).await?.as_deref(),
             Some("owner" | "admin")
         ) {
             return Err(HostingError::NotFound("no such Space"));
         }
-        self.store.space_members(id).await.map_err(Into::into)
+        self.cp.store.space_members(id).await.map_err(Into::into)
     }
 
     /// Returns the lifecycle lock for one Membership, dropping entries no
@@ -273,7 +289,7 @@ impl Hosting {
         space_id: Id,
         account: Id,
     ) -> Result<Option<Id>, HostingError> {
-        let subject = self.subject(space_id, account);
+        let subject = self.cp.subject(space_id, account);
         runtime
             .server
             .identity
@@ -298,10 +314,11 @@ impl Hosting {
         // taking the Membership lock first here would deadlock that pair.
         let lifecycle = self.restore_lifecycle_lock(space_id).await;
         let _lifecycle = lifecycle.lock().await;
-        let _space = self.space_change_lock(space_id).await?;
+        let _space = self.cp.space_change_lock(space_id).await?;
         let cleanup_lock = self.member_lifecycle_lock(space_id, target_id).await;
         let _cleanup = cleanup_lock.lock().await;
         let space = self
+            .cp
             .store
             .space(space_id)
             .await?
@@ -313,7 +330,7 @@ impl Hosting {
         // lock across the host commit so a Member cannot become Owner between
         // the host check and `UserTransferred`, or be removed after becoming
         // the only Owner.
-        let leave = if space.status == "active" && !self.proxy.deployment().is_cluster() {
+        let leave = if space.status == "active" && !self.cp.proxy.deployment().is_cluster() {
             let runtime = self
                 .open_runtime(&space.address)
                 .await
@@ -361,9 +378,12 @@ impl Hosting {
                 }
             }
             if self_leave {
-                self.store.leave_space(space_id, target_id).await?
+                self.cp.store.leave_space(space_id, target_id).await?
             } else {
-                self.store.remove_space_member(space_id, target_id).await?
+                self.cp
+                    .store
+                    .remove_space_member(space_id, target_id)
+                    .await?
             }
         } else {
             // A Space may have frozen after the caller read `active`, or we
@@ -373,6 +393,7 @@ impl Hosting {
             // verification, and `depart_space_member_in` commit so a concurrent
             // `UserTransfer` or role change cannot interleave.
             if !self
+                .cp
                 .space_backend
                 .directory_available(space_id)
                 .await
@@ -382,26 +403,28 @@ impl Hosting {
             }
             let transfer_serial = self.transfer_lock(space_id).await;
             let _transfer_serial = transfer_serial.lock().await;
-            let transfer_lock = self.store.lock_space_transfer(space_id).await?;
+            let transfer_lock = self.cp.store.lock_space_transfer(space_id).await?;
             let dir_serial = self.directory_sync_lock(space_id).await;
             let _dir_serial = dir_serial.lock().await;
             let directory_lock = self
+                .cp
                 .store
                 .upgrade_transfer_to_directory_lock(transfer_lock, space_id)
                 .await?;
             let Some((owner, directory, roster_seq)) =
-                self.read_and_resolve_offline_directory(&space).await?
+                self.cp.read_and_resolve_offline_directory(&space).await?
             else {
                 return Err(HostingError::DirectoryUnavailable);
             };
             let outcome = self
+                .cp
                 .store
                 .sync_and_depart_space_member_locked(
                     directory_lock,
                     space_id,
                     owner,
                     &directory,
-                    self.directory_operator_owner(owner),
+                    self.cp.directory_operator_owner(owner),
                     roster_seq,
                     caller_id,
                     target_id,
@@ -431,7 +454,7 @@ impl Hosting {
         if leave.cleaned {
             return Ok(());
         }
-        if self.proxy.deployment().is_cluster() {
+        if self.cp.proxy.deployment().is_cluster() {
             if leave.space.status == "disabled" {
                 return Err(departure_cleanup_pending(self_leave));
             }
@@ -516,6 +539,7 @@ impl Hosting {
         // A delayed retry must never clean up a newer Membership created
         // after this generation finished or was replaced by a re-invitation.
         if self
+            .cp
             .store
             .pending_member_cleanup_generation(space_id, account_id)
             .await?
@@ -523,7 +547,7 @@ impl Hosting {
         {
             return Ok(());
         }
-        let subject = self.subject(space_id, account_id);
+        let subject = self.cp.subject(space_id, account_id);
         let local = runtime
             .server
             .identity
@@ -545,7 +569,8 @@ impl Hosting {
                 return Err(HostingError::CleanupPending);
             }
         }
-        self.store
+        self.cp
+            .store
             .complete_space_member_cleanup(space_id, account_id)
             .await?;
         Ok(())
@@ -558,7 +583,12 @@ impl Hosting {
         runtime: &Arc<SpaceRuntime>,
     ) -> Result<(), HostingError> {
         let mut failure = None;
-        for (account_id, generation) in self.store.pending_space_member_cleanups(space_id).await? {
+        for (account_id, generation) in self
+            .cp
+            .store
+            .pending_space_member_cleanups(space_id)
+            .await?
+        {
             let cleanup_lock = self.member_lifecycle_lock(space_id, account_id).await;
             let _cleanup = cleanup_lock.lock().await;
             if let Err(error) = self
@@ -583,16 +613,19 @@ impl Hosting {
     pub(crate) async fn retry_pending_member_cleanups(
         self: &Arc<Self>,
     ) -> Result<(), HostingError> {
-        for space_id in self.store.spaces_with_pending_member_cleanups().await? {
-            let Some(space) = self.store.space(space_id).await? else {
+        for space_id in self.cp.store.spaces_with_pending_member_cleanups().await? {
+            let Some(space) = self.cp.store.space(space_id).await? else {
                 continue;
             };
             if space.status != "active" || space.deleted_at.is_some() {
                 continue;
             }
-            if self.proxy.deployment().is_cluster() {
-                for (account_id, generation) in
-                    self.store.pending_space_member_cleanups(space_id).await?
+            if self.cp.proxy.deployment().is_cluster() {
+                for (account_id, generation) in self
+                    .cp
+                    .store
+                    .pending_space_member_cleanups(space_id)
+                    .await?
                 {
                     if let Err(error) = self
                         .deliver_control(control::ControlRequest::MemberCleanup {
@@ -659,6 +692,7 @@ impl Hosting {
         local_name: Option<&str>,
     ) -> Result<String, HostingError> {
         let space = self
+            .cp
             .store
             .space(id)
             .await?
@@ -669,6 +703,7 @@ impl Hosting {
         let lifecycle_lock = self.member_lifecycle_lock(space.id, account.id).await;
         let _lifecycle = lifecycle_lock.lock().await;
         if !self
+            .cp
             .store
             .space_membership_exists(space.id, account.id)
             .await?
@@ -681,16 +716,16 @@ impl Hosting {
         let local_runtime = self.spaces.lock().await.get(&space.id).cloned();
         if let Some(runtime) = local_runtime {
             self.sync_directory(&space, &runtime.server).await?;
-        } else if self.proxy.deployment().is_cluster() {
+        } else if self.cp.proxy.deployment().is_cluster() {
             self.sync_space(&space).await?;
         }
         // Leave uses the same lifecycle lock. Recheck after the potentially
         // slow open so provisioning can never cross a committed leave.
-        let Some(role) = self.store.space_membership(space.id, account.id).await? else {
+        let Some(role) = self.cp.store.space_membership(space.id, account.id).await? else {
             return Err(HostingError::NotFound("no such Space"));
         };
         let display_name = local_name.unwrap_or(account.display_name.as_str());
-        if self.proxy.deployment().is_cluster() && role != "owner" {
+        if self.cp.proxy.deployment().is_cluster() && role != "owner" {
             let local_runtime = self.spaces.lock().await.get(&space.id).is_some();
             if !local_runtime {
                 #[cfg_attr(not(feature = "postgres"), allow(unused_mut))]
@@ -720,7 +755,7 @@ impl Hosting {
                     .await?;
             }
         }
-        if !self.proxy.deployment().is_cluster() {
+        if !self.cp.proxy.deployment().is_cluster() {
             let runtime = self.space(&space.address).await.map_err(|status| {
                 if status == StatusCode::NOT_FOUND {
                     HostingError::NotFound("no such Space")
@@ -731,7 +766,7 @@ impl Hosting {
             if role == "owner" {
                 runtime
                     .server
-                    .provision_delegated_owner(&self.subject(space.id, account.id), display_name)
+                    .provision_delegated_owner(&self.cp.subject(space.id, account.id), display_name)
                     .await
                     .map_err(|error| HostingError::Message(error.to_string()))?;
             } else {
@@ -740,22 +775,23 @@ impl Hosting {
             }
         }
         if matches!(
-            self.policy.address_mode,
+            self.cp.policy.address_mode,
             crate::config::AddressMode::SingleOrigin { .. }
         ) {
-            return Ok(self.space_origin(&space.address));
+            return Ok(self.cp.space_origin(&space.address));
         }
         let code = store::random_token();
         let hash = store::hash_token(&code);
         let expires = Timestamp::now().as_microseconds()
             + i64::try_from(HANDOFF_TTL.as_micros()).unwrap_or(120_000_000);
-        self.store
+        self.cp
+            .store
             .create_handoff(&hash, id, account.id, session.id, expires)
             .await?;
 
         Ok(format!(
             "{}/__auth?code={code}",
-            self.space_origin(&space.address)
+            self.cp.space_origin(&space.address)
         ))
     }
 
@@ -770,7 +806,7 @@ impl Hosting {
     ) -> Result<(), HostingError> {
         runtime
             .server
-            .provision_delegated_member(&self.subject(space_id, account_id), display_name)
+            .provision_delegated_member(&self.cp.subject(space_id, account_id), display_name)
             .await
             .map(|_| ())
             .map_err(|error| {
@@ -792,6 +828,7 @@ impl Hosting {
         display_name: &str,
     ) -> Result<(), HostingError> {
         if !self
+            .cp
             .store
             .account(account_id)
             .await?
@@ -800,6 +837,7 @@ impl Hosting {
             return Err(HostingError::NotFound("no such Account"));
         }
         let role = self
+            .cp
             .store
             .space_membership(space_id, account_id)
             .await?
@@ -813,7 +851,7 @@ impl Hosting {
             .ok_or_else(|| {
                 HostingError::Unavailable("the Space Owner has no open runtime".to_owned())
             })?;
-        let subject = self.subject(space_id, account_id);
+        let subject = self.cp.subject(space_id, account_id);
         if role == "owner" {
             runtime
                 .server
@@ -902,9 +940,9 @@ mod tests {
             _subject: &str,
         ) -> futures_util::future::BoxFuture<
             'static,
-            Result<crate::commands::plane::DepartureImpact, SpaceBackendError>,
+            Result<crate::space_backend::DepartureImpact, SpaceBackendError>,
         > {
-            Box::pin(async { Ok(crate::commands::plane::DepartureImpact::default()) })
+            Box::pin(async { Ok(crate::space_backend::DepartureImpact::default()) })
         }
 
         fn prepare_restore(
@@ -971,15 +1009,16 @@ mod tests {
                 (removed_local, Role::Member),
             ],
             accounts: HashMap::from([
-                (hosting.subject(space.id, owner.id), owner_local),
-                (hosting.subject(space.id, leaving.id), leaving_local),
-                (hosting.subject(space.id, removed.id), removed_local),
+                (hosting.cp.subject(space.id, owner.id), owner_local),
+                (hosting.cp.subject(space.id, leaving.id), leaving_local),
+                (hosting.cp.subject(space.id, removed.id), removed_local),
             ]),
             roster_seq: None,
         };
         let mut hosting = hosting;
-        Arc::get_mut(&mut hosting).unwrap().space_backend =
-            Arc::new(RemoteSpaceBackend { directory });
+        crate::hosting::with_control_plane_mut(&mut hosting, |cp| {
+            cp.space_backend = Arc::new(RemoteSpaceBackend { directory });
+        });
         assert!(!hosting.space_path(space.id).exists());
 
         assert!(matches!(
@@ -994,6 +1033,7 @@ mod tests {
         ));
         assert!(
             !hosting
+                .cp
                 .store
                 .space_member_active(space.id, leaving.id)
                 .await
@@ -1001,6 +1041,7 @@ mod tests {
         );
         assert!(
             !hosting
+                .cp
                 .store
                 .space_member_active(space.id, removed.id)
                 .await
@@ -1008,6 +1049,7 @@ mod tests {
         );
         assert_eq!(
             hosting
+                .cp
                 .store
                 .pending_space_member_cleanups(space.id)
                 .await
@@ -1050,9 +1092,9 @@ mod tests {
             _subject: &str,
         ) -> futures_util::future::BoxFuture<
             'static,
-            Result<crate::commands::plane::DepartureImpact, SpaceBackendError>,
+            Result<crate::space_backend::DepartureImpact, SpaceBackendError>,
         > {
-            Box::pin(async { Ok(crate::commands::plane::DepartureImpact::default()) })
+            Box::pin(async { Ok(crate::space_backend::DepartureImpact::default()) })
         }
 
         fn prepare_restore(
@@ -1112,7 +1154,9 @@ mod tests {
             },
             store,
         );
-        Arc::get_mut(&mut hosting).unwrap().space_backend = backend.clone();
+        crate::hosting::with_control_plane_mut(&mut hosting, |cp| {
+            cp.space_backend = backend.clone();
+        });
         let set_sequence = |sequence: Vec<OfflineDirectory>| {
             *backend.directories.lock().unwrap() = sequence.into();
         };
@@ -1121,9 +1165,9 @@ mod tests {
         let admin_local = Id::new();
         let member_local = Id::new();
         let accounts = HashMap::from([
-            (hosting.subject(space.id, owner.id), owner_local),
-            (hosting.subject(space.id, admin.id), admin_local),
-            (hosting.subject(space.id, member.id), member_local),
+            (hosting.cp.subject(space.id, owner.id), owner_local),
+            (hosting.cp.subject(space.id, admin.id), admin_local),
+            (hosting.cp.subject(space.id, member.id), member_local),
         ]);
 
         let dir = |owner_r: Role, admin_r: Role, member_r: Role| OfflineDirectory {
@@ -1149,6 +1193,7 @@ mod tests {
         assert!(matches!(err, HostingError::Forbidden(_)), "{err:?}");
         assert_eq!(
             hosting
+                .cp
                 .store
                 .space_role(space.id, member.id)
                 .await
@@ -1158,6 +1203,7 @@ mod tests {
         );
         assert!(
             hosting
+                .cp
                 .store
                 .pending_space_member_cleanups(space.id)
                 .await
@@ -1166,6 +1212,7 @@ mod tests {
         );
         assert_eq!(
             hosting
+                .cp
                 .store
                 .space_role(space.id, admin.id)
                 .await
@@ -1193,6 +1240,7 @@ mod tests {
         );
         assert_eq!(
             hosting
+                .cp
                 .store
                 .space_role(space.id, member.id)
                 .await
@@ -1202,6 +1250,7 @@ mod tests {
         );
         assert!(
             hosting
+                .cp
                 .store
                 .pending_space_member_cleanups(space.id)
                 .await
@@ -1228,6 +1277,7 @@ mod tests {
         );
         assert_eq!(
             hosting
+                .cp
                 .store
                 .space_role(space.id, member.id)
                 .await
@@ -1237,6 +1287,7 @@ mod tests {
         );
         assert!(
             hosting
+                .cp
                 .store
                 .pending_space_member_cleanups(space.id)
                 .await
@@ -1245,6 +1296,7 @@ mod tests {
         );
         assert_eq!(
             hosting
+                .cp
                 .store
                 .space(space.id)
                 .await
@@ -1258,6 +1310,7 @@ mod tests {
         //    the Space, while Record already transferred to `member`. Pre-check reloads `space`
         //    after refresh and rejects removing the real Owner.
         hosting
+            .cp
             .store
             .apply_space_directory(
                 space.id,
@@ -1286,6 +1339,7 @@ mod tests {
         );
         assert_eq!(
             hosting
+                .cp
                 .store
                 .space_role(space.id, member.id)
                 .await
@@ -1295,6 +1349,7 @@ mod tests {
         );
         assert!(
             hosting
+                .cp
                 .store
                 .pending_space_member_cleanups(space.id)
                 .await
