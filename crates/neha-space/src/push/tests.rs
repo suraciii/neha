@@ -878,6 +878,7 @@ async fn a_standing_work_result_is_addressed_only_to_its_creator() {
             fingerprint: None,
             trigger_generation: 0,
             last_failed_run: None,
+            can_manage: None,
         },
     );
     let (_directory, push) = push().await;

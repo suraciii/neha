@@ -2751,7 +2751,8 @@ async fn load_postgres_run_actions(
          CASE WHEN tool IN ('read_file', 'write_file', 'list_files') \
               THEN arguments_json::jsonb->>'path' ELSE NULL END AS action_path \
          FROM proj_run_actions \
-         WHERE space_id = $1 AND run_id = ANY($2)",
+         WHERE space_id = $1 AND run_id = ANY($2) \
+         ORDER BY step, seq, action_id",
     )
     .bind(*space_id.as_uuid())
     .bind(ids.iter().map(Id::to_string).collect::<Vec<_>>())

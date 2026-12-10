@@ -44,7 +44,30 @@ const BUILT_IN_TOOLS: Record<string, MessageKey> = {
   space_set_group_grant: "tool.spaceSetGroupGrant",
   space_revoke_group_grant: "tool.spaceRevokeGroupGrant",
   space_subscribe_group_bot: "tool.spaceSubscribeGroupBot",
+  app_windows: "tool.appWindows",
+  app_snapshot: "tool.appSnapshot",
+  app_click: "tool.appClick",
+  app_type: "tool.appType",
+  app_set_value: "tool.appSetValue",
+  app_scroll: "tool.appScroll",
 };
+
+// The app-control tools the bundled desktop driver serves. They travel over an
+// MCP server of Neha's own, so they keep their built-in names even though the
+// Space records a server for them.
+const APP_TOOLS = new Set([
+  "app_windows",
+  "app_snapshot",
+  "app_click",
+  "app_type",
+  "app_set_value",
+  "app_scroll",
+]);
+
+/** Whether this surface may use the built-in vocabulary for the tool. */
+function namesBuiltIn(tool: string, external: boolean): boolean {
+  return isBuiltInTool(tool) && (!external || APP_TOOLS.has(tool));
+}
 
 /** Whether a tool name belongs to Neha's built-in set. */
 export function isBuiltInTool(tool: string): boolean {
@@ -62,9 +85,9 @@ const FILE_TOOLS = new Set(["read_file", "write_file", "list_files"]);
  * which vocabulary applies.
  */
 export function toolDisplayName(tool: string, external = false): string {
-  if (external) return escapeControls(tool);
   const key = BUILT_IN_TOOLS[tool];
-  return key === undefined ? escapeControls(tool) : t(key);
+  if (key === undefined || !namesBuiltIn(tool, external)) return escapeControls(tool);
+  return t(key);
 }
 
 /**
@@ -73,10 +96,12 @@ export function toolDisplayName(tool: string, external = false): string {
  * `"{tool}: {detail}"` and `"{tool} on this Computer"`.
  */
 export function actionSummary(tool: string, summary: string, external = false): string {
-  if (external || !isBuiltInTool(tool)) return escapeControls(summary);
+  if (!namesBuiltIn(tool, external)) return escapeControls(summary);
   const name = toolDisplayName(tool);
   const detail = summary.startsWith(`${tool}:`) ? summary.slice(tool.length + 1) : null;
-  if (detail !== null) return t("tool.summary", { tool: name, detail: detail.trim() });
+  if (detail !== null) {
+    return t("tool.summary", { tool: name, detail: escapeControls(detail.trim()) });
+  }
   if (summary === `${tool} on this Computer`) {
     return t("tool.summary.computer", { tool: name });
   }
@@ -88,10 +113,13 @@ export function actionSummary(tool: string, summary: string, external = false): 
  * names the tool, and the tool followed by that summary when it does not.
  */
 export function actionDetail(tool: string, summary: string, external = false): string {
-  if (external || !isBuiltInTool(tool)) return escapeControls(summary);
+  if (!namesBuiltIn(tool, external)) return escapeControls(summary);
   const name = toolDisplayName(tool);
   if (summary.startsWith(`${tool}:`)) {
-    return t("tool.summary", { tool: name, detail: summary.slice(tool.length + 1).trim() });
+    return t("tool.summary", {
+      tool: name,
+      detail: escapeControls(summary.slice(tool.length + 1).trim()),
+    });
   }
   if (summary === `${tool} on this Computer`) {
     return t("tool.summary.computer", { tool: name });
@@ -104,13 +132,14 @@ export function actionDetail(tool: string, summary: string, external = false): s
  * the last segment of the path it reached, so a reply that wrote `docs/report.md`
  * reads as `report.md`.
  */
-export function actionLabel(tool: string, path?: string | null): string {
+export function actionLabel(tool: string, path?: string | null, external = false): string {
+  if (!namesBuiltIn(tool, external)) return escapeControls(tool);
   if (path && FILE_TOOLS.has(tool)) {
     const last = path
       .split(/[\\/]/)
       .filter((part) => part !== "")
       .pop();
-    if (last !== undefined) return last;
+    if (last !== undefined) return escapeControls(last);
   }
   return toolDisplayName(tool);
 }

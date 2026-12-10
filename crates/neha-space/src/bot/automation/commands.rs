@@ -58,6 +58,17 @@ pub(crate) fn list(
                     || state.reads_group(work.conversation, account).is_some()
             })
             .cloned()
+            .map(|mut work| {
+                // Manageability belongs to the reader, not the stored row: a
+                // Group reader may read the row and change nothing.
+                let manages = work.creator == account
+                    || state
+                        .bots
+                        .get(&work.bot)
+                        .is_some_and(|bot| bot.owner == account);
+                work.can_manage = manages.then_some(true);
+                work
+            })
             .collect();
         work.sort_by_key(|work| work.seq);
         serde_json::to_value(work).map_err(json_error)

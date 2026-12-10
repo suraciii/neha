@@ -107,7 +107,13 @@ export function createRunActivity(deps: RunActivityDeps) {
   }
 
   // The Run asked a tool to do something.
-  function startAction(run: string, step: number, action: string, tool: string) {
+  function startAction(
+    run: string,
+    step: number,
+    action: string,
+    tool: string,
+    server: string | null,
+  ) {
     setActivity((current) => {
       if (!current || current.run !== run) return current;
       const known = current.actions.find((entry) => entry.action === action);
@@ -117,7 +123,7 @@ export function createRunActivity(deps: RunActivityDeps) {
         step: Math.max(current.step, step),
         actions: [
           ...current.actions,
-          { action, step, tool, status: "running", error: null, image: null },
+          { action, step, tool, server, status: "running", error: null, image: null },
         ],
       };
     });
@@ -139,7 +145,7 @@ export function createRunActivity(deps: RunActivityDeps) {
         step: Math.max(base.step, step),
         actions: [
           ...base.actions,
-          { action, step, tool, status: "running", error: null, image: null },
+          { action, step, tool, server, status: "running", error: null, image: null },
         ],
       };
     });

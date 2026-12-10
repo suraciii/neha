@@ -1487,7 +1487,13 @@ failures: number,
 /**
  * The cursor of the event that created or last changed it.
  */
-seq: string, };
+seq: string, 
+/**
+ * Whether the caller may change this Automation: its creator or the Bot's
+ * owner. It is filled per read, so the stored entity never carries it.
+ * Absent means the reader may not manage it.
+ */
+can_manage?: boolean, };
 
 /**
  * One completed step of a run.

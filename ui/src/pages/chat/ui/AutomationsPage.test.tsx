@@ -25,6 +25,7 @@ function work(overrides: Partial<StandingWorkView> = {}): StandingWorkView {
     next_due: "2026-01-01T00:05:00Z",
     failures: 0,
     seq: "1",
+    can_manage: true,
     ...overrides,
   };
 }
@@ -73,6 +74,28 @@ describe("AutomationsPage", () => {
 
     fireEvent.click(view.getByRole("button", { name: "Open Bot" }));
     expect(onOpenBot).toHaveBeenCalledWith(bot);
+  });
+
+  it("shows a Group reader the row without the controls it cannot use", async () => {
+    const { commands: transport } = commands((name) =>
+      name === "standing_work_list"
+        ? [work({ can_manage: undefined })]
+        : { standing_work_paused: false },
+    );
+    const view = render(() => (
+      <AutomationsPage
+        open
+        commands={transport}
+        bots={[bot]}
+        onOpenBot={() => {}}
+        onBack={() => {}}
+      />
+    ));
+
+    await waitFor(() => expect(view.container.textContent).toContain("every morning"));
+    expect(view.queryByRole("button", { name: "Pause" })).toBeNull();
+    expect(view.queryByRole("button", { name: "Run now" })).toBeNull();
+    expect(view.getByRole("button", { name: "Open Bot" })).toBeTruthy();
   });
 
   it("says when the Space pauses Automations and when there are none", async () => {

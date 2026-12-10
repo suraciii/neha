@@ -182,7 +182,9 @@ export default function ActivityCard(props: ActivityCardProps) {
                 <span class="activity__step-no">
                   {t("chat.activity.step", { count: action.step })}
                 </span>
-                <span class="activity__tool">{toolDisplayName(action.tool)}</span>
+                <span class="activity__tool">
+                  {toolDisplayName(action.tool, action.server != null)}
+                </span>
                 <span class="activity__status">{statusOf(action)}</span>
                 <Show when={action.image}>
                   {(_image) => (

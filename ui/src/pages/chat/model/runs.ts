@@ -95,6 +95,10 @@ export function actionOf(data: Record<string, unknown>): string {
 }
 
 // The tool an event names, when it names one.
+export function serverOf(data: Record<string, unknown>): string | null {
+  return typeof data.server === "string" ? data.server : null;
+}
+
 export function toolOf(data: Record<string, unknown>): string {
   return typeof data.tool === "string" ? data.tool : "";
 }
@@ -159,7 +163,7 @@ export function planProgress(plan: readonly PlanEntry[]): PlanProgress {
 export function usedTools(actions: readonly ToolAction[]): string {
   const names: string[] = [];
   for (const action of actions) {
-    const name = toolDisplayName(action.tool);
+    const name = toolDisplayName(action.tool, action.server != null);
     if (!names.includes(name)) names.push(name);
   }
   return names.join(", ");
@@ -170,7 +174,9 @@ export function usedTools(actions: readonly ToolAction[]): string {
 export function runningTool(actions: readonly ToolAction[]): string | null {
   for (let index = actions.length - 1; index >= 0; index -= 1) {
     const action = actions[index];
-    if (action?.status === "running") return toolDisplayName(action.tool);
+    if (action?.status === "running") {
+      return toolDisplayName(action.tool, action.server != null);
+    }
   }
   return null;
 }

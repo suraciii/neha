@@ -147,6 +147,13 @@ describe("ApprovalCard", () => {
     expect(bare.container.querySelector(".approval__cwd")).toBeNull();
   });
 
+  it("shows bidi and zero-width characters in a summary as escapes", () => {
+    const screen = card({ ...firstUse, summary: 'shell: printf "\u202eabc\u200b"' });
+    expect(element(screen.container, ".approval__summary").textContent).toBe(
+      'Shell command: printf "\\u{202e}abc\\u{200b}"',
+    );
+  });
+
   it("folds a long summary until the reader opens it", () => {
     const summary = `shell: ${"printf 42 && ".repeat(40)}printf done`;
     const screen = card({ ...firstUse, summary });

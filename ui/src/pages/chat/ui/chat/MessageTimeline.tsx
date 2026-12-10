@@ -13,7 +13,7 @@ import type {
   ThreadSummary,
 } from "@/shared/api";
 import { locale, t } from "@/shared/i18n";
-import { dayLabel, plainPreview, timeOfDay } from "@/shared/lib/format";
+import { dayLabel, escapeControls, plainPreview, timeOfDay } from "@/shared/lib/format";
 import { runDetailsEnabled } from "@/shared/lib/runDetails";
 import { actionLabel, toolDisplayName } from "@/shared/lib/toolNames";
 import BotAvatar from "@/shared/ui/BotAvatar";
@@ -157,10 +157,13 @@ function CopyMessageButton(props: { text: string }) {
 function RunSummaryLine(props: { summary: RunSummary }) {
   const [expanded, setExpanded] = createSignal(false);
   const actions = (): RunSummaryAction[] => props.summary.actions ?? [];
+  // The count is the Run's whole call count; the list is the part a Message
+  // read carries, so a very long Run still says how many calls it made.
+  const total = () => props.summary.action_count;
   const groups = () => {
     const ordered: { label: string; count: number }[] = [];
     for (const action of actions()) {
-      const label = actionLabel(action.tool, action.path);
+      const label = actionLabel(action.tool, action.path, action.server != null);
       const known = ordered.find((group) => group.label === label);
       if (known) known.count += 1;
       else ordered.push({ label, count: 1 });
@@ -174,8 +177,8 @@ function RunSummaryLine(props: { summary: RunSummary }) {
     );
     const hidden = groups().length - visible.length;
     if (hidden > 0) items.push(t("runSummary.more", { count: hidden }));
-    return t(actions().length === 1 ? "runSummary.line.one" : "runSummary.line", {
-      count: actions().length,
+    return t(total() === 1 ? "runSummary.line.one" : "runSummary.line", {
+      count: total(),
       items: items.join(", "),
     });
   };

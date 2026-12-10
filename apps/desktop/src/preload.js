@@ -139,7 +139,7 @@ if (pageKind === "trusted" && window.location.protocol === "neha:") {
         title: String(payload.title ?? ""),
         body: String(payload.body ?? ""),
         chat: String(payload.chat ?? ""),
-        message: payload.message === undefined ? null : String(payload.message),
+        message: payload.message == null ? null : String(payload.message),
       });
     },
     onNotificationOpen: (callback) => {

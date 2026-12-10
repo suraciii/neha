@@ -119,6 +119,7 @@ import {
   outcomeOf,
   planEntriesOf,
   rank,
+  serverOf,
   stepOf,
   stopActivity,
   toolOf,
@@ -1813,6 +1814,13 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // window; the shell draws the native notification. The payload names the Bot
   // and what happened, never work content.
   const notified = new Set<string>();
+  const NOTIFIED_LIMIT = 128;
+  function rememberNotice(key: string): void {
+    notified.add(key);
+    if (notified.size <= NOTIFIED_LIMIT) return;
+    const oldest = notified.values().next().value;
+    if (oldest !== undefined) notified.delete(oldest);
+  }
   function notifyDesktop(event: RecordEvent): void {
     if (!nativeNotificationsAvailable() || windowIsWatched()) return;
     const accountId = account()?.id ?? null;
@@ -1821,9 +1829,9 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     const chat = typeof data.chat === "string" ? data.chat : null;
     const muted = (bot: string | null): boolean => {
       if (notifications.muted({ kind: "space" })) return true;
-      if (chat !== null && chatState.groups.some((group) => group.id === chat)) {
-        return notifications.muted({ kind: "group", group: chat });
-      }
+      const group =
+        chat !== null && chatState.groups.some((known) => known.id === chat) ? chat : null;
+      if (group !== null && notifications.muted({ kind: "group", group })) return true;
       return bot !== null && notifications.muted({ kind: "bot", bot });
     };
     const botName = (bot: string): string =>
@@ -1835,10 +1843,11 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       if (run === null || reply === null || notified.has(`run:${run}`)) return;
       const owner = runChats.get(run);
       if (owner === undefined) return;
-      const message = chatState.messages.find((known) => known.id === reply);
-      const bot = message?.author.kind === "bot" ? message.author.id : null;
+      // The Run names the Bot that worked, wherever its Chat is: the reply of
+      // a background Chat is not in this page's Messages.
+      const bot = runBots.get(run) ?? null;
       if (muted(bot)) return;
-      notified.add(`run:${run}`);
+      rememberNotice(`run:${run}`);
       const name = bot === null ? t("group.member") : botName(bot);
       const failed = data.status === "failed";
       showNativeNotification({
@@ -1868,7 +1877,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     if (muted(bot)) return;
     const key = `wait:${waiting}`;
     if (notified.has(key)) return;
-    notified.add(key);
+    rememberNotice(key);
     const name = bot === null ? t("group.member") : botName(bot);
     showNativeNotification({
       title: name,
@@ -2297,7 +2306,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       return;
     }
     if (event.kind === "neha.action.started" && run && keepsRun(run)) {
-      startAction(run, stepOf(data), actionOf(data), toolOf(data));
+      startAction(run, stepOf(data), actionOf(data), toolOf(data), serverOf(data));
     }
     if (event.kind === "neha.action.finished" && run) {
       const error = typeof data.error === "string" ? data.error : null;

@@ -7050,8 +7050,10 @@ mod read_details {
     }
 
     #[tokio::test]
-    async fn a_message_keeps_the_automation_that_produced_it() {
+    async fn a_message_keeps_the_attribution_after_the_automation_is_gone() {
         let details = Details::open().await;
+        // No Standing Work projection holds this id, as after a deletion: the
+        // Message's own event copy is the only source of its attribution.
         let automation = Id::new();
         let message = Id::new();
         details

@@ -192,7 +192,7 @@ export default function AutomationsPage(props: AutomationsPageProps) {
                             {state().label}
                           </span>
                           <div class="automations-page__actions">
-                            <Show when={!work.done}>
+                            <Show when={!work.done && work.can_manage === true}>
                               <button
                                 class="btn btn--quiet"
                                 type="button"

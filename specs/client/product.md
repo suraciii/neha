@@ -398,7 +398,9 @@ The Boards surface creates and manages Boards, their claimants, tags, and attach
 
 The roster offers **Automations**: one surface listing every Automation the signed-in User MAY manage across the Bots they can use, grouped by Bot. Each row names the Automation, its schedule or Watcher in words, its next run, and its state.
 
-Pause or Resume and Run now act in place; Open Bot opens that Bot's Chat, where its details panel holds the Automation's full controls and Firing history. The view follows the record: a paused Automation, a one-time Automation that has run, and a Space whose Automations are paused each say so.
+Pause or Resume and Run now act in place for its creator and the Bot's owner; another reader the view lists sees the row without those controls. Open Bot opens that Bot's Chat, where its details panel holds the Automation's full controls and Firing history.
+
+The view follows the record: a paused Automation, a one-time Automation that has run, and a Space whose Automations are paused each say so.
 
 [Bot](../bot/product.md#automations) owns what an Automation is and who MAY change one.
 
@@ -587,6 +589,10 @@ A Chat shows its Messages oldest first, under the day they arrived. Each Message
 The first span of a day opens under the day's own label; a new time group opens after a five-minute lull between Messages. The stream repeats no per-Message author row or picture: the Chat header carries the Bot's identity, and each Message names its author to assistive technology.
 
 A Bot Message records the User the Bot acted for. The Chat adds no separate acting mark: the Message is the Bot's own.
+
+A Bot Message an Automation produced carries one quiet line above its bubble, `Automation · <name>`. The line names the Automation recorded with the Message, so it keeps the name the Message was written with; a Message without a recorded Automation shows none.
+
+It reads the same in a Chat and a Group, and every reader of the Conversation sees it.
 
 ### Bot Message Markdown
 

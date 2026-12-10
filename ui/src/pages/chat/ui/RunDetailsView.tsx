@@ -27,8 +27,8 @@ import { t } from "@/shared/i18n";
 import { holdFocusIn } from "@/shared/lib/focusTrap";
 import { dateTimeLabel, durationLabel, tokenCount } from "@/shared/lib/format";
 import { failureLooksLikeModel } from "@/shared/lib/runFailure";
-import { actionSummary, toolDisplayName } from "@/shared/lib/toolNames";
 import { openShortcutLayer } from "@/shared/lib/shortcuts";
+import { actionSummary, toolDisplayName } from "@/shared/lib/toolNames";
 import { formatRunCost } from "@/shared/lib/usage";
 import { createNarrowViewport } from "@/shared/lib/viewport";
 import Icon from "@/shared/ui/Icon";
@@ -281,8 +281,12 @@ function ActionRow(props: ActionRowProps) {
         aria-expanded={props.expanded ? "true" : "false"}
         onClick={props.onToggle}
       >
-        <span class="run-details__tool">{toolDisplayName(action().tool)}</span>
-        <span class="run-details__summary">{actionSummary(action().tool, action().summary)}</span>
+        <span class="run-details__tool">
+          {toolDisplayName(action().tool, action().server != null)}
+        </span>
+        <span class="run-details__summary">
+          {actionSummary(action().tool, action().summary, action().server != null)}
+        </span>
         <span class={`run-details__status ${statusClass()}`}>
           {actionStatusLabel(action().status)}
         </span>

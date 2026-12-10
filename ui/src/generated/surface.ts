@@ -2280,6 +2280,10 @@ export type RunSummaryAction = {
  */
 tool: string, 
 /**
+ * The MCP server that owns the tool, when one does.
+ */
+server?: string, 
+/**
  * The path a file tool reached, when it named one.
  */
 path?: string, };
@@ -2714,6 +2718,11 @@ action: string,
  * The tool's name.
  */
 tool: string, 
+/**
+ * The MCP server that owns the tool, when one does. A client names an
+ * external tool by its own name and a built-in one in its own language.
+ */
+server?: string, 
 /**
  * How it ended; unknown until it finishes.
  */

@@ -2481,6 +2481,48 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn postgres_baseline_gains_the_automation_column() {
+        let Some(url) = crate::postgres::test_database_url() else {
+            return;
+        };
+
+        let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
+        let admin = crate::postgres::test_admin_pool(&url, &schema)
+            .await
+            .unwrap();
+        let mut connection = admin.acquire().await.unwrap();
+        sqlx::query("ALTER TABLE proj_messages DROP COLUMN IF EXISTS automation_json")
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+        let count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM information_schema.columns \
+             WHERE table_schema = current_schema() AND table_name = 'proj_messages' \
+               AND column_name = 'automation_json'",
+        )
+        .fetch_one(&mut *connection)
+        .await
+        .unwrap();
+        assert_eq!(count, 0, "the fixture starts without the additive column");
+
+        super::ensure_v38_schema(&mut connection).await.unwrap();
+        super::ensure_v38_schema(&mut connection).await.unwrap();
+        let count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM information_schema.columns \
+             WHERE table_schema = current_schema() AND table_name = 'proj_messages' \
+               AND column_name = 'automation_json'",
+        )
+        .fetch_one(&mut *connection)
+        .await
+        .unwrap();
+        assert_eq!(
+            count, 1,
+            "an existing baseline gains the column, idempotently"
+        );
+        pool.close().await;
+    }
+
+    #[tokio::test]
     async fn postgres_task_ready_index_is_fresh_expanded_and_legacy_guarded() {
         let Some(url) = crate::postgres::test_database_url() else {
             return;

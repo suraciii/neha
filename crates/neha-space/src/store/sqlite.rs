@@ -2992,7 +2992,8 @@ async fn load_sqlite_run_actions(
             "SELECT run_id, tool, server_id, \
              CASE WHEN tool IN ('read_file', 'write_file', 'list_files') \
                   THEN json_extract(arguments_json, '$.path') ELSE NULL END AS action_path \
-             FROM proj_run_actions WHERE run_id IN ({placeholders})"
+             FROM proj_run_actions WHERE run_id IN ({placeholders}) \
+             ORDER BY step, seq, action_id"
         )));
         for run in chunk {
             query = query.bind(run.to_string());

@@ -434,17 +434,28 @@ fn search_preview(text: &str) -> Option<String> {
 /// show raw syntax. Inline emphasis is left to the client's plain-text
 /// preview, which still sees the marker.
 fn strip_line_markdown(text: &str) -> String {
+    let mut fenced = false;
     text.lines()
         .map(|line| {
-            let mut rest = line.trim_start();
+            let trimmed = line.trim_start();
+            // A fenced code block keeps its lines as written: `#` and `-`
+            // inside a fence are code, not a heading or a list.
+            if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+                fenced = !fenced;
+                return String::new();
+            }
+            if fenced {
+                return line.to_owned();
+            }
+            let mut rest = trimmed;
             loop {
-                let trimmed = strip_one_line_prefix(rest);
-                if trimmed.len() == rest.len() {
+                let stripped = strip_one_line_prefix(rest);
+                if stripped.len() == rest.len() {
                     break;
                 }
-                rest = trimmed;
+                rest = stripped;
             }
-            rest
+            rest.to_owned()
         })
         .collect::<Vec<_>>()
         .join("\n")
@@ -554,6 +565,12 @@ mod tests {
             search_preview("ship #1 and -1 items").as_deref(),
             Some("ship #1 and -1 items"),
             "a marker that opens no line stays"
+        );
+        assert_eq!(
+            search_preview("intro\n```md\n# code heading\n- code item\n```\n- real item")
+                .as_deref(),
+            Some("intro # code heading - code item real item"),
+            "a fenced block keeps its lines"
         );
     }
 }

@@ -105,4 +105,12 @@ describe("plainPreview", () => {
     expect(plainPreview("half `code")).toBe("half code");
     expect(plainPreview("half ~~struck")).toBe("half struck");
   });
+
+  it("leaves ordinary text that only looks like emphasis", () => {
+    expect(plainPreview("2 * 3 * 4")).toBe("2 * 3 * 4");
+    expect(plainPreview("2**10")).toBe("2**10");
+    expect(plainPreview("*.md")).toBe("*.md");
+    expect(plainPreview("foo__bar")).toBe("foo__bar");
+    expect(plainPreview("**bold**")).toBe("bold");
+  });
 });

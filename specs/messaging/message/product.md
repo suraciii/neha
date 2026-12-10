@@ -24,6 +24,12 @@ A Message carries text, and it can carry a File or a Card.
 
 The text is stored as the author wrote it. A client MAY render a Bot Message's text as the supported Markdown subset; the record stores no rendered HTML.
 
+## Automation attribution
+
+A Bot Message that reports an Automation's result carries that Automation: its identifier and a copy of its name at the moment the Message was written. The Record keeps the copy, so renaming or deleting the Automation changes no Message already recorded, and a reader still sees what produced the result.
+
+Only a Message from an Automation carries the field; every other Message has none. The field travels as event version 4, and a reader that predates it refuses the event as a newer version rather than misreading it. Every reader of the Conversation, including a Group reader, reads the same attribution.
+
 A Card has a kind. [Messaging](../product.md#cards) states the kinds Neha provides and who owns each, and a Plugin can add more.
 
 The Bot owns a `question` Card's data. [Bot product](../../bot/product.md#questions) owns its behavior.

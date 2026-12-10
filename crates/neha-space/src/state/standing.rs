@@ -65,6 +65,12 @@ pub struct StandingWorkView {
     /// The last Watcher fingerprint. It is implementation detail, not wire data.
     #[serde(skip)]
     pub fingerprint: Option<String>,
+    /// Whether the caller may change this Automation: its creator or the Bot's
+    /// owner. It is filled per read, so the stored entity never carries it.
+    /// Absent means the reader may not manage it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub can_manage: Option<bool>,
 }
 
 /// One Standing Work occurrence in history.
@@ -135,6 +141,7 @@ where
             fingerprint: None,
             trigger_generation: 0,
             last_failed_run: None,
+            can_manage: None,
         },
     );
     Ok(())

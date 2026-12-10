@@ -93,17 +93,23 @@ export function plainPreview(text: string): string {
       "",
     )
     // Emphasis may wrap across lines in the source; the preview folds the
-    // lines into one, so its markers are stripped across them too.
-    .replace(/(\*\*\*|___)([\s\S]*?)\1/g, "$2")
-    .replace(/(\*\*|__)([\s\S]*?)\1/g, "$2")
-    .replace(/\*([^*]+)\*/g, "$1")
-    .replace(/(^|[\s(])_([^_\n]+)_(?=$|[\s).,!?:;])/g, "$1$2")
-    .replace(/~~([\s\S]*?)~~/g, "$1")
+    // lines into one, so its markers are stripped across them too. A marker
+    // needs a boundary on both sides, so `2 * 3 * 4`, `2**10`, `*.md`, and
+    // `foo__bar` keep their characters.
+    .replace(/(?<![\p{L}\p{N}*])(\*\*\*)(?=\S)([\s\S]*?\S)\1(?![\p{L}\p{N}*])/gu, "$2")
+    .replace(/(?<![\p{L}\p{N}_])(___)(?=\S)([\s\S]*?\S)\1(?![\p{L}\p{N}_])/gu, "$2")
+    .replace(/(?<![\p{L}\p{N}*])(\*\*)(?=\S)([\s\S]*?\S)\1(?![\p{L}\p{N}*])/gu, "$2")
+    .replace(/(?<![\p{L}\p{N}_])(__)(?=\S)([\s\S]*?\S)\1(?![\p{L}\p{N}_])/gu, "$2")
+    .replace(/(?<![\p{L}\p{N}*])\*(?=\S)([^*]*?\S)\*(?![\p{L}\p{N}*])/gu, "$1")
+    .replace(/(?<![\p{L}\p{N}_])_(?=\S)([^_]*?\S)_(?![\p{L}\p{N}_])/gu, "$1")
+    .replace(/(?<![\p{L}\p{N}~])~~(?=\S)([\s\S]*?\S)~~(?![\p{L}\p{N}~])/gu, "$1")
     .replace(/`{1,3}([^`]+?)`{1,3}/g, "$1")
-    // A Message cut off mid-format still reads as text: drop the marker an
-    // unclosed span left behind.
-    .replace(/\*\*|__|~~/g, "")
-    .replace(/`{1,3}/g, "")
+    // A Message cut off mid-format still reads as text: drop a double or code
+    // marker that opens at a word boundary and never closes. A single `*` is
+    // left alone, because `*.md` is a file name rather than unfinished
+    // emphasis.
+    .replace(/(?<=^|[\s([{])(\*\*|__|~~)(?=\S)/gu, "")
+    .replace(/(?<=^|[\s([{])`{1,3}(?=\S)/gu, "")
     .replace(/\s+/g, " ")
     .trim();
   return cleaned || text.trim();

@@ -35,6 +35,9 @@ const INLINE_PAGE_BYTES: usize = 128 * 1024;
 const PAGE_TARGET_BYTES: usize = 900 * 1024;
 const TRACE_ERROR_BYTES: usize = 512;
 const SUMMARY_CHARS: usize = 180;
+/// The calls one reply's folded line carries. A longer Run still counts every
+/// call in `action_count`; this bounds the list a Message read returns.
+const MAX_SUMMARY_ACTIONS: usize = 24;
 
 /// A Run resolved from one SQL snapshot. Terminal bodies always come from the
 /// projection; only active execution state is overlaid from Hot memory.
@@ -379,8 +382,10 @@ fn finished_actions(run: &ResolvedRun) -> Vec<neha::surface::RunSummaryAction> {
             .filter(|action| visible(action))
             .map(|action| neha::surface::RunSummaryAction {
                 tool: action.tool.clone(),
+                server: action.server,
                 path: action_path(action),
             })
+            .take(MAX_SUMMARY_ACTIONS)
             .collect(),
         ResolvedRun::Projected(snapshot) => snapshot
             .action_tools
@@ -388,8 +393,10 @@ fn finished_actions(run: &ResolvedRun) -> Vec<neha::surface::RunSummaryAction> {
             .filter(|action| visible_tool(&action.tool, action.server))
             .map(|action| neha::surface::RunSummaryAction {
                 tool: action.tool.clone(),
+                server: action.server,
                 path: action.path.clone(),
             })
+            .take(MAX_SUMMARY_ACTIONS)
             .collect(),
     }
 }
@@ -1011,6 +1018,7 @@ fn trace_action(
     TraceAction {
         action: action.id,
         tool: action.tool.clone(),
+        server: action.server,
         status: action.status,
         summary: summary(state, action),
         arguments: inline.text(&arguments),

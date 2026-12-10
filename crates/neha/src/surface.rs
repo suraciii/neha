@@ -2703,6 +2703,11 @@ pub struct TraceAction {
     pub action: Id,
     /// The tool's name.
     pub tool: String,
+    /// The MCP server that owns the tool, when one does. A client names an
+    /// external tool by its own name and a built-in one in its own language.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub server: Option<Id>,
     /// How it ended; unknown until it finishes.
     pub status: ActionStatus,
     /// The one-line, deterministic summary of the call.
@@ -2860,6 +2865,10 @@ pub struct RunSummary {
 pub struct RunSummaryAction {
     /// The tool identifier the Space recorded.
     pub tool: String,
+    /// The MCP server that owns the tool, when one does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub server: Option<Id>,
     /// The path a file tool reached, when it named one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]

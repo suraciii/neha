@@ -5,6 +5,11 @@
 // that gets nothing. A handler only reads its arguments and calls ctx.
 
 const { CHANNELS } = require("./ipc-channels");
+const {
+  MAX_LIVE_NOTIFICATIONS,
+  allowNotification,
+  notificationFrom,
+} = require("./notifications");
 
 /**
  * The shared shell every domain module reads and writes: configuration, live
@@ -20,14 +25,12 @@ module.exports = function createIpc({ ctx, electron, lib }) {
   const { ipcMain, protocol, Notification } = electron;
   const { URL, localComputerId, selection } = lib;
   // Notifications the User has not dismissed yet; the operating system may
-  // collect an object the main process no longer holds.
+  // collect an object the main process no longer holds. The set is bounded so
+  // a page that notifies repeatedly cannot grow it.
   const liveNotifications = new Set();
-
-  /** One bounded line of payload text; a page cannot size or shape the shell. */
-  function payloadText(value, maximum) {
-    if (typeof value !== "string") return "";
-    return value.replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, maximum);
-  }
+  // The last notification each Space asked for; the page supplies the words,
+  // so the shell rate limits them.
+  const notifiedAt = new Map();
 function keyOf(sender) {
   for (const entry of ctx.spaces.values()) {
     if (entry.view.webContents === sender) return entry.key;
@@ -245,16 +248,18 @@ function registerIpc() {
   // already applied the User's mutes.
   ipcMain.handle(CHANNELS.spaceNotify, (event, payload) => {
     const key = ctx.keyOf(event.sender);
-    if (key === null || payload === null || typeof payload !== "object") return;
+    if (key === null) return;
     if (typeof Notification !== "function" || !Notification.isSupported()) return;
-    const title = payloadText(payload.title, 120);
-    const body = payloadText(payload.body, 240);
-    const chat = payloadText(payload.chat, 80);
-    if (title === "" || chat === "") return;
-    const message =
-      typeof payload.message === "string" ? payloadText(payload.message, 80) || null : null;
+    const parsed = notificationFrom(payload);
+    if (parsed === null || !allowNotification(notifiedAt, key, Date.now())) return;
+    const { title, body, chat, message } = parsed;
     const notification = new Notification({ title, body });
     liveNotifications.add(notification);
+    while (liveNotifications.size > MAX_LIVE_NOTIFICATIONS) {
+      const oldest = liveNotifications.values().next().value;
+      if (oldest === undefined) break;
+      liveNotifications.delete(oldest);
+    }
     const forget = () => liveNotifications.delete(notification);
     notification.on("close", forget);
     notification.on("failed", forget);
