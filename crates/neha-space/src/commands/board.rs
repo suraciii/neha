@@ -197,6 +197,8 @@ pub(crate) struct BoardWrite<'a> {
     pub(crate) state: crate::state::StateRef<'a>,
     pub(crate) groups: &'a crate::commands::GroupLocks,
     pub(crate) runs: &'a crate::runs::RunQueue,
+    /// Admits the write before it reads the revision it changes.
+    pub(crate) plane: &'a crate::commands::plane::CommandPlane,
 }
 
 /// The Run acting on a Board, and who answers for it.
@@ -1519,6 +1521,7 @@ pub(crate) async fn create_from_bot(
         state,
         groups,
         runs,
+        plane,
     } = write;
     let BoardRun { bot, run, acting } = run;
     let gate = runs.gate(bot).await;
@@ -1536,6 +1539,10 @@ pub(crate) async fn create_from_bot(
             return Err(ApiError::conflict("the Run already ended"));
         }
     }
+    // The dispatched action already checked the acting Member; this adds the
+    // Space-wide write freeze before the Task and its Message are recorded.
+    let context = plane.context(Id::new());
+    super::admit_write_gate(&context, acting, true, false).await?;
     let (message, task, initial) = {
         let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
         if !state.groups.contains_key(&group) {
@@ -1630,7 +1637,11 @@ pub(crate) async fn settle_from_bot(
     reason: Option<String>,
 ) -> Result<serde_json::Value, ApiError> {
     let BoardWrite {
-        store, state, runs, ..
+        store,
+        state,
+        runs,
+        plane,
+        ..
     } = write;
     let BoardRun { bot, run, acting } = run;
     let _gate = runs.gate(bot).await;
@@ -1656,6 +1667,10 @@ pub(crate) async fn settle_from_bot(
         }
         task.owner
     };
+    // The dispatched action already checked the acting Member; this adds the
+    // Space-wide write freeze before the Task's state is recorded.
+    let context = plane.context(Id::new());
+    super::admit_write_gate(&context, acting, true, false).await?;
     let result = json!({"task": task_id, "state": target});
     let command = Id::new();
     append(

@@ -50,6 +50,9 @@ async fn serve(
     let mut context = plane.context(action);
     // The handler is called under the lock this tool already holds.
     context.management_held = true;
+    // Every write below passes the same first-layer admission as the command
+    // surface; the dispatched action already checked the acting Member.
+    super::admit_write_gate(&context, log.acting, true, false).await?;
     let outcome = match call {
         SpaceManagementCall::CreateBot(arguments) => {
             super::bots::bot_create(

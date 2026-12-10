@@ -265,6 +265,16 @@ pub(crate) async fn tool(
             .result
             .ok_or_else(|| ApiError::internal("the Standing Work command has no recorded result"));
     }
+    // A write admits before it reads what it will change; the dispatched
+    // action already checked the acting Member. Listing is a read.
+    let context = plane.context(Id::new());
+    super::admit_write_gate(
+        &context,
+        log.acting,
+        !matches!(&call, neha_loop::tools::StandingWorkCall::List),
+        false,
+    )
+    .await?;
     let (bot, conversation, time_zone) = {
         let state = log
             .state

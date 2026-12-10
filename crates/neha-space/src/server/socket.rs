@@ -10,8 +10,7 @@ use axum::response::Response;
 use futures_util::{SinkExt, StreamExt};
 use neha::error::ErrorCode;
 use neha::surface::{
-    ClientFrame, CommandCall, MAX_FRAME_BYTES, PROTOCOL_VERSION, STANDING_WORK_CAPABILITY,
-    SUBSCRIBE_TAIL_CAPABILITY, ServerFrame,
+    ClientFrame, MAX_FRAME_BYTES, PROTOCOL_VERSION, SUBSCRIBE_TAIL_CAPABILITY, ServerFrame,
 };
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
@@ -21,7 +20,7 @@ use crate::commands;
 use crate::identity::Account;
 
 use super::fanout::ConnectionId;
-use super::{AcceptedSocket, ApiError, Authed, SpaceServer};
+use super::{AcceptedSocket, Authed, SpaceServer};
 
 mod subscription;
 
@@ -289,14 +288,26 @@ async fn handle_socket(
     // A User who existed before the initial-Bot offer reaches it here: the
     // first connection after the upgrade is enough. The offer is recorded
     // once per account, so a reconnect or a second device changes nothing.
-    match commands::ensure_primary_bot(&server.command_context(), &account).await {
-        Ok(Some(_)) => {}
-        Ok(None) => {}
+    // The offer is a write, so a frozen Space or a Member who left refuses it
+    // the same way a command is refused; the connection itself stays open.
+    let context = server.command_context();
+    match commands::admit_write_gate(&context, account.id, true, true).await {
+        Ok(()) => match commands::ensure_primary_bot(&context, &account).await {
+            Ok(Some(_)) => {}
+            Ok(None) => {}
+            Err(error) => {
+                tracing::warn!(
+                    target: "neha::ws",
+                    event = "primary_bot.offer_failed",
+                    "the initial Bot offer failed: {error}"
+                );
+            }
+        },
         Err(error) => {
             tracing::warn!(
                 target: "neha::ws",
-                event = "primary_bot.offer_failed",
-                "the initial Bot offer failed: {error}"
+                event = "primary_bot.offer_refused",
+                "the initial Bot offer was not admitted: {error}"
             );
         }
     }
@@ -490,22 +501,7 @@ async fn handle_socket(
                                 break;
                             }
                         }
-                        let required = match &command {
-                            CommandCall::NotificationList | CommandCall::NotificationMute { .. } => {
-                                Some(neha::surface::NOTIFICATION_MUTE_CAPABILITY)
-                            }
-                            CommandCall::PresenceReport { .. } => {
-                                Some(neha::surface::PRESENCE_CAPABILITY)
-                            }
-                            CommandCall::StandingWorkList { .. }
-                            | CommandCall::StandingWorkUpdate(_)
-                            | CommandCall::StandingWorkRemove { .. }
-                            | CommandCall::StandingWorkRun { .. }
-                            | CommandCall::StandingWorkHistory { .. } => {
-                                Some(STANDING_WORK_CAPABILITY)
-                            }
-                            _ => None,
-                        };
+                        let required = commands::spec(&command).capability;
                         if let Some(capability) = required
                             && !capabilities.contains(capability)
                         {
@@ -522,61 +518,7 @@ async fn handle_socket(
                             .await;
                             continue;
                         }
-                        // A recorded command answers from the record; it must not
-                        // hold the Bot's place while it waits for the run's result.
-                        let replayed = match &command {
-                            CommandCall::BotMove { .. } => {
-                                matches!(server.store.command(id).await, Ok(Some(_)))
-                            }
-                            _ => false,
-                        };
-                        // Taking the next place and recording it happen under the
-                        // Bot's admit lock, so concurrent Messages confirm places
-                        // that are unique and in the record's order. Two first
-                        // submissions of one id may both miss the record and take
-                        // the lock; the second then finds the record and waits for
-                        // its result. That tiny race settles on the same answer.
-                        //
-                        // A move takes the same lock for its whole command: its
-                        // check of the Bot's Computer and the event it appends must
-                        // not interleave with another move, or the record would
-                        // hold an event the projection refuses. The Computer the
-                        // command saw before waiting is compared under the lock: a
-                        // move that waited behind another move is refused instead
-                        // of silently becoming a second, different move.
-                        // Global lock order: Bot admit, then Computer
-                        // assignments inside the command.
-                        let admit = match &command {
-                            CommandCall::BotMove { bot, .. } if !replayed => {
-                                let observed = server.state.read().ok().and_then(|state| {
-                                    state.bots.get(bot).map(|bot| bot.computer)
-                                });
-                                let guard = server.runs.admit(*bot).await;
-                                let current = server.state.read().ok().and_then(|state| {
-                                    state.bots.get(bot).map(|bot| bot.computer)
-                                });
-                                if current != observed {
-                                    drop(guard);
-                                    let moved = ApiError::invalid_argument(
-                                        "the Bot moved while the command was waiting; show it and try again",
-                                    );
-                                    let _ = send(
-                                        &out,
-                                        ServerFrame::Error {
-                                            id: Some(id),
-                                            code: moved.code(),
-                                            message: moved.to_string(),
-                                        },
-                                    )
-                                    .await;
-                                    continue;
-                                }
-                                Some(guard)
-                            }
-                            _ => None,
-                        };
                         let context = server.command_context_for_connection(connection.id());
-                        let reset = matches!(command, CommandCall::ComputerReset { .. });
                         let command_span = tracing::info_span!(
                             target: "neha::command",
                             "command",
@@ -589,13 +531,6 @@ async fn handle_socket(
                         let outcome = commands::execute(&context, &account, &session, id, command)
                             .instrument(command_span.clone())
                             .await;
-                        // A Message that arrived during a reset queued a run
-                        // whose pump saw the reset mark and stopped. Wake the
-                        // pumps whether the reset succeeded or failed: the mark
-                        // is gone either way.
-                        if reset {
-                            server.runs.wake_all_deps(&server.run_deps());
-                        }
                         let result = match outcome {
                             Ok(outcome) => {
                                 // The pump is woken before any frame whose failure
@@ -603,7 +538,6 @@ async fn handle_socket(
                                 for bot in outcome.queued {
                                     server.runs.enqueue_deps(&server.run_deps(), bot);
                                 }
-                                drop(admit);
                                 if let Some(seq) = outcome.committed
                                     && send(&out, ServerFrame::Committed { id, seq }).await.is_err()
                                 {

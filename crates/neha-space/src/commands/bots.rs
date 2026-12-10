@@ -733,13 +733,44 @@ pub(super) async fn bot_move(
     bot: Id,
     computer: Id,
 ) -> Result<Outcome, ApiError> {
-    // One assignment runs at a time, so an exclusive Computer cannot take two
-    // Bots through two concurrent moves.
-    let _assignment = context.computer_assignments.lock().await;
     // Authorization runs before any replay: the recorded result names the Bot
     // and both Computers, so an account that does not own them must not read
-    // it. Both checks still hold after the Bot moved, so the owner's retry
-    // reaches its recorded answer below.
+    // it. The Computer the command saw is read here, before it waits for the
+    // Bot's admit lock: a move that waited behind another move is refused
+    // instead of silently becoming a second, different move.
+    let observed = {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let owned = state
+            .owned_bot(bot, account.id)
+            .cloned()
+            .ok_or_else(|| ApiError::not_found("no such Bot"))?;
+        let to_view = state
+            .computers
+            .get(&computer)
+            .cloned()
+            .ok_or_else(|| ApiError::not_found("no such Computer"))?;
+        if to_view.owner != account.id {
+            return Err(ApiError::not_found("no such Computer"));
+        }
+        owned.computer
+    };
+    // A recorded move answers from the record; it must not hold the Bot's
+    // place while it waits for the recorded result.
+    if let Some(record) = existing(context.store, command_id, &fingerprint).await? {
+        return existing_outcome(context.store, command_id, record).await;
+    }
+    // Taking the next place and recording the move happen under the Bot's
+    // admit lock, so its check of the Bot's Computer and the event it appends
+    // cannot interleave with another move, or with the pump starting the next
+    // run. Global lock order: Bot admit, then Computer assignments.
+    let _admit = context.runs.admit(bot).await;
+    // The Computer's sharing and occupancy are read under the assignment lock:
+    // a ComputerUpdate that holds it could otherwise switch this Computer to
+    // Exclusive between the snapshot and the move.
+    let _assignment = context.computer_assignments.lock().await;
     let (bot_view, from_view, to_view) = {
         let state = context
             .state
@@ -749,6 +780,11 @@ pub(super) async fn bot_move(
             .owned_bot(bot, account.id)
             .cloned()
             .ok_or_else(|| ApiError::not_found("no such Bot"))?;
+        if state.bots.get(&bot).map(|bot| bot.computer) != Some(observed) {
+            return Err(ApiError::invalid_argument(
+                "the Bot moved while the command was waiting; show it and try again",
+            ));
+        }
         let from_view = state
             .computers
             .get(&bot_view.computer)
@@ -764,9 +800,6 @@ pub(super) async fn bot_move(
         }
         (bot_view, from_view, to_view)
     };
-    if let Some(record) = existing(context.store, command_id, &fingerprint).await? {
-        return existing_outcome(context.store, command_id, record).await;
-    }
     if bot_view.computer == computer {
         return Err(ApiError::invalid_argument(
             "the Bot already works on that Computer",

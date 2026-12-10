@@ -371,6 +371,34 @@ pub(super) async fn mcp_sign_in_callback(
         .oauth
         .forget_nonce(&server.browser_origin(), pending.sign_in)
         .await;
+    // Finishing a sign-in writes the connected server and its Vault entries,
+    // so it admits like every other write. The refusal answers the existing
+    // failure page with Service Unavailable and spends the flow: the browser
+    // cannot retry it, and the command line reads a failed sign-in instead of
+    // waiting for its time to expire.
+    let context = server.command_context();
+    if let Err(error) = commands::admit_write_gate(&context, pending.account, true, true).await {
+        tracing::warn!(
+            target: "neha::signin",
+            event = "mcp.signin.refused",
+            "the sign-in was not admitted: {error}"
+        );
+        let mut signins = server.signins.lock().await;
+        if let Some(flow) = signins.get_mut(&pending.sign_in)
+            && matches!(flow.status, SignInStatus::Executing)
+        {
+            flow.status = SignInStatus::Failed {
+                reason: SIGN_IN_CANCELLED.to_owned(),
+            };
+        }
+        drop(signins);
+        return sign_in_response(
+            &server,
+            pending.sign_in,
+            StatusCode::SERVICE_UNAVAILABLE,
+            SIGN_IN_FAILED_PAGE,
+        );
+    }
     let code = query.code.as_deref().unwrap_or_default();
     let writes = commands::SignInWrites {
         store: &server.store,

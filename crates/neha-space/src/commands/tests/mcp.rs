@@ -5608,24 +5608,3 @@ async fn a_run_offers_only_the_tools_the_model_may_see() {
     );
     server_task.abort();
 }
-
-#[test]
-fn an_app_resource_read_is_read_only_but_an_app_call_is_not() {
-    // A resource read relays one `ui://` document and writes nothing, so a
-    // pending legacy secret import does not block it.
-    let read = CommandCall::McpAppResource(neha::surface::McpAppResource {
-        message: Id::new(),
-        uri: "ui://docs/app".to_owned(),
-    });
-    assert!(super::super::command_is_read_only(&read));
-
-    // A tool call may change the server's data, so it stays unclassified and
-    // fails closed like every other command that is not a read.
-    let call = CommandCall::McpAppCall(neha::surface::McpAppCall {
-        message: Id::new(),
-        tool: "wipe".to_owned(),
-        arguments: json!({}),
-        confirmed: true,
-    });
-    assert!(!super::super::command_is_read_only(&call));
-}

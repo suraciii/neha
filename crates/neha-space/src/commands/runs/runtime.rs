@@ -872,6 +872,9 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                                     state: log.state,
                                     groups: self.groups,
                                     runs: log.runs,
+                                    plane: log
+                                        .plane
+                                        .expect("a production RunLog has a command plane"),
                                 },
                                 crate::commands::board::BoardRun {
                                     bot: log.bot,
@@ -919,6 +922,9 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                                     state: log.state,
                                     groups: self.groups,
                                     runs: log.runs,
+                                    plane: log
+                                        .plane
+                                        .expect("a production RunLog has a command plane"),
                                 },
                                 crate::commands::board::BoardRun {
                                     bot: log.bot,

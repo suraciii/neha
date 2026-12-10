@@ -305,6 +305,12 @@ pub(super) async fn computer_pair(
             )
         })?;
 
+    // Pairing writes a Computer and its credential, so it crosses the same
+    // write gate as the command surface: a pending legacy import or an
+    // inactive owner refuses the ticket before anything is recorded.
+    let context = server.command_context();
+    crate::commands::admit_write_gate(&context, owner, true, true).await?;
+
     // The credential is recorded before the Computer, so a machine never gets
     // a working token for a Computer the record refuses. A failed append rolls
     // the token back before the answer.

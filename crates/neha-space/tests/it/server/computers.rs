@@ -1380,6 +1380,51 @@ async fn concurrent_moves_of_one_bot_record_one_event() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_replayed_move_does_not_wait_for_the_bots_admit_lock() {
+    let (_dir, running, invite) = running().await;
+    let mut socket = admin_socket(&running, &invite).await;
+    let (first, _first_machine) =
+        paired_computer_with_token(&mut socket, &running, &machine_token_n(40)).await;
+    let (second, _second_machine) =
+        paired_computer_with_token(&mut socket, &running, &machine_token_n(41)).await;
+    let created = command(&mut socket, Id::new(), add_bot("Scout", Some(first))).await;
+    let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
+    let move_id = Id::new();
+    let moved = command(
+        &mut socket,
+        move_id,
+        CommandCall::BotMove {
+            bot,
+            computer: second,
+        },
+    )
+    .await;
+
+    // A live move (or the pump starting a Run) holds the Bot's admit lock. A
+    // replay answers from the record and must not take that place, or a lost
+    // answer behind a slow command would wait for work it has already done.
+    let held = running.test_fields().runs.admit(bot).await;
+    let replay = tokio::time::timeout(
+        Duration::from_secs(2),
+        command(
+            &mut socket,
+            move_id,
+            CommandCall::BotMove {
+                bot,
+                computer: second,
+            },
+        ),
+    )
+    .await
+    .expect("a replay answers without the admit lock");
+    assert_eq!(replay, moved);
+    drop(held);
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_run_and_a_move_agree_on_the_records_order() {
     let (_dir, running, invite) = running().await;
     let mut socket = admin_socket(&running, &invite).await;

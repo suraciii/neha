@@ -998,6 +998,7 @@ impl SpaceServer {
                 browser_host,
                 public_url,
             }),
+            run_wake: std::sync::OnceLock::new(),
             storage,
             model,
             stopping,

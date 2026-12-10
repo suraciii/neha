@@ -1272,7 +1272,11 @@ impl WorkerRuntime {
     /// Clears a Worker's Workspace and waits until the Supervisor reports it
     /// complete. The Docker Supervisor answers synchronously; Kubernetes
     /// accepts the request and completes a cleanup Job in the background.
-    pub async fn reset(&self, computer: Id) -> Result<(), ResetError> {
+    pub async fn reset(
+        &self,
+        computer: Id,
+        tracker_registered: Arc<std::sync::atomic::AtomicBool>,
+    ) -> Result<(), ResetError> {
         let before = match self.client.reset_status(computer).await {
             Ok(status) => status.generation,
             Err(_) => {
@@ -1293,9 +1297,35 @@ impl WorkerRuntime {
             saw_running: false,
             foreground: true,
         };
-        if let Ok(mut resets) = self.resets.lock() {
+        {
+            let mut resets = self.resets.lock().map_err(|_| {
+                ResetError::Definitive("the reset registry is unavailable; reset again".to_owned())
+            })?;
             resets.insert(op_id, tracking.clone());
         }
+        // From here a cancelled caller owns recovery, not cleanup: the outer
+        // guard must not release a mark whose Supervisor request may still run.
+        tracker_registered.store(true, std::sync::atomic::Ordering::SeqCst);
+        // A cancelled caller must not leave a foreground operation the manager
+        // filters out: hand it to recovery when this future is dropped before
+        // the result is known.
+        struct HandoffOnCancel<'a> {
+            runtime: &'a WorkerRuntime,
+            op_id: Id,
+            settled: bool,
+        }
+        impl Drop for HandoffOnCancel<'_> {
+            fn drop(&mut self) {
+                if !self.settled {
+                    self.runtime.handoff_reset(self.op_id);
+                }
+            }
+        }
+        let mut handoff = HandoffOnCancel {
+            runtime: self,
+            op_id,
+            settled: false,
+        };
         let result = match self.client.post_reset(computer, self.epoch()).await {
             ResetPostOutcome::Accepted(target) => {
                 tracking.target = Some(target);
@@ -1308,6 +1338,7 @@ impl WorkerRuntime {
             )),
         };
         self.save_reset_tracking(&tracking);
+        handoff.settled = true;
         if matches!(&result, Err(error) if error.is_unknown()) {
             self.handoff_reset(op_id);
         } else {
@@ -3203,7 +3234,7 @@ mod tests {
         // background reconciliation; it releases the lifecycle lock with the
         // mark still in place.
         let error = runtime
-            .reset(computer)
+            .reset(computer, Arc::new(std::sync::atomic::AtomicBool::new(true)))
             .await
             .expect_err("the lost reset answer is unknown");
         assert!(error.is_unknown(), "{error:?}");
@@ -4189,6 +4220,61 @@ mod tests {
             ResetPoll::Failed(ResetError::Definitive(message))
                 if message.contains("lost the reset")
         ));
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_supervisor_reset_hands_tracking_to_recovery() {
+        let computer = Id::new();
+        let hold = Arc::new(tokio::sync::Notify::new());
+        let held = Arc::clone(&hold);
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let posted = Arc::clone(&entered);
+        let app = Router::new().route(
+            "/v1/workers/{computer}/reset",
+            get(|| async { Json(json!({"state": "none", "generation": 1})) }).post(move || {
+                let held = Arc::clone(&held);
+                let posted = Arc::clone(&posted);
+                async move {
+                    posted.notify_one();
+                    held.notified().await;
+                    (
+                        axum::http::StatusCode::ACCEPTED,
+                        Json(json!({"generation": 2})),
+                    )
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(axum::serve(listener, app).into_future());
+        let config = WorkerConfig::for_test(
+            format!("http://{address}"),
+            "secret",
+            false,
+            Duration::from_secs(1),
+        );
+        let runtime = Arc::new(WorkerRuntime::new(config).unwrap());
+        let registered = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let task = {
+            let runtime = Arc::clone(&runtime);
+            let registered = Arc::clone(&registered);
+            tokio::spawn(async move { runtime.reset(computer, registered).await })
+        };
+        entered.notified().await;
+        assert!(
+            registered.load(std::sync::atomic::Ordering::SeqCst),
+            "the Supervisor tracker is registered before the posted request"
+        );
+
+        task.abort();
+        let _ = task.await;
+        let resets = runtime.resets.lock().unwrap();
+        assert!(
+            resets
+                .values()
+                .any(|tracking| tracking.computer == computer && !tracking.foreground),
+            "a cancelled Supervisor reset is handed to the worker manager"
+        );
     }
 
     #[tokio::test]

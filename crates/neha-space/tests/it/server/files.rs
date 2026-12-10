@@ -407,6 +407,21 @@ async fn a_browser_uploads_with_its_session_cookie() {
 
     let foreign = upload("http://evil.example".to_owned()).await;
     assert_eq!(foreign.status(), reqwest::StatusCode::FORBIDDEN);
+
+    // A pending legacy import freezes the write; a File already recorded
+    // still downloads, because reads stay available.
+    running.test_fields().secrets.mark_legacy_import_pending();
+    let frozen = upload(page.clone()).await;
+    assert_eq!(frozen.status(), reqwest::StatusCode::SERVICE_UNAVAILABLE);
+    let still = reqwest::Client::new()
+        .get(format!("{page}/api/files/{id}"))
+        .header("cookie", cookie.clone())
+        .header("origin", page.clone())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(still.status(), reqwest::StatusCode::OK);
+    assert_eq!(still.bytes().await.unwrap().as_ref(), b"read me");
     running.shutdown().await;
 }
 
@@ -951,6 +966,26 @@ async fn a_bot_run_token_only_reaches_its_own_chat() {
             .unwrap();
         assert_eq!(response.status(), reqwest::StatusCode::UNAUTHORIZED);
     }
+
+    // A pending legacy import freezes the Bot's writes, while a download the
+    // record already holds stays available.
+    running.test_fields().secrets.mark_legacy_import_pending();
+    let frozen = client
+        .post(format!("{}/api/bot/messages", running.url()))
+        .bearer_auth(&bot_token)
+        .json(&serde_json::json!({"chat": chat, "file": file}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(frozen.status(), reqwest::StatusCode::SERVICE_UNAVAILABLE);
+    let read = client
+        .get(format!("{}/api/bot/files/{file}", running.url()))
+        .bearer_auth(&bot_token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(read.status(), reqwest::StatusCode::OK);
+
     socket.close(None).await.unwrap();
     running.shutdown().await;
 }

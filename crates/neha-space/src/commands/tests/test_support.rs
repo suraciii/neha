@@ -528,3 +528,118 @@ pub(super) fn vault_recorder<'a>(
         tainted: false,
     }
 }
+
+/// A Session authority that proves no delegated Membership.
+///
+/// The local fixture has no Control Plane subject, so the real check resolves
+/// none and refuses the caller. Tests use this authority to exercise that
+/// refusal without a hosting deployment.
+pub(super) struct InactiveMemberAuthority;
+
+impl crate::server::SessionAuthority for InactiveMemberAuthority {
+    fn session_cookie_name(&self, _space_id: &str) -> String {
+        "neha_inactive_session".to_owned()
+    }
+
+    fn resolve_token<'a>(
+        &'a self,
+        _space_id: &'a str,
+        _token: &'a str,
+    ) -> crate::server::BoxFuture<'a, Result<Option<crate::server::DelegatedIdentity>, String>>
+    {
+        Box::pin(async { Ok(None) })
+    }
+
+    fn exchange_handoff<'a>(
+        &'a self,
+        _space_id: &'a str,
+        _code: &'a str,
+    ) -> crate::server::BoxFuture<'a, Result<Option<crate::server::DelegatedSignIn>, String>> {
+        Box::pin(async { Ok(None) })
+    }
+
+    fn live_sessions<'a>(
+        &'a self,
+        _space_id: &'a str,
+        _subject: &'a str,
+    ) -> crate::server::BoxFuture<'a, Result<Vec<Id>, String>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    fn all_live_sessions<'a>(
+        &'a self,
+        _space_id: &'a str,
+    ) -> crate::server::BoxFuture<'a, Result<Vec<Id>, String>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    fn space_session_active<'a>(
+        &'a self,
+        _space_id: &'a str,
+        _subject: &'a str,
+        _host_session_id: Id,
+        _source: crate::server::DelegatedCredentialSource,
+    ) -> crate::server::BoxFuture<'a, Result<bool, String>> {
+        Box::pin(async { Ok(false) })
+    }
+
+    fn member_active<'a>(
+        &'a self,
+        _space_id: &'a str,
+        _subject: &'a str,
+    ) -> crate::server::BoxFuture<'a, Result<bool, String>> {
+        Box::pin(async { Ok(false) })
+    }
+
+    fn touch_session<'a>(
+        &'a self,
+        _session: Id,
+    ) -> crate::server::BoxFuture<'a, Result<(), String>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn root_origin<'a>(
+        &'a self,
+        _space_id: &'a str,
+    ) -> crate::server::BoxFuture<'a, Result<Option<String>, String>> {
+        Box::pin(async { Ok(None) })
+    }
+
+    fn space_name<'a>(
+        &'a self,
+        _space_id: &'a str,
+    ) -> crate::server::BoxFuture<'a, Result<Option<String>, String>> {
+        Box::pin(async { Ok(None) })
+    }
+
+    fn revoke_session<'a>(
+        &'a self,
+        _session: Id,
+    ) -> crate::server::BoxFuture<'a, Result<(), String>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn revoke_space_session<'a>(
+        &'a self,
+        _space_id: &'a str,
+        _host_session_id: Id,
+    ) -> crate::server::BoxFuture<'a, Result<(), String>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn revoke_all<'a>(
+        &'a self,
+        _subject: &'a str,
+        _caller: Id,
+    ) -> crate::server::BoxFuture<'a, Result<Option<Vec<Id>>, String>> {
+        Box::pin(async { Ok(None) })
+    }
+}
+
+/// Returns a context whose authority refuses the acting Member.
+pub(super) fn inactive_member_context<'a>(space: &'a TestSpace) -> CommandContext<'a> {
+    CommandContext {
+        authority: &InactiveMemberAuthority,
+        ..space.context()
+    }
+}

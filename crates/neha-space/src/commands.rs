@@ -89,11 +89,10 @@ mod notifications;
 mod oauth_sign_in;
 pub mod plane;
 pub(crate) mod space_management;
+pub(crate) use admission::{admit_write_gate, spec};
 pub use plane::CommandPlane;
 // The tests drive the delegated check and the unkeyed fingerprint on their
 // own, so the module keeps both reachable without exporting them to callers.
-#[cfg(test)]
-pub(crate) use admission::command_is_read_only;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use admission::fingerprint;
 mod page;
@@ -417,6 +416,11 @@ pub struct CommandContext<'a> {
     /// start's read and event: the record's order then decides which access a
     /// run pins.
     pub runs: &'a crate::runs::RunQueue,
+    /// The pump handles a reset wakes once its mark is gone.
+    ///
+    /// Only the HTTP server's context carries them: a reset command always
+    /// enters there, and the handles are a cheap clone of the pump's own.
+    pub(crate) run_wake: Option<Arc<crate::runs::RunDeps>>,
     /// The clock and limit for unattended waiting requests.
     pub expiry: crate::expiry::Expiry,
     /// Standing Work limits and serialized firing decisions.

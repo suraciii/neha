@@ -319,6 +319,14 @@ impl RunLog<'_> {
         to: Id,
         text: String,
     ) -> Result<Value, LoopError> {
+        // A Handoff writes a Message, so it admits like every other write.
+        // The dispatched action already checked the acting Member.
+        if let Some(plane) = self.plane {
+            let context = plane.context(Id::new());
+            crate::commands::admit_write_gate(&context, self.acting, true, false)
+                .await
+                .map_err(|error| LoopError::Record(error.to_string()))?;
+        }
         let runtime = self
             .deps
             .as_ref()
@@ -458,6 +466,17 @@ impl RunLog<'_> {
     /// Writes the notes one silent turn found, in the scope the conversation
     /// decides, and merges the notes each one replaces.
     pub(crate) async fn write_flushed_notes(&self, notes: Vec<FlushedNote>) {
+        if let Some(plane) = self.plane {
+            let context = plane.context(Id::new());
+            if crate::commands::admit_write_gate(&context, self.acting, true, true)
+                .await
+                .is_err()
+            {
+                // A frozen Space or an inactive member must not get silent
+                // compaction notes; the compaction itself may still finish.
+                return;
+            }
+        }
         for note in notes {
             let _write = self.approvals.lock().await;
             let write = {
@@ -1660,7 +1679,9 @@ impl Recorder for RunRecorder<'_> {
         // A Canvas call reads or writes the Group's shared document, which the
         // record already holds; it never plans a memory write.
         if matches!(request, MemoryCall::CanvasRead | MemoryCall::CanvasEdit(_)) {
-            return crate::runs::canvas::answer(&self.log, step, call, request).await;
+            let admission = self.log.plane.map(|plane| plane.context(Id::new()));
+            return crate::runs::canvas::answer(&self.log, admission.as_ref(), step, call, request)
+                .await;
         }
         // The history and Group tools read the record instead of writing
         // memory, and their answer needs the record reader, not the write
@@ -1682,16 +1703,31 @@ impl Recorder for RunRecorder<'_> {
             }
             return self.history(step, call, request).await;
         }
+        // A call the record already answered does not run again: a replay
+        // returns the exact text the Model read the first time, even while a
+        // freeze would refuse a fresh write.
+        if let Some(answer) = self.recorded_answer(step, call)? {
+            return Ok(ToolOutput::full(answer));
+        }
+        // A fresh memory write appends the Bot's own record entry, so it
+        // crosses the same write gate as any other Space mutation. `list` is a
+        // read and does not. This path does not pass `action_started`, so the
+        // gate owns the member check too.
+        if matches!(
+            request,
+            MemoryCall::Remember { .. } | MemoryCall::Forget { .. }
+        ) && let Some(plane) = self.log.plane
+        {
+            let context = plane.context(Id::new());
+            crate::commands::admit_write_gate(&context, self.log.acting, true, true)
+                .await
+                .map_err(|error| LoopError::Record(error.to_string()))?;
+        }
         // The plan, the write, and its answer hold the Space's write lock, the
         // same one the command surface takes for a memory removal. Two calls
         // that plan from one projection must not both write: the record would
         // hold an event the projection refuses.
         let _write = self.log.approvals.lock().await;
-        // A call the record already answered does not run again: a replay
-        // returns the exact text the Model read the first time.
-        if let Some(answer) = self.recorded_answer(step, call)? {
-            return Ok(ToolOutput::full(answer));
-        }
         let plan = {
             let state = self
                 .log
