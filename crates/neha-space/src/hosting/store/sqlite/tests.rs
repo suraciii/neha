@@ -1565,14 +1565,14 @@ async fn local_accounts_use_ascii_case_folded_usernames_and_nullable_email() {
             store
                 .create_local_account(invalid, "Invalid", "hash", false, 1)
                 .await,
-            Err(HostError::Invalid(_))
+            Err(HostError::InvalidUsername(_))
         ));
     }
     assert!(matches!(
         store
             .create_local_account(&"x".repeat(65), "Invalid", "hash", false, 1)
             .await,
-        Err(HostError::Invalid(_))
+        Err(HostError::InvalidUsername(_))
     ));
 
     let emailed = store
@@ -2097,5 +2097,45 @@ async fn v12_host_db_without_directory_watermark_and_subject_columns_upgrades_id
             .await
             .unwrap(),
         Some(owner_id)
+    );
+}
+
+#[tokio::test]
+async fn an_offline_recovery_refuses_a_newer_host_schema_without_writing() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let host = directory.path().join("host");
+    std::fs::create_dir_all(&host).expect("a host directory");
+    let database = host.join("host.db");
+    let options = sqlx::sqlite::SqliteConnectOptions::new()
+        .filename(&database)
+        .create_if_missing(true);
+    let pool = sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(options)
+        .await
+        .expect("a newer database");
+    sqlx::query("CREATE TABLE accounts (id TEXT PRIMARY KEY)")
+        .execute(&pool)
+        .await
+        .expect("an accounts table");
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "PRAGMA user_version = {}",
+        SCHEMA_VERSION + 1
+    )))
+    .execute(&pool)
+    .await
+    .expect("a newer schema version");
+    pool.close().await;
+    let before = std::fs::read(&database).expect("the database bytes");
+
+    let refused = crate::hosting::store::HostStore::open_offline(directory.path()).await;
+    assert!(matches!(
+        refused,
+        Err(HostError::Invalid(message)) if message.contains("newer than this build")
+    ));
+    assert_eq!(
+        std::fs::read(&database).expect("the database bytes"),
+        before,
+        "a refused recovery never writes the database"
     );
 }

@@ -167,10 +167,10 @@ export function renderApp(): View {
   vi.spyOn(api, "changePassword").mockImplementation(async (current, next) => {
     if (space.refuse.password_change) throw space.refuse.password_change;
     if (current !== "correct horse battery") {
-      throw new ProtocolError("invalid_argument", "the current password is not correct");
+      throw new ProtocolError("invalid_current_password", "the current password is not correct");
     }
     if (next.trim().length < 8) {
-      throw new ProtocolError("invalid_argument", "the new password is too short");
+      throw new ProtocolError("password_too_short", "the new password is too short");
     }
     space.passwordChanges.push({ current, next });
     space.sessions = space.sessions.filter((known) => known.id === space.sessionId);

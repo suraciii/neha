@@ -8,6 +8,27 @@
 import { ApiError, ProtocolError } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
 
+/**
+ * Names a credential or sign-up field failure the Control Plane reports with
+ * its own code, so the entry forms and the Account page share one sentence.
+ */
+export function credentialFieldMessage(code: string): string | null {
+  switch (code) {
+    case "password_too_short":
+      return t("error.password");
+    case "invalid_current_password":
+      return t("error.currentPassword");
+    case "invalid_email":
+      return t("error.email");
+    case "invalid_username":
+      return t("error.username");
+    case "invalid_display_name":
+      return t("error.displayName");
+    default:
+      return null;
+  }
+}
+
 function providerFailureCode(reason: unknown): string | null {
   if (reason === null || typeof reason !== "object" || !("code" in reason)) return null;
   const code = (reason as { code?: unknown }).code;
@@ -42,6 +63,8 @@ export function messageFor(reason: unknown): string {
     return t(key, params);
   }
   if (reason instanceof ProtocolError) {
+    const field = credentialFieldMessage(reason.code);
+    if (field !== null) return field;
     if (reason.code === "unauthorized") return t("error.session");
     if (reason.code === "forbidden") return t("error.permission");
     if (reason.code === "not_found") return t("error.record");
@@ -58,14 +81,13 @@ export function messageFor(reason: unknown): string {
     return t("error.generic");
   }
   if (reason instanceof ApiError) {
+    const field = credentialFieldMessage(reason.code);
+    if (field !== null) return field;
     if (reason.code === "unauthorized") return t("error.session");
     if (reason.code === "forbidden") return t("error.permission");
     if (reason.code === "not_found") return t("error.record");
     if (reason.code === "rate_limited") return t("error.rate");
     if (reason.code === "quota") return t("error.quota");
-    if (reason.code === "invalid_argument" && /password/i.test(reason.message)) {
-      return t("error.password");
-    }
     if (reason.code === "invalid_argument") return t("error.invalid");
     return t("error.generic");
   }

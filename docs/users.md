@@ -121,7 +121,7 @@ To sign in, type your username in a Local Deployment or email in a Hosted Deploy
 
 A client that signed in with your password first is its own session, so removing the passkey leaves it signed in. Sign out everywhere ends it. If someone signed in with this passkey before your Space started recording which passkey each session used, removing it leaves that session signed in. Use Sign out everywhere to end it.
 
-Your password still works if the passkey is lost. If the same device also held your Authenticator code, an Admin has to reset that, so keep the code somewhere else.
+Your password still works if the passkey is lost. If the same device also held your Authenticator code, an Operator has to reset that, so keep the code somewhere else.
 
 ## Sessions and passwords
 
@@ -136,6 +136,17 @@ To change your password, enter the current password and the new one twice. The C
 From a terminal, `neha session list` shows the same list, `neha session revoke <session>` ends one, `neha logout` signs this client out, `neha logout --all` signs out everywhere, and `neha password` changes the password without echoing it.
 
 A terminal whose session ended says so and asks you to run `neha login`, instead of reporting the Space as unreachable.
+
+If nobody can sign in to reset a lost password or Authenticator, recover the Account on the machine that holds the deployment data. Stop the deployment first, then run one of these commands:
+
+```bash
+neha deployment reset-password --account <username-or-email> --data <data-directory>
+neha deployment reset-authenticator --account <username-or-email> --data <data-directory>
+```
+
+`reset-password` reads the new password twice without echo. In a script, pass `--password-stdin` and write the password to standard input; the password is never accepted as a command-line argument. Leave out `--data` when `NEHA_HOME` names the data directory, and set `NEHA_DATABASE_URL` instead for a PostgreSQL deployment.
+
+Both commands end every session, Space sign-in, and pending handoff of that Account in the same transaction. On SQLite they refuse to run while a Space of the deployment is open. On PostgreSQL they take effect after the service restarts or its active WebSocket sessions close. Start the deployment again after the command finishes, or wait for a running PostgreSQL service to close its sessions, and sign in with the new credential.
 
 ## Sign in with an Authenticator
 
@@ -152,5 +163,4 @@ From a terminal, `neha authenticator setup` prints the key, `neha authenticator 
 ## What this does not do yet
 
 - Sharing a Page with a Group.
-- Recovering an account whose Authenticator is lost when no other Admin can reset it.
 - Deleting the Space.

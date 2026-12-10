@@ -453,6 +453,22 @@ describe("Settings Account", () => {
     expect(field<HTMLInputElement>(view, "new_password").value).toBe("a much better password");
   });
 
+  it("names a wrong current password instead of a short new one", async () => {
+    const view = await openAccount();
+    space.refuse.password_change = new ProtocolError(
+      "invalid_current_password",
+      "the current password is not correct",
+    );
+
+    changePassword(view, "wrong password", "a much better password");
+    await waitFor(() =>
+      expect(element(view, '[role="alert"]').textContent).toBe(
+        "The current password is not correct.",
+      ),
+    );
+    expect(space.passwordChanges).toHaveLength(0);
+  });
+
   it("changes the password, clears the form, and says what happened", async () => {
     const view = await openAccount();
 

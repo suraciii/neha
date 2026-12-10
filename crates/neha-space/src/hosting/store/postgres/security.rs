@@ -828,6 +828,8 @@ async fn insert_passkey_session(
 
 #[cfg(test)]
 mod tests {
+    use neha::id::Id;
+
     use super::HostError;
 
     #[tokio::test]
@@ -906,6 +908,108 @@ mod tests {
                 .await,
             Err(HostError::AccountDisabled)
         ));
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn postgres_offline_recovery_clears_sessions_and_handoffs() {
+        let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
+            return;
+        };
+        let (pool, _schema) = crate::postgres::test_pool(&url)
+            .await
+            .expect("a PostgreSQL fixture");
+        let store = crate::hosting::HostStore::open_postgres((*pool).clone())
+            .await
+            .expect("the PostgreSQL Host store");
+        let account = store
+            .create_local_account("ada", "Ada", "old-hash", true, 1)
+            .await
+            .expect("the Account");
+        let session = store
+            .create_session(account.id, "cli", "Terminal", &[7; 32])
+            .await
+            .expect("the Session");
+        let space = store
+            .insert_space(Id::new(), "home", "Home", account.id)
+            .await
+            .expect("the Space");
+        store
+            .activate_space(space.id)
+            .await
+            .expect("the active Space");
+        store
+            .ensure_space_member(space.id, account.id, "owner")
+            .await
+            .expect("the Owner Membership");
+        let now = neha::time::Timestamp::now().as_microseconds();
+        store
+            .create_handoff(&[8; 32], space.id, account.id, session.id, now + 60_000_000)
+            .await
+            .expect("the handoff");
+        store
+            .put_authenticator(account.id, b"sealed-seed", now)
+            .await
+            .expect("the Authenticator");
+
+        let recovered = store
+            .recover_password_offline(account.id, "new-hash")
+            .await
+            .expect("the password recovery")
+            .expect("a known Account");
+        assert_eq!(recovered.revoked.sessions, vec![session.id]);
+        assert!(!recovered.removed_authenticator);
+        assert_eq!(recovered.revoked_handoffs, 1);
+        assert_eq!(
+            store
+                .account_password_hash(account.id)
+                .await
+                .expect("the stored hash")
+                .as_deref(),
+            Some("new-hash")
+        );
+        assert!(
+            store
+                .authenticator(account.id)
+                .await
+                .expect("the Authenticator")
+                .is_some()
+        );
+        assert!(
+            store
+                .sessions_for(account.id)
+                .await
+                .expect("the Sessions")
+                .is_empty()
+        );
+        assert!(
+            store
+                .consume_handoff(&[8; 32], space.id)
+                .await
+                .expect("the handoff read")
+                .is_none()
+        );
+
+        let recovered = store
+            .recover_authenticator_offline(account.id)
+            .await
+            .expect("the Authenticator recovery")
+            .expect("a known Account");
+        assert!(recovered.removed_authenticator);
+        assert!(
+            store
+                .authenticator(account.id)
+                .await
+                .expect("the Authenticator")
+                .is_none()
+        );
+        assert!(
+            store
+                .recover_authenticator_offline(Id::new())
+                .await
+                .expect("a missing Account")
+                .is_none()
+        );
         pool.close().await;
     }
 }

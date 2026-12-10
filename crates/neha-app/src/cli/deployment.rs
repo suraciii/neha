@@ -16,7 +16,7 @@
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions, Permissions};
-use std::io::{Read as _, Write as _};
+use std::io::{IsTerminal as _, Read as _, Write as _};
 use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail, ensure};
@@ -59,6 +59,31 @@ pub(super) enum DeploymentCommand {
         /// Keep a non-empty target as <data>.before-restore-<UTC timestamp>.
         #[arg(long)]
         force: bool,
+    },
+    /// Reset a locked-out Account's password while the deployment is stopped.
+    ///
+    /// Reads the new password from the terminal without echo, or from standard
+    /// input with --password-stdin. The password is never accepted on the
+    /// command line.
+    ResetPassword {
+        /// The Account's username or email address.
+        #[arg(long)]
+        account: String,
+        /// The Hosting root that contains host/host.db; defaults to NEHA_HOME.
+        #[arg(long, env = "NEHA_HOME")]
+        data: Option<PathBuf>,
+        /// Read the new password from standard input instead of a terminal prompt.
+        #[arg(long)]
+        password_stdin: bool,
+    },
+    /// Remove a locked-out Account's Authenticator while the deployment is stopped.
+    ResetAuthenticator {
+        /// The Account's username or email address.
+        #[arg(long)]
+        account: String,
+        /// The Hosting root that contains host/host.db; defaults to NEHA_HOME.
+        #[arg(long, env = "NEHA_HOME")]
+        data: Option<PathBuf>,
     },
 }
 
@@ -139,7 +164,184 @@ pub(super) async fn run(command: DeploymentCommand) -> Result<()> {
         } => backup(&data, &to, allow_running),
         DeploymentCommand::Verify { from } => verify(&from),
         DeploymentCommand::Restore { from, data, force } => restore(&from, &data, force).await,
+        DeploymentCommand::ResetPassword {
+            account,
+            data,
+            password_stdin,
+        } => reset_password(&account, data.as_deref(), password_stdin).await,
+        DeploymentCommand::ResetAuthenticator { account, data } => {
+            reset_authenticator(&account, data.as_deref()).await
+        }
     }
+}
+
+/// Resets a locked-out Account's password on a stopped SQLite deployment or a
+/// PostgreSQL deployment named by `NEHA_DATABASE_URL`.
+async fn reset_password(account: &str, data: Option<&Path>, password_stdin: bool) -> Result<()> {
+    let password = read_new_password(password_stdin)?;
+    let database_url = postgres_url()?;
+    #[cfg(feature = "postgres")]
+    if let Some(url) = database_url.as_deref() {
+        return reset_password_in_postgres(url, account, &password).await;
+    }
+    #[cfg(not(feature = "postgres"))]
+    let _ = database_url;
+    let root = offline_root(data)?;
+    ensure_stopped(&root)?;
+    let recovered = neha_space::hosting::recover_password(&root, account, &password)
+        .await
+        .context("the password could not be reset")?;
+    print_password_recovery(&recovered, false);
+    Ok(())
+}
+
+/// Removes a locked-out Account's Authenticator on a stopped deployment.
+async fn reset_authenticator(account: &str, data: Option<&Path>) -> Result<()> {
+    let database_url = postgres_url()?;
+    #[cfg(feature = "postgres")]
+    if let Some(url) = database_url.as_deref() {
+        return reset_authenticator_in_postgres(url, account).await;
+    }
+    #[cfg(not(feature = "postgres"))]
+    let _ = database_url;
+    let root = offline_root(data)?;
+    ensure_stopped(&root)?;
+    let recovered = neha_space::hosting::recover_authenticator(&root, account)
+        .await
+        .context("the Authenticator could not be removed")?;
+    print_authenticator_recovery(&recovered, false);
+    Ok(())
+}
+
+#[cfg(feature = "postgres")]
+async fn reset_password_in_postgres(url: &str, account: &str, password: &str) -> Result<()> {
+    let recovered = neha_space::hosting::recover_password_postgres(url, account, password)
+        .await
+        .context("the password could not be reset")?;
+    print_password_recovery(&recovered, true);
+    Ok(())
+}
+
+#[cfg(feature = "postgres")]
+async fn reset_authenticator_in_postgres(url: &str, account: &str) -> Result<()> {
+    let recovered = neha_space::hosting::recover_authenticator_postgres(url, account)
+        .await
+        .context("the Authenticator could not be removed")?;
+    print_authenticator_recovery(&recovered, true);
+    Ok(())
+}
+
+/// Returns the PostgreSQL URL when this command targets a Cluster deployment.
+fn postgres_url() -> Result<Option<String>> {
+    let Ok(value) = std::env::var("NEHA_DATABASE_URL") else {
+        return Ok(None);
+    };
+    let value = value.trim();
+    if value.is_empty() || value == "sqlite://" || value.starts_with("sqlite:") {
+        return Ok(None);
+    }
+    if !(value.starts_with("postgres://") || value.starts_with("postgresql://")) {
+        bail!("NEHA_DATABASE_URL must be a postgres:// or postgresql:// URL");
+    }
+    #[cfg(not(feature = "postgres"))]
+    bail!("this build does not support PostgreSQL; use a server build for a Cluster deployment");
+    #[cfg(feature = "postgres")]
+    Ok(Some(value.to_owned()))
+}
+
+/// Returns the SQLite Hosting root this recovery command operates on.
+fn offline_root(data: Option<&Path>) -> Result<PathBuf> {
+    match data {
+        Some(data) => Ok(absolute_normalized(data)?),
+        None => bail!("pass --data <path> or set NEHA_HOME to the deployment's data directory"),
+    }
+}
+
+/// Reads the new password without echoing it.
+///
+/// A terminal asks twice; standard input is read once with
+/// `--password-stdin`. Neither path accepts the password as an argument, where
+/// it would be visible in the process list and shell history.
+fn read_new_password(password_stdin: bool) -> Result<String> {
+    let password = if password_stdin {
+        read_password_stdin()?
+    } else if std::io::stdin().is_terminal() {
+        let first =
+            rpassword::prompt_password("New password: ").context("cannot read the new password")?;
+        let second = rpassword::prompt_password("Repeat the new password: ")
+            .context("cannot read the new password")?;
+        ensure!(first == second, "the passwords do not match");
+        first
+    } else {
+        bail!(
+            "standard input is not a terminal; pass --password-stdin with the new password on stdin"
+        );
+    };
+    ensure!(
+        password.len() >= neha_space::identity::MIN_PASSWORD_BYTES,
+        "a password is at least 8 characters"
+    );
+    Ok(password)
+}
+
+fn read_password_stdin() -> Result<String> {
+    let mut password = String::new();
+    std::io::stdin()
+        .read_to_string(&mut password)
+        .context("cannot read the new password from standard input")?;
+    let password = password
+        .strip_suffix("\r\n")
+        .or_else(|| password.strip_suffix('\n'))
+        .unwrap_or(&password)
+        .to_owned();
+    ensure!(
+        !password.is_empty(),
+        "standard input carried no new password"
+    );
+    Ok(password)
+}
+
+fn print_password_recovery(recovered: &neha_space::hosting::RecoveredAccount, postgres: bool) {
+    print_recovery_account("Reset the password for", recovered);
+    println!("Every existing Session, Space credential, and sign-in handoff was revoked.");
+    if postgres {
+        println!(
+            "Restart the service, or wait for its active WebSocket sessions to close, before signing in."
+        );
+    } else {
+        println!("Start the deployment again and sign in with the new password.");
+    }
+}
+
+fn print_authenticator_recovery(recovered: &neha_space::hosting::RecoveredAccount, postgres: bool) {
+    print_recovery_account("Removed the Authenticator for", recovered);
+    if !recovered.recovery.removed_authenticator {
+        println!("That Account had no Authenticator to remove.");
+    }
+    println!("Every existing Session, Space credential, and sign-in handoff was revoked.");
+    if postgres {
+        println!(
+            "Restart the service, or wait for its active WebSocket sessions to close, before signing in."
+        );
+    } else {
+        println!("Start the deployment again and sign in with the password alone.");
+    }
+}
+
+fn print_recovery_account(prefix: &str, recovered: &neha_space::hosting::RecoveredAccount) {
+    let account = &recovered.account;
+    let name = account
+        .email
+        .as_deref()
+        .or(account.username.as_deref())
+        .unwrap_or(&account.display_name);
+    println!("{prefix} {}.", escape_text(name));
+    println!(
+        "Revoked {} Host Session(s), {} Space credential(s), and {} pending handoff(s).",
+        recovered.recovery.revoked.sessions.len(),
+        recovered.recovery.revoked.credentials.len(),
+        recovered.recovery.revoked_handoffs
+    );
 }
 
 fn backup(data: &Path, to: &Path, allow_running: bool) -> Result<()> {
@@ -157,7 +359,9 @@ fn backup(data: &Path, to: &Path, allow_running: bool) -> Result<()> {
     );
 
     if !allow_running {
-        ensure_stopped(&source)?;
+        ensure_stopped(&source).context(
+            "stop the deployment before backup, or pass --allow-running to skip runtime files",
+        )?;
     }
 
     let target = absolute_normalized(to)?;
@@ -350,7 +554,7 @@ fn ensure_stopped(data: &Path) -> Result<()> {
             .map_err(|error| anyhow::anyhow!("cannot check whether a Space is running: {error}"))?
         {
             bail!(
-                "Space {} is running; stop the deployment or pass --allow-running",
+                "Space {} is running; stop the deployment before backing it up, restoring it, or recovering an Account",
                 shown(&path)
             );
         }

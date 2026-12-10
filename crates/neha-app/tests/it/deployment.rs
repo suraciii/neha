@@ -4,11 +4,13 @@
 
 use std::collections::BTreeMap;
 use std::fs::{self, Permissions};
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Write as _};
 use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::{Duration, Instant};
 
 use reqwest::header::{COOKIE, HOST, ORIGIN, SET_COOKIE};
 use serde_json::{Value, json};
@@ -1153,4 +1155,495 @@ fn previous_data_directories(parent: &Path, target: &Path) -> Vec<PathBuf> {
 
 fn assert_no_previous_data(parent: &Path, target: &Path) {
     assert!(previous_data_directories(parent, target).is_empty());
+}
+
+/// A deployment this test starts on its own home and stops before recovery.
+struct DeploymentServer {
+    child: Child,
+    _lines: mpsc::Receiver<String>,
+    url: String,
+}
+
+impl DeploymentServer {
+    /// Starts `neha serve`, waits for its address and, on a fresh home, its
+    /// one-time Setup link. A restarted home may race the previous process for
+    /// its port, so a start that dies before printing is retried.
+    async fn start(home: &Path, port: u16) -> (Self, Option<String>) {
+        let mut failures = Vec::new();
+        for attempt in 1..=3 {
+            match Self::try_start(home, port).await {
+                Ok(started) => return started,
+                Err(error) => {
+                    failures.push(format!("start {attempt}: {error}"));
+                    tokio::time::sleep(Duration::from_millis(300)).await;
+                }
+            }
+        }
+        panic!(
+            "neha serve did not start after 3 attempts:\n{}",
+            failures.join("\n")
+        );
+    }
+
+    async fn try_start(home: &Path, port: u16) -> Result<(Self, Option<String>), String> {
+        let mut child = Command::new(BIN)
+            .args(["serve", "--port", &port.to_string()])
+            .env("NEHA_HOME", home)
+            .env("XDG_CONFIG_HOME", home.join("xdg"))
+            .env("NEHA_LOG", "warn")
+            .env_remove("NEHA_TARGET")
+            .env_remove("NEHA_DATABASE_URL")
+            .env_remove("NEHA_WORKER_SUPERVISOR_URL")
+            .env_remove("NEHA_WORKER_SUPERVISOR_TOKEN")
+            .env_remove("NEHA_WORKER_ALWAYS_ON")
+            .env_remove("NEHA_WORKER_IDLE_SECONDS")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|error| format!("cannot run neha serve: {error}"))?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| "neha serve has no stdout".to_owned())?;
+        let (lines, received) = mpsc::channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                if lines.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        let errors = Arc::new(Mutex::new(Vec::new()));
+        if let Some(stderr) = child.stderr.take() {
+            let errors = Arc::clone(&errors);
+            std::thread::spawn(move || {
+                for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                    eprintln!("[neha serve] {line}");
+                    if let Ok(mut known) = errors.lock() {
+                        known.push(line);
+                    }
+                }
+            });
+        }
+        let stderr = || {
+            errors
+                .lock()
+                .map(|lines| lines.join("\n"))
+                .unwrap_or_default()
+        };
+        let refuse = |child: &mut Child, reason: String| {
+            let _ = child.kill();
+            let _ = child.wait();
+            format!("{reason}\n{}", stderr())
+        };
+
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let mut url = None;
+        let mut setup = None;
+        while url.is_none() {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            let line = match received.recv_timeout(remaining) {
+                Ok(line) => line,
+                Err(error) => {
+                    return Err(refuse(
+                        &mut child,
+                        format!("neha serve did not print its address: {error}"),
+                    ));
+                }
+            };
+            if let Some(address) = line.strip_prefix("Neha is listening on ") {
+                url = Some(address.to_owned());
+            }
+            if let Some(link) = line.strip_prefix("Setup: ") {
+                setup = Some(link.to_owned());
+            }
+        }
+        // A deployment that already has its Operator prints no Setup link.
+        while setup.is_none() {
+            match received.recv_timeout(Duration::from_millis(400)) {
+                Ok(line) => {
+                    if let Some(link) = line.strip_prefix("Setup: ") {
+                        setup = Some(link.to_owned());
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+        let Some(url) = url else {
+            return Err(refuse(
+                &mut child,
+                "neha serve printed no address".to_owned(),
+            ));
+        };
+        let client = reqwest::Client::new();
+        let mut healthy = false;
+        for _ in 0..100 {
+            if client
+                .get(format!("{url}/healthz"))
+                .send()
+                .await
+                .is_ok_and(|response| response.status().is_success())
+            {
+                healthy = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        if !healthy {
+            return Err(refuse(
+                &mut child,
+                format!("neha serve did not answer /healthz on {url}"),
+            ));
+        }
+        Ok((
+            Self {
+                child,
+                _lines: received,
+                url,
+            },
+            setup,
+        ))
+    }
+
+    /// Stops the server and returns the port it used.
+    fn stop(mut self) -> u16 {
+        let port = url_port(&self.url);
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        port
+    }
+}
+
+impl Drop for DeploymentServer {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn url_port(url: &str) -> u16 {
+    url.rsplit(':')
+        .next()
+        .and_then(|port| port.parse().ok())
+        .unwrap_or_else(|| panic!("the server URL has no port: {url}"))
+}
+
+fn cli_as(home: &Path, credential: &Path, password: &str, arguments: &[&str]) -> Output {
+    Command::new(BIN)
+        .args(arguments)
+        .env("NEHA_HOME", home)
+        .env("NEHA_CREDENTIAL", credential)
+        .env("NEHA_PASSWORD", password)
+        .env("NEHA_LOG", "warn")
+        .env("NEHA_LOG_FORMAT", "json")
+        .env_remove("NEHA_TARGET")
+        .env_remove("NEHA_DATABASE_URL")
+        .output()
+        .expect("the CLI runs")
+}
+
+fn deployment_command(home: &Path, arguments: &[&str], input: Option<&str>) -> Output {
+    let mut command = Command::new(BIN);
+    command
+        .args(arguments)
+        .env("NEHA_HOME", home)
+        .env("NEHA_LOG", "warn")
+        .env("NEHA_LOG_FORMAT", "json")
+        .env_remove("NEHA_TARGET")
+        .env_remove("NEHA_DATABASE_URL")
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = command.spawn().expect("the CLI runs");
+    if let Some(input) = input {
+        child
+            .stdin
+            .take()
+            .expect("the child stdin")
+            .write_all(input.as_bytes())
+            .expect("the password input");
+    }
+    child.wait_with_output().expect("the CLI finishes")
+}
+
+fn reset_password(home: &Path, account: &str, password: &str) -> Output {
+    deployment_command(
+        home,
+        &[
+            "deployment",
+            "reset-password",
+            "--account",
+            account,
+            "--data",
+            path(home),
+            "--password-stdin",
+        ],
+        Some(&format!("{password}\n")),
+    )
+}
+
+fn reset_authenticator(home: &Path, account: &str) -> Output {
+    deployment_command(
+        home,
+        &[
+            "deployment",
+            "reset-authenticator",
+            "--account",
+            account,
+            "--data",
+            path(home),
+        ],
+        None,
+    )
+}
+
+async fn scalar(home: &Path, query: &'static str) -> i64 {
+    let mut database = connect(&home.join("host/host.db")).await;
+    let value: i64 = sqlx::query_scalar(query)
+        .fetch_one(&mut database)
+        .await
+        .expect(query);
+    database.close().await.expect("close the Host database");
+    value
+}
+
+async fn authenticator_count(home: &Path, account: &str) -> i64 {
+    let mut database = connect(&home.join("host/host.db")).await;
+    let value: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM authenticators WHERE account_id = ?")
+        .bind(account)
+        .fetch_one(&mut database)
+        .await
+        .expect("the Authenticator count");
+    database.close().await.expect("close the Host database");
+    value
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn offline_password_and_authenticator_recovery_revoke_the_old_credentials() {
+    let root = tempfile::tempdir().expect("a temporary directory");
+    let home = root.path().join("home");
+    fs::create_dir_all(&home).expect("the deployment root");
+    let credential = root.path().join("credential.json");
+    let second = root.path().join("second.json");
+
+    let (server, setup) = DeploymentServer::start(&home, 0).await;
+    let setup = setup.expect("a fresh deployment prints its Setup link");
+    let saved = cli_as(
+        &home,
+        &credential,
+        "correct horse battery",
+        &["join", &setup, "--name", "Ada"],
+    );
+    assert_success(&saved);
+    let url = serde_json::from_slice::<Value>(
+        &fs::read(&credential).expect("the saved deployment credential"),
+    )
+    .expect("credential JSON")["url"]
+        .as_str()
+        .expect("the deployment URL")
+        .to_owned();
+    assert_success(&cli_as(
+        &home,
+        &second,
+        "correct horse battery",
+        &["login", "--url", &url, "--name", "Ada"],
+    ));
+    assert_eq!(scalar(&home, "SELECT COUNT(*) FROM sessions").await, 2);
+
+    // A running deployment is never recovered in place: its Space holds the
+    // home lock until it stops.
+    let refused = reset_password(&home, "Ada", "a replacement password");
+    assert_failure(&refused);
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("running"),
+        "a running deployment explains its refusal: {}",
+        String::from_utf8_lossy(&refused.stderr)
+    );
+    let port = server.stop();
+
+    // Seed an Authenticator and a pending handoff that only the recovery
+    // transactions clear. They stand in for credentials issued before the
+    // backup of a stopped deployment.
+    let account_id: String = {
+        let mut database = connect(&home.join("host/host.db")).await;
+        let id: String = sqlx::query_scalar(
+            "SELECT id FROM accounts WHERE username = 'ada' AND status = 'active'",
+        )
+        .fetch_one(&mut database)
+        .await
+        .expect("the Local Account");
+        let session_id: String = sqlx::query_scalar("SELECT id FROM sessions LIMIT 1")
+            .fetch_one(&mut database)
+            .await
+            .expect("a Host Session");
+        let space_id: String = sqlx::query_scalar("SELECT id FROM spaces LIMIT 1")
+            .fetch_one(&mut database)
+            .await
+            .expect("the default Space");
+        sqlx::query(
+            "INSERT INTO authenticators (account_id, sealed_seed, confirmed, last_step, updated_at) \
+             VALUES (?, ?, 1, NULL, 0)",
+        )
+        .bind(&id)
+        .bind(vec![1_u8; 16])
+        .execute(&mut database)
+        .await
+        .expect("the seeded Authenticator");
+        sqlx::query(
+            "INSERT INTO handoffs (code_hash, space_id, account_id, host_session_id, created_at, expires_at) \
+             VALUES (?, ?, ?, ?, 0, 0)",
+        )
+        .bind(vec![9_u8; 32])
+        .bind(&space_id)
+        .bind(&id)
+        .bind(&session_id)
+        .execute(&mut database)
+        .await
+        .expect("the seeded handoff");
+        sqlx::query(
+            "INSERT INTO space_sessions \
+             (id, token_hash, space_id, account_id, host_session_id, created_at, last_seen) \
+             VALUES ('44444444-4444-7444-8444-444444444444', ?, ?, ?, ?, 0, 0)",
+        )
+        .bind(vec![11_u8; 32])
+        .bind(&space_id)
+        .bind(&id)
+        .bind(&session_id)
+        .execute(&mut database)
+        .await
+        .expect("the seeded Space credential");
+        database.close().await.expect("close the Host database");
+        id
+    };
+
+    // A refused recovery leaves every credential in place.
+    let unknown = reset_password(&home, "nobody", "a replacement password");
+    assert_failure(&unknown);
+    assert!(
+        String::from_utf8_lossy(&unknown.stderr).contains("no Account matches"),
+        "an unknown Account is reported: {}",
+        String::from_utf8_lossy(&unknown.stderr)
+    );
+    let short = reset_password(&home, "Ada", "short");
+    assert_failure(&short);
+    assert!(
+        String::from_utf8_lossy(&short.stderr).contains("at least 8"),
+        "a short password is refused: {}",
+        String::from_utf8_lossy(&short.stderr)
+    );
+    assert_eq!(scalar(&home, "SELECT COUNT(*) FROM sessions").await, 2);
+    assert_eq!(scalar(&home, "SELECT COUNT(*) FROM handoffs").await, 1);
+
+    let recovered = reset_password(&home, "Ada", "a replacement password");
+    assert_success(&recovered);
+    let stdout = String::from_utf8_lossy(&recovered.stdout).into_owned();
+    assert!(stdout.contains("Reset the password for ada."), "{stdout}");
+    assert!(stdout.contains("Revoked 2 Host Session(s)"), "{stdout}");
+    assert!(stdout.contains("1 Space credential(s)"), "{stdout}");
+    assert!(stdout.contains("1 pending handoff"), "{stdout}");
+    assert!(stdout.contains("Start the deployment again"), "{stdout}");
+    assert_eq!(scalar(&home, "SELECT COUNT(*) FROM sessions").await, 0);
+    assert_eq!(
+        scalar(&home, "SELECT COUNT(*) FROM space_sessions").await,
+        0
+    );
+    assert_eq!(scalar(&home, "SELECT COUNT(*) FROM handoffs").await, 0);
+    // A password recovery keeps the Account's Authenticator; the second
+    // command removes it.
+    assert_eq!(authenticator_count(&home, &account_id).await, 1);
+
+    // The old password and the saved Session no longer admit the Account. The
+    // new password does, but the kept Authenticator still asks for its code.
+    let (server, _) = DeploymentServer::start(&home, port).await;
+    let old = cli_as(
+        &home,
+        &root.path().join("old.json"),
+        "correct horse battery",
+        &["login", "--url", &url, "--name", "Ada"],
+    );
+    assert_failure(&old);
+    let fresh = cli_as(
+        &home,
+        &root.path().join("fresh.json"),
+        "a replacement password",
+        &["login", "--url", &url, "--name", "Ada"],
+    );
+    assert_failure(&fresh);
+    let fresh_error = String::from_utf8_lossy(&fresh.stderr).into_owned();
+    assert!(
+        fresh_error.contains("Authenticator"),
+        "the new password reaches the kept Authenticator: {fresh_error}"
+    );
+    let stale = cli_as(&home, &credential, "correct horse battery", &["whoami"]);
+    assert_failure(&stale);
+    drop(server);
+
+    let removed = reset_authenticator(&home, "Ada");
+    assert_success(&removed);
+    let stdout = String::from_utf8_lossy(&removed.stdout).into_owned();
+    assert!(
+        stdout.contains("Removed the Authenticator for ada."),
+        "{stdout}"
+    );
+    assert_eq!(authenticator_count(&home, &account_id).await, 0);
+    assert_eq!(scalar(&home, "SELECT COUNT(*) FROM sessions").await, 0);
+
+    // With both credentials recovered, the password alone signs in.
+    let (server, _) = DeploymentServer::start(&home, port).await;
+    assert_success(&cli_as(
+        &home,
+        &root.path().join("fresh.json"),
+        "a replacement password",
+        &["login", "--url", &url, "--name", "Ada"],
+    ));
+    drop(server);
+}
+
+#[test]
+fn reset_password_never_accepts_the_password_on_the_command_line() {
+    let output = Command::new(BIN)
+        .args([
+            "deployment",
+            "reset-password",
+            "--account",
+            "ada",
+            "--password",
+            "hunter2hunter2",
+        ])
+        .env("NEHA_HOME", "/nonexistent")
+        .env_remove("NEHA_TARGET")
+        .output()
+        .expect("the CLI runs");
+    assert_failure(&output);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("--password"), "{stderr}");
+    assert!(!stderr.contains("hunter2hunter2"), "{stderr}");
+}
+
+#[test]
+fn offline_recovery_refuses_a_missing_host_database() {
+    let root = tempfile::tempdir().expect("a temporary directory");
+    let output = deployment_command(
+        root.path(),
+        &[
+            "deployment",
+            "reset-password",
+            "--account",
+            "ada",
+            "--data",
+            path(root.path()),
+            "--password-stdin",
+        ],
+        Some("a replacement password\n"),
+    );
+    assert_failure(&output);
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("does not exist"),
+        "a missing Host database is named: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 }

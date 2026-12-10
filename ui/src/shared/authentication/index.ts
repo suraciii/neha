@@ -5,6 +5,7 @@ export {
   clearFragment,
   type EntryMode,
   entryError,
+  formatDeviceCode,
   fragmentToken,
   normalizeDeviceCode,
   returnToFromLocation,
