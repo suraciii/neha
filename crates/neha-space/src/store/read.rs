@@ -2659,6 +2659,8 @@ impl MessageCursorReadRow {
             compacted: Some(false),
             compacted_summary: None,
             run_summary: None,
+            // A cursor row keeps only the fields a history window needs; a
+            // Message compacted out of `proj_messages` has no attribution left.
             automation: None,
         })
     }

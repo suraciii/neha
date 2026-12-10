@@ -68,7 +68,7 @@ export default function AutomationsPage(props: AutomationsPageProps) {
   createEffect(
     () => props.open,
     (open) => {
-      if (open && !loaded()) void load();
+      if (open) void load();
     },
   );
 

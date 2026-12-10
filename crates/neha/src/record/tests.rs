@@ -1686,6 +1686,36 @@ fn a_message_carries_app_context_under_the_newer_version() {
     );
 }
 
+#[test]
+fn a_message_carries_its_automation_under_the_newer_version() {
+    let automation = Id::new();
+    let data = serde_json::json!({
+        "message": Id::new(),
+        "chat": Id::new(),
+        "text": "Time to stretch",
+        "automation": {"id": automation, "name": "Stretch break"},
+    });
+    // Version 4 carries the attribution; older versions refuse the field.
+    for version in [1, 2, 3] {
+        assert!(
+            matches!(
+                EventKind::MessageAdded.check_version(version, &data),
+                Err(EventDataError::Data(_))
+            ),
+            "version {version} carries no Automation attribution"
+        );
+    }
+    assert!(EventKind::MessageAdded.check_version(4, &data).is_ok());
+    let EventData::MessageAdded(added) = EventKind::MessageAdded.decode(&data).unwrap() else {
+        panic!("expected a Message");
+    };
+    assert_eq!(added.automation.as_ref().map(|a| a.id), Some(automation));
+    assert_eq!(
+        added.automation.as_ref().map(|a| a.name.as_str()),
+        Some("Stretch break")
+    );
+}
+
 fn computer_created_data(kind: &str) -> serde_json::Value {
     serde_json::json!({
         "computer": Id::new(),
