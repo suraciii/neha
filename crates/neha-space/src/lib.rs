@@ -1,8 +1,10 @@
-//! The Space's home directory and its SQLite record.
+//! The Space's home directory and its Record.
 //!
-//! A Space keeps one home directory. The record is its source of truth, and
-//! every change enters it as an event whose sequence number is the cursor a
-//! reader resumes from.
+//! A Space keeps one home directory and one Record behind the storage seam:
+//! SQLite for Local and Standalone deployments, or PostgreSQL for Cluster
+//! deployments and optionally for Standalone ones. The Record is its source of
+//! truth, and every change enters it as an event whose sequence number is the
+//! cursor a reader resumes from.
 
 mod approvals;
 pub mod auth_state;

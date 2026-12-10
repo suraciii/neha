@@ -22,7 +22,16 @@ Owned by bot. A Bot's work depends on [Computer](../computer/product.md) for whe
 
 ## Where work runs
 
-The built-in loop runs with the Space. It reaches the Space as the Bot does, through the Command surface, with the run credential the Space gave the Bot.
+The built-in loop runs inside the Space process. It does not open a Command
+surface connection or authenticate with a run token. The Space's `Recorder` and
+run `Runtime` hand its Model calls, tool calls, and Record writes to the same
+domain code a client reaches over the Command surface.
+
+The run token exists for the Bot's Computer side. A Bot's shell command such as
+`neha file get` or `neha page save` reads the token from its environment and
+reaches the Space's `/api/bot/*` endpoints over HTTP; only those computer-side
+calls present a run token. [CLI](../cli/product.md) states the commands and
+[Space](../space/design.md#the-command-surface) states the endpoints.
 
 The built-in loop sends a Bot's actions to the Computer: commands, file reads and writes, and screen actions. The Model, the Bot's memory, and its conversation live in the Space.
 

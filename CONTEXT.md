@@ -303,6 +303,10 @@ _Avoid_: connector, integration, tool server
 The conversation between one User and one Bot. Each User allowed to use a Bot has one Chat with it; the owner's is created and removed with the Bot.
 _Avoid_: home, DM, 1:1, main chat, private chat
 
+**Conversation**:
+A Chat or a Group, named together when a rule applies to either: a Run belongs to one, a Message is written into one, and a client follows one at a time. The two remain distinct kinds; a Conversation reference names one and owns only the stream and access boundary they share.
+_Avoid_: thread, channel, room, chat (as the term for both), context window
+
 **Group**:
 A conversation among Users and Bots in one Space. Group Grants decide who reads and posts; a public Group is visible to every Space User. Tasks, Handoffs, and Approvals happen in it.
 _Avoid_: channel, room, chat (unqualified), thread (as a container)

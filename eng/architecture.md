@@ -78,7 +78,7 @@ HA PostgreSQL + S3 + KMS      Namespace: neha-workers
                               + NetworkPolicy) ──► outbound WS to gateway
 ```
 
-The built-in Bot loop runs inside the Space and acts as a Bot through the command surface; a Worker reaches it over the same Computer channel as a Local Computer. [Bot](../specs/bot/design.md) states where work runs.
+The built-in Bot loop runs inside the Space process and calls the Space's domain code in-process through the run `Recorder`/`Runtime`; it does not open a command-surface connection. Only the Bot's Computer-side shell CLI (`neha file get`, `neha chat send --file`, `neha page save`) carries the run token over the `/api/bot/*` HTTP surface. A Worker reaches a Computer over the same computer channel as a Local Computer. [Bot](../specs/bot/design.md#where-work-runs) states where work runs.
 
 A single-Space Deployment uses a one-step setup that creates its first Account and default Space together. A multi-Space Deployment uses an Operator token to create its first Operator Account. [Identity](../specs/identity/product.md) states both flows.
 
@@ -122,7 +122,7 @@ Stateless Cluster Control Plane replicas keep sign-in budgets, email codes, WebA
 
 ## Plugin kernel
 
-The [Kernel](../CONTEXT.md) and Neha's built-in components stay fixed; internal extension points ("seams") are Rust traits and registries inside Neha's own implementation. A Plugin is an installable Agent Plugins archive (from the built-in official index, an external index, a pinned repository, or a local directory) that adds MCP servers and Skills to Bots without executing code on install; an Admin or User may also connect an MCP server directly. [Plugin](../specs/plugin/design.md) states the internal seams, the Plugin archive format, and what an installed Plugin can contribute.
+The [Kernel](../CONTEXT.md) and Neha's built-in components stay fixed; internal extension points ("seams") are static, exhaustive dispatch over a closed enum or a fixed table inside Neha's own source, not traits or dynamic registries. A new case is a compile-time change to the Kernel and its record replay, never something a Plugin adds at runtime. A Plugin is an installable Agent Plugins archive (from the built-in official index, an external index, a pinned repository, or a local directory) that adds MCP servers and Skills to Bots without executing code on install; an Admin or User may also connect an MCP server directly. [Plugin](../specs/plugin/design.md#extension-points) states the extension points, the Plugin archive format, and what an installed Plugin can contribute.
 
 ## Where authority is enforced
 
