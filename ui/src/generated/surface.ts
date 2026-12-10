@@ -2265,11 +2265,16 @@ has_reasoning: boolean,
  */
 has_details: boolean, 
 /**
- * The calls of a finished Run, oldest first, so the reply can show a
- * folded activity line without a trace read. An unfinished Run carries
- * none, and a record from before this field carries none either.
+ * A bounded sample of the calls of a finished Run, oldest first, so the
+ * reply can list what it did without a trace read. An unfinished Run
+ * carries none, and a record from before this field carries none either.
  */
-actions?: Array<RunSummaryAction>, };
+actions?: Array<RunSummaryAction>, 
+/**
+ * Every call of a finished Run, grouped by tool and path, so the folded
+ * line's counts describe all of them even when `actions` is a sample.
+ */
+action_counts?: Array<RunSummaryActionCount>, };
 
 /**
  * One external call a finished Run made, as the reply's folded line names it.
@@ -2287,6 +2292,27 @@ server?: string,
  * The path a file tool reached, when it named one.
  */
 path?: string, };
+
+/**
+ * One tool-and-path group of the calls a finished Run made.
+ */
+export type RunSummaryActionCount = { 
+/**
+ * The tool identifier the Space recorded.
+ */
+tool: string, 
+/**
+ * The MCP server that owns the tool, when one does.
+ */
+server?: string, 
+/**
+ * The path a file tool reached, when it named one.
+ */
+path?: string, 
+/**
+ * How many calls the Run made to this tool and path.
+ */
+count: number, };
 
 /**
  * The parameters of `run_trace`.

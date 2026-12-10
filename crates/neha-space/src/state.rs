@@ -1534,6 +1534,10 @@ pub struct ApprovalAudienceView {
     pub action: Id,
     /// The tool the Bot would call.
     pub tool: String,
+    /// The MCP server the action calls, when its tool belongs to one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub server: Option<Id>,
     /// The arguments the action runs with.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(type = "Record<string, unknown>")]

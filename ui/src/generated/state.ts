@@ -104,6 +104,10 @@ action?: string,
  */
 tool: string, 
 /**
+ * The MCP server the action calls, when its tool belongs to one.
+ */
+server?: string, 
+/**
  * The arguments the action runs with.
  */
 arguments?: Record<string, unknown>, 

@@ -2852,11 +2852,33 @@ pub struct RunSummary {
     pub has_reasoning: bool,
     /// Whether its details have anything to read: a call or reasoning.
     pub has_details: bool,
-    /// The calls of a finished Run, oldest first, so the reply can show a
-    /// folded activity line without a trace read. An unfinished Run carries
-    /// none, and a record from before this field carries none either.
+    /// A bounded sample of the calls of a finished Run, oldest first, so the
+    /// reply can list what it did without a trace read. An unfinished Run
+    /// carries none, and a record from before this field carries none either.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub actions: Vec<RunSummaryAction>,
+    /// Every call of a finished Run, grouped by tool and path, so the folded
+    /// line's counts describe all of them even when `actions` is a sample.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub action_counts: Vec<RunSummaryActionCount>,
+}
+
+/// One tool-and-path group of the calls a finished Run made.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+pub struct RunSummaryActionCount {
+    /// The tool identifier the Space recorded.
+    pub tool: String,
+    /// The MCP server that owns the tool, when one does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub server: Option<Id>,
+    /// The path a file tool reached, when it named one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub path: Option<String>,
+    /// How many calls the Run made to this tool and path.
+    pub count: u32,
 }
 
 /// One external call a finished Run made, as the reply's folded line names it.

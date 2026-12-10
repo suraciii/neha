@@ -1927,6 +1927,7 @@ fn approval_audience_data(
             "thread": thread,
             "action": field("action"),
             "tool": field("tool"),
+            "server": field("server"),
             "arguments": field("arguments"),
             "summary": field("summary"),
             "reason": field("reason"),

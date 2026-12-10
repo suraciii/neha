@@ -2,6 +2,7 @@ import { For, Show } from "solid-js";
 import type { ApprovalAudienceView, Caution } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
 import { escapeControls } from "@/shared/lib/format";
+import { actionSummary, toolDisplayName } from "@/shared/lib/toolNames";
 import BotAvatar, { type BotColour, type BotShape } from "@/shared/ui/BotAvatar";
 import Icon from "@/shared/ui/Icon";
 import { knownCautions } from "../model/approvals";
@@ -29,10 +30,10 @@ interface GroupApprovalCardProps {
 // The Group audience projection: the Bot, tool, cautions, and waiting User. It
 // intentionally has no action details, answer controls, or lasting scope.
 export default function GroupApprovalCard(props: GroupApprovalCardProps) {
-  // The audience projection names no server, so this card cannot tell an
-  // external tool from a built-in one by name: it keeps the recorded name.
-  const tool = () => escapeControls(props.approval.tool);
-  const summary = () => escapeControls(props.approval.summary ?? "");
+  const external = () => props.approval.server !== undefined && props.approval.server !== null;
+  const tool = () => toolDisplayName(props.approval.tool, external());
+  const summary = () =>
+    actionSummary(props.approval.tool, props.approval.summary ?? "", external());
   const cautions = () => knownCautions(props.approval.cautions);
   const outcome = () => {
     if (props.approval.decided === true) return t("approval.outcome.allowed");

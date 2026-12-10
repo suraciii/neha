@@ -9,6 +9,7 @@ import type {
   QuestionView,
   RunSummary,
   RunSummaryAction,
+  RunSummaryActionCount,
   TaskView,
   ThreadSummary,
 } from "@/shared/api";
@@ -157,10 +158,19 @@ function CopyMessageButton(props: { text: string }) {
 function RunSummaryLine(props: { summary: RunSummary }) {
   const [expanded, setExpanded] = createSignal(false);
   const actions = (): RunSummaryAction[] => props.summary.actions ?? [];
+  const counts = (): RunSummaryActionCount[] => props.summary.action_counts ?? [];
   // The count is the Run's whole call count; the list is the part a Message
   // read carries, so a very long Run still says how many calls it made.
   const total = () => props.summary.action_count;
   const groups = () => {
+    // A Space that knows the whole Run sends its counts; the sample above only
+    // bounds the expanded list. An older Space falls back to the sample.
+    if (counts().length > 0) {
+      return counts().map((group) => ({
+        label: actionLabel(group.tool, group.path, group.server != null),
+        count: group.count,
+      }));
+    }
     const ordered: { label: string; count: number }[] = [];
     for (const action of actions()) {
       const label = actionLabel(action.tool, action.path, action.server != null);
@@ -176,7 +186,7 @@ function RunSummaryLine(props: { summary: RunSummary }) {
       group.count === 1 ? group.label : t("runSummary.times", group),
     );
     const hidden = groups().length - visible.length;
-    if (hidden > 0) items.push(t("runSummary.more", { count: hidden }));
+    if (hidden > 0) items.push(t("runSummary.moreGroups", { count: hidden }));
     return t(total() === 1 ? "runSummary.line.one" : "runSummary.line", {
       count: total(),
       items: items.join(", "),
@@ -199,13 +209,22 @@ function RunSummaryLine(props: { summary: RunSummary }) {
           <For each={actions()}>
             {(action) => (
               <li class="chat__run-summary-action">
-                <span class="chat__run-summary-action-name">{toolDisplayName(action.tool)}</span>
+                <span class="chat__run-summary-action-name">
+                  {toolDisplayName(action.tool, action.server != null)}
+                </span>
                 <Show when={action.path}>
-                  {(path) => <span class="chat__run-summary-action-path">{path()}</span>}
+                  {(path) => (
+                    <span class="chat__run-summary-action-path">{escapeControls(path())}</span>
+                  )}
                 </Show>
               </li>
             )}
           </For>
+          <Show when={total() > actions().length}>
+            <li class="chat__run-summary-action">
+              {t("runSummary.more", { count: total() - actions().length })}
+            </li>
+          </Show>
         </ol>
       </Show>
     </div>

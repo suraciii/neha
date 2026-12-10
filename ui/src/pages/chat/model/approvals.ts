@@ -212,6 +212,8 @@ export function approvalAudience(event: RecordEvent): ApprovalAudienceView | nul
   };
   // The Space names the Subagent whose Run asks, and the Thread it waits in,
   // when it knows them: a Group member reads the source instead of a bare tool.
+  const server = text("server");
+  if (server) view.server = server;
   const subagentTitle = text("subagent_title");
   if (subagentTitle) view.subagent_title = subagentTitle;
   const reviewReason = text("review_reason");

@@ -352,30 +352,38 @@ pub(crate) async fn fill_run_summaries(
             || metadata
                 .get(&run.run().id)
                 .is_some_and(|metadata| metadata.has_reasoning);
+        let (actions, action_counts) = summary_actions(run);
         message.run_summary = Some(RunSummary {
             run: run.run().id,
             action_count,
             has_reasoning,
             has_details: action_count > 0 || has_reasoning,
-            actions: finished_actions(run),
+            actions,
+            action_counts,
         });
     }
     Ok(())
 }
 
-/// The calls a completed Bot reply folds into one line.
+/// A completed Bot reply's calls: a bounded sample and their full counts.
 ///
 /// A Run still working, a stopped Run, and a Run that made no visible call
 /// carry none: the folded line is about work that ended, and a stopped Run
-/// leaves no reply to stand under.
-fn finished_actions(run: &ResolvedRun) -> Vec<neha::surface::RunSummaryAction> {
+/// leaves no reply to stand under. The counts cover every call, so a long Run
+/// still says how many times it used a tool even though the sample is short.
+fn summary_actions(
+    run: &ResolvedRun,
+) -> (
+    Vec<neha::surface::RunSummaryAction>,
+    Vec<neha::surface::RunSummaryActionCount>,
+) {
     if !matches!(
         run.run().status,
         neha::record::RunStatus::Succeeded | neha::record::RunStatus::Failed
     ) {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     }
-    match run {
+    let calls: Vec<neha::surface::RunSummaryAction> = match run {
         ResolvedRun::Hot(run) => run
             .actions
             .iter()
@@ -385,7 +393,6 @@ fn finished_actions(run: &ResolvedRun) -> Vec<neha::surface::RunSummaryAction> {
                 server: action.server,
                 path: action_path(action),
             })
-            .take(MAX_SUMMARY_ACTIONS)
             .collect(),
         ResolvedRun::Projected(snapshot) => snapshot
             .action_tools
@@ -396,9 +403,27 @@ fn finished_actions(run: &ResolvedRun) -> Vec<neha::surface::RunSummaryAction> {
                 server: action.server,
                 path: action.path.clone(),
             })
-            .take(MAX_SUMMARY_ACTIONS)
             .collect(),
+    };
+    let mut counts: Vec<neha::surface::RunSummaryActionCount> = Vec::new();
+    for call in &calls {
+        if let Some(group) = counts.iter_mut().find(|group| {
+            group.tool == call.tool && group.server == call.server && group.path == call.path
+        }) {
+            group.count += 1;
+            continue;
+        }
+        counts.push(neha::surface::RunSummaryActionCount {
+            tool: call.tool.clone(),
+            server: call.server,
+            path: call.path.clone(),
+            count: 1,
+        });
     }
+    (
+        calls.into_iter().take(MAX_SUMMARY_ACTIONS).collect(),
+        counts,
+    )
 }
 
 /// The path a file tool named, as the folded line shows its last name.

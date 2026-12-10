@@ -395,10 +395,11 @@ fn search_snippet(text: &str, needle: &str) -> Option<String> {
     let end = (start + window).min(characters.len());
     let start_byte = characters[start].0;
     let end_byte = characters.get(end).map_or(text.len(), |(byte, _)| *byte);
-    let mut snippet = strip_line_markdown(&text[start_byte..end_byte])
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
+    let mut snippet =
+        strip_line_markdown_with(&text[start_byte..end_byte], fenced_before(text, start_byte))
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
     if start > 0 {
         snippet.insert(0, '…');
     }
@@ -434,7 +435,30 @@ fn search_preview(text: &str) -> Option<String> {
 /// show raw syntax. Inline emphasis is left to the client's plain-text
 /// preview, which still sees the marker.
 fn strip_line_markdown(text: &str) -> String {
+    strip_line_markdown_with(text, false)
+}
+
+/// Whether a fenced code block is open where `byte` starts.
+///
+/// A snippet can begin in the middle of a fence, where the slice alone cannot
+/// show that its lines are code; the whole text answers it.
+fn fenced_before(text: &str, byte: usize) -> bool {
     let mut fenced = false;
+    let mut offset = 0;
+    for line in text.split_inclusive('\n') {
+        if offset >= byte {
+            break;
+        }
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            fenced = !fenced;
+        }
+        offset += line.len();
+    }
+    fenced
+}
+
+fn strip_line_markdown_with(text: &str, mut fenced: bool) -> String {
     text.lines()
         .map(|line| {
             let trimmed = line.trim_start();
@@ -571,6 +595,16 @@ mod tests {
                 .as_deref(),
             Some("intro # code heading - code item real item"),
             "a fenced block keeps its lines"
+        );
+    }
+
+    #[test]
+    fn a_snippet_beginning_inside_a_fence_keeps_code_lines() {
+        let text = "intro\n```\n# code\n```\n- item";
+        let snippet = search_snippet(text, "code").expect("a snippet");
+        assert!(
+            snippet.contains("# code"),
+            "a window inside a fence must not strip the code's marker: {snippet}"
         );
     }
 }

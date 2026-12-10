@@ -93,16 +93,19 @@ export function plainPreview(text: string): string {
       "",
     )
     // Emphasis may wrap across lines in the source; the preview folds the
-    // lines into one, so its markers are stripped across them too. A marker
-    // needs a boundary on both sides, so `2 * 3 * 4`, `2**10`, `*.md`, and
-    // `foo__bar` keep their characters.
-    .replace(/(?<![\p{L}\p{N}*])(\*\*\*)(?=\S)([\s\S]*?\S)\1(?![\p{L}\p{N}*])/gu, "$2")
+    // lines into one, so its markers are stripped across them too. `*`, `**`,
+    // and `~~` may open inside a word, as CommonMark allows; only a marker
+    // followed by whitespace fails to open, and only one preceded by
+    // whitespace fails to close. `_` and `__` stay intraword-excluded, so
+    // `snake_case` and `foo__bar` keep their text. A lone marker (`*.md`,
+    // `2**10`) has no pair and stays too.
+    .replace(/\*\*\*(?=\S)([\s\S]*?\S)\*\*\*/g, "$1")
     .replace(/(?<![\p{L}\p{N}_])(___)(?=\S)([\s\S]*?\S)\1(?![\p{L}\p{N}_])/gu, "$2")
-    .replace(/(?<![\p{L}\p{N}*])(\*\*)(?=\S)([\s\S]*?\S)\1(?![\p{L}\p{N}*])/gu, "$2")
+    .replace(/\*\*(?=\S)([\s\S]*?\S)\*\*/g, "$1")
     .replace(/(?<![\p{L}\p{N}_])(__)(?=\S)([\s\S]*?\S)\1(?![\p{L}\p{N}_])/gu, "$2")
-    .replace(/(?<![\p{L}\p{N}*])\*(?=\S)([^*]*?\S)\*(?![\p{L}\p{N}*])/gu, "$1")
+    .replace(/\*(?=\S)([^*]*?\S)\*/g, "$1")
     .replace(/(?<![\p{L}\p{N}_])_(?=\S)([^_]*?\S)_(?![\p{L}\p{N}_])/gu, "$1")
-    .replace(/(?<![\p{L}\p{N}~])~~(?=\S)([\s\S]*?\S)~~(?![\p{L}\p{N}~])/gu, "$1")
+    .replace(/~~(?=\S)([\s\S]*?\S)~~/g, "$1")
     .replace(/`{1,3}([^`]+?)`{1,3}/g, "$1")
     // A Message cut off mid-format still reads as text: drop a double or code
     // marker that opens at a word boundary and never closes. A single `*` is

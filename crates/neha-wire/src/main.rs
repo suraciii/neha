@@ -223,6 +223,7 @@ fn main() {
         neha::surface::RunListResult,
         neha::surface::RunSummary,
         neha::surface::RunSummaryAction,
+        neha::surface::RunSummaryActionCount,
         neha::surface::RunTrace,
         neha::surface::RunTraceResult,
         neha::surface::Search,

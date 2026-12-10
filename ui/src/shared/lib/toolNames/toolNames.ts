@@ -52,21 +52,15 @@ const BUILT_IN_TOOLS: Record<string, MessageKey> = {
   app_scroll: "tool.appScroll",
 };
 
-// The app-control tools the bundled desktop driver serves. They travel over an
-// MCP server of Neha's own, so they keep their built-in names even though the
-// Space records a server for them.
-const APP_TOOLS = new Set([
-  "app_windows",
-  "app_snapshot",
-  "app_click",
-  "app_type",
-  "app_set_value",
-  "app_scroll",
-]);
-
-/** Whether this surface may use the built-in vocabulary for the tool. */
+/**
+ * Whether this surface may use the built-in vocabulary for the tool.
+ *
+ * The app-control tools are built-in, so the Space records no server for them
+ * and they read in the reader's language. A tool an MCP server names keeps the
+ * server's spelling even when it borrows a built-in or app name.
+ */
 function namesBuiltIn(tool: string, external: boolean): boolean {
-  return isBuiltInTool(tool) && (!external || APP_TOOLS.has(tool));
+  return isBuiltInTool(tool) && !external;
 }
 
 /** Whether a tool name belongs to Neha's built-in set. */

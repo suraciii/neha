@@ -63,6 +63,32 @@ describe("the finished Run's folded line and Automation mark", () => {
     expect(view.container.textContent).toContain("docs/report.md");
   });
 
+  it("counts every call while the expanded list stays bounded", async () => {
+    space.messages.push(
+      botMessage({
+        id: "m2",
+        seq: "3",
+        text: "Done.",
+        run: "r1",
+        run_summary: {
+          run: "r1",
+          action_count: 100,
+          has_reasoning: false,
+          has_details: true,
+          actions: Array.from({ length: 24 }, () => ({ tool: "shell" })),
+          action_counts: [{ tool: "shell", count: 100 }],
+        },
+      }),
+    );
+    const view = await openChat();
+
+    await waitFor(() =>
+      expect(view.container.textContent).toContain("100 actions · Shell command ×100"),
+    );
+    fireEvent.click(view.getByRole("button", { name: /100 actions/ }));
+    await waitFor(() => expect(view.container.textContent).toContain("+76 calls"));
+  });
+
   it("marks the Automation a Bot Message recorded", async () => {
     space.messages.push(
       botMessage({
