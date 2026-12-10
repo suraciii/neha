@@ -7690,6 +7690,30 @@ mod tests {
             eprintln!("skipping PostgreSQL guard presence test: NEHA_TEST_DATABASE_URL is not set");
             return;
         };
+        const CHILD_ENV: &str = "NEHA_TEST_GUARD_REPAIR_CHILD";
+        if std::env::var_os(CHILD_ENV).is_none() {
+            // The owner repair path restores the runtime EXECUTE grant only
+            // with the production runtime role configured; run it in a child
+            // so the environment is not process-global.
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "schema_verification_requires_the_event_delete_guard",
+                    "--nocapture",
+                ])
+                .env(CHILD_ENV, "1")
+                .env("NEHA_TEST_DATABASE_URL", &url)
+                .env("NEHA_PG_RUNTIME_ROLE", "neha_runtime")
+                .env_remove("NEHA_PG_GATEWAY_ROLE")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "guard repair child failed:\n{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
         let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
         let admin = crate::postgres::test_admin_pool(&url, &schema)
             .await
@@ -7703,10 +7727,6 @@ mod tests {
             .unwrap_err();
         assert!(error.to_string().contains("event-delete guard"), "{error}");
         crate::postgres::initialize(&admin).await.unwrap();
-        sqlx::query("GRANT EXECUTE ON FUNCTION neha_purge_space_events(UUID) TO neha_runtime")
-            .execute(&admin)
-            .await
-            .unwrap();
         crate::postgres::verify_schema_versions(&pool)
             .await
             .unwrap();

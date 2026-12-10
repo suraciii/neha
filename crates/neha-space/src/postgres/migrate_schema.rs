@@ -15,8 +15,9 @@ use super::schema::{
     OLDEST_SUPPORTED_HOST_VERSION, OLDEST_SUPPORTED_SPACE_VERSION, RETIRED_SPACE_TABLES,
     column_exists, enable_space_security, ensure_cluster_schema, ensure_event_delete_guard,
     ensure_host_schema, ensure_migrate_reader, ensure_v37_schema, ensure_v38_schema,
-    grant_runtime_role, host_v11_schema_present, host_v12_schema_present, quote_pg_identifier,
-    table_exists, v37_tables_present, v38_tables_present,
+    finalize_event_delete_guard, grant_runtime_role, host_v11_schema_present,
+    host_v12_schema_present, quote_pg_identifier, table_exists, v37_tables_present,
+    v38_tables_present,
 };
 
 /// The rollout phase to run.
@@ -213,6 +214,11 @@ async fn apply(
                 )
             })?;
             expand(connection).await?;
+            if space_version == SCHEMA_VERSION {
+                // A contracted Space has no N-1 binary to keep compatible, so
+                // a repeated expand must not reopen the direct event grant.
+                finalize_event_delete_guard(connection).await?;
+            }
             (space_minimum, host_minimum, 0, 0)
         }
         SchemaMigration::Contract => {
@@ -238,6 +244,7 @@ async fn apply(
                     verify_contract_objects_present(connection).await?;
                     drop_retired_space_tables(connection).await?;
                     let updated_spaces = align_space_meta(connection, SCHEMA_VERSION).await?;
+                    finalize_event_delete_guard(connection).await?;
                     (SCHEMA_VERSION, HOST_SCHEMA_VERSION, updated_spaces, 0)
                 }
                 ContractState::Ready => {
@@ -251,6 +258,9 @@ async fn apply(
                     drop_retired_space_tables(connection).await?;
                     write_versions(connection, SCHEMA_VERSION, HOST_SCHEMA_VERSION).await?;
                     let updated_spaces = align_space_meta(connection, SCHEMA_VERSION).await?;
+                    // The N-1 Pods are gone, so the direct event-delete grant
+                    // that kept them compatible may now be revoked.
+                    finalize_event_delete_guard(connection).await?;
                     (SCHEMA_VERSION, HOST_SCHEMA_VERSION, updated_spaces, 0)
                 }
             }
@@ -1138,21 +1148,10 @@ mod tests {
             .fetch_one(&*runtime)
             .await
             .unwrap();
-            if table == "events" {
-                assert!(
-                    select && insert,
-                    "expand lost the runtime's append privileges on {table}"
-                );
-                assert!(
-                    !update && !delete,
-                    "expand restored UPDATE/DELETE on the append-only {table} table"
-                );
-            } else {
-                assert!(
-                    select && insert && update && delete,
-                    "expand did not restore runtime privileges on {table}"
-                );
-            }
+            assert!(
+                select && insert && update && delete,
+                "expand did not preserve the N-1 runtime grants on {table}"
+            );
             let count: i64 =
                 sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT COUNT(*) FROM {table}")))
                     .fetch_one(&*runtime)
@@ -1479,5 +1478,154 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(tombstone, (1, true), "purge keeps the fencing tombstone");
+    }
+
+    #[tokio::test]
+    async fn postgres_event_delete_guard_defers_revocation_until_contract() {
+        let Some(url) = crate::postgres::test_database_url() else {
+            eprintln!(
+                "skipping PostgreSQL event-delete rollout: NEHA_TEST_DATABASE_URL is not set"
+            );
+            return;
+        };
+        const CHILD_ENV: &str = "NEHA_TEST_EVENT_DELETE_ROLLOUT_CHILD";
+        if std::env::var_os(CHILD_ENV).is_none() {
+            // The configured runtime role is production owner configuration;
+            // run the rollout in a child so the environment is process-local.
+            let output = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "postgres_event_delete_guard_defers_revocation_until_contract",
+                    "--nocapture",
+                ])
+                .env(CHILD_ENV, "1")
+                .env("NEHA_TEST_DATABASE_URL", &url)
+                .env("NEHA_PG_RUNTIME_ROLE", "neha_runtime")
+                .env_remove("NEHA_PG_GATEWAY_ROLE")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "event-delete rollout child failed:\n{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+
+        let (runtime, schema) = crate::postgres::test_pool(&url).await.unwrap();
+        let admin = crate::postgres::test_admin_pool(&url, &schema)
+            .await
+            .unwrap();
+
+        // Return the fresh 39/12 target to an expanded Space 38 / Host 11
+        // baseline. Every schema 37/38 and Host 11/12 object is already present.
+        sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
+            .bind(SCHEMA_VERSION - 1)
+            .execute(&admin)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE host_schema SET version = $1, min_reader_version = $1")
+            .bind(HOST_SCHEMA_VERSION - 1)
+            .execute(&admin)
+            .await
+            .unwrap();
+        let mut transaction = admin.begin().await.unwrap();
+        apply(&mut transaction, SchemaMigration::Expand)
+            .await
+            .unwrap();
+        transaction.commit().await.unwrap();
+
+        // An N-1 binary still purges an expired Space with a direct DELETE.
+        let space = neha::id::Id::new();
+        sqlx::query(
+            "INSERT INTO events \
+             (space_id, seq, kind, class, version, at, author, command, data) \
+             VALUES ($1, 1, 'x', 'presentation', 1, 0, '{}', NULL, '{}')",
+        )
+        .bind(*space.as_uuid())
+        .execute(&admin)
+        .await
+        .unwrap();
+        let mut transaction = runtime.begin().await.unwrap();
+        sqlx::query("SELECT set_config('neha.space_id', $1, true)")
+            .bind(space.to_string())
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+        let deleted = sqlx::query("DELETE FROM events WHERE space_id = $1")
+            .bind(*space.as_uuid())
+            .execute(&mut *transaction)
+            .await
+            .expect("expand must keep the N-1 direct event-delete purge working");
+        assert_eq!(deleted.rows_affected(), 1);
+        transaction.commit().await.unwrap();
+
+        let mut transaction = admin.begin().await.unwrap();
+        let contracted = apply(&mut transaction, SchemaMigration::Contract)
+            .await
+            .unwrap();
+        transaction.commit().await.unwrap();
+        assert_eq!(contracted.space_version, SCHEMA_VERSION);
+        assert_eq!(contracted.space_min_reader_version, SCHEMA_VERSION);
+        assert_eq!(contracted.host_version, HOST_SCHEMA_VERSION);
+        assert_eq!(contracted.host_min_reader_version, HOST_SCHEMA_VERSION);
+        crate::postgres::verify_schema_versions(&runtime)
+            .await
+            .unwrap();
+
+        // A repeated expand on an already-contracted Space must not reopen the
+        // direct event grant.
+        let mut transaction = admin.begin().await.unwrap();
+        apply(&mut transaction, SchemaMigration::Expand)
+            .await
+            .unwrap();
+        transaction.commit().await.unwrap();
+
+        // Contract tightens the ACL: a direct DELETE is denied.
+        sqlx::query(
+            "INSERT INTO events \
+             (space_id, seq, kind, class, version, at, author, command, data) \
+             VALUES ($1, 2, 'x', 'presentation', 1, 0, '{}', NULL, '{}')",
+        )
+        .bind(*space.as_uuid())
+        .execute(&admin)
+        .await
+        .unwrap();
+        let mut transaction = runtime.begin().await.unwrap();
+        sqlx::query("SELECT set_config('neha.space_id', $1, true)")
+            .bind(space.to_string())
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+        let refused = sqlx::query("DELETE FROM events WHERE space_id = $1")
+            .bind(*space.as_uuid())
+            .execute(&mut *transaction)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            refused.as_database_error().unwrap().code().as_deref(),
+            Some("42501"),
+            "contract must revoke the runtime's direct event delete: {refused}"
+        );
+        transaction.rollback().await.unwrap();
+
+        // The SECURITY DEFINER guard remains the supported purge path.
+        let mut transaction = runtime.begin().await.unwrap();
+        sqlx::query("SELECT set_config('neha.space_id', $1, true)")
+            .bind(space.to_string())
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+        sqlx::query("SELECT set_config('neha.migration_resume', 'events', true)")
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+        let deleted: i64 = sqlx::query_scalar("SELECT neha_purge_space_events($1::uuid)")
+            .bind(*space.as_uuid())
+            .fetch_one(&mut *transaction)
+            .await
+            .unwrap();
+        assert_eq!(deleted, 1);
+        transaction.commit().await.unwrap();
     }
 }

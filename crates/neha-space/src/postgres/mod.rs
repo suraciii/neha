@@ -244,14 +244,33 @@ pub async fn verify_schema_versions(pool: &PgPool) -> Result<(), PostgresError> 
             ));
         }
         if table == "neha_schema" && supported == crate::schema::SCHEMA_VERSION {
-            let guard: bool = sqlx::query_scalar(
-                "SELECT to_regprocedure('neha_purge_space_events(uuid)') IS NOT NULL",
+            // Resolve the guard in the active schema, not through an
+            // unqualified search-path lookup that another schema could satisfy.
+            let guard: Option<(bool, bool)> = sqlx::query_as(
+                "SELECT p.prosecdef, \
+                        pg_catalog.has_function_privilege(current_user, p.oid, 'EXECUTE') \
+                 FROM pg_catalog.pg_proc p \
+                 WHERE p.oid = pg_catalog.to_regprocedure( \
+                     pg_catalog.quote_ident(current_schema()) \
+                     || '.neha_purge_space_events(uuid)')",
             )
-            .fetch_one(&mut *connection)
+            .fetch_optional(&mut *connection)
             .await?;
-            if !guard {
+            let Some((security_definer, executable)) = guard else {
                 return Err(PostgresError::Config(
-                    "the PostgreSQL schema has no event-delete guard; run owner-side schema setup or migrate-schema --expand"
+                    "the active PostgreSQL schema has no event-delete guard; run owner-side schema setup or migrate-schema --expand"
+                        .to_owned(),
+                ));
+            };
+            if !security_definer {
+                return Err(PostgresError::Config(
+                    "the PostgreSQL event-delete guard is not SECURITY DEFINER; run owner-side schema setup or migrate-schema --expand"
+                        .to_owned(),
+                ));
+            }
+            if !executable {
+                return Err(PostgresError::Config(
+                    "the PostgreSQL runtime role cannot execute the event-delete guard; run owner-side schema setup or migrate-schema --expand"
                         .to_owned(),
                 ));
             }
@@ -383,13 +402,34 @@ pub(crate) async fn build_pool(
 /// configuration error: panicking here fails the run instead of silently
 /// reporting green with every PostgreSQL case skipped.
 pub fn test_database_url() -> Option<String> {
-    let url = std::env::var("NEHA_TEST_DATABASE_URL").ok();
+    let database_url = std::env::var("NEHA_TEST_DATABASE_URL").ok();
+    let require_postgres = std::env::var("NEHA_TEST_REQUIRE_POSTGRES").ok();
+    test_database_url_from(database_url.as_deref(), require_postgres.as_deref())
+}
+
+#[cfg(any(test, feature = "test-support"))]
+/// Applies the test-database environment policy to raw values.
+///
+/// Empty and `0` values are placeholders rather than a database URL or an
+/// enabled switch, so they are ignored exactly like an unset variable.
+fn test_database_url_from(
+    database_url: Option<&str>,
+    require_postgres: Option<&str>,
+) -> Option<String> {
+    let url = database_url.map(str::trim).filter(|value| {
+        !value.is_empty()
+            && *value != "0"
+            && (value.starts_with("postgres://") || value.starts_with("postgresql://"))
+    });
+    let required = require_postgres
+        .map(str::trim)
+        .is_some_and(|value| !value.is_empty() && value != "0");
     assert!(
-        url.is_some() || std::env::var_os("NEHA_TEST_REQUIRE_POSTGRES").is_none(),
+        url.is_some() || !required,
         "NEHA_TEST_REQUIRE_POSTGRES is set but NEHA_TEST_DATABASE_URL is missing; \
          PostgreSQL tests must not silently skip"
     );
-    url
+    url.map(str::to_owned)
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -1073,6 +1113,184 @@ mod tests {
             .await
             .unwrap();
         admin.close().await;
+    }
+
+    #[test]
+    fn postgres_test_database_url_ignores_placeholder_values() {
+        assert_eq!(super::test_database_url_from(None, None), None);
+        assert_eq!(super::test_database_url_from(None, Some("0")), None);
+        assert_eq!(super::test_database_url_from(None, Some("")), None);
+        assert_eq!(super::test_database_url_from(Some(""), Some("0")), None);
+        assert_eq!(super::test_database_url_from(Some("0"), Some("0")), None);
+        assert_eq!(
+            super::test_database_url_from(Some("  postgres://neha@127.0.0.1/neha "), Some("1")),
+            Some("postgres://neha@127.0.0.1/neha".to_owned())
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "NEHA_TEST_REQUIRE_POSTGRES is set")]
+    fn postgres_test_database_url_fails_closed_without_a_url_when_required() {
+        super::test_database_url_from(None, Some("1"));
+    }
+
+    #[test]
+    #[should_panic(expected = "NEHA_TEST_REQUIRE_POSTGRES is set")]
+    fn postgres_test_database_url_fails_closed_on_an_empty_url_when_required() {
+        super::test_database_url_from(Some(""), Some("1"));
+    }
+
+    #[test]
+    #[should_panic(expected = "NEHA_TEST_REQUIRE_POSTGRES is set")]
+    fn postgres_test_database_url_fails_closed_on_a_placeholder_url_when_required() {
+        super::test_database_url_from(Some("0"), Some("1"));
+    }
+
+    #[test]
+    fn postgres_test_database_url_fails_closed_from_the_environment() {
+        const CHILD_ENV: &str = "NEHA_TEST_DATABASE_URL_CHILD";
+        if std::env::var_os(CHILD_ENV).is_none() {
+            let run = |database_url: Option<&str>| {
+                let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+                command
+                    .args([
+                        "postgres_test_database_url_fails_closed_from_the_environment",
+                        "--nocapture",
+                    ])
+                    .env(CHILD_ENV, "1")
+                    .env("NEHA_TEST_REQUIRE_POSTGRES", "1");
+                match database_url {
+                    Some(value) => {
+                        command.env("NEHA_TEST_DATABASE_URL", value);
+                    }
+                    None => {
+                        command.env_remove("NEHA_TEST_DATABASE_URL");
+                    }
+                }
+                let output = command.output().unwrap();
+                assert!(
+                    !output.status.success(),
+                    "test_database_url returned without a usable URL: {database_url:?}"
+                );
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                assert!(
+                    stderr.contains(
+                        "NEHA_TEST_REQUIRE_POSTGRES is set but NEHA_TEST_DATABASE_URL is missing"
+                    ),
+                    "{stderr}"
+                );
+            };
+            // Missing, empty, and placeholder URLs are all unusable when the
+            // requirement switch is on; each must panic rather than skip.
+            run(None);
+            run(Some(""));
+            run(Some("0"));
+            return;
+        }
+        super::test_database_url();
+        unreachable!("test_database_url returned without a usable URL");
+    }
+
+    #[tokio::test]
+    async fn startup_verifies_the_guard_in_the_active_schema() {
+        let Some(url) = crate::postgres::test_database_url() else {
+            eprintln!(
+                "skipping PostgreSQL guard verification test: NEHA_TEST_DATABASE_URL is not set"
+            );
+            return;
+        };
+        const CHILD_ENV: &str = "NEHA_TEST_GUARD_VERIFY_CHILD";
+        if std::env::var_os(CHILD_ENV).is_none() {
+            // The owner repair grants EXECUTE only with the production runtime
+            // role configured; run it in a child so the environment is not
+            // process-global.
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "startup_verifies_the_guard_in_the_active_schema",
+                    "--nocapture",
+                ])
+                .env(CHILD_ENV, "1")
+                .env("NEHA_TEST_DATABASE_URL", &url)
+                .env("NEHA_PG_RUNTIME_ROLE", "neha_runtime")
+                .env_remove("NEHA_PG_GATEWAY_ROLE")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "guard verification child failed:\n{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+
+        let (pool, schema) = test_pool(&url).await.unwrap();
+        let admin = super::test_admin_pool(&url, &schema).await.unwrap();
+        super::verify_schema_versions(&pool).await.unwrap();
+
+        // A same-named function in another schema on the search path must not
+        // satisfy the check: the guard must live in the active schema.
+        let decoy = format!("neha_decoy_{}", uuid::Uuid::new_v4().simple());
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "CREATE SCHEMA {decoy};\n\
+             GRANT USAGE ON SCHEMA {decoy} TO neha_runtime;\n\
+             CREATE FUNCTION {decoy}.neha_purge_space_events(target_space UUID) \
+             RETURNS BIGINT LANGUAGE sql SECURITY DEFINER AS 'SELECT 0';\n\
+             GRANT EXECUTE ON FUNCTION {decoy}.neha_purge_space_events(UUID) TO neha_runtime;"
+        )))
+        .execute(&admin)
+        .await
+        .unwrap();
+        sqlx::query("DROP FUNCTION neha_purge_space_events(UUID)")
+            .execute(&admin)
+            .await
+            .unwrap();
+        let options = url
+            .parse::<PgConnectOptions>()
+            .unwrap()
+            .username("neha_runtime")
+            .password("neha_runtime")
+            .options([("search_path", format!("{schema},{decoy},public"))])
+            .statement_cache_capacity(0);
+        let decoy_pool = build_pool(&url, Some(options)).await.unwrap();
+        let error = super::verify_schema_versions(&decoy_pool)
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("no event-delete guard"),
+            "{error}"
+        );
+        decoy_pool.close().await;
+        super::initialize(&admin).await.unwrap();
+        super::verify_schema_versions(&pool).await.unwrap();
+
+        // The guard must be SECURITY DEFINER.
+        sqlx::query(
+            "CREATE OR REPLACE FUNCTION neha_purge_space_events(target_space UUID) \
+             RETURNS BIGINT LANGUAGE sql AS 'SELECT 0'",
+        )
+        .execute(&admin)
+        .await
+        .unwrap();
+        let error = super::verify_schema_versions(&pool).await.unwrap_err();
+        assert!(error.to_string().contains("SECURITY DEFINER"), "{error}");
+        super::initialize(&admin).await.unwrap();
+
+        // The configured runtime role must be able to execute the guard.
+        sqlx::query("REVOKE EXECUTE ON FUNCTION neha_purge_space_events(UUID) FROM neha_runtime")
+            .execute(&admin)
+            .await
+            .unwrap();
+        let error = super::verify_schema_versions(&pool).await.unwrap_err();
+        assert!(error.to_string().contains("cannot execute"), "{error}");
+        super::initialize(&admin).await.unwrap();
+        super::verify_schema_versions(&pool).await.unwrap();
+
+        sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {decoy} CASCADE")))
+            .execute(&admin)
+            .await
+            .unwrap();
+        pool.close().await;
     }
 
     #[tokio::test]

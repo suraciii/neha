@@ -700,6 +700,9 @@ pub(super) async fn initialize_connection(
         ensure_event_delete_guard(&mut transaction).await?;
         ensure_migrate_reader(&mut transaction).await?;
         grant_runtime_role(&mut transaction).await?;
+        // A fresh baseline has no N-1 Pod to keep compatible; make its event
+        // log append-only immediately.
+        finalize_event_delete_guard(&mut transaction).await?;
         transaction.commit().await?;
         return Ok(());
     }
@@ -765,6 +768,12 @@ pub(super) async fn initialize_connection(
                 ensure_migrate_reader(&mut transaction).await?;
                 enable_space_security(&mut transaction).await?;
                 grant_runtime_role(&mut transaction).await?;
+                if space == SCHEMA_VERSION {
+                    // The Space dimension is already contracted; only the Host
+                    // dimension is still expanded, so keep event deletion
+                    // restricted while restoring the Host grants.
+                    finalize_event_delete_guard(&mut transaction).await?;
+                }
                 transaction.commit().await?;
                 return Ok(());
             }
@@ -800,6 +809,7 @@ async fn initialize_convergence(connection: &mut PgConnection) -> Result<(), Sch
     ensure_migrate_reader(connection).await?;
     enable_space_security(connection).await?;
     grant_runtime_role(connection).await?;
+    finalize_event_delete_guard(connection).await?;
     Ok(())
 }
 
@@ -1204,16 +1214,24 @@ pub(super) fn quote_pg_identifier(identifier: &str) -> String {
     format!("\"{}\"", identifier.replace('"', "\"\""))
 }
 
-pub(super) async fn grant_runtime_role(connection: &mut PgConnection) -> Result<(), SchemaError> {
-    grant_gateway_role(connection).await?;
+/// The runtime role named by `NEHA_PG_RUNTIME_ROLE`, when one is configured.
+fn configured_runtime_role() -> Result<Option<String>, SchemaError> {
     let Some(role) = std::env::var("NEHA_PG_RUNTIME_ROLE").ok() else {
-        return Ok(());
+        return Ok(None);
     };
     if !valid_role(&role) {
         return Err(SchemaError::Database(sqlx::Error::Configuration(
             "NEHA_PG_RUNTIME_ROLE must be a simple SQL identifier".into(),
         )));
     }
+    Ok(Some(role))
+}
+
+pub(super) async fn grant_runtime_role(connection: &mut PgConnection) -> Result<(), SchemaError> {
+    grant_gateway_role(connection).await?;
+    let Some(role) = configured_runtime_role()? else {
+        return Ok(());
+    };
     let current_schema: String = sqlx::query_scalar("SELECT current_schema()")
         .fetch_one(&mut *connection)
         .await?;
@@ -1223,7 +1241,32 @@ pub(super) async fn grant_runtime_role(connection: &mut PgConnection) -> Result<
          GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA {current_schema} TO {role};\n\
          GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA {current_schema} TO {role};\n\
          GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA {current_schema} TO {role};\n\
-         REVOKE UPDATE, DELETE ON {current_schema}.events FROM {role};\n\
+         GRANT EXECUTE ON FUNCTION {current_schema}.neha_purge_space_events(UUID) TO {role};\n"
+    )))
+    .execute(&mut *connection)
+    .await?;
+    Ok(())
+}
+
+/// Revokes the runtime role's direct event mutation privileges at contract.
+///
+/// `events` becomes append-only only after every N-1 Pod has exited. Expand
+/// keeps the previous binary's `UPDATE`/`DELETE` grant so that binary can still
+/// purge an expired Space by direct `DELETE`; contract tightens the grant after
+/// the rollout gate passes.
+pub(super) async fn finalize_event_delete_guard(
+    connection: &mut PgConnection,
+) -> Result<(), SchemaError> {
+    let Some(role) = configured_runtime_role()? else {
+        return Ok(());
+    };
+    let current_schema: String = sqlx::query_scalar("SELECT current_schema()")
+        .fetch_one(&mut *connection)
+        .await?;
+    let current_schema = quote_pg_identifier(&current_schema);
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "REVOKE UPDATE, DELETE ON {current_schema}.events FROM {role};\n\
+         REVOKE UPDATE, DELETE ON {current_schema}.events FROM PUBLIC;\n\
          GRANT EXECUTE ON FUNCTION {current_schema}.neha_purge_space_events(UUID) TO {role};\n"
     )))
     .execute(&mut *connection)
@@ -1233,9 +1276,10 @@ pub(super) async fn grant_runtime_role(connection: &mut PgConnection) -> Result<
 
 /// Creates the owner-owned function that is the only path deleting event rows.
 ///
-/// The runtime role may append events but never update or delete them. An
-/// expired-Space purge and `migrate-db --resume` clear history through this
-/// `SECURITY DEFINER` function instead of a raw `DELETE FROM events`.
+/// Once contract finalizes the guard ACL, the runtime role may append events
+/// but never update or delete them. An expired-Space purge and
+/// `migrate-db --resume` clear history through this `SECURITY DEFINER` function
+/// instead of a raw `DELETE FROM events`.
 ///
 /// The function re-checks the transaction's `neha.space_id` scope against the
 /// target and requires either a draining Space lease (purge) or an explicit
@@ -1561,8 +1605,8 @@ mod tests {
         table: String,
         columns: Vec<String>,
         predicate: Option<String>,
-        definition: String,
         unique: bool,
+        expression: bool,
     }
 
     /// SQLite and PostgreSQL spell the same portable column differently.
@@ -1729,10 +1773,43 @@ mod tests {
                     .map(normalize_index_column)
                     .collect(),
                 predicate,
-                definition: statement.to_owned(),
                 unique,
+                expression: false,
             },
         ))
+    }
+
+    /// Returns the complete key expressions of one SQLite or PostgreSQL index
+    /// definition, normalized the same way on both dialects.
+    ///
+    /// SQLite reports a `NULL` column name for every expression key element, so
+    /// the DDL is the only source for the complete key. `split_top_level` keeps
+    /// calls such as `COALESCE(started_seq, seq)` in one key element.
+    fn index_expressions(statement: &str) -> Vec<String> {
+        let (_, rest) = statement
+            .split_once(" ON ")
+            .unwrap_or_else(|| panic!("not an index statement: {statement}"));
+        let (_, rest) = rest
+            .split_once('(')
+            .unwrap_or_else(|| panic!("an index names no key: {statement}"));
+        let mut depth = 0;
+        let mut close = None;
+        for (index, character) in rest.char_indices() {
+            match character {
+                '(' => depth += 1,
+                ')' if depth == 0 => {
+                    close = Some(index);
+                    break;
+                }
+                ')' => depth -= 1,
+                _ => {}
+            }
+        }
+        let close = close.unwrap_or_else(|| panic!("unterminated index: {statement}"));
+        split_top_level(&rest[..close])
+            .into_iter()
+            .map(normalize_index_column)
+            .collect()
     }
 
     fn postgres_tables(statements: &[&str]) -> BTreeMap<String, TableShape> {
@@ -1796,6 +1873,15 @@ mod tests {
         if strip_space_id {
             // PostgreSQL stores every tenant in one table; SQLite's single-Space
             // database only carries an explicit `space_id` on `space_master_keys`.
+            // Check the raw primary key before stripping the tenant column: a
+            // `PRIMARY KEY(seq)` drift must fail rather than compare equal to
+            // SQLite's tenant-free key.
+            assert_eq!(
+                postgres.key.first().map(String::as_str),
+                Some("space_id"),
+                "{label} PostgreSQL primary key must start with the tenant key: {:?}",
+                postgres.key
+            );
             pg_columns.remove("space_id");
             pg_key.retain(|column| column != "space_id");
             sqlite_columns.remove("space_id");
@@ -1896,17 +1982,32 @@ mod tests {
         .await
         .unwrap();
         for (name, table, sql) in index_rows {
-            let columns: Vec<String> =
+            let pragma_columns: Vec<Option<String>> =
                 sqlx::query_as("SELECT name FROM pragma_index_info(?) ORDER BY seqno")
                     .bind(&name)
                     .fetch_all(&mut sqlite)
                     .await
                     .unwrap()
                     .into_iter()
-                    .map(|(column,): (Option<String>,)| {
-                        column.unwrap_or_else(|| format!("<expression in {sql}>"))
-                    })
+                    .map(|(column,): (Option<String>,)| column)
                     .collect();
+            let expression = pragma_columns.iter().any(Option::is_none);
+            // An expression key has no per-column pragma name; compare the
+            // complete normalized key from the DDL instead of a substring.
+            let columns: Vec<String> = if expression {
+                let parsed = index_expressions(&sql);
+                assert_eq!(
+                    parsed.len(),
+                    pragma_columns.len(),
+                    "SQLite index {name} expression key count: {sql}"
+                );
+                parsed
+            } else {
+                pragma_columns
+                    .into_iter()
+                    .map(|column| column.expect("a plain SQLite index column has a name"))
+                    .collect()
+            };
             let predicate = sql
                 .split_once(" WHERE ")
                 .map(|(_, predicate)| predicate.trim().to_owned());
@@ -1917,18 +2018,13 @@ mod tests {
                     table,
                     columns,
                     predicate,
-                    definition: sql,
                     unique,
+                    expression,
                 },
             );
         }
         for index in sqlite_indexes.values() {
-            if !index.unique
-                || index
-                    .columns
-                    .iter()
-                    .any(|column| column.starts_with("<expression"))
-            {
+            if !index.unique || index.expression {
                 continue;
             }
             if let Some(table) = sqlite_tables.get_mut(&index.table) {
@@ -2078,38 +2174,39 @@ mod tests {
                 .find(|(name, _, _)| *name == pg_name.as_str())
             {
                 assert_eq!(
+                    pg.columns.first().map(String::as_str),
+                    Some("space_id"),
+                    "{pg_name} must be tenant-scoped"
+                );
+                assert_eq!(
                     pg.columns[1..].to_vec(),
                     vec![normalize_expression(expression)],
-                    "{pg_name}"
+                    "{pg_name} expression key"
                 );
-                assert!(
-                    sqlite
-                        .columns
-                        .iter()
-                        .any(|column| column.contains(expression)),
-                    "{sqlite_name} must index {expression}: {sqlite:?}"
+                assert_eq!(
+                    sqlite.columns,
+                    vec![normalize_expression(expression)],
+                    "{sqlite_name} must index the complete expression {expression}: {sqlite:?}"
                 );
-            } else if sqlite
-                .columns
-                .iter()
-                .any(|column| column.starts_with("<expression in "))
-            {
-                // An expression index has no per-column pragma names; compare
-                // the PostgreSQL expression list with the SQLite definition.
-                let definition =
-                    normalize_expression(sqlite.definition.as_str()).to_ascii_lowercase();
+            } else if sqlite.expression {
+                // SQLite reports no per-column name for an expression key.
+                // Compare the complete normalized key expressions on both
+                // dialects so a changed or wrapped expression cannot pass.
+                assert_eq!(
+                    pg.columns.first().map(String::as_str),
+                    Some("space_id"),
+                    "{pg_name} must be tenant-scoped"
+                );
                 assert_eq!(
                     pg.columns.len() - 1,
                     sqlite.columns.len(),
                     "{pg_name} column count"
                 );
-                for column in &pg.columns[1..] {
-                    assert!(
-                        definition.contains(&column.to_ascii_lowercase()),
-                        "{pg_name} expression {column} is missing from {}",
-                        sqlite.definition
-                    );
-                }
+                assert_eq!(
+                    pg.columns[1..].to_vec(),
+                    sqlite.columns,
+                    "{pg_name} expression keys: {sqlite:?}"
+                );
             } else {
                 assert_eq!(
                     pg.columns.first().map(String::as_str),
@@ -2256,12 +2353,12 @@ mod tests {
                 assert_eq!(
                     pg.columns,
                     vec![normalize_expression(expression)],
-                    "{pg_name}"
+                    "{pg_name} expression key"
                 );
-                assert!(
-                    sql.replace(' ', "")
-                        .contains(&normalize_expression(expression)),
-                    "{sqlite_name} must index {expression}: {sql}"
+                assert_eq!(
+                    index_expressions(sql),
+                    vec![normalize_expression(expression)],
+                    "{sqlite_name} must index the complete expression {expression}: {sql}"
                 );
             } else {
                 let sqlite_columns: Vec<String> = columns

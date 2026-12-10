@@ -68,6 +68,8 @@ test-pg:
     cargo test --locked -p neha-space --all-features --test it -- --test-threads=8 postgres
     cargo test --locked -p neha-app --all-features --test it -- --test-threads=8 migrate_db
     cargo test --locked -p neha-app --all-features --test it -- --test-threads=8 gateway
+    cargo test --locked -p neha-app --all-features --test it -- --test-threads=8 \
+        cli::a_postgres_deployment_with_a_valid_kek_enforces_master_key_rls
     cargo test --locked -p neha-gateway --all-features
 
 # Replay synthetic records of 10^5, 10^6, and 10^7 events and report time and

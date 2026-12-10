@@ -292,6 +292,9 @@ The Job enables forced row-level security and restores the configured runtime
 grants on every live Space table as well as any pre-contract retired Space
 tables. It preserves existing Spaces, rows, and all pre-contract retired Space
 tables (`space_snapshots` and the 7 Space-local identity tables) until contract.
+It installs the owner-owned `neha_purge_space_events` guard and keeps the
+runtime role's direct `UPDATE` and `DELETE` on `events` so a live or rolled-back
+schema 38 binary can still purge an expired Space by direct `DELETE`.
 
 After the expand Job, roll out the schema 39 Pods, wait for every N-1 Space Pod
 to exit, and run the contract Job to drop the 7 retired Space-local identity
@@ -338,7 +341,9 @@ Run the contract Job only after every N-1 Space and Host Pod has exited.
 no active N-1 Space Pod heartbeats, drops the 7 retired Space-local identity
 tables and any lingering `space_snapshots` table, and advances `neha_schema` to
 39/39, `host_schema` to 12/12, and every Space's `meta.min_reader_version` to
-39.
+39. It also revokes the runtime role's direct `UPDATE` and `DELETE` on `events`;
+from then on the guard is the only event-deletion path. Both Jobs need
+`NEHA_PG_RUNTIME_ROLE` set to the runtime role whose grants they adjust.
 
 An N Pod also refuses an unexpanded Host schema 11 database and a Host schema
 10 database without its schema 11 objects. After expand, the Host 11/min11 or
