@@ -21,9 +21,16 @@ describe("an unreachable Space", () => {
       address_mode: "single_origin",
       require_email: false,
       email_delivery: false,
+      email_otp_enabled: false,
+      registration_mode: "invite_only",
+      default_space_quota: 0,
       passkey_enabled: false,
       default_space_id: "s1",
       root_origin: location.origin,
+      domain: "neha.test",
+      origin: location.origin,
+      email_verification: false,
+      account: null,
     });
     vi.spyOn(api, "me")
       .mockRejectedValueOnce(new TypeError("Failed to fetch"))

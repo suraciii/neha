@@ -9,13 +9,15 @@ use neha::id::Id;
 use serde::Deserialize;
 use serde::Serialize;
 use std::sync::Arc;
+use ts_rs::TS;
 
 use crate::commands::plane::DepartureImpact;
 
 use super::{ApiError, Authed, BoxFuture, SpaceServer};
 
 /// One Space Member projected through the existing Account-to-local-id mapping.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
 pub struct SpaceDirectoryMember {
     /// The User id used by this Space's Record and commands.
     pub local_user_id: Id,
@@ -40,7 +42,8 @@ pub struct SpaceDirectoryMember {
 }
 
 /// The secret-free metadata of one Space invitation.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
 pub struct SpaceDirectoryInvitation {
     /// The invitation identifier.
     pub id: Id,
@@ -59,7 +62,8 @@ pub struct SpaceDirectoryInvitation {
 }
 
 /// The one-time answer that creates a Space invitation.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
 pub struct SpaceDirectoryInvitationCreated {
     /// The root-origin invitation link, including its one-time fragment.
     /// Absent on an idempotent replay, which never reveals the secret again.

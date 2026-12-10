@@ -5,6 +5,7 @@ import {
   api,
   type DeploymentConfig,
   type HostAccount,
+  type HostMe,
   type Session,
   type Account as SpaceAccount,
 } from "@/shared/api";
@@ -20,9 +21,10 @@ export default function HostAccountPage(props: {
   const [sessionsStatus, setSessionsStatus] = createSignal<SessionsStatus>("idle");
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<unknown | null>(null);
-  const [identity, setIdentity] = createSignal<HostAccount & { has_authenticator: boolean }>({
+  const [identity, setIdentity] = createSignal<HostMe>({
     ...props.account,
-    has_authenticator: props.account.has_authenticator === true,
+    has_authenticator: false,
+    has_password: false,
   });
   const [identityStatus, setIdentityStatus] = createSignal<"loading" | "ready" | "error">(
     "loading",

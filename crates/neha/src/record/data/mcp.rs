@@ -658,7 +658,7 @@ impl McpServerUpdated {
 }
 
 /// The data of `neha.mcp.server.removed`.
-#[derive(Clone, Debug, PartialEq, Deserialize, TS)]
+#[derive(serde::Serialize, Clone, Debug, PartialEq, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
 #[serde(deny_unknown_fields)]
 pub struct McpServerRemoved {
@@ -675,7 +675,7 @@ pub struct McpServerRemoved {
 }
 
 /// The data of `neha.bot.mcp.enabled`.
-#[derive(Clone, Debug, PartialEq, Deserialize, TS)]
+#[derive(serde::Serialize, Clone, Debug, PartialEq, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
 #[serde(deny_unknown_fields)]
 pub struct BotMcpEnabled {
@@ -686,7 +686,7 @@ pub struct BotMcpEnabled {
 }
 
 /// The data of `neha.bot.mcp.disabled`.
-#[derive(Clone, Debug, PartialEq, Deserialize, TS)]
+#[derive(serde::Serialize, Clone, Debug, PartialEq, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
 #[serde(deny_unknown_fields)]
 pub struct BotMcpDisabled {

@@ -222,19 +222,16 @@ export function createStandingWorkRuntime({
     if (!isStandingWorkEvent(event.kind)) return false;
     const opened = pageBotId();
     if (opened === null) return true;
-    const data = event.data ?? {};
-    const work = typeof data.work === "string" ? data.work : null;
+    if (!("work" in event.data)) return true;
+    const work = event.data.work;
     const before =
       work === null ? undefined : chatState.standing.rows.find((row) => row.work === work);
-    const bot = typeof data.bot === "string" ? data.bot : (before?.bot ?? null);
+    const bot = "bot" in event.data ? event.data.bot : (before?.bot ?? null);
     // The panel is one Bot's surface. An added event for another Bot must not
     // append a row the reader cannot manage under the Bot currently open.
     if (bot !== opened) return true;
     const rows = applyStandingWorkEvent(chatState.standing.rows, event);
-    const fired =
-      typeof data.outcome === "object" && data.outcome !== null
-        ? firingFromEvent(event, data.outcome as StandingWorkFireView["outcome"])
-        : null;
+    const fired = "outcome" in event.data ? firingFromEvent(event, event.data.outcome) : null;
     const history =
       fired && work !== null
         ? {

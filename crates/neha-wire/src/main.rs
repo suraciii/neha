@@ -53,6 +53,7 @@ fn main() {
         neha::record::ComputerRenamed,
         neha::record::ComputerDeleted,
         neha::record::Event,
+        neha::record::EventData,
         neha::record::EventKind,
         neha::folder::PathStyle,
         neha::record::FileAdded,
@@ -154,6 +155,31 @@ fn main() {
         neha::record::UserJoined,
         neha::record::UserUpdated,
         neha::record::UserTransferred,
+        neha::record::UserRemoved,
+        neha::record::InvitationChanged,
+        neha::record::PageTransferred,
+        neha::record::PageArchived,
+        neha::record::SubagentAnswered,
+        neha::record::SkillAdded,
+        neha::record::SkillUpdated,
+        neha::record::SkillRemoved,
+        neha::record::BotSkillEnabled,
+        neha::record::BotSkillDisabled,
+        neha::record::McpServerAdded,
+        neha::record::McpServerUpdated,
+        neha::record::McpServerRemoved,
+        neha::record::BotMcpEnabled,
+        neha::record::BotMcpDisabled,
+        neha::record::PluginInstalled,
+        neha::record::PluginUpdated,
+        neha::record::PluginRemoved,
+        neha::record::PluginEnabled,
+        neha::record::PluginDisabled,
+        neha::record::PluginReported,
+        neha::record::RunResumed,
+        neha::record::RunResumeReason,
+        neha::record::SkillScript,
+        neha::record::SkillFile,
         neha::record::VaultAnswered,
         neha::record::VaultDeclined,
         neha::record::VaultRemoved,
@@ -319,6 +345,68 @@ fn main() {
         neha_space::state::ThreadSummary,
         neha_space::state::ThreadView,
         neha_space::state::UserView,
+        // The Control Plane's host DTOs.
+        neha_space::config::RegistrationMode,
+        neha_space::commands::plane::DepartureImpact,
+        neha_space::hosting::AcceptInvitationResponse,
+        neha_space::hosting::AdminAccountView,
+        neha_space::hosting::AdminAccountsResponse,
+        neha_space::hosting::AdminAddProviderRequest,
+        neha_space::hosting::AdminBillingConfigPatch,
+        neha_space::hosting::AdminCatalogResponse,
+        neha_space::hosting::AdminCatalogVendor,
+        neha_space::hosting::AdminCreditsOverview,
+        neha_space::hosting::AdminModelDeclaration,
+        neha_space::hosting::AdminModelUpdatedResponse,
+        neha_space::hosting::AdminModelView,
+        neha_space::hosting::AdminModelsResponse,
+        neha_space::hosting::AdminPreviewModelView,
+        neha_space::hosting::AdminPreviewModelsResponse,
+        neha_space::hosting::AdminPreviewProviderRequest,
+        neha_space::hosting::AdminProviderCreatedResponse,
+        neha_space::hosting::AdminProviderView,
+        neha_space::hosting::AdminProvidersResponse,
+        neha_space::hosting::AdminSpaceCreditDetail,
+        neha_space::hosting::AdminSpaceCreditRow,
+        neha_space::hosting::AdminSpaceView,
+        neha_space::hosting::AdminSpacesResponse,
+        neha_space::hosting::AdminDailyUsage,
+        neha_space::hosting::AdminComputerUsageRow,
+        neha_space::hosting::AdminModelUsageRow,
+        neha_space::hosting::AdminSpaceUsageRow,
+        neha_space::hosting::AdminUsageSummary,
+        neha_space::hosting::AdminUpdateModelRequest,
+        neha_space::hosting::AdmissionSettings,
+        neha_space::hosting::AuthenticatorSetup,
+        neha_space::hosting::BillingConfigResponse,
+        neha_space::hosting::CreatedInvitation,
+        neha_space::hosting::CreatedSpaceInvitation,
+        neha_space::hosting::CreatedSpaceResponse,
+        neha_space::hosting::DeploymentConfig,
+        neha_space::hosting::DeviceApprovalResponse,
+        neha_space::hosting::HostAccount,
+        neha_space::hosting::HostDeploymentConfig,
+        neha_space::hosting::HostInvitation,
+        neha_space::hosting::HostMe,
+        neha_space::hosting::HostSpace,
+        neha_space::hosting::HostSpaceCreditGrant,
+        neha_space::hosting::HostSpaceMemberView,
+        neha_space::hosting::HostSpaceMembersResponse,
+        neha_space::hosting::HostSpaceInvitation,
+        neha_space::hosting::HostSpaceInvitationSummary,
+        neha_space::hosting::InvitationsResponse,
+        neha_space::hosting::SessionView,
+        neha_space::hosting::SpaceInvitationComplete,
+        neha_space::hosting::SpaceInvitationInfo,
+        neha_space::hosting::SpaceInvitationStatus,
+        neha_space::hosting::SpaceInvitationsResponse,
+        neha_space::hosting::SpaceView,
+        neha_space::hosting::SpacesResponse,
+        neha_space::hosting::UrlResponse,
+        neha_space::passkey::PasskeyView,
+        neha_space::server::SpaceDirectoryInvitation,
+        neha_space::server::SpaceDirectoryInvitationCreated,
+        neha_space::server::SpaceDirectoryMember,
     );
     // The browser client states this version in its hello frame and the Space
     // refuses another; exporting it here keeps the two from drifting apart.
@@ -335,4 +423,18 @@ fn main() {
         neha::surface::PROTOCOL_VERSION
     )
     .unwrap_or_else(|error| panic!("cannot write {}: {error}", surface.display()));
+
+    // The event data union and the event's envelope are exported separately, so
+    // the client's one `RecordEvent` joins them here: every kind's payload is
+    // decided by the tag the union carries.
+    let record = std::path::Path::new(&export_dir).join("record.ts");
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&record)
+        .unwrap_or_else(|error| panic!("cannot open {}: {error}", record.display()));
+    writeln!(
+        file,
+        "\n/** One recorded event, with the payload its kind decides. */\nexport type RecordEvent = Omit<Event, \"kind\" | \"data\"> & EventData;"
+    )
+    .unwrap_or_else(|error| panic!("cannot write {}: {error}", record.display()));
 }

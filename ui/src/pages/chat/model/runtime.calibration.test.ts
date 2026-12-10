@@ -44,7 +44,7 @@ function event(kind: RecordEvent["kind"], data: Record<string, unknown>, seq = "
     at: "2026-01-01T00:00:00.000Z",
     author: { kind: "bot", id: "b1" },
     data,
-  };
+  } as unknown as RecordEvent;
 }
 
 describe("calibration across a sign-out", () => {

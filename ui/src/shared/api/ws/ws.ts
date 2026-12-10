@@ -248,6 +248,40 @@ export type ArgumentCommandName = (typeof ARGUMENT_COMMAND_NAMES)[number];
 /** Every command the Space's decoder knows. */
 export type CommandName = UnitCommandName | ArgumentCommandName;
 
+/**
+ * The arguments one command's frame carries, from the generated `CommandCall`.
+ * A unit command carries none, so its arguments are `undefined`; a command
+ * whose fields are all optional still carries the empty object the Space's
+ * decoder reads.
+ */
+export type CommandArgs<K extends CommandName> = {
+  [N in K]: N extends UnitCommandName
+    ? undefined
+    : Extract<CommandCall, { name: N }> extends { args: infer A }
+      ? A
+      : never;
+}[K];
+
+/**
+ * One command call as the generated surface spells it. A tuple keeps the tag
+ * and its payload correlated, so a wrong argument object cannot pass by
+ * matching another command's payload: `command<T>(...call: CommandCallTuple)`
+ * checks the name and arguments together even when the response type is
+ * stated explicitly.
+ */
+type CommandCallTuple =
+  | {
+      [K in UnitCommandName]: [name: K];
+    }[UnitCommandName]
+  | {
+      [K in ArgumentCommandName]: [
+        name: K,
+        args: CommandArgs<K>,
+        timeoutMs?: number,
+        commandId?: string,
+      ];
+    }[ArgumentCommandName];
+
 // A new Rust command must be classified in one of the two lists above. The
 // empty record has a required property for every missing command, so the
 // assignment fails to compile while the generated union is not fully listed.
@@ -386,13 +420,7 @@ export class Commands {
    * outcome against that id, so a retry after an uncertain timeout answers with
    * the original result instead of running the command a second time.
    */
-  async command<T>(name: UnitCommandName): Promise<T>;
-  async command<T>(
-    name: ArgumentCommandName,
-    args: object,
-    timeoutMs?: number,
-    commandId?: string,
-  ): Promise<T>;
+  async command<T>(...call: CommandCallTuple): Promise<T>;
   async command<T>(
     name: CommandName,
     args?: unknown,

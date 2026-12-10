@@ -30,7 +30,7 @@ function event(kind: RecordEvent["kind"], data: Record<string, unknown>): Record
     at: "2026-01-08T09:00:01.000Z",
     author: { kind: "user", id: "u1" },
     acting: "u1",
-  };
+  } as unknown as RecordEvent;
 }
 
 describe("Standing Work formatting", () => {

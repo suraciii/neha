@@ -1,4 +1,21 @@
 import type {
+  AdmissionSettings,
+  DepartureImpact,
+  DeviceApprovalResponse,
+  HostAccount,
+  HostMe,
+  RegistrationMode,
+  SessionView,
+  SpaceDirectoryInvitation,
+  SpaceDirectoryInvitationCreated,
+  SpaceDirectoryMember,
+  SpaceInvitationComplete,
+  SpaceInvitationInfo,
+  UrlResponse,
+  DeploymentConfig as WireDeploymentConfig,
+  PasskeyView as WirePasskeyView,
+} from "@/generated/host";
+import type {
   Account,
   ApiErrorBody,
   AuthenticatorSetup,
@@ -7,6 +24,24 @@ import type {
   PushSubscriptionBody,
   SpaceSettings,
 } from "../wire";
+
+export type {
+  AdmissionSettings,
+  DepartureImpact,
+  HostAccount,
+  HostMe,
+  RegistrationMode,
+  SessionView,
+  SpaceInvitationStatus,
+} from "@/generated/host";
+
+/**
+ * A passkey as an older Space may answer it: the name, the current-session
+ * mark, and the session count may be absent, and Settings falls back to its
+ * generic row.
+ */
+export type PasskeyView = Omit<WirePasskeyView, "name" | "currentSession" | "sessionCount"> &
+  Partial<Pick<WirePasskeyView, "name" | "currentSession" | "sessionCount">>;
 
 export class ApiError extends Error {
   readonly status: number;
@@ -30,52 +65,18 @@ export interface LoginChallenge {
 
 export type LoginResult = HostAccount | LoginChallenge;
 
-/** The Account identity held by the Control Plane, before a Space adds a role. */
-export interface HostAccount {
-  id: string;
-  email: string | null;
-  username: string | null;
-  email_verified: boolean;
-  display_name: string;
-  is_operator: boolean;
-  space_quota: number;
-  status?: string;
-  created_at?: number;
-  has_authenticator?: boolean;
-  has_password?: boolean;
-}
-
-export type RegistrationMode = "invite_only" | "open";
-
-export interface AdmissionSettings {
-  registration_mode: RegistrationMode;
-  default_space_quota: number;
-}
-
 export type EmailOtpResult = (HostAccount & { created?: boolean; url?: string }) | LoginChallenge;
 
 export type OpenRegisterResult = HostAccount & { url?: string };
 
-/** Deployment capabilities read from the Control Plane, never guessed by the client. */
-export interface DeploymentConfig {
-  initialized: boolean;
-  ux_mode: "single" | "multi";
-  address_mode: "single_origin" | "subdomain";
-  require_email: boolean;
-  email_delivery: boolean;
-  email_otp_enabled?: boolean;
-  registration_mode?: RegistrationMode;
-  default_space_quota?: number;
-  passkey_enabled: boolean;
-  default_space_id: string | null;
-  root_origin: string;
-  domain?: string;
-  origin?: string;
-  email_verification?: boolean;
-  account?: HostAccount | null;
+/**
+ * The generated Deployment configuration plus the two fields a Space page adds
+ * from its own settings without asking the root.
+ */
+export type DeploymentConfig = WireDeploymentConfig & {
   space_id?: string | null;
   space_name?: string | null;
-}
+};
 
 /** Builds the Space-page half of the deployment context without a root request. */
 export function deploymentFromSpaceSettings(
@@ -89,11 +90,11 @@ export function deploymentFromSpaceSettings(
   } catch {
     sameOrigin = false;
   }
-  let domain: string | undefined;
+  let domain: string;
   try {
     domain = new URL(rootOrigin).hostname;
   } catch {
-    domain = undefined;
+    domain = "";
   }
   return {
     initialized: true,
@@ -101,6 +102,9 @@ export function deploymentFromSpaceSettings(
     address_mode: sameOrigin ? "single_origin" : "subdomain",
     require_email: true,
     email_delivery: false,
+    email_otp_enabled: false,
+    registration_mode: "invite_only",
+    default_space_quota: 0,
     passkey_enabled: false,
     default_space_id: sameOrigin ? (settings.space_id ?? null) : null,
     root_origin: rootOrigin,
@@ -113,72 +117,17 @@ export function deploymentFromSpaceSettings(
   };
 }
 
-export interface SpaceMember {
-  local_user_id: string;
-  account_id: string;
-  email: string | null;
-  username: string | null;
-  display_name: string;
-  role: "owner" | "admin" | "member";
-  joined_at: number;
-  is_owner: boolean;
-  is_operator: boolean;
-  has_authenticator: boolean;
-}
-
-export type SpaceInvitationStatus = "pending" | "used" | "expired" | "revoked";
-
-export interface SpaceInvitation {
-  id: string;
-  created_at: number;
-  expires_at: number;
-  status: SpaceInvitationStatus;
-  label: string | null;
-  max_uses?: number;
-  use_count?: number;
-}
-
-export interface CreatedSpaceInvitation {
-  url: string | null;
-  invitation: SpaceInvitation;
-}
-
-export interface DepartureImpact {
-  owned_bots: number;
-  shared_bots: number;
-  affected_other_standing_work: number;
-  shared_pages_to_archive: number;
-  private_pages_deleted: number;
-  groups_needing_successor: number;
-}
-
-export interface SpaceInvitationLookup {
-  space_name: string;
-  space_address: string;
-  inviter: string;
-  role: "member";
-  label?: string | null;
-}
-
-export interface SpaceInvitationRegistration {
-  account: HostAccount;
-  url: string;
-}
+export type SpaceMember = SpaceDirectoryMember;
+export type SpaceInvitation = SpaceDirectoryInvitation;
+export type CreatedSpaceInvitation = SpaceDirectoryInvitationCreated;
+export type SpaceInvitationLookup = SpaceInvitationInfo;
+export type SpaceInvitationRegistration = SpaceInvitationComplete;
+export type Session = SessionView;
 
 /** One ceremony the Space started: its identifier and the options to run. */
 export interface PasskeyOptions {
   challenge: string;
   options: unknown;
-}
-
-/** A passkey the account holds, as Settings lists it. */
-export interface PasskeyView {
-  id: string;
-  createdAt: number;
-  // Older Spaces omit these fields; Settings keeps a generic, uncounted row.
-  name?: string | null;
-  currentSession?: boolean;
-  sessionCount?: number;
 }
 
 export async function apiRequest<T>(path: string, init?: RequestInit): Promise<T> {
@@ -231,32 +180,10 @@ export async function apiRequestVoid(path: string, init?: RequestInit): Promise<
   }
 }
 
-interface HostSession {
-  id: string;
-  kind: string;
-  name: string;
-  createdAt: number;
-  lastSeen: number;
-  current: boolean;
-}
-
-/** One Control Plane Session as the Account security panel lists it. */
-export interface Session {
-  id: string;
-  kind: string;
-  name: string;
-  created_at: number;
-  last_seen: number;
-  current: boolean;
-}
-
 export const api = {
   me: () => apiRequest<Account>("/api/me"),
   deploymentConfig: () => apiRequest<DeploymentConfig>("/api/host/config"),
-  hostMe: () =>
-    apiRequest<HostAccount & { has_authenticator: boolean; has_password?: boolean }>(
-      "/api/host/me",
-    ),
+  hostMe: () => apiRequest<HostMe>("/api/host/me"),
   // Ends this client's session, or every session of the account, and clears
   // the session cookie the browser holds.
   logout: (all: boolean) =>
@@ -351,17 +278,7 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ code }),
     }),
-  sessions: async (): Promise<Session[]> => {
-    const rows = await apiRequest<HostSession[]>("/api/host/sessions");
-    return rows.map((row) => ({
-      id: row.id,
-      kind: row.kind,
-      name: row.name,
-      created_at: row.createdAt,
-      last_seen: row.lastSeen,
-      current: row.current,
-    }));
-  },
+  sessions: () => apiRequest<Session[]>("/api/host/sessions"),
   revokeSession: (id: string) =>
     apiRequestVoid(`/api/host/sessions/${encodeURIComponent(id)}`, { method: "DELETE" }),
   changePassword: (current: string, next: string) =>
@@ -409,7 +326,7 @@ export const api = {
       body: JSON.stringify(body),
     }),
   acceptSpaceInvitation: (token: string, displayName?: string) =>
-    apiRequest<{ url: string }>("/api/host/space-invitations/accept", {
+    apiRequest<UrlResponse>("/api/host/space-invitations/accept", {
       method: "POST",
       body: JSON.stringify({ token, ...(displayName ? { display_name: displayName } : {}) }),
     }),
@@ -449,7 +366,7 @@ export const api = {
       body: JSON.stringify({ code }),
     }),
   deviceApprove: (code: string) =>
-    apiRequest<{ account: HostAccount; already_bound: boolean }>("/api/host/devices/approve", {
+    apiRequest<DeviceApprovalResponse>("/api/host/devices/approve", {
       method: "POST",
       body: JSON.stringify({ code }),
     }),

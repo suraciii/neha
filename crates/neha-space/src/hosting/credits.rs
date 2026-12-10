@@ -8,6 +8,7 @@ use neha::surface::{SpaceCreditSummary, UsagePeriod};
 use neha::time::Timestamp;
 use neha::usage::{ComputePolicy, Usage};
 use serde::{Deserialize, Serialize};
+use ts_rs::TS;
 
 use crate::billing::{build_credit_summary, period_start_micros};
 use crate::server::{
@@ -26,22 +27,25 @@ use super::{HostAccount, Hosting, HostingError};
 const MAX_HOSTED_COMPUTE_RATE_MICRO_USD_PER_HOUR: u64 = 1_000_000_000;
 
 /// Request payload for updating global Deployment billing policy.
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
 pub struct AdminBillingConfigPatch {
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub managed_models_paused: Option<bool>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hosted_compute_rate_micro_usd_per_hour: Option<u64>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hosted_compute_paused: Option<bool>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_initial_credit_micro_usd: Option<u64>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
     pub default_model_id: Option<Option<Id>>,
 }
 
 /// Operator-facing view of one Space's credit balance.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
 pub struct AdminSpaceCreditRow {
     pub space_id: Id,
     pub space_name: String,
@@ -58,7 +62,8 @@ pub struct AdminSpaceCreditRow {
 }
 
 /// Overview returned by `GET /api/host/admin/credits`.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
 pub struct AdminCreditsOverview {
     pub config: HostDeploymentConfig,
     pub compute_supported: bool,
@@ -72,14 +77,16 @@ pub struct AdminCreditsOverview {
 }
 
 /// Detail returned by `GET /api/host/admin/credits/{space_id}`.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
 pub struct AdminSpaceCreditDetail {
     pub space: AdminSpaceCreditRow,
     pub grants: Vec<HostSpaceCreditGrant>,
 }
 
 /// Operator-facing Deployment hosted Model usage summary.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
 pub struct AdminUsageSummary {
     pub period: UsagePeriod,
     pub total_cost_micro_usd: u64,
@@ -97,7 +104,8 @@ pub struct AdminUsageSummary {
     pub by_model: Vec<AdminModelUsageRow>,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
 pub struct AdminDailyUsage {
     pub day: String,
     pub cost_micro_usd: u64,
@@ -107,7 +115,8 @@ pub struct AdminDailyUsage {
     pub calls: u64,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
 pub struct AdminSpaceUsageRow {
     pub space_id: Id,
     pub space_name: String,
@@ -124,7 +133,8 @@ pub struct AdminSpaceUsageRow {
 ///
 /// The Control Plane ledger snapshots no Computer name, so only the identifier
 /// travels with the aggregate.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
 pub struct AdminComputerUsageRow {
     pub space_id: Id,
     pub computer_id: Id,
@@ -133,7 +143,8 @@ pub struct AdminComputerUsageRow {
     pub cost_micro_usd: u64,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
 pub struct AdminModelUsageRow {
     pub provider_id: Id,
     pub provider_name: String,

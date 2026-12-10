@@ -7,17 +7,20 @@ use ts_rs::TS;
 
 use super::UnknownEventKind;
 
-/// Declares the event kinds once: the enum, its wire names, and the parser.
+/// Declares the event kinds once: the kind enum, its payloads, the wire names,
+/// and the parser.
 ///
-/// A new kind is one row below; the variant, `as_str`, and `FromStr` all
-/// follow from it, so the three cannot drift apart.
+/// A new kind is one row below. The variant, its payload, `as_str`, `FromStr`,
+/// and the TypeScript union all follow from it, so none of them can drift
+/// apart. The payload enum's adjacent `kind`/`data` tag is the shape the
+/// client reads once a `RecordEvent` is narrowed by kind.
 macro_rules! event_kinds {
     (
         $(#[$enum_doc:meta])*
         {
             $(
                 $(#[$variant_doc:meta])*
-                $variant:ident => $wire:literal,
+                $variant:ident($payload:ty) => $wire:literal,
             )*
         }
     ) => {
@@ -29,6 +32,18 @@ macro_rules! event_kinds {
                 $(#[$variant_doc])*
                 #[serde(rename = $wire)]
                 $variant,
+            )*
+        }
+
+        /// The data each event kind carries.
+        #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+        #[ts(export_to = "record.ts")]
+        #[serde(tag = "kind", content = "data")]
+        pub enum EventData {
+            $(
+                $(#[$variant_doc])*
+                #[serde(rename = $wire)]
+                $variant($payload),
             )*
         }
 
@@ -62,226 +77,226 @@ event_kinds! {
     /// The kinds of event the record carries.
     {
         /// A User joined the Space.
-        UserJoined => "neha.user.joined",
+        UserJoined(super::UserJoined) => "neha.user.joined",
         /// A User left the Space and its local resources were disposed.
-        UserRemoved => "neha.user.removed",
+        UserRemoved(super::UserRemoved) => "neha.user.removed",
         /// A User's role changed.
-        UserUpdated => "neha.user.updated",
+        UserUpdated(super::UserUpdated) => "neha.user.updated",
         /// The Owner transferred the Space to another User.
-        UserTransferred => "neha.user.transferred",
+        UserTransferred(super::UserTransferred) => "neha.user.transferred",
         /// An Admin changed which invitation can admit a User. It carries no
         /// secret: authorized clients refresh the pending invitation from it.
-        InvitationChanged => "neha.invitation.changed",
+        InvitationChanged(super::InvitationChanged) => "neha.invitation.changed",
         /// An Admin changed the Space's settings.
-        SpaceUpdated => "neha.space.updated",
+        SpaceUpdated(super::SpaceUpdated) => "neha.space.updated",
         /// An Admin changed the Space's Desktop quotas.
-        SpaceQuotasUpdated => "neha.space.quotas_updated",
+        SpaceQuotasUpdated(super::SpaceQuotasUpdated) => "neha.space.quotas_updated",
         /// The Admin connected a Provider.
-        ProviderAdded => "neha.provider.added",
+        ProviderAdded(super::ProviderAdded) => "neha.provider.added",
         /// The Admin refreshed a Provider's Models or chose their default.
-        ProviderModelsUpdated => "neha.provider.models_updated",
+        ProviderModelsUpdated(super::ProviderModelsUpdated) => "neha.provider.models_updated",
         /// The Admin changed a Provider's name, address, protocol, metadata
         /// vendor, or enabled state.
-        ProviderUpdated => "neha.provider.updated",
+        ProviderUpdated(super::ProviderUpdated) => "neha.provider.updated",
         /// The Admin replaced a Provider's API key.
-        ProviderKeyReplaced => "neha.provider.key_replaced",
+        ProviderKeyReplaced(super::ProviderKeyReplaced) => "neha.provider.key_replaced",
         /// The Admin removed a Provider and its Models.
-        ProviderRemoved => "neha.provider.removed",
+        ProviderRemoved(super::ProviderRemoved) => "neha.provider.removed",
         /// A Bot was created.
-        BotCreated => "neha.bot.created",
+        BotCreated(super::BotCreated) => "neha.bot.created",
         /// A Bot moved to another Computer.
-        BotMoved => "neha.bot.moved",
+        BotMoved(super::BotMoved) => "neha.bot.moved",
         /// A Bot's owner changed its file access.
-        BotUpdated => "neha.bot.updated",
+        BotUpdated(super::BotUpdated) => "neha.bot.updated",
         /// A Bot's owner renamed it.
-        BotRenamed => "neha.bot.renamed",
+        BotRenamed(super::BotRenamed) => "neha.bot.renamed",
         /// A Bot's owner changed who else may use it.
-        BotAccessChanged => "neha.bot.access.changed",
+        BotAccessChanged(super::BotAccessChanged) => "neha.bot.access.changed",
         /// A Bot was deleted.
-        BotDeleted => "neha.bot.deleted",
+        BotDeleted(super::BotDeleted) => "neha.bot.deleted",
         /// A Computer was created.
-        ComputerCreated => "neha.computer.created",
+        ComputerCreated(super::ComputerCreated) => "neha.computer.created",
         /// A Computer's owner changed its sharing.
-        ComputerUpdated => "neha.computer.updated",
+        ComputerUpdated(super::ComputerUpdated) => "neha.computer.updated",
         /// A Desktop's owner renamed it.
-        ComputerRenamed => "neha.computer.renamed",
+        ComputerRenamed(super::ComputerRenamed) => "neha.computer.renamed",
         /// A Desktop was deleted.
-        ComputerDeleted => "neha.computer.deleted",
+        ComputerDeleted(super::ComputerDeleted) => "neha.computer.deleted",
         /// A Chat was created.
-        ChatCreated => "neha.chat.created",
+        ChatCreated(super::ChatCreated) => "neha.chat.created",
         /// A Group was created.
-        GroupCreated => "neha.group.created",
+        GroupCreated(super::GroupCreated) => "neha.group.created",
         /// A User or Bot joined a Group.
-        GroupMemberAdded => "neha.group.member_added",
+        GroupMemberAdded(super::GroupMemberAdded) => "neha.group.member_added",
         /// A User or Bot left a Group.
-        GroupMemberRemoved => "neha.group.member_removed",
+        GroupMemberRemoved(super::GroupMemberRemoved) => "neha.group.member_removed",
         /// A Group was deleted.
-        GroupDeleted => "neha.group.deleted",
+        GroupDeleted(super::GroupDeleted) => "neha.group.deleted",
         /// A Group's role for a User, Bot, or everyone was set.
-        GroupGrantSet => "neha.group.grant_set",
+        GroupGrantSet(super::GroupGrantSet) => "neha.group.grant_set",
         /// A Group's role for a User, Bot, or everyone was revoked.
-        GroupGrantRevoked => "neha.group.grant_revoked",
+        GroupGrantRevoked(super::GroupGrantRevoked) => "neha.group.grant_revoked",
         /// A Bot's subscription in a Group changed.
-        GroupBotSubscriptionSet => "neha.group.bot_subscription_set",
+        GroupBotSubscriptionSet(super::GroupBotSubscriptionSet) => "neha.group.bot_subscription_set",
         /// A Group's aggregate state changed without exposing a Run.
-        GroupStateChanged => "neha.group.state_changed",
+        GroupStateChanged(super::GroupStateChanged) => "neha.group.state_changed",
         /// A Group chose the Board its Tasks use.
-        GroupBoardSet => "neha.group.board_set",
+        GroupBoardSet(super::GroupBoardSet) => "neha.group.board_set",
         /// A Group saved its shared Markdown Canvas.
-        GroupCanvasSaved => "neha.group.canvas_saved",
+        GroupCanvasSaved(super::GroupCanvasSaved) => "neha.group.canvas_saved",
         /// A Task was created.
-        TaskCreated => "neha.task.created",
+        TaskCreated(super::TaskCreated) => "neha.task.created",
         /// A Task's labels, assignee, or dependencies changed.
-        TaskUpdated => "neha.task.updated",
+        TaskUpdated(super::TaskUpdated) => "neha.task.updated",
         /// A Task entered another lifecycle state.
-        TaskStateChanged => "neha.task.state_changed",
+        TaskStateChanged(super::TaskStateChanged) => "neha.task.state_changed",
         /// A Board was created.
-        BoardCreated => "neha.board.created",
+        BoardCreated(super::BoardCreated) => "neha.board.created",
         /// A Board's name, claimants, or labels changed.
-        BoardUpdated => "neha.board.updated",
+        BoardUpdated(super::BoardUpdated) => "neha.board.updated",
         /// A Board was deleted.
-        BoardDeleted => "neha.board.deleted",
+        BoardDeleted(super::BoardDeleted) => "neha.board.deleted",
         /// A Message was added to a Chat or Group.
-        MessageAdded => "neha.message.added",
+        MessageAdded(super::MessageAdded) => "neha.message.added",
         /// A File was added to a Chat or Group.
-        FileAdded => "neha.file.added",
+        FileAdded(super::FileAdded) => "neha.file.added",
         /// A Bot created a Page in a Chat.
-        PageCreated => "neha.page.created",
+        PageCreated(super::PageCreated) => "neha.page.created",
         /// A Bot saved a Page in a Chat.
-        PageSaved => "neha.page.saved",
+        PageSaved(super::PageSaved) => "neha.page.saved",
         /// A Page's owner renamed it.
-        PageRenamed => "neha.page.renamed",
+        PageRenamed(super::PageRenamed) => "neha.page.renamed",
         /// A Page's owner changed who may read it.
-        PageAccessChanged => "neha.page.access.changed",
+        PageAccessChanged(super::PageAccessChanged) => "neha.page.access.changed",
         /// A Page's owner deleted it.
-        PageDeleted => "neha.page.deleted",
+        PageDeleted(super::PageDeleted) => "neha.page.deleted",
         /// A Page's ownership moved to the Space Owner as a read-only archive.
-        PageTransferred => "neha.page.transferred",
+        PageTransferred(super::PageTransferred) => "neha.page.transferred",
         /// A Page outlived its author Bot as another User's read-only archive.
-        PageArchived => "neha.page.archived",
+        PageArchived(super::PageArchived) => "neha.page.archived",
         /// A run entered its Bot's queue.
-        RunQueued => "neha.run.queued",
+        RunQueued(super::RunQueued) => "neha.run.queued",
         /// A run started.
-        RunStarted => "neha.run.started",
+        RunStarted(super::RunStarted) => "neha.run.started",
         /// The directory a run works in.
-        RunContext => "neha.run.context",
+        RunContext(super::RunContext) => "neha.run.context",
         /// The file access a run's actions carry, fixed when it starts.
-        RunAccess => "neha.run.access",
+        RunAccess(super::RunAccess) => "neha.run.access",
         /// A run finished.
-        RunFinished => "neha.run.finished",
+        RunFinished(super::RunFinished) => "neha.run.finished",
         /// A run completed one step.
-        RunStep => "neha.run.step",
+        RunStep(super::RunStep) => "neha.run.step",
         /// A run started one action.
-        ActionStarted => "neha.action.started",
+        ActionStarted(super::ActionStarted) => "neha.action.started",
         /// A run finished one action.
-        ActionFinished => "neha.action.finished",
+        ActionFinished(super::ActionFinished) => "neha.action.finished",
         /// The Model's reply for one step, with the calls it asked to run.
-        RunReply => "neha.run.reply",
+        RunReply(super::RunReply) => "neha.run.reply",
         /// A User Message joined the Run that was already working.
-        RunSteered => "neha.run.steered",
+        RunSteered(super::RunSteered) => "neha.run.steered",
         /// One Subagent tool call's exact answer.
-        SubagentAnswered => "neha.subagent.answered",
+        SubagentAnswered(super::SubagentAnswered) => "neha.subagent.answered",
         /// A run waits for the acting User to allow or deny an action.
-        ApprovalRequested => "neha.approval.requested",
+        ApprovalRequested(Box<super::ApprovalRequested>) => "neha.approval.requested",
         /// The acting User answered an approval.
-        ApprovalDecided => "neha.approval.decided",
+        ApprovalDecided(super::ApprovalDecided) => "neha.approval.decided",
         /// An unattended run's approval expired without an answer.
-        ApprovalExpired => "neha.approval.expired",
+        ApprovalExpired(super::ApprovalExpired) => "neha.approval.expired",
         /// A lasting rule about what a Bot may do without asking.
-        RuleAdded => "neha.rule.added",
+        RuleAdded(super::RuleAdded) => "neha.rule.added",
         /// A lasting rule was removed.
-        RuleRemoved => "neha.rule.removed",
+        RuleRemoved(super::RuleRemoved) => "neha.rule.removed",
         /// A skill entered a library.
-        SkillAdded => "neha.skill.added",
+        SkillAdded(super::SkillAdded) => "neha.skill.added",
         /// A skill's contents changed without leaving its library.
-        SkillUpdated => "neha.skill.updated",
+        SkillUpdated(super::SkillUpdated) => "neha.skill.updated",
         /// A skill left its library.
-        SkillRemoved => "neha.skill.removed",
+        SkillRemoved(super::SkillRemoved) => "neha.skill.removed",
         /// A Bot may use a skill.
-        BotSkillEnabled => "neha.bot.skill.enabled",
+        BotSkillEnabled(super::BotSkillEnabled) => "neha.bot.skill.enabled",
         /// A Bot no longer uses a skill.
-        BotSkillDisabled => "neha.bot.skill.disabled",
+        BotSkillDisabled(super::BotSkillDisabled) => "neha.bot.skill.disabled",
         /// An MCP server was connected.
-        McpServerAdded => "neha.mcp.server.added",
+        McpServerAdded(super::McpServerAdded) => "neha.mcp.server.added",
         /// An MCP server's address or credential changed.
-        McpServerUpdated => "neha.mcp.server.updated",
+        McpServerUpdated(super::McpServerUpdated) => "neha.mcp.server.updated",
         /// An MCP server was disconnected.
-        McpServerRemoved => "neha.mcp.server.removed",
+        McpServerRemoved(super::McpServerRemoved) => "neha.mcp.server.removed",
         /// A Bot may call an MCP server's tools.
-        BotMcpEnabled => "neha.bot.mcp.enabled",
+        BotMcpEnabled(super::BotMcpEnabled) => "neha.bot.mcp.enabled",
         /// A Bot may no longer call an MCP server's tools.
-        BotMcpDisabled => "neha.bot.mcp.disabled",
+        BotMcpDisabled(super::BotMcpDisabled) => "neha.bot.mcp.disabled",
         /// A package was installed.
-        PluginInstalled => "neha.plugin.installed",
+        PluginInstalled(super::PluginInstalled) => "neha.plugin.installed",
         /// An installed package was replaced in place.
-        PluginUpdated => "neha.plugin.updated",
+        PluginUpdated(super::PluginUpdated) => "neha.plugin.updated",
         /// A package was removed.
-        PluginRemoved => "neha.plugin.removed",
+        PluginRemoved(super::PluginRemoved) => "neha.plugin.removed",
         /// The Space offers a package.
-        PluginEnabled => "neha.plugin.enabled",
+        PluginEnabled(super::PluginEnabled) => "neha.plugin.enabled",
         /// The Space no longer offers a package.
-        PluginDisabled => "neha.plugin.disabled",
+        PluginDisabled(super::PluginDisabled) => "neha.plugin.disabled",
         /// What a package's install skipped, one line each.
-        PluginReported => "neha.plugin.reported",
+        PluginReported(super::PluginReported) => "neha.plugin.reported",
         /// A Bot learned a memory entry.
-        MemoryAdded => "neha.memory.added",
+        MemoryAdded(super::MemoryAdded) => "neha.memory.added",
         /// A Bot's memory entry was removed.
-        MemoryRemoved => "neha.memory.removed",
+        MemoryRemoved(super::MemoryRemoved) => "neha.memory.removed",
         /// A memory tool call answered its Bot.
-        MemoryAnswered => "neha.memory.answered",
+        MemoryAnswered(super::MemoryAnswered) => "neha.memory.answered",
         /// A Bot compacted a span of a Chat's Messages into a summary.
-        ChatCompacted => "neha.chat.compacted",
+        ChatCompacted(super::Compacted) => "neha.chat.compacted",
         /// A Bot replaced the plan of one run.
-        RunPlanned => "neha.run.planned",
+        RunPlanned(super::RunPlanned) => "neha.run.planned",
         /// A Bot asked the acting User for a Vault entry.
-        VaultRequested => "neha.vault.requested",
+        VaultRequested(super::VaultRequested) => "neha.vault.requested",
         /// The acting User saved a Vault entry.
-        VaultSaved => "neha.vault.saved",
+        VaultSaved(super::VaultSaved) => "neha.vault.saved",
         /// A Vault tool call answered its Bot.
-        VaultAnswered => "neha.vault.answered",
+        VaultAnswered(super::VaultAnswered) => "neha.vault.answered",
         /// The acting User declined a Vault request.
-        VaultDeclined => "neha.vault.declined",
+        VaultDeclined(super::VaultDeclined) => "neha.vault.declined",
         /// An unattended run's credential request expired without an answer.
-        CredentialExpired => "neha.credential.expired",
+        CredentialExpired(super::CredentialExpired) => "neha.credential.expired",
         /// A Vault entry was removed.
-        VaultRemoved => "neha.vault.removed",
+        VaultRemoved(super::VaultRemoved) => "neha.vault.removed",
         /// A Bot used a Vault entry in a Computer action.
-        VaultUsed => "neha.vault.used",
+        VaultUsed(super::VaultUsed) => "neha.vault.used",
         /// The acting User changed a Vault entry's metadata.
-        VaultUpdated => "neha.vault.updated",
+        VaultUpdated(super::VaultUpdated) => "neha.vault.updated",
         /// A User took control of a screen, gave it back, or lost it.
-        ScreenControl => "neha.computer.control",
+        ScreenControl(super::ScreenControl) => "neha.computer.control",
         /// A run stood aside for a User's screen control or takeover request.
-        RunWaiting => "neha.run.waiting",
+        RunWaiting(super::RunWaiting) => "neha.run.waiting",
         /// A run that stood aside resumed its work.
-        RunResumed => "neha.run.resumed",
+        RunResumed(super::RunResumed) => "neha.run.resumed",
         /// A Bot asked the acting User a Question.
-        QuestionRequested => "neha.question.requested",
+        QuestionRequested(super::QuestionRequested) => "neha.question.requested",
         /// The acting User answered or skipped a Question.
-        QuestionDecided => "neha.question.decided",
+        QuestionDecided(super::QuestionDecided) => "neha.question.decided",
         /// An unattended run's Question expired without an answer.
-        QuestionExpired => "neha.question.expired",
+        QuestionExpired(super::QuestionExpired) => "neha.question.expired",
         /// A User created Standing Work.
-        StandingWorkAdded => "neha.standing_work.added",
+        StandingWorkAdded(super::StandingWorkAdded) => "neha.standing_work.added",
         /// A User changed Standing Work.
-        StandingWorkUpdated => "neha.standing_work.updated",
+        StandingWorkUpdated(super::StandingWorkUpdate) => "neha.standing_work.updated",
         /// A User removed Standing Work.
-        StandingWorkRemoved => "neha.standing_work.removed",
+        StandingWorkRemoved(super::StandingWorkRemoved) => "neha.standing_work.removed",
         /// A Standing Work reached one of its scheduled times.
-        StandingWorkFired => "neha.standing_work.fired",
+        StandingWorkFired(super::StandingWorkFired) => "neha.standing_work.fired",
         /// A Watcher recorded the output fingerprint it checked.
-        StandingWorkFingerprint => "neha.standing_work.fingerprint",
+        StandingWorkFingerprint(super::StandingWorkFingerprint) => "neha.standing_work.fingerprint",
         /// Standing Work paused itself after consecutive failed runs.
-        StandingWorkAutoPaused => "neha.standing_work.auto_paused",
+        StandingWorkAutoPaused(super::StandingWorkAutoPaused) => "neha.standing_work.auto_paused",
         /// A Member's Standing Work stopped because its Bot owner left.
-        StandingWorkStopped => "neha.standing_work.stopped",
+        StandingWorkStopped(super::StandingWorkStopped) => "neha.standing_work.stopped",
         /// A User changed a notification mute.
-        NotificationMuted => "neha.notification.muted",
+        NotificationMuted(super::NotificationMuted) => "neha.notification.muted",
         /// A User changed how a Message behaves while its Bot's Run works.
-        UserInFlightMode => "neha.user.in_flight_mode",
+        UserInFlightMode(super::UserInFlightMode) => "neha.user.in_flight_mode",
         /// A User changed how often a Bot asks before acting.
-        UserApprovalMode => "neha.user.approval_mode",
+        UserApprovalMode(super::UserApprovalMode) => "neha.user.approval_mode",
         /// A User chose the Bot that is their default entry point.
-        UserPrimaryBotSet => "neha.user.primary_bot_set",
+        UserPrimaryBotSet(super::UserPrimaryBotSet) => "neha.user.primary_bot_set",
     }
 }

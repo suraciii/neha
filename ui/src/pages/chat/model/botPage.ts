@@ -7,6 +7,7 @@ import { type Accessor, createSignal } from "solid-js";
 import type {
   Bot,
   BotAccess,
+  CommandArgs,
   CommandCall,
   Computer,
   McpServer,
@@ -62,7 +63,7 @@ export interface BotPageCommands {
   read: (id: string) => Promise<BotPageRead>;
   readMemories: (id: string) => Promise<MemoryList>;
   readRules: (id: string) => Promise<Rule[]>;
-  write: (name: BotPageWrite, args: Record<string, unknown>) => Promise<unknown>;
+  write: <K extends BotPageWrite>(name: K, args: CommandArgs<K>) => Promise<unknown>;
 }
 
 export interface BotPageDeps {
@@ -303,10 +304,10 @@ export function createBotPage(deps: BotPageDeps) {
   // without a page reload. A write that lands after the User opened another Bot
   // is dropped: the rules it would write belong to a Bot the User is not
   // reading, and they may have moved on while the second read was on its way.
-  async function writeRule(
+  async function writeRule<K extends "rule_add" | "rule_remove">(
     id: string,
-    name: "rule_add" | "rule_remove",
-    args: Record<string, unknown>,
+    name: K,
+    args: CommandArgs<K>,
   ) {
     const gen = pageGen;
     updateSettings({ managing: true, manageError: null });
