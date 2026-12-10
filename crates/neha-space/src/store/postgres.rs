@@ -36,6 +36,7 @@ use crate::projection::{
 use crate::state::wakeup::event_affects_wakeup;
 use crate::state::{MessageView, State, WakeupState};
 
+use super::decode_postgres_compute_usage_row;
 use super::preload::{
     PRELOAD_CHUNK, PRELOAD_PAIR_CHUNK, PreloadBatch, PreloadError, PreloadRequest,
     projection_snapshot, requested_pairs,
@@ -5795,9 +5796,12 @@ impl PostgresStore {
     ) -> Result<u64, StoreError> {
         let total: i64 = space_raw_query_scalar(
             self.space_id,
-            "SELECT COALESCE(SUM(cost_micro_usd), 0)::BIGINT FROM usage_records \
-             WHERE space_id = $1 AND month_key = $2 AND acting_user_id = $3 \
-             AND provider_scope IN ('space', 'deployment')",
+            "SELECT \
+                 COALESCE((SELECT SUM(cost_micro_usd) FROM usage_records \
+                     WHERE space_id = $1 AND month_key = $2 AND acting_user_id = $3 \
+                     AND provider_scope IN ('space', 'deployment')), 0)::BIGINT \
+               + COALESCE((SELECT SUM(cost_micro_usd) FROM compute_usage_records \
+                     WHERE space_id = $1 AND month_key = $2 AND owner_user_id = $3), 0)::BIGINT",
         )
         .bind(self.space_id.as_uuid())
         .bind(month_key)
@@ -5811,6 +5815,7 @@ impl PostgresStore {
         &self,
         month_key: String,
     ) -> Result<HashMap<Id, u64>, StoreError> {
+        let mut totals = HashMap::new();
         let rows = space_raw_query(
             self.space_id,
             "SELECT acting_user_id, COALESCE(SUM(cost_micro_usd), 0)::BIGINT AS total \
@@ -5819,10 +5824,9 @@ impl PostgresStore {
              GROUP BY acting_user_id",
         )
         .bind(self.space_id.as_uuid())
-        .bind(month_key)
+        .bind(&month_key)
         .fetch_all(&self.pool)
         .await?;
-        let mut totals = HashMap::new();
         for row in rows {
             let user_text: String = row.try_get("acting_user_id")?;
             let user = user_text
@@ -5830,6 +5834,27 @@ impl PostgresStore {
                 .map_err(|_| corrupt("usage acting_user_id"))?;
             let total: i64 = row.try_get("total")?;
             totals.insert(user, u64::try_from(total.max(0)).unwrap_or(0));
+        }
+        let compute_rows = space_raw_query(
+            self.space_id,
+            "SELECT owner_user_id, COALESCE(SUM(cost_micro_usd), 0)::BIGINT AS total \
+             FROM compute_usage_records \
+             WHERE space_id = $1 AND month_key = $2 \
+             GROUP BY owner_user_id",
+        )
+        .bind(self.space_id.as_uuid())
+        .bind(&month_key)
+        .fetch_all(&self.pool)
+        .await?;
+        for row in compute_rows {
+            let user_text: String = row.try_get("owner_user_id")?;
+            let user = user_text
+                .parse::<Id>()
+                .map_err(|_| corrupt("compute usage owner_user_id"))?;
+            let total: i64 = row.try_get("total")?;
+            let total = u64::try_from(total.max(0)).unwrap_or(0);
+            let entry = totals.entry(user).or_default();
+            *entry = entry.saturating_add(total);
         }
         Ok(totals)
     }
@@ -6139,8 +6164,11 @@ impl PostgresStore {
     async fn unsynced_deployment_spend_micro_usd_inner(&self) -> Result<u64, StoreError> {
         let total: i64 = space_raw_query_scalar(
             self.space_id,
-            "SELECT COALESCE(SUM(cost_micro_usd), 0)::BIGINT FROM usage_records \
-             WHERE space_id = $1 AND provider_scope = 'deployment' AND deployment_synced = 0",
+            "SELECT \
+                 COALESCE((SELECT SUM(cost_micro_usd) FROM usage_records \
+                     WHERE space_id = $1 AND provider_scope = 'deployment' AND deployment_synced = 0), 0)::BIGINT \
+               + COALESCE((SELECT SUM(cost_micro_usd) FROM compute_usage_records \
+                     WHERE space_id = $1 AND billing_scope = 'deployment' AND deployment_synced = 0), 0)::BIGINT",
         )
         .bind(self.space_id.as_uuid())
         .fetch_one(&self.pool)
@@ -6162,6 +6190,127 @@ impl PostgresStore {
         .await?;
         tx.commit().await?;
         Ok(())
+    }
+
+    async fn record_compute_usage_inner(
+        &self,
+        row: crate::billing::ComputeUsageRecordRow,
+    ) -> Result<(), StoreError> {
+        let _write = self.write_lock.lock().await;
+        let _permit = self.semaphore.clone().acquire_owned().await.unwrap();
+        let (mut tx, _) = self.begin_write().await?;
+        space_raw_query(
+            self.space_id,
+            "INSERT INTO compute_usage_records (\
+             space_id, id, idempotency_key, created_at, month_key, day_key, owner_user_id, \
+             computer_id, computer_name, is_default, session_id, slice_index, \
+             duration_seconds, billing_scope, rate_micro_usd_per_hour, cost_micro_usd, \
+             deployment_synced\
+             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17) \
+             ON CONFLICT(space_id, idempotency_key) DO NOTHING",
+        )
+        .bind(self.space_id.as_uuid())
+        .bind(row.id.to_string())
+        .bind(&row.idempotency_key)
+        .bind(row.created_at)
+        .bind(&row.month_key)
+        .bind(&row.day_key)
+        .bind(row.owner_user_id.to_string())
+        .bind(row.computer_id.to_string())
+        .bind(&row.computer_name)
+        .bind(i32::from(row.is_default))
+        .bind(&row.session_id)
+        .bind(i32::try_from(row.slice_index).unwrap_or(i32::MAX))
+        .bind(i32::try_from(row.duration_seconds).unwrap_or(i32::MAX))
+        .bind(row.billing_scope.as_str())
+        .bind(i32::try_from(row.rate_micro_usd_per_hour).unwrap_or(i32::MAX))
+        .bind(i32::try_from(row.cost_micro_usd).unwrap_or(i32::MAX))
+        .bind(i32::from(row.deployment_synced))
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    async fn compute_usage_records_inner(
+        &self,
+        since: Option<i64>,
+        owner: Option<Id>,
+    ) -> Result<Vec<crate::billing::ComputeUsageRecordRow>, StoreError> {
+        let mut sql = String::from(
+            "SELECT id, idempotency_key, created_at, month_key, day_key, owner_user_id, \
+             computer_id, computer_name, is_default, session_id, slice_index, \
+             duration_seconds, billing_scope, rate_micro_usd_per_hour, cost_micro_usd, \
+             deployment_synced FROM compute_usage_records WHERE space_id = $1",
+        );
+        let mut idx = 2usize;
+        if since.is_some() {
+            sql.push_str(&format!(" AND created_at >= ${idx}"));
+            idx += 1;
+        }
+        if owner.is_some() {
+            sql.push_str(&format!(" AND owner_user_id = ${idx}"));
+        }
+        sql.push_str(" ORDER BY created_at ASC, id ASC");
+        let mut query = space_raw_query(self.space_id, &sql).bind(self.space_id.as_uuid());
+        if let Some(since) = since {
+            query = query.bind(since);
+        }
+        if let Some(owner) = owner {
+            query = query.bind(owner.to_string());
+        }
+        let rows = query.fetch_all(&self.pool).await?;
+        rows.into_iter()
+            .map(|row| decode_postgres_compute_usage_row(&row))
+            .collect()
+    }
+
+    async fn unsynced_compute_usage_inner(
+        &self,
+    ) -> Result<Vec<crate::billing::ComputeUsageRecordRow>, StoreError> {
+        let rows = space_raw_query(
+            self.space_id,
+            "SELECT id, idempotency_key, created_at, month_key, day_key, owner_user_id, \
+             computer_id, computer_name, is_default, session_id, slice_index, \
+             duration_seconds, billing_scope, rate_micro_usd_per_hour, cost_micro_usd, \
+             deployment_synced FROM compute_usage_records \
+             WHERE space_id = $1 AND billing_scope = 'deployment' AND deployment_synced = 0 \
+             ORDER BY created_at ASC",
+        )
+        .bind(self.space_id.as_uuid())
+        .fetch_all(&self.pool)
+        .await?;
+        rows.into_iter()
+            .map(|row| decode_postgres_compute_usage_row(&row))
+            .collect()
+    }
+
+    async fn mark_compute_usage_synced_inner(&self, id: Id) -> Result<(), StoreError> {
+        let _write = self.write_lock.lock().await;
+        let _permit = self.semaphore.clone().acquire_owned().await.unwrap();
+        let (mut tx, _) = self.begin_write().await?;
+        space_raw_query(
+            self.space_id,
+            "UPDATE compute_usage_records SET deployment_synced = 1 WHERE space_id = $1 AND id = $2",
+        )
+        .bind(self.space_id.as_uuid())
+        .bind(id.to_string())
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    async fn unsynced_compute_spend_micro_usd_inner(&self) -> Result<u64, StoreError> {
+        let total: i64 = space_raw_query_scalar(
+            self.space_id,
+            "SELECT COALESCE(SUM(cost_micro_usd), 0)::BIGINT FROM compute_usage_records \
+             WHERE space_id = $1 AND billing_scope = 'deployment' AND deployment_synced = 0",
+        )
+        .bind(self.space_id.as_uuid())
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(u64::try_from(total.max(0)).unwrap_or(0))
     }
 }
 
@@ -6570,6 +6719,31 @@ impl RecordBackend for PostgresStore {
     }
     fn mark_deployment_usage_synced(&self, id: Id) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(self.mark_deployment_usage_synced_inner(id))
+    }
+
+    fn record_compute_usage(
+        &self,
+        row: crate::billing::ComputeUsageRecordRow,
+    ) -> BoxFuture<'_, Result<(), StoreError>> {
+        Box::pin(self.record_compute_usage_inner(row))
+    }
+    fn compute_usage_records(
+        &self,
+        since: Option<i64>,
+        owner: Option<Id>,
+    ) -> BoxFuture<'_, Result<Vec<crate::billing::ComputeUsageRecordRow>, StoreError>> {
+        Box::pin(self.compute_usage_records_inner(since, owner))
+    }
+    fn unsynced_compute_usage(
+        &self,
+    ) -> BoxFuture<'_, Result<Vec<crate::billing::ComputeUsageRecordRow>, StoreError>> {
+        Box::pin(self.unsynced_compute_usage_inner())
+    }
+    fn mark_compute_usage_synced(&self, id: Id) -> BoxFuture<'_, Result<(), StoreError>> {
+        Box::pin(self.mark_compute_usage_synced_inner(id))
+    }
+    fn unsynced_compute_spend_micro_usd(&self) -> BoxFuture<'_, Result<u64, StoreError>> {
+        Box::pin(self.unsynced_compute_spend_micro_usd_inner())
     }
 
     fn claim_command(

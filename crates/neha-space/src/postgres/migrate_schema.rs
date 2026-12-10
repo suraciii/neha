@@ -15,9 +15,10 @@ use super::schema::{
     OLDEST_SUPPORTED_HOST_VERSION, OLDEST_SUPPORTED_SPACE_VERSION, RETIRED_SPACE_TABLES,
     column_exists, configured_runtime_role, enable_space_security, ensure_cluster_schema,
     ensure_event_delete_guard, ensure_host_schema, ensure_migrate_reader, ensure_v37_schema,
-    ensure_v38_schema, event_guard_finalized, finalize_event_delete_guard, grant_runtime_role,
-    host_v11_schema_present, host_v12_schema_present, preserve_finalized_event_delete_guard,
-    quote_pg_identifier, table_exists, v37_tables_present, v38_tables_present,
+    ensure_v38_schema, ensure_v40_schema, event_guard_finalized, finalize_event_delete_guard,
+    grant_runtime_role, host_v11_schema_present, host_v12_schema_present,
+    preserve_finalized_event_delete_guard, quote_pg_identifier, table_exists, v37_tables_present,
+    v38_tables_present, v40_tables_present,
 };
 
 /// The rollout phase to run.
@@ -318,6 +319,7 @@ pub(crate) async fn expand(connection: &mut PgConnection) -> Result<(), Postgres
     ensure_host_schema(connection).await?;
     ensure_v37_schema(connection).await?;
     ensure_v38_schema(connection).await?;
+    ensure_v40_schema(connection).await?;
     ensure_event_delete_guard(connection).await?;
     ensure_migrate_reader(connection).await?;
     enable_space_security(connection).await?;
@@ -330,11 +332,12 @@ async fn verify_contract_objects_present(
 ) -> Result<(), PostgresError> {
     if !v37_tables_present(connection).await?
         || !v38_tables_present(connection).await?
+        || !v40_tables_present(connection).await?
         || !host_v11_schema_present(connection).await?
         || !host_v12_schema_present(connection).await?
     {
         return Err(PostgresError::Config(
-            "contract requires schema 37, schema 38, and Host schema 11/12 objects; run migrate-schema --expand first"
+            "contract requires schema 37, schema 38, schema 40, and Host schema 11/12 objects; run migrate-schema --expand first"
                 .to_owned(),
         ));
     }
@@ -473,7 +476,7 @@ mod tests {
     use crate::postgres::{
         PostgresError, RETIRED_SPACE_TABLES, SPACE_TABLES, test_admin_pool, test_pool,
     };
-    use crate::schema::{SCHEMA_VERSION, V37_TABLES, V38_TABLES};
+    use crate::schema::{SCHEMA_VERSION, V37_TABLES, V38_TABLES, V40_TABLES};
     use crate::store::postgres::{PostgresStore, purge};
 
     const CREATE_RETIRED_TABLES_SQL: &str = "\
@@ -716,16 +719,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn postgres_v39_expand_preserves_previously_expanded_v37() {
+    async fn postgres_v40_expand_preserves_previously_expanded_v38() {
         let Some(url) = crate::postgres::test_database_url() else {
-            eprintln!("skipping PostgreSQL v37 rollout: NEHA_TEST_DATABASE_URL is not set");
+            eprintln!("skipping PostgreSQL v38 rollout: NEHA_TEST_DATABASE_URL is not set");
             return;
         };
         let (runtime, schema) = test_pool(&url).await.unwrap();
         let admin = test_admin_pool(&url, &schema).await.unwrap();
         let space = neha::id::Id::new();
+        let baseline = SCHEMA_VERSION - 2;
 
-        for table in V38_TABLES {
+        for table in V40_TABLES {
             sqlx::query(sqlx::AssertSqlSafe(format!("DROP TABLE {table} CASCADE")))
                 .execute(&admin)
                 .await
@@ -759,13 +763,15 @@ mod tests {
         .await
         .unwrap();
         sqlx::query(
-            "INSERT INTO meta (space_id, key, value) VALUES ($1, 'min_reader_version', '37')",
+            "INSERT INTO meta (space_id, key, value) VALUES ($1, 'min_reader_version', $2)",
         )
         .bind(*space.as_uuid())
+        .bind(baseline.to_string())
         .execute(&admin)
         .await
         .unwrap();
-        sqlx::query("UPDATE neha_schema SET version = 37, min_reader_version = 37")
+        sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
+            .bind(baseline)
             .execute(&admin)
             .await
             .unwrap();
@@ -794,14 +800,14 @@ mod tests {
         let report = apply(&mut transaction, SchemaMigration::Expand)
             .await
             .unwrap();
-        assert_eq!(report.space_version, 37);
-        assert_eq!(report.space_min_reader_version, 37);
+        assert_eq!(report.space_version, baseline);
+        assert_eq!(report.space_min_reader_version, baseline);
         assert_eq!(report.host_version, HOST_SCHEMA_VERSION);
         assert_eq!(report.host_min_reader_version, HOST_SCHEMA_VERSION);
         assert_eq!(report.updated_spaces, 0);
         assert_eq!(
             read_version(&mut transaction, "neha_schema").await.unwrap(),
-            (37, Some(37))
+            (baseline, Some(baseline))
         );
         assert_eq!(
             read_version(&mut transaction, "host_schema").await.unwrap(),
@@ -846,8 +852,12 @@ mod tests {
         .fetch_one(&mut *transaction)
         .await
         .unwrap();
-        assert_eq!(minimum, "37", "expand rewrote the Space minimum reader");
-        for table in V38_TABLES {
+        assert_eq!(
+            minimum,
+            baseline.to_string(),
+            "expand rewrote the Space minimum reader"
+        );
+        for table in V40_TABLES {
             let present: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
                 .bind(table)
                 .fetch_one(&mut *transaction)
@@ -861,8 +871,8 @@ mod tests {
         let mut connection = admin.acquire().await.unwrap();
         assert_eq!(
             read_version(&mut connection, "neha_schema").await.unwrap(),
-            (37, Some(37)),
-            "startup rebased an expanded v37 database"
+            (baseline, Some(baseline)),
+            "startup rebased an expanded v38 database"
         );
         assert_eq!(
             read_version(&mut connection, "host_schema").await.unwrap(),
@@ -898,39 +908,44 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn postgres_v39_expand_refuses_v36_and_installs_missing_objects_on_v37() {
+    async fn postgres_v40_expand_refuses_v37_and_installs_missing_objects_on_v38() {
         let Some(url) = crate::postgres::test_database_url() else {
-            eprintln!("skipping PostgreSQL v36/v37 expand: NEHA_TEST_DATABASE_URL is not set");
+            eprintln!("skipping PostgreSQL v37/v38 expand: NEHA_TEST_DATABASE_URL is not set");
             return;
         };
         let (runtime, schema) = test_pool(&url).await.unwrap();
         let admin = test_admin_pool(&url, &schema).await.unwrap();
+        let expanded = SCHEMA_VERSION - 2;
 
-        sqlx::query("UPDATE neha_schema SET version = 36, min_reader_version = 36")
+        sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
+            .bind(SCHEMA_VERSION - 3)
             .execute(&admin)
             .await
             .unwrap();
         let refused = crate::postgres::verify_schema_versions(&runtime)
             .await
             .unwrap_err();
-        assert!(refused.to_string().contains("older than 37"), "{refused}");
+        assert!(refused.to_string().contains("older than 38"), "{refused}");
         let mut transaction = admin.begin().await.unwrap();
         let refused = apply(&mut transaction, SchemaMigration::Expand)
             .await
             .unwrap_err();
         assert!(
-            refused.to_string().contains("Space 37 through 39"),
+            refused.to_string().contains("Space 38 through 40"),
             "{refused}"
         );
         transaction.rollback().await.unwrap();
 
-        for table in V37_TABLES.iter().copied().chain(V38_TABLES) {
+        // The previous baseline is expanded with its own objects but predates
+        // the schema 40 ledger.
+        for table in V40_TABLES {
             sqlx::query(sqlx::AssertSqlSafe(format!("DROP TABLE {table} CASCADE")))
                 .execute(&admin)
                 .await
                 .unwrap();
         }
-        sqlx::query("UPDATE neha_schema SET version = 37, min_reader_version = 37")
+        sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
+            .bind(expanded)
             .execute(&admin)
             .await
             .unwrap();
@@ -944,16 +959,16 @@ mod tests {
         let report = apply(&mut transaction, SchemaMigration::Expand)
             .await
             .unwrap();
-        assert_eq!(report.space_version, 37);
-        assert_eq!(report.space_min_reader_version, 37);
+        assert_eq!(report.space_version, expanded);
+        assert_eq!(report.space_min_reader_version, expanded);
         assert_eq!(report.updated_spaces, 0);
-        for table in V37_TABLES.iter().copied().chain(V38_TABLES) {
+        for table in V40_TABLES {
             let present: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
                 .bind(table)
                 .fetch_one(&mut *transaction)
                 .await
                 .unwrap();
-            assert!(present, "expand did not install {table} on v37");
+            assert!(present, "expand did not install {table} on v38");
         }
         transaction.commit().await.unwrap();
         crate::postgres::verify_schema_versions(&admin)
@@ -1004,6 +1019,7 @@ mod tests {
             .iter()
             .copied()
             .chain(V38_TABLES)
+            .chain(V40_TABLES)
             .chain(["space_worker_cleanups"])
         {
             sqlx::query(sqlx::AssertSqlSafe(format!(
@@ -1167,7 +1183,7 @@ mod tests {
             .unwrap();
             assert_eq!(stale_triggers, 0, "{table} kept a stale assignment trigger");
         }
-        for table in V37_TABLES.into_iter().chain(V38_TABLES) {
+        for table in V37_TABLES.into_iter().chain(V38_TABLES).chain(V40_TABLES) {
             let present: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
                 .bind(table)
                 .fetch_one(&mut *transaction)

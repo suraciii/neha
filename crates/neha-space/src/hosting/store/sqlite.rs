@@ -6029,6 +6029,19 @@ impl HostBackend for SqliteHostStore {
     ) -> BoxFuture<'_, Result<Vec<super::HostDeploymentUsageRow>, HostError>> {
         Box::pin(self.list_deployment_usage(since_micros, space_id))
     }
+    fn record_host_compute_usage<'a>(
+        &'a self,
+        debit: &'a crate::server::ComputeUsageDebit,
+    ) -> BoxFuture<'a, Result<super::HostSpaceCreditRecord, HostError>> {
+        Box::pin(self.record_host_compute_usage(debit))
+    }
+    fn list_host_compute_usage(
+        &self,
+        since_micros: Option<i64>,
+        space_id: Option<Id>,
+    ) -> BoxFuture<'_, Result<Vec<super::HostComputeUsageRow>, HostError>> {
+        Box::pin(self.list_host_compute_usage(since_micros, space_id))
+    }
 }
 
 impl HostBackendInternal for SqliteHostStore {

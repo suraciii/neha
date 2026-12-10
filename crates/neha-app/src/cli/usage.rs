@@ -7,9 +7,9 @@ use neha::surface::{
     CommandCall, MemberQuotaMode, QuotaStatusResult, SpaceQuotaDefaultSet, SpaceQuotaGetResult,
     SpaceQuotaMemberSet, UsagePeriod, UsageQueryScope, UsageSummaryRequest, UsageSummaryResult,
 };
-use neha::usage::{format_micro_usd, parse_usd_to_micro_usd};
+use neha::usage::{UsageKindFilter, format_micro_usd, parse_usd_to_micro_usd};
 
-use super::{escape_text, id_of, text_of};
+use super::{compute_usage_text, escape_text, format_duration, id_of, text_of};
 use crate::client::{self, Credential};
 
 #[derive(Subcommand)]
@@ -19,6 +19,9 @@ pub(super) enum UsageCommand {
         /// Time window: today, 7d, month, 30d, or all.
         #[arg(long, default_value = "month", value_parser = parse_period)]
         period: UsagePeriod,
+        /// Which usage families to report: all, model, or compute.
+        #[arg(long, value_enum, default_value_t = UsageKind::All)]
+        kind: UsageKind,
         /// Narrow to one Bot by id or exact name.
         #[arg(long)]
         bot: Option<String>,
@@ -31,10 +34,39 @@ pub(super) enum UsageCommand {
         /// Time window: today, 7d, month, 30d, or all.
         #[arg(long, default_value = "month", value_parser = parse_period)]
         period: UsagePeriod,
+        /// Which usage families to report: all, model, or compute.
+        #[arg(long, value_enum, default_value_t = UsageKind::All)]
+        kind: UsageKind,
         /// Print raw JSON instead of tables.
         #[arg(long)]
         json: bool,
     },
+}
+
+/// Which usage family a report shows.
+///
+/// The Space owns the filter itself; this mirror only lets the command line
+/// name it and decide which tables to draw.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
+pub(super) enum UsageKind {
+    /// Model and Hosted Compute usage together.
+    #[default]
+    All,
+    /// Model usage only.
+    Model,
+    /// Hosted Compute usage only.
+    Compute,
+}
+
+impl UsageKind {
+    /// The request filter this display choice sends.
+    pub(super) fn filter(self) -> UsageKindFilter {
+        match self {
+            Self::All => UsageKindFilter::All,
+            Self::Model => UsageKindFilter::Model,
+            Self::Compute => UsageKindFilter::Compute,
+        }
+    }
 }
 
 #[derive(Subcommand)]
@@ -101,7 +133,12 @@ pub(super) fn parse_period(value: &str) -> Result<UsagePeriod> {
 pub(super) async fn usage(command: UsageCommand) -> Result<()> {
     let credential = Credential::load()?;
     match command {
-        UsageCommand::Me { period, bot, json } => {
+        UsageCommand::Me {
+            period,
+            kind,
+            bot,
+            json,
+        } => {
             let bot_id = match bot.as_deref() {
                 Some(reference) => Some(resolve_bot(&credential, reference).await?),
                 None => None,
@@ -111,6 +148,7 @@ pub(super) async fn usage(command: UsageCommand) -> Result<()> {
                 CommandCall::UsageSummary(UsageSummaryRequest {
                     scope: UsageQueryScope::Me,
                     period,
+                    kind: kind.filter(),
                     bot: bot_id,
                 }),
             )
@@ -121,14 +159,15 @@ pub(super) async fn usage(command: UsageCommand) -> Result<()> {
             }
             let summary: UsageSummaryResult =
                 serde_json::from_value(raw).context("cannot decode usage summary")?;
-            print_usage_summary(&summary, false);
+            print!("{}", usage_summary_text(&summary, false, kind));
         }
-        UsageCommand::Space { period, json } => {
+        UsageCommand::Space { period, kind, json } => {
             let raw = client::command(
                 &credential,
                 CommandCall::UsageSummary(UsageSummaryRequest {
                     scope: UsageQueryScope::Space,
                     period,
+                    kind: kind.filter(),
                     bot: None,
                 }),
             )
@@ -139,7 +178,7 @@ pub(super) async fn usage(command: UsageCommand) -> Result<()> {
             }
             let summary: UsageSummaryResult =
                 serde_json::from_value(raw).context("cannot decode Space usage summary")?;
-            print_usage_summary(&summary, true);
+            print!("{}", usage_summary_text(&summary, true, kind));
         }
     }
     Ok(())
@@ -308,67 +347,100 @@ fn format_tokens(n: u64) -> String {
     }
 }
 
-fn print_usage_summary(summary: &UsageSummaryResult, space_scope: bool) {
-    println!(
-        "{} Usage ({:?})",
+/// Renders one usage report for a terminal.
+///
+/// `kind` decides which families reach the page: a Model report leaves out
+/// every Hosted Compute figure, a Compute report leaves out every Model
+/// figure, and All shows both with their split under the total.
+fn usage_summary_text(summary: &UsageSummaryResult, space_scope: bool, kind: UsageKind) -> String {
+    let show_models = kind != UsageKind::Compute;
+    let show_compute = kind != UsageKind::Model;
+    let has_compute = summary.compute_seconds > 0
+        || summary.compute_sessions > 0
+        || summary.compute_cost_micro_usd > 0;
+    let mut out = format!(
+        "{} Usage ({:?})\n  Total cost:    {}\n",
         if space_scope { "Space" } else { "Personal" },
-        summary.period
-    );
-    println!(
-        "  Total cost:    {}",
+        summary.period,
         format_micro_usd(summary.total_cost_micro_usd)
     );
-    if !space_scope {
-        println!(
-            "    Space-provided: {}  (Deployment: {}, Space: {})",
-            format_micro_usd(summary.space_provided_cost_micro_usd),
-            format_micro_usd(summary.deployment_cost_micro_usd),
-            format_micro_usd(summary.space_owned_cost_micro_usd),
-        );
-        println!(
-            "    Personal:       {}",
-            format_micro_usd(summary.personal_cost_micro_usd)
-        );
-    } else {
-        println!(
-            "    Deployment: {}  Space Providers: {}",
-            format_micro_usd(summary.deployment_cost_micro_usd),
-            format_micro_usd(summary.space_owned_cost_micro_usd),
-        );
+    // The split only earns its line once Hosted Compute contributes; a
+    // Models-only report would otherwise repeat the total.
+    if show_compute && (summary.compute_cost_micro_usd > 0 || summary.compute_sessions > 0) {
+        if show_models {
+            out.push_str(&format!(
+                "    Models {} · Computers {}\n",
+                format_micro_usd(summary.model_cost_micro_usd),
+                format_micro_usd(summary.compute_cost_micro_usd)
+            ));
+        } else {
+            out.push_str(&format!(
+                "    Computers {}\n",
+                format_micro_usd(summary.compute_cost_micro_usd)
+            ));
+        }
     }
-    println!(
-        "  Cache savings: {}",
-        format_micro_usd(summary.cache_savings_micro_usd)
-    );
-    println!(
-        "  Tokens:        {}  (in {}, cache read {}, out {})",
-        format_tokens(summary.usage.budgeted()),
-        format_tokens(summary.usage.uncached_input),
-        format_tokens(summary.usage.cache_read),
-        format_tokens(summary.usage.output),
-    );
-    println!(
-        "  Runs / Calls:  {} runs, {} calls",
-        summary.run_count, summary.call_count
-    );
-    if summary.unpriced_calls > 0 {
-        println!(
-            "  Note:          {} call(s) lacked Model pricing and recorded $0.00.",
-            summary.unpriced_calls
-        );
+    if show_models {
+        if space_scope {
+            out.push_str(&format!(
+                "    Deployment: {}  Space Providers: {}\n",
+                format_micro_usd(summary.deployment_cost_micro_usd),
+                format_micro_usd(summary.space_owned_cost_micro_usd),
+            ));
+        } else {
+            out.push_str(&format!(
+                "    Space-provided: {}  (Deployment: {}, Space: {})\n",
+                format_micro_usd(summary.space_provided_cost_micro_usd),
+                format_micro_usd(summary.deployment_cost_micro_usd),
+                format_micro_usd(summary.space_owned_cost_micro_usd),
+            ));
+            out.push_str(&format!(
+                "    Personal:       {}\n",
+                format_micro_usd(summary.personal_cost_micro_usd)
+            ));
+        }
+        out.push_str(&format!(
+            "  Cache savings: {}\n",
+            format_micro_usd(summary.cache_savings_micro_usd)
+        ));
+        out.push_str(&format!(
+            "  Tokens:        {}  (in {}, cache read {}, out {})\n",
+            format_tokens(summary.usage.budgeted()),
+            format_tokens(summary.usage.uncached_input),
+            format_tokens(summary.usage.cache_read),
+            format_tokens(summary.usage.output),
+        ));
+        out.push_str(&format!(
+            "  Runs / Calls:  {} runs, {} calls\n",
+            summary.run_count, summary.call_count
+        ));
+        if summary.unpriced_calls > 0 {
+            out.push_str(&format!(
+                "  Note:          {} call(s) lacked Model pricing and recorded $0.00.\n",
+                summary.unpriced_calls
+            ));
+        }
+    }
+    if show_compute && (has_compute || kind == UsageKind::Compute) {
+        let cost =
+            (summary.compute_rate_micro_usd_per_hour > 0).then_some(summary.compute_cost_micro_usd);
+        out.push_str(&format!(
+            "  Hosted Compute: {}\n",
+            compute_usage_text(summary.compute_seconds, summary.compute_sessions, cost)
+        ));
     }
     if let Some(quota) = &summary.my_quota {
         let limit = quota
             .limit_micro_usd
             .map(format_micro_usd)
             .unwrap_or_else(|| "unlimited".to_owned());
-        println!(
-            "  Monthly quota ({}): {} / {} (resets {})",
+        out.push_str(&format!(
+            "  Monthly quota ({}): {} / {} (resets {})\n",
             quota.month_key,
             format_micro_usd(quota.spent_micro_usd),
             limit,
             quota.resets_at
-        );
+        ));
     }
     if let Some(credit) = &summary.deployment_credit {
         let state = if credit.global_paused {
@@ -380,85 +452,124 @@ fn print_usage_summary(summary: &UsageSummaryResult, space_scope: bool) {
         } else {
             "active"
         };
-        println!(
-            "  Deployment credit: {} remaining ({} spent / {} granted) [{}]",
+        out.push_str(&format!(
+            "  Deployment credit: {} remaining ({} spent / {} granted) [{}]\n",
             format_micro_usd(credit.remaining_micro_usd),
             format_micro_usd(credit.spent_micro_usd),
             format_micro_usd(credit.granted_micro_usd),
             state
-        );
+        ));
     }
-    if !summary.unpriced_space_models.is_empty() {
-        println!(
-            "  Warning: unpriced Space Models (blocked for Members with a monthly limit until priced or marked Free $0):"
+    if show_models && !summary.unpriced_space_models.is_empty() {
+        out.push_str(
+            "  Warning: unpriced Space Models (blocked for Members with a monthly limit until priced or marked Free $0):\n",
         );
         for hint in &summary.unpriced_space_models {
-            println!(
-                "    - {} ({})",
+            out.push_str(&format!(
+                "    - {} ({})\n",
                 escape_text(&hint.model_name),
                 escape_text(&hint.provider_name)
-            );
+            ));
         }
     }
     if !summary.by_member.is_empty() {
-        println!("\nBy Member:");
-        println!(
-            "  {:<24} {:<8} {:<12} {:<12} {:<12}",
+        out.push_str("\nBy Member:\n");
+        out.push_str(&format!(
+            "  {:<24} {:<8} {:<12} {:<12} {:<12}\n",
             "MEMBER", "ROLE", "PERIOD", "MONTH", "LIMIT"
-        );
+        ));
         for row in &summary.by_member {
             let limit = row
                 .effective_limit_micro_usd
                 .map(format_micro_usd)
                 .unwrap_or_else(|| "unlimited".to_owned());
-            println!(
-                "  {:<24} {:<8} {:<12} {:<12} {:<12}",
+            out.push_str(&format!(
+                "  {:<24} {:<8} {:<12} {:<12} {:<12}\n",
                 escape_text(&row.display_name),
                 format!("{:?}", row.role).to_lowercase(),
                 format_micro_usd(row.period_spent_micro_usd),
                 format_micro_usd(row.month_spent_micro_usd),
                 limit
-            );
+            ));
         }
     }
-    if !summary.by_model.is_empty() {
-        println!("\nBy Model:");
-        println!(
-            "  {:<12} {:<28} {:<8} {:<10} {:<12}",
+    if show_models && !summary.by_model.is_empty() {
+        out.push_str("\nBy Model:\n");
+        out.push_str(&format!(
+            "  {:<12} {:<28} {:<8} {:<10} {:<12}\n",
             "SCOPE", "MODEL", "CALLS", "TOKENS", "COST"
-        );
+        ));
         for row in &summary.by_model {
-            println!(
-                "  {:<12} {:<28} {:<8} {:<10} {:<12}",
+            out.push_str(&format!(
+                "  {:<12} {:<28} {:<8} {:<10} {:<12}\n",
                 row.provider_scope.as_str(),
                 escape_text(&row.model_name),
                 row.calls,
                 format_tokens(row.usage.budgeted()),
                 format_micro_usd(row.cost_micro_usd)
-            );
+            ));
         }
     }
-    if !summary.by_bot.is_empty() {
-        println!("\nBy Bot:");
-        println!(
-            "  {:<24} {:<8} {:<10} {:<12}",
+    if show_models && !summary.by_bot.is_empty() {
+        out.push_str("\nBy Bot:\n");
+        out.push_str(&format!(
+            "  {:<24} {:<8} {:<10} {:<12}\n",
             "BOT", "RUNS", "TOKENS", "COST"
-        );
+        ));
         for row in &summary.by_bot {
             let label = if row.deleted {
                 format!("{} (deleted)", escape_text(&row.bot_name))
             } else {
                 escape_text(&row.bot_name)
             };
-            println!(
-                "  {:<24} {:<8} {:<10} {:<12}",
+            out.push_str(&format!(
+                "  {:<24} {:<8} {:<10} {:<12}\n",
                 label,
                 row.runs,
                 format_tokens(row.usage.budgeted()),
                 format_micro_usd(row.cost_micro_usd)
-            );
+            ));
         }
     }
+    if show_models && !summary.by_origin.is_empty() {
+        out.push_str("\nBy Call Kind:\n");
+        out.push_str(&format!(
+            "  {:<14} {:<8} {:<10} {:<12}\n",
+            "KIND", "CALLS", "TOKENS", "COST"
+        ));
+        for row in &summary.by_origin {
+            out.push_str(&format!(
+                "  {:<14} {:<8} {:<10} {:<12}\n",
+                row.kind.as_str(),
+                row.calls,
+                format_tokens(row.usage.budgeted()),
+                format_micro_usd(row.cost_micro_usd)
+            ));
+        }
+    }
+    if show_compute && !summary.by_computer.is_empty() {
+        out.push_str("\nBy Computer:\n");
+        out.push_str(&format!(
+            "  {:<24} {:<8} {:<10} {:<8} {:<12}\n",
+            "COMPUTER", "DEFAULT", "RUNTIME", "SESSIONS", "COST"
+        ));
+        for row in &summary.by_computer {
+            let label = if row.deleted {
+                format!("{} (deleted)", escape_text(&row.computer_name))
+            } else {
+                escape_text(&row.computer_name)
+            };
+            out.push_str(&format!(
+                "  {:<24} {:<8} {:<10} {:<8} {:<12}\n",
+                label,
+                if row.is_default { "yes" } else { "-" },
+                format_duration(row.seconds),
+                row.sessions,
+                format_micro_usd(row.cost_micro_usd),
+            ));
+        }
+    }
+    out
 }
 
 fn print_space_quota(view: &SpaceQuotaGetResult) {
@@ -532,5 +643,126 @@ fn print_member_quota_status(view: &QuotaStatusResult) {
             format_micro_usd(credit.spent_micro_usd),
             format_micro_usd(credit.granted_micro_usd),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use neha::surface::UsageSummaryResult;
+    use serde_json::json;
+
+    use super::{UsageKind, usage_summary_text};
+
+    /// One report with both Model and Hosted Compute usage, so a `kind`
+    /// filter has something to leave out.
+    fn summary() -> UsageSummaryResult {
+        serde_json::from_value(json!({
+            "scope": "me",
+            "period": "month",
+            "total_cost_micro_usd": 5_200_000,
+            "model_cost_micro_usd": 1_000_000,
+            "compute_cost_micro_usd": 4_200_000,
+            "compute_seconds": 45_300,
+            "compute_sessions": 8,
+            "compute_rate_micro_usd_per_hour": 60_000,
+            "cache_savings_micro_usd": 0,
+            "usage": {
+                "uncached_input": 10,
+                "cache_read": 20,
+                "cache_write": 0,
+                "output": 30,
+                "reasoning": 0
+            },
+            "run_count": 2,
+            "call_count": 2,
+            "unpriced_calls": 0,
+            "space_provided_cost_micro_usd": 5_200_000,
+            "space_owned_cost_micro_usd": 0,
+            "deployment_cost_micro_usd": 5_200_000,
+            "personal_cost_micro_usd": 0,
+            "daily": [],
+            "by_model": [{
+                "provider_scope": "deployment",
+                "provider_name": "Deployment",
+                "model_name": "test-model",
+                "calls": 1,
+                "usage": {
+                    "uncached_input": 10,
+                    "cache_read": 20,
+                    "cache_write": 0,
+                    "output": 30,
+                    "reasoning": 0
+                },
+                "cost_micro_usd": 1_000_000,
+                "cache_savings_micro_usd": 0,
+                "unpriced_calls": 0
+            }],
+            "by_bot": [],
+            "by_origin": [{
+                "kind": "chat",
+                "calls": 2,
+                "usage": {
+                    "uncached_input": 10,
+                    "cache_read": 20,
+                    "cache_write": 0,
+                    "output": 30,
+                    "reasoning": 0
+                },
+                "cost_micro_usd": 1_000_000
+            }],
+            "by_computer": [{
+                "computer_name": "Space Computer",
+                "is_default": true,
+                "deleted": false,
+                "sessions": 8,
+                "seconds": 45_300,
+                "cost_micro_usd": 4_200_000
+            }]
+        }))
+        .expect("a usage summary")
+    }
+
+    #[test]
+    fn a_usage_report_follows_its_kind() {
+        let summary = summary();
+
+        let all = usage_summary_text(&summary, false, UsageKind::All);
+        assert!(all.contains("Models $1.00 · Computers $4.20"), "{all}");
+        assert!(
+            all.contains("Hosted Compute: 12h 35m · 8 sessions · $4.20"),
+            "{all}"
+        );
+        assert!(all.contains("By Model:"), "{all}");
+        assert!(all.contains("By Call Kind:"), "{all}");
+        assert!(all.contains("By Computer:"), "{all}");
+        assert!(all.contains("Space Computer"), "{all}");
+
+        let compute = usage_summary_text(&summary, false, UsageKind::Compute);
+        assert!(
+            compute.contains("Hosted Compute: 12h 35m · 8 sessions · $4.20"),
+            "{compute}"
+        );
+        assert!(compute.contains("By Computer:"), "{compute}");
+        assert!(!compute.contains("Tokens:"), "{compute}");
+        assert!(!compute.contains("By Model:"), "{compute}");
+        assert!(!compute.contains("By Call Kind:"), "{compute}");
+
+        let models = usage_summary_text(&summary, false, UsageKind::Model);
+        assert!(models.contains("By Model:"), "{models}");
+        assert!(!models.contains("Hosted Compute:"), "{models}");
+        assert!(!models.contains("By Computer:"), "{models}");
+    }
+
+    #[test]
+    fn a_free_deployment_shows_compute_time_without_a_cost() {
+        let mut summary = summary();
+        summary.compute_rate_micro_usd_per_hour = 0;
+
+        let report = usage_summary_text(&summary, false, UsageKind::All);
+        let line = report
+            .lines()
+            .find(|line| line.contains("Hosted Compute:"))
+            .expect("a Hosted Compute line");
+        assert_eq!(line, "  Hosted Compute: 12h 35m · 8 sessions");
     }
 }

@@ -17,7 +17,8 @@ A subdomain is one class of problem: the same actor wanting the same outcome, fa
 | Library | Supporting | Reading again what a Bot made | Library: Page (versions); the Library view lists Pages and delivered Files |
 | Vault | Supporting | Letting a Bot use a credential without seeing it | Vault: Vault entry; MCP server credentials are held the same way |
 | Plugin | Supporting | Adding MCP tools and Skills to Bots, and distributing them | Plugin: Plugin, the Space's Skills, MCP server |
-| Model access | Generic | Choosing what a Bot thinks with and metering its spend | Model access: Provider (Personal, Space, Deployment), Model, Usage ledger, Space Member quota, Deployment credit |
+| Model access | Generic | Choosing what a Bot thinks with | Model access: Provider (Personal, Space, Deployment), Model |
+| Billing | Supporting | Metering what a Space and its Members consume, and settling who pays | Billing: Model and Compute usage ledgers, Compute session, Deployment credit, Space Member quota, Hourly rate |
 | Client, CLI | Generic | Reaching a Space from anywhere | Delivery layer, not a context: no aggregates; conforms to the Command surface |
 
 A Grant is not one context's aggregate: each resource owns the Grants over it, and Identity supplies the Accounts and roles they name.
@@ -33,23 +34,30 @@ Each row reads from the downstream context to the one it depends on. Partners de
 | Bot | Computer | Partners: a Bot's owner chooses its Computer; a Computer serves the Bots assigned to it |
 | Bot | Messaging | Partners: a Bot works in the Chats and Groups it is given; a Chat or Group opens on its Bots |
 | Bot | Model access | Depends: a Bot chooses a Model |
+| Bot | Billing | Depends: a Run's Model usage and its Computer's Hosted Compute settle there |
 | Bot | Vault | Depends: asks for and uses Vault entries |
 | Bot | Plugin | Depends: enabled Plugins provide MCP servers and Skills |
 | Library | Bot, Space / Record, Messaging | Depends: the author, the bytes, the Page Card in a Message |
 | Computer | Identity | Depends: a Local Computer pairs with a local ticket or a pairing code |
+| Computer | Billing | Depends: a worker-backed Hosted Computer opens a Compute session, and Billing stops one that may not run |
 | Messaging | Space / Record | Depends: Record and File bytes |
 | Board | Messaging, Bot | Depends: a Task is a Card on a Group Root Message, and the Bots that run it |
 | Vault | Space / Record, Identity | Depends: storage and the master key; the owner's Account |
-| Model access | Space / Record, Control Plane | Depends: the Space holds Space and Personal Providers, usage ledgers, and Member quotas; the Control Plane holds Deployment Providers, Space credits, and the Deployment usage ledger |
+| Model access | Space / Record, Control Plane | Depends: the Space holds Space and Personal Providers; the Control Plane holds Deployment Providers and published Model prices |
+| Model access | Billing | Depends: a Model call records its Usage and settles its charge there |
+| Billing | Space / Record, Control Plane | Depends: the Space holds the Model and Compute ledgers and Member quotas; the Control Plane holds Deployment credit balances and the Deployment ledgers |
 | Plugin | Space / Record, Vault | Depends: Plugin installation writes Events; MCP credentials live in the Vault |
 | Plugin | Messaging | Partners: an MCP tool stages an `app` Card on a Message; the host relays Card calls and attaches `app_context` to the next Message |
 | Client, CLI | Identity | Holds a User's Session; a Bot's shell holds a Run token |
 | Client | Messaging | Depends: the Chat view |
 | Client | Plugin | Depends: the Plugins view reads Plugins, MCP servers, and Skills |
+| Client, CLI | Billing | Depends: usage views read the ledgers, the rate, and the balance |
+
+A Computer never depends on Model access: the Model a Bot uses belongs to the Bot and its Space, while Billing prices the Computer's runtime without naming a Model.
 
 ### Shared kernel
 
-Each domain type in the `neha` crate has one owning context and is used by the others: event, record, and surface belong to Space / Record; file to Messaging, which owns a File in a Chat or Group, while Space / Record stores its bytes and Library shows the delivered ones; folder to Computer for the Workspace write paths; memory to Bot; vault to Vault; role to Identity; usage to Model access. A term in the Language section is shared when several contexts use it; a term one context uses alone lives in that context's specification.
+Each domain type in the `neha` crate has one owning context and is used by the others: event, record, and surface belong to Space / Record; file to Messaging, which owns a File in a Chat or Group, while Space / Record stores its bytes and Library shows the delivered ones; folder to Computer for the Workspace write paths; memory to Bot; vault to Vault; role to Identity; usage to Billing. A term in the Language section is shared when several contexts use it; a term one context uses alone lives in that context's specification.
 
 ## Language
 
@@ -292,8 +300,28 @@ What a Bot thinks with, offered by a Provider. A Model states whether it reads i
 _Avoid_: LLM, engine, model name
 
 **Usage**:
-The token counts a Provider reports for Model calls, normalized as uncached input, cache read, cache write, output, and reasoning, together with their recorded cost and cache savings in micro-USD. Every Model call is attributed to the Run's Acting User and persisted in an immutable usage ledger.
-_Avoid_: raw billing log, unnormalized tokens
+The recorded consumption of Neha's paid resources: the token counts a Provider reports for Model calls, normalized as uncached input, cache read, cache write, output, and reasoning, and the runtime a Hosted Computer consumes while awake, with their recorded cost in micro-USD. Each is attributed to a User and kept in its own immutable ledger.
+_Avoid_: raw billing log, unnormalized tokens, metering record
+
+**Compute session**:
+One continuous period in which a worker-backed Hosted Computer is awake and connected, from its channel registration to its stop or disconnect. Billing settles it in slices and closes it when the connection ends.
+_Avoid_: uptime window, instance, container session
+
+**Hosted Compute**:
+The runtime a worker-backed Hosted Computer consumes while it is awake, priced per hour and charged per second. A Local Computer and a process-local Hosted Computer never consume it.
+_Avoid_: cloud compute, CPU time, pod time, instance hours
+
+**Hourly rate**:
+The price of one hour of Hosted Compute for a Deployment, stored as integer micro-USD. A rate of zero is Free.
+_Avoid_: compute price, tariff, per-hour cost
+
+**Deployment credit**:
+The dollar balance a Space spends on Deployment Models and Hosted Compute. The Control Plane holds it, the Operator funds it, and a Space spends it on both.
+_Avoid_: wallet, balance (unqualified), credit line
+
+**Space Member quota**:
+A Space Member's monthly spending limit, covering Space Providers, Deployment Models, and the Hosted Compute their Computers consume. Personal Models never count against it.
+_Avoid_: user limit, seat budget, plan quota
 
 **MCP server**:
 A source of tools a Bot can call over the Model Context Protocol. A Space or User may connect it with a credential kept in the Vault; a public server needs none.

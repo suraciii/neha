@@ -2,7 +2,7 @@
 
 ## Authority
 
-Owned by model. [Space](../space/product.md) holds the Providers; [Bot](../bot/product.md) chooses a Model; a model adapter is a built-in part of Neha.
+Owned by model. [Space](../space/product.md) holds the Providers, [Bot](../bot/product.md) chooses a Model, and [Billing](../billing/product.md) prices and settles every call.
 
 ## Laws
 
@@ -19,8 +19,8 @@ Every Provider belongs to one of three scopes:
 | Scope | Owner | Who pays | Permitted users | Quota enforcement |
 | --- | --- | --- | --- | --- |
 | Personal | One User in a Space | That User | That User alone, on private Bots | None; never consumes Space or Deployment limits |
-| Space | Space Owner or Admin | The Space | Every Member of the Space | Space monthly Member quota |
-| Deployment | Operator on the Control Plane | The Operator | Spaces with positive Deployment credit | Space Deployment credit balance and Space monthly Member quota |
+| Space | Space Owner or Admin | The Space | Every Member of the Space | [Space Member quota](../billing/product.md#one-wallet) |
+| Deployment | Operator on the Control Plane | The Operator | Spaces with positive [Deployment credit](../billing/product.md#one-wallet) | [Deployment credit](../billing/product.md#one-wallet) and [Space Member quota](../billing/product.md#one-wallet) |
 
 A Space Admin MAY disable Personal Providers for the Space in Space Settings. When disabled, Users MUST NOT add, edit, or refresh Personal Providers, and existing Personal Models fail preflight until re-enabled; Users MAY still remove their Personal Providers.
 
@@ -154,13 +154,19 @@ An Operator MUST NOT publish an unpriced Deployment Model for Space consumption.
 
 Under a Space Member's finite monthly spending limit, Neha MUST refuse calls to an unpriced Space Model until an Admin sets its price or marks it Free (`$0`). Explicit `$0` free Space Models are permitted; Members without a finite monthly limit MAY still use unpriced Space Models.
 
+## Usage and credit
+
+[Billing](../billing/product.md) owns the immutable usage ledgers, the Deployment credit balance, and the Space Member monthly limit. Every Model call records its Usage and charge there, attributed to the Run's Acting User.
+
+This page owns the Model price and the Provider-level refusals. Billing owns the balance, the limit, and the drain a refusal starts.
+
 ## Choosing
 
 The Space has a default Model and thinking level. Every Bot uses them unless its owner chooses a Model and a thinking level for that Bot.
 
 A Space default Model MUST come from a Space Provider or a published Deployment Model. A Personal Model MUST NOT be set as the Space default.
 
-When a Space has no explicit Space default Model, positive Deployment credit, and an Operator-configured Deployment default Model, the Space automatically uses that Deployment default Model.
+When a Space has no explicit Space default Model, positive [Deployment credit](../billing/product.md#one-wallet), and an Operator-configured Deployment default Model, the Space automatically uses that Deployment default Model.
 
 An Admin changes the default Model in [Settings](../client/product.md#settings) or with [`neha model default`](../cli/product.md#providers). Each Provider's default Model is the Space's default Model, and a Provider that does not offer it marks no default.
 

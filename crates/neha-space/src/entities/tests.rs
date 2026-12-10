@@ -454,6 +454,8 @@ fn dto_defaults_tuple_keys_and_ephemeral_exclusions_are_explicit() {
         permissions: Vec::new(),
         asleep: false,
         starting: false,
+        awake_since: None,
+        draining_reason: None,
         supports_grants: true,
         supports_full_access: true,
         supports_cwd: true,

@@ -2,7 +2,14 @@ import { For, Show } from "solid-js";
 import type { UsagePeriod, UsageSummaryResult } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
 import { dateTimeLabel, tokenCount } from "@/shared/lib/format";
-import { formatMicroUsd, totalTokens } from "@/shared/lib/usage";
+import {
+  formatComputeDuration,
+  formatHourlyRate,
+  formatMicroUsd,
+  totalTokens,
+  USAGE_KINDS,
+  type UsageKind,
+} from "@/shared/lib/usage";
 import FilterChip from "@/shared/ui/FilterChip";
 import type { SettingsReadStatus } from "../../model/store";
 
@@ -20,14 +27,56 @@ function originLabel(kind: string): MessageKey {
   return `settings.usage.origin.${kind}` as MessageKey;
 }
 
+function kindLabel(kind: UsageKind): MessageKey {
+  return `settings.usage.kind.${kind}` as MessageKey;
+}
+
+function sessionsLabel(count: number): string {
+  return t(
+    count === 1 ? "settings.usage.compute.sessions.one" : "settings.usage.compute.sessions",
+    {
+      count,
+    },
+  );
+}
+
 export default function UsageSection(props: {
   shown: boolean;
   period: UsagePeriod;
+  /** Which usage family the read aggregates: Models, Computers, or both. */
+  kind: UsageKind;
   summary: UsageSummaryResult | null;
   status: SettingsReadStatus;
+  /** Whether this Space runs worker-backed Hosted Computers. */
+  computeSupported: boolean;
   onPeriod: (period: UsagePeriod) => Promise<void>;
+  onKind: (kind: UsageKind) => Promise<void>;
   onRefresh: () => Promise<void>;
 }) {
+  // Hosted Compute stays out of a Space that neither runs Hosted Computers nor
+  // holds any Compute history, so its empty blocks never suggest a charge that
+  // cannot happen.
+  const hasCompute = () => {
+    const summary = props.summary;
+    if (props.computeSupported) return true;
+    if (summary == null) return false;
+    return (
+      (summary.compute_cost_micro_usd ?? 0) > 0 ||
+      (summary.compute_seconds ?? 0) > 0 ||
+      (summary.compute_sessions ?? 0) > 0
+    );
+  };
+  const modelCost = () => {
+    const summary = props.summary;
+    if (summary == null) return 0;
+    return (
+      summary.model_cost_micro_usd ??
+      Math.max(0, summary.total_cost_micro_usd - (summary.compute_cost_micro_usd ?? 0))
+    );
+  };
+  const computeCost = () => props.summary?.compute_cost_micro_usd ?? 0;
+  const computeSeconds = () => props.summary?.compute_seconds ?? 0;
+  const computeSessions = () => props.summary?.compute_sessions ?? 0;
   const maxDailyCost = () => {
     const days = props.summary?.daily ?? [];
     return Math.max(1, ...days.map((d) => d.cost_micro_usd));
@@ -38,6 +87,19 @@ export default function UsageSection(props: {
     if (!q || q.limit_micro_usd == null) return 0;
     if (q.limit_micro_usd === 0) return 100;
     return Math.min(100, Math.round((q.spent_micro_usd / q.limit_micro_usd) * 100));
+  };
+
+  const dailyTitle = (point: UsageSummaryResult["daily"][number]): string => {
+    const total = formatMicroUsd(point.cost_micro_usd);
+    if (!hasCompute()) return `${point.day}: ${total}`;
+    return t("settings.usage.daily.tooltip", {
+      day: point.day,
+      total,
+      models: formatMicroUsd(
+        Math.max(0, point.cost_micro_usd - (point.compute_cost_micro_usd ?? 0)),
+      ),
+      computers: formatMicroUsd(point.compute_cost_micro_usd ?? 0),
+    });
   };
 
   return (
@@ -59,6 +121,22 @@ export default function UsageSection(props: {
             )}
           </For>
         </fieldset>
+
+        <Show when={hasCompute()}>
+          <fieldset class="usage-periods" aria-label={t("settings.usage.kindFilter")}>
+            <For each={USAGE_KINDS}>
+              {(kind) => (
+                <FilterChip
+                  active={props.kind === kind}
+                  disabled={props.status === "loading"}
+                  onClick={() => void props.onKind(kind)}
+                >
+                  {t(kindLabel(kind))}
+                </FilterChip>
+              )}
+            </For>
+          </fieldset>
+        </Show>
 
         <Show when={props.status === "error"}>
           <div class="panel__foot panel__foot--end">
@@ -85,16 +163,28 @@ export default function UsageSection(props: {
                     {formatMicroUsd(summary().total_cost_micro_usd)}
                   </span>
                   <Show
-                    when={
-                      summary().space_provided_cost_micro_usd > 0 ||
-                      summary().personal_cost_micro_usd > 0
+                    when={hasCompute()}
+                    fallback={
+                      <Show
+                        when={
+                          summary().space_provided_cost_micro_usd > 0 ||
+                          summary().personal_cost_micro_usd > 0
+                        }
+                      >
+                        <span class="usage-kpi__sub">
+                          {t("settings.usage.scope.spaceProvided")}{" "}
+                          {formatMicroUsd(summary().space_provided_cost_micro_usd)} ·{" "}
+                          {t("settings.usage.scope.personal")}{" "}
+                          {formatMicroUsd(summary().personal_cost_micro_usd)}
+                        </span>
+                      </Show>
                     }
                   >
                     <span class="usage-kpi__sub">
-                      {t("settings.usage.scope.spaceProvided")}{" "}
-                      {formatMicroUsd(summary().space_provided_cost_micro_usd)} ·{" "}
-                      {t("settings.usage.scope.personal")}{" "}
-                      {formatMicroUsd(summary().personal_cost_micro_usd)}
+                      {t("settings.usage.costSplit", {
+                        models: formatMicroUsd(modelCost()),
+                        computers: formatMicroUsd(computeCost()),
+                      })}
                     </span>
                   </Show>
                 </div>
@@ -112,6 +202,13 @@ export default function UsageSection(props: {
                   <span class="usage-kpi__label">{t("settings.usage.kpi.runs")}</span>
                   <span class="usage-kpi__value">{summary().run_count.toLocaleString()}</span>
                 </div>
+                <Show when={hasCompute()}>
+                  <div class="usage-kpi usage-kpi--wide">
+                    <span class="usage-kpi__label">{t("settings.usage.kpi.compute")}</span>
+                    <span class="usage-kpi__value">{formatComputeDuration(computeSeconds())}</span>
+                    <span class="usage-kpi__sub">{sessionsLabel(computeSessions())}</span>
+                  </div>
+                </Show>
               </div>
 
               <Show when={summary().my_quota}>
@@ -124,15 +221,23 @@ export default function UsageSection(props: {
                       <span class="usage-quota__meta">
                         <Show
                           when={quota().limit_micro_usd != null}
-                          fallback={t("settings.usage.quota.unlimited", {
-                            spent: formatMicroUsd(quota().spent_micro_usd),
-                          })}
+                          fallback={t(
+                            hasCompute()
+                              ? "settings.usage.quota.unlimitedMerged"
+                              : "settings.usage.quota.unlimited",
+                            { spent: formatMicroUsd(quota().spent_micro_usd) },
+                          )}
                         >
-                          {t("settings.usage.quota.progress", {
-                            spent: formatMicroUsd(quota().spent_micro_usd),
-                            limit: formatMicroUsd(quota().limit_micro_usd ?? 0),
-                            resets: dateTimeLabel(quota().resets_at),
-                          })}
+                          {t(
+                            hasCompute()
+                              ? "settings.usage.quota.progressMerged"
+                              : "settings.usage.quota.progress",
+                            {
+                              spent: formatMicroUsd(quota().spent_micro_usd),
+                              limit: formatMicroUsd(quota().limit_micro_usd ?? 0),
+                              resets: dateTimeLabel(quota().resets_at),
+                            },
+                          )}
                         </Show>
                       </span>
                     </div>
@@ -185,6 +290,14 @@ export default function UsageSection(props: {
                           style={{ width: `${pct()}%` }}
                         />
                       </div>
+                      <Show when={hasCompute()}>
+                        <p class="panel__note">
+                          {t("settings.spaceUsage.credit.split", {
+                            models: formatMicroUsd(credit().model_spent_micro_usd ?? 0),
+                            computers: formatMicroUsd(credit().compute_spent_micro_usd ?? 0),
+                          })}
+                        </p>
+                      </Show>
                       <Show when={credit().global_paused}>
                         <p class="panel__note usage-quota__warn">
                           {t("settings.models.deployment.paused")}
@@ -222,6 +335,12 @@ export default function UsageSection(props: {
                       <span class="usage-swatch usage-swatch--personal" />
                       {t("settings.usage.scope.personal")}
                     </span>
+                    <Show when={hasCompute()}>
+                      <span class="usage-legend__item">
+                        <span class="usage-swatch usage-swatch--compute" />
+                        {t("settings.usage.kind.compute")}
+                      </span>
+                    </Show>
                   </div>
                 </div>
                 <Show
@@ -235,13 +354,11 @@ export default function UsageSection(props: {
                         const depPct = (point.deployment_cost_micro_usd / max) * 100;
                         const spcPct = (point.space_cost_micro_usd / max) * 100;
                         const perPct = (point.personal_cost_micro_usd / max) * 100;
+                        const computePct = ((point.compute_cost_micro_usd ?? 0) / max) * 100;
                         return (
                           <li class="usage-chart__row">
                             <span class="usage-chart__day mono">{point.day.slice(5)}</span>
-                            <div
-                              class="usage-chart__track"
-                              title={`${point.day}: ${formatMicroUsd(point.cost_micro_usd)}`}
-                            >
+                            <div class="usage-chart__track" title={dailyTitle(point)}>
                               <Show when={depPct > 0}>
                                 <span
                                   class="usage-chart__seg usage-chart__seg--deployment"
@@ -258,6 +375,12 @@ export default function UsageSection(props: {
                                 <span
                                   class="usage-chart__seg usage-chart__seg--personal"
                                   style={{ width: `${Math.max(1, perPct)}%` }}
+                                />
+                              </Show>
+                              <Show when={computePct > 0}>
+                                <span
+                                  class="usage-chart__seg usage-chart__seg--compute"
+                                  style={{ width: `${Math.max(1, computePct)}%` }}
                                 />
                               </Show>
                             </div>
@@ -386,6 +509,72 @@ export default function UsageSection(props: {
                     </table>
                   </div>
                 </div>
+              </Show>
+
+              <Show when={hasCompute() && (summary().by_computer?.length ?? 0) > 0}>
+                <div class="usage-block">
+                  <h3 class="usage-block__title">{t("settings.usage.byComputer.title")}</h3>
+                  <div class="usage-table-wrap">
+                    <table class="usage-table">
+                      <thead>
+                        <tr>
+                          <th scope="col">{t("settings.usage.col.computer")}</th>
+                          <th scope="col" class="usage-num">
+                            {t("settings.usage.col.runtime")}
+                          </th>
+                          <th scope="col" class="usage-num">
+                            {t("settings.usage.col.sessions")}
+                          </th>
+                          <th scope="col" class="usage-num">
+                            {t("settings.usage.col.cost")}
+                          </th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <For each={summary().by_computer ?? []}>
+                          {(row) => (
+                            <tr>
+                              <td>
+                                <Show
+                                  when={!row.deleted && row.is_default}
+                                  fallback={
+                                    <Show
+                                      when={row.deleted}
+                                      fallback={<span>{row.computer_name}</span>}
+                                    >
+                                      <span>
+                                        {t("settings.usage.deletedComputer", {
+                                          name: row.computer_name,
+                                        })}
+                                      </span>
+                                    </Show>
+                                  }
+                                >
+                                  <span>{t("computer.space")}</span>
+                                </Show>
+                              </td>
+                              <td class="usage-num">{formatComputeDuration(row.seconds)}</td>
+                              <td class="usage-num">{row.sessions.toLocaleString()}</td>
+                              <td class="usage-num">{formatMicroUsd(row.cost_micro_usd)}</td>
+                            </tr>
+                          )}
+                        </For>
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              </Show>
+
+              <Show when={hasCompute() && (summary().compute_rate_micro_usd_per_hour ?? 0) > 0}>
+                <p class="panel__note">
+                  {t("settings.usage.compute.rate", {
+                    rate: formatHourlyRate(summary().compute_rate_micro_usd_per_hour ?? 0),
+                  })}
+                </p>
+              </Show>
+
+              <Show when={hasCompute() && summary().hosted_compute_paused}>
+                <p class="panel__note usage-quota__warn">{t("settings.usage.compute.paused")}</p>
               </Show>
             </>
           )}

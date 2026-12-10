@@ -499,7 +499,7 @@ For a Watcher, `Run now` performs one check. No change records `checked`; a chan
 | Outcome | What the Record holds |
 | --- | --- |
 | `started` | One Unattended Run and its Run id; a Watcher change says that the check found the change |
-| `skipped` | No Run, and one reason: the previous Run is active, the Automation is paused, the miss exceeds 24 hours, the creator's Account is disabled, the creator can no longer use the Bot, the Space concurrency or hourly Firing limit is reached, or the creator or Space exceeded its Model quota |
+| `skipped` | No Run, and one reason: the previous Run is active, the Automation is paused, the miss exceeds 24 hours, the creator's Account is disabled, the creator can no longer use the Bot, the Space concurrency or hourly Firing limit is reached, the creator or Space exceeded its Model quota, or [Hosted Compute admission](../billing/product.md#admission) refused the Bot's Computer |
 | `checked` | A Watcher baseline or matching fingerprint, with no Bot work, Message, Working or unread state, Notification, Model use, or failure |
 
 A `started` Firing keeps its Run's later result, including `failed`, in the history.

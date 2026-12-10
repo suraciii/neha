@@ -2134,22 +2134,26 @@ describe("App management", () => {
     const view = await openSettings("Personal Computers", "computers");
 
     const rows = view.container.querySelectorAll(".rows .row");
-    // The Computers the User added or created are listed, including one no Bot
-    // works on. The built-in Space Computer is not one of them.
-    expect(rows).toHaveLength(2);
+    // The Space's Default Computer is billed by running time on this
+    // worker-backed Space, so it is listed first; then the Computers the User
+    // added or created, including one no Bot works on.
+    expect(rows).toHaveLength(3);
     expect(Array.from(rows).map((row) => row.querySelector(".row__name")?.textContent)).toEqual([
+      "Default Computer",
       "Workstation",
       "Laptop",
     ]);
-    expect(rows[0]?.querySelector(".row__name")?.textContent).toBe("Workstation");
-    expect(rows[0]?.textContent).toContain("Local Computer");
-    expect(rows[0]?.textContent).toContain("Shared");
-    expect(rows[0]?.textContent).toContain("Online");
-    expect(rows[0]?.textContent).toContain("/w");
+    expect(rows[0]?.textContent).toContain("Hosted Computer");
+    expect(rows[0]?.textContent).toContain("Awake");
+    expect(rows[1]?.querySelector(".row__name")?.textContent).toBe("Workstation");
+    expect(rows[1]?.textContent).toContain("Local Computer");
+    expect(rows[1]?.textContent).toContain("Shared");
+    expect(rows[1]?.textContent).toContain("Online");
+    expect(rows[1]?.textContent).toContain("/w");
     // A Computer's Bots and what each may write are on its row.
-    expect(rows[0]?.textContent).toContain("Scout");
-    expect(rows[0]?.textContent).toContain("Only its Workspace");
-    expect(rows[1]?.textContent).toContain("No Bot works here");
+    expect(rows[1]?.textContent).toContain("Scout");
+    expect(rows[1]?.textContent).toContain("Only its Workspace");
+    expect(rows[2]?.textContent).toContain("No Bot works here");
     // The Space Computer is explained, and the create form still stands.
     expect(view.container.textContent).toContain(
       "Bots run on your Default Computer unless you choose another.",

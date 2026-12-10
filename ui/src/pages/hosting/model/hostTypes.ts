@@ -28,6 +28,8 @@ export type AdminTab = "invitations" | "accounts" | "spaces" | "models" | "credi
 
 export interface HostDeploymentConfig {
   managed_models_paused: boolean;
+  hosted_compute_rate_micro_usd_per_hour: number;
+  hosted_compute_paused: boolean;
   default_initial_credit_micro_usd: number;
   default_model_id: string | null;
   updated_at: number;
@@ -80,6 +82,8 @@ export interface AdminSpaceCreditRow {
   owner_email: string;
   granted_micro_usd: number;
   spent_micro_usd: number;
+  compute_spent_micro_usd: number;
+  compute_seconds: number;
   remaining_micro_usd: number;
   suspended: boolean;
   updated_at: number;
@@ -89,8 +93,12 @@ export interface AdminCreditsOverview {
   config: HostDeploymentConfig;
   total_granted_micro_usd: number;
   total_spent_micro_usd: number;
+  total_compute_spent_micro_usd: number;
+  total_compute_seconds: number;
   active_remaining_exposure_micro_usd: number;
   deleted_frozen_remaining_micro_usd: number;
+  /** Whether this Deployment has the multi-Space Control Plane billing policy. */
+  compute_supported: boolean;
   spaces: AdminSpaceCreditRow[];
 }
 

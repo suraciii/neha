@@ -4,10 +4,18 @@ import {
   type ChatStatus,
   type Commands,
   type Computer,
+  type ComputerCapability,
+  computerComputeSupported,
   computerOffersScreen,
   type RunActivity,
 } from "@/shared/api";
 import { permissionKind, permissionState, t } from "@/shared/i18n";
+import {
+  computeAwakeSeconds,
+  computeDrainingReason,
+  formatComputeDuration,
+  formatHourlyRate,
+} from "@/shared/lib/usage";
 import Icon from "@/shared/ui/Icon";
 import {
   computerKind,
@@ -68,6 +76,9 @@ function statusOf(status: ChatStatus): string {
 export default function ComputerPanel(props: ComputerPanelProps) {
   const [recent, setRecent] = createSignal<SubagentListItem[]>([]);
   const [revision, setRevision] = createSignal(0);
+  const [capability, setCapability] = createSignal<ComputerCapability | null>(null);
+  const [stopping, setStopping] = createSignal(false);
+  const [stopFailed, setStopFailed] = createSignal(false);
   let generation = 0;
   createEffect(
     () =>
@@ -96,6 +107,38 @@ export default function ComputerPanel(props: ComputerPanelProps) {
     },
   );
   const refreshRecent = () => setRevision((value) => value + 1);
+  // What this Space bills Hosted Compute at, read once per shown Computer. The
+  // Chat shell reads abilities on its own; this panel only needs the rate, the
+  // pause switch, and whether the Space keeps Computers awake.
+  createEffect(
+    () => (props.computer?.kind === "hosted" ? props.computer.id : null),
+    (id) => {
+      if (id === null) {
+        setCapability(null);
+        return;
+      }
+      let live = true;
+      void props.commands
+        .command<ComputerCapability>("computer_capabilities")
+        .then((answer) => {
+          if (live) setCapability(answer);
+        })
+        .catch(() => {
+          // Older Spaces answer without the Compute fields; the panel leaves
+          // the rate and Stop control out rather than inventing either.
+        });
+      return () => {
+        live = false;
+      };
+    },
+  );
+  createEffect(
+    () => props.computer?.id,
+    () => {
+      setStopping(false);
+      setStopFailed(false);
+    },
+  );
   const subagents = (): SubagentItem[] => {
     const active = props.background ?? [];
     const activeIds = new Set(active.map((item) => item.subagent));
@@ -175,9 +218,40 @@ export default function ComputerPanel(props: ComputerPanelProps) {
     const state = desktopState();
     if (state === "starting") return t("computer.state.starting");
     if (state === "asleep") return t("computer.state.asleep");
-    if (state === "awake") return t("computer.state.awake");
+    if (state === "awake") {
+      const seconds = computeAwakeSeconds(props.computer);
+      return seconds === null
+        ? t("computer.state.awake")
+        : `${t("computer.state.awake")} · ${formatComputeDuration(seconds)}`;
+    }
     return props.computer?.online === true ? t("chat.online") : t("chat.offline");
   };
+  const computeSupported = () => computerComputeSupported(capability());
+  const computeRate = () => capability()?.compute_rate_micro_usd_per_hour ?? 0;
+  const draining = () => computeDrainingReason(props.computer) !== null;
+  // Stopping ends a billed Computer now; it is offered only to the owner while
+  // no Run is working, so it never kills in-flight work.
+  const canStopComputer = () =>
+    props.computer?.kind === "hosted" &&
+    props.computer.owner === props.accountId &&
+    capability()?.always_on !== true &&
+    props.computer.asleep !== true &&
+    (props.computer.online === true || props.computer.starting === true) &&
+    props.status === "idle" &&
+    !stopping();
+  async function stopComputer() {
+    const computer = props.computer;
+    if (computer === null || stopping()) return;
+    setStopping(true);
+    setStopFailed(false);
+    try {
+      await props.commands.command("computer_stop", { computer: computer.id });
+    } catch {
+      setStopFailed(true);
+    } finally {
+      setStopping(false);
+    }
+  }
   // Only an awake Desktop reads as online; a sleeping or starting one is a
   // plain state, not an offline alarm.
   const computerOnline = (): boolean =>
@@ -280,6 +354,45 @@ export default function ComputerPanel(props: ComputerPanelProps) {
                 : t("computer.panel.noScreenNote")}
           </p>
         )}
+      </Show>
+      {/* A draining Computer is winding down after its usage ran out; the
+          Workspace stays, so the reader is told the files are safe. */}
+      <Show when={draining()}>
+        <p class="computer__drain" role="status">
+          {t("computer.panel.draining")}
+        </p>
+      </Show>
+      <Show
+        when={
+          props.computer?.kind === "hosted" &&
+          computeSupported() &&
+          capability()?.compute_paused === true
+        }
+      >
+        <p class="computer__note">{t("computer.panel.computePaused")}</p>
+      </Show>
+      <Show when={props.computer?.kind === "hosted" && computeSupported() && computeRate() > 0}>
+        <p class="computer__compute">
+          {t("computer.panel.computeRate", { rate: formatHourlyRate(computeRate()) })}
+        </p>
+      </Show>
+      <Show when={canStopComputer()}>
+        <div class="computer__controls">
+          <button
+            class="btn btn--quiet computer__stop"
+            type="button"
+            disabled={stopping()}
+            onClick={() => void stopComputer()}
+          >
+            <Icon name="stop" size="sm" />
+            {stopping() ? t("computer.panel.stopping") : t("computer.panel.stop")}
+          </button>
+        </div>
+      </Show>
+      <Show when={stopFailed()}>
+        <p class="computer__note" role="alert">
+          {t("computer.panel.stopFailed")}
+        </p>
       </Show>
       <Show when={props.computer?.kind === "local" && props.computer.screen === true}>
         <Show when={viewers() > 0}>

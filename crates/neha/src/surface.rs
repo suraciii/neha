@@ -3009,6 +3009,9 @@ pub struct UsageSummaryRequest {
     /// The time window to aggregate.
     #[serde(default)]
     pub period: UsagePeriod,
+    /// Which usage families to aggregate.
+    #[serde(default)]
+    pub kind: crate::usage::UsageKindFilter,
     /// Optional Bot filter.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -3059,6 +3062,12 @@ pub struct SpaceCreditSummary {
     pub granted_micro_usd: u64,
     /// Total consumed Deployment spend in micro-USD.
     pub spent_micro_usd: u64,
+    /// Consumed Deployment spend attributable to Hosted Compute in micro-USD.
+    #[serde(default)]
+    pub compute_spent_micro_usd: u64,
+    /// Consumed Deployment spend attributable to Models in micro-USD.
+    #[serde(default)]
+    pub model_spent_micro_usd: u64,
     /// Remaining Deployment credit in micro-USD (`granted.saturating_sub(spent)`).
     pub remaining_micro_usd: u64,
     /// True when the Operator suspended this Space's hosted access.
@@ -3100,6 +3109,12 @@ pub struct DailyUsagePoint {
     pub space_cost_micro_usd: u64,
     /// Deployment Provider cost on this day in micro-USD.
     pub deployment_cost_micro_usd: u64,
+    /// Hosted Compute cost on this day in micro-USD.
+    #[serde(default)]
+    pub compute_cost_micro_usd: u64,
+    /// Billed Hosted Compute seconds on this day.
+    #[serde(default)]
+    pub compute_seconds: u64,
     /// Total budgeted tokens on this day.
     pub tokens: u64,
     /// Number of recorded Model calls on this day.
@@ -3182,6 +3197,15 @@ pub struct MemberUsageRow {
     pub space_cost_micro_usd: u64,
     /// Selected-period Deployment hosted Provider spend in micro-USD.
     pub deployment_cost_micro_usd: u64,
+    /// Selected-period Hosted Compute spend charged to this Member in micro-USD.
+    #[serde(default)]
+    pub compute_cost_micro_usd: u64,
+    /// Selected-period Hosted Compute billed seconds owned by this Member.
+    #[serde(default)]
+    pub compute_seconds: u64,
+    /// Selected-period Hosted Compute sessions owned by this Member.
+    #[serde(default)]
+    pub compute_sessions: u64,
     /// Selected-period normalized token totals on Space-provided Models.
     pub usage: crate::usage::Usage,
     /// Selected-period call count on Space-provided Models.
@@ -3220,6 +3244,24 @@ pub struct UsageSummaryResult {
     pub period: UsagePeriod,
     /// Total cost in micro-USD for this query scope and period.
     pub total_cost_micro_usd: u64,
+    /// Model cost in micro-USD for this query scope and period.
+    #[serde(default)]
+    pub model_cost_micro_usd: u64,
+    /// Hosted Compute cost in micro-USD for this query scope and period.
+    #[serde(default)]
+    pub compute_cost_micro_usd: u64,
+    /// Billed Hosted Compute seconds for this query scope and period.
+    #[serde(default)]
+    pub compute_seconds: u64,
+    /// Distinct Hosted Compute sessions for this query scope and period.
+    #[serde(default)]
+    pub compute_sessions: u64,
+    /// The Space's effective Hosted Compute hourly rate in micro-USD (`0` = Free).
+    #[serde(default)]
+    pub compute_rate_micro_usd_per_hour: u64,
+    /// Whether the Operator paused Hosted Compute deployment-wide.
+    #[serde(default)]
+    pub hosted_compute_paused: bool,
     /// Total prompt cache savings in micro-USD.
     pub cache_savings_micro_usd: u64,
     /// Normalized token totals.
@@ -3246,6 +3288,9 @@ pub struct UsageSummaryResult {
     pub by_bot: Vec<BotUsageRow>,
     /// Breakdown by call kind.
     pub by_origin: Vec<OriginUsageRow>,
+    /// Breakdown by Computer, highest cost first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub by_computer: Vec<crate::usage::ComputerUsageRow>,
     /// Breakdown by Member (populated for `space` scope).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub by_member: Vec<MemberUsageRow>,

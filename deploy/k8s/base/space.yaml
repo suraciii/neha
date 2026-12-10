@@ -108,6 +108,8 @@ spec:
               value: "0"
             - name: NEHA_WORKER_IDLE_SECONDS
               value: "600"
+            - name: NEHA_HOSTED_COMPUTE_RATE_USD_PER_HOUR
+              value: "0"
             - name: NEHA_LOG
               value: info
             - name: NEHA_LOG_FORMAT

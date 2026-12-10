@@ -111,7 +111,7 @@ use crate::local::{LocalPluginRoot, LocalSandboxRoot};
 use crate::model::ModelClient;
 use crate::screens::Screens;
 use crate::secrets::Secrets;
-use crate::server::ApiError;
+use crate::server::{ApiError, SpaceServer};
 use crate::state::{RunStatus, RunView};
 use crate::store::read::{
     DeliveryContext, DeliveryContextQuery, LaneRunQuery, LaneRuns, PendingDeliveryQuery,
@@ -1211,6 +1211,115 @@ async fn fail_queued_runs_without_their_members(deps: &RunDeps, bot: Id) -> Queu
     sweep
 }
 
+/// Fails the Queued and Waiting Runs of one Computer with `reason`.
+///
+/// Hosted Compute can revoke a Computer's eligibility while Runs still wait
+/// for its Worker. They would otherwise stay queued until a start that the
+/// same policy insists on refusing, leaving their Chats and Board Tasks
+/// hanging. A Running Run is left for its next step's preflight or for
+/// [`fail_runs_on_computer`] when the Worker stops.
+pub(crate) async fn fail_queued_runs_on_computer(server: &SpaceServer, computer: Id, reason: &str) {
+    let runs = runs_on_computer(server, computer, |status| {
+        matches!(status, RunStatus::Queued | RunStatus::Waiting)
+    });
+    for run in runs {
+        if let Err(error) = fail_run_for_computer(server, &run, reason).await {
+            log_computer_failure(&run, &error);
+            return;
+        }
+    }
+}
+
+/// Fails every active Run of one Computer with `reason`.
+///
+/// The stop of a draining Worker ends the work behind it: a Waiting Run gets a
+/// terminal answer, a Running Run stops instead of waiting for a Computer that
+/// is going away, and a Queued Run never starts. Workspace files stay.
+pub(crate) async fn fail_runs_on_computer(server: &SpaceServer, computer: Id, reason: &str) {
+    let runs = runs_on_computer(server, computer, |status| {
+        matches!(
+            status,
+            RunStatus::Queued | RunStatus::Running | RunStatus::Waiting
+        )
+    });
+    for run in runs {
+        if let Err(error) = fail_run_for_computer(server, &run, reason).await {
+            log_computer_failure(&run, &error);
+            return;
+        }
+    }
+}
+
+/// The active Runs of one Computer, in the order the record started them.
+fn runs_on_computer(
+    server: &SpaceServer,
+    computer: Id,
+    active: impl Fn(RunStatus) -> bool,
+) -> Vec<RunView> {
+    let Ok(state) = server.state.read() else {
+        return Vec::new();
+    };
+    let mut runs: Vec<RunView> = state
+        .runs
+        .values()
+        .filter(|run| active(run.status))
+        .filter(|run| {
+            run.computer
+                .or_else(|| state.bots.get(&run.bot).map(|bot| bot.computer))
+                == Some(computer)
+        })
+        .cloned()
+        .collect();
+    runs.sort_by_key(|run| run.seq);
+    runs
+}
+
+/// Ends one Run with the failure its state calls for.
+///
+/// Both terminal writes are idempotent: a Run that ended while this sweep ran
+/// is skipped instead of recorded twice.
+async fn fail_run_for_computer(
+    server: &SpaceServer,
+    run: &RunView,
+    reason: &str,
+) -> Result<(), ApiError> {
+    if run.status == RunStatus::Queued {
+        return fail_queued_run(
+            &server.store,
+            &server.state,
+            &server.events,
+            &server.fanout,
+            run,
+            reason,
+            &server.runs,
+        )
+        .await;
+    }
+    fail_run(
+        &server.store,
+        &server.state,
+        run,
+        &format!("I could not continue my run: {reason}"),
+        reason,
+        &server.runs,
+    )
+    .await
+    .map(|_events| ())
+}
+
+/// Reports one Run this sweep could not end.
+fn log_computer_failure(run: &RunView, error: &ApiError) {
+    crate::metrics::install().store_error("fail_run_on_unavailable_computer");
+    tracing::error!(
+        target: "neha::store",
+        event = "store.fail",
+        operation = "fail_run_on_unavailable_computer",
+        run_id = %run.id,
+        error_message = scrub_error(&error.to_string()).as_str(),
+        "cannot fail a Run on an unavailable Hosted Computer"
+    );
+}
+
 /// What one idle sweep of a Bot's queued Runs found.
 #[derive(Default)]
 struct QueuedSweep {
@@ -1748,6 +1857,7 @@ async fn work_inner(
                         &deps.secrets,
                         deps.plane.delegated_models(),
                         Some(&deps.plane.quota_reservations),
+                        deps.plane.compute_meter.as_ref(),
                         deps.expiry.clock().now(),
                         &run,
                     )

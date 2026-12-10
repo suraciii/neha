@@ -652,6 +652,15 @@ asleep: boolean,
  */
 starting: boolean, 
 /**
+ * When the current Hosted Compute billing session opened, while a
+ * worker-backed Desktop is awake and billed.
+ */
+awake_since?: string | null, 
+/**
+ * Why a worker-backed Desktop is draining its Worker, when it is.
+ */
+draining_reason?: string | null, 
+/**
  * Whether its owner may grant it folders and name a run's directory.
  *
  * A real Computer declares this in its channel greeting; the projection

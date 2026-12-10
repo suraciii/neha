@@ -6,7 +6,7 @@
 
 Owned by computer. A Computer's channel depends on [Space](../space/product.md) for the connection it makes and on [Identity](../identity/product.md) for the pairing that admits it.
 
-A Hosted Computer depends on [Space](../space/product.md) for the Workspace it keeps.
+A Hosted Computer depends on [Space](../space/product.md) for the Workspace it keeps and on [Billing](../billing/design.md) for the rate and admission of a worker-backed one.
 
 ## Laws
 
@@ -20,6 +20,7 @@ A Hosted Computer depends on [Space](../space/product.md) for the Workspace it k
 8. A Bot's command runs on pipes with its output and error kept apart. Ending it ends its process tree subject to the [platform cleanup boundary](#isolation).
 9. A workspace holds no record, memory, or credential of the Space. A Bot's browser profile is the Bot's own working state, and it stays with the Bot's directory.
 10. The Space holds every File, and a lost Workspace loses no File.
+11. A Worker starts only while Billing admits its Hosted Compute, and a refused Computer stops within its grace while its Workspace stays.
 
 ## The channel
 
@@ -209,6 +210,16 @@ A reset runs only when no Bot on the Computer has a queued, running, or waiting 
 A process-local Hosted Computer is online while the Space process runs. A worker-backed Hosted Computer is online while its Worker's channel is up.
 
 A worker-backed Hosted Computer is created without consuming compute. Its deployment starts it when the Computer has queued, running, or waiting work, or when its Operator configured it always on. It stops after an idle period with no such work.
+
+### Billing gates
+
+A Worker start checks [Billing admission](../billing/design.md#admission) first. A refusal starts no Worker and fails the queued and waiting Runs on that Computer with the reason. A Worker that reconnects is checked again before it serves, and one whose Computer drains is stopped then.
+
+Draining is runtime state: `WorkerPhase` keeps `Asleep`, `Starting`, and `Awake`, and a drain mark carries a reason and an optional deadline. A draining Computer refuses new Runs, Steps, Actions, and Watches, and it stops at once with no Action in flight and otherwise when its 60-second grace ends.
+
+A stop preserves the Workspace and its Files. A Model debit that spends the last credit wakes the manager's recheck at once, and the drain then applies to the Computer's running Worker.
+
+`ComputerView` carries an optional `awake_since` and `draining_reason`, and a client reads the awake time from the first.
 
 A Docker Supervisor in Local mode with `NEHA_WORKER_PULL_MISSING` enabled (the default; it can be disabled) MUST pull a missing Worker image in the background when a create needs it. An already-running Worker is answered without resolving the image. While the image is being pulled, `POST /v1/workers` MUST answer `503` with `Retry-After: 2` and `code: image_pulling`.
 

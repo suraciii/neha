@@ -383,6 +383,8 @@ pub struct CommandContext<'a> {
     pub workers: bool,
     /// The worker runtime, when this Space runs managed Desktops.
     pub worker: Option<&'a crate::workers::WorkerRuntime>,
+    /// Bills worker-backed Hosted Computer sessions, when this Space runs Workers.
+    pub(crate) compute_meter: Option<&'a Arc<crate::compute_meter::ComputeMeter>>,
     /// Successful MCP tool listings, shared by every command connection.
     pub(crate) mcp_tools: &'a McpToolsCache,
     /// The run queue. A command that changes a Bot's authority takes the Bot's
@@ -437,6 +439,11 @@ impl<'a> CommandContext<'a> {
         let models = self.models?;
         let space_id = self.space_id.parse::<Id>().ok()?;
         Some((space_id, models))
+    }
+
+    /// Returns the Hosted Compute meter when this Space bills worker time.
+    pub(crate) fn compute_meter(&self) -> Option<&'a Arc<crate::compute_meter::ComputeMeter>> {
+        self.compute_meter
     }
 }
 
@@ -612,6 +619,7 @@ async fn execute_inner(
                 context.runtime,
                 context.links,
                 context.worker,
+                context.compute_meter(),
                 account.id,
             )
         }),
@@ -630,32 +638,7 @@ async fn execute_inner(
         CommandCall::ComputerRevoke { computer } => {
             computer_revoke(context, account, computer).await
         }
-        CommandCall::ComputerCapabilities => read(context.state, |state| {
-            // A Space without workers runs no Desktop, so no quota applies and
-            // nothing counts against one.
-            let DesktopUsage {
-                user_limit: limit,
-                space_limit,
-                user_used: used,
-                space_used,
-            } = context.worker.map_or(
-                DesktopUsage {
-                    user_limit: 0,
-                    space_limit: 0,
-                    user_used: 0,
-                    space_used: 0,
-                },
-                |worker| desktop_usage(state, worker.limits(), account.id),
-            );
-            Ok(json!({
-                "desktops": context.worker.is_some(),
-                "limit": limit,
-                "used": used,
-                "space_limit": space_limit,
-                "space_used": space_used,
-                "always_on": context.worker.is_some_and(|worker| worker.always_on()),
-            }))
-        }),
+        CommandCall::ComputerCapabilities => computer_capabilities(context, account).await,
         CommandCall::ComputerWake { computer } => computer_wake(context, account, computer).await,
         CommandCall::ComputerStop { computer } => computer_stop(context, account, computer).await,
         CommandCall::ComputerAdminInventory => computer_admin_inventory(context, account),
@@ -1961,6 +1944,57 @@ fn read(
     Ok(Outcome {
         committed: None,
         result,
+        queued: Vec::new(),
+        events: Vec::new(),
+    })
+}
+
+/// Reports Desktop quotas and the effective Hosted Compute pricing.
+async fn computer_capabilities(
+    context: &CommandContext<'_>,
+    account: &Account,
+) -> Result<Outcome, ApiError> {
+    let (compute_rate_micro_usd_per_hour, compute_paused, compute_supported) =
+        match context.compute_meter() {
+            Some(meter) => {
+                let policy = meter.policy().await;
+                (policy.rate_micro_usd_per_hour, policy.paused, true)
+            }
+            None => (0, false, false),
+        };
+    let state = context
+        .state
+        .read()
+        .map_err(|_| ApiError::internal("state lock"))?;
+    // A Space without workers runs no Desktop, so no quota applies and nothing
+    // counts against one.
+    let DesktopUsage {
+        user_limit: limit,
+        space_limit,
+        user_used: used,
+        space_used,
+    } = context.worker.map_or(
+        DesktopUsage {
+            user_limit: 0,
+            space_limit: 0,
+            user_used: 0,
+            space_used: 0,
+        },
+        |worker| desktop_usage(&state, worker.limits(), account.id),
+    );
+    Ok(Outcome {
+        committed: None,
+        result: json!({
+            "desktops": context.worker.is_some(),
+            "limit": limit,
+            "used": used,
+            "space_limit": space_limit,
+            "space_used": space_used,
+            "always_on": context.worker.is_some_and(|worker| worker.always_on()),
+            "compute_rate_micro_usd_per_hour": compute_rate_micro_usd_per_hour,
+            "compute_paused": compute_paused,
+            "compute_supported": compute_supported,
+        }),
         queued: Vec::new(),
         events: Vec::new(),
     })

@@ -21,7 +21,8 @@ use neha::surface::{
 };
 use neha::time::Timestamp;
 use neha::usage::{
-    ModelPricing, PricingStatus, ProviderScope, Usage, UsageCallKind, format_micro_usd,
+    ComputePolicy, ComputerUsageRow, ModelPricing, PricingStatus, ProviderScope, Usage,
+    UsageCallKind, UsageKindFilter, format_micro_usd,
 };
 
 use crate::server::DelegatedModels;
@@ -71,6 +72,73 @@ pub struct UsageRecordRow {
     /// How `cost_micro_usd` was determined.
     pub pricing_status: PricingStatus,
     /// Whether a Deployment call's Control Plane debit has been confirmed.
+    pub deployment_synced: bool,
+}
+
+/// Which credit pool one Hosted Compute ledger row was charged to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ComputeBillingScope {
+    /// Charged to the Deployment's Space credit through the Control Plane.
+    Deployment,
+    /// Recorded by a deployment with no credit balance (Local or single-Space).
+    Space,
+}
+
+impl ComputeBillingScope {
+    /// Stable lowercase database name.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Deployment => "deployment",
+            Self::Space => "space",
+        }
+    }
+
+    /// Parses a stored billing-scope string.
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "deployment" => Some(Self::Deployment),
+            "space" => Some(Self::Space),
+            _ => None,
+        }
+    }
+}
+
+/// One persisted row of the immutable Space `compute_usage_records` ledger.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ComputeUsageRecordRow {
+    /// Row identifier.
+    pub id: Id,
+    /// Deterministic idempotency key (`compute:{space}:{session}:{slice}`).
+    pub idempotency_key: String,
+    /// UTC timestamp in microseconds since the Unix epoch.
+    pub created_at: i64,
+    /// UTC calendar month key (`YYYY-MM`).
+    pub month_key: String,
+    /// UTC calendar day key (`YYYY-MM-DD`).
+    pub day_key: String,
+    /// Owner of the Hosted Computer the session billed to.
+    pub owner_user_id: Id,
+    /// Hosted Computer identifier.
+    pub computer_id: Id,
+    /// Snapshot of the Computer's name at billing time.
+    pub computer_name: String,
+    /// Whether the Computer was its owner's Default Computer.
+    pub is_default: bool,
+    /// One live Worker control-channel session.
+    pub session_id: String,
+    /// Zero-based slice index inside the session.
+    pub slice_index: u64,
+    /// Billed seconds in this slice.
+    pub duration_seconds: u64,
+    /// Credit pool this row was charged to.
+    pub billing_scope: ComputeBillingScope,
+    /// Hourly rate the slice was billed at in micro-USD.
+    pub rate_micro_usd_per_hour: u64,
+    /// Authoritative charge in micro-USD.
+    pub cost_micro_usd: u64,
+    /// Whether the Control Plane debit for a Deployment row is confirmed.
     pub deployment_synced: bool,
 }
 
@@ -432,6 +500,76 @@ impl QuotaRefusal {
     }
 }
 
+/// Why a Hosted Compute admission check or a running slice refused to continue.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ComputeRefusal {
+    /// The Operator paused Hosted Computers deployment-wide.
+    Paused,
+    /// The Computer owner reached their monthly Space spending limit.
+    OwnerLimitExceeded {
+        /// Spent so far in the active UTC month (Models + Hosted Compute).
+        spent_micro_usd: u64,
+        /// Effective monthly cap.
+        limit_micro_usd: u64,
+        /// Next UTC monthly reset timestamp.
+        resets_at: Timestamp,
+        /// Whether the caller is the Computer owner (only then are the amounts shown).
+        for_owner: bool,
+    },
+    /// The Space's Deployment credit balance is exhausted.
+    SpaceCreditExhausted {
+        /// Total granted credit.
+        granted_micro_usd: u64,
+        /// Total spent credit including local unsynced debits.
+        spent_micro_usd: u64,
+    },
+    /// The Operator suspended this Space's Deployment hosted access.
+    SpaceSuspended,
+    /// The Space or Control Plane store could not be read (fail-closed).
+    StoreUnavailable,
+}
+
+impl ComputeRefusal {
+    /// User-facing actionable message. The owner-limit wording never discloses
+    /// another Member's amounts to a caller who does not own the Computer.
+    #[must_use]
+    pub fn message(&self) -> String {
+        match self {
+            Self::Paused => {
+                "Hosted Computers are paused by the Deployment Operator; try again later or ask your Operator to resume them".to_owned()
+            }
+            Self::OwnerLimitExceeded {
+                spent_micro_usd,
+                limit_micro_usd,
+                resets_at,
+                for_owner: true,
+            } => format!(
+                "this Hosted Computer reached your monthly Space spending limit ({} / {}, resets {}); ask a Space Admin to raise your limit or stop the Computer",
+                format_micro_usd(*spent_micro_usd),
+                format_micro_usd(*limit_micro_usd),
+                resets_at.date(),
+            ),
+            Self::OwnerLimitExceeded {
+                for_owner: false, ..
+            } => "this Bot's Hosted Computer has reached its owner's monthly Space spending limit; ask the Computer's owner or a Space Admin".to_owned(),
+            Self::SpaceCreditExhausted {
+                granted_micro_usd,
+                spent_micro_usd,
+            } => format!(
+                "this Space's Deployment Hosted Compute credit is exhausted ({} / {}); ask your Deployment Operator for more credit or run the Bot on a Local Computer",
+                format_micro_usd(*spent_micro_usd),
+                format_micro_usd(*granted_micro_usd),
+            ),
+            Self::SpaceSuspended => {
+                "this Space's Deployment Hosted Compute access is suspended by the Operator; ask your Deployment Operator or run the Bot on a Local Computer".to_owned()
+            }
+            Self::StoreUnavailable => {
+                "cannot verify Hosted Compute spending quota right now; please try again".to_owned()
+            }
+        }
+    }
+}
+
 /// Computes authoritative `(cost_micro_usd, cache_savings_micro_usd, pricing_status)`
 /// for one Model call.
 ///
@@ -546,6 +684,25 @@ pub fn build_credit_summary(
     suspended: bool,
     global_paused: bool,
 ) -> SpaceCreditSummary {
+    build_credit_summary_with_compute(
+        granted_micro_usd,
+        spent_micro_usd,
+        0,
+        suspended,
+        global_paused,
+    )
+}
+
+/// Builds a `SpaceCreditSummary` and splits the consumed credit into Models
+/// and Hosted Compute.
+#[must_use]
+pub fn build_credit_summary_with_compute(
+    granted_micro_usd: u64,
+    spent_micro_usd: u64,
+    compute_spent_micro_usd: u64,
+    suspended: bool,
+    global_paused: bool,
+) -> SpaceCreditSummary {
     let remaining_micro_usd = granted_micro_usd.saturating_sub(spent_micro_usd);
     let exhausted = global_paused || suspended || remaining_micro_usd == 0;
     let low_credit = !exhausted
@@ -554,6 +711,8 @@ pub fn build_credit_summary(
     SpaceCreditSummary {
         granted_micro_usd,
         spent_micro_usd,
+        compute_spent_micro_usd: compute_spent_micro_usd.min(spent_micro_usd),
+        model_spent_micro_usd: spent_micro_usd.saturating_sub(compute_spent_micro_usd),
         remaining_micro_usd,
         suspended,
         global_paused,
@@ -751,6 +910,178 @@ async fn evaluate_quota(
     Ok(None)
 }
 
+/// Inputs required to admit one worker-backed Hosted Computer operation.
+pub struct ComputeCheckContext<'a> {
+    /// Local Space store.
+    pub store: &'a Store,
+    /// Control Plane Deployment seam, when this Space runs under one.
+    pub delegated_models: Option<&'a Arc<dyn DelegatedModels>>,
+    /// Space identifier for Control Plane policy and credit lookups.
+    pub space_id: Option<Id>,
+    /// Owner of the Hosted Computer (whose monthly limit and credit are used).
+    pub owner: Id,
+    /// User whose action is being admitted.
+    pub acting_user: Id,
+    /// Evaluation timestamp for UTC calendar month resolution.
+    pub now: Timestamp,
+    /// Fixed policy for a deployment with no Control Plane seam.
+    pub fixed_policy: ComputePolicy,
+}
+
+/// Checks whether a worker-backed Hosted Computer may wake or keep running.
+///
+/// This is the one authority every Hosted Compute entry point uses. A free
+/// policy (`$0/hr`, not paused) never blocks on credit or Member limits.
+pub async fn check_compute_allowed(ctx: ComputeCheckContext<'_>) -> Result<(), ComputeRefusal> {
+    let policy = match ctx.delegated_models {
+        Some(delegated) => {
+            let Some(space_id) = ctx.space_id else {
+                return Err(ComputeRefusal::StoreUnavailable);
+            };
+            match delegated.compute_policy(space_id).await {
+                Ok(policy) => policy,
+                Err(error) => {
+                    tracing::warn!(
+                        target: "neha::billing",
+                        event = "billing.compute_policy_read_failed",
+                        %space_id,
+                        error = %error,
+                        "failing closed because the Control Plane Hosted Compute policy could not be read"
+                    );
+                    return Err(ComputeRefusal::StoreUnavailable);
+                }
+            }
+        }
+        None => ctx.fixed_policy,
+    };
+    if policy.paused {
+        return Err(ComputeRefusal::Paused);
+    }
+    if policy.rate_micro_usd_per_hour == 0 {
+        return Ok(());
+    }
+    let member_policy = ctx.store.quota_policy().await.map_err(|error| {
+        tracing::warn!(
+            target: "neha::billing",
+            event = "billing.quota_policy_read_failed",
+            error = %error,
+            "failing closed because Space quota policy could not be read for Hosted Compute"
+        );
+        ComputeRefusal::StoreUnavailable
+    })?;
+    let override_row = ctx
+        .store
+        .member_quotas()
+        .await
+        .map_err(|error| {
+            tracing::warn!(
+                target: "neha::billing",
+                event = "billing.member_quotas_read_failed",
+                error = %error,
+                "failing closed because Space Member quotas could not be read for Hosted Compute"
+            );
+            ComputeRefusal::StoreUnavailable
+        })?
+        .into_iter()
+        .find(|row| row.user_id == ctx.owner);
+    let month = ctx.now.utc_month_key();
+    let spent = ctx
+        .store
+        .member_month_space_spend(ctx.owner, &month)
+        .await
+        .map_err(|error| {
+            tracing::warn!(
+                target: "neha::billing",
+                event = "billing.member_spend_read_failed",
+                error = %error,
+                "failing closed because Member monthly spend could not be read for Hosted Compute"
+            );
+            ComputeRefusal::StoreUnavailable
+        })?;
+    let status = resolve_member_quota_status(ctx.now, &member_policy, override_row.as_ref(), spent);
+    if status.exhausted {
+        return Err(ComputeRefusal::OwnerLimitExceeded {
+            spent_micro_usd: status.spent_micro_usd,
+            limit_micro_usd: status.limit_micro_usd.unwrap_or(0),
+            resets_at: status.resets_at,
+            for_owner: ctx.acting_user == ctx.owner,
+        });
+    }
+    let Some(delegated) = ctx.delegated_models else {
+        return Ok(());
+    };
+    let Some(space_id) = ctx.space_id else {
+        return Err(ComputeRefusal::StoreUnavailable);
+    };
+    if has_space_unsynced(space_id) {
+        reconcile_unsynced_deployment_usage(ctx.store, delegated, space_id).await;
+    }
+    let mut unsynced = ctx
+        .store
+        .unsynced_deployment_spend_micro_usd()
+        .await
+        .map_err(|error| {
+            tracing::warn!(
+                target: "neha::billing",
+                event = "billing.unsynced_spend_read_failed",
+                %space_id,
+                error = %error,
+                "failing closed because local unsynced Deployment spend could not be read"
+            );
+            ComputeRefusal::StoreUnavailable
+        })?;
+    if unsynced > 0 {
+        reconcile_unsynced_compute_usage(ctx.store, delegated, space_id).await;
+        unsynced = ctx
+            .store
+            .unsynced_deployment_spend_micro_usd()
+            .await
+            .map_err(|error| {
+                tracing::warn!(
+                    target: "neha::billing",
+                    event = "billing.unsynced_spend_read_failed",
+                    %space_id,
+                    error = %error,
+                    "failing closed because local unsynced Deployment spend could not be read"
+                );
+                ComputeRefusal::StoreUnavailable
+            })?;
+    }
+    let credit = match delegated.space_credit(space_id).await {
+        Ok(Some(credit)) => credit,
+        Ok(None) => {
+            // A deployment that governs Hosted Compute prices has an
+            // authoritative zero balance until credit is granted.
+            return Err(ComputeRefusal::SpaceCreditExhausted {
+                granted_micro_usd: 0,
+                spent_micro_usd: unsynced,
+            });
+        }
+        Err(error) => {
+            tracing::warn!(
+                target: "neha::billing",
+                event = "billing.space_credit_check_failed",
+                %space_id,
+                error = %error,
+                "failing closed because Control Plane Deployment credit could not be read"
+            );
+            return Err(ComputeRefusal::StoreUnavailable);
+        }
+    };
+    if credit.suspended {
+        return Err(ComputeRefusal::SpaceSuspended);
+    }
+    let effective_spent = credit.spent_micro_usd.saturating_add(unsynced);
+    let effective_remaining = credit.remaining_micro_usd.saturating_sub(unsynced);
+    if effective_remaining == 0 {
+        return Err(ComputeRefusal::SpaceCreditExhausted {
+            granted_micro_usd: credit.granted_micro_usd,
+            spent_micro_usd: effective_spent,
+        });
+    }
+    Ok(())
+}
+
 /// Finds runnable Space-owned Models (`tools == true`) that currently have no pricing configured.
 #[must_use]
 pub fn unpriced_space_models(state: &State) -> Vec<UnpricedModelHint> {
@@ -801,20 +1132,58 @@ pub fn provider_label(provider: &crate::state::ProviderView) -> String {
     provider.base_url.clone()
 }
 
+/// One Member's Hosted Compute usage over a query window.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MemberComputeTotals {
+    /// Recorded cost in micro-USD.
+    pub cost_micro_usd: u64,
+    /// Billed seconds.
+    pub seconds: u64,
+    /// Distinct billed sessions.
+    pub sessions: u64,
+}
+
+/// Aggregates Hosted Compute ledger rows by Computer owner.
+#[must_use]
+pub fn compute_totals_by_member(
+    rows: &[ComputeUsageRecordRow],
+) -> HashMap<Id, MemberComputeTotals> {
+    let mut totals: HashMap<Id, MemberComputeTotals> = HashMap::new();
+    let mut sessions: HashMap<Id, HashSet<&str>> = HashMap::new();
+    for row in rows {
+        let total = totals.entry(row.owner_user_id).or_default();
+        total.cost_micro_usd = total.cost_micro_usd.saturating_add(row.cost_micro_usd);
+        total.seconds = total.seconds.saturating_add(row.duration_seconds);
+        sessions
+            .entry(row.owner_user_id)
+            .or_default()
+            .insert(row.session_id.as_str());
+    }
+    for (user, sessions) in sessions {
+        if let Some(total) = totals.get_mut(&user) {
+            total.sessions = sessions.len() as u64;
+        }
+    }
+    totals
+}
+
 /// Aggregates ledger rows into a `UsageSummaryResult`.
 #[allow(clippy::too_many_arguments)]
 #[must_use]
 pub fn aggregate_usage_summary(
     scope: UsageQueryScope,
     period: UsagePeriod,
+    kind: UsageKindFilter,
     caller_id: Id,
     rows: &[UsageRecordRow],
+    compute_rows: &[ComputeUsageRecordRow],
     state: &State,
     policy: &StoredQuotaPolicy,
     member_overrides: &[StoredMemberQuota],
     month_spend_by_member: &HashMap<Id, u64>,
     my_quota: Option<MemberQuotaStatus>,
     deployment_credit: Option<SpaceCreditSummary>,
+    compute_policy: ComputePolicy,
     now: Timestamp,
 ) -> UsageSummaryResult {
     let mut total_cost_micro_usd = 0u64;
@@ -842,7 +1211,8 @@ pub fn aggregate_usage_summary(
     let mut origin_map: HashMap<UsageCallKind, OriginUsageRow> = HashMap::new();
     let mut member_period_map: HashMap<Id, (u64, u64, u64, Usage, u64)> = HashMap::new();
 
-    for row in rows {
+    let model_rows: &[UsageRecordRow] = if kind.includes_model() { rows } else { &[] };
+    for row in model_rows {
         if scope == UsageQueryScope::Space && row.provider_scope == ProviderScope::Personal {
             continue;
         }
@@ -880,6 +1250,8 @@ pub fn aggregate_usage_summary(
                 personal_cost_micro_usd: 0,
                 space_cost_micro_usd: 0,
                 deployment_cost_micro_usd: 0,
+                compute_cost_micro_usd: 0,
+                compute_seconds: 0,
                 tokens: 0,
                 calls: 0,
             });
@@ -1004,6 +1376,107 @@ pub fn aggregate_usage_summary(
         }
     }
 
+    // Hosted Compute counts either as its own family (`Compute`) or together
+    // with Models (`All`). The Model-only view keeps every compute field zero.
+    let compute_rows: &[ComputeUsageRecordRow] = if kind.includes_compute() {
+        compute_rows
+    } else {
+        &[]
+    };
+    let mut compute_cost_micro_usd = 0u64;
+    let mut compute_seconds = 0u64;
+    let mut compute_session_ids: HashSet<&str> = HashSet::new();
+    let mut compute_by_member: HashMap<Id, MemberComputeTotals> = HashMap::new();
+    let mut compute_member_sessions: HashMap<Id, HashSet<&str>> = HashMap::new();
+    struct ComputerAggregate {
+        name: String,
+        snapshot_created_at: i64,
+        is_default: bool,
+        sessions: HashSet<String>,
+        seconds: u64,
+        cost_micro_usd: u64,
+    }
+    let mut computer_map: HashMap<Id, ComputerAggregate> = HashMap::new();
+    for row in compute_rows {
+        compute_cost_micro_usd = compute_cost_micro_usd.saturating_add(row.cost_micro_usd);
+        compute_seconds = compute_seconds.saturating_add(row.duration_seconds);
+        compute_session_ids.insert(row.session_id.as_str());
+        let member = compute_by_member.entry(row.owner_user_id).or_default();
+        member.cost_micro_usd = member.cost_micro_usd.saturating_add(row.cost_micro_usd);
+        member.seconds = member.seconds.saturating_add(row.duration_seconds);
+        compute_member_sessions
+            .entry(row.owner_user_id)
+            .or_default()
+            .insert(row.session_id.as_str());
+
+        let day = daily_map
+            .entry(row.day_key.clone())
+            .or_insert_with(|| DailyUsagePoint {
+                day: row.day_key.clone(),
+                cost_micro_usd: 0,
+                personal_cost_micro_usd: 0,
+                space_cost_micro_usd: 0,
+                deployment_cost_micro_usd: 0,
+                compute_cost_micro_usd: 0,
+                compute_seconds: 0,
+                tokens: 0,
+                calls: 0,
+            });
+        day.cost_micro_usd = day.cost_micro_usd.saturating_add(row.cost_micro_usd);
+        day.compute_cost_micro_usd = day
+            .compute_cost_micro_usd
+            .saturating_add(row.cost_micro_usd);
+        day.compute_seconds = day.compute_seconds.saturating_add(row.duration_seconds);
+
+        let computer = computer_map
+            .entry(row.computer_id)
+            .or_insert_with(|| ComputerAggregate {
+                name: row.computer_name.clone(),
+                snapshot_created_at: row.created_at,
+                is_default: row.is_default,
+                sessions: HashSet::new(),
+                seconds: 0,
+                cost_micro_usd: 0,
+            });
+        if row.created_at >= computer.snapshot_created_at {
+            computer.name.clone_from(&row.computer_name);
+            computer.snapshot_created_at = row.created_at;
+        }
+        computer.is_default = computer.is_default || row.is_default;
+        computer.sessions.insert(row.session_id.clone());
+        computer.seconds = computer.seconds.saturating_add(row.duration_seconds);
+        computer.cost_micro_usd = computer.cost_micro_usd.saturating_add(row.cost_micro_usd);
+    }
+    for (user, sessions) in compute_member_sessions {
+        if let Some(totals) = compute_by_member.get_mut(&user) {
+            totals.sessions = sessions.len() as u64;
+        }
+    }
+    let compute_sessions = compute_session_ids.len() as u64;
+    let mut by_computer: Vec<ComputerUsageRow> = computer_map
+        .into_iter()
+        .map(|(computer_id, agg)| {
+            let view = state.computers.get(&computer_id);
+            ComputerUsageRow {
+                computer_id: view.is_some().then_some(computer_id),
+                computer_name: view.map_or(agg.name, |view| view.name.clone()),
+                is_default: view.map_or(agg.is_default, |view| view.space),
+                deleted: view.is_none(),
+                sessions: agg.sessions.len() as u64,
+                seconds: agg.seconds,
+                cost_micro_usd: agg.cost_micro_usd,
+            }
+        })
+        .collect();
+    by_computer.sort_by(|a, b| {
+        b.cost_micro_usd
+            .cmp(&a.cost_micro_usd)
+            .then_with(|| b.seconds.cmp(&a.seconds))
+            .then_with(|| a.computer_name.cmp(&b.computer_name))
+    });
+    let model_cost_micro_usd = total_cost_micro_usd;
+    let total_cost_micro_usd = model_cost_micro_usd.saturating_add(compute_cost_micro_usd);
+
     let mut by_model: Vec<ModelUsageRow> = model_map.into_values().collect();
     by_model.sort_by(|a, b| {
         b.cost_micro_usd
@@ -1045,6 +1518,7 @@ pub fn aggregate_usage_summary(
             member_overrides,
             month_spend_by_member,
             &member_period_map,
+            &compute_by_member,
             now,
         )
     } else {
@@ -1061,6 +1535,12 @@ pub fn aggregate_usage_summary(
         scope,
         period,
         total_cost_micro_usd,
+        model_cost_micro_usd,
+        compute_cost_micro_usd,
+        compute_seconds,
+        compute_sessions,
+        compute_rate_micro_usd_per_hour: compute_policy.rate_micro_usd_per_hour,
+        hosted_compute_paused: compute_policy.paused,
         cache_savings_micro_usd,
         usage,
         run_count: distinct_runs.len() as u64,
@@ -1075,6 +1555,7 @@ pub fn aggregate_usage_summary(
         by_model,
         by_bot,
         by_origin,
+        by_computer,
         by_member,
         unpriced_space_models: unpriced,
         my_quota,
@@ -1090,6 +1571,7 @@ pub fn build_member_usage_rows(
     member_overrides: &[StoredMemberQuota],
     month_spend_by_member: &HashMap<Id, u64>,
     period_by_member: &HashMap<Id, (u64, u64, u64, Usage, u64)>,
+    compute_by_member: &HashMap<Id, MemberComputeTotals>,
     now: Timestamp,
 ) -> Vec<MemberUsageRow> {
     let overrides: HashMap<Id, &StoredMemberQuota> = member_overrides
@@ -1099,10 +1581,11 @@ pub fn build_member_usage_rows(
     let mut rows = Vec::new();
     for user in state.users.values() {
         let month_spent = month_spend_by_member.get(&user.id).copied().unwrap_or(0);
-        let (period_spent, space_cost, dep_cost, member_usage, calls) = period_by_member
+        let (model_period_spent, space_cost, dep_cost, member_usage, calls) = period_by_member
             .get(&user.id)
             .copied()
             .unwrap_or((0, 0, 0, Usage::default(), 0));
+        let compute = compute_by_member.get(&user.id).copied().unwrap_or_default();
         let status =
             resolve_member_quota_status(now, policy, overrides.get(&user.id).copied(), month_spent);
         rows.push(MemberUsageRow {
@@ -1110,9 +1593,12 @@ pub fn build_member_usage_rows(
             display_name: user.display_name.clone(),
             role: user.role,
             month_spent_micro_usd: month_spent,
-            period_spent_micro_usd: period_spent,
+            period_spent_micro_usd: model_period_spent.saturating_add(compute.cost_micro_usd),
             space_cost_micro_usd: space_cost,
             deployment_cost_micro_usd: dep_cost,
+            compute_cost_micro_usd: compute.cost_micro_usd,
+            compute_seconds: compute.seconds,
+            compute_sessions: compute.sessions,
             usage: member_usage,
             calls,
             mode: status.mode,
@@ -1121,21 +1607,35 @@ pub fn build_member_usage_rows(
         });
     }
     // Also surface former members who had spend in the selected period so totals reconcile.
-    for (uid, (period_spent, space_cost, dep_cost, member_usage, calls)) in period_by_member {
-        if state.users.contains_key(uid) {
+    let mut former_members: Vec<Id> = period_by_member.keys().copied().collect();
+    for uid in compute_by_member.keys() {
+        if !period_by_member.contains_key(uid) {
+            former_members.push(*uid);
+        }
+    }
+    for uid in former_members {
+        if state.users.contains_key(&uid) {
             continue;
         }
-        let month_spent = month_spend_by_member.get(uid).copied().unwrap_or(0);
+        let month_spent = month_spend_by_member.get(&uid).copied().unwrap_or(0);
+        let (model_period_spent, space_cost, dep_cost, member_usage, calls) = period_by_member
+            .get(&uid)
+            .copied()
+            .unwrap_or((0, 0, 0, Usage::default(), 0));
+        let compute = compute_by_member.get(&uid).copied().unwrap_or_default();
         rows.push(MemberUsageRow {
-            user_id: *uid,
+            user_id: uid,
             display_name: "Former member".to_owned(),
             role: Role::Member,
             month_spent_micro_usd: month_spent,
-            period_spent_micro_usd: *period_spent,
-            space_cost_micro_usd: *space_cost,
-            deployment_cost_micro_usd: *dep_cost,
-            usage: *member_usage,
-            calls: *calls,
+            period_spent_micro_usd: model_period_spent.saturating_add(compute.cost_micro_usd),
+            space_cost_micro_usd: space_cost,
+            deployment_cost_micro_usd: dep_cost,
+            compute_cost_micro_usd: compute.cost_micro_usd,
+            compute_seconds: compute.seconds,
+            compute_sessions: compute.sessions,
+            usage: member_usage,
+            calls,
             mode: MemberQuotaMode::Default,
             effective_limit_micro_usd: policy.default_monthly_limit_micro_usd,
             exhausted: false,
@@ -1445,6 +1945,11 @@ impl UsageMeter for RunUsageMeter {
                             reconcile_unsynced_deployment_usage(&self.store, delegated, space_id)
                                 .await;
                         }
+                        // A Model debit can exhaust the shared Deployment credit
+                        // or the owner's monthly limit; wake the worker manager so
+                        // running Hosted Computers re-check without waiting for
+                        // their next 60-second slice.
+                        crate::workers::notify_demand_for_space(space_id);
                     }
                     Err(error) => {
                         mark_space_unsynced(space_id);
@@ -1521,12 +2026,76 @@ pub async fn reconcile_unsynced_deployment_usage(
             if store.mark_deployment_usage_synced(row.id).await.is_err() {
                 all_synced = false;
             }
+            // The replay may be the debit that exhausts the Space credit, so
+            // the running Hosted Computers must re-check immediately.
+            crate::workers::notify_demand_for_space(space_id);
         } else {
             all_synced = false;
         }
     }
     if all_synced {
         clear_space_unsynced(space_id);
+    }
+}
+
+/// Replays Hosted Compute ledger rows whose Control Plane debit was deferred.
+pub async fn reconcile_unsynced_compute_usage(
+    store: &Store,
+    delegated: &Arc<dyn DelegatedModels>,
+    space_id: Id,
+) {
+    let rows = match store.unsynced_compute_usage().await {
+        Ok(rows) => rows,
+        Err(error) => {
+            tracing::warn!(
+                target: "neha::billing",
+                event = "billing.compute_reconcile_read_failed",
+                %space_id,
+                error = %error,
+                "cannot read unsynced Hosted Compute usage rows"
+            );
+            return;
+        }
+    };
+    for row in rows {
+        if row.billing_scope != ComputeBillingScope::Deployment {
+            continue;
+        }
+        let debit = crate::server::ComputeUsageDebit {
+            idempotency_key: row.idempotency_key,
+            space_id,
+            computer_id: row.computer_id,
+            session_id: row.session_id,
+            slice_index: row.slice_index,
+            duration_seconds: row.duration_seconds,
+            rate_micro_usd_per_hour: row.rate_micro_usd_per_hour,
+            cost_micro_usd: row.cost_micro_usd,
+            created_at: row.created_at,
+            month_key: row.month_key,
+            day_key: row.day_key,
+        };
+        match delegated.record_compute_debit(debit).await {
+            Ok(_) => {
+                if let Err(error) = store.mark_compute_usage_synced(row.id).await {
+                    tracing::warn!(
+                        target: "neha::billing",
+                        event = "billing.compute_reconcile_mark_failed",
+                        %space_id,
+                        error = %error,
+                        "cannot mark a reconciled Hosted Compute row as synced"
+                    );
+                }
+            }
+            Err(error) => {
+                tracing::warn!(
+                    target: "neha::billing",
+                    event = "billing.compute_debit_deferred",
+                    %space_id,
+                    error = %error,
+                    "deferred Hosted Compute credit debit; will reconcile idempotently"
+                );
+            }
+        }
     }
 }
 
@@ -2206,5 +2775,188 @@ mod tests {
         let hints = unpriced_space_models(&state);
         assert_eq!(hints.len(), 1);
         assert_eq!(hints[0].model_id, runnable);
+    }
+
+    fn summary_model_row(user: Id, day: &str, cost_micro_usd: u64) -> UsageRecordRow {
+        UsageRecordRow {
+            id: Id::new(),
+            idempotency_key: format!("run:chat:1:a0:{}", Id::new()),
+            created_at: Timestamp::now().as_microseconds(),
+            month_key: day[..7].to_owned(),
+            day_key: day.to_owned(),
+            acting_user_id: user,
+            bot_id: None,
+            bot_name: None,
+            run_id: None,
+            call_kind: UsageCallKind::Chat,
+            provider_scope: ProviderScope::Space,
+            provider_id: Id::new(),
+            provider_name: "Space".to_owned(),
+            model_name: "model".to_owned(),
+            usage: Usage {
+                uncached_input: 1_000,
+                output: 500,
+                ..Usage::default()
+            },
+            cost_micro_usd,
+            cache_savings_micro_usd: 0,
+            pricing_status: PricingStatus::Priced,
+            deployment_synced: true,
+        }
+    }
+
+    fn summary_compute_row(
+        owner: Id,
+        computer: Id,
+        day: &str,
+        session: &str,
+        seconds: u64,
+        cost_micro_usd: u64,
+    ) -> ComputeUsageRecordRow {
+        ComputeUsageRecordRow {
+            id: Id::new(),
+            idempotency_key: format!("compute:space:{session}:0"),
+            created_at: Timestamp::now().as_microseconds(),
+            month_key: day[..7].to_owned(),
+            day_key: day.to_owned(),
+            owner_user_id: owner,
+            computer_id: computer,
+            computer_name: "Default Computer".to_owned(),
+            is_default: true,
+            session_id: session.to_owned(),
+            slice_index: 0,
+            duration_seconds: seconds,
+            billing_scope: ComputeBillingScope::Space,
+            rate_micro_usd_per_hour: 60_000,
+            cost_micro_usd,
+            deployment_synced: true,
+        }
+    }
+
+    #[test]
+    fn usage_summary_splits_compute_and_applies_the_kind_filter() {
+        let now = Timestamp::now();
+        let day = now.date();
+        let user = Id::new();
+        let computer = Id::new();
+        let model_rows = vec![summary_model_row(user, &day, 1_000)];
+        let compute_rows = vec![
+            summary_compute_row(user, computer, &day, "session-a", 30, 500),
+            summary_compute_row(user, computer, &day, "session-a", 60, 250),
+            summary_compute_row(user, computer, &day, "session-b", 10, 0),
+        ];
+        let policy = StoredQuotaPolicy::default();
+        let month = HashMap::from([(user, 1_750)]);
+        let compute_policy = ComputePolicy {
+            rate_micro_usd_per_hour: 60_000,
+            paused: false,
+        };
+        let aggregate = |kind: UsageKindFilter, scope: UsageQueryScope| {
+            aggregate_usage_summary(
+                scope,
+                UsagePeriod::Month,
+                kind,
+                user,
+                &model_rows,
+                &compute_rows,
+                &State::default(),
+                &policy,
+                &[],
+                &month,
+                None,
+                None,
+                compute_policy,
+                now,
+            )
+        };
+
+        let all = aggregate(UsageKindFilter::All, UsageQueryScope::Me);
+        assert_eq!(all.model_cost_micro_usd, 1_000);
+        assert_eq!(all.compute_cost_micro_usd, 750);
+        assert_eq!(all.compute_seconds, 100);
+        assert_eq!(all.compute_sessions, 2);
+        assert_eq!(all.total_cost_micro_usd, 1_750);
+        assert_eq!(all.model_cost_micro_usd + all.compute_cost_micro_usd, 1_750);
+        assert_eq!(all.compute_rate_micro_usd_per_hour, 60_000);
+        assert!(!all.hosted_compute_paused);
+        assert_eq!(all.by_computer.len(), 1);
+        assert!(all.by_computer[0].deleted);
+        assert_eq!(all.by_computer[0].computer_id, None);
+        assert_eq!(all.by_computer[0].computer_name, "Default Computer");
+        assert_eq!(all.by_computer[0].sessions, 2);
+        assert_eq!(all.by_computer[0].seconds, 100);
+        assert_eq!(all.by_computer[0].cost_micro_usd, 750);
+        assert_eq!(all.daily.len(), 1);
+        assert_eq!(all.daily[0].cost_micro_usd, 1_750);
+        assert_eq!(all.daily[0].compute_cost_micro_usd, 750);
+        assert_eq!(all.daily[0].compute_seconds, 100);
+
+        let model_only = aggregate(UsageKindFilter::Model, UsageQueryScope::Me);
+        assert_eq!(model_only.total_cost_micro_usd, 1_000);
+        assert_eq!(model_only.compute_cost_micro_usd, 0);
+        assert_eq!(model_only.compute_seconds, 0);
+        assert_eq!(model_only.compute_sessions, 0);
+        assert!(model_only.by_computer.is_empty());
+        assert_eq!(model_only.daily[0].compute_cost_micro_usd, 0);
+        // The rate and pause state are always reported.
+        assert_eq!(model_only.compute_rate_micro_usd_per_hour, 60_000);
+
+        let compute_only = aggregate(UsageKindFilter::Compute, UsageQueryScope::Me);
+        assert_eq!(compute_only.total_cost_micro_usd, 750);
+        assert_eq!(compute_only.model_cost_micro_usd, 0);
+        assert_eq!(compute_only.usage, Usage::default());
+        assert_eq!(compute_only.call_count, 0);
+        assert_eq!(compute_only.run_count, 0);
+        assert!(compute_only.by_model.is_empty());
+        assert!(compute_only.by_bot.is_empty());
+        assert!(compute_only.by_origin.is_empty());
+        assert_eq!(compute_only.by_computer.len(), 1);
+    }
+
+    #[test]
+    fn space_usage_member_rows_report_compute_by_owner() {
+        let now = Timestamp::now();
+        let day = now.date();
+        let user = Id::new();
+        let computer = Id::new();
+        let mut state = State::default();
+        state.users.insert(
+            user,
+            crate::state::UserView {
+                id: user,
+                display_name: "Ada".to_owned(),
+                role: Role::Owner,
+                authenticator: false,
+            },
+        );
+        let model_rows = vec![summary_model_row(user, &day, 400)];
+        let compute_rows = vec![
+            summary_compute_row(user, computer, &day, "session-a", 20, 100),
+            summary_compute_row(user, computer, &day, "session-b", 40, 200),
+        ];
+        let month = HashMap::from([(user, 700)]);
+        let summary = aggregate_usage_summary(
+            UsageQueryScope::Space,
+            UsagePeriod::Month,
+            UsageKindFilter::All,
+            user,
+            &model_rows,
+            &compute_rows,
+            &state,
+            &StoredQuotaPolicy::default(),
+            &[],
+            &month,
+            None,
+            None,
+            ComputePolicy::free(),
+            now,
+        );
+        assert_eq!(summary.by_member.len(), 1);
+        let member = &summary.by_member[0];
+        assert_eq!(member.month_spent_micro_usd, 700);
+        assert_eq!(member.compute_cost_micro_usd, 300);
+        assert_eq!(member.compute_seconds, 60);
+        assert_eq!(member.compute_sessions, 2);
+        assert_eq!(member.period_spent_micro_usd, 700);
     }
 }

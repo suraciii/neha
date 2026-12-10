@@ -9,9 +9,10 @@
 //! token is generated once and handed to the Supervisor with a Workspace path
 //! relative to the deployment's data directory.
 
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use neha::cluster::{CreateWorkerRequest, ResetAcceptedResponse, ResetState, ResetStatusResponse};
@@ -55,7 +56,17 @@ pub struct WorkerConfig {
     idle: Duration,
     desktops_per_user: u32,
     desktops_per_space: u32,
+    /// How often a billed Worker session settles and re-reads the policy.
+    compute_settle: Duration,
+    /// How long a draining Worker may keep serving in-flight requests.
+    compute_drain_grace: Duration,
 }
+
+/// How long a draining Worker may finish an Action before it is stopped.
+///
+/// The grace keeps one in-flight Action's result, and the Run that waits on
+/// it, from being lost when the credit or the policy runs out mid-action.
+const COMPUTE_DRAIN_GRACE: Duration = Duration::from_secs(60);
 
 /// How long a manual Wake holds a Desktop awake without work.
 ///
@@ -101,6 +112,46 @@ const START_RETRY_BACKOFF: Duration = Duration::from_secs(2);
 /// process, so a broken or hostile value must not freeze one Computer's
 /// Desktop for minutes between manager passes.
 const IMAGE_PULL_RETRY_MAX: Duration = Duration::from_secs(30);
+
+/// The live Worker runtimes of this process, by Space.
+///
+/// A Model debit is recorded outside the Worker manager's own handles, so this
+/// Weak registry lets it wake the manager that may need to stop a Worker
+/// without owning or keeping that runtime alive.
+static RUNTIMES: std::sync::LazyLock<Mutex<HashMap<Id, Weak<WorkerRuntime>>>> =
+    std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// Wakes one Space's Worker manager because the Space's Hosted Compute
+/// eligibility may have changed (an exhausted credit, a paused policy).
+pub fn notify_demand_for_space(space_id: Id) {
+    let runtime = RUNTIMES
+        .lock()
+        .ok()
+        .and_then(|runtimes| runtimes.get(&space_id).and_then(Weak::upgrade));
+    if let Some(runtime) = runtime {
+        runtime.notify_demand();
+    }
+}
+
+/// Registers a Worker runtime so a Model debit can wake its manager.
+///
+/// A runtime without a Space identifier cannot be named by a delegated debit;
+/// a Local or single-Space process simply has none to register.
+fn register_runtime(runtime: &Arc<WorkerRuntime>) {
+    let Some(space_id) = runtime
+        .config
+        .space_id
+        .as_deref()
+        .and_then(|value| value.parse::<Id>().ok())
+    else {
+        return;
+    };
+    let Ok(mut runtimes) = RUNTIMES.lock() else {
+        return;
+    };
+    runtimes.retain(|_, runtime| runtime.strong_count() > 0);
+    runtimes.insert(space_id, Arc::downgrade(runtime));
+}
 
 impl WorkerConfig {
     /// Reads the deployment's worker settings, when it has any.
@@ -148,6 +199,8 @@ impl WorkerConfig {
             idle,
             desktops_per_user,
             desktops_per_space,
+            compute_settle: crate::compute_meter::DEFAULT_SETTLE_INTERVAL,
+            compute_drain_grace: COMPUTE_DRAIN_GRACE,
         })
     }
 
@@ -171,6 +224,8 @@ impl WorkerConfig {
             idle,
             desktops_per_user: 3,
             desktops_per_space: 10,
+            compute_settle: crate::compute_meter::DEFAULT_SETTLE_INTERVAL,
+            compute_drain_grace: COMPUTE_DRAIN_GRACE,
         }
     }
 
@@ -212,6 +267,20 @@ impl WorkerConfig {
         self
     }
 
+    /// Sets how often a billed Worker session settles Hosted Compute usage.
+    #[must_use]
+    pub fn with_compute_settle(mut self, settle: Duration) -> Self {
+        self.compute_settle = settle;
+        self
+    }
+
+    /// Sets how long a draining Worker may finish an in-flight Action.
+    #[must_use]
+    pub fn with_compute_drain_grace(mut self, grace: Duration) -> Self {
+        self.compute_drain_grace = grace;
+        self
+    }
+
     /// Returns how many Desktops each User and the whole Space may hold.
     #[must_use]
     pub fn desktop_limits(&self) -> (u32, u32) {
@@ -222,6 +291,12 @@ impl WorkerConfig {
     #[must_use]
     pub fn always_on(&self) -> bool {
         self.always_on
+    }
+
+    /// How often a billed Worker session settles Hosted Compute usage.
+    #[must_use]
+    pub fn compute_settle(&self) -> Duration {
+        self.compute_settle
     }
 }
 
@@ -844,6 +919,15 @@ pub enum WorkerPhase {
     Awake,
 }
 
+/// Why one Computer is draining its Worker, and when it must stop.
+#[derive(Clone, Debug)]
+struct DrainState {
+    /// The Hosted Compute refusal relayed to Runs and clients.
+    reason: String,
+    /// When the drain stops waiting for in-flight Actions.
+    deadline: Option<Instant>,
+}
+
 /// The one worker runtime a Space uses: the Supervisor client, each Desktop's
 /// phase, and the manual holds that keep a Desktop awake without work.
 pub struct WorkerRuntime {
@@ -870,6 +954,9 @@ pub struct WorkerRuntime {
     /// Wakes the manager as soon as demand appears instead of waiting out its
     /// idle reconcile interval.
     demand: tokio::sync::Notify,
+    /// Computers whose Hosted Compute eligibility was revoked: they take no
+    /// new Worker and stop the running one after its in-flight Action.
+    draining: Mutex<HashMap<Id, DrainState>>,
     /// One async lock per Computer, held across the whole Supervisor
     /// lifecycle operation the manager or a command drives, so the two never
     /// interleave create, start, stop, delete, or reset for one Computer.
@@ -894,7 +981,7 @@ impl WorkerRuntime {
         http: Arc<reqwest::Client>,
     ) -> Result<Arc<Self>, String> {
         let client = SupervisorClient::with_http(&config, http)?;
-        Ok(Arc::new(Self {
+        let runtime = Arc::new(Self {
             config,
             client,
             epoch: AtomicU64::new(0),
@@ -907,8 +994,11 @@ impl WorkerRuntime {
             pull_changes: tokio::sync::watch::channel(0).0,
             reconcile: Mutex::new(HashSet::new()),
             demand: tokio::sync::Notify::new(),
+            draining: Mutex::new(HashMap::new()),
             lifecycle: Mutex::new(HashMap::new()),
-        }))
+        });
+        register_runtime(&runtime);
+        Ok(runtime)
     }
 
     /// Tells the manager that a Hosted Computer has new demand.
@@ -993,6 +1083,60 @@ impl WorkerRuntime {
         if let Ok(mut phases) = self.phases.lock() {
             phases.insert(computer, phase);
         }
+    }
+
+    /// Marks one Computer as draining because Hosted Compute no longer admits it.
+    ///
+    /// The first mark starts the grace clock. A repeated refusal keeps that
+    /// first deadline, so a policy that stays refusing can never extend a
+    /// drain past its grace window.
+    pub fn mark_draining(&self, computer: Id, reason: &str) {
+        let Ok(mut draining) = self.draining.lock() else {
+            return;
+        };
+        match draining.entry(computer) {
+            Entry::Occupied(mut entry) => entry.get_mut().reason = reason.to_owned(),
+            Entry::Vacant(entry) => {
+                entry.insert(DrainState {
+                    reason: reason.to_owned(),
+                    deadline: Some(Instant::now() + self.config.compute_drain_grace),
+                });
+            }
+        }
+    }
+
+    /// Whether the Computer is draining its Worker.
+    #[must_use]
+    pub fn is_draining(&self, computer: Id) -> bool {
+        self.draining
+            .lock()
+            .map(|draining| draining.contains_key(&computer))
+            .unwrap_or(false)
+    }
+
+    /// The refusal that placed the Computer in draining, when it is draining.
+    #[must_use]
+    pub fn draining_reason(&self, computer: Id) -> Option<String> {
+        self.draining
+            .lock()
+            .ok()
+            .and_then(|draining| draining.get(&computer).map(|state| state.reason.clone()))
+    }
+
+    /// Ends the Computer's drain; it may start Workers again.
+    pub fn clear_draining(&self, computer: Id) {
+        if let Ok(mut draining) = self.draining.lock() {
+            draining.remove(&computer);
+        }
+    }
+
+    /// When a draining Computer must stop even with an Action in flight.
+    #[must_use]
+    pub fn drain_deadline(&self, computer: Id) -> Option<Instant> {
+        self.draining
+            .lock()
+            .ok()
+            .and_then(|draining| draining.get(&computer).and_then(|state| state.deadline))
     }
 
     /// Whether the Supervisor is pulling this Computer's Worker image.
@@ -1208,7 +1352,13 @@ impl WorkerRuntime {
     /// Stops a Desktop and ends any manual hold.
     pub async fn stop(&self, computer: Id) -> Result<(), String> {
         self.clear_hold(computer);
-        self.stop_worker(computer).await
+        let result = self.stop_worker(computer).await;
+        if result.is_ok() {
+            // An explicit stop is the drain's goal reached early: the user or
+            // Admin ended the Worker, so the Computer may start again later.
+            self.clear_draining(computer);
+        }
+        result
     }
 
     /// Sends one stop to the Supervisor and records what this Space saw.
@@ -1265,6 +1415,7 @@ impl WorkerRuntime {
                 phases.remove(&computer);
             }
             self.clear_hold(computer);
+            self.clear_draining(computer);
         }
         result
     }
@@ -1563,6 +1714,13 @@ pub fn spawn(server: Arc<SpaceServer>, runtime: Arc<WorkerRuntime>) -> tokio::ta
         // the wait would otherwise leave the manager waiting for its interval.
         let mut link_changes = server.links.changes();
         let mut stopping = server.subscribe_stopping();
+        // Hosted Compute settles on its own clock. A settlement that finds an
+        // exhausted credit or a paused policy marks the Computer draining here,
+        // and the next pass decides when its Worker may stop.
+        let settle_every = config.compute_settle.max(Duration::from_millis(1));
+        let mut settle =
+            tokio::time::interval_at(tokio::time::Instant::now() + settle_every, settle_every);
+        settle.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         // The reconcile deadline is its own clock: an event or a completion
         // must not push it back, or a busy Space would never retry an idle
         // stop or re-read the clock without a trigger.
@@ -1605,6 +1763,23 @@ pub fn spawn(server: Arc<SpaceServer>, runtime: Arc<WorkerRuntime>) -> tokio::ta
                 }
                 _ = reconcile.tick() => {
                     pass = Some(PassTrigger::Interval);
+                    None
+                }
+                // A settlement refusal is Hosted Compute's stop signal: no new
+                // Worker may start, and the queued Runs behind it end now
+                // instead of waiting for a start that will be refused.
+                _ = settle.tick() => {
+                    if let Some(meter) = server.compute_meter() {
+                        for (computer, refusal) in meter.settle_due().await {
+                            let reason = refusal.message();
+                            runtime.mark_draining(computer, &reason);
+                            crate::runs::fail_queued_runs_on_computer(
+                                &server, computer, &reason,
+                            )
+                            .await;
+                            runtime.notify_demand();
+                        }
+                    }
                     None
                 }
                 // The Space stopped: no pass may start new Supervisor work.
@@ -2045,6 +2220,191 @@ impl ComputerTickOutcome {
     }
 }
 
+/// The Computer owner and the User a refused start acts for.
+///
+/// A Hosted Compute refusal is shown with the Computer owner's limits only
+/// when the caller is that owner, so the acting User is the earliest Run that
+/// waits for this Computer, or the owner when no Run does.
+fn compute_identities(server: &SpaceServer, computer: Id) -> Option<(Id, Id)> {
+    let state = server.state.read().ok()?;
+    let owner = state.computers.get(&computer)?.owner;
+    let acting = state
+        .runs
+        .values()
+        .filter(|run| {
+            matches!(
+                run.status,
+                crate::state::RunStatus::Queued
+                    | crate::state::RunStatus::Running
+                    | crate::state::RunStatus::Waiting
+            )
+        })
+        .filter(|run| {
+            run.computer
+                .or_else(|| state.bots.get(&run.bot).map(|bot| bot.computer))
+                == Some(computer)
+        })
+        .min_by_key(|run| run.seq)
+        .map_or(owner, |run| run.acting);
+    Some((owner, acting))
+}
+
+/// Admits one Supervisor create or start through the Hosted Compute authority.
+///
+/// Only a path that would really ask the Supervisor calls this, so an idle
+/// tick never reads the policy and a healthy Worker that needs no request
+/// costs no database work.
+async fn compute_admission(
+    server: &SpaceServer,
+    computer: Id,
+) -> Option<crate::billing::ComputeRefusal> {
+    let meter = server.compute_meter()?;
+    let (owner, acting) = compute_identities(server, computer)?;
+    meter.check_allowed(computer, owner, acting).await.err()
+}
+
+/// Places one Computer in draining after a refused create or start.
+///
+/// The queued Runs on it end now: waiting for a Worker that a paused policy or
+/// an exhausted credit will never start would strand their Chats and Board
+/// Tasks until the next restart.
+async fn refuse_compute_start(
+    server: &SpaceServer,
+    runtime: &WorkerRuntime,
+    computer: Id,
+    refusal: crate::billing::ComputeRefusal,
+) {
+    let reason = refusal.message();
+    runtime.mark_draining(computer, &reason);
+    crate::runs::fail_queued_runs_on_computer(server, computer, &reason).await;
+    runtime.notify_demand();
+}
+
+/// The outcome for a tick that refused to create or start a Worker.
+fn refused_outcome(
+    server: &SpaceServer,
+    computer: Id,
+    provisioned: bool,
+    running: bool,
+    stopped: bool,
+    last_active: Instant,
+) -> ComputerTickOutcome {
+    ComputerTickOutcome {
+        computer,
+        provisioned,
+        running,
+        stopped,
+        last_active,
+        phase: Some(if server.links.online(computer) {
+            WorkerPhase::Awake
+        } else if running {
+            WorkerPhase::Starting
+        } else {
+            WorkerPhase::Asleep
+        }),
+        start_attempted: None,
+        error: None,
+        gone: false,
+        skipped: false,
+    }
+}
+
+/// Stops one draining Computer when its last Action finished or its grace ended.
+///
+/// Until then the phase keeps reporting the Worker the Space still has: a
+/// drain promises the stop, it does not claim the Desktop is already away.
+#[allow(clippy::too_many_arguments)]
+async fn drain_computer_tick(
+    server: &SpaceServer,
+    runtime: &WorkerRuntime,
+    computer: Id,
+    provisioned: bool,
+    running: bool,
+    stopped: bool,
+    last_active: Instant,
+    now: Instant,
+) -> ComputerTickOutcome {
+    let reason = runtime
+        .draining_reason(computer)
+        .unwrap_or_else(|| "Hosted Compute is no longer available for this Computer".to_owned());
+    let pending = server.links.pending_actions(computer);
+    let expired = runtime
+        .drain_deadline(computer)
+        .is_some_and(|deadline| now >= deadline);
+    let phase = Some(if server.links.online(computer) {
+        WorkerPhase::Awake
+    } else if running {
+        WorkerPhase::Starting
+    } else {
+        WorkerPhase::Asleep
+    });
+    if pending > 0 && !expired {
+        return ComputerTickOutcome {
+            computer,
+            provisioned,
+            running,
+            stopped,
+            last_active,
+            phase,
+            start_attempted: None,
+            error: None,
+            gone: false,
+            skipped: false,
+        };
+    }
+    if !running && !server.links.online(computer) {
+        // Nothing runs: a refused create never asked for a container, and an
+        // earlier stop already put the Worker down. The drain is in effect and
+        // no Supervisor call is needed; a later start asks admission again.
+        runtime.clear_draining(computer);
+        return ComputerTickOutcome {
+            computer,
+            provisioned,
+            running,
+            stopped,
+            last_active,
+            phase: Some(WorkerPhase::Asleep),
+            start_attempted: None,
+            error: None,
+            gone: false,
+            skipped: false,
+        };
+    }
+    // The runs behind this Worker end with it: a Running one keeps its
+    // Workspace files, and a Waiting one gets a terminal answer now instead of
+    // after the next restart.
+    crate::runs::fail_runs_on_computer(server, computer, &reason).await;
+    match supervised(computer, "stop", runtime.stop_worker(computer)).await {
+        Ok(()) => {
+            runtime.clear_draining(computer);
+            ComputerTickOutcome {
+                computer,
+                provisioned,
+                running: false,
+                stopped: true,
+                last_active,
+                phase: Some(WorkerPhase::Asleep),
+                start_attempted: None,
+                error: None,
+                gone: false,
+                skipped: false,
+            }
+        }
+        Err(failure) => ComputerTickOutcome {
+            computer,
+            provisioned,
+            running,
+            stopped,
+            last_active,
+            phase,
+            start_attempted: None,
+            error: Some(failure),
+            gone: false,
+            skipped: false,
+        },
+    }
+}
+
 /// Decides one Computer's create, ensure, start, or idle stop for one tick.
 ///
 /// The task owns a snapshot of the manager's state, so concurrent tasks never
@@ -2088,6 +2448,22 @@ async fn run_computer_tick(
     let create_held = runtime
         .create_after(computer)
         .is_some_and(|after| now < after);
+    // Hosted Compute revoked this Computer's eligibility. It takes no new
+    // Worker, and the one it still has stops once its last Action finished or
+    // the grace window ended.
+    if runtime.is_draining(computer) {
+        return drain_computer_tick(
+            &server,
+            &runtime,
+            computer,
+            provisioned,
+            running,
+            stopped,
+            last_active,
+            now,
+        )
+        .await;
+    }
 
     if !provisioned {
         if create_held {
@@ -2110,6 +2486,19 @@ async fn run_computer_tick(
                 gone: false,
                 skipped: false,
             };
+        }
+        // A refused create must not ask the Supervisor at all: the Worker
+        // would be paid for from a credit or a policy that already said no.
+        if demand && let Some(refusal) = compute_admission(&server, computer).await {
+            refuse_compute_start(&server, &runtime, computer, refusal).await;
+            return refused_outcome(
+                &server,
+                computer,
+                provisioned,
+                running,
+                stopped,
+                last_active,
+            );
         }
         match token_for(&server, computer).await {
             Ok(token) => {
@@ -2183,6 +2572,17 @@ async fn run_computer_tick(
         // phase to starting, so the next start always compares the container
         // with the current image and resources.
         let ensure_needed = !created_now && (reconcile_pending || !running);
+        if ensure_needed && let Some(refusal) = compute_admission(&server, computer).await {
+            refuse_compute_start(&server, &runtime, computer, refusal).await;
+            return refused_outcome(
+                &server,
+                computer,
+                provisioned,
+                running,
+                stopped,
+                last_active,
+            );
+        }
         let mut ensured = true;
         if ensure_needed && create_held {
             // The image pull this ensure is waiting on is still running. The
@@ -2240,6 +2640,17 @@ async fn run_computer_tick(
                 || last_start
                     .is_none_or(|attempt| now.duration_since(attempt) >= START_RETRY_BACKOFF)
             {
+                if let Some(refusal) = compute_admission(&server, computer).await {
+                    refuse_compute_start(&server, &runtime, computer, refusal).await;
+                    return refused_outcome(
+                        &server,
+                        computer,
+                        provisioned,
+                        running,
+                        stopped,
+                        last_active,
+                    );
+                }
                 // A first start, a recovery after a failed start, or a
                 // container that died outside this manager is healed here. A
                 // Worker that is still connecting is not asked every tick.

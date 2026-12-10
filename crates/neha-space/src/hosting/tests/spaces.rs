@@ -693,6 +693,8 @@ async fn a_hosted_space_creates_its_worker_with_its_own_authority() {
                 permissions: vec![],
                 asleep: true,
                 starting: false,
+                awake_since: None,
+                draining_reason: None,
                 supports_grants: true,
                 supports_full_access: true,
                 supports_cwd: true,

@@ -4,7 +4,7 @@
 
 use neha::id::Id;
 use neha::surface::SpaceCreditSummary;
-use neha::usage::Usage;
+use neha::usage::{ComputePolicy, Usage};
 
 use crate::state::{ModelView, ProviderView};
 
@@ -66,6 +66,34 @@ pub struct DeploymentUsageDebit {
     pub day_key: String,
 }
 
+/// Idempotent Hosted Compute debit written to the Control Plane after one
+/// settled run-time slice of a worker-backed Hosted Computer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ComputeUsageDebit {
+    /// Globally unique idempotency key (`compute:{space_id}:{session_id}:{slice_index}`).
+    pub idempotency_key: String,
+    /// Space whose Deployment credit balance is debited.
+    pub space_id: Id,
+    /// Hosted Computer that ran.
+    pub computer_id: Id,
+    /// One live Worker control-channel session.
+    pub session_id: String,
+    /// Zero-based slice index inside the session.
+    pub slice_index: u64,
+    /// Billed seconds in this slice.
+    pub duration_seconds: u64,
+    /// Hourly rate the slice was billed at in micro-USD.
+    pub rate_micro_usd_per_hour: u64,
+    /// Authoritative charge in micro-USD.
+    pub cost_micro_usd: u64,
+    /// UTC timestamp in microseconds since Unix epoch.
+    pub created_at: i64,
+    /// UTC month key (`YYYY-MM`).
+    pub month_key: String,
+    /// UTC day key (`YYYY-MM-DD`).
+    pub day_key: String,
+}
+
 /// Control Plane seam for Deployment hosted Models and Space credit balances.
 pub trait DelegatedModels: Send + Sync {
     /// Returns published Deployment Providers, Models, and the recommended default.
@@ -87,4 +115,21 @@ pub trait DelegatedModels: Send + Sync {
 
     /// Records one Deployment Model call idempotently and debits the Space balance.
     fn record_debit(&self, debit: DeploymentUsageDebit) -> BoxFuture<'_, Result<(), String>>;
+
+    /// Reads this Space's effective Hosted Compute rate and global pause state.
+    ///
+    /// The default answers Free for a deployment seam that predates Hosted
+    /// Compute; a real Control Plane overrides it.
+    fn compute_policy(&self, _space_id: Id) -> BoxFuture<'_, Result<ComputePolicy, String>> {
+        Box::pin(async { Ok(ComputePolicy::free()) })
+    }
+
+    /// Records one Hosted Compute slice idempotently, debits the Space
+    /// balance, and returns the balance after the debit.
+    fn record_compute_debit(
+        &self,
+        _debit: ComputeUsageDebit,
+    ) -> BoxFuture<'_, Result<SpaceCreditSummary, String>> {
+        Box::pin(async { Err("this Deployment does not account Hosted Compute".to_owned()) })
+    }
 }

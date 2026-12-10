@@ -1,6 +1,6 @@
 # Usage, billing, and quotas
 
-Neha records normalized token Usage, cost, and cache savings for every Model call, attributed to each Run's Acting User.
+Neha records normalized token Usage, cost, and cache savings for every Model call, attributed to each Run's Acting User. It records the awake time and charge of every worker-backed Hosted Computer, attributed to the Computer's owner.
 
 ## Three Provider scopes
 
@@ -12,7 +12,7 @@ Every Provider belongs to one of three scopes:
 
 ## See your Usage and cost
 
-Open **Settings → Personal → Usage** to inspect your own spend, cache savings, token totals, Run count, daily trend, and breakdowns by Model, Bot, and call kind. You can also run `neha usage me` in the CLI.
+Open **Settings → Personal → Usage** to inspect your own spend, cache savings, token totals, Run count, daily trend, and breakdowns by Model, Bot, call kind, and Computer. The total splits Models and Computers, and a Hosted Compute metric shows runtime and sessions when the Space runs Workers. You can also run `neha usage me` in the CLI.
 
 Expanding a Run's Activity row, opening Run details, or opening **Bot Details → Activity** shows your own cost and token counters for those Runs.
 
@@ -26,8 +26,8 @@ In multi-Member Spaces, the Space Owner and Admins manage team spend in **Settin
 
 - **Default monthly limit**: set by the Space Owner and inherited by every Member on a UTC calendar month cycle.
 - **Per-Member overrides**: the Space Owner may customize any User's monthly limit (`custom`, `$0`, or `unlimited`); an Admin may customize Members.
-- **Scope**: Member limits govern all Space-provided Models (Space and Deployment) and never block Personal Models.
-- **Enforcement**: Neha checks quotas before a Run starts and before every subsequent Model step. Automations skip due Firings with `quota_exceeded` instead of triggering failure auto-pause, and Board Tasks mark `failed` instead of looping.
+- **Scope**: Member limits govern all Space-provided Models (Space and Deployment) and the Hosted Compute their own Computers consume, and never block Personal Models.
+- **Enforcement**: Neha checks quotas before a Run starts, before every subsequent Model step, and before a Hosted Computer wakes. Automations skip due Firings with `quota_exceeded` instead of triggering failure auto-pause, and Board Tasks mark `failed` instead of looping.
 
 If the Space has unpriced Space Models while a Member quota is active, Settings → Space → Usage & Limits warns Admins so they can configure prices or mark those Models free (`$0`).
 
@@ -35,7 +35,21 @@ If the Space has unpriced Space Models while a Member quota is active, Settings 
 
 In a multi-Space Deployment, the Operator configures Deployment Providers, published Models, and authoritative prices in `/admin` (or with `neha operator`).
 
-Each Space has a single dollar credit balance (`granted`, `spent`, `remaining`). The Operator can grant or revoke credits with an audit note, suspend a Space's hosted access, set a one-time default initial credit per Account, or pause all Deployment hosted Models globally.
+Each Space has a single dollar credit balance (`granted`, `spent`, `remaining`) for Deployment Models and Hosted Compute. The Operator can grant or revoke credits with an audit note, suspend a Space's hosted access, set a one-time default initial credit per Account, pause all Deployment hosted Models globally, or pause Hosted Compute.
+
+## Hosted Compute
+
+A worker-backed Hosted Computer runs on the deployment's infrastructure and is billed for the time it is awake. A Local Computer and a process-local Hosted Computer are never billed.
+
+On a Hosted deployment, the Operator sets one hourly rate, and a rate of `$0` means Free. The effective rate appears in **Settings → Space → Computers**, in **Settings → Personal → Computers**, and in the Chat's Computer panel.
+
+Billing starts when the Computer wakes and stops when it sleeps. Awake time includes Runs, Automations, Watch, Take control, and the idle countdown; image downloads and cold-start failures are not billed. Usage settles every minute at the rate in force.
+
+Open **Settings → Personal → Computers** or the Chat's Computer panel and choose **Stop** to stop paying for a Computer you are not using. A Space Owner or Admin can also stop any Hosted Computer in **Settings → Space → Computers**.
+
+One Deployment credit balance per Space and one monthly limit per Member cover Models and Hosted Computers together. When either runs out, the Computer refuses new work and stops within 60 seconds, and its Workspace and files stay. Add credit or raise the limit, then send a Message to wake it again.
+
+A paused deployment stops every Hosted Computer the same way. When the Space has no credit, a Local Computer and a Bot with its own model key still work.
 
 ## Run limits
 

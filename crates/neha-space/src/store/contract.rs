@@ -2455,6 +2455,8 @@ async fn host_provider_and_model_default_updates_are_atomic_and_preserve_config<
     };
     let assert_sibling_config = |config: &HostDeploymentConfig| {
         assert!(config.managed_models_paused);
+        assert_eq!(config.hosted_compute_rate_micro_usd_per_hour, 0);
+        assert!(!config.hosted_compute_paused);
         assert_eq!(config.default_initial_credit_micro_usd, 5_000_000);
         assert_eq!(config.registration_mode, Some(RegistrationMode::Open));
         assert_eq!(config.default_space_quota, Some(2));
@@ -2463,6 +2465,8 @@ async fn host_provider_and_model_default_updates_are_atomic_and_preserve_config<
     // 1. Seed host_deployment_config with non-default sibling columns and no default model.
     let seeded = HostDeploymentConfig {
         managed_models_paused: true,
+        hosted_compute_rate_micro_usd_per_hour: 0,
+        hosted_compute_paused: false,
         default_initial_credit_micro_usd: 5_000_000,
         default_model_id: None,
         registration_mode: Some(RegistrationMode::Open),
@@ -3463,6 +3467,206 @@ fn billing_row(
     }
 }
 
+fn compute_billing_row(
+    owner: Id,
+    computer: Id,
+    session: &str,
+    scope: crate::billing::ComputeBillingScope,
+    cost: u64,
+    synced: bool,
+    created_at: i64,
+) -> crate::billing::ComputeUsageRecordRow {
+    crate::billing::ComputeUsageRecordRow {
+        id: Id::new(),
+        idempotency_key: format!("compute:contract:{session}:0"),
+        created_at,
+        month_key: "2026-12".to_owned(),
+        day_key: "2026-12-10".to_owned(),
+        owner_user_id: owner,
+        computer_id: computer,
+        computer_name: "Default Computer".to_owned(),
+        is_default: true,
+        session_id: session.to_owned(),
+        slice_index: 0,
+        duration_seconds: 60,
+        billing_scope: scope,
+        rate_micro_usd_per_hour: 60_000,
+        cost_micro_usd: cost,
+        deployment_synced: synced,
+    }
+}
+
+/// The Hosted Compute ledger keeps its idempotency key, merges with Model
+/// spend in the month and unsynced sums, and marks Deployment rows synced.
+async fn compute_ledger_merges_monthly_and_unsynced_spend<F: ContractFixture>() {
+    use crate::billing::ComputeBillingScope;
+
+    let fixture = F::open().await;
+    let user = Id::new();
+    let other_user = Id::new();
+    let provider = Id::new();
+    let model_space = billing_row(
+        user,
+        provider,
+        None,
+        neha::usage::ProviderScope::Space,
+        100,
+        neha::usage::PricingStatus::Priced,
+        1_800_000_000_000_000,
+    );
+    let model_deployment_unsynced = billing_row(
+        user,
+        provider,
+        None,
+        neha::usage::ProviderScope::Deployment,
+        200,
+        neha::usage::PricingStatus::Priced,
+        1_800_000_001_000_000,
+    );
+    let compute_deployment_unsynced = compute_billing_row(
+        user,
+        Id::new(),
+        "session-a",
+        ComputeBillingScope::Deployment,
+        50,
+        false,
+        1_800_000_002_000_000,
+    );
+    let compute_space = compute_billing_row(
+        user,
+        Id::new(),
+        "session-b",
+        ComputeBillingScope::Space,
+        30,
+        true,
+        1_800_000_003_000_000,
+    );
+    let compute_other = compute_billing_row(
+        other_user,
+        Id::new(),
+        "session-c",
+        ComputeBillingScope::Deployment,
+        40,
+        true,
+        1_800_000_004_000_000,
+    );
+    for row in [&model_space, &model_deployment_unsynced] {
+        fixture.store.record_usage(row).await.unwrap();
+    }
+    for row in [&compute_deployment_unsynced, &compute_space, &compute_other] {
+        fixture
+            .store
+            .record_compute_usage(row.clone())
+            .await
+            .unwrap();
+    }
+    // A repeated idempotency key is the same ledger row, not a second charge.
+    fixture
+        .store
+        .record_compute_usage(compute_deployment_unsynced.clone())
+        .await
+        .unwrap();
+
+    let all = fixture
+        .store
+        .compute_usage_records(None, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        all.iter().map(|row| row.id).collect::<Vec<_>>(),
+        vec![
+            compute_deployment_unsynced.id,
+            compute_space.id,
+            compute_other.id
+        ]
+    );
+    assert_eq!(
+        fixture
+            .store
+            .compute_usage_records(None, Some(user))
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(
+        fixture
+            .store
+            .compute_usage_records(Some(compute_space.created_at), None)
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
+
+    // Model + Compute share the month and the Deployment reconciliation sum.
+    assert_eq!(
+        fixture
+            .store
+            .member_month_space_spend(user, "2026-12")
+            .await
+            .unwrap(),
+        380
+    );
+    let by_member = fixture
+        .store
+        .all_members_month_space_spend("2026-12")
+        .await
+        .unwrap();
+    assert_eq!(by_member.get(&user), Some(&380));
+    assert_eq!(by_member.get(&other_user), Some(&40));
+    assert_eq!(
+        fixture
+            .store
+            .unsynced_deployment_spend_micro_usd()
+            .await
+            .unwrap(),
+        250
+    );
+    assert_eq!(
+        fixture
+            .store
+            .unsynced_compute_spend_micro_usd()
+            .await
+            .unwrap(),
+        50
+    );
+    assert_eq!(
+        fixture.store.unsynced_compute_usage().await.unwrap().len(),
+        1
+    );
+
+    fixture
+        .store
+        .mark_compute_usage_synced(compute_deployment_unsynced.id)
+        .await
+        .unwrap();
+    assert_eq!(
+        fixture
+            .store
+            .unsynced_compute_spend_micro_usd()
+            .await
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        fixture
+            .store
+            .unsynced_deployment_spend_micro_usd()
+            .await
+            .unwrap(),
+        200
+    );
+    assert!(
+        fixture
+            .store
+            .unsynced_compute_usage()
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
 /// The immutable usage ledger, its aggregates, and the quota configuration are
 /// byte-for-byte backend-neutral through the shared record contract.
 async fn billing_ledger_aggregates_and_quota_configuration<F: ContractFixture>() {
@@ -4050,6 +4254,15 @@ macro_rules! contract_tests {
                     return;
                 }
                 super::billing_ledger_aggregates_and_quota_configuration::<$fixture>().await;
+            }
+
+            #[tokio::test]
+            async fn compute_ledger_merges_monthly_and_unsynced_spend() {
+                if let Some(reason) = skip_reason() {
+                    eprintln!("skipping PostgreSQL contract: {reason}");
+                    return;
+                }
+                super::compute_ledger_merges_monthly_and_unsynced_spend::<$fixture>().await;
             }
 
             #[tokio::test]

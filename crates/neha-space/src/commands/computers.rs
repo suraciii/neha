@@ -125,6 +125,10 @@ pub(super) async fn computer_add(
         permissions: vec![],
         asleep: false,
         starting: false,
+        // A record does not bill time and does not drain; the view overlay
+        // answers both from the Space's runtime.
+        awake_since: None,
+        draining_reason: None,
         supports_grants: true,
         supports_full_access: true,
         supports_cwd: true,
@@ -222,6 +226,7 @@ pub(super) fn list_computers(
     runtime: &crate::state::SharedRuntime,
     links: &ComputerLinks,
     worker: Option<&WorkerRuntime>,
+    meter: Option<&std::sync::Arc<crate::compute_meter::ComputeMeter>>,
     owner: Id,
 ) -> Result<Value, ApiError> {
     let computers: Vec<ComputerView> = state
@@ -229,7 +234,7 @@ pub(super) fn list_computers(
         .iter()
         .filter_map(|computer| state.computers.get(computer))
         .filter(|computer| computer.owner == owner)
-        .map(|computer| viewed_computer(computer, runtime, links, worker))
+        .map(|computer| viewed_computer_with_meter(computer, runtime, links, worker, meter))
         .collect();
     serde_json::to_value(computers).map_err(json_error)
 }
@@ -343,6 +348,10 @@ fn new_hosted(
         // The projection does not know a worker's phase; the view overlays it.
         asleep: false,
         starting: false,
+        // The projection does not bill or drain either; the view overlay
+        // answers both from the Space's runtime.
+        awake_since: None,
+        draining_reason: None,
         // A Hosted Computer serves neither granted folders nor full access.
         supports_grants: false,
         supports_full_access: false,
@@ -1092,6 +1101,14 @@ pub(super) async fn computer_wake(
     let worker = context
         .worker
         .ok_or_else(|| ApiError::invalid_argument("this Space does not run managed Desktops"))?;
+    // A Wake asks the manager to start a billed Worker. Hosted Compute is
+    // checked before the hold is taken: a policy that refuses must leave no
+    // demand behind for the next manager pass to honour.
+    if let Some(meter) = context.compute_meter()
+        && let Err(refusal) = meter.check_allowed(computer, view.owner, account.id).await
+    {
+        return Err(ApiError::invalid_argument(refusal.message()));
+    }
     worker
         .wake(computer)
         .await
@@ -1099,11 +1116,12 @@ pub(super) async fn computer_wake(
 
     Ok(Outcome {
         committed: None,
-        result: json!({"computer": viewed_computer(
+        result: json!({"computer": viewed_computer_with_meter(
             &view,
             context.runtime,
             context.links,
-            context.worker
+            context.worker,
+            context.compute_meter()
         )}),
         queued: Vec::new(),
         events: Vec::new(),
@@ -1173,11 +1191,12 @@ pub(super) async fn computer_stop(
 
     Ok(Outcome {
         committed: None,
-        result: json!({"computer": viewed_computer(
+        result: json!({"computer": viewed_computer_with_meter(
             &view,
             context.runtime,
             context.links,
-            context.worker
+            context.worker,
+            context.compute_meter()
         )}),
         queued: Vec::new(),
         events: Vec::new(),
@@ -1690,6 +1709,21 @@ pub(super) fn viewed_computer(
     links: &ComputerLinks,
     worker: Option<&WorkerRuntime>,
 ) -> ComputerView {
+    viewed_computer_with_meter(computer, runtime, links, worker, None)
+}
+
+/// Returns a Computer as a client sees it, with Hosted Compute runtime facts.
+///
+/// The meter owns the awake-session start and the Worker runtime owns the
+/// draining reason; both are process-local observations the projection cannot
+/// hold, so they are overlaid here rather than recorded.
+pub(super) fn viewed_computer_with_meter(
+    computer: &ComputerView,
+    runtime: &crate::state::SharedRuntime,
+    links: &ComputerLinks,
+    worker: Option<&WorkerRuntime>,
+    meter: Option<&std::sync::Arc<crate::compute_meter::ComputeMeter>>,
+) -> ComputerView {
     let mut computer = computer.clone();
     if computer.kind == "hosted" {
         // N-1 and older records may name an absolute Hosted path. Hot keeps
@@ -1738,6 +1772,13 @@ pub(super) fn viewed_computer(
         // Unknown is not the same as an unsandboxed machine: a client shows
         // that it waits for the Computer instead of explaining user rights.
         computer.sandboxed = known.map(|access| access.sandboxed);
+    }
+
+    // A billed Desktop reports when its session opened and why it will stop.
+    // Both facts are process-local; the record holds neither.
+    if computer.kind == "hosted" && links.hosted_workers() {
+        computer.awake_since = meter.and_then(|meter| meter.awake_since(computer.id));
+        computer.draining_reason = worker.and_then(|worker| worker.draining_reason(computer.id));
     }
 
     computer

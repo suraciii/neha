@@ -203,7 +203,9 @@ Schema 37 adds `space_entities` and 13 core projection tables: `proj_messages`, 
 
 Schema 38 adds `run_reasoning`, `run_metadata`, `proj_file_scopes`, `proj_message_cursors`, and the billing tables `usage_records`, `space_quota_policy`, and `space_member_quotas`. `proj_file_scopes` keys `(chat_id, file_id)`; `proj_files` keeps one row per File ID for downloads. `proj_message_cursors` keys `(chat_id, message_id, seq)` for compaction and the Thread handoff budget; `proj_messages` keeps one row per ID for point reads and search.
 
-The Control Plane database holds additive Deployment billing tables: `host_deployment_config`, `host_providers`, `host_models`, `host_space_credits`, `host_account_initial_credits`, `host_space_credit_grants`, and `host_deployment_usage`.
+Schema 40 adds `compute_usage_records`, the Hosted Compute ledger [Billing](../billing/design.md#ledgers) owns. The table is auxiliary: it never enters the record, and no projection certifies it.
+
+The Control Plane database holds additive Deployment billing tables: `host_deployment_config`, `host_providers`, `host_models`, `host_space_credits`, `host_account_initial_credits`, `host_space_credit_grants`, `host_deployment_usage`, and `host_deployment_compute_usage`.
 
 The projection trust marker MUST certify every projection table. A database whose marker predates `proj_file_scopes` or `proj_message_cursors` MUST replay its record from seq0 and rebuild the entity cache and every projection table before certifying the new manifest. The manifest MUST NOT be re-signed over a cursor whose writer predates a table the marker cannot prove.
 
@@ -286,11 +288,15 @@ Setting both is a configuration error, and setting neither refuses startup. A st
 
 Space schema 39 retires and drops the 7 unused Space-local identity tables (`tokens`, `sessions`, `device_logins`, `invitations`, `invitation_notices`, `authenticators`, `passkeys`) via SQLite migration and PostgreSQL expand-and-contract.
 
+Space schema 40 adds `compute_usage_records` and its indexes, including the partial index over unsynced deployment rows.
+
 The Space keeps `schema_version` (highest applied migration) and `min_reader_version` (oldest compatible build) inside the record's database, and each build writes the versions it knows.
 
 In Local and Standalone SQLite deployments, a Space migrates an older record in place in one transaction, and a failed migration leaves the version it found. A SQLite migration from schema 38 to 39 MUST drop the 7 retired Space-local identity tables and set both `user_version` and `min_reader_version` to 39.
 
-PostgreSQL deployments initialize from the full baseline schema rather than replaying historical SQLite migrations. A fresh PostgreSQL baseline MUST set Space `version = 39` and `min_reader_version = 39` and MUST NOT create the retired Space-local identity tables or `space_snapshots`.
+A SQLite migration from schema 39 to 40 MUST create `compute_usage_records` and its indexes and set both `user_version` and `min_reader_version` to 40.
+
+PostgreSQL deployments initialize from the full baseline schema rather than replaying historical SQLite migrations. A fresh PostgreSQL baseline MUST set Space `version = 40` and `min_reader_version = 40` and MUST NOT create the retired Space-local identity tables or `space_snapshots`.
 
 SQLite start applies two gates in order. A Space MUST first refuse `user_version` newer than the build's `SCHEMA_VERSION`, because every reader MUST understand the physical schema.
 
@@ -565,46 +571,46 @@ Expand MUST add only backward-compatible objects. It MUST leave each physical sc
 
 Expand MUST preserve every global and per-Space minimum reader version. It MUST apply forced row-level security and configured role grants to every Space table.
 
-For Space schema 39, expand MUST accept Space versions 37 through 39 and Host versions 10 through 12, installing any missing schema 37, schema 38, and Host schema 11 and 12 objects.
+For Space schema 40, expand MUST accept Space versions 38 through 40 and Host versions 10 through 12, installing any missing schema 37, schema 38, schema 40, and Host schema 11 and 12 objects.
 
 Expand MUST preserve existing Spaces, rows, and any pre-contract retired Space tables (`space_snapshots` and the 7 retired Space-local identity tables) with forced row-level security and runtime grants until contract.
 
 Expand MUST install the owner-owned `neha_purge_space_events` guard and grant its EXECUTE to the configured runtime role, but MUST NOT revoke the runtime role's direct `UPDATE` or `DELETE` on `events`. A real N-1 binary keeps purging an expired Space by direct `DELETE` during the mixed rollout.
 
-| Space state | Schema 39 startup | Schema 38 rollback |
+| Space state | Schema 40 startup | Schema 39 rollback |
 | --- | --- | --- |
-| 37/37 with schema 37 and schema 38 objects | Accept | Accept |
-| 38/38 with schema 37 and schema 38 objects | Accept | Accept |
-| 39/39 with schema 37 and schema 38 objects | Accept | Refuse as too new |
+| 38/38 with schema 37, 38, and 40 objects | Accept | Accept |
+| 39/39 with schema 37, 38, and 40 objects | Accept | Accept |
+| 40/40 with schema 37, 38, and 40 objects | Accept | Refuse as too new |
 
-A schema 39 binary MUST refuse a supported physical baseline that lacks schema 37 objects, schema 38 objects, or required projection columns. The refusal MUST name `migrate-schema --expand`. A baseline older than Space 37 or Host 10 MUST be refused without an implicit rebaseline.
+A schema 40 binary MUST refuse a supported physical baseline that lacks schema 37 objects, schema 38 objects, schema 40 objects, or required projection columns. The refusal MUST name `migrate-schema --expand`. A baseline older than Space 38 or Host 10 MUST be refused without an implicit rebaseline.
 
-After schema 39 expand, a schema 38 binary MUST remain able to start on 37/37 or 38/38. It MUST refuse 39/39 as too new.
+After schema 40 expand, a schema 39 binary MUST remain able to start on 38/38 or 39/39. It MUST refuse 40/40 as too new.
 
 Space and Host minimum reader versions MUST advance independently during `--contract`:
 
 | Dimension | Expanded state | Contract state |
 | --- | --- | --- |
-| Space | `version = 37` or `38`, matching `min_reader_version` | `version = 39`, `min_reader_version = 39` |
+| Space | `version = 38` or `39`, matching `min_reader_version` | `version = 40`, `min_reader_version = 40` |
 | Host | `version = 10` or `11`, matching `min_reader_version` | `version = 12`, `min_reader_version = 12` |
 
 A Space-only upgrade MUST NOT require the Host to be below its target. A Host-only upgrade MUST NOT require the Space to be below its target.
 
 Each Space's `meta.min_reader_version` MUST match the global Space minimum after contract. The N binary MUST accept an expanded N-1 physical Space baseline. After a Space expand, the real N-1 binary MUST keep its exact-version startup gate and remain able to restart during the mixed rollout.
 
-Contract MUST accept each dimension only in a supported expanded or contracted state with all schema 37, schema 38, and Host schema 11 and 12 objects present. It MUST refuse an older physical version, missing expanded objects, or any other minimum reader version. That refusal MUST name `migrate-schema --expand`.
+Contract MUST accept each dimension only in a supported expanded or contracted state with all schema 37, schema 38, schema 40, and Host schema 11 and 12 objects present. It MUST refuse an older physical version, missing expanded objects, or any other minimum reader version. That refusal MUST name `migrate-schema --expand`.
 
 Contract that advances an expanded dimension MUST refuse while an active N-1 Space Pod heartbeats. Host Pods do not register in `cluster_nodes`, so the Operator MUST complete the Host rollout before contract.
 
 After the gate passes, contract MUST revoke the runtime role's direct `UPDATE` and `DELETE` on `events`, leaving the guard as the only event-deletion path.
 
-An N-1 binary shares schema 39, so expand, startup, and a repeated expand MUST NOT treat the physical version or the guard's existence as proof that the event ACL was finalized. Finalization MUST be recorded by a durable marker that only a fresh baseline or contract sets.
+An N-1 binary shares the expanded physical version, so expand, startup, and a repeated expand MUST NOT treat the physical version or the guard's existence as proof that the event ACL was finalized. Finalization MUST be recorded by a durable marker that only a fresh baseline or contract sets.
 
 Contract MUST refuse when `NEHA_PG_RUNTIME_ROLE` is missing rather than advance a rollout that still lets the runtime role mutate `events`.
 
 After the checks pass, contract MUST drop the 7 retired Space-local identity tables (`tokens`, `sessions`, `device_logins`, `invitations`, `invitation_notices`, `authenticators`, `passkeys`) and any lingering transitional `space_snapshots` table, then advance each expanded dimension and minimum reader version to its target. If both dimensions are already at their targets, contract MUST drop any remaining retired tables and succeed idempotently.
 
-A real N-1 binary started after contract MUST be refused as too new. Expand and contract MUST remain separate transactions. Schema 39 expand MUST NOT remove an old column or table.
+A real N-1 binary started after contract MUST be refused as too new. Expand and contract MUST remain separate transactions. Space expand MUST NOT remove an old column or table.
 
 ## Gaps
 

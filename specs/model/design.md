@@ -11,7 +11,7 @@ Owned by model. It depends on [Space](../space/product.md) for the Providers a S
 1. Only the Space calls a Model, and a Provider's credential never reaches a Computer.
 2. An adapter translates between one provider protocol and the shared vocabulary. Retry and compaction stay outside it.
 3. A failed step is retried from its start. A stream the Model has begun is never resumed, and its partial output enters no context.
-4. Every Model call, including compaction and failed attempts that report tokens, records normalized Usage and immutable cost in the Space usage ledger.
+4. Every Model call, including compaction and failed attempts that report tokens, records normalized Usage and immutable cost in the Space usage ledger [Billing](../billing/design.md#ledgers) owns.
 5. A step MAY carry provider-native continuation state to the next step. It is opaque, bound to the protocol, Provider, and Model that produced it, and never enters the Chat or another Provider's call.
 6. Deployment Provider credentials MUST be sealed under the Control Plane key in the Host database and MUST NOT be persisted to any Space database.
 
@@ -108,7 +108,7 @@ A Personal Provider records `owner: Some(user_id)` on `ProviderAdded`, where `us
 
 Space runtimes resolve Deployment Models and credit balances in-process through the Hosting Control Plane seam without an extra HTTP streaming proxy hop. The Space calls the upstream endpoint directly with the unsealed key held only in memory for the call.
 
-After each Deployment Model call completes, the Space writes a local `usage_records` entry and records an idempotent Control Plane debit keyed by `(space_id, run_id, step, call_kind, attempt)`. Unsynced debits reconcile idempotently on retry or Space start.
+After each Deployment Model call completes, the Space writes a local `usage_records` entry and records an idempotent Control Plane debit keyed by `(space_id, run_id, step, call_kind, attempt)`. Unsynced debits reconcile idempotently on retry or Space start. [Billing](../billing/design.md#settlement-and-reconciliation) owns the shared balance and the state of an unsynced debit.
 
 When a Deployment Model call fails with an upstream billing, auth, or rate-limit error, the Space MUST report a generic hosted-service-unavailable error to the User instead of exposing upstream billing details or misreporting Space credit exhaustion.
 

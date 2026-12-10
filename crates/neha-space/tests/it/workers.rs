@@ -1125,6 +1125,9 @@ async fn desktops_have_a_lifecycle() {
             "space_limit": 10,
             "space_used": 0,
             "always_on": false,
+            "compute_rate_micro_usd_per_hour": 0,
+            "compute_paused": false,
+            "compute_supported": true,
         })
     );
     let created = command(
@@ -1811,6 +1814,9 @@ async fn capabilities_report_a_space_that_keeps_desktops_awake() {
             "space_limit": 10,
             "space_used": 0,
             "always_on": true,
+            "compute_rate_micro_usd_per_hour": 0,
+            "compute_paused": false,
+            "compute_supported": true,
         })
     );
 
@@ -1844,6 +1850,9 @@ async fn desktop_quotas_are_a_space_setting() {
             "space_limit": 2,
             "space_used": 0,
             "always_on": false,
+            "compute_rate_micro_usd_per_hour": 0,
+            "compute_paused": false,
+            "compute_supported": true,
         })
     );
 
@@ -2070,6 +2079,8 @@ async fn admin_inventory_lists_every_managed_computer() {
         permissions: vec![],
         asleep: false,
         starting: false,
+        awake_since: None,
+        draining_reason: None,
         supports_grants: true,
         supports_full_access: true,
         supports_cwd: true,
@@ -2358,6 +2369,8 @@ async fn desktops_can_be_renamed() {
         permissions: vec![],
         asleep: false,
         starting: false,
+        awake_since: None,
+        draining_reason: None,
         supports_grants: true,
         supports_full_access: true,
         supports_cwd: true,
@@ -2477,6 +2490,9 @@ async fn a_process_local_space_has_no_desktops() {
             "space_limit": 0,
             "space_used": 0,
             "always_on": false,
+            "compute_rate_micro_usd_per_hour": 0,
+            "compute_paused": false,
+            "compute_supported": false,
         })
     );
     let created = command(
@@ -2498,6 +2514,9 @@ async fn a_process_local_space_has_no_desktops() {
             "space_limit": 0,
             "space_used": 0,
             "always_on": false,
+            "compute_rate_micro_usd_per_hour": 0,
+            "compute_paused": false,
+            "compute_supported": false,
         })
     );
     // An Admin may record quotas, but a Space without workers has no Desktop
@@ -2619,6 +2638,8 @@ fn hosted_view(computer: Id, owner: Id, name: &str) -> neha_space::ComputerView 
         permissions: vec![],
         asleep: true,
         starting: false,
+        awake_since: None,
+        draining_reason: None,
         supports_grants: true,
         supports_full_access: true,
         supports_cwd: true,
@@ -3847,5 +3868,270 @@ async fn a_single_demand_event_does_not_keep_two_in_flight_computers_churning() 
     wait_for_actions(&calls, first, "start", 2).await;
     wait_for_actions(&calls, second, "start", 2).await;
 
+    running.shutdown().await;
+}
+
+/// Waits until the runtime clears one Computer's drain mark.
+async fn wait_for_drain_end(worker: &neha_space::workers::WorkerRuntime, computer: Id) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while worker.is_draining(computer) {
+        assert!(Instant::now() < deadline, "the Computer stayed draining");
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+}
+
+/// A stale hold must not restart a Worker that Hosted Compute just stopped.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_draining_computer_stops_its_idle_worker() {
+    let dir = tempfile::tempdir().unwrap();
+    let (supervisor, calls, _supervisor_task, _gates) = fake_supervisor_with(false).await;
+    let config = WorkerConfig::for_test(
+        supervisor,
+        "supervisor-secret",
+        false,
+        Duration::from_secs(3600),
+    )
+    .with_compute_drain_grace(Duration::from_secs(30));
+    let running = start_with_worker_config(worker_home(&dir), 0, Some(config))
+        .await
+        .unwrap();
+    let owner = owner_account(&running).await;
+    let worker = worker_manager(&running);
+    let computer = Id::new();
+    insert_hosted_computer(&running, hosted_view(computer, owner, "Creditless"));
+    worker.wake(computer).await.unwrap();
+    wait_for_actions(&calls, computer, "start", 1).await;
+    // The manual hold ends before the drain: the Worker stays up on the idle
+    // timer, and the drained Computer must not start it again.
+    worker.clear_hold(computer);
+
+    worker.mark_draining(
+        computer,
+        "the Deployment Hosted Compute credit is exhausted",
+    );
+    assert!(worker.is_draining(computer));
+    worker.notify_demand();
+
+    wait_for_actions(&calls, computer, "stop", 1).await;
+    wait_for_drain_end(&worker, computer).await;
+    worker.notify_demand();
+    wait_for_phase(&worker, computer, neha_space::workers::WorkerPhase::Asleep).await;
+    assert_eq!(
+        actions_for(&calls, computer, "start"),
+        1,
+        "a drained Computer started its Worker again"
+    );
+
+    running.shutdown().await;
+}
+
+/// A Worker that reconnects while its Computer is draining is stopped, not
+/// billed as a new session.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_draining_computer_stops_a_reconnecting_worker() {
+    let dir = tempfile::tempdir().unwrap();
+    let (supervisor, calls, _supervisor_task, _gates) = fake_supervisor_with(false).await;
+    let config = WorkerConfig::for_test(
+        supervisor,
+        "supervisor-secret",
+        false,
+        Duration::from_secs(3600),
+    );
+    let running = start_with_worker_config(worker_home(&dir), 0, Some(config))
+        .await
+        .unwrap();
+    let owner = owner_account(&running).await;
+    let worker = worker_manager(&running);
+    let computer = Id::new();
+    insert_hosted_computer(&running, hosted_view(computer, owner, "Reconnecting"));
+    worker.wake(computer).await.unwrap();
+    let created = wait_for_create(&calls, computer).await;
+    let token = created.body.as_ref().unwrap()["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    wait_for_actions(&calls, computer, "start", 1).await;
+
+    // Hold the manager's decision still: the reconnecting channel itself must
+    // stop the Worker, not the next reconcile pass.
+    let lifecycle = worker.lock_lifecycle_for_test(computer).await;
+    worker.mark_draining(
+        computer,
+        "Hosted Computers are paused by the Deployment Operator",
+    );
+    let device = connect_worker_channel(&running, &token, computer).await;
+    wait_for_actions(&calls, computer, "stop", 1).await;
+    drop(lifecycle);
+    drop(device);
+
+    // The refused channel opened no billing session, so nothing was billed.
+    let server = neha_space::test_support::server::server_for_test(&running);
+    let meter = neha_space::test_support::server::compute_meter(&server).expect("compute meter");
+    assert!(
+        meter.awake_since(computer).is_none(),
+        "a draining reconnect opened a billing session"
+    );
+
+    running.shutdown().await;
+}
+
+/// Hosted Compute outranks `always_on`: a drained Computer still stops.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_always_on_computer_still_drains() {
+    let dir = tempfile::tempdir().unwrap();
+    let (supervisor, calls, _supervisor_task, _gates) = fake_supervisor_with(false).await;
+    let config = WorkerConfig::for_test(
+        supervisor,
+        "supervisor-secret",
+        true,
+        Duration::from_secs(3600),
+    );
+    let running = start_with_worker_config(worker_home(&dir), 0, Some(config))
+        .await
+        .unwrap();
+    let owner = owner_account(&running).await;
+    let worker = worker_manager(&running);
+    let computer = Id::new();
+    insert_hosted_computer(&running, hosted_view(computer, owner, "AlwaysOn"));
+    // `always_on` is demand by itself: the manager starts the Worker with no
+    // Wake and no Run.
+    wait_for_actions(&calls, computer, "start", 1).await;
+
+    worker.mark_draining(
+        computer,
+        "the Deployment Hosted Compute credit is exhausted",
+    );
+    worker.notify_demand();
+
+    wait_for_actions(&calls, computer, "stop", 1).await;
+    wait_for_drain_end(&worker, computer).await;
+
+    running.shutdown().await;
+}
+
+/// A draining Worker keeps serving its one in-flight Action, and stops when
+/// that Action ends.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_draining_computer_waits_for_its_pending_action() {
+    let dir = tempfile::tempdir().unwrap();
+    let (supervisor, calls, _supervisor_task, _gates) = fake_supervisor_with(false).await;
+    let config = WorkerConfig::for_test(
+        supervisor,
+        "supervisor-secret",
+        false,
+        Duration::from_secs(3600),
+    )
+    .with_compute_drain_grace(Duration::from_secs(30));
+    let (running, mut socket) = worker_owner_with_config(&dir, config).await;
+    let (provider, provider_task) = fake_tool_provider().await;
+    command(
+        &mut socket,
+        CommandCall::ProviderAdd(neha::surface::ProviderAdd {
+            selected_models: Vec::new(),
+            declarations: Vec::new(),
+            metadata_vendor: None,
+            protocol: neha::surface::ProviderProtocol::ChatCompletions,
+            base_url: provider,
+            api_key: "sk-test".to_owned(),
+            models: vec![neha::surface::ModelSpec {
+                name: "test-model".to_owned(),
+                context_limit: 128_000,
+                max_output: 8_192,
+                reads_images: false,
+                thinks: false,
+                tools: true,
+                thinking: None,
+                thinking_levels: Vec::new(),
+            }],
+            default_model: Some("test-model".to_owned()),
+            thinking: None,
+            vendor: None,
+            discover: false,
+            personal: false,
+        }),
+    )
+    .await;
+    let bot = command(
+        &mut socket,
+        CommandCall::BotCreate(BotCreate {
+            name: "Scout".to_owned(),
+            computer: None,
+            thinking: None,
+            model: None,
+            picture: None,
+
+            instructions: None,
+        }),
+    )
+    .await;
+    let computer: Id = serde_json::from_value(bot["computer"]["id"].clone()).unwrap();
+    let chat: Id = serde_json::from_value(bot["chat"]["id"].clone()).unwrap();
+    let created = wait_for_create(&calls, computer).await;
+    let token = created.body.as_ref().unwrap()["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut device = connect_worker_channel(&running, &token, computer).await;
+    wait_worker_online(&mut socket, computer).await;
+    command(
+        &mut socket,
+        CommandCall::MessageSend(MessageSend {
+            chat,
+            text: "work".to_owned(),
+            file: None,
+            cwd: None,
+            cwd_writable: None,
+            mentions: Vec::new(),
+            all_bots: false,
+            reply_to: None,
+            in_flight_mode: None,
+            app_context: Vec::new(),
+        }),
+    )
+    .await;
+    // The Action reaches the channel and stays unanswered: the Space owes the
+    // Worker one result while the test decides what happens next.
+    let action = loop {
+        match tokio::time::timeout(Duration::from_secs(5), next_device_frame(&mut device)).await {
+            Ok(neha_computer::channel::HostFrame::Action { id, .. }) => break id,
+            Ok(_) => continue,
+            Err(_) => panic!("the Space never dispatched an Action to the Worker"),
+        }
+    };
+    assert!(action > 0, "the Space dispatches an identified Action");
+    assert_eq!(
+        running.test_fields().links.pending_actions(computer),
+        1,
+        "the test needs one in-flight Action"
+    );
+
+    let reason = "the Deployment Hosted Compute credit is exhausted";
+    let worker = worker_manager(&running);
+    worker.mark_draining(computer, reason);
+    worker.notify_demand();
+    // The grace is far away, so the in-flight Action keeps the Worker up.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(
+        actions_for(&calls, computer, "stop"),
+        0,
+        "a draining Computer stopped with an Action in flight"
+    );
+    let listed = command(&mut socket, CommandCall::ComputerList).await;
+    assert_eq!(listed[0]["draining_reason"], json!(reason));
+    assert!(
+        listed[0]["awake_since"].is_string(),
+        "an awake billed Computer reports when its session opened"
+    );
+
+    // The channel going away answers the request; the next pass stops the
+    // Worker and clears the drain.
+    device.close(None).await.ok();
+    wait_for_actions(&calls, computer, "stop", 1).await;
+    wait_for_drain_end(&worker, computer).await;
+    let listed = command(&mut socket, CommandCall::ComputerList).await;
+    assert!(listed[0].get("draining_reason").is_none());
+    assert!(listed[0].get("awake_since").is_none());
+
+    provider_task.abort();
     running.shutdown().await;
 }

@@ -1,0 +1,855 @@
+//! Hosted Compute session metering for worker-backed Hosted Computers.
+//!
+//! A live Worker control-channel session becomes one in-memory `ActiveSession`.
+//! Every [`DEFAULT_SETTLE_INTERVAL`], on disconnect, and on a graceful process
+//! stop the meter bills the elapsed whole seconds at the currently effective
+//! policy rate, writes one immutable `compute_usage_records` row, and pushes an
+//! idempotent debit to the Control Plane. Segment totals keep a constant-rate
+//! segment's cumulative charge exactly equal to one calculation over the whole
+//! segment, whatever the slice count.
+//!
+//! The meter never stops a Worker. [`ComputeMeter::settle_due`] returns the
+//! Computers whose settlement found an exhausted or paused policy so the
+//! Worker runtime can mark them draining.
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use neha::id::Id;
+use neha::time::Timestamp;
+use neha::usage::{ComputePolicy, calculate_compute_cost_micro_usd};
+
+use crate::billing::{
+    ComputeBillingScope, ComputeCheckContext, ComputeRefusal, ComputeUsageRecordRow,
+    check_compute_allowed, reconcile_unsynced_compute_usage,
+};
+use crate::server::{ComputeUsageDebit, DelegatedModels};
+use crate::state::SharedState;
+use crate::store::Store;
+
+/// How long one Hosted Compute session runs before its next ledger slice.
+pub const DEFAULT_SETTLE_INTERVAL: Duration = Duration::from_secs(60);
+
+/// One live Worker control-channel session being billed.
+#[derive(Clone, Debug)]
+struct ActiveSession {
+    owner: Id,
+    computer_name: String,
+    is_default: bool,
+    session_id: String,
+    opened_at: i64,
+    /// The end of the last settled slice; sub-second time stays unbilled.
+    boundary_at: i64,
+    /// When the last settlement attempt ran, so idle ticks read no policy.
+    settled_at: i64,
+    slice_index: u64,
+    /// The rate the current billing segment runs at.
+    segment_rate: u64,
+    segment_billed_seconds: u64,
+    segment_billed_cost: u64,
+}
+
+/// The charge one settlement slice adds to a rate segment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SliceCharge {
+    rate_micro_usd_per_hour: u64,
+    cost_micro_usd: u64,
+    segment_billed_seconds: u64,
+    segment_billed_cost: u64,
+}
+
+/// Charges `delta_seconds` to a rate segment, starting a new segment when the
+/// operator changed the rate since the previous slice.
+///
+/// The cumulative cost inside one segment is the exact half-up total for all
+/// its seconds, so many slices add up to the same micro-USD as one slice.
+fn charge_slice(
+    segment_rate: u64,
+    segment_billed_seconds: u64,
+    segment_billed_cost: u64,
+    current_rate: u64,
+    delta_seconds: u64,
+) -> SliceCharge {
+    let (segment_rate, previous_seconds, previous_cost) = if current_rate == segment_rate {
+        (segment_rate, segment_billed_seconds, segment_billed_cost)
+    } else {
+        (current_rate, 0, 0)
+    };
+    let billed_seconds = previous_seconds.saturating_add(delta_seconds);
+    let billed_cost = calculate_compute_cost_micro_usd(billed_seconds, segment_rate);
+    SliceCharge {
+        rate_micro_usd_per_hour: segment_rate,
+        cost_micro_usd: billed_cost.saturating_sub(previous_cost),
+        segment_billed_seconds: billed_seconds,
+        segment_billed_cost: billed_cost,
+    }
+}
+
+/// Meters worker-backed Hosted Computer sessions for one Space.
+pub struct ComputeMeter {
+    store: Store,
+    state: SharedState,
+    space_id: Option<Id>,
+    delegated: Option<Arc<dyn DelegatedModels>>,
+    fixed_policy: ComputePolicy,
+    settle_interval_micros: AtomicU64,
+    sessions: Mutex<HashMap<Id, ActiveSession>>,
+    /// Serializes settlement so two ticks cannot bill the same elapsed time.
+    settlement: tokio::sync::Mutex<()>,
+}
+
+impl ComputeMeter {
+    /// Builds a meter with the production 60-second slice interval.
+    #[must_use]
+    pub fn new(
+        store: Store,
+        state: SharedState,
+        space_id: Option<Id>,
+        delegated: Option<Arc<dyn DelegatedModels>>,
+        fixed_policy: ComputePolicy,
+    ) -> Arc<Self> {
+        Self::new_with_settle_interval(
+            store,
+            state,
+            space_id,
+            delegated,
+            fixed_policy,
+            DEFAULT_SETTLE_INTERVAL,
+        )
+    }
+
+    /// Builds a meter with an explicit slice interval (tests inject a short one).
+    #[must_use]
+    pub fn new_with_settle_interval(
+        store: Store,
+        state: SharedState,
+        space_id: Option<Id>,
+        delegated: Option<Arc<dyn DelegatedModels>>,
+        fixed_policy: ComputePolicy,
+        settle_interval: Duration,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            store,
+            state,
+            space_id,
+            delegated,
+            fixed_policy,
+            settle_interval_micros: AtomicU64::new(
+                u64::try_from(settle_interval.as_micros()).unwrap_or(u64::MAX),
+            ),
+            sessions: Mutex::new(HashMap::new()),
+            settlement: tokio::sync::Mutex::new(()),
+        })
+    }
+
+    /// Shortens or lengthens the slice interval; tests inject a short one.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_settle_interval(&self, interval: Duration) {
+        self.settle_interval_micros.store(
+            u64::try_from(interval.as_micros()).unwrap_or(u64::MAX),
+            Ordering::Relaxed,
+        );
+    }
+
+    fn settle_interval_micros(&self) -> i64 {
+        i64::try_from(self.settle_interval_micros.load(Ordering::Relaxed)).unwrap_or(i64::MAX)
+    }
+
+    /// The Space's effective Hosted Compute policy.
+    pub async fn policy(&self) -> ComputePolicy {
+        let Some(delegated) = &self.delegated else {
+            return self.fixed_policy;
+        };
+        let Some(space_id) = self.space_id else {
+            tracing::warn!(
+                target: "neha::compute",
+                event = "compute.policy_missing_space",
+                "a delegated Hosted Compute seam has no Space id; using the fixed policy"
+            );
+            return self.fixed_policy;
+        };
+        match delegated.compute_policy(space_id).await {
+            Ok(policy) => policy,
+            Err(error) => {
+                tracing::warn!(
+                    target: "neha::compute",
+                    event = "compute.policy_read_failed",
+                    %space_id,
+                    error = %error,
+                    "cannot read the Hosted Compute policy; using the fixed policy"
+                );
+                self.fixed_policy
+            }
+        }
+    }
+
+    /// Admits one Hosted Computer action through the one billing authority.
+    pub async fn check_allowed(
+        &self,
+        _computer: Id,
+        owner: Id,
+        acting: Id,
+    ) -> Result<(), ComputeRefusal> {
+        check_compute_allowed(ComputeCheckContext {
+            store: &self.store,
+            delegated_models: self.delegated.as_ref(),
+            space_id: self.space_id,
+            owner,
+            acting_user: acting,
+            now: Timestamp::now(),
+            fixed_policy: self.fixed_policy,
+        })
+        .await
+    }
+
+    /// Opens a billing session for one connected worker-backed Hosted Computer.
+    ///
+    /// The current policy rate becomes the first segment's rate. A paused
+    /// policy does not prevent the session from opening: the next settlement
+    /// reports [`ComputeRefusal::Paused`] so the Worker runtime drains it.
+    pub async fn on_connected(
+        &self,
+        computer: Id,
+        owner: Id,
+        computer_name: String,
+        is_default: bool,
+    ) {
+        let (computer_name, is_default) = match self.state.read() {
+            Ok(state) => match state.computers.get(&computer) {
+                Some(view) => (view.name.clone(), view.space),
+                None => (computer_name, is_default),
+            },
+            Err(_) => (computer_name, is_default),
+        };
+        let policy = self.policy().await;
+        let now = Timestamp::now().as_microseconds();
+        let session = ActiveSession {
+            owner,
+            computer_name,
+            is_default,
+            session_id: Id::new().to_string(),
+            opened_at: now,
+            boundary_at: now,
+            settled_at: now,
+            slice_index: 0,
+            segment_rate: policy.rate_micro_usd_per_hour,
+            segment_billed_seconds: 0,
+            segment_billed_cost: 0,
+        };
+        let previous = self
+            .sessions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(computer, session);
+        if previous.is_some() {
+            tracing::warn!(
+                target: "neha::compute",
+                event = "compute.session_replaced",
+                %computer,
+                "a Hosted Computer connected again without a disconnect; the previous session was closed unbilled"
+            );
+        }
+    }
+
+    /// Settles the final slice and closes the session when its channel drops.
+    ///
+    /// Returns the refusal discovered at settlement, so the Worker runtime can
+    /// explain why the Computer will not reconnect.
+    pub async fn on_disconnected(&self, computer: Id) -> Option<ComputeRefusal> {
+        let _settlement = self.settlement.lock().await;
+        {
+            let sessions = self
+                .sessions
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !sessions.contains_key(&computer) {
+                return None;
+            }
+        }
+        let refusal = self.settle_session(computer, true).await;
+        self.sessions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&computer);
+        refusal
+    }
+
+    /// Settles every session whose slice interval elapsed.
+    ///
+    /// The returned refusals live only for the computers a settlement just
+    /// billed; the runtime marks each one draining and stops its Worker.
+    pub async fn settle_due(&self) -> Vec<(Id, ComputeRefusal)> {
+        let _settlement = self.settlement.lock().await;
+        let now = Timestamp::now().as_microseconds();
+        let due: Vec<Id> = {
+            let sessions = self
+                .sessions
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            sessions
+                .iter()
+                .filter(|(_, session)| {
+                    now.saturating_sub(session.settled_at) >= self.settle_interval_micros()
+                })
+                .map(|(computer, _)| *computer)
+                .collect()
+        };
+        let mut refusals = Vec::new();
+        for computer in due {
+            if let Some(refusal) = self.settle_session(computer, false).await {
+                refusals.push((computer, refusal));
+            }
+        }
+        refusals
+    }
+
+    /// Settles every open session and replays deferred Control Plane debits.
+    ///
+    /// Called on the graceful start of a Space stop: sessions are not durable,
+    /// so the final slices must reach the local ledger while the store is open.
+    pub async fn flush_all(&self) {
+        let _settlement = self.settlement.lock().await;
+        let computers: Vec<Id> = self
+            .sessions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .keys()
+            .copied()
+            .collect();
+        for computer in computers {
+            self.settle_session(computer, true).await;
+        }
+        self.sessions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+        drop(_settlement);
+        self.reconcile_unsynced().await;
+    }
+
+    /// Returns when the Computer's current billing session opened.
+    #[must_use]
+    pub fn awake_since(&self, computer: Id) -> Option<Timestamp> {
+        self.sessions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&computer)
+            .and_then(|session| Timestamp::from_microseconds(session.opened_at))
+    }
+
+    /// Replays Hosted Compute rows whose Control Plane debit was deferred.
+    pub async fn reconcile_unsynced(&self) {
+        let (Some(delegated), Some(space_id)) = (&self.delegated, self.space_id) else {
+            return;
+        };
+        reconcile_unsynced_compute_usage(&self.store, delegated, space_id).await;
+    }
+
+    /// Settles one session and returns the refusal its settlement found.
+    ///
+    /// The caller holds [`Self::settlement`], so reading a settlement boundary
+    /// and advancing it cannot interleave with another settlement.
+    async fn settle_session(&self, computer: Id, force: bool) -> Option<ComputeRefusal> {
+        let now = Timestamp::now();
+        let now_micros = now.as_microseconds();
+        let snapshot = {
+            let sessions = self
+                .sessions
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            sessions.get(&computer)?.clone()
+        };
+        if !force && now_micros.saturating_sub(snapshot.settled_at) < self.settle_interval_micros()
+        {
+            return None;
+        }
+        let policy = self.policy().await;
+        let elapsed_micros = now_micros.saturating_sub(snapshot.boundary_at);
+        let delta_seconds = u64::try_from(elapsed_micros / 1_000_000).unwrap_or(0);
+        if delta_seconds == 0 {
+            self.commit_settlement(&computer, &snapshot, now_micros, None);
+            return None;
+        }
+        let charge = charge_slice(
+            snapshot.segment_rate,
+            snapshot.segment_billed_seconds,
+            snapshot.segment_billed_cost,
+            policy.rate_micro_usd_per_hour,
+            delta_seconds,
+        );
+        let billing_scope = if self.delegated.is_some() {
+            ComputeBillingScope::Deployment
+        } else {
+            ComputeBillingScope::Space
+        };
+        let row = ComputeUsageRecordRow {
+            id: Id::new(),
+            idempotency_key: format!(
+                "compute:{}:{}:{}",
+                self.space_key(),
+                snapshot.session_id,
+                snapshot.slice_index
+            ),
+            created_at: now_micros,
+            month_key: now.utc_month_key(),
+            day_key: now.date(),
+            owner_user_id: snapshot.owner,
+            computer_id: computer,
+            computer_name: snapshot.computer_name.clone(),
+            is_default: snapshot.is_default,
+            session_id: snapshot.session_id.clone(),
+            slice_index: snapshot.slice_index,
+            duration_seconds: delta_seconds,
+            billing_scope,
+            rate_micro_usd_per_hour: charge.rate_micro_usd_per_hour,
+            cost_micro_usd: charge.cost_micro_usd,
+            deployment_synced: billing_scope == ComputeBillingScope::Space,
+        };
+        if let Err(error) = self.store.record_compute_usage(row.clone()).await {
+            tracing::warn!(
+                target: "neha::compute",
+                event = "compute.settlement_write_failed",
+                %computer,
+                error = %error,
+                "cannot write a Hosted Compute settlement row; the next tick retries the same span"
+            );
+            return None;
+        }
+        if billing_scope == ComputeBillingScope::Deployment {
+            self.push_debit(&row).await;
+        }
+        self.commit_settlement(
+            &computer,
+            &snapshot,
+            now_micros,
+            Some((delta_seconds, &charge)),
+        );
+        if policy.rate_micro_usd_per_hour == 0 && !policy.paused {
+            return None;
+        }
+        // The settlement has no caller, so its refusal must never carry the
+        // owner's amounts: the Worker runtime only relays its message to
+        // whoever triggered the running action. Entry points check again with
+        // the real acting User and show the owner the exact amounts.
+        self.check_allowed(computer, snapshot.owner, snapshot.owner)
+            .await
+            .err()
+            .map(privacy_safe_refusal)
+    }
+
+    /// Advances a session's billing boundary after its slice was persisted.
+    fn commit_settlement(
+        &self,
+        computer: &Id,
+        snapshot: &ActiveSession,
+        settled_at: i64,
+        charge: Option<(u64, &SliceCharge)>,
+    ) {
+        let mut sessions = self
+            .sessions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(session) = sessions.get_mut(computer) else {
+            return;
+        };
+        if session.session_id != snapshot.session_id {
+            return;
+        }
+        session.settled_at = settled_at;
+        if let Some((delta_seconds, charge)) = charge {
+            session.boundary_at = snapshot
+                .boundary_at
+                .saturating_add(i64::try_from(delta_seconds).unwrap_or(i64::MAX) * 1_000_000);
+            session.slice_index = snapshot.slice_index.saturating_add(1);
+            session.segment_rate = charge.rate_micro_usd_per_hour;
+            session.segment_billed_seconds = charge.segment_billed_seconds;
+            session.segment_billed_cost = charge.segment_billed_cost;
+        }
+    }
+
+    /// Pushes one Deployment slice to the Control Plane and marks it synced.
+    async fn push_debit(&self, row: &ComputeUsageRecordRow) {
+        let (Some(delegated), Some(space_id)) = (&self.delegated, self.space_id) else {
+            return;
+        };
+        let debit = ComputeUsageDebit {
+            idempotency_key: row.idempotency_key.clone(),
+            space_id,
+            computer_id: row.computer_id,
+            session_id: row.session_id.clone(),
+            slice_index: row.slice_index,
+            duration_seconds: row.duration_seconds,
+            rate_micro_usd_per_hour: row.rate_micro_usd_per_hour,
+            cost_micro_usd: row.cost_micro_usd,
+            created_at: row.created_at,
+            month_key: row.month_key.clone(),
+            day_key: row.day_key.clone(),
+        };
+        match delegated.record_compute_debit(debit).await {
+            Ok(_) => {
+                if let Err(error) = self.store.mark_compute_usage_synced(row.id).await {
+                    tracing::warn!(
+                        target: "neha::compute",
+                        event = "compute.settlement_mark_failed",
+                        computer = %row.computer_id,
+                        error = %error,
+                        "cannot mark a Hosted Compute row synced; reconciliation retries"
+                    );
+                }
+            }
+            Err(error) => {
+                tracing::warn!(
+                    target: "neha::compute",
+                    event = "compute.debit_deferred",
+                    computer = %row.computer_id,
+                    error = %error,
+                    "deferred the Hosted Compute credit debit; reconciliation retries"
+                );
+            }
+        }
+    }
+
+    /// The identifier the idempotency key names; Space-scoped billing uses `space`.
+    fn space_key(&self) -> String {
+        self.space_id
+            .map_or_else(|| "space".to_owned(), |space_id| space_id.to_string())
+    }
+}
+
+fn privacy_safe_refusal(refusal: ComputeRefusal) -> ComputeRefusal {
+    match refusal {
+        ComputeRefusal::OwnerLimitExceeded {
+            spent_micro_usd,
+            limit_micro_usd,
+            resets_at,
+            ..
+        } => ComputeRefusal::OwnerLimitExceeded {
+            spent_micro_usd,
+            limit_micro_usd,
+            resets_at,
+            for_owner: false,
+        },
+        other => other,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use neha::surface::SpaceCreditSummary;
+
+    use super::*;
+    use crate::billing::{ComputeBillingScope, StoredQuotaPolicy, build_credit_summary};
+    use crate::home::Home;
+    use crate::server::{
+        BoxFuture, DeploymentModelCatalog, DeploymentModelRuntime, DeploymentUsageDebit,
+    };
+    use crate::state::State;
+
+    #[test]
+    fn slice_segment_charges_match_one_exact_calculation() {
+        // Seven 13-second slices at $0.10/hr must charge exactly as 91 seconds.
+        let rate = 100_000;
+        let mut seconds = 0;
+        let mut cost = 0;
+        for _ in 0..7 {
+            let charge = charge_slice(rate, seconds, cost, rate, 13);
+            seconds = charge.segment_billed_seconds;
+            cost = charge.segment_billed_cost;
+        }
+        assert_eq!(seconds, 91);
+        assert_eq!(cost, calculate_compute_cost_micro_usd(91, 100_000));
+        assert_eq!(cost, 2_528);
+
+        // A mid-segment reprice starts a fresh segment from the boundary.
+        let before = cost;
+        let repriced = charge_slice(100_000, seconds, cost, 250_000, 20);
+        assert_eq!(repriced.rate_micro_usd_per_hour, 250_000);
+        assert_eq!(
+            repriced.cost_micro_usd,
+            calculate_compute_cost_micro_usd(20, 250_000)
+        );
+        assert_eq!(
+            before + repriced.cost_micro_usd,
+            calculate_compute_cost_micro_usd(91, 100_000)
+                + calculate_compute_cost_micro_usd(20, 250_000)
+        );
+
+        // Free records duration without a charge.
+        let free = charge_slice(0, 0, 0, 0, 3600);
+        assert_eq!(free.segment_billed_seconds, 3600);
+        assert_eq!(free.cost_micro_usd, 0);
+    }
+
+    struct StubDelegated {
+        space_id: Id,
+        rate: u64,
+        paused: bool,
+        debit_ok: AtomicBool,
+        debits: Mutex<Vec<ComputeUsageDebit>>,
+    }
+
+    impl DelegatedModels for StubDelegated {
+        fn catalog(&self, _space_id: Id) -> BoxFuture<'_, Result<DeploymentModelCatalog, String>> {
+            Box::pin(async { Ok(DeploymentModelCatalog::default()) })
+        }
+
+        fn resolve_runtime(
+            &self,
+            _space_id: Id,
+            _model_id: Id,
+        ) -> BoxFuture<'_, Result<Option<DeploymentModelRuntime>, String>> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn space_credit(
+            &self,
+            _space_id: Id,
+        ) -> BoxFuture<'_, Result<Option<SpaceCreditSummary>, String>> {
+            Box::pin(async { Ok(Some(build_credit_summary(1_000_000_000, 0, false, false))) })
+        }
+
+        fn record_debit(&self, _debit: DeploymentUsageDebit) -> BoxFuture<'_, Result<(), String>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn compute_policy(&self, _space_id: Id) -> BoxFuture<'_, Result<ComputePolicy, String>> {
+            let policy = ComputePolicy {
+                rate_micro_usd_per_hour: self.rate,
+                paused: self.paused,
+            };
+            Box::pin(async move { Ok(policy) })
+        }
+
+        fn record_compute_debit(
+            &self,
+            debit: ComputeUsageDebit,
+        ) -> BoxFuture<'_, Result<SpaceCreditSummary, String>> {
+            let ok = self.debit_ok.load(Ordering::SeqCst);
+            self.debits
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(debit);
+            Box::pin(async move {
+                if ok {
+                    Ok(build_credit_summary(1_000_000_000, 1_000, false, false))
+                } else {
+                    Err("host db unreachable".to_owned())
+                }
+            })
+        }
+    }
+
+    async fn fixture() -> (tempfile::TempDir, Store, SharedState, Arc<StubDelegated>) {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::open(dir.path().join("space")).unwrap();
+        let store = Store::open(&home).await.unwrap();
+        let state = SharedState::from_state(State::default());
+        let space_id = Id::new();
+        let delegated = Arc::new(StubDelegated {
+            space_id,
+            rate: 60_000,
+            paused: false,
+            debit_ok: AtomicBool::new(true),
+            debits: Mutex::new(Vec::new()),
+        });
+        (dir, store, state, delegated)
+    }
+
+    fn advance(meter: &ComputeMeter, computer: Id, seconds: i64) {
+        let mut sessions = meter
+            .sessions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let session = sessions.get_mut(&computer).unwrap();
+        session.boundary_at -= seconds * 1_000_000;
+        session.settled_at -= seconds * 1_000_000;
+    }
+
+    #[tokio::test]
+    async fn settlement_is_idempotent_and_reconciles_a_deferred_debit() {
+        let (_dir, store, state, delegated) = fixture().await;
+        let space_id = delegated.space_id;
+        *delegated.debits.lock().unwrap() = Vec::new();
+        delegated.debit_ok.store(false, Ordering::SeqCst);
+        let meter: Arc<dyn DelegatedModels> = delegated.clone();
+        let meter = ComputeMeter::new_with_settle_interval(
+            store.clone(),
+            state,
+            Some(space_id),
+            Some(meter),
+            ComputePolicy::free(),
+            Duration::ZERO,
+        );
+        let owner = Id::new();
+        let computer = Id::new();
+        meter
+            .on_connected(computer, owner, "Default Computer".to_owned(), true)
+            .await;
+        assert!(meter.awake_since(computer).is_some());
+        advance(&meter, computer, 90);
+
+        assert!(meter.settle_due().await.is_empty());
+        let rows = store.compute_usage_records(None, None).await.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].duration_seconds, 90);
+        assert_eq!(rows[0].cost_micro_usd, 1_500); // 90s at $0.06/hr
+        assert_eq!(rows[0].billing_scope, ComputeBillingScope::Deployment);
+        assert!(!rows[0].deployment_synced);
+        // Settlement's admission check also retries the unsynced row; every
+        // attempt carries the same idempotency key.
+        let first_key = rows[0].idempotency_key.clone();
+        {
+            let debits = delegated.debits.lock().unwrap();
+            assert!(!debits.is_empty());
+            assert!(
+                debits
+                    .iter()
+                    .all(|debit| debit.idempotency_key == first_key)
+            );
+        }
+
+        // A due tick with no whole second elapsed bills nothing, so repeated
+        // ticks cannot double-debit. The boundary is far in the future so the
+        // assertion cannot depend on how long the test itself takes.
+        {
+            let mut sessions = meter
+                .sessions
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let session = sessions.get_mut(&computer).unwrap();
+            session.boundary_at = Timestamp::now().as_microseconds() + 3_600_000_000;
+            session.settled_at -= 60_000_000;
+        }
+        assert!(meter.settle_due().await.is_empty());
+        assert_eq!(
+            store.compute_usage_records(None, None).await.unwrap().len(),
+            1
+        );
+
+        // The deferred debit replays under the same idempotency key.
+        assert_eq!(
+            store.unsynced_compute_spend_micro_usd().await.unwrap(),
+            1_500
+        );
+        delegated.debit_ok.store(true, Ordering::SeqCst);
+        meter.reconcile_unsynced().await;
+        assert_eq!(store.unsynced_compute_spend_micro_usd().await.unwrap(), 0);
+        let debits = delegated.debits.lock().unwrap();
+        assert!(debits.len() >= 2);
+        assert!(
+            debits
+                .iter()
+                .all(|debit| debit.idempotency_key == first_key)
+        );
+        assert!(debits.iter().all(|debit| debit.duration_seconds == 90));
+    }
+
+    #[tokio::test]
+    async fn disconnect_settles_the_final_slice_and_closes_the_session() {
+        let (_dir, store, state, delegated) = fixture().await;
+        let space_id = delegated.space_id;
+        let meter: Arc<dyn DelegatedModels> = delegated.clone();
+        let meter = ComputeMeter::new_with_settle_interval(
+            store.clone(),
+            state,
+            Some(space_id),
+            Some(meter),
+            ComputePolicy::free(),
+            Duration::from_secs(3_600),
+        );
+        let owner = Id::new();
+        let computer = Id::new();
+        meter
+            .on_connected(computer, owner, "Default Computer".to_owned(), true)
+            .await;
+        advance(&meter, computer, 30);
+        // The slice interval has not elapsed, so only the disconnect settles.
+        assert!(meter.settle_due().await.is_empty());
+        assert_eq!(meter.on_disconnected(computer).await, None);
+        let rows = store
+            .compute_usage_records(None, Some(owner))
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].duration_seconds, 30);
+        assert_eq!(rows[0].owner_user_id, owner);
+        assert_eq!(rows[0].cost_micro_usd, 500);
+        assert!(meter.awake_since(computer).is_none());
+        assert!(meter.on_disconnected(computer).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn admission_uses_merged_member_spend_and_owner_privacy() {
+        let (_dir, store, state, delegated) = fixture().await;
+        let space_id = delegated.space_id;
+        let meter: Arc<dyn DelegatedModels> = delegated.clone();
+        let meter = ComputeMeter::new(
+            store.clone(),
+            state,
+            Some(space_id),
+            Some(meter),
+            ComputePolicy::free(),
+        );
+        let owner = Id::new();
+        let other = Id::new();
+        let computer = Id::new();
+        store
+            .set_quota_policy(&StoredQuotaPolicy {
+                default_monthly_limit_micro_usd: Some(1_500),
+                ..StoredQuotaPolicy::default()
+            })
+            .await
+            .unwrap();
+        let now = Timestamp::now();
+        store
+            .record_compute_usage(ComputeUsageRecordRow {
+                id: Id::new(),
+                idempotency_key: "compute:space:test:0".to_owned(),
+                created_at: now.as_microseconds(),
+                month_key: now.utc_month_key(),
+                day_key: now.date(),
+                owner_user_id: owner,
+                computer_id: computer,
+                computer_name: "Default Computer".to_owned(),
+                is_default: true,
+                session_id: "session".to_owned(),
+                slice_index: 0,
+                duration_seconds: 90,
+                billing_scope: ComputeBillingScope::Space,
+                rate_micro_usd_per_hour: 60_000,
+                cost_micro_usd: 1_500,
+                deployment_synced: true,
+            })
+            .await
+            .unwrap();
+
+        let recipient = meter
+            .check_allowed(computer, owner, other)
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            recipient,
+            ComputeRefusal::OwnerLimitExceeded {
+                for_owner: false,
+                ..
+            }
+        ));
+        assert!(recipient.message().contains("ask the Computer's owner"));
+        let own = meter
+            .check_allowed(computer, owner, owner)
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            own,
+            ComputeRefusal::OwnerLimitExceeded {
+                for_owner: true,
+                ..
+            }
+        ));
+        assert!(own.message().contains("$0.0015"));
+    }
+}

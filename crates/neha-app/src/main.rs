@@ -10,14 +10,30 @@
 /// commands and arguments the line grows.
 const COMMAND_STACK_BYTES: usize = 8 * 1024 * 1024;
 
+/// The exit status of a command the Space refused.
+///
+/// Every other error keeps the usual status 1, so a script can tell the
+/// Space's own answer from a broken connection or a malformed command.
+const SPACE_REFUSED: i32 = 2;
+
 fn main() -> anyhow::Result<()> {
     let command = std::thread::Builder::new()
         .name("main".to_owned())
         .stack_size(COMMAND_STACK_BYTES)
         .spawn(neha_app::cli::run)?;
-    match command.join() {
+    let result = match command.join() {
         Ok(result) => result,
         // A panic keeps its usual exit status and message.
         Err(panic) => std::panic::resume_unwind(panic),
+    };
+    match result {
+        Ok(()) => Ok(()),
+        Err(error) => {
+            if let Some(refusal) = error.downcast_ref::<neha_app::client::SpaceRefusal>() {
+                eprintln!("Error: {refusal}");
+                std::process::exit(SPACE_REFUSED);
+            }
+            Err(error)
+        }
     }
 }

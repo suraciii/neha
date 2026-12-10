@@ -1982,6 +1982,8 @@ fn screen_tools_need_a_worker_and_a_model_that_reads_images() {
         permissions: vec![],
         asleep: false,
         starting: false,
+        awake_since: None,
+        draining_reason: None,
         supports_grants: false,
         supports_full_access: false,
         supports_cwd: false,

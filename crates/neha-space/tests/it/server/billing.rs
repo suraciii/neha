@@ -255,6 +255,7 @@ async fn personal_provider_is_isolated_private_only_and_bypasses_space_quotas() 
         CommandCall::UsageSummary(UsageSummaryRequest {
             scope: UsageQueryScope::Me,
             period: UsagePeriod::Month,
+            kind: neha::usage::UsageKindFilter::All,
             bot: None,
         }),
     )
@@ -270,6 +271,7 @@ async fn personal_provider_is_isolated_private_only_and_bypasses_space_quotas() 
         CommandCall::UsageSummary(UsageSummaryRequest {
             scope: UsageQueryScope::Space,
             period: UsagePeriod::Month,
+            kind: neha::usage::UsageKindFilter::All,
             bot: None,
         }),
     )
@@ -457,6 +459,7 @@ async fn member_monthly_quota_enforces_mid_run_roles_and_utc_month_rollover() {
             CommandCall::UsageSummary(UsageSummaryRequest {
                 scope: UsageQueryScope::Space,
                 period: UsagePeriod::Month,
+                kind: neha::usage::UsageKindFilter::All,
                 bot: None,
             }),
         )
@@ -535,6 +538,7 @@ async fn member_monthly_quota_enforces_mid_run_roles_and_utc_month_rollover() {
         CommandCall::UsageSummary(UsageSummaryRequest {
             scope: UsageQueryScope::Space,
             period: UsagePeriod::Month,
+            kind: neha::usage::UsageKindFilter::All,
             bot: None,
         }),
     )
@@ -553,6 +557,7 @@ async fn member_monthly_quota_enforces_mid_run_roles_and_utc_month_rollover() {
             CommandCall::UsageSummary(UsageSummaryRequest {
                 scope: UsageQueryScope::Space,
                 period: UsagePeriod::Month,
+                kind: neha::usage::UsageKindFilter::All,
                 bot: Some(member_bot_id),
             }),
         )
@@ -596,6 +601,7 @@ async fn member_monthly_quota_enforces_mid_run_roles_and_utc_month_rollover() {
         CommandCall::UsageSummary(UsageSummaryRequest {
             scope: UsageQueryScope::Space,
             period: UsagePeriod::Month,
+            kind: neha::usage::UsageKindFilter::All,
             bot: None,
         }),
     )
@@ -615,6 +621,7 @@ async fn member_monthly_quota_enforces_mid_run_roles_and_utc_month_rollover() {
             CommandCall::UsageSummary(UsageSummaryRequest {
                 scope: UsageQueryScope::Space,
                 period: UsagePeriod::Month,
+                kind: neha::usage::UsageKindFilter::All,
                 bot: Some(member_bot_id),
             }),
         )
@@ -629,6 +636,7 @@ async fn member_monthly_quota_enforces_mid_run_roles_and_utc_month_rollover() {
         CommandCall::UsageSummary(UsageSummaryRequest {
             scope: UsageQueryScope::Space,
             period: UsagePeriod::Month,
+            kind: neha::usage::UsageKindFilter::All,
             bot: Some(member_bot_id),
         }),
     )

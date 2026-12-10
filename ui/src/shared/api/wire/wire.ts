@@ -131,6 +131,7 @@ import type {
 } from "@/generated/surface";
 import type {
   BotUsageRow,
+  ComputerUsageRow,
   DailyUsagePoint,
   MemberQuotaMode,
   MemberQuotaStatus,
@@ -149,6 +150,7 @@ import type {
   UnpricedModelHint,
   Usage,
   UsageCallKind,
+  UsageKindFilter,
   UsagePeriod,
   UsageQueryScope,
   UsageSummaryRequest,
@@ -177,6 +179,7 @@ export type {
   ClientFrame,
   CommandCall,
   ComputerSharing,
+  ComputerUsageRow,
   ComputerView as Computer,
   DailyUsagePoint,
   ErrorCode,
@@ -270,6 +273,7 @@ export type {
   UnpricedModelHint,
   Usage,
   UsageCallKind,
+  UsageKindFilter,
   UsagePeriod,
   UsageQueryScope,
   UsageSummaryRequest,
@@ -577,6 +581,32 @@ export const isGroup = (conversation: Conversation): conversation is Group =>
 // it. Only a Hosted Computer's screen is available to this client.
 export function computerOffersScreen(computer: ComputerView | null | undefined): boolean {
   return computer?.kind === "hosted" && computer.screen === true;
+}
+
+// The answer to `computer_capabilities`. The Compute fields are absent from an
+// older Space that predates Hosted Compute billing.
+export interface ComputerCapability {
+  desktops: boolean;
+  limit: number;
+  used: number;
+  space_limit: number;
+  space_used: number;
+  always_on: boolean;
+  /** Whether this Space runs worker-backed Hosted Computers, so Compute applies. */
+  compute_supported?: boolean;
+  /** The effective Hosted Compute rate in micro-USD per hour; `0` is Free. */
+  compute_rate_micro_usd_per_hour?: number;
+  /** Whether the Operator paused Hosted Computers deployment-wide. */
+  compute_paused?: boolean;
+}
+
+// A Space that runs worker-backed Hosted Computers meters their running time.
+// The answer may omit `compute_supported` while a Space predates the field, so
+// the long-standing worker capability remains the fallback.
+export function computerComputeSupported(
+  capability: ComputerCapability | null | undefined,
+): boolean {
+  return capability?.compute_supported === true || capability?.desktops === true;
 }
 
 // A Group Approval is complete only for its Acting User. Every other member

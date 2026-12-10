@@ -174,6 +174,7 @@ impl TestSpace {
             management_held: false,
             workers: false,
             worker: None,
+            compute_meter: None,
             mcp_tools: &self.mcp_tools,
             runs: &self.runs,
             run_wake: None,

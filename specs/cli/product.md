@@ -288,13 +288,17 @@ On the Space's own machine it finds the startup ticket under Neha's configuratio
 
 `--ticket-file` names another file. `neha computer run` starts the machine again after a stop.
 
-`neha computer list` shows the Computers the User owns, Local and Hosted. `neha computer reset <computer>` clears a Hosted Computer's Workspace: every Bot's directory and every file inside it are deleted, and the Workspace root stays.
+`neha computer list` shows the Computers the User owns, Local and Hosted, including the Default Computer of a worker-backed Space. Its line marks the Default Computer with `[default]`, shows `asleep`, `starting`, or `awake` with the awake time, and shows the rate when it is above zero.
+
+`neha computer reset <computer>` clears a Hosted Computer's Workspace: every Bot's directory and every file inside it are deleted, and the Workspace root stays.
 
 Only the Computer's owner resets it, and only a Hosted Computer is reset. A Computer with a Bot whose run is queued, running, or waiting refuses a reset until that run ends, and a second reset of an empty Workspace succeeds.
 
 `neha computer revoke <computer>` withdraws a Local Computer's credential and disconnects its Computer process. Only the Computer's owner revokes it, and a Hosted Computer is withdrawn by its Worker instead. The record stays listed offline, and pairing the machine again creates a new Computer.
 
 `neha computer create` makes a Hosted Computer. `--name` names it, and `--shared` or `--exclusive` chooses who MAY use it; exclusive is the default. `neha computer update <computer> --shared` makes an exclusive Computer shared; `--exclusive` is refused while more than one Bot uses it.
+
+`neha computer wake <computer>` wakes a worker-backed Hosted Computer, and `neha computer stop <computer>` stops one. Both work on the Default Computer, and a Space refusal prints the reason on standard error and exits with status 2; another failure exits with status 1.
 
 `neha bot create --computer` takes one of these:
 
@@ -790,9 +794,9 @@ Migration MUST tighten an existing `secrets/master.key` to owner-only permission
 
 The command MUST skip transitional `space_snapshots`, ephemeral `space_leases`, and the 7 retired Space-local identity tables (`tokens`, `sessions`, `device_logins`, `invitations`, `invitation_notices`, `authenticators`, `passkeys`); replay rebuilds projections, runtime startup creates ownership state, and retired Space identity tables are not copied. Except for the FTS names below, it MUST reject an unknown source table instead of skipping it.
 
-The command MUST accept a Space source at schema 38 or 39. A schema 37 or older source MUST be refused.
+The command MUST accept a Space source at schema 38, 39, or 40. A schema 37 or older source MUST be refused.
 
-A schema 38 or 39 source MUST copy `space_entities`, the 13 core projection tables, `proj_file_scopes`, `proj_message_cursors`, and the schema 38 auxiliary/billing tables when present and certified. An early schema 38 source that predates either additive projection MAY omit it; the target MUST rebuild every projection table from the copied events.
+A schema 38, 39, or 40 source MUST copy `space_entities`, the 13 core projection tables, `proj_file_scopes`, `proj_message_cursors`, and the schema 38 and schema 40 auxiliary/billing tables when present and certified. An early schema 38 source that predates either additive projection MAY omit it; the target MUST rebuild every projection table from the copied events.
 
 The command MUST verify sorted SHA-256 checksums for `space_entities` and every projection table before commit, including `proj_file_scopes` and `proj_message_cursors`. A rebuilt projection MUST be checked against the source's replayed projection.
 
@@ -806,9 +810,13 @@ The command MUST report source and target row counts for every migrated table, e
 
 ## Usage and quotas
 
-`neha usage me [--period today|7d|month|30d|all] [--json]` prints the signed-in User's cost, cache savings, token counts, Run count, monthly Space quota status, and Model and Bot breakdowns.
+`neha usage me [--period today|7d|month|30d|all] [--kind all|model|compute] [--json]` prints the signed-in User's total cost, cache savings, tokens, Run count, and Hosted Compute runtime and sessions. The status line gives the merged monthly limit, the total splits Models and Computers, and the breakdowns cover Model, Bot, call kind, and Computer.
 
-`neha usage space [--period today|7d|month|30d|all] [--json]` prints Space-provided spend, Deployment credit status, unpriced Space Model warnings, and Member and Model breakdowns. Only an Admin MAY run it.
+`neha usage space [--period today|7d|month|30d|all] [--kind all|model|compute] [--json]` prints Space spend split into Deployment Models, Space Models, and Hosted Computers. It also gives the Deployment credit status, unpriced Space Model warnings, and Member and Computer breakdowns, and only an Admin MAY run it.
+
+`--kind compute` reports Hosted Compute alone, `--kind model` reports Model usage alone, and the default `all` reports both.
+
+The figures come from [Billing](../billing/product.md)'s ledgers and limits.
 
 `neha quota show [--json]` prints the Space's monthly Member quota policy and usage for Admins, or the caller's own monthly quota status for Members.
 
@@ -832,7 +840,9 @@ On a multi-Space Deployment, `neha operator invite [--quota N]` makes an Account
 
 `neha operator credit list|show|grant|revoke|suspend|resume|default-initial|pause|unpause` manages per-Space dollar credit balances, audit notes, one-time Account initial credit, and the global hosted-Model pause switch.
 
-`neha operator usage [--space <space>] [--period today|7d|month|30d|all] [--json]` prints Deployment hosted spend and total committed remaining exposure. Only an Operator MAY run these commands.
+`neha operator compute show` prints the hourly rate, the pause state, and the Deployment's Hosted Compute spend and runtime. `neha operator compute price --per-hour <usd>` sets the rate, where `0` is Free; `neha operator compute pause|unpause` toggles the deployment-wide switch.
+
+`neha operator usage [--space <space>] [--period today|7d|month|30d|all] [--kind all|model|compute] [--json]` prints Deployment hosted spend split into Models and Computers. It also reports total committed remaining exposure, and only an Operator MAY run these commands.
 
 ## Gaps
 

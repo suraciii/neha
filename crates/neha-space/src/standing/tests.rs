@@ -693,6 +693,8 @@ async fn offline_replacement_reuses_the_occupied_concurrency_slot() {
                 permissions: vec![],
                 asleep: false,
                 starting: false,
+                awake_since: None,
+                draining_reason: None,
                 supports_grants: true,
                 supports_full_access: true,
                 supports_cwd: true,

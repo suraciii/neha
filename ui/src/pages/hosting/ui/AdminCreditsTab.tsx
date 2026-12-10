@@ -3,6 +3,8 @@
 import { createEffect, createSignal, For, Show } from "solid-js";
 import { t } from "@/shared/i18n";
 import {
+  formatComputeDuration,
+  formatHourlyRate,
   formatMicroUsd,
   formatSignedMicroUsd,
   microUsdToInput,
@@ -34,6 +36,8 @@ function creditGrantKindLabel(kind: string): string {
 export default function AdminCreditsTab(props: AdminCreditsTabProps) {
   const [initialInput, setInitialInput] = createSignal("");
   const [initialError, setInitialError] = createSignal<string | null>(null);
+  const [computeInput, setComputeInput] = createSignal("");
+  const [computeError, setComputeError] = createSignal<string | null>(null);
   const [amounts, setAmounts] = createSignal<Record<string, string>>({});
   const [notes, setNotes] = createSignal<Record<string, string>>({});
   const [rowError, setRowError] = createSignal<Record<string, string | null>>({});
@@ -42,6 +46,13 @@ export default function AdminCreditsTab(props: AdminCreditsTabProps) {
     () => props.billing.creditsOverview()?.config.default_initial_credit_micro_usd,
     (value) => {
       if (value !== undefined) setInitialInput(microUsdToInput(value));
+    },
+  );
+
+  createEffect(
+    () => props.billing.creditsOverview()?.config.hosted_compute_rate_micro_usd_per_hour,
+    (value) => {
+      if (value !== undefined) setComputeInput(microUsdToInput(value));
     },
   );
 
@@ -54,6 +65,17 @@ export default function AdminCreditsTab(props: AdminCreditsTabProps) {
       return;
     }
     await props.billing.saveInitialCredit(parsed);
+  }
+
+  async function saveComputeRate(event: SubmitEvent) {
+    event.preventDefault();
+    setComputeError(null);
+    const parsed = parseUsdInputToMicroUsd(computeInput());
+    if (parsed === null || parsed > 1_000_000_000) {
+      setComputeError(t("host.admin.compute.invalidRate"));
+      return;
+    }
+    await props.billing.saveHostedComputeRate(parsed);
   }
 
   async function submitAdjustment(spaceId: string, kind: "grant" | "revoke") {
@@ -74,6 +96,15 @@ export default function AdminCreditsTab(props: AdminCreditsTabProps) {
   }
 
   const overview = () => props.billing.creditsOverview();
+  const computeSupported = () => overview()?.compute_supported === true;
+  const computeRate = () => overview()?.config.hosted_compute_rate_micro_usd_per_hour ?? 0;
+  const computePaused = () => overview()?.config.hosted_compute_paused === true;
+  const computeSplitShown = () =>
+    computeSupported() ||
+    (overview()?.total_compute_spent_micro_usd ?? 0) > 0 ||
+    (overview()?.total_compute_seconds ?? 0) > 0;
+  const currentRateLabel = () =>
+    computeRate() > 0 ? formatHourlyRate(computeRate()) : t("host.admin.compute.free");
 
   return (
     <div
@@ -101,6 +132,21 @@ export default function AdminCreditsTab(props: AdminCreditsTabProps) {
                   <strong class="host__kpi-value mono">
                     {formatMicroUsd(data().total_spent_micro_usd)}
                   </strong>
+                  <Show when={computeSplitShown()}>
+                    <span class="host__kpi-sub">
+                      {t("host.admin.credits.split", {
+                        models: formatMicroUsd(
+                          Math.max(
+                            0,
+                            data().total_spent_micro_usd -
+                              (data().total_compute_spent_micro_usd ?? 0),
+                          ),
+                        ),
+                        computers: formatMicroUsd(data().total_compute_spent_micro_usd ?? 0),
+                        runtime: formatComputeDuration(data().total_compute_seconds ?? 0),
+                      })}
+                    </span>
+                  </Show>
                 </div>
                 <div class="host__kpi">
                   <span class="host__kpi-label">{t("host.admin.credits.activeExposure")}</span>
@@ -116,36 +162,113 @@ export default function AdminCreditsTab(props: AdminCreditsTabProps) {
                 </div>
               </div>
 
-              <form
-                class="host__card host__initial-credit"
-                onSubmit={(event) => void saveInitial(event)}
-              >
-                <div class="host__initial-credit-row">
-                  <label class="field">
-                    <span class="field__label">{t("host.admin.credits.initialCredit")}</span>
-                    <input
-                      class="input mono"
-                      type="text"
-                      name="default_initial_credit_usd"
-                      inputmode="decimal"
-                      value={initialInput()}
-                      disabled={props.busy}
-                      onInput={(event) => setInitialInput(event.currentTarget.value)}
-                    />
-                  </label>
-                  <button class="btn btn--primary" type="submit" disabled={props.busy}>
-                    {t("host.admin.credits.saveInitial")}
-                  </button>
-                </div>
-                <p class="host__muted">{t("host.admin.credits.initialCreditHint")}</p>
-                <Show when={initialError()}>
-                  {(message) => (
-                    <p class="field__error" role="alert">
-                      {message()}
+              <div class="host__policy-grid">
+                <form
+                  class="host__card host__initial-credit"
+                  onSubmit={(event) => void saveInitial(event)}
+                >
+                  <div class="host__initial-credit-row">
+                    <label class="field">
+                      <span class="field__label">{t("host.admin.credits.initialCredit")}</span>
+                      <input
+                        class="input mono"
+                        type="text"
+                        name="default_initial_credit_usd"
+                        inputmode="decimal"
+                        value={initialInput()}
+                        disabled={props.busy}
+                        onInput={(event) => setInitialInput(event.currentTarget.value)}
+                      />
+                    </label>
+                    <button class="btn btn--primary" type="submit" disabled={props.busy}>
+                      {t("host.admin.credits.saveInitial")}
+                    </button>
+                  </div>
+                  <p class="host__muted">{t("host.admin.credits.initialCreditHint")}</p>
+                  <Show when={initialError()}>
+                    {(message) => (
+                      <p class="field__error" role="alert">
+                        {message()}
+                      </p>
+                    )}
+                  </Show>
+                </form>
+
+                {/* Hosted Compute pricing needs the multi-Space Control Plane
+                    policy; a single-Space deployment runs host-wide config. */}
+                <Show when={data().compute_supported}>
+                  <form
+                    class="host__card host__compute"
+                    onSubmit={(event) => void saveComputeRate(event)}
+                  >
+                    <h3 class="host__compute-title">{t("host.admin.compute.title")}</h3>
+                    <div class="host__compute-row">
+                      <label class="field">
+                        <span class="field__label">{t("host.admin.compute.rate")}</span>
+                        <input
+                          class="input mono"
+                          type="text"
+                          name="hosted_compute_rate_usd"
+                          inputmode="decimal"
+                          value={computeInput()}
+                          disabled={props.busy}
+                          onInput={(event) => setComputeInput(event.currentTarget.value)}
+                        />
+                      </label>
+                      <button class="btn btn--primary" type="submit" disabled={props.busy}>
+                        {t("common.save")}
+                      </button>
+                    </div>
+                    <p class="host__muted">{t("host.admin.compute.hint")}</p>
+                    <Show when={computeError()}>
+                      {(message) => (
+                        <p class="field__error" role="alert">
+                          {message()}
+                        </p>
+                      )}
+                    </Show>
+                    <p class="host__muted">
+                      {t("host.admin.compute.current", { rate: currentRateLabel() })}
                     </p>
-                  )}
+                    <div class="host__billing-status">
+                      <span
+                        class={`host__status ${
+                          computePaused() ? "host__status--disabled" : "host__status--active"
+                        }`}
+                      >
+                        {t(
+                          computePaused()
+                            ? "host.admin.compute.paused"
+                            : "host.admin.compute.active",
+                        )}
+                      </span>
+                      <InlineConfirm
+                        armed={props.billing.armedComputePause()}
+                        label={t(
+                          computePaused()
+                            ? "host.admin.compute.resume"
+                            : "host.admin.compute.pause",
+                        )}
+                        confirmLabel={t(
+                          computePaused()
+                            ? "host.admin.compute.resume_armed"
+                            : "host.admin.compute.pause_armed",
+                        )}
+                        hint={t(
+                          computePaused()
+                            ? "host.admin.compute.resume_hint"
+                            : "host.admin.compute.pause_hint",
+                        )}
+                        tone={computePaused() ? "neutral" : "danger"}
+                        disabled={props.busy}
+                        onArm={() => void props.billing.toggleHostedComputePaused()}
+                        onCancel={() => props.billing.setArmedComputePause(false)}
+                        onConfirm={() => props.billing.toggleHostedComputePaused()}
+                      />
+                    </div>
+                  </form>
                 </Show>
-              </form>
+              </div>
 
               <Show
                 when={data().spaces.length > 0}
@@ -186,8 +309,34 @@ export default function AdminCreditsTab(props: AdminCreditsTabProps) {
                                 <td data-label={t("host.admin.credits.col.granted")} class="mono">
                                   {formatMicroUsd(row.granted_micro_usd)}
                                 </td>
-                                <td data-label={t("host.admin.credits.col.spent")} class="mono">
-                                  {formatMicroUsd(row.spent_micro_usd)}
+                                <td data-label={t("host.admin.credits.col.spent")}>
+                                  <div class="host__billing-split">
+                                    <span class="mono">{formatMicroUsd(row.spent_micro_usd)}</span>
+                                    <Show
+                                      when={
+                                        (row.compute_spent_micro_usd ?? 0) > 0 ||
+                                        (row.compute_seconds ?? 0) > 0
+                                      }
+                                    >
+                                      <span class="host__muted host__split">
+                                        {t("host.admin.credits.models", {
+                                          amount: formatMicroUsd(
+                                            Math.max(
+                                              0,
+                                              row.spent_micro_usd -
+                                                (row.compute_spent_micro_usd ?? 0),
+                                            ),
+                                          ),
+                                        })}
+                                      </span>
+                                      <span class="host__muted host__split">
+                                        {t("host.admin.credits.computers", {
+                                          amount: formatMicroUsd(row.compute_spent_micro_usd ?? 0),
+                                          runtime: formatComputeDuration(row.compute_seconds ?? 0),
+                                        })}
+                                      </span>
+                                    </Show>
+                                  </div>
                                 </td>
                                 <td data-label={t("host.admin.credits.col.remaining")} class="mono">
                                   {formatMicroUsd(row.remaining_micro_usd)}

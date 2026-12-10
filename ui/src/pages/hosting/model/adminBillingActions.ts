@@ -35,6 +35,7 @@ export function createAdminBillingActions(deps: AdminBillingDeps) {
   const [loadingModels, setLoadingModels] = createSignal(false);
   const [loadingCredits, setLoadingCredits] = createSignal(false);
   const [armedGlobalPause, setArmedGlobalPause] = createSignal(false);
+  const [armedComputePause, setArmedComputePause] = createSignal(false);
   const [armedRemoveProvider, setArmedRemoveProvider] = createSignal<string | null>(null);
   const [armedSuspendCredit, setArmedSuspendCredit] = createSignal<string | null>(null);
 
@@ -136,6 +137,45 @@ export function createAdminBillingActions(deps: AdminBillingDeps) {
     return saved;
   }
 
+  async function saveHostedComputeRate(microUsdPerHour: number): Promise<boolean> {
+    if (deps.busy()) return false;
+    let saved = false;
+    await deps.withBusy(async () => {
+      const answer = await call<{ config: HostDeploymentConfig }>(
+        "PATCH",
+        "/api/host/admin/billing/config",
+        { hosted_compute_rate_micro_usd_per_hour: microUsdPerHour },
+      );
+      setDeploymentConfig(answer.config);
+      setCreditsOverview((current) => (current ? { ...current, config: answer.config } : current));
+      deps.setNotice(t("host.admin.compute.saved"));
+      saved = true;
+    });
+    return saved;
+  }
+
+  // The first press arms the switch; the second writes it, so a live pause
+  // cannot happen on a stray click.
+  async function toggleHostedComputePaused(): Promise<void> {
+    if (deps.busy()) return;
+    if (!armedComputePause()) {
+      setArmedComputePause(true);
+      return;
+    }
+    const paused = !(creditsOverview()?.config.hosted_compute_paused ?? false);
+    await deps.withBusy(async () => {
+      const answer = await call<{ config: HostDeploymentConfig }>(
+        "PATCH",
+        "/api/host/admin/billing/config",
+        { hosted_compute_paused: paused },
+      );
+      setArmedComputePause(false);
+      setDeploymentConfig(answer.config);
+      setCreditsOverview((current) => (current ? { ...current, config: answer.config } : current));
+      deps.setNotice(t(paused ? "host.admin.compute.paused" : "host.admin.compute.active"));
+    });
+  }
+
   async function addProvider(input: AdminAddProviderInput): Promise<boolean> {
     if (deps.busy()) return false;
     let added = false;
@@ -227,6 +267,7 @@ export function createAdminBillingActions(deps: AdminBillingDeps) {
 
   function disarmBilling() {
     setArmedGlobalPause(false);
+    setArmedComputePause(false);
     setArmedRemoveProvider(null);
     setArmedSuspendCredit(null);
   }
@@ -254,6 +295,8 @@ export function createAdminBillingActions(deps: AdminBillingDeps) {
     loadingCredits,
     armedGlobalPause,
     setArmedGlobalPause,
+    armedComputePause,
+    setArmedComputePause,
     armedRemoveProvider,
     setArmedRemoveProvider,
     armedSuspendCredit,
@@ -263,6 +306,8 @@ export function createAdminBillingActions(deps: AdminBillingDeps) {
     toggleLedger,
     toggleGlobalPause,
     saveInitialCredit,
+    saveHostedComputeRate,
+    toggleHostedComputePaused,
     addProvider,
     removeProvider,
     updateModel,

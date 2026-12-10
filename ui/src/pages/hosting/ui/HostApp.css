@@ -864,6 +864,53 @@
     font-variant-numeric: tabular-nums;
   }
 
+  .host__kpi-sub {
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Deployment policy cards sit side by side on a wide Host page and stack
+     when the operator's window narrows. */
+  .host__policy-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+    gap: var(--sp-3);
+    align-items: start;
+  }
+
+  .host__compute {
+    gap: var(--sp-2);
+  }
+
+  .host__compute-title {
+    margin: 0;
+    font-size: var(--text-md);
+    font-weight: 600;
+  }
+
+  .host__compute-row {
+    display: flex;
+    align-items: flex-end;
+    flex-wrap: wrap;
+    gap: var(--sp-3);
+  }
+
+  .host__compute-row .field {
+    flex: 1 1 160px;
+    min-width: 0;
+  }
+
+  .host__billing-split {
+    display: grid;
+    gap: 2px;
+  }
+
+  .host__split {
+    font-size: var(--text-sm);
+    white-space: normal;
+  }
+
   .host__initial-credit {
     gap: var(--sp-2);
   }

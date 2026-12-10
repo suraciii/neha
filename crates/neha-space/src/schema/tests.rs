@@ -1,6 +1,6 @@
 use super::{
     RETIRED_V39_TABLES, SCHEMA_VERSION, SchemaError, V37_TABLES, V38_PROJECTION_TABLES, V38_TABLES,
-    VERSION_EIGHT_STATEMENTS, VERSION_ELEVEN_STATEMENTS, VERSION_FIFTEEN_STATEMENTS,
+    V40_TABLES, VERSION_EIGHT_STATEMENTS, VERSION_ELEVEN_STATEMENTS, VERSION_FIFTEEN_STATEMENTS,
     VERSION_FIVE_STATEMENTS, VERSION_FOUR_STATEMENTS, VERSION_FOURTEEN_STATEMENTS,
     VERSION_NINE_STATEMENTS, VERSION_ONE_STATEMENTS, VERSION_SEVEN_STATEMENTS,
     VERSION_SEVENTEEN_STATEMENTS, VERSION_SIX_STATEMENTS, VERSION_SIXTEEN_STATEMENTS,
@@ -341,6 +341,184 @@ async fn the_unsynced_deployment_usage_index_is_fresh_upgraded_and_used_by_plann
     assert!(
         sum_plan_text.contains("usage_records_unsynced_deployment"),
         "sum query must use usage_records_unsynced_deployment: {sum_plan_text}"
+    );
+}
+
+#[tokio::test]
+async fn upgrades_a_version_thirty_nine_database_with_the_compute_usage_ledger() {
+    let mut connection = connection().await;
+    migrate(&mut connection).await.unwrap();
+    sqlx::query(
+        "INSERT INTO usage_records \
+         (id, idempotency_key, created_at, month_key, day_key, acting_user_id, \
+          call_kind, provider_scope, provider_id, provider_name, model_name, \
+          uncached_input, cache_read, cache_write, output, reasoning, \
+          cost_micro_usd, cache_savings_micro_usd, pricing_status) \
+         VALUES ('model-1', 'model-key', 1_000, '2026-12', '2026-12-09', 'u1', 'run', \
+                 'deployment', 'p1', 'Provider', 'm1', 1, 0, 0, 1, 0, 250, 0, 'priced')",
+    )
+    .execute(&mut connection)
+    .await
+    .unwrap();
+    // Return the database to the pre-compute schema 39 shape.
+    for statement in [
+        "DROP INDEX compute_usage_unsynced_deployment",
+        "DROP INDEX compute_usage_created",
+        "DROP INDEX compute_usage_owner_created",
+        "DROP INDEX compute_usage_month_owner",
+        "DROP INDEX compute_usage_idempotency",
+        "DROP TABLE compute_usage_records",
+        "PRAGMA user_version = 39",
+        "UPDATE meta SET value = '39' WHERE key = 'min_reader_version'",
+    ] {
+        sqlx::query(statement)
+            .execute(&mut connection)
+            .await
+            .unwrap();
+    }
+    for table in V40_TABLES {
+        assert!(
+            !table_exists(&mut connection, table).await,
+            "the schema 39 fixture still has {table}"
+        );
+    }
+
+    migrate(&mut connection).await.unwrap();
+
+    assert_eq!(user_version(&mut connection).await, SCHEMA_VERSION);
+    assert_eq!(
+        min_reader_version(&mut connection).await,
+        SCHEMA_VERSION,
+        "crossing the v39 boundary advances the reader gate"
+    );
+    for table in V40_TABLES {
+        assert!(table_exists(&mut connection, table).await, "no {table}");
+        let unsupported: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM pragma_table_info(?) \
+             WHERE upper(type) NOT IN ('TEXT', 'BIGINT', 'INTEGER')",
+        )
+        .bind(table)
+        .fetch_one(&mut connection)
+        .await
+        .unwrap();
+        assert_eq!(unsupported, 0, "{table} has a non-portable column type");
+    }
+    let indexes: Vec<String> = sqlx::query_scalar(
+        "SELECT name FROM sqlite_master \
+         WHERE type = 'index' AND tbl_name = 'compute_usage_records' AND sql IS NOT NULL \
+         ORDER BY name",
+    )
+    .fetch_all(&mut connection)
+    .await
+    .unwrap();
+    assert_eq!(
+        indexes,
+        [
+            "compute_usage_created",
+            "compute_usage_idempotency",
+            "compute_usage_month_owner",
+            "compute_usage_owner_created",
+            "compute_usage_unsynced_deployment",
+        ]
+    );
+    let definition: String = sqlx::query_scalar(
+        "SELECT sql FROM sqlite_master \
+         WHERE type = 'index' AND name = 'compute_usage_unsynced_deployment'",
+    )
+    .fetch_one(&mut connection)
+    .await
+    .unwrap();
+    assert!(
+        definition
+            .to_ascii_uppercase()
+            .contains("WHERE BILLING_SCOPE = 'DEPLOYMENT' AND DEPLOYMENT_SYNCED = 0"),
+        "{definition}"
+    );
+    let model_rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM usage_records")
+        .fetch_one(&mut connection)
+        .await
+        .unwrap();
+    assert_eq!(
+        model_rows, 1,
+        "the additive upgrade keeps Model billing rows"
+    );
+
+    // New ledger rows keep their documented defaults, and one idempotency key
+    // can only ever name one slice.
+    sqlx::query(
+        "INSERT INTO compute_usage_records \
+         (id, idempotency_key, created_at, month_key, day_key, owner_user_id, \
+          computer_id, computer_name, session_id, slice_index, duration_seconds, \
+          billing_scope, rate_micro_usd_per_hour, cost_micro_usd) \
+         VALUES ('compute-manual', 'compute:space:session:0', 2_000, '2026-12', '2026-12-09', \
+                 'u1', 'pc1', 'PC', 'session', 0, 60, 'deployment', 60_000, 1_000)",
+    )
+    .execute(&mut connection)
+    .await
+    .unwrap();
+    let defaults: (i64, i64) = sqlx::query_as(
+        "SELECT is_default, deployment_synced FROM compute_usage_records \
+         WHERE id = 'compute-manual'",
+    )
+    .fetch_one(&mut connection)
+    .await
+    .unwrap();
+    assert_eq!(defaults, (0, 1));
+    let duplicate = sqlx::query(
+        "INSERT INTO compute_usage_records \
+         (id, idempotency_key, created_at, month_key, day_key, owner_user_id, \
+          computer_id, computer_name, session_id, slice_index, duration_seconds, \
+          billing_scope, rate_micro_usd_per_hour, cost_micro_usd) \
+         VALUES ('compute-2', 'compute:space:session:0', 2_001, '2026-12', '2026-12-09', \
+                 'u1', 'pc1', 'PC', 'session', 0, 60, 'deployment', 60_000, 1_000)",
+    )
+    .execute(&mut connection)
+    .await;
+    assert!(duplicate.is_err(), "idempotency keys are unique");
+
+    // The partial index serves the reconciliation scan without a temp sort.
+    for index in 0..32_i64 {
+        sqlx::query(
+            "INSERT INTO compute_usage_records \
+             (id, idempotency_key, created_at, month_key, day_key, owner_user_id, \
+              computer_id, computer_name, session_id, slice_index, duration_seconds, \
+              billing_scope, rate_micro_usd_per_hour, cost_micro_usd, deployment_synced) \
+             VALUES (?, ?, ?, '2026-12', '2026-12-09', 'u1', 'pc1', 'PC', 'session', \
+                     1, 60, 'deployment', 60_000, 1_000, ?)",
+        )
+        .bind(format!("compute-{index}"))
+        .bind(format!("compute:space:session:{}", index + 1))
+        .bind(3_000 + index)
+        .bind(i64::from(index > 0))
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    }
+    sqlx::query("ANALYZE compute_usage_records")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    let plan: Vec<String> = sqlx::query(
+        "EXPLAIN QUERY PLAN \
+         SELECT id FROM compute_usage_records \
+         INDEXED BY compute_usage_unsynced_deployment \
+         WHERE billing_scope = 'deployment' AND deployment_synced = 0 \
+         ORDER BY created_at ASC",
+    )
+    .fetch_all(&mut connection)
+    .await
+    .unwrap()
+    .into_iter()
+    .map(|row| row.try_get::<String, _>("detail").unwrap())
+    .collect();
+    let plan = plan.join("\n");
+    assert!(
+        plan.contains("compute_usage_unsynced_deployment"),
+        "unsynced scan must use the partial index: {plan}"
+    );
+    assert!(
+        !plan.contains("USE TEMP B-TREE FOR ORDER BY"),
+        "unsynced scan must avoid a temp sort: {plan}"
     );
 }
 
@@ -1531,6 +1709,9 @@ async fn creates_every_table_from_an_empty_database() {
     for table in V38_TABLES {
         assert!(table_exists(&mut connection, table).await, "no {table}");
     }
+    for table in V40_TABLES {
+        assert!(table_exists(&mut connection, table).await, "no {table}");
+    }
     for table in RETIRED_V39_TABLES {
         assert!(
             !table_exists(&mut connection, table).await,
@@ -1927,7 +2108,11 @@ async fn upgrades_a_version_thirty_eight_database_and_drops_retired_identity_tab
     migrate(&mut connection).await.unwrap();
 
     assert_eq!(user_version(&mut connection).await, SCHEMA_VERSION);
-    assert_eq!(min_reader_version(&mut connection).await, SCHEMA_VERSION);
+    assert_eq!(
+        min_reader_version(&mut connection).await,
+        38,
+        "a direct N-2 upgrade keeps the existing reader gate"
+    );
     for table in RETIRED_V39_TABLES {
         assert!(
             !table_exists(&mut connection, table).await,
@@ -1974,10 +2159,10 @@ async fn upgrades_a_version_thirty_eight_database_and_drops_retired_identity_tab
             .unwrap();
     assert_eq!(computer, "comp-1");
 
-    // Re-running migration on v39 is idempotent.
+    // Re-running migration on the upgraded database is idempotent.
     migrate(&mut connection).await.unwrap();
     assert_eq!(user_version(&mut connection).await, SCHEMA_VERSION);
-    assert_eq!(min_reader_version(&mut connection).await, SCHEMA_VERSION);
+    assert_eq!(min_reader_version(&mut connection).await, 38);
 }
 
 #[tokio::test]

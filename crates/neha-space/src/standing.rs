@@ -187,6 +187,9 @@ pub(crate) struct StandingQuota<'a> {
     pub delegated_models: Option<(Id, &'a Arc<dyn crate::server::DelegatedModels>)>,
     /// Per-Space in-memory in-flight Model call reservations.
     pub reservations: &'a Arc<crate::billing::QuotaReservations>,
+    /// Hosted Compute admission for the Bot's Computer, when this Space bills
+    /// worker-backed Desktops.
+    pub compute_meter: Option<&'a Arc<crate::compute_meter::ComputeMeter>>,
 }
 
 /// The record seams Standing Work operations share.
@@ -273,18 +276,50 @@ impl<'a> StandingOps<'a> {
                 crate::standing::next_due(&data.trigger, self.expiry.clock().now(), &data.time_zone)
             }
         };
-        self.append_with_result(
-            command,
-            fingerprint,
-            vec![draft],
-            Some(json!({
-                "user": creator,
-                "work": data.work,
-                "next_due": next_due
-            })),
-        )
-        .await?;
+        // A Watcher on a billed Hosted Computer spends compute time on every
+        // check; the creating Bot should say so when it explains the Watcher.
+        let notice = self.hosted_compute_notice(bot, &data.trigger).await;
+        let mut result = json!({
+            "user": creator,
+            "work": data.work,
+            "next_due": next_due
+        });
+        if let Some(notice) = notice {
+            result["notice"] = json!(notice);
+        }
+        self.append_with_result(command, fingerprint, vec![draft], Some(result))
+            .await?;
         self.view(data.work)
+    }
+
+    /// The one-line Hosted Compute notice for a Watcher on a billed Computer.
+    ///
+    /// A Watcher's checks wake its Bot's Computer; on a worker-backed Hosted
+    /// Computer with a nonzero rate that time is billed. Local Computers and a
+    /// free policy have nothing to disclose, so they get no notice.
+    async fn hosted_compute_notice(&self, bot: Id, trigger: &StandingTrigger) -> Option<String> {
+        if !matches!(trigger, StandingTrigger::Watch(_)) || !self.links.hosted_workers() {
+            return None;
+        }
+        let hosted = {
+            let state = self.state.read().ok()?;
+            let computer = state.bots.get(&bot)?.computer;
+            state
+                .computers
+                .get(&computer)
+                .is_some_and(|view| view.kind == "hosted")
+        };
+        if !hosted {
+            return None;
+        }
+        let meter = self.quota.as_ref()?.compute_meter?;
+        if meter.policy().await.rate_micro_usd_per_hour == 0 {
+            return None;
+        }
+        Some(
+            "each Watcher check wakes the Bot's Hosted Computer and counts toward Hosted Compute usage"
+                .to_owned(),
+        )
     }
 
     /// Changes Standing Work after the entry point checked permission.
@@ -880,6 +915,40 @@ impl<'a> StandingOps<'a> {
                         Some(refusal.message()),
                     ));
                 }
+            }
+        }
+        // Hosted Compute is checked for every firing, including a Watcher's
+        // quiet check that skips the Model quota: the occurrence still wakes a
+        // billed Worker, and a paused policy or an exhausted credit must not
+        // start one. The Watcher is not paused by this skip; the next firing
+        // simply checks again.
+        if let Some(quota) = &self.quota
+            && let Some(meter) = quota.compute_meter
+        {
+            let target = {
+                let state = self
+                    .state
+                    .read()
+                    .map_err(|_| ApiError::internal("state lock"))?;
+                state
+                    .bots
+                    .get(&work.bot)
+                    .map(|bot| bot.computer)
+                    .and_then(|computer| {
+                        state
+                            .computers
+                            .get(&computer)
+                            .filter(|view| view.kind == "hosted")
+                            .map(|view| (computer, view.owner))
+                    })
+            };
+            if let Some((computer, owner)) = target
+                && let Err(refusal) = meter.check_allowed(computer, owner, work.creator).await
+            {
+                return Ok(Admission::Skip(
+                    StandingSkipReason::QuotaExceeded,
+                    Some(refusal.message()),
+                ));
             }
         }
         Ok(Admission::Ready)
@@ -2151,6 +2220,7 @@ impl SpaceServer {
                 store: &self.store,
                 delegated_models: self.plane.delegated_models(),
                 reservations: &self.plane.quota_reservations,
+                compute_meter: self.plane.compute_meter.as_ref(),
             }),
         }
     }

@@ -5,8 +5,10 @@ use clap::Subcommand;
 use neha::id::Id;
 use neha::record::ComputerSharing;
 use neha::surface::{CommandCall, ComputerCreate, ComputerUpdate};
+use neha::time::Timestamp;
+use serde_json::Value;
 
-use super::{id_of, text_of};
+use super::{escape_text, format_compute_price, format_duration, id_of, text_of};
 use crate::client;
 use crate::client::Credential;
 use crate::computer as computer_runtime;
@@ -105,6 +107,16 @@ pub(super) enum ComputerCommand {
     /// Revoke a Local Computer's credential and disconnect its daemon.
     Revoke {
         /// The Local Computer identifier.
+        computer: Id,
+    },
+    /// Wake a worker-backed Hosted Computer.
+    Wake {
+        /// The Hosted Computer identifier.
+        computer: Id,
+    },
+    /// Put an idle worker-backed Hosted Computer to sleep.
+    Stop {
+        /// The Hosted Computer identifier.
         computer: Id,
     },
     /// Give a screen back from a terminal.
@@ -284,6 +296,32 @@ pub(super) async fn run(command: ComputerCommand) -> Result<()> {
                 "Revoked Computer {id}. Its daemon stops and the record stays offline; pair it again to use it."
             );
         }
+        ComputerCommand::Wake { computer } => {
+            let credential = Credential::load()?;
+            let result =
+                client::command(&credential, CommandCall::ComputerWake { computer }).await?;
+            let view = result
+                .get("computer")
+                .context("the answer has no Computer")?;
+            println!(
+                "Woke Computer {computer} ({}): {}.",
+                escape_text(text_of(view, "name")?),
+                computer_phase(view)
+            );
+        }
+        ComputerCommand::Stop { computer } => {
+            let credential = Credential::load()?;
+            let result =
+                client::command(&credential, CommandCall::ComputerStop { computer }).await?;
+            let view = result
+                .get("computer")
+                .context("the answer has no Computer")?;
+            println!(
+                "Stopped Computer {computer} ({}): {}.",
+                escape_text(text_of(view, "name")?),
+                computer_phase(view)
+            );
+        }
         ComputerCommand::Control {
             command: ControlCommand::Release { bot },
         } => {
@@ -302,23 +340,224 @@ pub(super) async fn run(command: ComputerCommand) -> Result<()> {
         ComputerCommand::List => {
             let credential = Credential::load()?;
             let result = client::command(&credential, CommandCall::ComputerList).await?;
+            // The Space's rate and pause belong to the whole deployment, so
+            // one capabilities read describes every row and the page footer.
+            let capabilities =
+                client::command(&credential, CommandCall::ComputerCapabilities).await?;
+            let rate = compute_rate(&capabilities);
+            let now = Timestamp::now().as_microseconds();
             for computer in result.as_array().context("no Computers in the answer")? {
-                let online = if computer["online"].as_bool().unwrap_or(false) {
-                    "online"
-                } else {
-                    "offline"
-                };
-                println!(
-                    "{}  {}  {}  {}  {online}  {}",
-                    id_of(computer, "id")?,
-                    text_of(computer, "name")?,
-                    text_of(computer, "kind")?,
-                    text_of(computer, "sharing")?,
-                    text_of(computer, "workspace")?
-                );
+                println!("{}", computer_row(computer, rate, now)?);
+            }
+            if let Some(footer) = hosted_compute_footer(&capabilities) {
+                println!("{footer}");
             }
         }
     }
 
     Ok(())
+}
+
+/// Returns the rate every row shows, when this Space runs worker-backed
+/// Hosted Computers that can be priced.
+fn compute_rate(capabilities: &Value) -> Option<u64> {
+    let desktops = capabilities["desktops"].as_bool().unwrap_or(false);
+    capabilities["compute_supported"]
+        .as_bool()
+        .unwrap_or(desktops)
+        .then(|| {
+            capabilities["compute_rate_micro_usd_per_hour"]
+                .as_u64()
+                .unwrap_or(0)
+        })
+}
+
+/// Returns the footer naming what Hosted Compute costs in this Space.
+fn hosted_compute_footer(capabilities: &Value) -> Option<String> {
+    let rate = compute_rate(capabilities)?;
+    let price = format_compute_price(rate);
+    Some(
+        if capabilities["compute_paused"].as_bool().unwrap_or(false) {
+            format!("Hosted Compute: {price} (paused)")
+        } else {
+            format!("Hosted Compute: {price}")
+        },
+    )
+}
+
+/// Renders one `computer list` row.
+fn computer_row(view: &Value, rate: Option<u64>, now_micros: i64) -> Result<String> {
+    let id = id_of(view, "id")?;
+    let mut name = text_of(view, "name")?.to_owned();
+    if view["space"].as_bool().unwrap_or(false) {
+        name.push_str(" [default]");
+    }
+    let kind = text_of(view, "kind")?;
+    let sharing = text_of(view, "sharing")?;
+    // Only a worker-backed Hosted Computer is billed; a Local Computer is
+    // never charged, so its row names no rate even while the deployment has
+    // one.
+    let rate = match rate.filter(|rate| *rate > 0) {
+        Some(rate) if kind == "hosted" => format!("  {}", format_compute_price(rate)),
+        _ => String::new(),
+    };
+    Ok(format!(
+        "{id}  {}  {kind}  {sharing}  {}{rate}  {}",
+        escape_text(&name),
+        computer_state(view, now_micros),
+        escape_text(text_of(view, "workspace")?)
+    ))
+}
+
+/// Returns the state a row shows: a Local Computer is online or offline, and
+/// a Hosted Computer is asleep, starting, or awake with its runtime.
+fn computer_state(view: &Value, now_micros: i64) -> String {
+    let phase = computer_phase(view);
+    match awake_seconds(view, now_micros) {
+        Some(seconds) if phase == "awake" => format!("Awake {}", format_duration(seconds)),
+        _ => phase.to_owned(),
+    }
+}
+
+/// Returns the state word a row or a wake/stop answer names.
+fn computer_phase(view: &Value) -> &'static str {
+    if view["kind"].as_str() != Some("hosted") {
+        return if view["online"].as_bool().unwrap_or(false) {
+            "online"
+        } else {
+            "offline"
+        };
+    }
+    if view["asleep"].as_bool().unwrap_or(false) {
+        "asleep"
+    } else if view["starting"].as_bool().unwrap_or(false) {
+        "starting"
+    } else {
+        "awake"
+    }
+}
+
+/// Returns how many whole seconds one Hosted Computer has been awake, when the
+/// Space says when it woke.
+fn awake_seconds(view: &Value, now_micros: i64) -> Option<u64> {
+    let since: Timestamp = view["awake_since"].as_str()?.parse().ok()?;
+    let elapsed = now_micros.saturating_sub(since.as_microseconds());
+    Some(u64::try_from(elapsed / 1_000_000).unwrap_or(0))
+}
+
+#[cfg(test)]
+mod tests {
+    use neha::id::Id;
+    use neha::time::Timestamp;
+    use serde_json::json;
+
+    use super::{computer_row, hosted_compute_footer};
+
+    /// The instant a test's rows are rendered at.
+    const NOW: i64 = 1_800_000_000_000_000;
+
+    /// One Hosted Computer as the Space projects it, with the worker phase and
+    /// wake time a row reads.
+    fn hosted(asleep: bool, starting: bool, awake_seconds: Option<i64>) -> serde_json::Value {
+        let mut view = json!({
+            "id": Id::new(),
+            "name": "Space Computer",
+            "kind": "hosted",
+            "sharing": "shared",
+            "space": true,
+            "online": !asleep && !starting,
+            "workspace": "/var/neha/workspaces/one",
+            "asleep": asleep,
+            "starting": starting,
+        });
+        if let Some(seconds) = awake_seconds
+            && let Some(since) = Timestamp::from_microseconds(NOW - seconds * 1_000_000)
+        {
+            view["awake_since"] = json!(since.to_string());
+        }
+        view
+    }
+
+    #[test]
+    fn a_default_hosted_row_names_its_runtime_and_rate() {
+        let row = computer_row(&hosted(false, false, Some(14 * 60)), Some(60_000), NOW)
+            .expect("a Computer row");
+
+        assert!(row.contains("Space Computer [default]"), "{row}");
+        assert!(row.contains("  hosted  shared  "), "{row}");
+        assert!(row.contains("Awake 14m"), "{row}");
+        assert!(row.contains("$0.06/hr"), "{row}");
+    }
+
+    #[test]
+    fn a_hosted_row_names_each_worker_phase() {
+        let asleep = computer_row(&hosted(true, false, None), None, NOW).expect("a row");
+        assert!(asleep.contains("  asleep  "), "{asleep}");
+
+        let starting = computer_row(&hosted(false, true, None), None, NOW).expect("a row");
+        assert!(starting.contains("  starting  "), "{starting}");
+
+        let awake = computer_row(&hosted(false, false, None), None, NOW).expect("a row");
+        assert!(awake.contains("  awake  "), "{awake}");
+    }
+
+    #[test]
+    fn a_local_row_keeps_its_online_word_and_never_names_a_rate() {
+        let view = json!({
+            "id": Id::new(),
+            "name": "Laptop",
+            "kind": "local",
+            "sharing": "exclusive",
+            "space": false,
+            "online": true,
+            "workspace": "/home/ada/neha",
+        });
+
+        let row = computer_row(&view, Some(60_000), NOW).expect("a Computer row");
+        assert!(row.contains("  online  "), "{row}");
+        assert!(!row.contains("$0.06/hr"), "{row}");
+        assert!(!row.contains("[default]"), "{row}");
+
+        let mut offline = view.clone();
+        offline["online"] = json!(false);
+        let row = computer_row(&offline, None, NOW).expect("a Computer row");
+        assert!(row.contains("  offline  "), "{row}");
+    }
+
+    #[test]
+    fn a_footer_names_the_rate_free_or_paused() {
+        assert_eq!(
+            hosted_compute_footer(&json!({
+                "desktops": true,
+                "compute_rate_micro_usd_per_hour": 60_000,
+            }))
+            .as_deref(),
+            Some("Hosted Compute: $0.06/hr")
+        );
+        assert_eq!(
+            hosted_compute_footer(&json!({
+                "desktops": true,
+                "compute_rate_micro_usd_per_hour": 0,
+            }))
+            .as_deref(),
+            Some("Hosted Compute: Free ($0/hr)")
+        );
+        assert_eq!(
+            hosted_compute_footer(&json!({
+                "desktops": true,
+                "compute_rate_micro_usd_per_hour": 60_000,
+                "compute_paused": true,
+            }))
+            .as_deref(),
+            Some("Hosted Compute: $0.06/hr (paused)")
+        );
+        // A Space with no worker-backed Desktops runs no billed compute.
+        assert_eq!(
+            hosted_compute_footer(&json!({
+                "desktops": false,
+                "compute_rate_micro_usd_per_hour": 60_000,
+            })),
+            None
+        );
+    }
 }

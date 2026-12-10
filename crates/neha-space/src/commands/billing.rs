@@ -10,7 +10,8 @@ use neha::surface::{
 
 use crate::billing::{
     StoredMemberQuota, StoredQuotaPolicy, aggregate_usage_summary, build_member_usage_rows,
-    period_start_micros, resolve_member_quota_status, unpriced_space_models,
+    compute_totals_by_member, period_start_micros, resolve_member_quota_status,
+    unpriced_space_models,
 };
 use crate::identity::Account;
 use crate::server::ApiError;
@@ -83,6 +84,18 @@ pub(super) async fn usage_summary(
     if let Some(bot_id) = arguments.bot {
         rows.retain(|row| row.bot_id == Some(bot_id));
     }
+    // V1 keeps the Bot filter on Model calls only: Hosted Compute belongs to a
+    // Computer's owner, so filtering compute rows by Bot would hide the cost
+    // that still counts toward the same totals.
+    let compute_rows = context
+        .store
+        .compute_usage_records(since, user_filter)
+        .await
+        .map_err(store_error)?;
+    let compute_policy = match context.compute_meter() {
+        Some(meter) => meter.policy().await,
+        None => neha::usage::ComputePolicy::free(),
+    };
     let policy = context.store.quota_policy().await.map_err(store_error)?;
     let member_overrides = context.store.member_quotas().await.map_err(store_error)?;
     let month_key = now.utc_month_key();
@@ -120,14 +133,17 @@ pub(super) async fn usage_summary(
         aggregate_usage_summary(
             arguments.scope,
             arguments.period,
+            arguments.kind,
             account.id,
             &rows,
+            &compute_rows,
             &state,
             &policy,
             &member_overrides,
             &month_spend_by_member,
             my_quota,
             deployment_credit,
+            compute_policy,
             now,
         )
     };
@@ -194,6 +210,12 @@ async fn build_space_quota_result(
         .iter()
         .map(|(uid, spent)| (*uid, (*spent, 0, 0, neha::usage::Usage::default(), 0)))
         .collect();
+    let compute_rows = context
+        .store
+        .compute_usage_records(Some(now.utc_month_start().as_microseconds()), None)
+        .await
+        .map_err(store_error)?;
+    let compute_by_member = compute_totals_by_member(&compute_rows);
     let deployment_credit = load_space_credit(context).await;
     let (members, unpriced) = {
         let state = context
@@ -201,7 +223,15 @@ async fn build_space_quota_result(
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         (
-            build_member_usage_rows(&state, policy, overrides, &month_spend, &period_map, now),
+            build_member_usage_rows(
+                &state,
+                policy,
+                overrides,
+                &month_spend,
+                &period_map,
+                &compute_by_member,
+                now,
+            ),
             unpriced_space_models(&state),
         )
     };

@@ -8,16 +8,16 @@ use crate::postgres::{pg_query, pg_query_scalar};
 
 use super::{HostError, PostgresHostStore};
 use crate::hosting::store::{
-    HostDefaultModelUpdate, HostDeploymentConfig, HostDeploymentUsageRow, HostModelRecord,
-    HostProviderRecord, HostSpaceCreditGrant, HostSpaceCreditRecord,
+    HostComputeUsageRow, HostDefaultModelUpdate, HostDeploymentConfig, HostDeploymentUsageRow,
+    HostModelRecord, HostProviderRecord, HostSpaceCreditGrant, HostSpaceCreditRecord,
 };
-use crate::server::DeploymentUsageDebit;
+use crate::server::{ComputeUsageDebit, DeploymentUsageDebit};
 
 use crate::hosting::store::host_rows::{
     ensure_grant_capacity, parse_id_col, positive_micro_usd,
     postgres::{
-        credit_from_row, deployment_config_from_row, grant_from_row, model_from_row,
-        provider_from_row, usage_from_row,
+        compute_usage_from_row, credit_from_row, deployment_config_from_row, grant_from_row,
+        model_from_row, provider_from_row, usage_from_row,
     },
 };
 
@@ -25,7 +25,8 @@ impl PostgresHostStore {
     pub async fn deployment_config(&self) -> Result<HostDeploymentConfig, HostError> {
         let row = pg_query(
             "SELECT managed_models_paused, default_initial_credit_micro_usd, \
-                    default_model_id, registration_mode, default_space_quota, updated_at \
+                    default_model_id, registration_mode, default_space_quota, updated_at, \
+                    hosted_compute_rate_micro_usd_per_hour, hosted_compute_paused \
              FROM host_deployment_config WHERE config_key = 'default'",
         )
         .fetch_optional(&self.pool)
@@ -43,15 +44,19 @@ impl PostgresHostStore {
         pg_query(
             "INSERT INTO host_deployment_config \
              (config_key, managed_models_paused, default_initial_credit_micro_usd, \
-              default_model_id, registration_mode, default_space_quota, updated_at) \
-             VALUES ('default', $1, $2, $3, $4, $5, $6) \
+              default_model_id, registration_mode, default_space_quota, updated_at, \
+              hosted_compute_rate_micro_usd_per_hour, hosted_compute_paused) \
+             VALUES ('default', $1, $2, $3, $4, $5, $6, $7, $8) \
              ON CONFLICT(config_key) DO UPDATE SET \
                 managed_models_paused = EXCLUDED.managed_models_paused, \
                 default_initial_credit_micro_usd = EXCLUDED.default_initial_credit_micro_usd, \
                 default_model_id = EXCLUDED.default_model_id, \
                 registration_mode = EXCLUDED.registration_mode, \
                 default_space_quota = EXCLUDED.default_space_quota, \
-                updated_at = EXCLUDED.updated_at",
+                updated_at = EXCLUDED.updated_at, \
+                hosted_compute_rate_micro_usd_per_hour = \
+                    EXCLUDED.hosted_compute_rate_micro_usd_per_hour, \
+                hosted_compute_paused = EXCLUDED.hosted_compute_paused",
         )
         .bind(i64::from(config.managed_models_paused))
         .bind(i64::try_from(config.default_initial_credit_micro_usd).unwrap_or(i64::MAX))
@@ -59,6 +64,8 @@ impl PostgresHostStore {
         .bind(config.registration_mode.map(|mode| mode.as_str()))
         .bind(config.default_space_quota.map(i64::from))
         .bind(config.updated_at)
+        .bind(i64::try_from(config.hosted_compute_rate_micro_usd_per_hour).unwrap_or(i64::MAX))
+        .bind(i64::from(config.hosted_compute_paused))
         .execute(&self.pool)
         .await?;
         Ok(())
@@ -326,7 +333,8 @@ impl PostgresHostStore {
         space_id: Id,
     ) -> Result<Option<HostSpaceCreditRecord>, HostError> {
         let row = pg_query(
-            "SELECT space_id, granted_micro_usd, spent_micro_usd, suspended, updated_at \
+            "SELECT space_id, granted_micro_usd, spent_micro_usd, \
+                    compute_spent_micro_usd, suspended, updated_at \
              FROM host_space_credits WHERE space_id = $1",
         )
         .bind(space_id.to_string())
@@ -340,7 +348,8 @@ impl PostgresHostStore {
 
     pub async fn list_space_credits(&self) -> Result<Vec<HostSpaceCreditRecord>, HostError> {
         let rows = pg_query(
-            "SELECT space_id, granted_micro_usd, spent_micro_usd, suspended, updated_at \
+            "SELECT space_id, granted_micro_usd, spent_micro_usd, \
+                    compute_spent_micro_usd, suspended, updated_at \
              FROM host_space_credits ORDER BY updated_at DESC",
         )
         .fetch_all(&self.pool)
@@ -414,7 +423,8 @@ impl PostgresHostStore {
         .execute(&mut *transaction)
         .await?;
         let row = pg_query(
-            "SELECT space_id, granted_micro_usd, spent_micro_usd, suspended, updated_at \
+            "SELECT space_id, granted_micro_usd, spent_micro_usd, \
+                    compute_spent_micro_usd, suspended, updated_at \
              FROM host_space_credits WHERE space_id = $1",
         )
         .bind(&space_str)
@@ -437,7 +447,8 @@ impl PostgresHostStore {
         let mut transaction = self.pool.begin().await?;
         let space_str = space_id.to_string();
         let current = pg_query(
-            "SELECT space_id, granted_micro_usd, spent_micro_usd, suspended, updated_at \
+            "SELECT space_id, granted_micro_usd, spent_micro_usd, \
+                    compute_spent_micro_usd, suspended, updated_at \
              FROM host_space_credits WHERE space_id = $1 FOR UPDATE",
         )
         .bind(&space_str)
@@ -479,6 +490,7 @@ impl PostgresHostStore {
             space_id,
             granted_micro_usd: new_granted,
             spent_micro_usd: current.spent_micro_usd,
+            compute_spent_micro_usd: current.compute_spent_micro_usd,
             suspended: current.suspended,
             updated_at: now,
         };
@@ -508,7 +520,8 @@ impl PostgresHostStore {
         .execute(&mut *transaction)
         .await?;
         let row = pg_query(
-            "SELECT space_id, granted_micro_usd, spent_micro_usd, suspended, updated_at \
+            "SELECT space_id, granted_micro_usd, spent_micro_usd, \
+                    compute_spent_micro_usd, suspended, updated_at \
              FROM host_space_credits WHERE space_id = $1",
         )
         .bind(&space_str)
@@ -667,5 +680,139 @@ impl PostgresHostStore {
             .map(usage_from_row)
             .collect::<Result<Vec<_>, _>>()
             .map_err(Into::into)
+    }
+
+    /// Records one Hosted Compute slice idempotently and debits the Space
+    /// balance in the same transaction.
+    ///
+    /// A replayed idempotency key inserts nothing, so the balance is debited
+    /// exactly once; the returned record is the current one either way.
+    pub async fn record_host_compute_usage(
+        &self,
+        debit: &ComputeUsageDebit,
+    ) -> Result<HostSpaceCreditRecord, HostError> {
+        let mut transaction = self.pool.begin().await?;
+        let inserted = pg_query(
+            "INSERT INTO host_deployment_compute_usage \
+             (id, idempotency_key, space_id, computer_id, session_id, slice_index, \
+              duration_seconds, rate_micro_usd_per_hour, cost_micro_usd, created_at, \
+              month_key, day_key) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) \
+             ON CONFLICT(idempotency_key) DO NOTHING",
+        )
+        .bind(Id::new().to_string())
+        .bind(&debit.idempotency_key)
+        .bind(debit.space_id.to_string())
+        .bind(debit.computer_id.to_string())
+        .bind(&debit.session_id)
+        .bind(i64::try_from(debit.slice_index).unwrap_or(i64::MAX))
+        .bind(i64::try_from(debit.duration_seconds).unwrap_or(i64::MAX))
+        .bind(i64::try_from(debit.rate_micro_usd_per_hour).unwrap_or(i64::MAX))
+        .bind(i64::try_from(debit.cost_micro_usd).unwrap_or(i64::MAX))
+        .bind(debit.created_at)
+        .bind(&debit.month_key)
+        .bind(&debit.day_key)
+        .execute(&mut *transaction)
+        .await?;
+        let space_str = debit.space_id.to_string();
+        if inserted.rows_affected() > 0 {
+            let cost = i64::try_from(debit.cost_micro_usd).unwrap_or(i64::MAX);
+            pg_query(
+                "INSERT INTO host_space_credits \
+                 (space_id, granted_micro_usd, spent_micro_usd, \
+                  compute_spent_micro_usd, suspended, updated_at) \
+                 VALUES ($1, 0, $2, $3, 0, $4) \
+                 ON CONFLICT(space_id) DO UPDATE SET \
+                    spent_micro_usd = \
+                        host_space_credits.spent_micro_usd + EXCLUDED.spent_micro_usd, \
+                    compute_spent_micro_usd = \
+                        host_space_credits.compute_spent_micro_usd \
+                        + EXCLUDED.compute_spent_micro_usd, \
+                    updated_at = EXCLUDED.updated_at",
+            )
+            .bind(&space_str)
+            .bind(cost)
+            .bind(cost)
+            .bind(debit.created_at)
+            .execute(&mut *transaction)
+            .await?;
+        } else {
+            // Keep the readback below total even for a replay that arrives
+            // after the balance row was removed outside this API.
+            pg_query(
+                "INSERT INTO host_space_credits \
+                 (space_id, granted_micro_usd, spent_micro_usd, \
+                  compute_spent_micro_usd, suspended, updated_at) \
+                 VALUES ($1, 0, 0, 0, 0, $2) \
+                 ON CONFLICT(space_id) DO NOTHING",
+            )
+            .bind(&space_str)
+            .bind(debit.created_at)
+            .execute(&mut *transaction)
+            .await?;
+        }
+        let row = pg_query(
+            "SELECT space_id, granted_micro_usd, spent_micro_usd, \
+                    compute_spent_micro_usd, suspended, updated_at \
+             FROM host_space_credits WHERE space_id = $1",
+        )
+        .bind(&space_str)
+        .fetch_one(&mut *transaction)
+        .await?;
+        let record = credit_from_row(&row)?;
+        transaction.commit().await?;
+        Ok(record)
+    }
+
+    pub async fn list_host_compute_usage(
+        &self,
+        since_micros: Option<i64>,
+        space_id: Option<Id>,
+    ) -> Result<Vec<HostComputeUsageRow>, HostError> {
+        let mut sql = String::from(
+            "SELECT id, idempotency_key, space_id, computer_id, session_id, slice_index, \
+                    duration_seconds, rate_micro_usd_per_hour, cost_micro_usd, created_at, \
+                    month_key, day_key \
+             FROM host_deployment_compute_usage WHERE 1=1",
+        );
+        let mut idx = 1usize;
+        if since_micros.is_some() {
+            sql.push_str(&format!(" AND created_at >= ${idx}"));
+            idx += 1;
+        }
+        if space_id.is_some() {
+            sql.push_str(&format!(" AND space_id = ${idx}"));
+        }
+        sql.push_str(" ORDER BY created_at DESC, id DESC");
+        let mut query = sqlx::query(sqlx::AssertSqlSafe(sql)).persistent(false);
+        if let Some(since) = since_micros {
+            query = query.bind(since);
+        }
+        if let Some(space_id) = space_id {
+            query = query.bind(space_id.to_string());
+        }
+        let rows = query.fetch_all(&self.pool).await?;
+        rows.iter()
+            .map(compute_usage_from_row)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(Into::into)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[tokio::test]
+    async fn postgres_compute_billing_contract() {
+        let Some(url) = crate::postgres::test_database_url() else {
+            return;
+        };
+        let (pool, _schema) = crate::postgres::test_pool(&url)
+            .await
+            .expect("a PostgreSQL fixture");
+        let store = crate::hosting::HostStore::open_postgres((*pool).clone())
+            .await
+            .expect("the PostgreSQL Host store");
+        crate::hosting::store::security_tests::compute_billing_contract(&store).await;
+        pool.close().await;
     }
 }

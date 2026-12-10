@@ -36,6 +36,7 @@ pub(crate) use query::{
 pub(crate) use schema::{
     RETIRED_SPACE_TABLES, SPACE_TABLES, existing_tables, host_v11_schema_present,
     host_v12_schema_present, initialize, v37_tables_present, v38_tables_present,
+    v40_tables_present,
 };
 
 static POOLS: LazyLock<Mutex<HashMap<String, Arc<PgPool>>>> =
@@ -236,10 +237,11 @@ pub async fn verify_schema_versions(pool: &PgPool) -> Result<(), PostgresError> 
         if table == "neha_schema"
             && supported == crate::schema::SCHEMA_VERSION
             && (!schema::v37_tables_present(&mut connection).await?
-                || !schema::v38_tables_present(&mut connection).await?)
+                || !schema::v38_tables_present(&mut connection).await?
+                || !schema::v40_tables_present(&mut connection).await?)
         {
             return Err(PostgresError::Config(
-                "the PostgreSQL schema has no schema 37 or 38 objects; run migrate-schema --expand before startup"
+                "the PostgreSQL schema has no schema 37, 38, or 40 objects; run migrate-schema --expand before startup"
                     .to_owned(),
             ));
         }
@@ -595,7 +597,7 @@ mod tests {
     use neha::seq::Seq;
     use serde_json::json;
 
-    use super::{PgConnectOptions, build_pool, test_pool, verify_runtime_role};
+    use super::{PgConnectOptions, build_pool, schema, test_pool, verify_runtime_role};
     use crate::hosting::HostStore;
     use crate::identity::Identity;
     use crate::store::{AppendRequest, Store};
@@ -882,14 +884,19 @@ mod tests {
         }
 
         let error = super::schema::initialize(&pool).await.unwrap_err();
+        let oldest = schema::OLDEST_SUPPORTED_SPACE_VERSION;
         assert!(
-            error
-                .to_string()
-                .contains("supported Space versions are 37 through 39"),
+            error.to_string().contains(&format!(
+                "supported Space versions are {oldest} through {}",
+                crate::schema::SCHEMA_VERSION
+            )),
             "{error}"
         );
         let error = super::verify_schema_versions(&_runtime).await.unwrap_err();
-        assert!(error.to_string().contains("older than 37"), "{error}");
+        assert!(
+            error.to_string().contains(&format!("older than {oldest}")),
+            "{error}"
+        );
         let version: i64 = sqlx::query_scalar("SELECT version FROM neha_schema")
             .fetch_one(&pool)
             .await
