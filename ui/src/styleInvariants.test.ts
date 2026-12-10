@@ -428,6 +428,20 @@ describe("the phone layout outcomes the retired literal suites covered", () => {
     );
   }
 
+  it("keeps the form's room on a short phone", () => {
+    // A short phone hides the decorative bands entirely; without this the
+    // picture layer would take room the sign-in form needs.
+    const rule = findRules(".auth__decor", {
+      path: "shared/authentication/auth.css",
+      media: "(max-width: 900px) and (max-height: 820px)",
+    }).find((candidate) => candidate.selector.trim() === ".auth__decor");
+    if (!rule) throw new Error("no .auth__decor rule for a short phone");
+    const display = rule.nodes.find(
+      (node): node is Declaration => node.type === "decl" && node.prop === "display",
+    );
+    expect(display?.value).toBe("none");
+  });
+
   it("keeps the sign-in decoration in its own bands away from the form", () => {
     // The decoration is a picture layer behind the page: it owns a stacking
     // context under the content and two fixed bands, so no picture can rise

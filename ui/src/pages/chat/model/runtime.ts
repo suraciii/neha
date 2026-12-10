@@ -1521,6 +1521,10 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       } catch {
         // A failed Group read leaves the live membership events as the answer.
       }
+      // A reset closes the socket and rejects its waiters; issuing the next
+      // read here would reconnect the signed-out page before the stale-write
+      // check below could stop it.
+      if (session !== sessionGeneration) return;
       let approvals: GroupApproval[];
       try {
         // One read names every approval that waits for this User, in every
