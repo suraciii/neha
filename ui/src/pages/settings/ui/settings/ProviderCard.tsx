@@ -285,6 +285,12 @@ export default function ProviderCard(props: {
     try {
       const result = await props.onTest(props.provider.id);
       const existing = new Set(models().map((model) => model.name));
+      if (!result.ok) {
+        setDiscovered([]);
+        setSelectedDiscovered(new Set<string>());
+        setFetchError(providerTestMessage(result));
+        return;
+      }
       const fresh = (result.models ?? []).filter((name) => !existing.has(name));
       setDiscovered(fresh);
       setSelectedDiscovered(new Set<string>());
