@@ -520,6 +520,8 @@ const core: Record<CoreKey, string> = {
   "usage.counter.output": "输出",
   "usage.counter.reasoning": "推理",
   "usage.counter.uncachedInput": "未缓存输入",
+  "usage.cost.unknown": "未知",
+  "usage.cost.unpriced": "{count} 次未定价",
   "usage.tokens.one": "{count} 个 Token",
   "usage.tokens.other": "{count} 个 Token",
 };

@@ -310,6 +310,7 @@ describe("i18n", () => {
       "runDetails.duration.hours",
       "runDetails.duration.minutes",
       "settings.computers.add.placeholder",
+      "settings.providers.addModel.placeholder",
       "spaces.add.placeholder",
     ]);
     // A protocol's display name is its own proper noun, not a translation: the

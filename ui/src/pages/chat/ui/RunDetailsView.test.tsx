@@ -73,6 +73,7 @@ function setup(
   initial: RunTraceResult,
   answer?: Answer,
   onOpenRun?: (run: string, trigger: HTMLElement) => void,
+  onOpenSettingsModels?: () => void,
 ) {
   const calls: Array<{ name: string; args: unknown }> = [];
   const command = vi.fn(async (name: string, args?: object) => {
@@ -93,7 +94,13 @@ function setup(
   keyListeners.add(onKeyDown);
   document.addEventListener("keydown", onKeyDown);
   const view = render(() => (
-    <RunDetailsView run="r1" commands={commands} onClose={onClose} onOpenRun={onOpenRun} />
+    <RunDetailsView
+      run="r1"
+      commands={commands}
+      onClose={onClose}
+      onOpenRun={onOpenRun}
+      onOpenSettingsModels={onOpenSettingsModels}
+    />
   ));
   return { view, calls, command, onClose };
 }
@@ -134,6 +141,36 @@ afterEach(() => {
 });
 
 describe("RunDetailsView", () => {
+  it("shows Unknown instead of $0.00 for an entirely unpriced Run", async () => {
+    const initial = trace({
+      run: runItem({ cost_micro_usd: 0, unpriced_calls: 1, provider_scope: "space" }),
+    });
+    const { view } = setup(initial);
+    await waitFor(() => expect(view.container.textContent).toContain("Unknown"));
+    expect(view.container.textContent).not.toContain("$0.00");
+  });
+
+  it("marks a partly unpriced Run with a plus suffix", async () => {
+    const initial = trace({
+      run: runItem({ cost_micro_usd: 2_500_000, unpriced_calls: 1, provider_scope: "space" }),
+    });
+    const { view } = setup(initial);
+    await waitFor(() => expect(view.container.textContent).toContain("$2.50+"));
+  });
+
+  it("offers Models settings when a Run failed on its Provider", async () => {
+    const onOpenSettingsModels = vi.fn();
+    const initial = trace({
+      run: runItem({
+        error: "the Provider rejected the credential (HTTP 401): invalid API key",
+      }),
+    });
+    const { view } = setup(initial, undefined, undefined, onOpenSettingsModels);
+    await waitFor(() => expect(button(view.container, "Open Models settings")).toBeTruthy());
+    fireEvent.click(button(view.container, "Open Models settings"));
+    expect(onOpenSettingsModels).toHaveBeenCalledOnce();
+  });
+
   it("opens at the backward tail and renders the Step and action", async () => {
     const initial = trace({
       steps: [

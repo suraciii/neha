@@ -362,6 +362,8 @@ pub enum CommandCall {
     },
     /// States fields of one Model, leaving every other field inherited.
     ModelSet(ModelSet),
+    /// Enables or disables several Models of one Provider in one write.
+    ModelSetEnabled(ModelSetEnabled),
     /// Clears stated fields of one Model, restoring what it inherits.
     ModelReset {
         /// The Model to reset.
@@ -372,6 +374,8 @@ pub enum CommandCall {
     },
     /// Resolves a Provider's Models without writing a Provider or a key.
     ProviderPreview(ProviderPreview),
+    /// Probes a saved Provider or an unsaved draft without writing anything.
+    ProviderTest(ProviderTest),
     /// Reads aggregated Usage, cost, and cache savings for the caller or Space.
     UsageSummary(UsageSummaryRequest),
     /// Reads the caller's monthly quota status and the Space's Deployment credit.
@@ -1340,6 +1344,9 @@ pub struct SkillUpdate {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "surface.ts")]
 pub struct ProviderAdd {
+    /// A friendly name shown beside the endpoint; absent uses the endpoint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     /// The provider protocol spoken.
     pub protocol: ProviderProtocol,
     /// The base address of the provider.
@@ -1391,6 +1398,9 @@ pub struct ProviderAdd {
 pub struct ProviderConnect {
     /// The catalog vendor id, such as `openai`.
     pub vendor: String,
+    /// A friendly name shown beside the vendor; absent uses the vendor's name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     /// The API key, which the Space stores encrypted.
     pub api_key: String,
     /// A base address that overrides the preset.
@@ -1441,6 +1451,12 @@ pub struct ProviderEdit {
     /// A catalog vendor whose metadata its Models inherit; empty clears it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metadata_vendor: Option<String>,
+    /// Models to add to a custom Provider, keeping every Model it already has.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub add_models: Vec<ModelDeclaration>,
+    /// Model names to remove from a custom Provider.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub remove_models: Vec<String>,
 }
 
 /// The parameters of `provider_preview`.
@@ -1469,6 +1485,35 @@ pub struct ProviderPreview {
     pub discover: bool,
 }
 
+/// The parameters of `provider_test`.
+///
+/// The command probes one saved Provider, named by `provider`, or an unsaved
+/// draft named by `base_url` (or a catalog `vendor`). It stores nothing and
+/// reads only the one `/models` answer, so a failed probe never clears a key.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+#[serde(deny_unknown_fields)]
+pub struct ProviderTest {
+    /// The saved Provider to test; absent tests the draft fields below.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<Id>,
+    /// A catalog vendor whose preset address and protocol the draft uses.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vendor: Option<String>,
+    /// The draft endpoint; absent uses the vendor's preset or the saved Provider's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_url: Option<String>,
+    /// The draft protocol; absent uses the saved one or the vendor's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protocol: Option<ProviderProtocol>,
+    /// The draft key; a saved Provider reads its sealed key instead.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub api_key: String,
+    /// A Model name to look for in the listing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+}
+
 /// The parameters of `model_set`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "surface.ts")]
@@ -1477,6 +1522,19 @@ pub struct ModelSet {
     pub model: Id,
     /// The fields the Admin states. An absent field keeps inheriting.
     pub overrides: ModelOverrides,
+}
+
+/// The parameters of `model_set_enabled`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+#[serde(deny_unknown_fields)]
+pub struct ModelSetEnabled {
+    /// The Provider whose Models change.
+    pub provider: Id,
+    /// The Models to enable or disable.
+    pub models: Vec<Id>,
+    /// Whether they become enabled or disabled.
+    pub enabled: bool,
 }
 
 /// A provider protocol the Space can speak.
@@ -3104,6 +3162,8 @@ pub struct DailyUsagePoint {
     pub tokens: u64,
     /// Number of recorded Model calls on this day.
     pub calls: u64,
+    /// Calls that lacked pricing and contributed zero cost.
+    pub unpriced_calls: u64,
 }
 
 /// Usage aggregated by Provider scope and Model.
@@ -3148,6 +3208,8 @@ pub struct BotUsageRow {
     pub usage: crate::usage::Usage,
     /// Total cost in micro-USD.
     pub cost_micro_usd: u64,
+    /// Calls that lacked pricing and contributed zero cost.
+    pub unpriced_calls: u64,
 }
 
 /// Usage aggregated by call kind.
@@ -3162,6 +3224,8 @@ pub struct OriginUsageRow {
     pub usage: crate::usage::Usage,
     /// Total cost in micro-USD.
     pub cost_micro_usd: u64,
+    /// Calls that lacked pricing and contributed zero cost.
+    pub unpriced_calls: u64,
 }
 
 /// Space-provided usage and quota state for one Space Member.
@@ -3186,6 +3250,8 @@ pub struct MemberUsageRow {
     pub usage: crate::usage::Usage,
     /// Selected-period call count on Space-provided Models.
     pub calls: u64,
+    /// Selected-period calls that lacked pricing and contributed zero cost.
+    pub unpriced_calls: u64,
     /// Quota override mode (`default`, `unlimited`, `custom`).
     pub mode: MemberQuotaMode,
     /// Effective monthly limit in micro-USD, or `None` when unlimited.

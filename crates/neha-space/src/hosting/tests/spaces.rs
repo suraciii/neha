@@ -2117,6 +2117,7 @@ async fn a_pending_legacy_import_rejects_mutations_before_append() {
         server,
         &owner,
         CommandCall::ProviderAdd(neha::surface::ProviderAdd {
+            name: None,
             protocol: neha::surface::ProviderProtocol::ChatCompletions,
             base_url: "https://provider.example/v1".to_owned(),
             api_key: "provider-key".to_owned(),

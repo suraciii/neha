@@ -14,11 +14,17 @@ import type {
   Provider,
   ProviderPreviewResult,
   ProviderProtocol,
+  ProviderTestResult,
   SpaceCreditSummary,
   ThinkingLevel,
 } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
-import { modelEnabled, providerDisplayName, providerEnabled } from "@/shared/lib/modelPresentation";
+import {
+  modelEnabled,
+  providerChooserName,
+  providerDisplayName,
+  providerEnabled,
+} from "@/shared/lib/modelPresentation";
 import { formatMicroUsd } from "@/shared/lib/usage";
 import Button from "@/shared/ui/Button";
 import FilterChip from "@/shared/ui/FilterChip";
@@ -92,10 +98,21 @@ export interface ModelSectionProps {
     baseUrl: string | null;
     protocol: ProviderProtocol | null;
     thinking: ThinkingLevel | null;
+    name?: string;
     personal?: boolean;
   }) => Promise<boolean>;
   onProvider: (input: CustomProviderInput) => Promise<boolean>;
-  onRefresh: (provider: string) => Promise<boolean>;
+  onRefresh: (provider: string) => Promise<"endpoint" | "metadata" | false>;
+  onTest: (provider: string) => Promise<ProviderTestResult>;
+  onTestProvider?: (input: {
+    baseUrl: string;
+    apiKey: string;
+    protocol: ProviderProtocol;
+    model?: string;
+  }) => Promise<ProviderTestResult>;
+  onAddModels: (provider: string, names: string[]) => Promise<boolean>;
+  onRemoveModel: (provider: string, model: string) => Promise<boolean>;
+  onSetModelsEnabled: (provider: string, models: string[], enabled: boolean) => Promise<boolean>;
   onReplaceKey: (provider: string, apiKey: string) => Promise<boolean>;
   onProviderEdit?: (
     provider: string,
@@ -111,16 +128,13 @@ export interface ModelSectionProps {
   onDefault: (model: string) => Promise<boolean>;
   onSet: (model: string, overrides: ModelOverrides) => Promise<boolean>;
   onReset: (model: string, fields: ModelOverrideField[]) => Promise<boolean>;
-  onPreviewCatalog: (
-    vendor: string,
-    protocol: ProviderProtocol | null,
-  ) => Promise<CatalogPreview | null>;
+  onPreviewCatalog: (vendor: string, protocol: ProviderProtocol | null) => Promise<CatalogPreview>;
   onPreviewProvider: (input: {
     baseUrl: string;
     apiKey: string;
     protocol: ProviderProtocol;
     metadataVendor: string | null;
-  }) => Promise<ProviderPreviewResult | null>;
+  }) => Promise<ProviderPreviewResult>;
 }
 
 export default function ModelSection(props: ModelSectionProps) {
@@ -239,7 +253,11 @@ export default function ModelSection(props: ModelSectionProps) {
       .concat(deploymentProviders())
       .flatMap((provider) => {
         if (!providerEnabled(provider)) return [];
-        const name = providerDisplayName(provider, props.vendors);
+        const name = providerChooserName(
+          provider,
+          props.vendors,
+          spaceProviders().concat(deploymentProviders()),
+        );
         const models = modelsOf(provider.id).filter(
           (model) =>
             modelEnabled(model) &&
@@ -252,9 +270,12 @@ export default function ModelSection(props: ModelSectionProps) {
   });
 
   async function refresh(provider: string) {
-    if (props.busy) return;
+    if (props.busy) return false;
     setNote(null);
-    if (await props.onRefresh(provider)) setNote(t("settings.providers.refreshed"));
+    const outcome = await props.onRefresh(provider);
+    if (outcome === "endpoint") setNote(t("settings.providers.refreshed"));
+    else if (outcome === "metadata") setNote(t("settings.providers.refreshed.metadata"));
+    return outcome;
   }
 
   async function remove(provider: string) {
@@ -642,6 +663,10 @@ export default function ModelSection(props: ModelSectionProps) {
           onCancelRemove={() => setArmedRemove(null)}
           onRemove={remove}
           onRefresh={refresh}
+          onTest={props.onTest}
+          onAddModels={props.onAddModels}
+          onRemoveModel={props.onRemoveModel}
+          onSetModelsEnabled={props.onSetModelsEnabled}
           onReplaceKey={props.onReplaceKey}
           onEdit={editProvider}
           onSet={props.onSet}
@@ -746,6 +771,7 @@ export default function ModelSection(props: ModelSectionProps) {
               onProvider={connectCustom}
               onPreviewCatalog={props.onPreviewCatalog}
               onPreviewProvider={props.onPreviewProvider}
+              onTestProvider={props.onTestProvider}
               onCancel={() => {
                 setAdding(null);
                 setInitialVendor("");

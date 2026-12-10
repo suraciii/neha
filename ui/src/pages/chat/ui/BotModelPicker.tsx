@@ -10,7 +10,7 @@ import { deprecated, metadataUnavailable } from "@/shared/lib/domain";
 import {
   modelEnabled,
   modelThinks,
-  providerDisplayName,
+  providerChooserName,
   providerEnabled,
 } from "@/shared/lib/modelPresentation";
 import Icon from "@/shared/ui/Icon";
@@ -109,7 +109,7 @@ export default function BotModelPicker(props: BotModelPickerProps) {
   const providerName = (id: string) => {
     const provider = props.providers.find((known) => known.id === id);
     if (provider === undefined) return id;
-    return providerDisplayName(provider, props.vendors ?? []);
+    return providerChooserName(provider, props.vendors ?? [], props.providers);
   };
 
   const groups = createMemo(() => {

@@ -7,6 +7,7 @@ use neha::record::ApprovalMode;
 /// A Provider with the Run's Model and a second Model Auto review calls.
 fn provider_add_review(base_url: String) -> CommandCall {
     CommandCall::ProviderAdd(ProviderAdd {
+        name: None,
         selected_models: Vec::new(),
         declarations: Vec::new(),
         metadata_vendor: None,

@@ -308,7 +308,7 @@ async fn two_hostings_keep_their_own_deployment_policy() {
             .shared_transport
             .model_client()
             .post("http://127.0.0.1:1/v1/chat"),
-        Err(crate::model::ModelError::Transport)
+        Err(crate::model::ModelError::Transport { .. })
     ));
 }
 

@@ -2,7 +2,7 @@ import { For, Show } from "solid-js";
 import type { UsagePeriod, UsageSummaryResult } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
 import { dateTimeLabel, tokenCount } from "@/shared/lib/format";
-import { formatMicroUsd, totalTokens } from "@/shared/lib/usage";
+import { formatCostCoverage, formatMicroUsd, totalTokens } from "@/shared/lib/usage";
 import FilterChip from "@/shared/ui/FilterChip";
 import type { SettingsReadStatus } from "../../model/store";
 
@@ -82,7 +82,11 @@ export default function UsageSection(props: {
                 <div class="usage-kpi">
                   <span class="usage-kpi__label">{t("settings.usage.kpi.cost")}</span>
                   <span class="usage-kpi__value">
-                    {formatMicroUsd(summary().total_cost_micro_usd)}
+                    {formatCostCoverage(
+                      summary().total_cost_micro_usd,
+                      summary().unpriced_calls,
+                      summary().call_count,
+                    )}
                   </span>
                   <Show
                     when={
@@ -240,7 +244,11 @@ export default function UsageSection(props: {
                             <span class="usage-chart__day mono">{point.day.slice(5)}</span>
                             <div
                               class="usage-chart__track"
-                              title={`${point.day}: ${formatMicroUsd(point.cost_micro_usd)}`}
+                              title={`${point.day}: ${formatCostCoverage(
+                                point.cost_micro_usd,
+                                point.unpriced_calls,
+                                point.calls,
+                              )}`}
                             >
                               <Show when={depPct > 0}>
                                 <span
@@ -262,7 +270,11 @@ export default function UsageSection(props: {
                               </Show>
                             </div>
                             <span class="usage-chart__val">
-                              {formatMicroUsd(point.cost_micro_usd)}
+                              {formatCostCoverage(
+                                point.cost_micro_usd,
+                                point.unpriced_calls,
+                                point.calls,
+                              )}
                             </span>
                           </li>
                         );
@@ -302,7 +314,18 @@ export default function UsageSection(props: {
                               </td>
                               <td class="usage-num">{row.calls.toLocaleString()}</td>
                               <td class="usage-num">{tokenCount(totalTokens(row.usage))}</td>
-                              <td class="usage-num">{formatMicroUsd(row.cost_micro_usd)}</td>
+                              <td class="usage-num">
+                                {formatCostCoverage(
+                                  row.cost_micro_usd,
+                                  row.unpriced_calls,
+                                  row.calls,
+                                )}
+                                <Show when={row.unpriced_calls > 0}>
+                                  <span class="caption">
+                                    {t("usage.cost.unpriced", { count: row.unpriced_calls })}
+                                  </span>
+                                </Show>
+                              </td>
                             </tr>
                           )}
                         </For>
@@ -342,7 +365,18 @@ export default function UsageSection(props: {
                               </td>
                               <td class="usage-num">{row.runs.toLocaleString()}</td>
                               <td class="usage-num">{tokenCount(totalTokens(row.usage))}</td>
-                              <td class="usage-num">{formatMicroUsd(row.cost_micro_usd)}</td>
+                              <td class="usage-num">
+                                {formatCostCoverage(
+                                  row.cost_micro_usd,
+                                  row.unpriced_calls,
+                                  row.calls,
+                                )}
+                                <Show when={row.unpriced_calls > 0}>
+                                  <span class="caption">
+                                    {t("usage.cost.unpriced", { count: row.unpriced_calls })}
+                                  </span>
+                                </Show>
+                              </td>
                             </tr>
                           )}
                         </For>
@@ -378,7 +412,18 @@ export default function UsageSection(props: {
                               <td>{t(originLabel(row.kind))}</td>
                               <td class="usage-num">{row.calls.toLocaleString()}</td>
                               <td class="usage-num">{tokenCount(totalTokens(row.usage))}</td>
-                              <td class="usage-num">{formatMicroUsd(row.cost_micro_usd)}</td>
+                              <td class="usage-num">
+                                {formatCostCoverage(
+                                  row.cost_micro_usd,
+                                  row.unpriced_calls,
+                                  row.calls,
+                                )}
+                                <Show when={row.unpriced_calls > 0}>
+                                  <span class="caption">
+                                    {t("usage.cost.unpriced", { count: row.unpriced_calls })}
+                                  </span>
+                                </Show>
+                              </td>
                             </tr>
                           )}
                         </For>

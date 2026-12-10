@@ -5,6 +5,7 @@ import { deprecated, metadataUnavailable } from "@/shared/lib/domain";
 import { modelEnabled } from "@/shared/lib/modelPresentation";
 import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
+import InlineConfirm from "@/shared/ui/InlineConfirm";
 import ModelCaps from "@/shared/ui/ModelCaps";
 import ModelConfigDialog from "../ModelConfigDialog";
 
@@ -29,8 +30,12 @@ export default function ModelRow(props: {
   onSet: (model: string, overrides: ModelOverrides) => Promise<boolean>;
   onReset: (model: string, fields: ModelOverrideField[]) => Promise<boolean>;
   onDefault?: (model: string) => Promise<boolean>;
+  // A custom Provider's Model can be removed; the Space default cannot, so the
+  // caller omits the callback for it.
+  onRemove?: () => Promise<void>;
 }) {
   const [configuring, setConfiguring] = createSignal(false);
+  const [confirmingRemove, setConfirmingRemove] = createSignal(false);
   // The switch answers the press at once. A failed write puts the record's
   // value back; a successful one clears the local value when the refreshed
   // Model arrives.
@@ -145,6 +150,23 @@ export default function ModelRow(props: {
               label={t("settings.models.config.open", { name: name() })}
               disabled={props.busy}
               onClick={() => setConfiguring(true)}
+            />
+          </Show>
+          <Show when={props.admin && props.onRemove}>
+            <InlineConfirm
+              armed={confirmingRemove()}
+              label={t("settings.providers.removeModel")}
+              confirmLabel={t("settings.providers.removeModel.confirm")}
+              hint={t("settings.providers.removeModel.hint")}
+              tone="neutral"
+              disabled={props.busy}
+              actionClass="row-action row-action--danger"
+              onArm={() => setConfirmingRemove(true)}
+              onCancel={() => setConfirmingRemove(false)}
+              onConfirm={async () => {
+                await props.onRemove?.();
+                setConfirmingRemove(false);
+              }}
             />
           </Show>
         </div>

@@ -4,9 +4,9 @@ use anyhow::{Context as _, Result, bail};
 use clap::Subcommand;
 use neha::id::Id;
 use neha::surface::{
-    CommandCall, ModelDeclaration, ModelOverrideField, ModelOverrides, ModelSet, ProviderAdd,
-    ProviderConnect, ProviderEdit, ProviderPreview, ProviderProtocol, Thinking, ThinkingApi,
-    ThinkingLevel, ThinkingLevelInput, ThinkingOption, ThinkingOverride,
+    CommandCall, ModelDeclaration, ModelOverrideField, ModelOverrides, ModelSet, ModelSetEnabled,
+    ProviderAdd, ProviderConnect, ProviderEdit, ProviderPreview, ProviderProtocol, ProviderTest,
+    Thinking, ThinkingApi, ThinkingLevel, ThinkingLevelInput, ThinkingOption, ThinkingOverride,
 };
 use neha::usage::{ModelPricing, format_micro_usd, parse_usd_to_micro_usd};
 use serde_json::Value;
@@ -18,6 +18,9 @@ use crate::client::{self, Credential};
 pub(super) enum ProviderCommand {
     /// Connect a Provider.
     Add {
+        /// A friendly name shown in the Provider list.
+        #[arg(long)]
+        name: Option<String>,
         /// The Provider's base URL, such as http://127.0.0.1:8000/v1.
         #[arg(long)]
         base_url: String,
@@ -94,6 +97,9 @@ pub(super) enum ProviderCommand {
     Connect {
         /// The catalog id of the Provider, such as openai or deepseek.
         vendor: String,
+        /// A friendly name shown in the Provider list.
+        #[arg(long)]
+        name: Option<String>,
         /// Override the preset base URL.
         #[arg(long)]
         base_url: Option<String>,
@@ -133,6 +139,20 @@ pub(super) enum ProviderCommand {
         /// The catalog vendor whose metadata its Models inherit; an empty value clears it.
         #[arg(long)]
         metadata_vendor: Option<String>,
+        /// A Model to add to a custom Provider; repeat for more.
+        #[arg(long = "add-model", value_name = "NAME")]
+        add_models: Vec<String>,
+        /// A Model name to remove from a custom Provider; repeat for more.
+        #[arg(long = "remove-model", value_name = "NAME")]
+        remove_models: Vec<String>,
+    },
+    /// Probe a saved Provider's endpoint without changing anything.
+    Test {
+        /// The Provider identifier.
+        provider: Id,
+        /// A Model name to look for in the listing.
+        #[arg(long)]
+        model: Option<String>,
     },
     /// Refresh a Provider's Models from its endpoint or the catalog.
     Refresh {
@@ -175,15 +195,17 @@ pub(super) enum ModelCommand {
         /// The Model identifier or exact Model name.
         model: String,
     },
-    /// Enable a disabled Model again.
+    /// Enable disabled Models again.
     Enable {
-        /// The Model identifier or exact Model name.
-        model: String,
+        /// Model identifiers or exact Model names.
+        #[arg(required = true)]
+        models: Vec<String>,
     },
-    /// Disable a Model without removing it.
+    /// Disable Models without removing them.
     Disable {
-        /// The Model identifier or exact Model name.
-        model: String,
+        /// Model identifiers or exact Model names.
+        #[arg(required = true)]
+        models: Vec<String>,
     },
     /// Override only the stated fields of a Model.
     Set {
@@ -268,6 +290,7 @@ pub(super) async fn provider(command: ProviderCommand) -> Result<()> {
     let credential = Credential::load()?;
     match command {
         ProviderCommand::Add {
+            name,
             base_url,
             protocol,
             models,
@@ -302,6 +325,7 @@ pub(super) async fn provider(command: ProviderCommand) -> Result<()> {
             let result = client::command(
                 &credential,
                 CommandCall::ProviderAdd(ProviderAdd {
+                    name,
                     declarations,
                     metadata_vendor,
                     protocol,
@@ -381,6 +405,7 @@ pub(super) async fn provider(command: ProviderCommand) -> Result<()> {
         }
         ProviderCommand::Connect {
             vendor,
+            name,
             base_url,
             protocol,
             thinking,
@@ -390,6 +415,7 @@ pub(super) async fn provider(command: ProviderCommand) -> Result<()> {
             let result = client::command(
                 &credential,
                 CommandCall::ProviderConnect(ProviderConnect {
+                    name,
                     vendor: vendor.clone(),
                     api_key,
                     base_url,
@@ -447,10 +473,50 @@ pub(super) async fn provider(command: ProviderCommand) -> Result<()> {
             base_url,
             protocol,
             metadata_vendor,
+            add_models,
+            remove_models,
         } => {
-            let edit = provider_edit(provider, name, base_url, protocol, metadata_vendor)?;
+            let edit = provider_edit(
+                provider,
+                name,
+                base_url,
+                protocol,
+                metadata_vendor,
+                add_models,
+                remove_models,
+            )?;
             let result = client::command(&credential, CommandCall::ProviderEdit(edit)).await?;
             println!("Updated Provider {}.", id_of(&result, "provider")?);
+            if let Some(models) = result.get("models").and_then(Value::as_array) {
+                for model in models {
+                    println!(
+                        "  Model {} ({})",
+                        id_of(model, "id")?,
+                        visible_text(text_of(model, "name")?)
+                    );
+                }
+            }
+        }
+        ProviderCommand::Test { provider, model } => {
+            let result = client::command(
+                &credential,
+                CommandCall::ProviderTest(ProviderTest {
+                    provider: Some(provider),
+                    vendor: None,
+                    base_url: None,
+                    protocol: None,
+                    api_key: String::new(),
+                    model,
+                }),
+            )
+            .await?;
+            print_provider_test(&result)?;
+            if result["ok"].as_bool() != Some(true) {
+                bail!(
+                    "Provider test failed: {}",
+                    result["status"].as_str().unwrap_or("unknown")
+                );
+            }
         }
         ProviderCommand::Remove { provider } => {
             client::command(&credential, CommandCall::ProviderRemove { provider }).await?;
@@ -618,8 +684,8 @@ pub(super) async fn model(command: ModelCommand) -> Result<()> {
                 visible_text(text_of(selected, "name")?)
             );
         }
-        ModelCommand::Enable { model } => set_model_enabled(&credential, &model, true).await?,
-        ModelCommand::Disable { model } => set_model_enabled(&credential, &model, false).await?,
+        ModelCommand::Enable { models } => set_models_enabled(&credential, &models, true).await?,
+        ModelCommand::Disable { models } => set_models_enabled(&credential, &models, false).await?,
         ModelCommand::Set {
             model,
             context_limit,
@@ -779,21 +845,51 @@ async fn model_list(credential: &Credential) -> Result<Vec<Value>> {
 }
 
 /// Enables or disables a Model through its stated `enabled` override.
-async fn set_model_enabled(credential: &Credential, reference: &str, enabled: bool) -> Result<()> {
-    let model = resolve_model(credential, reference).await?;
-    let result = client::command(credential, model_state_set(model, enabled)).await?;
-    print_model_update(&result, model, Some(enabled))
-}
-
-/// The `model_set` call that states only whether a Model is enabled.
-fn model_state_set(model: Id, enabled: bool) -> CommandCall {
-    CommandCall::ModelSet(ModelSet {
-        model,
-        overrides: ModelOverrides {
-            enabled: Some(enabled),
-            ..ModelOverrides::default()
-        },
-    })
+/// Enables or disables several Models, grouped into one write per Provider.
+async fn set_models_enabled(
+    credential: &Credential,
+    references: &[String],
+    enabled: bool,
+) -> Result<()> {
+    let listed = model_list(credential).await?;
+    let mut by_provider: std::collections::BTreeMap<Id, Vec<Id>> =
+        std::collections::BTreeMap::new();
+    for reference in references {
+        let model = resolve_model(credential, reference).await?;
+        let provider = listed
+            .iter()
+            .find(|view| view["id"].as_str() == Some(model.to_string().as_str()))
+            .and_then(|view| id_of(view, "provider").ok())
+            .context("the Model has no Provider")?;
+        by_provider.entry(provider).or_default().push(model);
+    }
+    for (provider, models) in by_provider {
+        let result = client::command(
+            credential,
+            CommandCall::ModelSetEnabled(ModelSetEnabled {
+                provider,
+                models,
+                enabled,
+            }),
+        )
+        .await?;
+        let updated = result["updated"].as_u64().unwrap_or(0);
+        println!(
+            "{} {updated} Models of Provider {provider}.",
+            if enabled { "Enabled" } else { "Disabled" }
+        );
+        if let Some(skipped) = result["skipped_default"].as_array()
+            && !skipped.is_empty()
+        {
+            let ids = skipped
+                .iter()
+                .filter_map(|id| id.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            println!("  Kept the Space default Model {ids} enabled.");
+        }
+    }
+    Ok(())
 }
 
 /// Resolves a Model id, or an exact name held by exactly one Model.
@@ -1103,6 +1199,8 @@ fn provider_state_edit(provider: Id, enabled: bool) -> ProviderEdit {
         base_url: None,
         protocol: None,
         metadata_vendor: None,
+        add_models: Vec::new(),
+        remove_models: Vec::new(),
     }
 }
 
@@ -1116,9 +1214,22 @@ fn provider_edit(
     base_url: Option<String>,
     protocol: Option<ProviderProtocol>,
     metadata_vendor: Option<String>,
+    add_models: Vec<String>,
+    remove_models: Vec<String>,
 ) -> Result<ProviderEdit> {
-    if name.is_none() && base_url.is_none() && protocol.is_none() && metadata_vendor.is_none() {
+    if name.is_none()
+        && base_url.is_none()
+        && protocol.is_none()
+        && metadata_vendor.is_none()
+        && add_models.is_empty()
+        && remove_models.is_empty()
+    {
         bail!("provider edit needs at least one field to change");
+    }
+    if (!add_models.is_empty() || !remove_models.is_empty())
+        && (name.is_some() || base_url.is_some() || protocol.is_some() || metadata_vendor.is_some())
+    {
+        bail!("provider edit changes either the Provider's fields or its Models, not both");
     }
     Ok(ProviderEdit {
         provider,
@@ -1127,7 +1238,39 @@ fn provider_edit(
         base_url,
         protocol,
         metadata_vendor,
+        add_models: add_models
+            .into_iter()
+            .map(|name| ModelDeclaration {
+                name,
+                overrides: ModelOverrides::default(),
+            })
+            .collect(),
+        remove_models,
     })
+}
+
+/// Prints the structured `provider test` answer.
+fn print_provider_test(result: &Value) -> Result<()> {
+    let status = result["status"].as_str().unwrap_or("unknown");
+    let latency = result["latency_ms"].as_u64().unwrap_or_default();
+    let http = result["http_status"]
+        .as_u64()
+        .map(|code| format!(" HTTP {code}"))
+        .unwrap_or_default();
+    println!("Provider test: {status}{http} in {latency}ms");
+    if let Some(count) = result["model_count"].as_u64() {
+        println!("  Models: {count}");
+    }
+    if let Some(found) = result["model_found"].as_bool() {
+        println!("  Wanted Model listed: {found}");
+    }
+    if let Some(suggested) = result["suggested_base_url"].as_str() {
+        println!("  Suggested base URL: {suggested}");
+    }
+    if let Some(message) = result["message"].as_str() {
+        println!("  {message}");
+    }
+    Ok(())
 }
 
 /// Converts a CLI thinking value to the typed value `model_set` carries.
@@ -1250,12 +1393,9 @@ fn provider_key_optional() -> Option<String> {
 mod tests {
     use super::parse_override_field;
     use super::provider_add_overrides;
-    use super::{model_markers, model_state_set, provider_edit, provider_state_edit};
+    use super::{model_markers, provider_edit, provider_state_edit};
     use neha::id::Id;
-    use neha::surface::{
-        CommandCall, ModelOverrideField, ModelOverrides, ModelSet, ProviderProtocol,
-        ThinkingOverride,
-    };
+    use neha::surface::{ModelOverrideField, ProviderProtocol, ThinkingOverride};
     use serde_json::json;
 
     #[test]
@@ -1315,6 +1455,8 @@ mod tests {
             Some("http://127.0.0.1:9000/v1".to_owned()),
             Some(ProviderProtocol::AnthropicMessages),
             None,
+            Vec::new(),
+            Vec::new(),
         )
         .unwrap();
         assert_eq!(edit.provider, provider);
@@ -1324,7 +1466,7 @@ mod tests {
         assert_eq!(edit.protocol, Some(ProviderProtocol::AnthropicMessages));
         assert_eq!(edit.metadata_vendor, None);
 
-        assert!(provider_edit(provider, None, None, None, None).is_err());
+        assert!(provider_edit(provider, None, None, None, None, Vec::new(), Vec::new()).is_err());
     }
 
     #[test]
@@ -1341,25 +1483,34 @@ mod tests {
     }
 
     #[test]
-    fn model_enable_and_disable_state_only_enabled() {
-        let model = Id::new();
-        for (enabled, stated) in [(true, Some(true)), (false, Some(false))] {
-            let CommandCall::ModelSet(ModelSet {
-                model: selected,
-                overrides,
-            }) = model_state_set(model, enabled)
-            else {
-                panic!("expected model set");
-            };
-            assert_eq!(selected, model);
-            assert_eq!(
-                overrides,
-                ModelOverrides {
-                    enabled: stated,
-                    ..ModelOverrides::default()
-                }
-            );
-        }
+    fn provider_edit_adds_and_removes_models_without_provider_fields() {
+        let provider = Id::new();
+        let edit = provider_edit(
+            provider,
+            None,
+            None,
+            None,
+            None,
+            vec!["new-model".to_owned()],
+            vec!["old-model".to_owned()],
+        )
+        .unwrap();
+        assert_eq!(edit.add_models.len(), 1);
+        assert_eq!(edit.add_models[0].name, "new-model");
+        assert_eq!(edit.remove_models, vec!["old-model"]);
+        // A field edit and a Model edit stay separate commands.
+        assert!(
+            provider_edit(
+                provider,
+                Some("Renamed".to_owned()),
+                None,
+                None,
+                None,
+                vec!["new-model".to_owned()],
+                Vec::new(),
+            )
+            .is_err()
+        );
     }
 
     #[test]

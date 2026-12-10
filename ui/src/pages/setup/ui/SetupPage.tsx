@@ -25,6 +25,7 @@ export interface SetupPageProps {
   /** First run may preview a catalog vendor and an endpoint before writing. */
   onPreviewCatalog?: ProviderConnectFormProps["onPreviewCatalog"];
   onPreviewProvider?: ProviderConnectFormProps["onPreviewProvider"];
+  onTestProvider?: ProviderConnectFormProps["onTestProvider"];
 }
 
 // First run asks for the one thing the Space cannot supply itself: a Provider.
@@ -136,6 +137,7 @@ export default function SetupPage(props: SetupPageProps) {
               onProvider={props.onProvider}
               onPreviewCatalog={props.onPreviewCatalog}
               onPreviewProvider={props.onPreviewProvider}
+              onTestProvider={props.onTestProvider}
               onCancel={() => {}}
               cancelInCustom={false}
               submitLabel={t("setup.connect")}

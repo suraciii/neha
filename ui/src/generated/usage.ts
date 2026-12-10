@@ -32,7 +32,11 @@ usage: Usage,
 /**
  * Total cost in micro-USD.
  */
-cost_micro_usd: number, };
+cost_micro_usd: number, 
+/**
+ * Calls that lacked pricing and contributed zero cost.
+ */
+unpriced_calls: number, };
 
 /**
  * Daily aggregated spend and token point for trend charts.
@@ -65,7 +69,11 @@ tokens: number,
 /**
  * Number of recorded Model calls on this day.
  */
-calls: number, };
+calls: number, 
+/**
+ * Calls that lacked pricing and contributed zero cost.
+ */
+unpriced_calls: number, };
 
 /**
  * How one Member's monthly Space-provided spending limit is configured.
@@ -145,6 +153,10 @@ usage: Usage,
  * Selected-period call count on Space-provided Models.
  */
 calls: number, 
+/**
+ * Selected-period calls that lacked pricing and contributed zero cost.
+ */
+unpriced_calls: number, 
 /**
  * Quota override mode (`default`, `unlimited`, `custom`).
  */
@@ -247,7 +259,11 @@ usage: Usage,
 /**
  * Total cost in micro-USD.
  */
-cost_micro_usd: number, };
+cost_micro_usd: number, 
+/**
+ * Calls that lacked pricing and contributed zero cost.
+ */
+unpriced_calls: number, };
 
 /**
  * How the cost of a recorded Model call was determined.

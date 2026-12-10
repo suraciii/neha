@@ -7,28 +7,30 @@
 //! and a refresh can re-apply the choices to a newer catalog.
 
 use std::collections::{HashMap, HashSet};
+use std::time::Instant;
 
 use neha::id::Id;
 use neha::record::{Author, EventDraft, EventKind};
 use neha::surface::{
     MAX_FRAME_BYTES, ModelDeclaration, ModelFieldSources, ModelOverrideField, ModelOverrides,
-    ModelSet, ModelSource, ModelSpec, ProviderAdd, ProviderConnect, ProviderDiscoveryMode,
-    ProviderPreview, ProviderProtocol, Thinking, ThinkingLevel, ThinkingOverride,
+    ModelSet, ModelSetEnabled, ModelSource, ModelSpec, ProviderAdd, ProviderConnect,
+    ProviderDiscoveryMode, ProviderPreview, ProviderProtocol, ProviderTest, Thinking,
+    ThinkingLevel, ThinkingOverride,
 };
 use neha::usage::{ModelPricing, ProviderScope};
 use serde_json::{Value, json};
 
 use crate::identity::Account;
 use crate::model::catalog::Catalog;
-use crate::model::{DiscoveredModel, DiscoveryError, discover_models};
+use crate::model::{DiscoveredModel, DiscoveryError, discover_models, suggested_v1_base};
 use crate::server::ApiError;
 use crate::state::{ModelView, ProviderView, legacy_thinking_levels};
 use crate::store::{AppendRequest, QuotaPolicyWrite};
 
 use super::providers::{
-    catalog_error, check_provider_replay_access, checked_thinking,
-    effective_space_default_model_id, require_provider_write_access, try_load_deployment_catalog,
-    with_primary_bot_offer,
+    catalog_error, check_provider_replay_access, checked_provider_base_url, checked_provider_name,
+    checked_thinking, effective_space_default_model_id, require_provider_write_access,
+    try_load_deployment_catalog, with_primary_bot_offer,
 };
 use super::{
     CommandContext, Outcome, alternate_provider_add_fingerprint, append, append_request, existing,
@@ -86,6 +88,7 @@ struct ProviderWrite {
     provider: Id,
     plan: ProviderPlan,
     api_key: String,
+    name: Option<String>,
     thinking: Option<ThinkingLevel>,
     owner: Option<Id>,
 }
@@ -113,6 +116,11 @@ pub(super) async fn provider_add(
 ) -> Result<Outcome, ApiError> {
     let owner = check_connect_authority(context, account, arguments.personal)?;
     validate_add(&arguments)?;
+    let name = arguments
+        .name
+        .as_deref()
+        .map(checked_provider_name)
+        .transpose()?;
     let alternate = alternate_provider_add_fingerprint(&arguments)?;
     if let Some(record) = existing_compatible(
         context.store,
@@ -175,6 +183,7 @@ pub(super) async fn provider_add(
                 provider,
                 plan,
                 api_key: arguments.api_key,
+                name,
                 thinking: if owner.is_some() {
                     None
                 } else {
@@ -200,6 +209,11 @@ pub(super) async fn provider_connect(
     arguments: ProviderConnect,
 ) -> Result<Outcome, ApiError> {
     let owner = check_connect_authority(context, account, arguments.personal)?;
+    let name = arguments
+        .name
+        .as_deref()
+        .map(checked_provider_name)
+        .transpose()?;
     if arguments.personal && arguments.thinking.is_some() {
         return Err(ApiError::invalid_argument(
             "a Personal Provider cannot change the Space's default thinking level",
@@ -233,6 +247,7 @@ pub(super) async fn provider_connect(
                 provider,
                 plan,
                 api_key: arguments.api_key,
+                name,
                 thinking: if owner.is_some() {
                     None
                 } else {
@@ -789,6 +804,7 @@ async fn record_provider(
         provider,
         plan,
         api_key,
+        name,
         thinking,
         owner,
     } = write;
@@ -879,12 +895,33 @@ async fn record_provider(
     if let Some(owner) = owner {
         result["owner"] = json!(owner);
     }
+    if let Some(name) = &name {
+        result["name"] = json!(name);
+    }
     let secret_write = context
         .secrets
         .seal_provider_key_write(provider, &api_key)
         .map_err(|_| ApiError::internal("cannot store the Provider key"))?;
-    let draft = EventDraft::new(EventKind::ProviderAdded, Author::User(account.id), data);
-    let mut request = AppendRequest::new(command_id, fingerprint, vec![draft])
+    // The connection's name is a Provider update beside the add, so the
+    // recorded event shapes stay the ones every reader already knows.
+    let mut drafts = vec![EventDraft::new(
+        EventKind::ProviderAdded,
+        Author::User(account.id),
+        data,
+    )];
+    if let Some(name) = &name {
+        let mut update = json!({"provider": provider, "name": name});
+        if let Some(owner) = owner {
+            update["owner"] = json!(owner);
+        }
+        ensure_event_fits(&update)?;
+        drafts.push(EventDraft::new(
+            EventKind::ProviderUpdated,
+            Author::User(account.id),
+            update,
+        ));
+    }
+    let mut request = AppendRequest::new(command_id, fingerprint, drafts)
         .with_result(result.clone())
         .with_secret_writes(vec![secret_write]);
     // If a Space Provider sets an explicit Space default Model, clear any
@@ -1181,7 +1218,7 @@ pub(super) async fn provider_refresh(
         ));
     }
     let models: Vec<Value> = entries.into_iter().map(|(_, data)| data).collect();
-    append_models_updated(
+    let mut outcome = append_models_updated(
         context,
         account,
         command_id,
@@ -1191,7 +1228,16 @@ pub(super) async fn provider_refresh(
         models,
         default_id,
     )
-    .await
+    .await?;
+    // A refresh names where its data came from: `Discover` asked the endpoint;
+    // `Catalog` and `Named` re-read local metadata only. The client's note says
+    // which one happened rather than claiming a network refresh every time.
+    outcome.result["refreshed_from"] = json!(match mode {
+        ProviderDiscoveryMode::Discover => "endpoint",
+        ProviderDiscoveryMode::Catalog => "catalog",
+        ProviderDiscoveryMode::Named => "named",
+    });
+    Ok(outcome)
 }
 
 fn refresh_named(
@@ -1477,6 +1523,291 @@ pub(super) async fn model_set(
         Edit::Set(set.overrides),
     )
     .await
+}
+
+/// Enables or disables several Models of one Provider in one write.
+///
+/// The Space's effective default Model and any Deployment default stay
+/// enabled: a bulk pause reports them in `skipped_default` instead of failing
+/// the whole batch.
+pub(super) async fn model_set_enabled(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: String,
+    set: ModelSetEnabled,
+) -> Result<Outcome, ApiError> {
+    if set.models.is_empty() {
+        return Err(ApiError::invalid_argument("no Models were named"));
+    }
+    if let Some(record) = existing(context.store, command_id, &fingerprint).await? {
+        check_provider_replay_access(&record, account)?;
+        return existing_outcome(context.store, command_id, record).await;
+    }
+    let _provider_write = context.locks.provider_writes().await;
+    let _decisions = context.locks.approvals().await;
+    if let Some(record) = existing(context.store, command_id, &fingerprint).await? {
+        check_provider_replay_access(&record, account)?;
+        return existing_outcome(context.store, command_id, record).await;
+    }
+    let requested: HashSet<Id> = set.models.iter().copied().collect();
+    let (provider_view, provider_models, default_name) = {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let provider_view = state
+            .providers
+            .get(&set.provider)
+            .cloned()
+            .ok_or_else(|| ApiError::not_found("no such Provider"))?;
+        require_provider_write_access(&state, &provider_view, account, "changes Models", false)?;
+        let mut models: Vec<ModelView> = state
+            .models
+            .values()
+            .filter(|model| model.provider == set.provider)
+            .cloned()
+            .collect();
+        models.sort_by_key(|model| model.id);
+        let known: HashSet<Id> = models.iter().map(|model| model.id).collect();
+        if let Some(missing) = requested.iter().find(|model| !known.contains(model)) {
+            return Err(ApiError::not_found(format!("no such Model {missing}")));
+        }
+        let default_name = models
+            .iter()
+            .find(|model| model.is_default)
+            .map(|model| model.name.clone());
+        (provider_view, models, default_name)
+    };
+    let mut skipped_default = Vec::new();
+    let mut updated = 0_u64;
+    let mut models = Vec::with_capacity(provider_models.len());
+    for model in &provider_models {
+        let mut edited = model.clone();
+        if requested.contains(&model.id) {
+            if !set.enabled && model.is_default {
+                skipped_default.push(model.id);
+                models.push(recorded_model_view(&edited));
+                continue;
+            }
+            let base = model.overrides.clone().unwrap_or_default();
+            let changed = if set.enabled {
+                base.enabled == Some(false)
+            } else {
+                base.enabled != Some(false)
+            };
+            let overrides = merge_overrides(
+                &base,
+                &ModelOverrides {
+                    enabled: Some(set.enabled),
+                    ..ModelOverrides::default()
+                },
+            );
+            if changed {
+                updated = updated.saturating_add(1);
+            }
+            edited.overrides = (!overrides.is_empty()).then_some(overrides);
+        }
+        models.push(recorded_model_view(&edited));
+    }
+    let default_model = default_name.map(|name| {
+        provider_models
+            .iter()
+            .find(|model| model.name == name)
+            .map_or_else(|| json!(null), |model| json!(model.id))
+    });
+    let mut data = json!({
+        "provider": set.provider,
+        "models": models,
+        "default_model": default_model,
+    });
+    if let Some(owner) = provider_view.owner {
+        data["owner"] = json!(owner);
+    }
+    ensure_event_fits(&data)?;
+    let mut result = data.clone();
+    result["enabled"] = json!(set.enabled);
+    result["updated"] = json!(updated);
+    result["skipped_default"] = json!(skipped_default);
+    let _commit = context.locks.provider_commit().await;
+    let appended = append(
+        context.store,
+        command_id,
+        fingerprint,
+        vec![EventDraft::new(
+            EventKind::ProviderModelsUpdated,
+            Author::User(account.id),
+            data,
+        )],
+        Some(result.clone()),
+        None,
+    )
+    .await?;
+    if appended.existing {
+        return recorded_outcome(context.store, command_id).await;
+    }
+    Ok(Outcome {
+        committed: appended.events.last().map(|event| event.seq),
+        result,
+        queued: Vec::new(),
+        events: appended.events,
+    })
+}
+
+/// The Model list one incremental Provider edit records.
+pub(super) struct ProviderModelsChange {
+    /// Every Model value, unchanged Models first and additions last.
+    pub(super) models: Vec<Value>,
+    /// The Provider's default Model, when it still holds one.
+    pub(super) default_model: Option<Value>,
+}
+
+/// Adds and removes Models of a custom Provider, preserving the rest.
+///
+/// A kept Model keeps its `ModelId`, `overrides`, and resolved fields exactly;
+/// an addition resolves through the same catalog and discovery layers a
+/// connection uses. The Space's default Model cannot be removed.
+pub(super) async fn edit_provider_models(
+    context: &CommandContext<'_>,
+    provider: &ProviderView,
+    add: Vec<ModelDeclaration>,
+    remove: Vec<String>,
+) -> Result<ProviderModelsChange, ApiError> {
+    let mut kept: Vec<ModelView> = {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let mut models: Vec<ModelView> = state
+            .models
+            .values()
+            .filter(|model| model.provider == provider.id)
+            .cloned()
+            .collect();
+        models.sort_by_key(|model| model.id);
+        models
+    };
+    let mut removed = HashSet::new();
+    for name in &remove {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(ApiError::invalid_argument("a removed Model needs a name"));
+        }
+        if !removed.insert(name.to_owned()) {
+            return Err(ApiError::invalid_argument(format!(
+                "the Model {name:?} is removed twice"
+            )));
+        }
+        let Some(model) = kept.iter().find(|model| model.name == name) else {
+            return Err(ApiError::invalid_argument(format!(
+                "the Provider does not offer {name:?}"
+            )));
+        };
+        if model.is_default && provider.owner.is_none() {
+            return Err(ApiError::invalid_argument(
+                "the Space's default Model cannot be removed; choose another default first",
+            ));
+        }
+        kept.retain(|model| model.name != name);
+    }
+    if !removed.is_empty() && kept.is_empty() {
+        return Err(ApiError::invalid_argument(
+            "a Provider needs at least one Model",
+        ));
+    }
+    if add.is_empty() {
+        return Ok(ProviderModelsChange {
+            default_model: kept
+                .iter()
+                .find(|model| model.is_default)
+                .map(|model| json!(model.id)),
+            models: kept.iter().map(recorded_model_view).collect(),
+        });
+    }
+    if provider.vendor.is_some() {
+        return Err(ApiError::invalid_argument(
+            "a catalog Provider takes its Models from the catalog",
+        ));
+    }
+    let protocol = provider_protocol(provider)?;
+    let catalog = catalog_for(context, provider).await?;
+    // A discovery Provider's added names inherit the endpoint's own metadata.
+    // The endpoint can be offline while an Admin adds a manual Model, so a
+    // failed listing falls back to the conservative values instead of failing
+    // the edit.
+    let named = provider
+        .discovery_mode
+        .or_else(|| {
+            provider
+                .vendor
+                .as_ref()
+                .map(|_| ProviderDiscoveryMode::Catalog)
+        })
+        .unwrap_or(ProviderDiscoveryMode::Discover);
+    let discovered = if named == ProviderDiscoveryMode::Discover {
+        match context.secrets.provider_key(provider.id).await {
+            Ok(key) => discover_models(
+                &provider.base_url,
+                &key,
+                protocol,
+                context.config.policy.security,
+            )
+            .await
+            .ok(),
+            Err(_) => None,
+        }
+    } else {
+        None
+    };
+    let discovered_by_name: HashMap<&str, &DiscoveredModel> = discovered
+        .as_ref()
+        .map(|models| {
+            models
+                .iter()
+                .map(|model| (model.name.as_str(), model))
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut seen: HashSet<String> = kept.iter().map(|model| model.name.clone()).collect();
+    for declaration in &add {
+        let name = declaration.name.trim();
+        if name.is_empty() {
+            return Err(ApiError::invalid_argument("an added Model needs a name"));
+        }
+        if !seen.insert(name.to_owned()) {
+            return Err(ApiError::invalid_argument(format!(
+                "the Provider already offers {name:?}"
+            )));
+        }
+        let catalog_model = provider.metadata_vendor.as_deref().and_then(|vendor| {
+            catalog
+                .as_deref()
+                .and_then(|catalog| catalog.provider(vendor))
+                .and_then(|entry| entry.models.get(name))
+                .map(|model| (vendor, model))
+        });
+        let resolved = resolve_model(
+            name,
+            catalog_model,
+            discovered_by_name.get(name).copied(),
+            &declaration.overrides,
+            protocol,
+        )?;
+        kept.push(resolved_view(
+            Id::new(),
+            provider.id,
+            &resolved,
+            false,
+            provider.scope,
+        ));
+    }
+    Ok(ProviderModelsChange {
+        default_model: kept
+            .iter()
+            .find(|model| model.is_default)
+            .map(|model| json!(model.id)),
+        models: kept.iter().map(recorded_model_view).collect(),
+    })
 }
 
 pub(super) async fn model_reset(
@@ -2046,6 +2377,269 @@ pub(super) async fn provider_preview(
         queued: Vec::new(),
         events: Vec::new(),
     })
+}
+
+/// Probes one saved Provider or one unsaved draft without writing anything.
+///
+/// The probe reuses the discovery client, so it holds the same egress policy,
+/// no-redirect rule, and 15-second budget. An OpenAI 404 on a base without
+/// `/v1` tries the `/v1` sibling once and reports the address to adopt.
+pub(super) async fn provider_test(
+    context: &CommandContext<'_>,
+    account: &Account,
+    arguments: ProviderTest,
+) -> Result<Outcome, ApiError> {
+    let (base_url, protocol, api_key, model) = if let Some(provider) = arguments.provider {
+        let (base_url, protocol) = {
+            let state = context
+                .state
+                .read()
+                .map_err(|_| ApiError::internal("state lock"))?;
+            let view = state
+                .providers
+                .get(&provider)
+                .cloned()
+                .ok_or_else(|| ApiError::not_found("no such Provider"))?;
+            if view.scope == ProviderScope::Deployment {
+                return Err(ApiError::invalid_argument(
+                    "a Deployment-hosted Provider has no key in this Space to test",
+                ));
+            }
+            require_provider_write_access(&state, &view, account, "tests a Provider", false)?;
+            let protocol = provider_protocol(&view)?;
+            (view.base_url, protocol)
+        };
+        let key = context
+            .secrets
+            .provider_key(provider)
+            .await
+            .map_err(|_| ApiError::internal("the Provider key is missing"))?;
+        (base_url, protocol, key, arguments.model)
+    } else {
+        let allow_personal = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?
+            .allow_personal_providers();
+        if !account.is_admin && !allow_personal {
+            return Err(ApiError::forbidden("only the Admin tests a Provider draft"));
+        }
+        let (vendor_base, vendor_protocol) = if let Some(vendor) = &arguments.vendor {
+            let catalog = context.catalog.catalog().await.map_err(catalog_error)?;
+            let entry = catalog.provider(vendor).ok_or_else(|| {
+                ApiError::invalid_argument(format!("the catalog has no vendor {vendor:?}"))
+            })?;
+            (entry.base_url(), entry.protocol())
+        } else {
+            (None, None)
+        };
+        let base_url = arguments
+            .base_url
+            .map(|url| url.trim().to_owned())
+            .filter(|url| !url.is_empty())
+            .or(vendor_base)
+            .ok_or_else(|| ApiError::invalid_argument("testing a draft needs a base URL"))?;
+        let protocol = arguments
+            .protocol
+            .or(vendor_protocol)
+            .unwrap_or(ProviderProtocol::ChatCompletions);
+        (base_url, protocol, arguments.api_key, arguments.model)
+    };
+    checked_provider_base_url(&base_url)?;
+
+    let started = Instant::now();
+    let first = discover_models(
+        &base_url,
+        &api_key,
+        protocol,
+        context.config.policy.security,
+    )
+    .await;
+    let mut outcome = probe_outcome(first, model.as_deref());
+    // A 404 on an OpenAI-compatible base without `/v1` usually means the
+    // address is a level too high. Ask the `/v1` sibling once, using the same
+    // policy and credential, and report what it found.
+    if outcome.http_status == Some(404)
+        && matches!(
+            protocol,
+            ProviderProtocol::ChatCompletions | ProviderProtocol::OpenAiResponses
+        )
+    {
+        // An OpenAI base without `/v1` usually lacks one path level. Ask the
+        // sibling once and report the address to adopt. A base that already
+        // ends in `/v1`, or one whose sibling also answers 404, simply has no
+        // readable listing: that is a connected endpoint, not a dead one.
+        match suggested_v1_base(&base_url) {
+            Some(suggested) => {
+                let retry = discover_models(
+                    &suggested,
+                    &api_key,
+                    protocol,
+                    context.config.policy.security,
+                )
+                .await;
+                match retry {
+                    Ok(models) => {
+                        outcome = ProbeOutcome {
+                            ok: false,
+                            status: "missing_v1".to_owned(),
+                            http_status: Some(404),
+                            model_count: Some(models.len()),
+                            model_found: model_found(&models, model.as_deref()),
+                            suggested_base_url: Some(suggested),
+                            message: Some(
+                                "the endpoint lists its Models under /v1; adopt the suggested base URL"
+                                    .to_owned(),
+                            ),
+                        };
+                    }
+                    Err(DiscoveryError::HttpStatus(code @ (401 | 403))) => {
+                        outcome = ProbeOutcome {
+                            ok: false,
+                            status: "missing_v1".to_owned(),
+                            http_status: Some(code),
+                            model_count: None,
+                            model_found: None,
+                            suggested_base_url: Some(suggested),
+                            message: Some(
+                                "the endpoint answers under /v1; adopt the suggested base URL"
+                                    .to_owned(),
+                            ),
+                        };
+                    }
+                    Err(_) => outcome = unsupported_probe(Some(404)),
+                }
+            }
+            None => outcome = unsupported_probe(Some(404)),
+        }
+    }
+    let latency_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    let mut result = json!({
+        "ok": outcome.ok,
+        "status": outcome.status,
+        "latency_ms": latency_ms,
+    });
+    if let Some(status) = outcome.http_status {
+        result["http_status"] = json!(status);
+    }
+    if let Some(count) = outcome.model_count {
+        result["model_count"] = json!(count);
+    }
+    if let Some(found) = outcome.model_found {
+        result["model_found"] = json!(found);
+    }
+    if let Some(suggested) = &outcome.suggested_base_url {
+        result["suggested_base_url"] = json!(suggested);
+    }
+    if let Some(message) = &outcome.message {
+        result["message"] = json!(message);
+    }
+    Ok(Outcome {
+        committed: None,
+        result,
+        queued: Vec::new(),
+        events: Vec::new(),
+    })
+}
+
+/// The structured answer one listing probe produced.
+struct ProbeOutcome {
+    ok: bool,
+    status: String,
+    http_status: Option<u16>,
+    model_count: Option<usize>,
+    model_found: Option<bool>,
+    suggested_base_url: Option<String>,
+    message: Option<String>,
+}
+
+/// A reachable endpoint without a readable Model listing.
+fn unsupported_probe(http_status: Option<u16>) -> ProbeOutcome {
+    ProbeOutcome {
+        // The endpoint answered: it just does not publish a readable Model
+        // list. That is not a failed connection, and a manual Model still
+        // connects.
+        ok: true,
+        status: "unsupported_listing".to_owned(),
+        http_status,
+        model_count: None,
+        model_found: None,
+        suggested_base_url: None,
+        message: Some(
+            "the endpoint answered, but its /models listing is not readable; connect it manually"
+                .to_owned(),
+        ),
+    }
+}
+
+/// Classifies one discovery answer into the probe vocabulary.
+fn probe_outcome(
+    result: Result<Vec<DiscoveredModel>, DiscoveryError>,
+    model: Option<&str>,
+) -> ProbeOutcome {
+    let status = |status: &str, http_status: Option<u16>, message: Option<&str>| ProbeOutcome {
+        ok: false,
+        status: status.to_owned(),
+        http_status,
+        model_count: None,
+        model_found: None,
+        suggested_base_url: None,
+        message: message.map(str::to_owned),
+    };
+    match result {
+        Ok(models) => ProbeOutcome {
+            ok: true,
+            status: "ok".to_owned(),
+            http_status: None,
+            model_count: Some(models.len()),
+            model_found: model_found(&models, model),
+            suggested_base_url: None,
+            message: None,
+        },
+        Err(DiscoveryError::HttpStatus(code @ (401 | 403))) => status(
+            "auth_failed",
+            Some(code),
+            Some("the API key was rejected; check it and try again"),
+        ),
+        Err(DiscoveryError::HttpStatus(404)) => status(
+            "not_found",
+            Some(404),
+            Some("the endpoint answered 404 for its Model list; check the base URL"),
+        ),
+        Err(DiscoveryError::HttpStatus(code)) if code >= 500 => status(
+            "server_error",
+            Some(code),
+            Some("the Provider failed; retry later or check its status"),
+        ),
+        Err(DiscoveryError::HttpStatus(code)) => status(
+            "not_found",
+            Some(code),
+            Some("the Provider refused the Model list"),
+        ),
+        Err(DiscoveryError::Transport | DiscoveryError::AddressNotAllowed) => status(
+            "unreachable",
+            None,
+            Some("the endpoint could not be reached; check the address, network, or proxy"),
+        ),
+        Err(DiscoveryError::InvalidBaseUrl) => status(
+            "unreachable",
+            None,
+            Some("the Provider base URL is not a valid HTTP(S) address"),
+        ),
+        Err(
+            DiscoveryError::InvalidJson
+            | DiscoveryError::InvalidListing
+            | DiscoveryError::ResponseTooLarge,
+        ) => unsupported_probe(None),
+    }
+}
+
+fn model_found(models: &[DiscoveredModel], model: Option<&str>) -> Option<bool> {
+    let model = model?.trim();
+    if model.is_empty() {
+        return None;
+    }
+    Some(models.iter().any(|entry| entry.name == model))
 }
 
 fn preview_model(model: &ResolvedModel) -> Value {
