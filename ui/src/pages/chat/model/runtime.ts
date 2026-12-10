@@ -494,6 +494,9 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     callback?.();
   }
   let runGeneration = 0;
+  // Moves when the signed-in session ends. A calibration that reads across a
+  // sign-out must not write its answer into the next session.
+  let sessionGeneration = 0;
   let navigationGeneration = 0;
   createEffect(
     () => `${view()}|${settingsOpen()}|${searchOpen()}`,
@@ -1490,6 +1493,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // the whole attention list, not only the Chat on screen, because the events a
   // page missed can leave an answer waiting in any Chat.
   async function calibrate() {
+    const session = sessionGeneration;
     try {
       let chats: Chat[];
       try {
@@ -1498,6 +1502,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         // A read that failed leaves the replayed events as the answer.
         return;
       }
+      if (session !== sessionGeneration) return;
       const refreshed = publishChatList(chats);
       if (
         refreshed !== undefined &&
@@ -1505,10 +1510,12 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         chatState.activeBot === null
       ) {
         await restoreActiveBot(refreshed);
+        if (session !== sessionGeneration) return;
       }
       let groups: Group[] = [];
       try {
         groups = await commands.command<Group[]>("group_list");
+        if (session !== sessionGeneration) return;
         seedGroups(groups);
         updateChat({ groups: [...groups].sort((left, right) => left.id.localeCompare(right.id)) });
       } catch {
@@ -1522,9 +1529,11 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       } catch {
         // Without the Space's word the page keeps what its events tell it.
         approvals = [];
+        if (session !== sessionGeneration) return;
         if (activeConversation()) await refreshActive(activeConversation()!, runGeneration);
         return;
       }
+      if (session !== sessionGeneration) return;
       const answerable = approvals.filter((card): card is Approval => !isAudienceApproval(card));
       rememberApprovalSeqs(setChatState, answerable);
       // The Space's word about each Chat becomes part of the page's own
@@ -1586,6 +1595,9 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       );
       updateSettings({ vaultStatus: "loading" });
       const vault = await readVault();
+      // The sign-out closes the socket while this read is in flight; the answer
+      // about the old session must not put its approvals or requests back.
+      if (session !== sessionGeneration) return;
       const currentVaultRead =
         sentVaultRequest === vaultRequest && sentVaultEpoch === vaultReadEpoch;
       if (vault && currentVaultRead) {
@@ -1659,6 +1671,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
           clearFollowed();
           releaseRuns(setChatState, answered.id);
         }
+        if (session !== sessionGeneration) return;
         if (isGroup(answered)) updateChat({ activeGroup: answered });
         else updateChat({ activeChat: answered });
         await refreshActive(answered, runGeneration);
@@ -4641,6 +4654,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     presence.stop();
     mutesLoaded = false;
     invalidateBotReads();
+    sessionGeneration += 1;
     runGeneration += 1;
     vaultRequest += 1;
     vaultReadEpoch += 1;

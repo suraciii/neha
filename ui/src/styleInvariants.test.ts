@@ -412,3 +412,55 @@ describe("the stylesheet invariants", () => {
     expect(findings).toEqual([]);
   });
 });
+
+describe("the phone layout outcomes the retired literal suites covered", () => {
+  const PHONE = "(max-width: 900px)";
+
+  function phoneDeclarations(path: string, selector: string): Map<string, string> {
+    const rule = findRules(selector, { path, media: PHONE }).find(
+      (candidate) => candidate.selector.trim().replace(/\s+/g, " ") === selector,
+    );
+    if (!rule) throw new Error(`no ${selector} in ${path} at the phone breakpoint`);
+    return new Map(
+      rule.nodes
+        .filter((node): node is Declaration => node.type === "decl")
+        .map((node) => [node.prop, node.value]),
+    );
+  }
+
+  it("keeps the sign-in decoration in its own bands away from the form", () => {
+    // The decoration is a picture layer behind the page: it owns a stacking
+    // context under the content and two fixed bands, so no picture can rise
+    // over the entry bar or cover the form's action on a short phone.
+    const page = phoneDeclarations("shared/styles/primitives.css", ".auth");
+    expect(page.get("isolation")).toBe("isolate");
+    const top = phoneDeclarations("shared/authentication/auth.css", ".auth__decor");
+    expect(top.get("display")).toBe("block");
+    expect(top.get("position")).toBe("relative");
+    expect(top.get("flex")).toBe("none");
+    expect(top.get("pointer-events")).toBe("none");
+    expect(top.get("height")).toBe("76px");
+    expect(top.get("z-index")).toBe("-1");
+    expect(
+      phoneDeclarations("shared/authentication/auth.css", ".auth__decor--bottom").get("height"),
+    ).toBe("74px");
+    expect(
+      phoneDeclarations("shared/authentication/auth.css", ".auth__decor .auth__shape").get(
+        "position",
+      ),
+    ).toBe("absolute");
+  });
+
+  it("never animates a long Chat's first scroll", () => {
+    // Smooth scrolling animates the assignment that lands on the newest Message,
+    // so opening a long Chat would visibly run from its first Message down.
+    for (const rule of findRules(".chat__stream")) {
+      const declarations = new Map(
+        rule.nodes
+          .filter((node): node is Declaration => node.type === "decl")
+          .map((node) => [node.prop, node.value]),
+      );
+      expect(declarations.get("scroll-behavior") ?? "").not.toBe("smooth");
+    }
+  });
+});
