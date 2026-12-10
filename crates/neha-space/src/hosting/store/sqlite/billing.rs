@@ -7,11 +7,11 @@ use sqlx::Row as _;
 use sqlx::SqliteConnection;
 
 use super::{HostError, SqliteHostStore};
+use crate::hosting::seam::{ComputeUsageDebit, UsageDebit as DeploymentUsageDebit};
 use crate::hosting::store::{
     HostComputeUsageRow, HostDefaultModelUpdate, HostDeploymentConfig, HostDeploymentUsageRow,
     HostModelRecord, HostProviderRecord, HostSpaceCreditGrant, HostSpaceCreditRecord,
 };
-use crate::server::{ComputeUsageDebit, DeploymentUsageDebit};
 
 /// Idempotently creates the Deployment billing tables on a fresh or existing v12 SQLite Host DB.
 pub(super) async fn ensure_deployment_billing_schema(

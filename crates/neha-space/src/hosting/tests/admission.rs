@@ -514,6 +514,7 @@ async fn email_otp_handles_anti_enumeration_totp_passwordless_signup_and_initial
         !fixture
             ._running
             .hosting
+            .cp
             .store()
             .check_email_code("email_otp", "brute@example.com", &real_code)
             .await

@@ -1255,6 +1255,7 @@ async fn stopping_and_draining_a_space_flush_its_live_compute_session() {
             "the Space runtime was removed (stop={stop})"
         );
         let rows = hosting
+            .cp
             .store
             .list_host_compute_usage(None, Some(space_id))
             .await

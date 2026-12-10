@@ -1,5 +1,5 @@
 //! Control Plane Space credit pools, grant/revoke audit operations, Host
-//! Deployment usage analytics, and the `DelegatedModels` seam (DP7).
+//! Deployment usage analytics, and the Space-facing credit seam (DP7).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -10,14 +10,11 @@ use neha::usage::{ComputePolicy, Usage, UsageKindFilter};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+use super::seam::{ComputeUsageDebit, UsageDebit};
 use crate::billing::{build_credit_summary_with_compute, period_start_micros};
-use crate::server::{
-    BoxFuture, ComputeUsageDebit, DelegatedModels, DeploymentModelCatalog, DeploymentModelRuntime,
-    DeploymentUsageDebit, HostedComputePricing,
-};
 
 use super::store::{HostDeploymentConfig, HostError, HostSpaceCreditGrant, HostSpaceCreditRecord};
-use super::{HostAccount, Hosting, HostingError};
+use super::{ControlPlane, HostAccount, HostingError};
 
 /// Largest Hosted Compute hourly rate an Operator may configure ($1000/hr).
 ///
@@ -157,7 +154,7 @@ pub struct AdminModelUsageRow {
     pub cache_savings_micro_usd: u64,
 }
 
-impl Hosting {
+impl ControlPlane {
     /// Updates global Deployment billing configuration (pause kill switch, initial credit, default model).
     ///
     /// A single-Space deployment accepts the Hosted Compute rate and pause
@@ -708,119 +705,6 @@ impl Hosting {
     }
 }
 
-impl DelegatedModels for Hosting {
-    fn catalog(&self, space_id: Id) -> BoxFuture<'_, Result<DeploymentModelCatalog, String>> {
-        Box::pin(self.delegated_catalog(space_id))
-    }
-
-    fn resolve_runtime(
-        &self,
-        _space_id: Id,
-        model_id: Id,
-    ) -> BoxFuture<'_, Result<Option<DeploymentModelRuntime>, String>> {
-        Box::pin(self.delegated_resolve_runtime(model_id))
-    }
-
-    fn space_credit(
-        &self,
-        space_id: Id,
-    ) -> BoxFuture<'_, Result<Option<SpaceCreditSummary>, String>> {
-        Box::pin(async move {
-            let config = self
-                .store
-                .deployment_config()
-                .await
-                .map_err(|error| error.to_string())?;
-            let credit = self
-                .store
-                .space_credit(space_id)
-                .await
-                .map_err(|error| error.to_string())?;
-            // A single-Space deployment has no Deployment credit balance: its
-            // Operator is the Space Owner, so a priced Computer must not
-            // fabricate a zero balance that would render as an exhausted pool.
-            let hosted_compute_configured = !self.single_origin()
-                && (config.hosted_compute_rate_micro_usd_per_hour > 0
-                    || config.hosted_compute_paused);
-            if credit.is_none() && !config.managed_models_paused && !hosted_compute_configured {
-                let has_published = self
-                    .store
-                    .list_host_models(None)
-                    .await
-                    .map_err(|error| error.to_string())?
-                    .into_iter()
-                    .any(|model| model.published && model.pricing.is_some());
-                if !has_published {
-                    return Ok(None);
-                }
-            }
-            let record = credit.unwrap_or(HostSpaceCreditRecord {
-                space_id,
-                ..HostSpaceCreditRecord::default()
-            });
-            Ok(Some(credit_summary(&record, &config)))
-        })
-    }
-
-    fn compute_policy(&self, space_id: Id) -> BoxFuture<'_, Result<ComputePolicy, String>> {
-        Box::pin(self.hosted_compute_policy(space_id))
-    }
-
-    fn record_debit(&self, debit: DeploymentUsageDebit) -> BoxFuture<'_, Result<(), String>> {
-        Box::pin(async move {
-            self.store
-                .record_deployment_usage(&debit)
-                .await
-                .map(|_| ())
-                .map_err(|error| match error {
-                    HostError::Database(e) => e.to_string(),
-                    other => other.to_string(),
-                })
-        })
-    }
-
-    fn record_compute_debit(
-        &self,
-        debit: ComputeUsageDebit,
-    ) -> BoxFuture<'_, Result<SpaceCreditSummary, String>> {
-        Box::pin(async move {
-            let config = self
-                .store
-                .deployment_config()
-                .await
-                .map_err(|error| error.to_string())?;
-            let record = self
-                .store
-                .record_host_compute_usage(&debit)
-                .await
-                .map_err(|error| error.to_string())?;
-            Ok(credit_summary(&record, &config))
-        })
-    }
-}
-
-impl HostedComputePricing for Hosting {
-    fn compute_policy(&self, space_id: Id) -> BoxFuture<'_, Result<ComputePolicy, String>> {
-        Box::pin(self.hosted_compute_policy(space_id))
-    }
-}
-
-impl Hosting {
-    /// Reads the one authoritative Hosted Compute policy: the Control Plane
-    /// `host_deployment_config`, with the startup environment value standing in
-    /// only until an Operator configures the rate explicitly.
-    async fn hosted_compute_policy(&self, _space_id: Id) -> Result<ComputePolicy, String> {
-        self.store
-            .deployment_config()
-            .await
-            .map(|config| ComputePolicy {
-                rate_micro_usd_per_hour: config.hosted_compute_rate_micro_usd_per_hour,
-                paused: config.hosted_compute_paused,
-            })
-            .map_err(|error| error.to_string())
-    }
-}
-
 /// Builds a `SpaceCreditSummary` that keeps Model and Hosted Compute spend apart.
 fn credit_summary(
     record: &HostSpaceCreditRecord,
@@ -841,6 +725,92 @@ fn credit_summary(
 /// `$0` is a change when the deployment default priced the Computers.
 fn explicit_rate_changes(effective_rate: u64, explicit_rate: Option<u64>) -> bool {
     explicit_rate.is_some_and(|rate| rate != effective_rate)
+}
+
+impl ControlPlane {
+    /// Reads this Space's current Deployment credit balance for the delegated seam.
+    pub(super) async fn delegated_space_credit(
+        &self,
+        space_id: Id,
+    ) -> Result<Option<SpaceCreditSummary>, String> {
+        let config = self
+            .store
+            .deployment_config()
+            .await
+            .map_err(|error| error.to_string())?;
+        let credit = self
+            .store
+            .space_credit(space_id)
+            .await
+            .map_err(|error| error.to_string())?;
+        // A single-Space deployment has no Deployment credit balance: its
+        // Operator is the Space Owner, so a priced Computer must not
+        // fabricate a zero balance that would render as an exhausted pool.
+        let hosted_compute_configured = !self.single_origin()
+            && (config.hosted_compute_rate_micro_usd_per_hour > 0 || config.hosted_compute_paused);
+        if credit.is_none() && !config.managed_models_paused && !hosted_compute_configured {
+            let has_published = self
+                .store
+                .list_host_models(None)
+                .await
+                .map_err(|error| error.to_string())?
+                .into_iter()
+                .any(|model| model.published && model.pricing.is_some());
+            if !has_published {
+                return Ok(None);
+            }
+        }
+        let record = credit.unwrap_or(HostSpaceCreditRecord {
+            space_id,
+            ..HostSpaceCreditRecord::default()
+        });
+        Ok(Some(credit_summary(&record, &config)))
+    }
+
+    /// Reads this Space's effective Hosted Compute rate and global pause state.
+    pub(super) async fn delegated_compute_policy(
+        &self,
+        _space_id: Id,
+    ) -> Result<ComputePolicy, String> {
+        self.store
+            .deployment_config()
+            .await
+            .map(|config| ComputePolicy {
+                rate_micro_usd_per_hour: config.hosted_compute_rate_micro_usd_per_hour,
+                paused: config.hosted_compute_paused,
+            })
+            .map_err(|error| error.to_string())
+    }
+
+    /// Records one idempotent Deployment Model debit in the Control Plane ledger.
+    pub(super) async fn delegated_record_debit(&self, debit: &UsageDebit) -> Result<(), String> {
+        self.store
+            .record_deployment_usage(debit)
+            .await
+            .map(|_| ())
+            .map_err(|error| match error {
+                HostError::Database(e) => e.to_string(),
+                other => other.to_string(),
+            })
+    }
+
+    /// Records one idempotent Hosted Compute slice and returns the balance after it.
+    pub(super) async fn delegated_record_compute_debit(
+        &self,
+        debit: &ComputeUsageDebit,
+    ) -> Result<SpaceCreditSummary, String> {
+        let config = self
+            .store
+            .deployment_config()
+            .await
+            .map_err(|error| error.to_string())?;
+        let record = self
+            .store
+            .record_host_compute_usage(debit)
+            .await
+            .map_err(|error| error.to_string())?;
+        Ok(credit_summary(&record, &config))
+    }
 }
 
 #[cfg(test)]

@@ -913,7 +913,10 @@ mod tests {
         // ungated installation would be a release compile error as well.
         for (name, source) in [
             ("server/startup.rs", include_str!("../server/startup.rs")),
-            ("hosting/routes.rs", include_str!("../hosting/routes.rs")),
+            (
+                "hosting/space_routes.rs",
+                include_str!("../hosting/space_routes.rs"),
+            ),
         ] {
             assert!(
                 middleware_gated(source),

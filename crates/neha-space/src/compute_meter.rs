@@ -340,6 +340,15 @@ impl ComputeMeter {
     /// its socket handler outlives the wait, so the final flush cannot miss a
     /// session opened after it.
     pub fn stop_accepting(&self) {
+        // The same lock that guards the session map also guards the final
+        // accepting check before insertion. A handler that already passed the
+        // early check but is waiting on the Control Plane either inserts
+        // before this fence (so the final flush can see it) or observes the
+        // closed fence when it inserts.
+        let _sessions = self
+            .sessions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.accepting.store(false, Ordering::SeqCst);
     }
 
@@ -433,18 +442,25 @@ impl ComputeMeter {
             segment_billed_seconds: 0,
             segment_billed_cost: 0,
         };
-        let previous = self
-            .sessions
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(computer, session);
-        if previous.is_some() {
-            tracing::warn!(
-                target: "neha::compute",
-                event = "compute.session_replaced",
-                %computer,
-                "a Hosted Computer connected again without a disconnect; the previous session was closed unbilled"
-            );
+        {
+            let mut sessions = self
+                .sessions
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !self.accepting.load(Ordering::SeqCst) {
+                // Shutdown closed admissions while this handler waited on the
+                // policy read. Do not open a session after the final flush.
+                return None;
+            }
+            let previous = sessions.insert(computer, session);
+            if previous.is_some() {
+                tracing::warn!(
+                    target: "neha::compute",
+                    event = "compute.session_replaced",
+                    %computer,
+                    "a Hosted Computer connected again without a disconnect; the previous session was closed unbilled"
+                );
+            }
         }
         // The Computer is now owned by this session. Admission can wait on the
         // Control Plane without blocking the next reconnect; a newer channel
@@ -2082,5 +2098,50 @@ mod tests {
         // The existing session remains for the final flush; only new sessions
         // are refused.
         assert!(meter.awake_since(computer).is_some());
+    }
+
+    #[tokio::test]
+    async fn a_handshake_waiting_on_policy_loses_the_race_with_shutdown() {
+        let (_dir, store, state, delegated) = fixture().await;
+        let space_id = delegated.space_id;
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        *delegated
+            .policy_gate
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            Some((Arc::clone(&entered), Arc::clone(&release)));
+        let meter = ComputeMeter::new_with_settle_interval(
+            store,
+            state,
+            Some(space_id),
+            Some(delegated as Arc<dyn DelegatedModels>),
+            None,
+            ComputePolicy::free(),
+            Duration::from_secs(3_600),
+        );
+        let computer = Id::new();
+        let handshake = {
+            let meter = Arc::clone(&meter);
+            tokio::spawn(async move {
+                meter
+                    .on_connected(
+                        computer,
+                        Id::new(),
+                        "Late Computer".to_owned(),
+                        true,
+                        || true,
+                    )
+                    .await
+            })
+        };
+        entered.notified().await;
+        meter.stop_accepting();
+        release.notify_one();
+        assert!(
+            handshake.await.unwrap().is_none(),
+            "a handshake already waiting on the policy must observe the fence"
+        );
+        assert!(meter.awake_since(computer).is_none());
     }
 }

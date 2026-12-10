@@ -302,7 +302,11 @@ groups_needing_successor: number, };
 /**
  * The Deployment's public configuration, and the signed-in Account when one exists.
  */
-export type DeploymentConfig = { initialized: boolean, ux_mode: string, address_mode: string, mode?: string, require_email: boolean, email_delivery: boolean, email_otp_enabled: boolean, registration_mode: RegistrationMode, default_space_quota: number, passkey_enabled: boolean, default_space_id: string | null, root_origin: string, domain: string, origin: string, email_verification: boolean, account: HostAccount | null, };
+export type DeploymentConfig = { initialized: boolean, ux_mode: string, address_mode: string, 
+/**
+ * `local` or `hosted`; absent on an older Control Plane.
+ */
+mode?: string, require_email: boolean, email_delivery: boolean, email_otp_enabled: boolean, registration_mode: RegistrationMode, default_space_quota: number, passkey_enabled: boolean, default_space_id: string | null, root_origin: string, domain: string, origin: string, email_verification: boolean, account: HostAccount | null, };
 
 /**
  * The Account a terminal device code was approved for.

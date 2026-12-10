@@ -10,7 +10,11 @@ use neha::cluster::GATEWAY_SIGNATURE_HEADER;
 use neha::id::Id;
 use neha::time::Timestamp;
 
+use super::seam::{self, SpaceControl};
 use super::*;
+use crate::server::{
+    DelegatedIdentity, DelegatedSignIn, ServerError, SessionAuthority, SpaceServer,
+};
 
 /// The bounded rate at which a draining Pod releases Spaces.
 #[derive(Clone, Copy, Debug)]
@@ -61,7 +65,7 @@ fn install_fatal_task_canceller(server: &Arc<SpaceServer>, tasks: &crate::space_
     });
 }
 
-impl Hosting {
+impl DeploymentRuntime {
     /// Runs one cross-process singleton maintenance round and reports whether
     /// this Pod acquired the maintenance lock and ran it.
     pub(super) async fn maintenance_round(self: &Arc<Self>) -> Result<bool, HostingError> {
@@ -72,10 +76,11 @@ impl Hosting {
         if self.role == Role::Host {
             return Ok(false);
         }
-        let Some(_lease) = self.store.try_maintenance_lock().await? else {
+        let Some(_lease) = self.cp.store.try_maintenance_lock().await? else {
             return Ok(false);
         };
-        self.auth_state
+        self.cp
+            .auth_state
             .sweep()
             .await
             .map_err(|error| HostingError::Message(error.to_string()))?;
@@ -93,7 +98,7 @@ impl Hosting {
         name: &str,
         address: Option<&str>,
     ) -> Result<HostSpace, HostingError> {
-        self.reject_single_origin_mutation()?;
+        self.cp.reject_single_origin_mutation()?;
         self.create_space_inner(owner, name, address, false).await
     }
 
@@ -108,8 +113,9 @@ impl Hosting {
         // Account currently owns so an ex-Owner who transferred away a Space
         // (even on a stateless Host Pod) gets accurate Space quota without
         // touching other tenants.
-        if !single_default && !self.single_origin() {
+        if !single_default && !self.cp.single_origin() {
             let mut active_owned: Vec<HostSpace> = self
+                .cp
                 .store
                 .spaces_for_owner(owner.id)
                 .await?
@@ -127,7 +133,7 @@ impl Hosting {
         let address = match address {
             Some(address) => validate(address).map_err(HostingError::Message)?,
             None => {
-                let known = self.store.addresses().await?;
+                let known = self.cp.store.addresses().await?;
                 address::suggest(name, |candidate| {
                     known.iter().any(|address| address == candidate)
                 })
@@ -135,6 +141,7 @@ impl Hosting {
         };
         let id = Id::new();
         let space = self
+            .cp
             .store
             .reserve_space(
                 id,
@@ -149,9 +156,10 @@ impl Hosting {
         if single_default {
             self.pause_default_reservation().await;
         }
-        if self.role == Role::Host && self.proxy.deployment().is_cluster() {
+        if self.role == Role::Host && self.cp.proxy.deployment().is_cluster() {
             self.finish_cold_space(&space, owner).await?;
             return self
+                .cp
                 .store
                 .space(id)
                 .await?
@@ -162,11 +170,11 @@ impl Hosting {
         match self.open_space(&space).await {
             Ok(runtime) => {
                 let mut spaces = self.spaces.lock().await;
-                if let Err(error) = self.store.activate_space(id).await {
+                if let Err(error) = self.cp.store.activate_space(id).await {
                     drop(spaces);
                     Self::abort_runtime(&runtime).await;
                     if !single_default {
-                        let _ = self.store.forget_space(id).await;
+                        let _ = self.cp.store.forget_space(id).await;
                         if !existed {
                             let _ = std::fs::remove_dir_all(&path);
                         }
@@ -176,9 +184,9 @@ impl Hosting {
                 spaces.insert(id, runtime);
                 drop(spaces);
                 if !single_default
-                    && self.config.multi_space
-                    && (!self.verification_required() || owner.email_verified)
-                    && let Err(error) = self.store.grant_initial_credit_once(owner.id, id).await
+                    && self.cp.config.multi_space
+                    && (!self.cp.verification_required() || owner.email_verified)
+                    && let Err(error) = self.cp.store.grant_initial_credit_once(owner.id, id).await
                 {
                     tracing::warn!(
                         target: "neha::hosting",
@@ -195,7 +203,7 @@ impl Hosting {
             }
             Err(error) => {
                 if !single_default {
-                    let _ = self.store.forget_space(id).await;
+                    let _ = self.cp.store.forget_space(id).await;
                     if !existed {
                         let _ = std::fs::remove_dir_all(&path);
                     }
@@ -212,14 +220,15 @@ impl Hosting {
         space: &HostSpace,
         owner: &HostAccount,
     ) -> Result<(), HostingError> {
-        let _provisioning = self.store.lock_space_directory(space.id).await?;
-        let subject = self.subject(space.id, owner.id);
-        self.space_backend
+        let _provisioning = self.cp.store.lock_space_directory(space.id).await?;
+        let subject = self.cp.subject(space.id, owner.id);
+        self.cp
+            .space_backend
             .provision_cold(space.id, &subject, &owner.display_name)
             .await?;
         #[cfg(feature = "test-support")]
         pause_cold_provision(space.id).await;
-        let directory = self.space_backend.read_directory(space.id).await?;
+        let directory = self.cp.space_backend.read_directory(space.id).await?;
         let owner_id = directory.accounts.get(&subject).copied();
         if !owner_id.is_some_and(|owner| {
             directory
@@ -231,10 +240,11 @@ impl Hosting {
                 "the cold Space Owner join is incomplete".to_owned(),
             ));
         }
-        self.store.activate_space(space.id).await?;
-        if self.config.multi_space
-            && (!self.verification_required() || owner.email_verified)
+        self.cp.store.activate_space(space.id).await?;
+        if self.cp.config.multi_space
+            && (!self.cp.verification_required() || owner.email_verified)
             && let Err(error) = self
+                .cp
                 .store
                 .grant_initial_credit_once(owner.id, space.id)
                 .await
@@ -275,6 +285,7 @@ impl Hosting {
             ));
         }
         let space = self
+            .cp
             .store
             .space(id)
             .await?
@@ -282,6 +293,7 @@ impl Hosting {
             .ok_or(HostingError::NotFound("no such Space"))?;
         self.refresh_directory_for(&space).await?;
         let space = self
+            .cp
             .store
             .space(id)
             .await?
@@ -289,7 +301,7 @@ impl Hosting {
         if space.owner_account_id != account.id {
             return Err(HostingError::Message("no such Space".to_owned()));
         }
-        self.store.rename_space(id, account.id, name).await?;
+        self.cp.store.rename_space(id, account.id, name).await?;
         Ok(())
     }
 
@@ -300,8 +312,9 @@ impl Hosting {
         id: Id,
         confirm_name: &str,
     ) -> Result<HostSpace, HostingError> {
-        self.reject_single_origin_mutation()?;
+        self.cp.reject_single_origin_mutation()?;
         let space = self
+            .cp
             .store
             .space(id)
             .await?
@@ -311,6 +324,7 @@ impl Hosting {
             .ok_or(HostingError::NotFound("no such Space"))?;
         self.refresh_directory_for(&space).await?;
         let space = self
+            .cp
             .store
             .space(id)
             .await?
@@ -323,9 +337,10 @@ impl Hosting {
         }
         let lifecycle = self.restore_lifecycle_lock(id).await;
         let _lifecycle = lifecycle.lock().await;
-        let _space = self.space_change_lock(id).await?;
+        let _space = self.cp.space_change_lock(id).await?;
 
         let deleted = self
+            .cp
             .store
             .delete_space(
                 id,
@@ -337,13 +352,13 @@ impl Hosting {
         #[cfg(not(feature = "postgres"))]
         let target = control::Owner::Local { epoch: 0 };
         #[cfg(feature = "postgres")]
-        let target = if self.proxy.deployment().is_cluster() {
+        let target = if self.cp.proxy.deployment().is_cluster() {
             self.owner(id).await?
         } else {
             control::Owner::Local { epoch: 0 }
         };
         let epoch = self.fence_space_with_worker_cleanup(id, true).await?;
-        if self.proxy.deployment().is_cluster() {
+        if self.cp.proxy.deployment().is_cluster() {
             if let Err(error) = self
                 .deliver_control_to(
                     control::ControlRequest::Delete {
@@ -404,16 +419,18 @@ impl Hosting {
         operator: &HostAccount,
         id: Id,
     ) -> Result<HostSpace, HostingError> {
-        self.require_fresh_operator(operator, "only an Operator can restore Spaces")
+        self.cp
+            .require_fresh_operator(operator, "only an Operator can restore Spaces")
             .await?;
-        self.reject_single_origin_mutation()?;
+        self.cp.reject_single_origin_mutation()?;
         let restoring = self.restore_lifecycle_lock(id).await;
         let _restoring = restoring.lock().await;
-        let _space = self.space_change_lock(id).await?;
+        let _space = self.cp.space_change_lock(id).await?;
 
         let now = Timestamp::now().as_microseconds();
         let retention = i64::try_from(SPACE_RETENTION.as_micros()).unwrap_or(i64::MAX);
-        self.store
+        self.cp
+            .store
             .space(id)
             .await?
             .filter(|space| {
@@ -423,14 +440,14 @@ impl Hosting {
                         .is_some_and(|at| at > now.saturating_sub(retention))
             })
             .ok_or(HostingError::NotFound("no such Space"))?;
-        if !self.space_backend.directory_available(id).await? {
+        if !self.cp.space_backend.directory_available(id).await? {
             return Err(HostingError::NotFound(
                 "the deleted Space directory is unavailable",
             ));
         }
 
         self.stop_space_runtime(id).await;
-        let epoch = match self.space_backend.prepare_restore(id).await {
+        let epoch = match self.cp.space_backend.prepare_restore(id).await {
             Ok(epoch) => epoch,
             Err(error) => {
                 tracing::warn!(
@@ -459,6 +476,7 @@ impl Hosting {
             return Err(HostingError::RestoreIncomplete);
         }
         let restored = self
+            .cp
             .store
             .restore_deleted_space(id)
             .await
@@ -470,23 +488,6 @@ impl Hosting {
                 }
             })?;
         Ok(restored)
-    }
-
-    /// Releases a purged Space's address reservation for a new Space.
-    pub async fn release_sealed_address(
-        &self,
-        operator: &HostAccount,
-        address: &str,
-    ) -> Result<(), HostingError> {
-        self.require_fresh_operator(operator, "only an Operator can release Space addresses")
-            .await?;
-        self.reject_single_origin_mutation()?;
-        let address = validate(address).map_err(HostingError::Message)?;
-        if self.store.release_sealed_address(&address).await? {
-            Ok(())
-        } else {
-            Err(HostingError::NotFound("no such reserved Space address"))
-        }
     }
 
     /// Retries worker cleanup for deleted Spaces, then purges those whose
@@ -502,10 +503,10 @@ impl Hosting {
         let before =
             now.saturating_sub(i64::try_from(SPACE_RETENTION.as_micros()).unwrap_or(i64::MAX));
         let mut failed_workers = HashSet::new();
-        for space in self.store.spaces_by_status("deleted").await? {
+        for space in self.cp.store.spaces_by_status("deleted").await? {
             let lifecycle = self.restore_lifecycle_lock(space.id).await;
             let _lifecycle = lifecycle.lock().await;
-            let Some(current) = self.store.space(space.id).await? else {
+            let Some(current) = self.cp.store.space(space.id).await? else {
                 continue;
             };
             if current.status != "deleted" {
@@ -523,7 +524,7 @@ impl Hosting {
                 );
             }
         }
-        let candidates = self.store.purge_deleted_spaces(before).await?;
+        let candidates = self.cp.store.purge_deleted_spaces(before).await?;
         let mut purged = Vec::with_capacity(candidates.len());
         for (id, address) in candidates {
             if failed_workers.contains(&id) {
@@ -531,7 +532,7 @@ impl Hosting {
             }
             let lifecycle = self.restore_lifecycle_lock(id).await;
             let _lifecycle = lifecycle.lock().await;
-            let Some(current) = self.store.space(id).await? else {
+            let Some(current) = self.cp.store.space(id).await? else {
                 continue;
             };
             if current.status != "deleted" || !current.deleted_at.is_some_and(|at| at <= before) {
@@ -548,7 +549,7 @@ impl Hosting {
                 );
                 continue;
             }
-            if let Err(error) = self.space_backend.purge(id).await {
+            if let Err(error) = self.cp.space_backend.purge(id).await {
                 tracing::warn!(
                     target: "neha::hosting",
                     event = "hosting.space.purge_database_failed",
@@ -579,7 +580,7 @@ impl Hosting {
                 );
                 continue;
             }
-            if let Err(error) = self.store.delete_space_row(id).await {
+            if let Err(error) = self.cp.store.delete_space_row(id).await {
                 tracing::warn!(
                     target: "neha::hosting",
                     event = "hosting.space.purge_row_failed",
@@ -596,7 +597,7 @@ impl Hosting {
 
     /// Removes the deployment-level objects that belong to one expired Space.
     async fn purge_space_blobs(&self, id: Id) -> Result<(), crate::blobs::BlobsError> {
-        match &self.storage {
+        match &self.cp.storage {
             Storage::Local => Ok(()),
             Storage::S3(base) => crate::blobs::purge_s3_space(base, id).await,
         }
@@ -605,7 +606,7 @@ impl Hosting {
     /// Removes one cold Space directory without following a symlink outside the
     /// Spaces root. A missing directory is already in the requested state.
     async fn remove_space_directory(&self, id: Id) -> Result<(), HostingError> {
-        let spaces_root = self.config.root.join("spaces");
+        let spaces_root = self.cp.config.root.join("spaces");
         let path = self.space_path(id);
         if path.parent() != Some(spaces_root.as_path()) {
             return Err(HostingError::Message(
@@ -622,7 +623,7 @@ impl Hosting {
                 "the Space directory is a symlink".to_owned(),
             ));
         }
-        let root = tokio::fs::canonicalize(&self.config.root).await?;
+        let root = tokio::fs::canonicalize(&self.cp.config.root).await?;
         let spaces_root = tokio::fs::canonicalize(&spaces_root).await?;
         let canonical = tokio::fs::canonicalize(&path).await?;
         if spaces_root.parent() != Some(root.as_path())
@@ -709,7 +710,7 @@ impl Hosting {
 
     /// Invalidates the old owner before any lifecycle Supervisor request.
     async fn fence_space(&self, id: Id) -> Result<u64, HostingError> {
-        Ok(self.store.bump_space_fencing(id).await?)
+        Ok(self.cp.store.bump_space_fencing(id).await?)
     }
 
     /// Fences a Space and durably records the Worker cleanup it now requires.
@@ -719,6 +720,7 @@ impl Hosting {
         keep_data: bool,
     ) -> Result<u64, HostingError> {
         Ok(self
+            .cp
             .store
             .bump_space_fencing_with_worker_cleanup(id, keep_data)
             .await?)
@@ -733,11 +735,11 @@ impl Hosting {
         return Ok(());
         #[cfg(feature = "postgres")]
         {
-            let Some(pool) = &self.cluster_pool else {
+            let Some(pool) = &self.cp.cluster_pool else {
                 return Ok(());
             };
-            let mut spaces = self.store.all_spaces().await?;
-            spaces.extend(self.store.deleted_spaces().await?);
+            let mut spaces = self.cp.store.all_spaces().await?;
+            spaces.extend(self.cp.store.deleted_spaces().await?);
             for space in spaces {
                 let Some((epoch, keep_data)) =
                     crate::postgres::cluster::pending_worker_cleanup(pool, space.id)
@@ -766,7 +768,7 @@ impl Hosting {
         #[cfg(not(feature = "postgres"))]
         let _ = (id, epoch);
         #[cfg(feature = "postgres")]
-        if let Some(pool) = &self.cluster_pool {
+        if let Some(pool) = &self.cp.cluster_pool {
             crate::postgres::cluster::clear_worker_cleanup(pool, id, epoch)
                 .await
                 .map_err(|error| error.to_string())?;
@@ -785,14 +787,14 @@ impl Hosting {
             return Err("a stateless Host delegates Worker cleanup to a Space Pod".to_owned());
         }
         if self.workers_disabled {
-            return if self.config.worker_config.is_some() {
+            return if self.cp.config.worker_config.is_some() {
                 Err("the Worker subsystem cannot be both enabled and disabled".to_owned())
             } else {
                 self.confirm_worker_cleanup(id, epoch).await
             };
         }
-        let Some(config) = &self.config.worker_config else {
-            if self.proxy.deployment().is_cluster() {
+        let Some(config) = &self.cp.config.worker_config else {
+            if self.cp.proxy.deployment().is_cluster() {
                 return Err("the Worker subsystem is not configured".to_owned());
             }
             return self.confirm_worker_cleanup(id, epoch).await;
@@ -834,7 +836,7 @@ impl Hosting {
     /// Selects a live Space Pod, preferring one that is not draining.
     #[cfg(feature = "postgres")]
     async fn healthy_space_node(&self) -> Result<String, HostingError> {
-        let Some(pool) = &self.cluster_pool else {
+        let Some(pool) = &self.cp.cluster_pool else {
             return Err(HostingError::Unavailable(
                 "the Cluster has no Space membership".to_owned(),
             ));
@@ -884,12 +886,14 @@ impl Hosting {
             HostingError::Message(format!("the Space Pod control path: {error}"))
         })?;
         let signature = self
+            .cp
             .proxy
             .sign_internal(&axum::http::Method::POST, &uri, &host)
             .ok_or_else(|| {
                 HostingError::Message("the Gateway secret is not configured".to_owned())
             })?;
         let response = self
+            .cp
             .mail_http
             .post(url)
             .header("host", host)
@@ -921,26 +925,26 @@ impl Hosting {
             ));
         }
         let space_path = self.space_path(space.id);
-        if self.proxy.deployment().is_cluster() {
+        if self.cp.proxy.deployment().is_cluster() {
             tokio::fs::create_dir_all(&space_path).await?;
-            let deployment_config = self.config.root.join("config.toml");
+            let deployment_config = self.cp.config.root.join("config.toml");
             if deployment_config.exists() {
                 tokio::fs::copy(deployment_config, space_path.join("config.toml")).await?;
             }
         }
         let home = Home::resolve(space_path)?;
-        let ticket_path = if self.single_origin()
-            && self.proxy.deployment() == crate::config::DeploymentMode::Local
+        let ticket_path = if self.cp.single_origin()
+            && self.cp.proxy.deployment() == crate::config::DeploymentMode::Local
         {
             crate::ticket::path(&home)
         } else {
             None
         };
-        let storage = self.storage.for_space(space.id);
-        let public_url = self.space_origin(&space.address);
+        let storage = self.cp.storage.for_space(space.id);
+        let public_url = self.cp.space_origin(&space.address);
         let public_host = public_authority(&public_url)
-            .unwrap_or_else(|| format!("{}.{}", space.address, self.config.domain));
-        let worker_config = self.config.worker_config.clone().map(|config| {
+            .unwrap_or_else(|| format!("{}.{}", space.address, self.cp.config.domain));
+        let worker_config = self.cp.config.worker_config.clone().map(|config| {
             config
                 .with_space(space.id.to_string())
                 .with_public_host(public_host.clone())
@@ -950,21 +954,22 @@ impl Hosting {
         #[cfg(not(feature = "postgres"))]
         let cluster_node = None;
         let delegated_models = self
+            .cp
             .config
             .multi_space
             .then(|| Arc::clone(self) as Arc<dyn crate::server::DelegatedModels>);
         // One Hosted Compute price for every Hosted deployment: the Control
         // Plane's configuration row, read through this seam. A Local
         // deployment is free and has no Control Plane row to read.
-        let hosted_compute = (self.proxy.deployment() != crate::config::DeploymentMode::Local)
+        let hosted_compute = (self.cp.proxy.deployment() != crate::config::DeploymentMode::Local)
             .then(|| Arc::clone(self) as Arc<dyn crate::server::HostedComputePricing>);
         let mut options = crate::server::SpaceOptions {
             home,
-            ui: self.config.ui.clone(),
+            ui: self.cp.config.ui.clone(),
             tool_timeout: neha_computer::local::DEFAULT_TIMEOUT,
             public_url: Some(public_url.clone()),
             worker_config,
-            proxy: self.proxy.for_delegated_space(),
+            proxy: self.cp.proxy.for_delegated_space(),
             clock: Arc::new(crate::clock::SystemClock),
             presence_clock: Box::new(crate::presence::SystemClock),
             private_roots: self.stdio_private_roots(),
@@ -972,7 +977,7 @@ impl Hosting {
                 authority: Arc::clone(self) as Arc<dyn SessionAuthority>,
                 directory: self.directory(),
                 space_id: Some(space.id.to_string()),
-                policy: self.policy.clone(),
+                policy: self.cp.policy.clone(),
                 cluster_node,
                 database: None,
                 space_id_override: None,
@@ -997,10 +1002,10 @@ impl Hosting {
         }
         let server = SpaceServer::open_delegated(options).await?;
         let server = Arc::new(server);
-        if self.proxy.deployment() == crate::config::DeploymentMode::Local {
+        if self.cp.proxy.deployment() == crate::config::DeploymentMode::Local {
             server.links.set_public_host(Some(public_host));
         }
-        let bot_url = if self.proxy.deployment() == crate::config::DeploymentMode::Local {
+        let bot_url = if self.cp.proxy.deployment() == crate::config::DeploymentMode::Local {
             let mut url = reqwest::Url::parse(&public_url)
                 .map_err(|error| HostingError::Message(format!("the Space origin: {error}")))?;
             url.set_host(Some("127.0.0.1"))
@@ -1042,12 +1047,16 @@ impl Hosting {
         }
         let opened = async {
             let owner = self
+                .cp
                 .store
                 .account(space.owner_account_id)
                 .await?
                 .ok_or_else(|| HostingError::Message("the Space Owner is gone".to_owned()))?;
             server
-                .provision_delegated_owner(&self.subject(space.id, owner.id), &owner.display_name)
+                .provision_delegated_owner(
+                    &self.cp.subject(space.id, owner.id),
+                    &owner.display_name,
+                )
                 .await?;
             // The Record may be ahead of the host cache after an ownership
             // transfer committed while this Space was closed.
@@ -1107,12 +1116,13 @@ impl Hosting {
     ) -> Result<Arc<SpaceRuntime>, StatusCode> {
         let runtime = self.open_runtime(address).await?;
         let space = self
+            .cp
             .store
             .space_by_address(address)
             .await
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
             .ok_or(StatusCode::NOT_FOUND)?;
-        if let Ok(pending) = self.store.pending_space_member_cleanups(space.id).await
+        if let Ok(pending) = self.cp.store.pending_space_member_cleanups(space.id).await
             && !pending.is_empty()
         {
             self.start_pending_member_cleanup(space.id, Arc::clone(&runtime))
@@ -1138,6 +1148,7 @@ impl Hosting {
             return Err(StatusCode::SERVICE_UNAVAILABLE);
         }
         let space = self
+            .cp
             .store
             .space_by_address(address)
             .await
@@ -1150,7 +1161,7 @@ impl Hosting {
             return Ok(runtime);
         }
         #[cfg(feature = "postgres")]
-        if self.proxy.deployment().is_cluster() {
+        if self.cp.proxy.deployment().is_cluster() {
             match self.owner(space.id).await {
                 Ok(control::Owner::Remote { .. }) => return Err(StatusCode::MISDIRECTED_REQUEST),
                 // An expired or missing Owner is claimable. The atomic lease
@@ -1172,7 +1183,7 @@ impl Hosting {
             .get_or_init(|| async {
                 #[cfg(feature = "test-support")]
                 pause_open(space.id).await;
-                let current = self.store.space(space.id).await.ok().flatten();
+                let current = self.cp.store.space(space.id).await.ok().flatten();
                 if current.is_none_or(|current| {
                     current.deleted_at.is_some() || current.status != "active"
                 }) {
@@ -1197,6 +1208,7 @@ impl Hosting {
                 }
                 let mut spaces = self.spaces.lock().await;
                 let current = self
+                    .cp
                     .store
                     .space(space.id)
                     .await
@@ -1242,7 +1254,7 @@ impl Hosting {
                     return Err(StatusCode::SERVICE_UNAVAILABLE);
                 }
                 #[cfg(feature = "postgres")]
-                let status = if self.proxy.deployment().is_cluster() {
+                let status = if self.cp.proxy.deployment().is_cluster() {
                     if matches!(
                         self.owner(space.id).await,
                         Ok(control::Owner::Remote { .. })
@@ -1285,11 +1297,12 @@ impl Hosting {
         scan_wakeups: bool,
     ) -> Result<(), HostingError> {
         let Some(node) = &self.cluster_node else {
-            if self.proxy.deployment().is_cluster() {
+            if self.cp.proxy.deployment().is_cluster() {
                 self.retry_control_round().await?;
             }
             if scan_wakeups {
-                self.auth_state
+                self.cp
+                    .auth_state
                     .sweep()
                     .await
                     .map_err(|error| HostingError::Message(error.to_string()))?;
@@ -1312,7 +1325,8 @@ impl Hosting {
         self.retry_control_round().await?;
         if scan_wakeups {
             self.retry_pending_directory_syncs().await;
-            self.auth_state
+            self.cp
+                .auth_state
                 .sweep()
                 .await
                 .map_err(|error| HostingError::Message(error.to_string()))?;
@@ -1338,7 +1352,7 @@ impl Hosting {
                 );
             }
         }
-        if self.proxy.deployment().is_cluster() && !node.is_draining() {
+        if self.cp.proxy.deployment().is_cluster() && !node.is_draining() {
             let idle_window = std::env::var("NEHA_PASSIVATION_IDLE_SECONDS")
                 .ok()
                 .and_then(|value| value.trim().parse::<u64>().ok())
@@ -1438,7 +1452,7 @@ impl Hosting {
     /// Scans due wakeups once and activates cold Spaces without a Gateway.
     #[cfg(feature = "postgres")]
     async fn wake_round(self: &Arc<Self>) -> Result<(), HostingError> {
-        if !self.proxy.deployment().is_cluster()
+        if !self.cp.proxy.deployment().is_cluster()
             || self
                 .cluster_node
                 .as_ref()
@@ -1446,10 +1460,11 @@ impl Hosting {
         {
             return Ok(());
         }
-        let Some(pool) = &self.cluster_pool else {
+        let Some(pool) = &self.cp.cluster_pool else {
             return Ok(());
         };
         let candidates = self
+            .cp
             .store
             .all_spaces()
             .await?
@@ -1484,7 +1499,7 @@ impl Hosting {
             }
         }
         if !self.cluster_fenced_or_draining() && self.cluster_drift_reconcile_due() {
-            match self.store.try_maintenance_lock().await {
+            match self.cp.store.try_maintenance_lock().await {
                 Ok(Some(_lease)) => {
                     self.mark_cluster_drift_reconcile_ran();
                     self.reconcile_drifted_space_directories().await;
@@ -1523,7 +1538,7 @@ impl Hosting {
 
     /// Opens one active Space in this process without routing through the Gateway.
     pub(super) async fn wake_space_local(self: &Arc<Self>, id: Id) -> Result<(), HostingError> {
-        let Some(space) = self.store.space(id).await? else {
+        let Some(space) = self.cp.store.space(id).await? else {
             return Ok(());
         };
         if space.deleted_at.is_some() || space.status != "active" {
@@ -1548,6 +1563,7 @@ impl Hosting {
             return Err(HostingError::OwnerMoved);
         }
         let space = self
+            .cp
             .store
             .space(id)
             .await?
@@ -1567,7 +1583,7 @@ impl Hosting {
         pause_unfreeze_cleanup(id).await;
         if let Err(error) = self.cleanup_pending_members(id, &runtime).await {
             self.stop_space_runtime(id).await;
-            if let Some(current) = self.store.space(id).await?
+            if let Some(current) = self.cp.store.space(id).await?
                 && (current.status != "active" || current.deleted_at.is_some())
             {
                 return Err(HostingError::Unavailable(
@@ -1576,7 +1592,7 @@ impl Hosting {
             }
             return Err(error);
         }
-        if let Some(current) = self.store.space(id).await?
+        if let Some(current) = self.cp.store.space(id).await?
             && (current.status != "active" || current.deleted_at.is_some())
         {
             self.stop_space_runtime(id).await;
@@ -1610,12 +1626,14 @@ impl Hosting {
             .parse::<axum::http::Uri>()
             .map_err(|_| HostingError::Message("the Gateway wake path is invalid".to_owned()))?;
         let signature = self
+            .cp
             .proxy
             .sign_internal(&method, &uri, &host)
             .ok_or_else(|| {
                 HostingError::Message("the Gateway secret is not configured".to_owned())
             })?;
         let response = self
+            .cp
             .mail_http
             .post(url)
             .header("host", host)
@@ -1661,12 +1679,14 @@ impl Hosting {
             .parse::<axum::http::Uri>()
             .map_err(|_| HostingError::Message("the unfreeze path is invalid".to_owned()))?;
         let signature = self
+            .cp
             .proxy
             .sign_internal(&axum::http::Method::POST, &uri, &host)
             .ok_or_else(|| {
                 HostingError::Message("the Gateway secret is not configured".to_owned())
             })?;
         let response = self
+            .cp
             .mail_http
             .post(url)
             .header("host", host)
@@ -1743,12 +1763,14 @@ impl Hosting {
         id: Id,
         disabled: bool,
     ) -> Result<HostSpace, HostingError> {
-        self.require_fresh_operator(operator, "only an Operator can administer Spaces")
+        self.cp
+            .require_fresh_operator(operator, "only an Operator can administer Spaces")
             .await?;
         let lifecycle = self.restore_lifecycle_lock(id).await;
         let _lifecycle = lifecycle.lock().await;
-        let _space = self.space_change_lock(id).await?;
+        let _space = self.cp.space_change_lock(id).await?;
         let mut space = self
+            .cp
             .store
             .space(id)
             .await?
@@ -1763,7 +1785,7 @@ impl Hosting {
             #[cfg(not(feature = "postgres"))]
             let target = control::Owner::Local { epoch: 0 };
             #[cfg(feature = "postgres")]
-            let target = if self.proxy.deployment().is_cluster() {
+            let target = if self.cp.proxy.deployment().is_cluster() {
                 self.owner(id).await?
             } else {
                 control::Owner::Local { epoch: 0 }
@@ -1773,13 +1795,13 @@ impl Hosting {
             if was_active {
                 {
                     let _spaces = self.spaces.lock().await;
-                    if !self.store.set_space_status(id, "disabled").await? {
+                    if !self.cp.store.set_space_status(id, "disabled").await? {
                         return Err(HostingError::NotFound("no such Space"));
                     }
                 }
             }
             space.status = "disabled".to_owned();
-            if self.proxy.deployment().is_cluster() {
+            if self.cp.proxy.deployment().is_cluster() {
                 if let Err(error) = self
                     .deliver_control_to(
                         control::ControlRequest::Freeze {
@@ -1826,7 +1848,7 @@ impl Hosting {
             }
         } else {
             if space.status == "disabled" {
-                if !self.store.set_space_status(id, "active").await? {
+                if !self.cp.store.set_space_status(id, "active").await? {
                     return Err(HostingError::NotFound("no such Space"));
                 }
                 if self.role == Role::Host {
@@ -1865,7 +1887,7 @@ impl Hosting {
 
     /// Completes a failed unfreeze as a durable, retryable Freeze.
     async fn compensate_failed_unfreeze(&self, id: Id) {
-        if let Err(error) = self.store.set_space_status(id, "disabled").await {
+        if let Err(error) = self.cp.store.set_space_status(id, "disabled").await {
             tracing::warn!(
                 target: "neha::hosting",
                 event = "hosting.space.unfreeze_rollback_failed",
@@ -1877,7 +1899,7 @@ impl Hosting {
         #[cfg(not(feature = "postgres"))]
         let target = control::Owner::Local { epoch: 0 };
         #[cfg(feature = "postgres")]
-        let target = if self.proxy.deployment().is_cluster() {
+        let target = if self.cp.proxy.deployment().is_cluster() {
             self.owner(id).await.unwrap_or(control::Owner::Unavailable)
         } else {
             control::Owner::Local { epoch: 0 }
@@ -1895,7 +1917,7 @@ impl Hosting {
                 return;
             }
         };
-        if self.proxy.deployment().is_cluster() {
+        if self.cp.proxy.deployment().is_cluster() {
             let target = match target {
                 control::Owner::Local { .. } => control::Owner::Local { epoch },
                 target => target,
@@ -1935,11 +1957,11 @@ impl Hosting {
 
     /// Retries a Space a previous start reserved but never opened.
     pub(super) async fn reconcile_spaces(self: &Arc<Self>) -> Result<(), HostingError> {
-        let creating = self.store.spaces_by_status("creating").await?;
+        let creating = self.cp.store.spaces_by_status("creating").await?;
         for space in creating {
             match self.open_space(&space).await {
                 Ok(runtime) => {
-                    if let Err(error) = self.store.activate_space(space.id).await {
+                    if let Err(error) = self.cp.store.activate_space(space.id).await {
                         Self::abort_runtime(&runtime).await;
                         return Err(error.into());
                     }
@@ -1957,6 +1979,2688 @@ impl Hosting {
             }
         }
         Ok(())
+    }
+}
+
+/// Returns the `host[:port]` authority of one public origin.
+fn public_authority(value: &str) -> Option<String> {
+    let url = reqwest::Url::parse(value).ok()?;
+    let host = url.host_str()?;
+    Some(match url.port() {
+        Some(port) => format!("{host}:{port}"),
+        None => host.to_owned(),
+    })
+}
+
+/// Returns the stable loopback hostname a Local deployment derives from its
+/// canonical home path.
+#[must_use]
+pub fn local_domain(root: &Path) -> String {
+    let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    crate::server::local_browser_host(&root)
+}
+
+/// Returns whether an HTTP origin names this loopback listener safely.
+fn local_http_host(host: &str) -> bool {
+    let host = host.to_ascii_lowercase();
+    host == "localhost"
+        || host
+            .strip_suffix(".localhost")
+            .is_some_and(|name| !name.is_empty() && !name.contains('.'))
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|address| address.is_loopback())
+}
+
+/// Returns whether a Host authority names the SingleOrigin listener's origin.
+fn single_origin_host(host: &str, origin: &reqwest::Url) -> bool {
+    let Some((scheme, _)) = origin.as_str().split_once("://") else {
+        return false;
+    };
+    let Some(origin_host) = origin.host_str() else {
+        return false;
+    };
+    let authority = match origin.port() {
+        Some(port) => format!("{origin_host}:{port}"),
+        None => origin_host.to_owned(),
+    };
+    crate::server::canonical_authority(&authority, scheme)
+        .zip(crate::server::canonical_authority(host, scheme))
+        .is_some_and(|(expected, actual)| expected == actual)
+}
+
+/// Refuses the Local-only origin shapes from a Cluster SingleOrigin listener.
+fn validate_cluster_single_origin_origin(
+    deployment: crate::config::DeploymentMode,
+    multi_space: bool,
+    origin: &reqwest::Url,
+) -> Result<(), HostingError> {
+    if !deployment.is_cluster() || multi_space {
+        return Ok(());
+    }
+    let host = origin.host_str().unwrap_or_default();
+    let local = host.eq_ignore_ascii_case("localhost")
+        || host.to_ascii_lowercase().ends_with(".localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|address| address.is_loopback());
+    if origin.scheme() != "https" || host.is_empty() || local {
+        return Err(HostingError::Message(
+            "a Cluster SingleOrigin deployment needs a public domain and HTTPS, not a Local origin"
+                .to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) struct SpaceRuntime {
+    pub(crate) server: Arc<SpaceServer>,
+    pub(crate) router: Router,
+    pub(crate) tasks: crate::space_tasks::SpaceTasks,
+}
+
+impl SpaceRuntime {
+    fn router(&self) -> Router {
+        self.router.clone()
+    }
+}
+
+impl Drop for SpaceRuntime {
+    fn drop(&mut self) {
+        self.server.close();
+        self.tasks.abort_all();
+    }
+}
+
+impl RunningHosting {
+    /// Returns the one-time setup URL for an uninitialized SingleOrigin deployment.
+    #[must_use]
+    pub fn setup_url(&self) -> Option<&str> {
+        self.setup_url.as_deref()
+    }
+
+    /// Returns the File store configuration shared by this deployment's Spaces.
+    #[must_use]
+    pub fn storage(&self) -> &Storage {
+        &self.hosting.cp.storage
+    }
+
+    /// Returns the base domain the deployment serves.
+    #[must_use]
+    pub fn domain(&self) -> &str {
+        self.hosting.cp.domain()
+    }
+
+    /// Returns one open Space runtime for integration assertions.
+    #[cfg(feature = "test-support")]
+    pub fn space_server_for_test(&self, space_id: Id) -> Option<Arc<SpaceServer>> {
+        self.hosting.spaces.try_lock().ok().and_then(|spaces| {
+            spaces
+                .get(&space_id)
+                .map(|runtime| Arc::clone(&runtime.server))
+        })
+    }
+
+    /// Opens one Space through the Hosting claim path for failover tests.
+    #[cfg(feature = "test-support")]
+    pub async fn open_runtime_for_test(
+        &self,
+        address: &str,
+    ) -> Result<Arc<SpaceServer>, StatusCode> {
+        self.hosting
+            .open_runtime(address)
+            .await
+            .map(|runtime| runtime.server.clone())
+    }
+
+    /// Sets the Gateway used by wake and retry paths in integration tests.
+    #[cfg(feature = "test-support")]
+    pub fn set_gateway_url_for_test(&self, url: String) {
+        let _ = self.hosting.gateway_url.set(url);
+    }
+
+    /// Stops one local runtime so a failover test can reacquire its lease.
+    #[cfg(feature = "test-support")]
+    pub async fn stop_runtime_for_test(&self, space_id: Id) {
+        self.hosting.stop_space_runtime(space_id).await;
+    }
+
+    /// Runs one expired-Space purge round for integration assertions.
+    #[cfg(feature = "test-support")]
+    pub async fn purge_expired_spaces_for_test(&self) -> Result<Vec<(Id, String)>, HostingError> {
+        self.hosting.purge_expired_spaces().await
+    }
+
+    /// Runs one maintenance round for durable-cleanup integration assertions.
+    /// Returns `true` when this Pod acquired the maintenance lock and ran the round.
+    #[cfg(feature = "test-support")]
+    pub async fn maintenance_round_for_test(&self) -> Result<bool, HostingError> {
+        self.hosting.maintenance_round().await
+    }
+
+    /// Stops the listener and every Space this deployment opened.
+    pub async fn shutdown(self) {
+        #[cfg(feature = "postgres")]
+        if let Some(node) = &self.hosting.cluster_node
+            && let Err(error) = node.drain().await
+        {
+            tracing::warn!(
+                target: "neha::cluster",
+                event = "cluster.drain_failed",
+                error = %error,
+                "the Pod could not persist its draining marker"
+            );
+        }
+        self.task.abort();
+        self.maintenance.abort();
+        #[cfg(feature = "postgres")]
+        if let Some(task) = self.cluster_task {
+            task.abort();
+            let _ = task.await;
+        }
+        let policy = if self.hosting.cp.proxy.deployment().is_cluster() {
+            runtime::DrainPolicy::from_env()
+        } else {
+            runtime::DrainPolicy::immediate()
+        };
+        let mut spaces = self
+            .hosting
+            .spaces
+            .lock()
+            .await
+            .keys()
+            .copied()
+            .collect::<Vec<_>>();
+        spaces.extend(self.hosting.opening.lock().await.keys().copied());
+        spaces.sort_unstable();
+        for id in spaces {
+            self.hosting.drain_space(id).await;
+            policy.wait().await;
+        }
+    }
+}
+
+impl std::fmt::Debug for RunningHosting {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("RunningHosting")
+            .field("addr", &self.addr)
+            .finish()
+    }
+}
+
+impl DeploymentRuntime {
+    /// Builds hosting state without a listener for backend-boundary tests.
+    #[cfg(test)]
+    pub(crate) fn for_test(config: Config, store: HostStore) -> Arc<Self> {
+        let policy = DeploymentPolicy::resolve(
+            crate::config::DeploymentMode::Local,
+            config.multi_space,
+            Some(&config.domain),
+            config.worker_config.is_some(),
+            crate::config::containerized_space(),
+            None,
+        )
+        .expect("a test deployment policy");
+        let proxy = ProxyConfig::from_env(crate::config::DeploymentMode::Local)
+            .expect("the local proxy policy");
+        let mail_http = reqwest::Client::builder()
+            .timeout(Duration::from_secs(10))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .expect("a mail client");
+        let shared_transport =
+            Arc::new(SharedTransport::new(policy.security).expect("the shared HTTP pools"));
+        let auth_state = auth_state::local();
+        let passkeys = security::passkeys(&config.origin, Arc::clone(&auth_state));
+        let authenticators =
+            crate::authenticator::Challenges::with_backend(Arc::clone(&auth_state), "host");
+        let security = policy.security;
+        let env_default_space_quota = if matches!(policy.ux_mode, crate::config::UxMode::Multi) {
+            1
+        } else {
+            0
+        };
+        let key = [7; 32];
+        store.set_subject_key(key);
+        let hosting = Arc::new(Self {
+            cp: Arc::new(ControlPlane {
+                policy,
+                storage: config.storage.clone(),
+                config,
+                host_schema_version: store.schema_version(),
+                store,
+                space_backend: Arc::new(SqliteSpaceBackend::new(PathBuf::new())),
+                key,
+                auth_state,
+                passkeys,
+                authenticators,
+                proxy,
+                password_work: Arc::new(tokio::sync::Semaphore::new(4)),
+                account_changes: tokio::sync::Mutex::new(()),
+                mail_http,
+                catalog: crate::model::catalog::CatalogStore::with_cache(
+                    &crate::config::CatalogConfig::default(),
+                    crate::model::catalog::CatalogCache::Memory,
+                    security,
+                ),
+                env_registration_mode: crate::config::RegistrationMode::InviteOnly,
+                env_default_space_quota,
+                #[cfg(feature = "postgres")]
+                cluster_pool: None,
+                space_control: std::sync::Mutex::new(None),
+            }),
+            private_roots: crate::config::PrivateRoots::default(),
+            role: Role::All,
+            spaces: tokio::sync::Mutex::new(HashMap::new()),
+            opening: tokio::sync::Mutex::new(HashMap::new()),
+            shutdowns: tokio::sync::Mutex::new(HashMap::new()),
+            member_cleanups: tokio::sync::Mutex::new(HashMap::new()),
+            member_cleanup_tasks: tokio::sync::Mutex::new(HashSet::new()),
+            restores: tokio::sync::Mutex::new(HashMap::new()),
+            control_retries: tokio::sync::Mutex::new(std::collections::VecDeque::new()),
+            directory_syncs: tokio::sync::Mutex::new(HashMap::new()),
+            transfer_locks: tokio::sync::Mutex::new(HashMap::new()),
+            pending_directory_syncs: std::sync::Mutex::new(BTreeSet::new()),
+            directory_drift: std::sync::Mutex::new(DirectoryDriftState::default()),
+            invitation_refreshes: std::sync::Mutex::new(HashSet::new()),
+            default_space_lock: tokio::sync::Mutex::new(()),
+            shared_transport,
+            workers_disabled: false,
+            unfreeze_timeout: Duration::from_secs(10),
+            max_spaces: None,
+            gateway_url: std::sync::OnceLock::new(),
+            #[cfg(feature = "postgres")]
+            cluster_node: None,
+            #[cfg(feature = "test-support")]
+            cluster_test_pool: None,
+            #[cfg(feature = "test-support")]
+            default_reservation_pause: std::sync::Mutex::new(None),
+        });
+        hosting.install_space_control();
+        hosting
+    }
+
+    /// Opens the hosting state and serves it on `listener`.
+    pub async fn start(
+        config: Config,
+        listener: TcpListener,
+    ) -> Result<RunningHosting, HostingError> {
+        Self::start_with_role(config, listener, Role::All).await
+    }
+
+    /// Opens hosting state for one request plane.
+    pub async fn start_with_role(
+        config: Config,
+        listener: TcpListener,
+        role: Role,
+    ) -> Result<RunningHosting, HostingError> {
+        Self::start_with_role_and_private_roots(
+            config,
+            listener,
+            role,
+            crate::config::PrivateRoots::default(),
+        )
+        .await
+    }
+
+    /// Opens hosting state for one request plane and adds the credential
+    /// directories a local `stdio` sandbox must deny.
+    ///
+    /// The deployment root is always denied. A caller that knows where this
+    /// machine's Computer and CLI credentials live adds those roots here, so a
+    /// host-native `stdio` server in a Standalone Space cannot read them.
+    pub async fn start_with_role_and_private_roots(
+        config: Config,
+        listener: TcpListener,
+        role: Role,
+        private_roots: crate::config::PrivateRoots,
+    ) -> Result<RunningHosting, HostingError> {
+        let deployment = crate::config::DeploymentMode::from_env()
+            .map_err(|error| HostingError::Message(error.to_string()))?;
+        Self::start_with_role_for_deployment(
+            config,
+            listener,
+            role,
+            deployment,
+            private_roots,
+            None,
+        )
+        .await
+    }
+
+    /// Starts a real Hosting listener with an explicit policy for tests.
+    #[cfg(test)]
+    pub(crate) async fn start_for_test(
+        config: Config,
+        listener: TcpListener,
+        deployment: crate::config::DeploymentMode,
+    ) -> Result<RunningHosting, HostingError> {
+        Self::start_with_role_for_deployment(
+            config,
+            listener,
+            Role::All,
+            deployment,
+            crate::config::PrivateRoots::default(),
+            None,
+        )
+        .await
+    }
+
+    /// Starts a real Hosting listener for tests that need to reach a loopback
+    /// endpoint despite the multi-Space egress policy.
+    #[cfg(test)]
+    pub(crate) async fn start_for_test_with_private_endpoints(
+        config: Config,
+        listener: TcpListener,
+        deployment: crate::config::DeploymentMode,
+    ) -> Result<RunningHosting, HostingError> {
+        Self::start_with_role_for_deployment(
+            config,
+            listener,
+            Role::All,
+            deployment,
+            crate::config::PrivateRoots::default(),
+            Some(true),
+        )
+        .await
+    }
+
+    async fn start_with_role_for_deployment(
+        mut config: Config,
+        listener: TcpListener,
+        role: Role,
+        deployment: crate::config::DeploymentMode,
+        private_roots: crate::config::PrivateRoots,
+        private_endpoints: Option<bool>,
+    ) -> Result<RunningHosting, HostingError> {
+        reject_legacy_home(&config.root)?;
+        let origin = reqwest::Url::parse(config.origin.trim_end_matches('/'))
+            .map_err(|error| HostingError::Message(format!("the deployment origin: {error}")))?;
+        if !matches!(origin.scheme(), "http" | "https")
+            || origin.path() != "/"
+            || origin.query().is_some()
+            || origin.fragment().is_some()
+            || !origin.username().is_empty()
+            || origin.password().is_some()
+        {
+            return Err(HostingError::Message(
+                "the deployment origin is one http or https origin with no path".to_owned(),
+            ));
+        }
+        if config.domain.is_empty()
+            || config.domain.contains('/')
+            || config.domain.contains(':')
+            || config.domain.contains(' ')
+        {
+            return Err(HostingError::Message(
+                "the deployment domain is a bare host".to_owned(),
+            ));
+        }
+        config.domain = config.domain.trim_end_matches('.').to_ascii_lowercase();
+        if config.domain.is_empty() {
+            return Err(HostingError::Message(
+                "the deployment domain is a bare host".to_owned(),
+            ));
+        }
+        if let Some(mailer) = &mut config.mailer {
+            let url = reqwest::Url::parse(mailer.url.trim()).map_err(|error| {
+                HostingError::Message(format!("the email gateway URL: {error}"))
+            })?;
+            if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
+                return Err(HostingError::Message(
+                    "the email gateway URL must be an http or https URL".to_owned(),
+                ));
+            }
+            mailer.url = url.to_string();
+            mailer.from = mailer.from.trim().to_owned();
+            if mailer.from.is_empty()
+                || mailer
+                    .from
+                    .chars()
+                    .any(|character| matches!(character, '\r' | '\n'))
+            {
+                return Err(HostingError::Message(
+                    "the email From address is not valid".to_owned(),
+                ));
+            }
+            if let Some(token) = &mut mailer.token {
+                *token = token.trim().to_owned();
+            }
+        }
+        config.origin = origin.origin().ascii_serialization();
+        let addr = listener.local_addr()?;
+        let origin_host = origin.host_str().unwrap_or_default();
+        if !origin_host.eq_ignore_ascii_case(&config.domain) {
+            return Err(HostingError::Message(
+                "the deployment origin's host must be the deployment domain".to_owned(),
+            ));
+        }
+        if origin.scheme() == "http" && (!addr.ip().is_loopback() || !local_http_host(origin_host))
+        {
+            return Err(HostingError::Message(
+                "an http deployment origin is only for a loopback development listener".to_owned(),
+            ));
+        }
+        let max_spaces = match std::env::var("NEHA_MAX_SPACES") {
+            Ok(value) if !value.trim().is_empty() => {
+                let parsed = value.trim().parse::<u32>().map_err(|_| {
+                    HostingError::Message(
+                        "NEHA_MAX_SPACES must be a whole number of Spaces".to_owned(),
+                    )
+                })?;
+                (parsed > 0).then_some(parsed)
+            }
+            _ => None,
+        };
+        let private_endpoints_override = match private_endpoints {
+            Some(allowed) => Some(allowed),
+            None => crate::config::private_endpoints_override_from_env()
+                .map_err(|error| HostingError::Message(error.to_string()))?,
+        };
+        let env_registration_mode = crate::config::RegistrationMode::from_env()
+            .map_err(|error| HostingError::Message(error.to_string()))?;
+        let env_default_space_quota = crate::config::default_space_quota_from_env()
+            .map_err(|error| HostingError::Message(error.to_string()))?
+            .unwrap_or(if config.multi_space { 1 } else { 0 });
+        let policy = DeploymentPolicy::resolve(
+            deployment,
+            config.multi_space,
+            Some(&config.domain),
+            config.worker_config.is_some(),
+            crate::config::containerized_space(),
+            max_spaces,
+        )
+        .map_err(|error| HostingError::Message(error.to_string()))?
+        .with_private_endpoints(private_endpoints_override);
+        validate_cluster_single_origin_origin(deployment, config.multi_space, &origin)?;
+        let max_spaces = if config.multi_space {
+            max_spaces
+        } else {
+            Some(1)
+        };
+        let storage = config.storage.clone();
+        crate::config::validate_startup_config_with_resources(
+            deployment,
+            Some(&storage),
+            role != Role::Host,
+        )
+        .map_err(|error| HostingError::Message(error.to_string()))?;
+        let proxy = ProxyConfig::from_env(deployment).map_err(HostingError::Message)?;
+        if role != Role::Host {
+            Self::check_deployment_storage(&storage).await?;
+        }
+        #[cfg(feature = "postgres")]
+        let database = crate::postgres::startup_database_with_resources(
+            deployment,
+            Some(&storage),
+            role != Role::Host,
+        )
+        .await
+        .map_err(|error| HostingError::Message(error.to_string()))?;
+        #[cfg(not(feature = "postgres"))]
+        if deployment.is_cluster()
+            || std::env::var("NEHA_DATABASE_URL").is_ok_and(|value| value.starts_with("postgres"))
+        {
+            return Err(HostingError::Message(
+                "this build has no PostgreSQL backend; rebuild with the postgres feature"
+                    .to_owned(),
+            ));
+        }
+        let key = key::HostKeyStore::from_env(&config.root, deployment)?.load_or_create()?;
+        #[cfg(feature = "postgres")]
+        let mut cluster_node = None;
+        #[cfg(feature = "postgres")]
+        let mut cluster_pool = None;
+        #[cfg(feature = "postgres")]
+        let (store, space_backend): (HostStore, Arc<dyn SpaceBackend>) = match database {
+            crate::postgres::Database::Postgres(pools) => {
+                if role != Role::Host {
+                    cluster_node = Some(
+                        crate::postgres::cluster::ClusterNode::start(
+                            (*pools.control).clone(),
+                            addr.to_string(),
+                        )
+                        .await
+                        .map_err(|error| HostingError::Message(error.to_string()))?,
+                    );
+                }
+                cluster_pool = Some((*pools.business).clone());
+                let store = HostStore::open_postgres_with_control(
+                    (*pools.business).clone(),
+                    (*pools.control).clone(),
+                )
+                .await?;
+                let space_backend: Arc<dyn SpaceBackend> =
+                    Arc::new(crate::space_backend::postgres::PgSpaceBackend::new(
+                        (*pools.business).clone(),
+                        (*pools.control).clone(),
+                    ));
+                (store, space_backend)
+            }
+            crate::postgres::Database::Sqlite => {
+                let store = HostStore::open(&config.root).await?;
+                let space_backend: Arc<dyn SpaceBackend> =
+                    Arc::new(SqliteSpaceBackend::new(config.root.join("spaces")));
+                (store, space_backend)
+            }
+        };
+        #[cfg(not(feature = "postgres"))]
+        let (store, space_backend): (HostStore, Arc<dyn SpaceBackend>) = {
+            let store = HostStore::open(&config.root).await?;
+            let space_backend: Arc<dyn SpaceBackend> =
+                Arc::new(SqliteSpaceBackend::new(config.root.join("spaces")));
+            (store, space_backend)
+        };
+        store.set_subject_key(key);
+        #[cfg(feature = "postgres")]
+        let auth_state = match &cluster_pool {
+            Some(pool) if deployment.is_cluster() => auth_state::postgres(pool.clone()),
+            _ => auth_state::local(),
+        };
+        #[cfg(not(feature = "postgres"))]
+        let auth_state = auth_state::local();
+        let mail_http = reqwest::Client::builder()
+            .timeout(Duration::from_secs(10))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(|_| HostingError::Message("the email could not be sent".to_owned()))?;
+        let shared_transport =
+            Arc::new(SharedTransport::new(policy.security).map_err(|error| {
+                HostingError::Message(format!("the shared HTTP pools could not be built: {error}"))
+            })?);
+        let workers_disabled = crate::workers::workers_disabled_from_env();
+        let passkeys = security::passkeys(&config.origin, Arc::clone(&auth_state));
+        let authenticators =
+            crate::authenticator::Challenges::with_backend(Arc::clone(&auth_state), "host");
+        let security = policy.security;
+        let hosting = Arc::new(Self {
+            cp: Arc::new(ControlPlane {
+                policy,
+                storage,
+                config,
+                host_schema_version: store.schema_version(),
+                store,
+                space_backend,
+                key,
+                auth_state,
+                passkeys,
+                authenticators,
+                proxy,
+                password_work: Arc::new(tokio::sync::Semaphore::new(4)),
+                account_changes: tokio::sync::Mutex::new(()),
+                mail_http,
+                catalog: crate::model::catalog::CatalogStore::with_cache(
+                    &crate::config::CatalogConfig::default(),
+                    crate::model::catalog::CatalogCache::Memory,
+                    security,
+                ),
+                env_registration_mode,
+                env_default_space_quota,
+                #[cfg(feature = "postgres")]
+                cluster_pool,
+                space_control: std::sync::Mutex::new(None),
+            }),
+            private_roots,
+            role,
+            spaces: tokio::sync::Mutex::new(HashMap::new()),
+            opening: tokio::sync::Mutex::new(HashMap::new()),
+            shutdowns: tokio::sync::Mutex::new(HashMap::new()),
+            member_cleanups: tokio::sync::Mutex::new(HashMap::new()),
+            member_cleanup_tasks: tokio::sync::Mutex::new(HashSet::new()),
+            restores: tokio::sync::Mutex::new(HashMap::new()),
+            control_retries: tokio::sync::Mutex::new(std::collections::VecDeque::new()),
+            directory_syncs: tokio::sync::Mutex::new(HashMap::new()),
+            transfer_locks: tokio::sync::Mutex::new(HashMap::new()),
+            pending_directory_syncs: std::sync::Mutex::new(BTreeSet::new()),
+            directory_drift: std::sync::Mutex::new(DirectoryDriftState::default()),
+            invitation_refreshes: std::sync::Mutex::new(HashSet::new()),
+            default_space_lock: tokio::sync::Mutex::new(()),
+            shared_transport,
+            workers_disabled,
+            unfreeze_timeout: Duration::from_secs(10),
+            max_spaces,
+            gateway_url: std::sync::OnceLock::new(),
+            #[cfg(feature = "postgres")]
+            cluster_node,
+            #[cfg(feature = "test-support")]
+            cluster_test_pool: None,
+            #[cfg(feature = "test-support")]
+            default_reservation_pause: std::sync::Mutex::new(None),
+        });
+        hosting.install_space_control();
+        hosting.serve(listener, addr).await
+    }
+
+    /// Refuses a permanent File store failure but tolerates a temporary outage.
+    pub(crate) async fn check_deployment_storage(storage: &Storage) -> Result<(), HostingError> {
+        if matches!(storage, Storage::Local) {
+            return Ok(());
+        }
+        match Blobs::check_storage(storage).await {
+            Ok(()) => Ok(()),
+            Err(error) if error.is_unavailable() => {
+                tracing::warn!(
+                    target: "neha::hosting",
+                    event = "hosting.storage.unavailable",
+                    storage_kind = crate::diagnostics::storage_kind(storage),
+                    error_kind = error.kind(),
+                    "the File store is temporarily unavailable; the deployment will start"
+                );
+                Ok(())
+            }
+            Err(source) => Err(ServerError::FileStore {
+                storage: Box::new(storage.clone()),
+                kind: source.kind(),
+            }
+            .into()),
+        }
+    }
+
+    /// Starts the listener and maintenance tasks for prepared hosting state.
+    async fn serve(
+        self: Arc<Self>,
+        listener: TcpListener,
+        addr: SocketAddr,
+    ) -> Result<RunningHosting, HostingError> {
+        self.validate_single_origin_layout(false).await?;
+        let setup_url = if self.role != Role::Space {
+            self.prepare_operator_token().await?
+        } else {
+            None
+        };
+        self.recover_single_origin_space().await?;
+        if self.role != Role::Host {
+            self.reconcile_spaces().await?;
+        }
+        let initialized = self.cp.store.has_accounts().await?;
+        self.validate_single_origin_layout(initialized).await?;
+        if let Err(error) = self.maintenance_round().await {
+            tracing::warn!(
+                target: "neha::hosting",
+                event = "hosting.space.maintenance_failed",
+                error = %error,
+                "Hosting maintenance will be retried"
+            );
+        }
+        let router = self.deployment_router();
+        let task = tokio::spawn(async move {
+            let _ = axum::serve(
+                listener,
+                router.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await;
+        });
+        let maintenance_hosting = Arc::downgrade(&self);
+        let maintenance = tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(SPACE_PURGE_INTERVAL).await;
+                let Some(hosting) = maintenance_hosting.upgrade() else {
+                    break;
+                };
+                if let Err(error) = hosting.maintenance_round().await {
+                    tracing::warn!(
+                        target: "neha::hosting",
+                        event = "hosting.space.maintenance_failed",
+                        error = %error,
+                        "Hosting maintenance will be retried"
+                    );
+                }
+            }
+        });
+        #[cfg(feature = "postgres")]
+        let cluster_task = {
+            let cluster_hosting = Arc::downgrade(&self);
+            Some(tokio::spawn(async move {
+                let mut ticks = 0_u8;
+                loop {
+                    let Some(hosting) = cluster_hosting.upgrade() else {
+                        break;
+                    };
+                    if let Err(error) = hosting.cluster_round(ticks.is_multiple_of(5)).await {
+                        tracing::warn!(
+                            target: "neha::cluster",
+                            event = "cluster.maintenance_failed",
+                            error = %error,
+                            "Cluster maintenance will be retried"
+                        );
+                    }
+                    drop(hosting);
+                    ticks = ticks.wrapping_add(1);
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                }
+            }))
+        };
+
+        Ok(RunningHosting {
+            addr,
+            hosting: Arc::clone(&self),
+            task,
+            maintenance,
+            setup_url,
+            #[cfg(feature = "postgres")]
+            cluster_task,
+        })
+    }
+
+    /// Starts a real PostgreSQL Cluster Hosting listener for integration tests.
+    #[cfg(all(feature = "postgres", feature = "test-support"))]
+    #[allow(clippy::too_many_arguments)]
+    pub async fn start_postgres_for_test(
+        config: Config,
+        listener: TcpListener,
+        role: Role,
+        pool: sqlx::PgPool,
+        control: sqlx::PgPool,
+        host_key: [u8; 32],
+        gateway_secret: &str,
+        trusted_proxies: &str,
+    ) -> Result<RunningHosting, HostingError> {
+        let policy = DeploymentPolicy::resolve(
+            crate::config::DeploymentMode::Cluster,
+            config.multi_space,
+            Some(&config.domain),
+            config.worker_config.is_some(),
+            crate::config::containerized_space(),
+            None,
+        )
+        .map_err(|error| HostingError::Message(error.to_string()))?;
+        let origin = reqwest::Url::parse(&config.origin)
+            .map_err(|error| HostingError::Message(format!("the deployment origin: {error}")))?;
+        validate_cluster_single_origin_origin(
+            crate::config::DeploymentMode::Cluster,
+            config.multi_space,
+            &origin,
+        )?;
+        let addr = listener.local_addr()?;
+        if role != Role::Host {
+            Self::check_deployment_storage(&config.storage).await?;
+        }
+        let proxy = ProxyConfig::cluster_for_test(gateway_secret, trusted_proxies)
+            .map_err(HostingError::Message)?;
+        let node = if role == Role::Host {
+            None
+        } else {
+            Some(
+                crate::postgres::cluster::ClusterNode::start(control.clone(), addr.to_string())
+                    .await?,
+            )
+        };
+        let store = HostStore::open_postgres_with_control(pool.clone(), control.clone()).await?;
+        store.set_subject_key(host_key);
+        let space_backend: Arc<dyn SpaceBackend> = Arc::new(
+            crate::space_backend::postgres::PgSpaceBackend::new(pool.clone(), control.clone()),
+        );
+        let mail_http = reqwest::Client::builder()
+            .timeout(Duration::from_secs(10))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(|_| HostingError::Message("the email could not be sent".to_owned()))?;
+        let shared_transport =
+            Arc::new(SharedTransport::new(policy.security).map_err(|error| {
+                HostingError::Message(format!("the shared HTTP pools could not be built: {error}"))
+            })?);
+        let workers_disabled = crate::workers::workers_disabled_from_env();
+        let auth_state = auth_state::postgres(pool.clone());
+        let passkeys = security::passkeys(&config.origin, Arc::clone(&auth_state));
+        let authenticators =
+            crate::authenticator::Challenges::with_backend(Arc::clone(&auth_state), "host");
+        let security = policy.security;
+        let env_default_space_quota = if matches!(policy.ux_mode, crate::config::UxMode::Multi) {
+            1
+        } else {
+            0
+        };
+        let hosting = Arc::new(Self {
+            cp: Arc::new(ControlPlane {
+                policy,
+                storage: config.storage.clone(),
+                config,
+                host_schema_version: store.schema_version(),
+                store,
+                space_backend,
+                key: host_key,
+                auth_state,
+                passkeys,
+                authenticators,
+                proxy,
+                password_work: Arc::new(tokio::sync::Semaphore::new(4)),
+                account_changes: tokio::sync::Mutex::new(()),
+                mail_http,
+                catalog: crate::model::catalog::CatalogStore::with_cache(
+                    &crate::config::CatalogConfig::default(),
+                    crate::model::catalog::CatalogCache::Memory,
+                    security,
+                ),
+                env_registration_mode: crate::config::RegistrationMode::InviteOnly,
+                env_default_space_quota,
+                cluster_pool: Some(pool.clone()),
+                space_control: std::sync::Mutex::new(None),
+            }),
+            private_roots: crate::config::PrivateRoots::default(),
+            role,
+            spaces: tokio::sync::Mutex::new(HashMap::new()),
+            opening: tokio::sync::Mutex::new(HashMap::new()),
+            shutdowns: tokio::sync::Mutex::new(HashMap::new()),
+            member_cleanups: tokio::sync::Mutex::new(HashMap::new()),
+            member_cleanup_tasks: tokio::sync::Mutex::new(HashSet::new()),
+            restores: tokio::sync::Mutex::new(HashMap::new()),
+            control_retries: tokio::sync::Mutex::new(std::collections::VecDeque::new()),
+            directory_syncs: tokio::sync::Mutex::new(HashMap::new()),
+            transfer_locks: tokio::sync::Mutex::new(HashMap::new()),
+            pending_directory_syncs: std::sync::Mutex::new(BTreeSet::new()),
+            directory_drift: std::sync::Mutex::new(DirectoryDriftState::default()),
+            invitation_refreshes: std::sync::Mutex::new(HashSet::new()),
+            default_space_lock: tokio::sync::Mutex::new(()),
+            shared_transport,
+            workers_disabled,
+            unfreeze_timeout: Duration::from_secs(2),
+            max_spaces: None,
+            gateway_url: std::sync::OnceLock::new(),
+            cluster_node: node,
+            #[cfg(feature = "test-support")]
+            cluster_test_pool: Some((pool, control)),
+            #[cfg(feature = "test-support")]
+            default_reservation_pause: std::sync::Mutex::new(None),
+        });
+        hosting.install_space_control();
+        hosting.serve(listener, addr).await
+    }
+
+    /// Returns the per-Space in-process directory sync lock, pruning released
+    /// entries so arbitrary Space identifiers cannot grow the table.
+    pub(super) async fn directory_sync_lock(&self, space_id: Id) -> Arc<tokio::sync::Mutex<()>> {
+        let mut locks = self.directory_syncs.lock().await;
+        if let Some(lock) = locks.get(&space_id).and_then(std::sync::Weak::upgrade) {
+            return lock;
+        }
+        locks.retain(|_, lock| lock.strong_count() > 0);
+        let lock = Arc::new(tokio::sync::Mutex::new(()));
+        locks.insert(space_id, Arc::downgrade(&lock));
+        lock
+    }
+
+    /// Returns the per-Space in-process ownership-transfer / departure lock.
+    pub(super) async fn transfer_lock(&self, space_id: Id) -> Arc<tokio::sync::Mutex<()>> {
+        let mut locks = self.transfer_locks.lock().await;
+        if let Some(lock) = locks.get(&space_id).and_then(std::sync::Weak::upgrade) {
+            return lock;
+        }
+        locks.retain(|_, lock| lock.strong_count() > 0);
+        let lock = Arc::new(tokio::sync::Mutex::new(()));
+        locks.insert(space_id, Arc::downgrade(&lock));
+        lock
+    }
+
+    pub(super) fn mark_directory_sync_pending(&self, space_id: Id) {
+        if let Ok(mut pending) = self.pending_directory_syncs.lock() {
+            pending.insert(space_id);
+        }
+    }
+
+    pub(super) fn clear_directory_sync_pending(&self, space_id: Id) {
+        if let Ok(mut pending) = self.pending_directory_syncs.lock() {
+            pending.remove(&space_id);
+        }
+    }
+
+    pub(super) fn cluster_fenced_or_draining(&self) -> bool {
+        #[cfg(feature = "postgres")]
+        {
+            self.cluster_node
+                .as_ref()
+                .is_some_and(|node| node.is_fenced() || node.is_draining())
+        }
+        #[cfg(not(feature = "postgres"))]
+        {
+            false
+        }
+    }
+
+    #[cfg(feature = "postgres")]
+    pub(super) fn cluster_drift_reconcile_due(&self) -> bool {
+        self.directory_drift
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .last_cluster_run
+            .is_none_or(|last| last.elapsed() >= DIRECTORY_DRIFT_CLUSTER_INTERVAL)
+    }
+
+    #[cfg(feature = "postgres")]
+    pub(super) fn mark_cluster_drift_reconcile_ran(&self) {
+        self.directory_drift
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .last_cluster_run = Some(std::time::Instant::now());
+    }
+
+    /// Retries Space directory syncs that previously failed after a Record
+    /// commit (`UserSetRole` / `UserTransfer`), so failed syncs converge
+    /// automatically in the background without requiring client retry.
+    pub(super) async fn retry_pending_directory_syncs(&self) {
+        let pending = match self.pending_directory_syncs.lock() {
+            Ok(mut set) => std::mem::take(&mut *set),
+            Err(_) => return,
+        };
+        for space_id in pending {
+            match self.sync_space_id(space_id).await {
+                Ok(()) | Err(HostingError::NotFound(_)) => {}
+                Err(error) => {
+                    self.mark_directory_sync_pending(space_id);
+                    tracing::warn!(
+                        target: "neha::hosting",
+                        event = "hosting.space.directory_sync_retry_failed",
+                        space = %space_id,
+                        error = %error,
+                        "a pending Space directory sync will be retried"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Detects active Spaces whose persisted `directory_synced_seq` lags their
+    /// Space Record roster watermark (for example after a Pod crashed between
+    /// Record commit and Host sync) and reconciles a bounded slice per round so
+    /// large Clusters converge smoothly without stalling the watchdog loop.
+    pub(super) async fn reconcile_drifted_space_directories(&self) {
+        if self.cluster_fenced_or_draining() {
+            return;
+        }
+        let spaces = match self.cp.store.spaces_by_status("active").await {
+            Ok(spaces) => spaces,
+            Err(error) => {
+                tracing::warn!(
+                    target: "neha::hosting",
+                    event = "hosting.space.directory_drift_scan_failed",
+                    error = %error,
+                    "could not list active Spaces for directory drift recovery"
+                );
+                return;
+            }
+        };
+        let mut active: Vec<HostSpace> = spaces
+            .into_iter()
+            .filter(|space| space.deleted_at.is_none())
+            .collect();
+        if active.is_empty() {
+            self.directory_drift
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .next_cursor = None;
+            return;
+        }
+        active.sort_by_key(|space| space.id);
+        let cursor = self
+            .directory_drift
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .next_cursor;
+        let start_idx = match cursor {
+            Some(after) => {
+                let idx = active.partition_point(|space| space.id <= after);
+                if idx >= active.len() { 0 } else { idx }
+            }
+            None => 0,
+        };
+        let scan_len = active.len().min(DIRECTORY_DRIFT_SCAN_LIMIT);
+        let window: Vec<HostSpace> = (0..scan_len)
+            .map(|offset| active[(start_idx + offset) % active.len()].clone())
+            .collect();
+
+        let open_seqs: HashMap<Id, Seq> = self
+            .spaces
+            .try_lock()
+            .ok()
+            .map(|spaces| {
+                spaces
+                    .iter()
+                    .filter(|(_, runtime)| runtime.server.ownership.assert_live().is_ok())
+                    .map(|(id, runtime)| (*id, runtime.server.roster_seq()))
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let mut cold_ids = Vec::new();
+        for space in &window {
+            #[cfg(feature = "test-support")]
+            if has_offline_directory_pause(space.id) {
+                continue;
+            }
+            if !open_seqs.contains_key(&space.id) {
+                cold_ids.push(space.id);
+            }
+        }
+        let cold_watermarks = if cold_ids.is_empty() {
+            HashMap::new()
+        } else {
+            match self.cp.space_backend.roster_watermarks(&cold_ids).await {
+                Ok(watermarks) => watermarks,
+                Err(error) => {
+                    tracing::warn!(
+                        target: "neha::hosting",
+                        event = "hosting.space.directory_drift_watermark_failed",
+                        error = %error,
+                        "could not read Space roster watermarks for drift recovery"
+                    );
+                    HashMap::new()
+                }
+            }
+        };
+
+        let mut drifted = Vec::new();
+        for space in &window {
+            #[cfg(feature = "test-support")]
+            if has_offline_directory_pause(space.id) {
+                continue;
+            }
+            if let Some(&roster_seq) = open_seqs.get(&space.id) {
+                if roster_seq > Seq::ZERO
+                    && space
+                        .directory_synced_seq
+                        .is_none_or(|synced| synced < roster_seq)
+                {
+                    drifted.push(space.clone());
+                }
+            } else if let Some(&watermark) = cold_watermarks.get(&space.id)
+                && watermark > Seq::ZERO
+                && space.directory_synced_seq != Some(watermark)
+            {
+                drifted.push(space.clone());
+            }
+        }
+
+        let mut stopped_before: Option<Id> = None;
+        for (synced_count, space) in drifted.into_iter().enumerate() {
+            if self.cluster_fenced_or_draining() || synced_count >= DIRECTORY_DRIFT_SYNC_LIMIT {
+                stopped_before = Some(space.id);
+                break;
+            }
+            if let Err(error) = self.sync_space(&space).await
+                && !matches!(error, HostingError::NotFound(_))
+            {
+                tracing::warn!(
+                    target: "neha::hosting",
+                    event = "hosting.space.directory_drift_reconcile_failed",
+                    space = %space.id,
+                    error = %error,
+                    "a drifted Space directory will be retried"
+                );
+            }
+        }
+
+        let next_cursor = if let Some(resume_id) = stopped_before {
+            let pos = active.partition_point(|space| space.id < resume_id);
+            pos.checked_sub(1).map(|idx| active[idx].id)
+        } else if active.len() > DIRECTORY_DRIFT_SCAN_LIMIT {
+            window.last().map(|space| space.id)
+        } else {
+            None
+        };
+        self.directory_drift
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .next_cursor = next_cursor;
+    }
+
+    /// Repairs mismatched local `accounts.role` rows against the authoritative
+    /// Space Record without performing any writes when already in sync.
+    pub(super) async fn repair_local_identity_roles(
+        &self,
+        server: &Arc<crate::server::SpaceServer>,
+    ) -> Result<(), HostingError> {
+        let roles = {
+            let state = server
+                .state
+                .read()
+                .map_err(|_| HostingError::Message("the Space state is unavailable".to_owned()))?;
+            state
+                .users
+                .values()
+                .map(|user| (user.id, user.role))
+                .collect::<Vec<_>>()
+        };
+        Self::repair_local_identity_roles_for(server, &roles).await
+    }
+
+    async fn repair_local_identity_roles_for(
+        server: &Arc<crate::server::SpaceServer>,
+        roles: &[(Id, neha::role::Role)],
+    ) -> Result<(), HostingError> {
+        let stored_roles = server
+            .identity
+            .account_roles()
+            .await
+            .map_err(HostingError::Identity)?;
+        for (account, role) in roles {
+            if stored_roles.get(account) != Some(role) {
+                server
+                    .identity
+                    .set_role(*account, *role)
+                    .await
+                    .map_err(HostingError::Identity)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Writes one Space's current Owner and roles from its Record into the
+    /// host database. The delegated subject is the only local-to-host key.
+    pub(super) async fn sync_directory(
+        &self,
+        space: &HostSpace,
+        server: &Arc<crate::server::SpaceServer>,
+    ) -> Result<(), HostingError> {
+        let _ = self.sync_directory_inner(space, server, None).await?;
+        Ok(())
+    }
+
+    async fn sync_directory_inner(
+        &self,
+        space: &HostSpace,
+        server: &Arc<crate::server::SpaceServer>,
+        transfer_lock: Option<store::HostSpaceTransferLock>,
+    ) -> Result<bool, HostingError> {
+        #[cfg(feature = "test-support")]
+        if take_directory_sync_failure(space.id) {
+            return Err(HostingError::Unavailable(
+                "the Space directory sync failed; retry the command".to_owned(),
+            ));
+        }
+        server.ownership.assert_live().map_err(|_| {
+            HostingError::Unavailable("this process no longer owns this Space".to_owned())
+        })?;
+        let current_roster_seq = server.roster_seq();
+        if transfer_lock.is_none()
+            && current_roster_seq > Seq::ZERO
+            && space
+                .directory_synced_seq
+                .is_some_and(|synced| synced >= current_roster_seq)
+        {
+            self.clear_directory_sync_pending(space.id);
+            return Ok(false);
+        }
+        // A slow older snapshot must not overwrite a newer role or Owner.
+        let serial = self.directory_sync_lock(space.id).await;
+        let _serial = serial.lock().await;
+        server.ownership.assert_live().map_err(|_| {
+            HostingError::Unavailable("this process no longer owns this Space".to_owned())
+        })?;
+        let has_transfer_lock = transfer_lock.is_some();
+        let directory_lock = match transfer_lock {
+            Some(lock) => {
+                self.cp
+                    .store
+                    .upgrade_transfer_to_directory_lock(lock, space.id)
+                    .await?
+            }
+            None => self.cp.store.lock_space_directory(space.id).await?,
+        };
+        let fresh_space = self
+            .cp
+            .store
+            .space(space.id)
+            .await?
+            .ok_or(HostingError::NotFound("no such Space"))?;
+        let (roles, roster_seq) = {
+            let state = server
+                .state
+                .read()
+                .map_err(|_| HostingError::Message("the Space state is unavailable".to_owned()))?;
+            let roles = state
+                .users
+                .values()
+                .map(|user| (user.id, user.role))
+                .collect::<Vec<_>>();
+            (roles, state.roster_seq.unwrap_or(Seq::ZERO))
+        };
+        if !has_transfer_lock
+            && roster_seq > Seq::ZERO
+            && fresh_space
+                .directory_synced_seq
+                .is_some_and(|synced| synced >= roster_seq)
+        {
+            self.clear_directory_sync_pending(space.id);
+            return Ok(false);
+        }
+        // The Record is authoritative. A role append could have committed
+        // while the identity write failed; repair only mismatched local roles
+        // before the host directory is built from them.
+        Self::repair_local_identity_roles_for(server, &roles).await?;
+        let delegated = server
+            .identity
+            .delegated_accounts(crate::server::DELEGATED_ISSUER)
+            .await?;
+        let (owner, directory) = self
+            .cp
+            .resolve_space_directory(
+                space.id,
+                Some(fresh_space.owner_account_id),
+                &roles,
+                &delegated,
+            )
+            .await?;
+        let Some(owner) = owner else {
+            return Err(HostingError::Message(
+                "the Space Record has no Owner".to_owned(),
+            ));
+        };
+        self.cp
+            .store
+            .apply_space_directory_locked(
+                directory_lock,
+                space.id,
+                owner,
+                &directory,
+                self.cp.directory_operator_owner(owner),
+                (roster_seq > Seq::ZERO).then_some(roster_seq),
+            )
+            .await?;
+        self.clear_directory_sync_pending(space.id);
+        Ok(true)
+    }
+
+    /// Reconciles one Space from its runtime when open and uncontended, or
+    /// from its durable Record otherwise, returning whether a directory sync
+    /// write was executed.
+    ///
+    /// Uses `try_lock` on `self.spaces` so management actions (such as delete
+    /// during a concurrent open) never stall waiting for `self.spaces` when
+    /// the offline backend can read the durable Record directly.
+    pub(crate) async fn sync_space_checked(&self, space: &HostSpace) -> Result<bool, HostingError> {
+        let runtime = self
+            .spaces
+            .try_lock()
+            .ok()
+            .and_then(|spaces| spaces.get(&space.id).cloned());
+        match runtime {
+            Some(runtime) => {
+                self.sync_directory_inner(space, &runtime.server, None)
+                    .await
+            }
+            None => self.cp.sync_directory_offline_inner(space, None).await,
+        }
+    }
+
+    /// Reconciles a batch of Spaces using local open runtimes and one batched
+    /// cold watermark read so only stale Spaces take locks or perform writes.
+    pub(crate) async fn sync_spaces_batch(
+        &self,
+        spaces: &mut [HostSpace],
+    ) -> Result<(), HostingError> {
+        if spaces.is_empty() {
+            return Ok(());
+        }
+        let open_runtimes: HashMap<Id, Arc<SpaceRuntime>> = self
+            .spaces
+            .try_lock()
+            .ok()
+            .map(|guard| {
+                spaces
+                    .iter()
+                    .filter_map(|space| {
+                        guard
+                            .get(&space.id)
+                            .map(|runtime| (space.id, Arc::clone(runtime)))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let mut needs_sync = Vec::new();
+        let mut cold_candidates = Vec::new();
+
+        for (idx, space) in spaces.iter().enumerate() {
+            #[cfg(feature = "test-support")]
+            if has_directory_sync_failure(space.id) || has_offline_directory_pause(space.id) {
+                needs_sync.push(idx);
+                continue;
+            }
+            if let Some(runtime) = open_runtimes.get(&space.id) {
+                let current_roster_seq = runtime.server.roster_seq();
+                if runtime.server.ownership.assert_live().is_ok()
+                    && current_roster_seq > Seq::ZERO
+                    && space
+                        .directory_synced_seq
+                        .is_some_and(|synced| synced >= current_roster_seq)
+                {
+                    self.clear_directory_sync_pending(space.id);
+                } else {
+                    needs_sync.push(idx);
+                }
+            } else if let Some(synced_seq) = space.directory_synced_seq {
+                cold_candidates.push((idx, space.id, synced_seq));
+            } else {
+                needs_sync.push(idx);
+            }
+        }
+
+        if !cold_candidates.is_empty() {
+            let cold_ids: Vec<Id> = cold_candidates.iter().map(|(_, id, _)| *id).collect();
+            let watermarks = self.cp.space_backend.roster_watermarks(&cold_ids).await?;
+            for (idx, space_id, synced_seq) in cold_candidates {
+                if watermarks
+                    .get(&space_id)
+                    .is_some_and(|&watermark| watermark > Seq::ZERO && watermark == synced_seq)
+                {
+                    self.clear_directory_sync_pending(space_id);
+                } else {
+                    needs_sync.push(idx);
+                }
+            }
+        }
+
+        for idx in needs_sync {
+            let synced = self.sync_space_checked(&spaces[idx]).await?;
+            if synced && let Some(fresh) = self.cp.store.space(spaces[idx].id).await? {
+                spaces[idx] = fresh;
+            }
+        }
+        Ok(())
+    }
+
+    /// Reconciles one Space from its runtime when open, or from its Record
+    /// when cold. Owner-sensitive host requests call this before authorizing.
+    pub(crate) async fn sync_space(&self, space: &HostSpace) -> Result<(), HostingError> {
+        let _ = self.sync_space_checked(space).await?;
+        Ok(())
+    }
+
+    /// Reconciles one Space by id.
+    pub(crate) async fn sync_space_id(&self, space_id: Id) -> Result<(), HostingError> {
+        let space = self
+            .cp
+            .store
+            .space(space_id)
+            .await?
+            .ok_or(HostingError::NotFound("no such Space"))?;
+        self.sync_space(&space).await
+    }
+
+    /// Reconciles one Space by id, upgrading a caller's held transfer lock into
+    /// the directory lock on the same database transaction.
+    pub(super) async fn sync_space_id_with_transfer_lock(
+        &self,
+        space_id: Id,
+        transfer_lock: store::HostSpaceTransferLock,
+    ) -> Result<(), HostingError> {
+        let space = self
+            .cp
+            .store
+            .space(space_id)
+            .await?
+            .ok_or(HostingError::NotFound("no such Space"))?;
+        let runtime = self.spaces.lock().await.get(&space_id).cloned();
+        match runtime {
+            Some(runtime) => {
+                let _ = self
+                    .sync_directory_inner(&space, &runtime.server, Some(transfer_lock))
+                    .await?;
+                Ok(())
+            }
+            None => {
+                let _ = self
+                    .cp
+                    .sync_directory_offline_inner(&space, Some(transfer_lock))
+                    .await?;
+                Ok(())
+            }
+        }
+    }
+
+    /// Returns the local path of a Space.
+    pub fn space_path(&self, id: Id) -> PathBuf {
+        self.cp.config.root.join("spaces").join(id.to_string())
+    }
+
+    /// The deployment-level roots a host-native `stdio` server must not read.
+    ///
+    /// Every Hosted Space home lives below the deployment root, and the
+    /// Control Plane's host key and databases live beside it under
+    /// `<root>/host`. A `stdio` server that may run in a non-containerized
+    /// Standalone Space is therefore fenced from the deployment root as well
+    /// as from its own Space home.
+    fn stdio_private_roots(&self) -> crate::config::PrivateRoots {
+        let mut roots = vec![self.cp.config.root.clone()];
+        roots.extend(self.private_roots.roots().iter().cloned());
+        crate::config::PrivateRoots::resolved(roots, self.private_roots.is_complete())
+    }
+
+    /// Returns the root domain's router: Control Plane endpoints plus the
+    /// Space-lifecycle endpoints that need this runtime.
+    pub(crate) fn router(self: &Arc<Self>) -> Router {
+        space_routes::with_common_layers(
+            routes::router(Arc::clone(&self.cp)).merge(space_routes::router(Arc::clone(self))),
+        )
+    }
+
+    /// Returns the router that dispatches the root domain and its Spaces.
+    fn deployment_router(self: &Arc<Self>) -> Router {
+        Router::new()
+            .fallback(Self::dispatch)
+            .with_state(Arc::clone(self))
+    }
+
+    /// The explicit readiness answer before the default Space exists.
+    fn setup_required_response() -> Response {
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            [(
+                axum::http::header::CONTENT_TYPE,
+                "text/plain; charset=utf-8",
+            )],
+            "setup required",
+        )
+            .into_response()
+    }
+
+    async fn dispatch(
+        State(hosting): State<Arc<Hosting>>,
+        ConnectInfo(peer): ConnectInfo<SocketAddr>,
+        request: Request<Body>,
+    ) -> Response {
+        let path = request.uri().path();
+        if path == "/internal" || path.starts_with("/internal/") {
+            // The internal control surface exists only on Cluster Space Pods,
+            // behind the signed Gateway. A Local or Standalone deployment has
+            // no Gateway in front of it and applies its owner's control
+            // in-process, so the routes are absent rather than reachable by
+            // any loopback request.
+            if hosting.role == Role::Host || !hosting.cp.proxy.deployment().is_cluster() {
+                return StatusCode::NOT_FOUND.into_response();
+            }
+            let allowed = hosting.cp.proxy.internal_allowed(
+                peer.ip(),
+                request.method(),
+                request.uri(),
+                request.headers(),
+            );
+            if !allowed {
+                return StatusCode::FORBIDDEN.into_response();
+            }
+            if request.method() == axum::http::Method::POST
+                && let Some(id) = request
+                    .uri()
+                    .path()
+                    .strip_prefix("/internal/spaces/")
+                    .and_then(|path| path.strip_suffix("/wake"))
+            {
+                let Ok(id) = id.parse::<Id>() else {
+                    return StatusCode::BAD_REQUEST.into_response();
+                };
+                tracing::info!(
+                    target: "neha::cluster",
+                    event = "cluster.wake.received",
+                    space = %id,
+                    "a Space Pod received an internal wake request"
+                );
+                return match hosting.wake_space_local(id).await {
+                    Ok(()) => StatusCode::NO_CONTENT.into_response(),
+                    Err(HostingError::OwnerMoved) => hosting.owner_moved_response(id).await,
+                    Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+                };
+            }
+            if request.method() == axum::http::Method::POST
+                && let Some(id) = request
+                    .uri()
+                    .path()
+                    .strip_prefix("/internal/spaces/")
+                    .and_then(|path| path.strip_suffix("/unfreeze"))
+            {
+                let Ok(id) = id.parse::<Id>() else {
+                    return StatusCode::BAD_REQUEST.into_response();
+                };
+                return match hosting.unfreeze_space_local(id).await {
+                    Ok(()) => StatusCode::NO_CONTENT.into_response(),
+                    Err(HostingError::OwnerMoved) => hosting.owner_moved_response(id).await,
+                    Err(HostingError::NotFound(_)) => StatusCode::NOT_FOUND.into_response(),
+                    Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+                };
+            }
+            return hosting.handle_control_request(request).await;
+        }
+        let Some(host) = request
+            .headers()
+            .get(HOST)
+            .and_then(|value| value.to_str().ok())
+            .map(|host| host.trim_end_matches('.').to_ascii_lowercase())
+        else {
+            return StatusCode::BAD_REQUEST.into_response();
+        };
+        let host_name = host.split(':').next().unwrap_or(&host);
+        if let AddressMode::SingleOrigin { default_address } = &hosting.cp.policy.address_mode {
+            let Ok(origin) = reqwest::Url::parse(&hosting.cp.config.origin) else {
+                return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+            };
+            if !single_origin_host(&host, &origin) {
+                let local_redirect = !hosting.cp.policy.security.require_email
+                    && origin.scheme() == "http"
+                    && origin.host_str() == Some(local_domain(&hosting.cp.config.root).as_str())
+                    && crate::server::loopback_host(&host);
+                if local_redirect {
+                    let path = request
+                        .uri()
+                        .path_and_query()
+                        .map_or_else(|| "/".to_owned(), |value| value.as_str().to_owned());
+                    let location =
+                        format!("{}{}", hosting.cp.config.origin.trim_end_matches('/'), path);
+                    return (
+                        StatusCode::TEMPORARY_REDIRECT,
+                        [(axum::http::header::LOCATION, location)],
+                    )
+                        .into_response();
+                }
+                return StatusCode::NOT_FOUND.into_response();
+            }
+            let path = request.uri().path();
+            let space_metrics = path == "/metrics"
+                && (hosting.role == Role::Space || !hosting.cp.proxy.deployment().is_cluster());
+            let host_plane = path == "/api/host"
+                || path.starts_with("/api/host/")
+                || matches!(path, "/healthz" | "/readyz")
+                || (path == "/metrics" && !space_metrics);
+            if host_plane {
+                if hosting.role == Role::Space {
+                    return StatusCode::NOT_FOUND.into_response();
+                }
+                return match hosting.router().oneshot(request).await {
+                    Ok(response) => response,
+                    Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+                };
+            }
+            let is_api = path == "/api" || path.starts_with("/api/");
+            if hosting.role == Role::Host {
+                if is_api {
+                    return StatusCode::NOT_FOUND.into_response();
+                }
+                return match hosting.router().oneshot(request).await {
+                    Ok(response) => response,
+                    Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+                };
+            }
+            let default = match hosting.cp.store.space_by_address(default_address).await {
+                Ok(Some(space)) => space,
+                Ok(None) => {
+                    if matches!(path, "/readyz" | "/metrics") {
+                        return Self::setup_required_response();
+                    }
+                    if path == "/api" || path.starts_with("/api/") {
+                        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+                    }
+                    return match hosting.router().oneshot(request).await {
+                        Ok(response) => response,
+                        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+                    };
+                }
+                Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+            };
+            let active = default.deleted_at.is_none() && default.status == "active";
+            if !active && matches!(path, "/readyz" | "/metrics") {
+                return Self::setup_required_response();
+            }
+            if !active && is_api {
+                return StatusCode::SERVICE_UNAVAILABLE.into_response();
+            }
+            if !active {
+                return match hosting.router().oneshot(request).await {
+                    Ok(response) => response,
+                    Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+                };
+            }
+            let runtime = match hosting.space(default_address).await {
+                Ok(runtime) => runtime,
+                Err(status) => {
+                    if status == StatusCode::MISDIRECTED_REQUEST {
+                        return hosting.owner_moved_response(default.id).await;
+                    }
+                    return status.into_response();
+                }
+            };
+            return match runtime.router().oneshot(request).await {
+                Ok(response) => response,
+                Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+            };
+        }
+        if host_name == hosting.cp.config.domain {
+            if hosting.role == Role::Space {
+                return StatusCode::NOT_FOUND.into_response();
+            }
+            return match hosting.router().oneshot(request).await {
+                Ok(response) => response,
+                Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+            };
+        }
+        let suffix = format!(".{}", hosting.cp.config.domain);
+        let Some(address) = host_name.strip_suffix(&suffix) else {
+            return StatusCode::NOT_FOUND.into_response();
+        };
+        if hosting.role == Role::Host {
+            #[cfg(feature = "postgres")]
+            {
+                let space = match hosting.cp.store.space_by_address(address).await {
+                    Ok(space) => space,
+                    Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+                };
+                let owner = if let Some(space) = space.as_ref() {
+                    hosting.owner_address(space.id).await
+                } else {
+                    None
+                };
+                if let Some(owner) = owner {
+                    return (
+                        StatusCode::MISDIRECTED_REQUEST,
+                        [(
+                            "x-neha-owner-addr",
+                            axum::http::HeaderValue::from_str(&owner)
+                                .unwrap_or_else(|_| axum::http::HeaderValue::from_static("")),
+                        )],
+                    )
+                        .into_response();
+                }
+                return if space.is_some() {
+                    StatusCode::SERVICE_UNAVAILABLE.into_response()
+                } else {
+                    StatusCode::NOT_FOUND.into_response()
+                };
+            }
+            #[cfg(not(feature = "postgres"))]
+            return StatusCode::NOT_FOUND.into_response();
+        }
+        let runtime = match hosting.space(address).await {
+            Ok(runtime) => runtime,
+            Err(status) => {
+                #[cfg(feature = "postgres")]
+                if status == StatusCode::MISDIRECTED_REQUEST {
+                    let space = match hosting.cp.store.space_by_address(address).await {
+                        Ok(space) => space,
+                        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+                    };
+                    let owner = if let Some(space) = space.as_ref() {
+                        hosting.owner_address(space.id).await
+                    } else {
+                        None
+                    };
+                    if let Some(owner) = owner {
+                        return (
+                            status,
+                            [(
+                                "x-neha-owner-addr",
+                                axum::http::HeaderValue::from_str(&owner)
+                                    .unwrap_or_else(|_| axum::http::HeaderValue::from_static("")),
+                            )],
+                        )
+                            .into_response();
+                    }
+                    return StatusCode::SERVICE_UNAVAILABLE.into_response();
+                }
+                return status.into_response();
+            }
+        };
+        match runtime.router().oneshot(request).await {
+            Ok(response) => response,
+            Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        }
+    }
+
+    /// Builds the canonical 421 answer for an internal activation request.
+    async fn owner_moved_response(&self, space_id: Id) -> Response {
+        #[cfg(feature = "postgres")]
+        match self.owner_address(space_id).await {
+            Some(address) => (
+                StatusCode::MISDIRECTED_REQUEST,
+                [(
+                    "x-neha-owner-addr",
+                    axum::http::HeaderValue::from_str(&address)
+                        .unwrap_or_else(|_| axum::http::HeaderValue::from_static("")),
+                )],
+            )
+                .into_response(),
+            None => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        }
+        #[cfg(not(feature = "postgres"))]
+        {
+            let _ = space_id;
+            StatusCode::SERVICE_UNAVAILABLE.into_response()
+        }
+    }
+
+    async fn prepare_operator_token(&self) -> Result<Option<String>, HostingError> {
+        if self.cp.store.has_accounts().await? {
+            return Ok(None);
+        }
+        let token = match std::env::var("NEHA_OPERATOR_TOKEN") {
+            Ok(token) if !token.trim().is_empty() => token.trim().to_owned(),
+            _ => store::random_token(),
+        };
+        let hash = store::hash_token(&token);
+        let expires = Timestamp::now().as_microseconds()
+            + i64::try_from(OPERATOR_TOKEN_TTL.as_micros()).unwrap_or(86_400_000_000);
+        self.cp.store.create_operator_token(&hash, expires).await?;
+        if matches!(
+            self.cp.policy.address_mode,
+            AddressMode::SingleOrigin { .. }
+        ) {
+            return Ok(Some(format!("{}/setup#{token}", self.cp.config.origin)));
+        }
+        let path = self.cp.config.root.join("host").join(OPERATOR_TOKEN_FILE);
+        let _ = std::fs::remove_file(&path);
+        key::write_private(&path, token.as_bytes())?;
+        println!(
+            "Operator setup: open {}/setup and use the one-time token in {}",
+            self.cp.public_origin(),
+            path.display()
+        );
+
+        Ok(None)
+    }
+
+    /// Pauses this instance's next default-Space reservation after its row commits.
+    #[cfg(feature = "test-support")]
+    #[allow(dead_code)]
+    pub(crate) fn pause_default_reservation_for_test(&self) -> OpenPause {
+        let pause = (
+            Arc::new(tokio::sync::Notify::new()),
+            Arc::new(tokio::sync::Notify::new()),
+        );
+        *self
+            .default_reservation_pause
+            .lock()
+            .expect("default reservation pause lock") = Some(pause.clone());
+        pause
+    }
+
+    #[cfg(feature = "test-support")]
+    async fn pause_default_reservation(&self) {
+        let pause = self
+            .default_reservation_pause
+            .lock()
+            .ok()
+            .and_then(|mut pause| pause.take());
+        if let Some((reached, release)) = pause {
+            reached.notify_one();
+            tokio::time::timeout(Duration::from_secs(10), release.notified())
+                .await
+                .expect("the default-Space reservation pause was not released");
+        }
+    }
+
+    /// Creates or finishes the default Space for an Operator Account.
+    pub(super) async fn ensure_default_space(
+        self: &Arc<Self>,
+        owner: &HostAccount,
+    ) -> Result<HostSpace, HostingError> {
+        let _default = self.default_space_lock.lock().await;
+        let AddressMode::SingleOrigin { default_address } = &self.cp.policy.address_mode else {
+            return Err(HostingError::Message(
+                "this deployment has no default Space".to_owned(),
+            ));
+        };
+        if let Some(space) = self.cp.store.space_by_address(default_address).await? {
+            if space.status == "creating" {
+                if self.role == Role::Host && self.cp.proxy.deployment().is_cluster() {
+                    self.finish_cold_space(&space, owner).await?;
+                    return self
+                        .cp
+                        .store
+                        .space(space.id)
+                        .await?
+                        .ok_or(HostingError::NotFound("no such Space"));
+                }
+                let runtime = self.open_space(&space).await?;
+                if let Err(error) = self.cp.store.activate_space(space.id).await {
+                    Self::abort_runtime(&runtime).await;
+                    return Err(error.into());
+                }
+                self.spaces.lock().await.insert(space.id, runtime);
+                return self
+                    .cp
+                    .store
+                    .space(space.id)
+                    .await?
+                    .ok_or(HostingError::NotFound("no such Space"));
+            }
+            return Ok(space);
+        }
+        let name = if owner.display_name.trim().is_empty() {
+            "Neha".to_owned()
+        } else {
+            owner.display_name.trim().to_owned()
+        };
+        self.create_space_inner(owner, &name, Some(default_address), true)
+            .await
+    }
+
+    /// Repairs a crash between Operator creation and default-Space activation.
+    async fn recover_single_origin_space(self: &Arc<Self>) -> Result<(), HostingError> {
+        if !self.cp.single_origin() || !self.cp.store.has_accounts().await? {
+            return Ok(());
+        }
+        let owner = self.cp.store.operator_account().await?.ok_or_else(|| {
+            HostingError::Message("the deployment has no Operator Account".to_owned())
+        })?;
+        let space = self.ensure_default_space(&owner).await?;
+        if self.cp.proxy.deployment() == crate::config::DeploymentMode::Local {
+            self.open_runtime(&space.address).await.map_err(|status| {
+                HostingError::Unavailable(format!("the default Space returned {status}"))
+            })?;
+        }
+        Ok(())
+    }
+
+    /// Refuses a SingleOrigin Host directory that does not describe its one
+    /// default Space, while allowing the empty and reserved bootstrap states.
+    async fn validate_single_origin_layout(&self, initialized: bool) -> Result<(), HostingError> {
+        if !self.cp.single_origin() {
+            return Ok(());
+        }
+        let rows = self.cp.store.all_space_rows().await?;
+        if rows.is_empty() && !initialized {
+            return Ok(());
+        }
+        let valid = rows.len() == 1
+            && rows[0].address == crate::config::DEFAULT_SPACE_ADDRESS
+            && rows[0].deleted_at.is_none()
+            && (rows[0].status == "active" || (!initialized && rows[0].status == "creating"));
+        if valid {
+            return Ok(());
+        }
+        let found = rows
+            .iter()
+            .map(|space| format!("{} ({})", space.address, space.status))
+            .collect::<Vec<_>>()
+            .join(", ");
+        Err(HostingError::Message(format!(
+            "invalid single-Space layout: expected exactly one active default Space; found {found}"
+        )))
+    }
+
+    /// Joins the default Space in `SingleOrigin`, or creates a personal Space
+    /// when `space_quota >= 1` in `Subdomain`, returning the URL to open.
+    async fn complete_open_onboarding(
+        self: &Arc<Self>,
+        account: &HostAccount,
+        session: &HostSession,
+    ) -> Option<String> {
+        if self.cp.single_origin() {
+            let Ok(Some(space_id)) = self.cp.default_space_id().await else {
+                return None;
+            };
+            if self
+                .cp
+                .store
+                .add_space_member(space_id, account.id)
+                .await
+                .is_err()
+            {
+                return None;
+            }
+            // Retry with a disambiguated suffix if another Member already holds
+            // the same display name so open sign-up never stalls on a collision.
+            let mut candidate: Option<String> = None;
+            for attempt in 0..8 {
+                match self
+                    .enter_space_named(account, session, space_id, candidate.as_deref())
+                    .await
+                {
+                    Ok(url) => return Some(url),
+                    Err(HostingError::SpaceNameTaken) => {
+                        candidate = Some(disambiguate_name(&account.display_name, attempt + 2));
+                    }
+                    Err(error) => {
+                        tracing::warn!(
+                            target: "neha::hosting",
+                            event = "hosting.open_signup.space_join_failed",
+                            account = %account.id,
+                            space = %space_id,
+                            error = %error,
+                            "could not enter default Space after open registration"
+                        );
+                        return None;
+                    }
+                }
+            }
+            return None;
+        }
+        if account.space_quota == 0 {
+            return None;
+        }
+        let space_name = personal_space_name(&account.display_name);
+        match self.create_space(account, &space_name, None).await {
+            Ok(space) => self.enter_space(account, session, space.id).await.ok(),
+            Err(error) => {
+                tracing::warn!(
+                    target: "neha::hosting",
+                    event = "hosting.open_signup.space_create_failed",
+                    account = %account.id,
+                    error = %error,
+                    "could not create default personal Space after open registration"
+                );
+                None
+            }
+        }
+    }
+
+    /// Broadcasts one committed Session revocation to its Account's Spaces.
+    async fn notify_revoked_sessions(
+        &self,
+        space_ids: &[Id],
+        revoked: &SessionRevocation,
+        stop_work: bool,
+    ) -> Result<(), HostingError> {
+        let mut space_ids = space_ids.to_vec();
+        space_ids.sort_unstable();
+        space_ids.dedup();
+        let account_spaces: HashSet<Id> = space_ids.iter().copied().collect();
+        let mut failure = None;
+        for space_id in space_ids {
+            for session_id in &revoked.sessions {
+                if let Err(error) = self
+                    .deliver_control(ControlRequest::SessionRevoke {
+                        space_id,
+                        account_id: revoked.account_id,
+                        session_id: *session_id,
+                        stop_work,
+                    })
+                    .await
+                {
+                    failure.get_or_insert(error);
+                }
+            }
+        }
+        for (space_id, session_id) in &revoked.credentials {
+            if account_spaces.contains(space_id) {
+                continue;
+            }
+            if let Err(error) = self
+                .deliver_control(ControlRequest::SessionRevoke {
+                    space_id: *space_id,
+                    account_id: revoked.account_id,
+                    session_id: *session_id,
+                    stop_work: false,
+                })
+                .await
+            {
+                failure.get_or_insert(error);
+            }
+        }
+        failure.map_or(Ok(()), |error| Err(Self::notification_pending(error)))
+    }
+
+    fn notification_pending(error: HostingError) -> HostingError {
+        tracing::warn!(
+            target: "neha::hosting",
+            event = "hosting.session_revocation.notification_pending",
+            error = %error,
+            "the Session change committed; Space notification will be retried"
+        );
+        HostingError::NotificationPending
+    }
+}
+
+impl SessionAuthority for DeploymentRuntime {
+    fn session_cookie_name(&self, space_id: &str) -> String {
+        if self.cp.single_origin() {
+            return self.cp.session_cookie_name();
+        }
+        if self.cp.public_origin().starts_with("https://") {
+            format!("__Host-neha_space_{space_id}")
+        } else {
+            format!("neha_space_{space_id}")
+        }
+    }
+
+    fn resolve_token<'a>(
+        &'a self,
+        space_id: &'a str,
+        token: &'a str,
+    ) -> crate::server::BoxFuture<'a, Result<Option<DelegatedIdentity>, String>> {
+        Box::pin(async move {
+            let Ok(space) = space_id.parse::<Id>() else {
+                return Ok(None);
+            };
+            // Native clients keep one Host Session and send it to both planes.
+            // Browsers on Space subdomains still use the one-use /__auth
+            // handoff below, so their Origin and cookie isolation is unchanged.
+            if let Some((account, session)) = self
+                .cp
+                .store
+                .authenticate(&store::hash_token(token))
+                .await
+                .map_err(|error| error.to_string())?
+            {
+                let Some(space) = self
+                    .cp
+                    .store
+                    .space(space)
+                    .await
+                    .map_err(|error| error.to_string())?
+                else {
+                    return Ok(None);
+                };
+                if space.status != "active"
+                    || space.deleted_at.is_some()
+                    || self
+                        .cp
+                        .store
+                        .space_membership(space.id, account.id)
+                        .await
+                        .map_err(|error| error.to_string())?
+                        .is_none()
+                {
+                    return Ok(None);
+                }
+                if self.cp.proxy.deployment().is_cluster() {
+                    self.ensure_cluster_identity(space.id, account.id, &account.display_name)
+                        .await
+                        .map_err(|error| error.to_string())?;
+                }
+                return Ok(Some(DelegatedIdentity {
+                    host_account_id: account.id,
+                    subject: self.cp.subject(space.id, account.id),
+                    display_name: account.display_name,
+                    host_session_id: session.id,
+                    kind: session.kind,
+                    name: session.name,
+                    created_at: session.created_at,
+                    last_seen: session.last_seen,
+                    credential_source: crate::identity::DelegatedCredentialSource::HostSession,
+                }));
+            }
+            if self.cp.single_origin() {
+                return Ok(None);
+            }
+            let Some(session) = self
+                .cp
+                .store
+                .resolve_space_session(space, token)
+                .await
+                .map_err(|error| error.to_string())?
+            else {
+                return Ok(None);
+            };
+            if !self
+                .cp
+                .store
+                .session_active(session.host_session_id)
+                .await
+                .map_err(|error| error.to_string())?
+            {
+                return Ok(None);
+            }
+            let Some(space) = self
+                .cp
+                .store
+                .space(space)
+                .await
+                .map_err(|error| error.to_string())?
+            else {
+                return Ok(None);
+            };
+            if space.status != "active"
+                || self
+                    .cp
+                    .store
+                    .space_membership(space.id, session.account_id)
+                    .await
+                    .map_err(|error| error.to_string())?
+                    .is_none()
+            {
+                return Ok(None);
+            }
+            let Some(account) = self
+                .cp
+                .store
+                .account(session.account_id)
+                .await
+                .map_err(|error| error.to_string())?
+            else {
+                return Ok(None);
+            };
+            if self.cp.proxy.deployment().is_cluster() {
+                self.ensure_cluster_identity(space.id, account.id, &account.display_name)
+                    .await
+                    .map_err(|error| error.to_string())?;
+            }
+            let host_session = self
+                .cp
+                .store
+                .sessions_for(account.id)
+                .await
+                .map_err(|error| error.to_string())?
+                .into_iter()
+                .find(|host_session| host_session.id == session.host_session_id)
+                .ok_or_else(|| "the host Session is no longer live".to_owned())?;
+
+            Ok(Some(DelegatedIdentity {
+                host_account_id: account.id,
+                subject: self.cp.subject(space.id, account.id),
+                display_name: account.display_name,
+                host_session_id: host_session.id,
+                kind: host_session.kind,
+                name: host_session.name,
+                created_at: host_session.created_at,
+                last_seen: host_session.last_seen,
+                credential_source: crate::identity::DelegatedCredentialSource::SpaceSession,
+            }))
+        })
+    }
+
+    fn exchange_handoff<'a>(
+        &'a self,
+        space_id: &'a str,
+        code: &'a str,
+    ) -> crate::server::BoxFuture<'a, Result<Option<DelegatedSignIn>, String>> {
+        Box::pin(async move {
+            let Ok(space) = space_id.parse::<Id>() else {
+                return Ok(None);
+            };
+            let hash = store::hash_token(code);
+            let Some(handoff) = self
+                .cp
+                .store
+                .consume_handoff(&hash, space)
+                .await
+                .map_err(|error| error.to_string())?
+            else {
+                return Ok(None);
+            };
+            if !self
+                .cp
+                .store
+                .session_active(handoff.host_session_id)
+                .await
+                .map_err(|error| error.to_string())?
+            {
+                return Ok(None);
+            }
+            let Some(space) = self
+                .cp
+                .store
+                .space(space)
+                .await
+                .map_err(|error| error.to_string())?
+            else {
+                return Ok(None);
+            };
+            if space.status != "active"
+                || self
+                    .cp
+                    .store
+                    .space_membership(space.id, handoff.account_id)
+                    .await
+                    .map_err(|error| error.to_string())?
+                    .is_none()
+            {
+                return Ok(None);
+            }
+            let Some(account) = self
+                .cp
+                .store
+                .account(handoff.account_id)
+                .await
+                .map_err(|error| error.to_string())?
+            else {
+                return Ok(None);
+            };
+            if self.cp.proxy.deployment().is_cluster() {
+                self.ensure_cluster_identity(space.id, account.id, &account.display_name)
+                    .await
+                    .map_err(|error| error.to_string())?;
+            }
+            let token = self
+                .cp
+                .store
+                .issue_space_session_from_handoff(
+                    space.id,
+                    account.id,
+                    handoff.host_session_id,
+                    &hash,
+                )
+                .await
+                .map_err(|error| error.to_string())?;
+            let session = self
+                .cp
+                .store
+                .sessions_for(account.id)
+                .await
+                .map_err(|error| error.to_string())?
+                .into_iter()
+                .find(|session| session.id == handoff.host_session_id)
+                .ok_or_else(|| "the host Session is no longer live".to_owned())?;
+
+            Ok(Some(DelegatedSignIn {
+                token,
+                identity: DelegatedIdentity {
+                    host_account_id: account.id,
+                    subject: self.cp.subject(space.id, account.id),
+                    display_name: account.display_name.clone(),
+                    host_session_id: session.id,
+                    kind: session.kind,
+                    name: session.name,
+                    created_at: session.created_at,
+                    last_seen: session.last_seen,
+                    credential_source: crate::identity::DelegatedCredentialSource::SpaceSession,
+                },
+            }))
+        })
+    }
+
+    fn live_sessions<'a>(
+        &'a self,
+        space_id: &'a str,
+        subject: &'a str,
+    ) -> crate::server::BoxFuture<'a, Result<Vec<Id>, String>> {
+        Box::pin(async move {
+            let Ok(space_id) = space_id.parse::<Id>() else {
+                return Ok(Vec::new());
+            };
+            let Some(account_id) = self
+                .cp
+                .resolve_active_member_account(space_id, subject)
+                .await
+                .map_err(|error| error.to_string())?
+            else {
+                return Ok(Vec::new());
+            };
+            if !self.cp.single_origin() {
+                return self
+                    .cp
+                    .store
+                    .live_space_sessions_for_account(space_id, account_id)
+                    .await
+                    .map_err(|error| error.to_string());
+            }
+            let sessions = self
+                .cp
+                .store
+                .sessions_for(account_id)
+                .await
+                .map_err(|error| error.to_string())?;
+            Ok(sessions.into_iter().map(|session| session.id).collect())
+        })
+    }
+
+    fn all_live_sessions<'a>(
+        &'a self,
+        space_id: &'a str,
+    ) -> crate::server::BoxFuture<'a, Result<Vec<Id>, String>> {
+        Box::pin(async move {
+            let Ok(space_id) = space_id.parse::<Id>() else {
+                return Ok(Vec::new());
+            };
+            if !self.cp.single_origin() {
+                return Ok(self
+                    .cp
+                    .store
+                    .live_space_sessions(space_id)
+                    .await
+                    .map_err(|error| error.to_string())?
+                    .into_iter()
+                    .map(|(_, session)| session)
+                    .collect());
+            }
+            let mut sessions = Vec::new();
+            for account in self
+                .cp
+                .store
+                .space_member_accounts(space_id)
+                .await
+                .map_err(|error| error.to_string())?
+            {
+                sessions.extend(
+                    self.cp
+                        .store
+                        .sessions_for(account)
+                        .await
+                        .map_err(|error| error.to_string())?
+                        .into_iter()
+                        .map(|session| session.id),
+                );
+            }
+            Ok(sessions)
+        })
+    }
+
+    fn space_session_active<'a>(
+        &'a self,
+        space_id: &'a str,
+        subject: &'a str,
+        host_session_id: Id,
+        source: crate::identity::DelegatedCredentialSource,
+    ) -> crate::server::BoxFuture<'a, Result<bool, String>> {
+        Box::pin(async move {
+            let Ok(space_id) = space_id.parse::<Id>() else {
+                return Ok(false);
+            };
+            let account = match source {
+                crate::identity::DelegatedCredentialSource::HostSession => self
+                    .cp
+                    .store
+                    .host_session_account(space_id, host_session_id)
+                    .await
+                    .map_err(|error| error.to_string())?,
+                crate::identity::DelegatedCredentialSource::SpaceSession => self
+                    .cp
+                    .store
+                    .space_session_account(space_id, host_session_id)
+                    .await
+                    .map_err(|error| error.to_string())?,
+            };
+            Ok(account.is_some_and(|account| self.cp.subject(space_id, account) == subject))
+        })
+    }
+
+    fn member_active<'a>(
+        &'a self,
+        space_id: &'a str,
+        subject: &'a str,
+    ) -> crate::server::BoxFuture<'a, Result<bool, String>> {
+        Box::pin(async move {
+            let Ok(space_id) = space_id.parse::<Id>() else {
+                return Ok(false);
+            };
+            if let Some(active) = self
+                .cp
+                .store
+                .member_active_by_subject(space_id, subject)
+                .await
+                .map_err(|error| error.to_string())?
+            {
+                return Ok(active);
+            }
+            // Always retry the indexed lookup after backfill even if this call
+            // updated 0 rows: another concurrent task or Pod may have won the
+            // backfill race between our miss and our `UPDATE ... WHERE subject IS NULL`.
+            let _ = self
+                .cp
+                .ensure_space_member_subjects(space_id)
+                .await
+                .map_err(|error| error.to_string())?;
+            Ok(self
+                .cp
+                .store
+                .member_active_by_subject(space_id, subject)
+                .await
+                .map_err(|error| error.to_string())?
+                .unwrap_or(false))
+        })
+    }
+
+    fn touch_session<'a>(
+        &'a self,
+        session: Id,
+    ) -> crate::server::BoxFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            self.cp
+                .store
+                .touch_session(session)
+                .await
+                .map_err(|error| error.to_string())
+        })
+    }
+
+    fn root_origin<'a>(
+        &'a self,
+        _space_id: &'a str,
+    ) -> crate::server::BoxFuture<'a, Result<Option<String>, String>> {
+        Box::pin(async move { Ok(Some(self.cp.public_origin())) })
+    }
+
+    fn space_name<'a>(
+        &'a self,
+        space_id: &'a str,
+    ) -> crate::server::BoxFuture<'a, Result<Option<String>, String>> {
+        Box::pin(async move {
+            let Ok(space_id) = space_id.parse::<Id>() else {
+                return Ok(None);
+            };
+            let Some(space) = self
+                .cp
+                .store
+                .space(space_id)
+                .await
+                .map_err(|error| error.to_string())?
+            else {
+                return Ok(None);
+            };
+            Ok(Some(space.name))
+        })
+    }
+
+    fn revoke_session<'a>(
+        &'a self,
+        session: Id,
+    ) -> crate::server::BoxFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            match ControlPlane::revoke_session(&self.cp, session).await {
+                Ok(()) | Err(HostingError::NotificationPending) => Ok(()),
+                Err(error) => Err(error.to_string()),
+            }
+        })
+    }
+
+    fn revoke_space_session<'a>(
+        &'a self,
+        space_id: &'a str,
+        host_session_id: Id,
+    ) -> crate::server::BoxFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            let space_id = space_id
+                .parse::<Id>()
+                .map_err(|_| "invalid Space id".to_owned())?;
+            self.cp
+                .store
+                .revoke_space_session(space_id, host_session_id)
+                .await
+                .map_err(|error| error.to_string())
+        })
+    }
+
+    fn revoke_all<'a>(
+        &'a self,
+        subject: &'a str,
+        caller: Id,
+    ) -> crate::server::BoxFuture<'a, Result<Option<Vec<Id>>, String>> {
+        Box::pin(async move {
+            // Look up the Account via the indexed `space_members.subject`
+            // column, lazily backfilling pre-upgrade Spaces only on a miss.
+            // The host transaction checks the caller and returns the rows it
+            // removed, so a session that appeared after the read is never left
+            // out of the broadcast.
+            let mut account = self
+                .cp
+                .store
+                .spaces_by_subject(subject)
+                .await
+                .map_err(|error| error.to_string())?
+                .into_iter()
+                .find(|(space_id, account_id)| self.cp.subject(*space_id, *account_id) == subject)
+                .map(|(_, account_id)| account_id);
+            if account.is_none() {
+                let unbackfilled = self
+                    .cp
+                    .store
+                    .spaces_with_unbackfilled_subjects()
+                    .await
+                    .map_err(|error| error.to_string())?;
+                for space_id in unbackfilled {
+                    let _ = self
+                        .cp
+                        .ensure_space_member_subjects(space_id)
+                        .await
+                        .map_err(|error| error.to_string())?;
+                }
+                // Unconditionally retry the indexed lookup once after checking
+                // for unbackfilled rows so a concurrent backfill on another
+                // task or Pod between our initial miss and the backfill step
+                // cannot cause a false miss.
+                account = self
+                    .cp
+                    .store
+                    .spaces_by_subject(subject)
+                    .await
+                    .map_err(|error| error.to_string())?
+                    .into_iter()
+                    .find(|(space_id, account_id)| {
+                        self.cp.subject(*space_id, *account_id) == subject
+                    })
+                    .map(|(_, account_id)| account_id);
+            }
+            let Some(account) = account else {
+                return Ok(None);
+            };
+            let space_ids = self
+                .cp
+                .account_space_ids(account)
+                .await
+                .map_err(|error| error.to_string())?;
+            let revoked = self
+                .cp
+                .store
+                .revoke_all_for_caller(account, caller)
+                .await
+                .map_err(|error| error.to_string())?;
+            if let Some(revoked) = &revoked
+                && let Err(error) = self
+                    .notify_revoked_sessions(&space_ids, revoked, true)
+                    .await
+                && !matches!(error, HostingError::NotificationPending)
+            {
+                return Err(error.to_string());
+            }
+            Ok(revoked.map(|revoked| revoked.sessions))
+        })
+    }
+}
+
+impl DeploymentRuntime {
+    /// Installs this running Deployment behind the Control Plane's seam.
+    pub(super) fn install_space_control(self: &Arc<Self>) {
+        let control: Arc<dyn SpaceControl> = Arc::new(RuntimeSeam(Arc::downgrade(self)));
+        self.cp.install_space_control(control);
+    }
+}
+
+/// The running Deployment behind the Control Plane's seam.
+///
+/// The adapter holds only a weak reference to the runtime, so the Control
+/// Plane's installed handle never forms a cycle with the runtime that owns it.
+struct RuntimeSeam(std::sync::Weak<DeploymentRuntime>);
+
+impl RuntimeSeam {
+    fn upgrade(&self) -> Result<Arc<DeploymentRuntime>, HostingError> {
+        self.0.upgrade().ok_or_else(|| {
+            HostingError::Unavailable("the deployment runtime is not available".to_owned())
+        })
+    }
+}
+
+impl SpaceControl for RuntimeSeam {
+    fn sync_space_id(&self, space_id: Id) -> seam::BoxFuture<'_, Result<(), HostingError>> {
+        Box::pin(async move { self.upgrade()?.sync_space_id(space_id).await })
+    }
+
+    fn ensure_default_space<'a>(
+        &'a self,
+        account: &'a HostAccount,
+    ) -> seam::BoxFuture<'a, Result<HostSpace, HostingError>> {
+        Box::pin(async move { self.upgrade()?.ensure_default_space(account).await })
+    }
+
+    fn complete_open_onboarding<'a>(
+        &'a self,
+        account: &'a HostAccount,
+        session: &'a HostSession,
+    ) -> seam::BoxFuture<'a, Option<String>> {
+        Box::pin(async move {
+            match self.0.upgrade() {
+                Some(runtime) => runtime.complete_open_onboarding(account, session).await,
+                None => None,
+            }
+        })
+    }
+
+    fn enter_space_named<'a>(
+        &'a self,
+        account: &'a HostAccount,
+        session: &'a HostSession,
+        space_id: Id,
+        display_name: Option<&'a str>,
+    ) -> seam::BoxFuture<'a, Result<String, HostingError>> {
+        Box::pin(async move {
+            self.upgrade()?
+                .enter_space_named(account, session, space_id, display_name)
+                .await
+        })
+    }
+
+    fn ensure_space_open<'a>(
+        &'a self,
+        address: &'a str,
+    ) -> seam::BoxFuture<'a, Result<(), HostingError>> {
+        Box::pin(async move {
+            self.upgrade()?
+                .space(address)
+                .await
+                .map(|_| ())
+                .map_err(|status| {
+                    if status == StatusCode::NOT_FOUND {
+                        HostingError::NotFound("no such Space")
+                    } else {
+                        HostingError::Unavailable("the Space could not be opened".to_owned())
+                    }
+                })
+        })
+    }
+
+    fn notify_account_frozen(&self, account: Id) -> seam::BoxFuture<'_, Result<(), HostingError>> {
+        Box::pin(async move { self.upgrade()?.notify_account_frozen(account).await })
+    }
+
+    fn notify_revoked_sessions<'a>(
+        &'a self,
+        space_ids: &'a [Id],
+        revoked: &'a SessionRevocation,
+        stop_work: bool,
+    ) -> seam::BoxFuture<'a, Result<(), HostingError>> {
+        Box::pin(async move {
+            self.upgrade()?
+                .notify_revoked_sessions(space_ids, revoked, stop_work)
+                .await
+        })
+    }
+
+    fn record_invitation_changed<'a>(
+        &'a self,
+        space_id: Id,
+        caller: Id,
+        command: &'a str,
+    ) -> seam::BoxFuture<'a, ()> {
+        Box::pin(async move {
+            if let Some(runtime) = self.0.upgrade() {
+                runtime
+                    .record_invitation_changed(space_id, caller, command)
+                    .await;
+            }
+        })
+    }
+
+    fn directory_sync_lock(
+        &self,
+        space_id: Id,
+    ) -> seam::BoxFuture<'_, Arc<tokio::sync::Mutex<()>>> {
+        Box::pin(async move {
+            match self.0.upgrade() {
+                Some(runtime) => runtime.directory_sync_lock(space_id).await,
+                None => Arc::new(tokio::sync::Mutex::new(())),
+            }
+        })
+    }
+
+    fn clear_directory_sync_pending(&self, space_id: Id) {
+        if let Some(runtime) = self.0.upgrade() {
+            runtime.clear_directory_sync_pending(space_id);
+        }
     }
 }
 
@@ -1987,23 +4691,57 @@ mod tests {
             },
             store,
         );
-        {
-            let state = Arc::get_mut(&mut hosting).unwrap();
-            state.role = Role::Space;
-            state.proxy =
+        crate::hosting::with_runtime_mut(&mut hosting, |runtime| {
+            runtime.role = Role::Space;
+        });
+        crate::hosting::with_control_plane_mut(&mut hosting, |cp| {
+            cp.proxy =
                 crate::proxy::ProxyConfig::cluster_for_test("secret", "127.0.0.1/32").unwrap();
-        }
+        });
         let space = Id::new();
         assert!(hosting.stop_space_workers_at(space, true, 7).await.is_err());
-        Arc::get_mut(&mut hosting).unwrap().workers_disabled = true;
+        crate::hosting::with_runtime_mut(&mut hosting, |runtime| {
+            runtime.workers_disabled = true;
+        });
         assert!(hosting.stop_space_workers_at(space, true, 7).await.is_ok());
-        Arc::get_mut(&mut hosting).unwrap().role = Role::Host;
+        crate::hosting::with_runtime_mut(&mut hosting, |runtime| {
+            runtime.role = Role::Host;
+        });
         assert!(hosting.stop_space_workers_at(space, true, 7).await.is_err());
         assert_eq!(
             hosting.open_runtime("missing").await.err(),
             Some(StatusCode::MISDIRECTED_REQUEST)
         );
         assert!(hosting.purge_expired_spaces().await.is_err());
+    }
+
+    #[tokio::test]
+    async fn the_control_plane_seam_reaches_the_running_runtime() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = HostStore::open(directory.path()).await.unwrap();
+        let hosting = Hosting::for_test(
+            Config {
+                root: directory.path().to_path_buf(),
+                storage: Storage::Local,
+                domain: "localhost".to_owned(),
+                origin: "http://localhost".to_owned(),
+                ui: None,
+                multi_space: true,
+                worker_config: None,
+                mailer: None,
+            },
+            store,
+        );
+        let control = hosting
+            .cp
+            .space_control()
+            .expect("an installed runtime seam");
+        // The Control Plane asked the live runtime, not a copy: the unknown
+        // Space is the runtime's own NotFound answer.
+        assert!(matches!(
+            control.sync_space_id(Id::new()).await,
+            Err(HostingError::NotFound(_))
+        ));
     }
 
     #[test]
@@ -2058,9 +4796,9 @@ mod tests {
                 .await
                 .unwrap(),
             );
-            Arc::get_mut(&mut hosting)
-                .expect("the test Hosting is not shared yet")
-                .cluster_node = Some(server.cluster_node().unwrap());
+            crate::hosting::with_runtime_mut(&mut hosting, |runtime| {
+                runtime.cluster_node = Some(server.cluster_node().unwrap());
+            });
             hosting.spaces.lock().await.insert(
                 space,
                 Arc::new(SpaceRuntime {
@@ -2112,9 +4850,9 @@ mod tests {
             crate::postgres::cluster::ClusterNode::start(control, "127.0.0.1:7337".to_owned())
                 .await
                 .unwrap();
-        Arc::get_mut(&mut hosting)
-            .expect("the test Hosting is not shared yet")
-            .cluster_node = Some(Arc::clone(&node));
+        crate::hosting::with_runtime_mut(&mut hosting, |runtime| {
+            runtime.cluster_node = Some(Arc::clone(&node));
+        });
 
         let space = Id::new();
         let cell = Arc::new(tokio::sync::OnceCell::new());
@@ -2214,9 +4952,9 @@ mod tests {
         let healthy_server =
             open_postgres_runtime(directory.path().join("healthy"), Arc::clone(&pool), healthy)
                 .await;
-        Arc::get_mut(&mut hosting)
-            .expect("the test Hosting is not shared yet")
-            .cluster_node = failed_server.cluster_node();
+        crate::hosting::with_runtime_mut(&mut hosting, |runtime| {
+            runtime.cluster_node = failed_server.cluster_node();
+        });
         let healthy_before = crate::postgres::cluster::lease_for_test(&pool, healthy)
             .await
             .unwrap()
@@ -2300,9 +5038,9 @@ mod tests {
         let old_server =
             open_postgres_runtime(directory.path().join("old-owner"), Arc::clone(&pool), space)
                 .await;
-        Arc::get_mut(&mut hosting)
-            .expect("the test Hosting is not shared yet")
-            .cluster_node = old_server.cluster_node();
+        crate::hosting::with_runtime_mut(&mut hosting, |runtime| {
+            runtime.cluster_node = old_server.cluster_node();
+        });
         hosting.spaces.lock().await.insert(
             space,
             Arc::new(SpaceRuntime {
