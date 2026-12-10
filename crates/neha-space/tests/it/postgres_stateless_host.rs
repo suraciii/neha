@@ -1587,6 +1587,170 @@ async fn cluster_cold_invitation_entry_retries_with_the_requested_space_name() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn cluster_cold_invitation_entry_waits_out_a_slow_owner_open() {
+    let Some(database_url) = neha_space::test_support::postgres::test_database_url() else {
+        return;
+    };
+    let (pool, _schema) = pg_test::test_pool(&database_url).await.unwrap();
+    let control = pg_test::control_pool_from(&pool).await.unwrap();
+    let host = Node::start_single(
+        tempfile::tempdir().unwrap(),
+        (*pool).clone(),
+        control.clone(),
+        Role::Host,
+    )
+    .await;
+    let setup_url = host.running.setup_url().unwrap().to_owned();
+    let setup_token = reqwest::Url::parse(&setup_url)
+        .unwrap()
+        .fragment()
+        .unwrap()
+        .to_owned();
+    let setup = host
+        .root_post(
+            "/api/host/setup",
+            None,
+            json!({
+                "token": setup_token,
+                "email": "owner@example.com",
+                "display_name": "Owner",
+                "password": "correct horse battery",
+            }),
+        )
+        .await;
+    assert_eq!(setup.status(), HttpStatus::OK, "{setup:?}");
+    let root_cookie = cookie(&setup, "__Host-neha_host");
+    let config = host
+        .root_get("/api/host/config")
+        .await
+        .json::<Value>()
+        .await
+        .unwrap();
+    let space_id = config["default_space_id"]
+        .as_str()
+        .unwrap()
+        .parse::<Id>()
+        .unwrap();
+    let invitation = host
+        .root_post(
+            &format!("/api/host/spaces/{space_id}/invitations"),
+            Some(&root_cookie),
+            json!({"label": "Slow cold entry"}),
+        )
+        .await;
+    assert_eq!(invitation.status(), HttpStatus::OK);
+    let invitation = invitation.json::<Value>().await.unwrap();
+    let invitation_token = token(invitation["url"].as_str().unwrap());
+
+    // Hold the Owner Pod's first runtime open until after the Gateway's wake
+    // timeout, so the invitation entry must retry the idempotent provision
+    // instead of surfacing a transient pending state.
+    let (open_reached, open_release) =
+        neha_space::test_support::hosting::pause_open_for_test(space_id);
+    let owner = Node::start_single(
+        tempfile::tempdir().unwrap(),
+        (*pool).clone(),
+        control,
+        Role::Space,
+    )
+    .await;
+    let gateway_directory = Arc::new(neha_gateway::MemoryDirectory::default());
+    gateway_directory.set(neha_gateway::ClusterSnapshot {
+        active: std::collections::HashMap::from([(
+            "default".to_owned(),
+            neha_gateway::SpacePlacement {
+                id: space_id,
+                owner: None,
+                active: true,
+            },
+        )]),
+        by_id: std::collections::HashMap::from([(
+            space_id,
+            neha_gateway::SpacePlacement {
+                id: space_id,
+                owner: None,
+                active: true,
+            },
+        )]),
+        nodes: vec![neha_gateway::ClusterNode {
+            pod_id: uuid::Uuid::new_v4(),
+            addr: owner.running.addr,
+            draining: false,
+        }],
+    });
+    let gateway_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gateway = neha_gateway::serve_with_directory(
+        neha_gateway::Config {
+            domain: DOMAIN.to_owned(),
+            root_upstreams: vec![host.authority().to_owned()],
+            single_space_address: Some("default".to_owned()),
+            secret: SECRET.as_bytes().to_vec(),
+            trusted_proxies: vec!["127.0.0.1/32".parse().unwrap()],
+            connect_timeout: Duration::from_millis(750),
+            response_header_timeout: Duration::from_secs(30),
+            refresh_interval: Duration::from_secs(1),
+            websocket_idle_timeout: Duration::from_secs(300),
+            unknown_rate_limit: 2,
+            unknown_rate_window: Duration::from_secs(10),
+        },
+        gateway_listener,
+        gateway_directory.clone(),
+    )
+    .await
+    .unwrap();
+    host.running
+        .set_gateway_url_for_test(format!("http://{}", gateway.addr));
+    gateway.refresh().await.unwrap();
+
+    let client = host.client.clone();
+    let base = host.base.clone();
+    let registered = tokio::spawn(async move {
+        client
+            .post(format!("{base}/api/host/space-invitations/register"))
+            .header("host", DOMAIN)
+            .header("origin", ORIGIN)
+            .json(&json!({
+                "token": invitation_token,
+                "email": "member@example.com",
+                "display_name": "Member",
+                "local_name": "Chosen",
+                "password": "correct horse battery",
+            }))
+            .send()
+            .await
+            .unwrap()
+    });
+    tokio::time::timeout(Duration::from_secs(15), open_reached.notified())
+        .await
+        .expect("the Owner Pod starts the paused open");
+    tokio::time::sleep(Duration::from_millis(2_500)).await;
+    open_release.notify_one();
+    let registered = registered.await.unwrap();
+    if registered.status() != HttpStatus::OK {
+        let status = registered.status();
+        let body = registered.text().await.unwrap_or_default();
+        panic!("register returned {status}: {body}");
+    }
+    let member_cookie = cookie(&registered, "__Host-neha_host");
+    let me = owner
+        .client
+        .get(format!("{}/api/me", owner.base))
+        .header("host", DOMAIN)
+        .header("cookie", &member_cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(me.status(), HttpStatus::OK, "{me:?}");
+    assert_eq!(
+        me.json::<Value>().await.unwrap()["display_name"],
+        json!("Chosen")
+    );
+    gateway.shutdown().await;
+    owner.running.shutdown().await;
+    host.running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn cluster_member_provision_pending_survives_a_lease_release_race() {
     let Some(database_url) = neha_space::test_support::postgres::test_database_url() else {
         return;

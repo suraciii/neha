@@ -5,14 +5,16 @@ use std::sync::Arc;
 use neha::id::Id;
 use neha::record::{Author, EventDraft, EventKind};
 
-use crate::commands::plane::DepartureImpact;
 use crate::identity::Account;
 use crate::server::{
     BoxFuture, SpaceDirectory, SpaceDirectoryError, SpaceDirectoryInvitation,
     SpaceDirectoryInvitationCreated, SpaceDirectoryMember, SpaceTransferLock,
 };
+use crate::space_backend::DepartureImpact;
 
-use super::{HostAccount, HostSpace, HostSpaceInvitationSummary, Hosting, HostingError};
+use super::{
+    ControlPlane, HostAccount, HostSpace, HostSpaceInvitationSummary, Hosting, HostingError,
+};
 
 /// Owns the Hosting handle behind a Space's scoped directory seam.
 pub(super) struct HostingDirectory(Arc<Hosting>);
@@ -40,6 +42,7 @@ impl Hosting {
     ) -> Result<(HostSpace, HostAccount), SpaceDirectoryError> {
         let space_id = parse_space(space_id)?;
         let space = self
+            .cp
             .store
             .space(space_id)
             .await
@@ -62,7 +65,8 @@ impl Hosting {
             )
         })?;
         let space = if synced {
-            self.store
+            self.cp
+                .store
                 .space(space_id)
                 .await
                 .map_err(directory_error)?
@@ -72,17 +76,20 @@ impl Hosting {
             space
         };
         let account_id = self
+            .cp
             .store
             .host_session_account(space_id, caller_session)
             .await
             .map_err(directory_error)?
             .or(self
+                .cp
                 .store
                 .space_session_account(space_id, caller_session)
                 .await
                 .map_err(directory_error)?)
             .ok_or_else(|| SpaceDirectoryError::not_found("no such Member"))?;
         let account = self
+            .cp
             .store
             .account(account_id)
             .await
@@ -90,6 +97,7 @@ impl Hosting {
             .filter(|account| account.status == "active")
             .ok_or_else(|| SpaceDirectoryError::not_found("no such Member"))?;
         if self
+            .cp
             .store
             .space_membership(space_id, account.id)
             .await
@@ -123,6 +131,7 @@ impl Hosting {
         space_id: Id,
     ) -> Result<Vec<(super::HostSpaceMember, Id, String)>, SpaceDirectoryError> {
         let members = self
+            .cp
             .store
             .space_members(space_id)
             .await
@@ -159,7 +168,7 @@ impl Hosting {
             let subject = match member.subject.as_deref() {
                 Some(subject) => subject,
                 None => {
-                    computed_subject = self.subject(space_id, member.account_id);
+                    computed_subject = self.cp.subject(space_id, member.account_id);
                     &computed_subject
                 }
             };
@@ -201,7 +210,7 @@ impl Hosting {
             .identity
             .delegated_account(
                 crate::server::DELEGATED_ISSUER,
-                &self.subject(space_id, account_id),
+                &self.cp.subject(space_id, account_id),
             )
             .await
             .map_err(directory_error)
@@ -221,7 +230,7 @@ impl Hosting {
     pub(super) async fn record_invitation_changed(&self, space_id: Id, caller: Id, command: &str) {
         let Some(runtime) = self.spaces.lock().await.get(&space_id).cloned() else {
             self.mark_invitation_refresh(space_id);
-            if self.proxy.deployment().is_cluster() {
+            if self.cp.proxy.deployment().is_cluster() {
                 // The state is already committed. A remote Owner receives a
                 // secret-free refresh through the same retryable control path
                 // as Session and Membership notifications.
@@ -396,6 +405,7 @@ impl SpaceDirectory for HostingDirectory {
             let (space, caller) = self.directory_caller(space_id, caller_session).await?;
             let caller = self
                 .0
+                .cp
                 .require_fresh_operator(&caller, "only an Operator can reset an Authenticator")
                 .await
                 .map_err(directory_error)?;
@@ -405,7 +415,7 @@ impl SpaceDirectory for HostingDirectory {
                     "an Operator cannot reset their own Authenticator",
                 ));
             }
-            Hosting::reset_authenticator(&self.0, &caller, target)
+            ControlPlane::reset_authenticator(&self.0.cp, &caller, target)
                 .await
                 .map_err(directory_error)
         })
@@ -419,6 +429,7 @@ impl SpaceDirectory for HostingDirectory {
         Box::pin(async move {
             let (space, caller) = self.directory_caller(space_id, caller_session).await?;
             Ok(self
+                .cp
                 .list_space_invitations(&caller, space.id)
                 .await
                 .map_err(directory_error)?
@@ -439,6 +450,7 @@ impl SpaceDirectory for HostingDirectory {
         Box::pin(async move {
             let (space, caller) = self.directory_caller(space_id, caller_session).await?;
             let (url, invitation) = self
+                .cp
                 .create_space_invitation_idempotent(&caller, space.id, label, max_uses, request_id)
                 .await
                 .map_err(directory_error)?;
@@ -472,12 +484,14 @@ impl SpaceDirectory for HostingDirectory {
         Box::pin(async move {
             let (space, caller) = self.directory_caller(space_id, caller_session).await?;
             match self
+                .cp
                 .revoke_space_invitation(&caller, space.id, invitation_id)
                 .await
             {
                 Ok(()) => Ok(()),
                 Err(HostingError::Host(super::HostError::InvitationNotPending)) => {
                     let revoked = self
+                        .cp
                         .store
                         .list_space_invitations(space.id)
                         .await
@@ -540,6 +554,7 @@ impl SpaceDirectory for HostingDirectory {
             let space_id = parse_space(space_id)?;
             let serial = self.transfer_lock(space_id).await.lock_owned().await;
             let lock = self
+                .cp
                 .store
                 .lock_space_transfer(space_id)
                 .await

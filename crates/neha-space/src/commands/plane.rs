@@ -6,7 +6,6 @@ use std::sync::atomic::AtomicBool;
 
 use neha::id::Id;
 use tokio::sync::broadcast;
-use ts_rs::TS;
 
 use crate::blobs::Blobs;
 use crate::bot::automation::StandingControl;
@@ -26,7 +25,7 @@ use crate::server::{
     ApiError, DelegatedModels, FanoutRouter, PairingAttempts, SessionAuthority, SpaceDirectory,
     identity_error,
 };
-use crate::state::{SharedRuntime, State};
+use crate::state::SharedRuntime;
 use crate::store::ProjectedStore;
 use crate::workers::WorkerRuntime;
 
@@ -57,137 +56,7 @@ pub(crate) async fn member_active(
         })
 }
 
-/// Counts of a Member's Space-side resources that leaving or removal disposes.
-///
-/// The preview names no Bot, Page, Group, or Standing Work: the caller only
-/// learns how much will change.
-#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize, TS)]
-#[ts(export_to = "host.ts")]
-pub struct DepartureImpact {
-    /// Bots the Member owns.
-    pub owned_bots: usize,
-    /// Owned Bots other Members may use.
-    pub shared_bots: usize,
-    /// Standing Work other Members created on those Bots.
-    pub affected_other_standing_work: usize,
-    /// Shared Pages that move to the Space Owner as read-only.
-    pub shared_pages_to_archive: usize,
-    /// Private Pages that will be deleted.
-    pub private_pages_deleted: usize,
-    /// Groups whose owner must choose an in-Group successor.
-    pub groups_needing_successor: usize,
-}
-
-pub(crate) struct DepartureBotRow<'a> {
-    pub id: Id,
-    pub owner: Id,
-    pub access: &'a neha::record::BotAccess,
-}
-
-pub(crate) struct DepartureStandingWorkRow {
-    pub bot: Id,
-    pub creator: Id,
-}
-
-pub(crate) struct DepartureGroupRow<'a> {
-    pub owner: Id,
-    pub members: &'a [crate::state::GroupMemberView],
-}
-
-pub(crate) struct DeparturePageRow<'a> {
-    pub owner: Id,
-    pub access: &'a neha::record::PageAccess,
-    pub read_only: bool,
-}
-
-impl DepartureImpact {
-    /// Counts one Account's departure effects from a replayed projection.
-    pub(crate) fn for_state(state: &State, account: Id) -> Self {
-        Self::for_rows(
-            state.bots.values().map(|bot| DepartureBotRow {
-                id: bot.id,
-                owner: bot.owner,
-                access: &bot.access,
-            }),
-            state
-                .standing_work
-                .values()
-                .map(|work| DepartureStandingWorkRow {
-                    bot: work.bot,
-                    creator: work.creator,
-                }),
-            state.groups.values().map(|group| DepartureGroupRow {
-                owner: group.owner,
-                members: &group.members,
-            }),
-            state.page_acls.values().map(|acl| DeparturePageRow {
-                owner: acl.owner,
-                access: &acl.access,
-                read_only: acl.read_only,
-            }),
-            account,
-        )
-    }
-
-    /// Counts departure effects from the same rows used by the replayed State.
-    pub(crate) fn for_rows<'a, B, S, G, P>(
-        bots: B,
-        standing_work: S,
-        groups: G,
-        pages: P,
-        account: Id,
-    ) -> Self
-    where
-        B: IntoIterator<Item = DepartureBotRow<'a>>,
-        S: IntoIterator<Item = DepartureStandingWorkRow>,
-        G: IntoIterator<Item = DepartureGroupRow<'a>>,
-        P: IntoIterator<Item = DeparturePageRow<'a>>,
-    {
-        use neha::record::{BotAccess, GroupMemberRef, PageAccess};
-        let bots: Vec<DepartureBotRow<'a>> = bots.into_iter().collect();
-        let pages: Vec<DeparturePageRow<'a>> = pages.into_iter().collect();
-        let owned_bots: Vec<&DepartureBotRow> =
-            bots.iter().filter(|bot| bot.owner == account).collect();
-        let shared_bots = owned_bots
-            .iter()
-            .filter(|bot| bot.access != &BotAccess::OwnerOnly)
-            .count();
-        let affected_other_standing_work = standing_work
-            .into_iter()
-            .filter(|work| {
-                work.creator != account && owned_bots.iter().any(|bot| bot.id == work.bot)
-            })
-            .count();
-        let shared_pages_to_archive = pages
-            .iter()
-            .filter(|page| {
-                page.owner == account && page.access != &PageAccess::OwnerOnly && !page.read_only
-            })
-            .count();
-        let private_pages_deleted = pages
-            .iter()
-            .filter(|page| page.owner == account && page.access == &PageAccess::OwnerOnly)
-            .count();
-        let groups_needing_successor = groups
-            .into_iter()
-            .filter(|group| {
-                group.owner == account
-                    && group
-                        .members
-                        .iter()
-                        .any(|member| matches!(member.member, GroupMemberRef::User { id } if id != account))
-            })
-            .count();
-        Self {
-            owned_bots: owned_bots.len(),
-            shared_bots,
-            affected_other_standing_work,
-            shared_pages_to_archive,
-            private_pages_deleted,
-            groups_needing_successor,
-        }
-    }
-}
+pub use crate::space_backend::DepartureImpact;
 
 /// Every shared handle a command handler can use.
 ///

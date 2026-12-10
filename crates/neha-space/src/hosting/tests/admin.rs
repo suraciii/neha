@@ -70,6 +70,7 @@ async fn admin_endpoints_are_operator_only_and_list_accounts_and_spaces() {
     let other_operator = fixture
         ._running
         .hosting
+        .cp
         .store
         .create_account(
             "other-operator@example.com",
@@ -250,7 +251,7 @@ async fn disabling_an_account_stops_its_queued_run_before_sessions_return() {
         .cloned()
         .expect("the open Space");
     let server = Arc::clone(&runtime.server);
-    let subject = fixture._running.hosting.subject(space_key, member.id);
+    let subject = fixture._running.hosting.cp.subject(space_key, member.id);
     let (_local, run, work) = {
         let local = server
             .identity

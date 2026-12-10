@@ -4,21 +4,20 @@
 use std::collections::{HashMap, HashSet};
 
 use neha::id::Id;
-use neha::surface::{ModelFieldSources, ModelSource, ProviderDiscoveryMode, ProviderProtocol};
+use neha::surface::ProviderProtocol;
 use neha::time::Timestamp;
-use neha::usage::{ModelPricing, ProviderScope};
+use neha::usage::ModelPricing;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::model::{discover_models, discover_models_with_timeout};
 use crate::net::destination_is_allowed;
-use crate::server::{DeploymentModelCatalog, DeploymentModelRuntime};
-use crate::state::{ModelView, ProviderView, legacy_thinking_levels};
 
+use super::seam::{DeploymentCatalog, ResolvedDeploymentModel};
 use super::store::{
     HostDefaultModelUpdate, HostDeploymentConfig, HostModelRecord, HostProviderRecord,
 };
-use super::{HostAccount, Hosting, HostingError};
+use super::{ControlPlane, HostAccount, HostingError};
 
 const FALLBACK_CONTEXT_LIMIT: u32 = 128_000;
 const FALLBACK_MAX_OUTPUT: u32 = 8_192;
@@ -187,58 +186,7 @@ pub struct AdminCatalogVendor {
     pub priced_model_count: usize,
 }
 
-fn host_provider_to_view(provider: &HostProviderRecord) -> ProviderView {
-    ProviderView {
-        id: provider.id,
-        protocol: provider.protocol.clone(),
-        base_url: provider.base_url.clone(),
-        vendor: provider.vendor.clone(),
-        metadata_vendor: None,
-        discovery_mode: Some(ProviderDiscoveryMode::Named),
-        owner: None,
-        scope: ProviderScope::Deployment,
-        name: Some(provider.name.clone()),
-        enabled: (!provider.enabled).then_some(false),
-    }
-}
-
-fn host_model_to_view(model: &HostModelRecord, is_default: bool) -> ModelView {
-    let thinks = model
-        .thinking
-        .as_ref()
-        .is_some_and(neha::surface::Thinking::is_thinking);
-    ModelView {
-        id: model.id,
-        provider: model.provider_id,
-        name: model.name.clone(),
-        context_limit: model.context_limit,
-        max_output: model.max_output,
-        reads_images: model.reads_images,
-        thinks,
-        tools: model.tools,
-        thinking: model.thinking.clone(),
-        thinking_levels: legacy_thinking_levels(model.thinking.as_ref()),
-        source: Some(ModelSource::Fallback),
-        overrides: None,
-        display_name: model.display_name.clone(),
-        status: None,
-        release_date: None,
-        metadata_unavailable: Some(false),
-        field_sources: Some(ModelFieldSources {
-            context_limit: "operator".to_owned(),
-            max_output: "operator".to_owned(),
-            reads_images: "operator".to_owned(),
-            tools: "operator".to_owned(),
-            thinking: "operator".to_owned(),
-            pricing: Some("operator".to_owned()),
-        }),
-        pricing: model.pricing.clone(),
-        scope: ProviderScope::Deployment,
-        is_default,
-    }
-}
-
-impl Hosting {
+impl ControlPlane {
     fn validate_deployment_provider_url(&self, base_url: &str) -> Result<(), HostingError> {
         let parsed = reqwest::Url::parse(base_url).map_err(|_| {
             HostingError::Message(format!(
@@ -922,7 +870,7 @@ impl Hosting {
     pub(super) async fn delegated_catalog(
         &self,
         space_id: Id,
-    ) -> Result<DeploymentModelCatalog, String> {
+    ) -> Result<DeploymentCatalog, String> {
         let config = self
             .store
             .deployment_config()
@@ -951,7 +899,7 @@ impl Hosting {
             .map(|provider| (provider.id, provider))
             .collect();
         if enabled_providers.is_empty() {
-            return Ok(DeploymentModelCatalog::default());
+            return Ok(DeploymentCatalog::default());
         }
         let models = self
             .store
@@ -967,7 +915,7 @@ impl Hosting {
             })
             .collect();
         if published.is_empty() {
-            return Ok(DeploymentModelCatalog::default());
+            return Ok(DeploymentCatalog::default());
         }
         let default_model_id = config
             .default_model_id
@@ -980,19 +928,19 @@ impl Hosting {
             });
         let active_provider_ids: HashSet<Id> =
             published.iter().map(|model| model.provider_id).collect();
-        let mut provider_views: Vec<ProviderView> = enabled_providers
+        let mut providers: Vec<HostProviderRecord> = enabled_providers
             .values()
             .filter(|provider| active_provider_ids.contains(&provider.id))
-            .map(host_provider_to_view)
+            .cloned()
             .collect();
-        provider_views.sort_by_key(|a| a.id);
-        let model_views: Vec<ModelView> = published
-            .iter()
-            .map(|model| host_model_to_view(model, default_model_id == Some(model.id)))
-            .collect();
-        Ok(DeploymentModelCatalog {
-            providers: provider_views,
-            models: model_views,
+        // The catalog is metadata; only the resolved-Model seam may unseal a key.
+        for provider in &mut providers {
+            provider.sealed_api_key.clear();
+        }
+        providers.sort_by_key(|provider| provider.id);
+        Ok(DeploymentCatalog {
+            providers,
+            models: published,
             default_model_id,
             funded,
             ever_funded,
@@ -1004,7 +952,7 @@ impl Hosting {
     pub(super) async fn delegated_resolve_runtime(
         &self,
         model_id: Id,
-    ) -> Result<Option<DeploymentModelRuntime>, String> {
+    ) -> Result<Option<ResolvedDeploymentModel>, String> {
         let Some(model) = self
             .store
             .host_model(model_id)
@@ -1030,41 +978,13 @@ impl Hosting {
         let api_key = self
             .open_provider_key(provider.id, &provider.sealed_api_key)
             .map_err(|error| error.to_string())?;
-        Ok(Some(DeploymentModelRuntime {
-            provider: host_provider_to_view(&provider),
-            model: host_model_to_view(&model, false),
+        Ok(Some(ResolvedDeploymentModel {
+            provider: HostProviderRecord {
+                sealed_api_key: Vec::new(),
+                ..provider
+            },
+            model,
             api_key,
         }))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn provider(name: &str, vendor: Option<&str>) -> HostProviderRecord {
-        HostProviderRecord {
-            id: Id::new(),
-            name: name.to_owned(),
-            protocol: "chat_completions".to_owned(),
-            base_url: "https://api.example.com/v1".to_owned(),
-            vendor: vendor.map(str::to_owned),
-            sealed_api_key: Vec::new(),
-            enabled: true,
-            created_at: 0,
-            updated_at: 0,
-        }
-    }
-
-    #[test]
-    fn a_hosted_provider_keeps_its_name_out_of_its_vendor() {
-        let view = host_provider_to_view(&provider("Acme Gateway", None));
-        assert_eq!(view.name.as_deref(), Some("Acme Gateway"));
-        assert_eq!(view.vendor, None, "a custom Provider names no vendor");
-        assert_eq!(view.enabled, None, "an enabled Provider states no pause");
-
-        let view = host_provider_to_view(&provider("OpenAI", Some("openai")));
-        assert_eq!(view.name.as_deref(), Some("OpenAI"));
-        assert_eq!(view.vendor.as_deref(), Some("openai"));
     }
 }

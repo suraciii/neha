@@ -311,6 +311,7 @@ async fn an_existing_account_accepts_a_space_invitation_and_becomes_a_member() {
         fixture
             ._running
             .hosting
+            .cp
             .store()
             .space_membership(space_key, member.id)
             .await
@@ -322,6 +323,7 @@ async fn an_existing_account_accepts_a_space_invitation_and_becomes_a_member() {
         fixture
             ._running
             .hosting
+            .cp
             .store()
             .space_membership(space_key, owner_key)
             .await
@@ -432,6 +434,7 @@ async fn a_space_invitation_can_retry_with_another_display_name() {
             fixture
                 ._running
                 .hosting
+                .cp
                 .store()
                 .space_membership(space_key, first.id)
                 .await
@@ -474,6 +477,7 @@ async fn a_space_invitation_can_retry_with_another_display_name() {
         fixture
             ._running
             .hosting
+            .cp
             .store()
             .space_membership(space_key, second.id)
             .await
@@ -561,6 +565,7 @@ async fn space_invitations_enforce_ownership_validity_and_space_status() {
     let (expired, _) = fixture
         ._running
         .hosting
+        .cp
         .store()
         .create_space_invitation(owner_key, space_key, Duration::ZERO, None, 1)
         .await
@@ -580,6 +585,7 @@ async fn space_invitations_enforce_ownership_validity_and_space_status() {
         fixture
             ._running
             .hosting
+            .cp
             .store()
             .space_membership(space_key, member.id)
             .await
@@ -627,6 +633,7 @@ async fn space_invitations_enforce_ownership_validity_and_space_status() {
         fixture
             ._running
             .hosting
+            .cp
             .store()
             .space_membership(space_key, member.id)
             .await
@@ -678,6 +685,7 @@ async fn space_invitation_list_is_owner_only_metadata_and_revoked_links_are_inva
     let (expired_token, _expired) = fixture
         ._running
         .hosting
+        .cp
         .store()
         .create_space_invitation(owner_id, space_key, Duration::ZERO, None, 1)
         .await
@@ -764,6 +772,7 @@ async fn space_invitation_list_is_owner_only_metadata_and_revoked_links_are_inva
         fixture
             ._running
             .hosting
+            .cp
             .store()
             .live_space_invitation(&revoked_token)
             .await
@@ -802,6 +811,7 @@ async fn space_invitation_list_is_owner_only_metadata_and_revoked_links_are_inva
         fixture
             ._running
             .hosting
+            .cp
             .store()
             .list_space_invitations(space_key)
             .await
@@ -874,6 +884,7 @@ async fn space_invitation_revoke_enforces_pending_state_ownership_and_origin() {
     let (_expired_token, expired) = fixture
         ._running
         .hosting
+        .cp
         .store()
         .create_space_invitation(owner_id, space_key, Duration::ZERO, None, 1)
         .await
@@ -944,6 +955,7 @@ async fn space_invitation_revoke_enforces_pending_state_ownership_and_origin() {
         fixture
             ._running
             .hosting
+            .cp
             .store()
             .space(space_key)
             .await
@@ -990,6 +1002,7 @@ async fn a_space_invitation_can_retry_after_opening_the_space_fails() {
         fixture
             ._running
             .hosting
+            .cp
             .store()
             .space_membership(space_key, member.id)
             .await
@@ -1001,6 +1014,7 @@ async fn a_space_invitation_can_retry_after_opening_the_space_fails() {
         fixture
             ._running
             .hosting
+            .cp
             .store()
             .space_invitation_info(&token)
             .await
@@ -1118,6 +1132,7 @@ async fn self_test_space_invitation_registration_creates_an_account_without_a_co
     let (expired, _) = fixture
         ._running
         .hosting
+        .cp
         .store()
         .create_space_invitation(owner_id, space_key, Duration::ZERO, None, 1)
         .await
@@ -1164,6 +1179,7 @@ async fn self_test_space_invitation_registration_creates_an_account_without_a_co
         fixture
             ._running
             .hosting
+            .cp
             .store()
             .all_accounts()
             .await
@@ -1176,6 +1192,7 @@ async fn self_test_space_invitation_registration_creates_an_account_without_a_co
         !fixture
             ._running
             .hosting
+            .cp
             .store()
             .space_invitation_info(&token)
             .await
@@ -1246,6 +1263,7 @@ async fn self_test_space_invitation_registration_creates_an_account_without_a_co
         fixture
             ._running
             .hosting
+            .cp
             .store()
             .space_membership(space_key, account_id)
             .await
@@ -1265,6 +1283,7 @@ async fn self_test_space_invitation_registration_creates_an_account_without_a_co
         fixture
             ._running
             .hosting
+            .cp
             .store()
             .space_invitation_used_by(&token)
             .await
@@ -1393,6 +1412,7 @@ async fn space_invitation_codes_are_attempt_limited_and_bound_to_one_invitation(
         fixture
             ._running
             .hosting
+            .cp
             .store()
             .all_accounts()
             .await
@@ -1472,6 +1492,7 @@ async fn space_invitation_codes_are_attempt_limited_and_bound_to_one_invitation(
         !fixture
             ._running
             .hosting
+            .cp
             .store()
             .space_invitation_info(&first_token)
             .await
@@ -1483,6 +1504,7 @@ async fn space_invitation_codes_are_attempt_limited_and_bound_to_one_invitation(
         fixture
             ._running
             .hosting
+            .cp
             .store()
             .space_invitation_used_by(&second_token)
             .await
@@ -1493,6 +1515,7 @@ async fn space_invitation_codes_are_attempt_limited_and_bound_to_one_invitation(
         fixture
             ._running
             .hosting
+            .cp
             .store()
             .space_membership(space_key, account_id)
             .await
@@ -1574,6 +1597,7 @@ async fn a_space_invitation_name_conflict_keeps_the_session_and_retries_acceptan
     let (account, _) = fixture
         ._running
         .hosting
+        .cp
         .store()
         .account_by_email("new@example.com")
         .await
@@ -1584,6 +1608,7 @@ async fn a_space_invitation_name_conflict_keeps_the_session_and_retries_acceptan
         fixture
             ._running
             .hosting
+            .cp
             .store()
             .session_ids(account.id)
             .await
@@ -1595,6 +1620,7 @@ async fn a_space_invitation_name_conflict_keeps_the_session_and_retries_acceptan
         fixture
             ._running
             .hosting
+            .cp
             .store()
             .space_membership(space_key, account.id)
             .await
@@ -1674,6 +1700,7 @@ async fn a_space_invitation_registration_recovers_after_the_space_fails_to_open(
     let (account, _) = fixture
         ._running
         .hosting
+        .cp
         .store()
         .account_by_email("recover@example.com")
         .await
@@ -1683,6 +1710,7 @@ async fn a_space_invitation_registration_recovers_after_the_space_fails_to_open(
         fixture
             ._running
             .hosting
+            .cp
             .store()
             .session_ids(account.id)
             .await
@@ -1694,6 +1722,7 @@ async fn a_space_invitation_registration_recovers_after_the_space_fails_to_open(
         fixture
             ._running
             .hosting
+            .cp
             .store()
             .space_membership(space_key, account.id)
             .await
@@ -1705,6 +1734,7 @@ async fn a_space_invitation_registration_recovers_after_the_space_fails_to_open(
         fixture
             ._running
             .hosting
+            .cp
             .store()
             .space_invitation_used_by(&token)
             .await
@@ -1819,6 +1849,7 @@ async fn concurrent_space_invitation_registrations_admit_only_one_account() {
         fixture
             ._running
             .hosting
+            .cp
             .store()
             .all_accounts()
             .await
@@ -1830,6 +1861,7 @@ async fn concurrent_space_invitation_registrations_admit_only_one_account() {
         fixture
             ._running
             .hosting
+            .cp
             .store()
             .account_by_email(loser_email)
             .await
@@ -1840,6 +1872,7 @@ async fn concurrent_space_invitation_registrations_admit_only_one_account() {
         fixture
             ._running
             .hosting
+            .cp
             .store()
             .space_membership(space_key, account_id)
             .await
@@ -1851,6 +1884,7 @@ async fn concurrent_space_invitation_registrations_admit_only_one_account() {
         fixture
             ._running
             .hosting
+            .cp
             .store()
             .session_ids(account_id)
             .await
@@ -1862,6 +1896,7 @@ async fn concurrent_space_invitation_registrations_admit_only_one_account() {
         fixture
             ._running
             .hosting
+            .cp
             .store()
             .space_invitation_used_by(&token)
             .await

@@ -212,7 +212,7 @@ async fn single_origin_routes_pages_and_apis_and_shares_the_host_cookie_without_
             .exists()
     );
     assert_eq!(
-        fixture._running.hosting.space_origin("default"),
+        fixture._running.hosting.cp.space_origin("default"),
         fixture.origin
     );
     for path in [
@@ -284,6 +284,7 @@ async fn single_origin_routes_pages_and_apis_and_shares_the_host_cookie_without_
     let space = fixture
         ._running
         .hosting
+        .cp
         .store()
         .space(space_id)
         .await
@@ -296,6 +297,7 @@ async fn single_origin_routes_pages_and_apis_and_shares_the_host_cookie_without_
         fixture
             ._running
             .hosting
+            .cp
             .store()
             .space_membership(space_id, space.owner_account_id)
             .await
@@ -307,6 +309,7 @@ async fn single_origin_routes_pages_and_apis_and_shares_the_host_cookie_without_
         fixture
             ._running
             .hosting
+            .cp
             .store()
             .all_accounts()
             .await
@@ -384,6 +387,7 @@ async fn single_origin_routes_pages_and_apis_and_shares_the_host_cookie_without_
         fixture
             ._running
             .hosting
+            .cp
             .store()
             .space(space_id)
             .await
@@ -396,6 +400,7 @@ async fn single_origin_routes_pages_and_apis_and_shares_the_host_cookie_without_
         fixture
             ._running
             .hosting
+            .cp
             .store()
             .all_space_rows()
             .await
@@ -519,6 +524,7 @@ async fn single_origin_routes_pages_and_apis_and_shares_the_host_cookie_without_
         fixture
             ._running
             .hosting
+            .cp
             .store()
             .all_accounts()
             .await
@@ -576,6 +582,7 @@ async fn single_origin_routes_pages_and_apis_and_shares_the_host_cookie_without_
     assert_eq!(
         restarted
             .hosting
+            .cp
             .store()
             .space(space_id)
             .await
@@ -616,12 +623,14 @@ impl SingleFixture {
         let account = self
             ._running
             .hosting
+            .cp
             .store()
             .create_local_account(name, name, &password, false, 1)
             .await
             .expect("the Member Account");
         self._running
             .hosting
+            .cp
             .store()
             .ensure_space_member(space_id, account.id, "member")
             .await
@@ -630,6 +639,7 @@ impl SingleFixture {
         let session = self
             ._running
             .hosting
+            .cp
             .store()
             .create_session(
                 account.id,
@@ -657,7 +667,7 @@ impl SingleFixture {
             .get(&space_id)
             .cloned()
             .expect("the open default Space");
-        let subject = self._running.hosting.subject(space_id, account);
+        let subject = self._running.hosting.cp.subject(space_id, account);
         runtime
             .server
             .identity
@@ -676,6 +686,7 @@ async fn single_origin_role_and_transfer_sync_directory_and_move_operator() {
     let owner = fixture
         ._running
         .hosting
+        .cp
         .store()
         .all_accounts()
         .await
@@ -710,6 +721,7 @@ async fn single_origin_role_and_transfer_sync_directory_and_move_operator() {
         fixture
             ._running
             .hosting
+            .cp
             .store()
             .space_role(space_id, member.id)
             .await
@@ -729,6 +741,7 @@ async fn single_origin_role_and_transfer_sync_directory_and_move_operator() {
         fixture
             ._running
             .hosting
+            .cp
             .store()
             .space(space_id)
             .await
@@ -741,6 +754,7 @@ async fn single_origin_role_and_transfer_sync_directory_and_move_operator() {
         !fixture
             ._running
             .hosting
+            .cp
             .store()
             .account(owner.id)
             .await
@@ -752,6 +766,7 @@ async fn single_origin_role_and_transfer_sync_directory_and_move_operator() {
         fixture
             ._running
             .hosting
+            .cp
             .store()
             .account(member.id)
             .await
@@ -891,6 +906,7 @@ async fn failed_single_origin_transfer_reconciles_the_only_operator_offline_and_
     let owner = fixture
         ._running
         .hosting
+        .cp
         .store()
         .all_accounts()
         .await
@@ -903,6 +919,7 @@ async fn failed_single_origin_transfer_reconciles_the_only_operator_offline_and_
         fixture
             ._running
             .hosting
+            .cp
             .store()
             .put_authenticator(member.id, b"transfer-target-seed", 1)
             .await
@@ -912,6 +929,7 @@ async fn failed_single_origin_transfer_reconciles_the_only_operator_offline_and_
         fixture
             ._running
             .hosting
+            .cp
             .store()
             .confirm_authenticator(member.id, b"transfer-target-seed", 1, 2)
             .await
@@ -959,6 +977,7 @@ async fn failed_single_origin_transfer_reconciles_the_only_operator_offline_and_
         fixture
             ._running
             .hosting
+            .cp
             .store()
             .space(space_id)
             .await
@@ -977,6 +996,7 @@ async fn failed_single_origin_transfer_reconciles_the_only_operator_offline_and_
         fixture
             ._running
             .hosting
+            .cp
             .store()
             .has_authenticator(member.id)
             .await
@@ -990,6 +1010,7 @@ async fn failed_single_origin_transfer_reconciles_the_only_operator_offline_and_
         fixture
             ._running
             .hosting
+            .cp
             .store()
             .has_authenticator(member.id)
             .await
@@ -1024,6 +1045,7 @@ async fn failed_single_origin_transfer_reconciles_the_only_operator_offline_and_
         fixture
             ._running
             .hosting
+            .cp
             .store()
             .space(space_id)
             .await
@@ -1036,6 +1058,7 @@ async fn failed_single_origin_transfer_reconciles_the_only_operator_offline_and_
         !fixture
             ._running
             .hosting
+            .cp
             .store()
             .account(owner.id)
             .await
@@ -1047,6 +1070,7 @@ async fn failed_single_origin_transfer_reconciles_the_only_operator_offline_and_
         fixture
             ._running
             .hosting
+            .cp
             .store()
             .account(member.id)
             .await
@@ -1073,6 +1097,7 @@ async fn failed_single_origin_transfer_reconciles_the_only_operator_offline_and_
     let operators = fixture
         ._running
         .hosting
+        .cp
         .store()
         .all_accounts()
         .await
@@ -1092,6 +1117,7 @@ async fn paused_offline_refresh_cannot_overwrite_a_newer_transfer_or_restore_ope
     let owner = fixture
         ._running
         .hosting
+        .cp
         .store()
         .all_accounts()
         .await
@@ -1198,6 +1224,7 @@ async fn paused_offline_refresh_cannot_overwrite_a_newer_transfer_or_restore_ope
     let operators = fixture
         ._running
         .hosting
+        .cp
         .store()
         .all_accounts()
         .await
@@ -1266,6 +1293,7 @@ async fn postgres_offline_refresh_cannot_overwrite_a_cross_host_transfer() {
         .to_owned();
     let (_owner, _) = first
         .hosting
+        .cp
         .setup_operator(
             &setup_token,
             Some("owner@example.com"),
@@ -1275,10 +1303,11 @@ async fn postgres_offline_refresh_cannot_overwrite_a_cross_host_transfer() {
         )
         .await
         .unwrap();
-    let space_id = first.hosting.default_space_id().await.unwrap().unwrap();
+    let space_id = first.hosting.cp.default_space_id().await.unwrap().unwrap();
     let server = first.space_server_for_test(space_id).unwrap();
     let member = first
         .hosting
+        .cp
         .store()
         .create_account(
             "member@example.com",
@@ -1291,12 +1320,13 @@ async fn postgres_offline_refresh_cannot_overwrite_a_cross_host_transfer() {
         .unwrap();
     first
         .hosting
+        .cp
         .store()
         .ensure_space_member(space_id, member.id, "member")
         .await
         .unwrap();
     server
-        .provision_delegated_member(&first.hosting.subject(space_id, member.id), "Member")
+        .provision_delegated_member(&first.hosting.cp.subject(space_id, member.id), "Member")
         .await
         .unwrap();
     let owner_local = server.identity.owner_account().await.unwrap().unwrap();
@@ -1304,7 +1334,7 @@ async fn postgres_offline_refresh_cannot_overwrite_a_cross_host_transfer() {
         .identity
         .delegated_account(
             crate::server::DELEGATED_ISSUER,
-            &first.hosting.subject(space_id, member.id),
+            &first.hosting.cp.subject(space_id, member.id),
         )
         .await
         .unwrap()
@@ -1390,6 +1420,7 @@ async fn postgres_offline_refresh_cannot_overwrite_a_cross_host_transfer() {
 
     let space = first
         .hosting
+        .cp
         .store()
         .space(space_id)
         .await
@@ -1398,6 +1429,7 @@ async fn postgres_offline_refresh_cannot_overwrite_a_cross_host_transfer() {
     assert_eq!(space.owner_account_id, member.id);
     let operators = first
         .hosting
+        .cp
         .store()
         .all_accounts()
         .await
@@ -1462,6 +1494,7 @@ async fn postgres_leave_reconciles_with_a_two_connection_business_pool() {
         .to_owned();
     running
         .hosting
+        .cp
         .setup_operator(
             &setup_token,
             Some("owner@example.com"),
@@ -1471,10 +1504,17 @@ async fn postgres_leave_reconciles_with_a_two_connection_business_pool() {
         )
         .await
         .unwrap();
-    let space_id = running.hosting.default_space_id().await.unwrap().unwrap();
+    let space_id = running
+        .hosting
+        .cp
+        .default_space_id()
+        .await
+        .unwrap()
+        .unwrap();
     let server = running.space_server_for_test(space_id).unwrap();
     let member = running
         .hosting
+        .cp
         .store()
         .create_account(
             "member@example.com",
@@ -1487,12 +1527,13 @@ async fn postgres_leave_reconciles_with_a_two_connection_business_pool() {
         .unwrap();
     running
         .hosting
+        .cp
         .store()
         .ensure_space_member(space_id, member.id, "member")
         .await
         .unwrap();
     server
-        .provision_delegated_member(&running.hosting.subject(space_id, member.id), "Member")
+        .provision_delegated_member(&running.hosting.cp.subject(space_id, member.id), "Member")
         .await
         .unwrap();
 
@@ -1506,6 +1547,7 @@ async fn postgres_leave_reconciles_with_a_two_connection_business_pool() {
     assert!(
         running
             .hosting
+            .cp
             .store()
             .space_membership(space_id, member.id)
             .await
@@ -1574,6 +1616,7 @@ async fn postgres_host_retry_finishes_a_reserved_default_without_opening_a_space
     let setup_hosting = Arc::clone(&first.hosting);
     let setup = tokio::spawn(async move {
         setup_hosting
+            .cp
             .setup_operator(
                 &setup_token,
                 Some("owner@example.com"),
@@ -1601,10 +1644,11 @@ async fn postgres_host_retry_finishes_a_reserved_default_without_opening_a_space
     )
     .await
     .expect("the second Host finishes cold bootstrap recovery");
-    let space_id = second.hosting.default_space_id().await.unwrap().unwrap();
+    let space_id = second.hosting.cp.default_space_id().await.unwrap().unwrap();
     assert_eq!(
         second
             .hosting
+            .cp
             .store()
             .space(space_id)
             .await
@@ -1686,6 +1730,7 @@ async fn postgres_host_retry_after_the_cold_cursor_is_idempotent() {
     let setup_hosting = Arc::clone(&first.hosting);
     let setup = tokio::spawn(async move {
         setup_hosting
+            .cp
             .setup_operator(
                 &setup_token,
                 Some("owner@example.com"),
@@ -1698,7 +1743,7 @@ async fn postgres_host_retry_after_the_cold_cursor_is_idempotent() {
     tokio::time::timeout(Duration::from_secs(2), reserved.notified())
         .await
         .expect("the default Space reservation commits");
-    let space_id = first.hosting.store().all_space_rows().await.unwrap()[0].id;
+    let space_id = first.hosting.cp.store().all_space_rows().await.unwrap()[0].id;
     let (provisioned, activate) =
         crate::hosting::test_support::pause_cold_provision_for_test(space_id);
     resume.notify_one();
@@ -1708,6 +1753,7 @@ async fn postgres_host_retry_after_the_cold_cursor_is_idempotent() {
     assert!(
         first
             .hosting
+            .cp
             .space_backend
             .directory_available(space_id)
             .await
@@ -1716,6 +1762,7 @@ async fn postgres_host_retry_after_the_cold_cursor_is_idempotent() {
     assert_eq!(
         first
             .hosting
+            .cp
             .store()
             .space(space_id)
             .await
@@ -1760,6 +1807,7 @@ async fn postgres_host_retry_after_the_cold_cursor_is_idempotent() {
     assert_eq!(
         second
             .hosting
+            .cp
             .store()
             .space(space_id)
             .await
@@ -1808,12 +1856,14 @@ async fn postgres_concurrent_cold_creates_keep_the_control_pool_available() {
     )
     .await
     .unwrap();
-    let setup_token = std::fs::read_to_string(running.hosting.root().join("host/operator-token"))
-        .unwrap()
-        .trim()
-        .to_owned();
+    let setup_token =
+        std::fs::read_to_string(running.hosting.cp.root().join("host/operator-token"))
+            .unwrap()
+            .trim()
+            .to_owned();
     let (owner, _) = running
         .hosting
+        .cp
         .setup_operator(
             &setup_token,
             Some("owner@example.com"),
@@ -1848,6 +1898,7 @@ async fn postgres_concurrent_cold_creates_keep_the_control_pool_available() {
     assert!(
         running
             .hosting
+            .cp
             .space_backend
             .directory_available(one.id)
             .await
@@ -1856,6 +1907,7 @@ async fn postgres_concurrent_cold_creates_keep_the_control_pool_available() {
     assert!(
         running
             .hosting
+            .cp
             .space_backend
             .directory_available(two.id)
             .await
@@ -1892,7 +1944,7 @@ async fn single_origin_push_liveness_includes_every_members_host_sessions() {
         .expect("config");
     let space_id: Id =
         serde_json::from_value(config["default_space_id"].clone()).expect("a Space id");
-    let store = &fixture._running.hosting.store;
+    let store = &fixture._running.hosting.cp.store;
     let owner = store
         .all_accounts()
         .await
@@ -1961,6 +2013,7 @@ async fn single_origin_credential_selection_is_shared_by_both_planes() {
     let member = fixture
         ._running
         .hosting
+        .cp
         .store()
         .create_local_account("member", "Member", &password, false, 1)
         .await
@@ -1968,6 +2021,7 @@ async fn single_origin_credential_selection_is_shared_by_both_planes() {
     fixture
         ._running
         .hosting
+        .cp
         .store()
         .ensure_space_member(space_id, member.id, "member")
         .await
@@ -1975,6 +2029,7 @@ async fn single_origin_credential_selection_is_shared_by_both_planes() {
     let member_session = fixture
         ._running
         .hosting
+        .cp
         .store()
         .create_session(
             member.id,
@@ -2166,6 +2221,7 @@ async fn single_origin_default_space_creation_is_serialized_across_retries() {
     let setup_hosting = Arc::clone(&fixture._running.hosting);
     let setup = tokio::spawn(async move {
         setup_hosting
+            .cp
             .setup_operator(
                 &token,
                 None,
@@ -2181,6 +2237,7 @@ async fn single_origin_default_space_creation_is_serialized_across_retries() {
     let owner = fixture
         ._running
         .hosting
+        .cp
         .store()
         .all_accounts()
         .await
@@ -2192,6 +2249,7 @@ async fn single_origin_default_space_creation_is_serialized_across_retries() {
         fixture
             ._running
             .hosting
+            .cp
             .store()
             .all_space_rows()
             .await
@@ -2216,6 +2274,7 @@ async fn single_origin_default_space_creation_is_serialized_across_retries() {
     let rows = fixture
         ._running
         .hosting
+        .cp
         .store()
         .all_space_rows()
         .await
@@ -2270,6 +2329,7 @@ async fn single_origin_start_recovers_a_missing_or_creating_default_space() {
         .expect("the interrupted bootstrap recovers");
         let space = running
             .hosting
+            .cp
             .store()
             .space_by_address("default")
             .await
@@ -2282,6 +2342,7 @@ async fn single_origin_start_recovers_a_missing_or_creating_default_space() {
         assert_eq!(
             running
                 .hosting
+                .cp
                 .store()
                 .space_membership(space.id, owner.id)
                 .await
@@ -2318,6 +2379,7 @@ async fn single_origin_deposed_owner_cannot_escalate_admin_routes_after_failed_t
     let owner_a = fixture
         ._running
         .hosting
+        .cp
         .store()
         .operator_account()
         .await
@@ -2354,6 +2416,7 @@ async fn single_origin_deposed_owner_cannot_escalate_admin_routes_after_failed_t
         fixture
             ._running
             .hosting
+            .cp
             .store()
             .account(owner_a.id)
             .await
@@ -2365,6 +2428,7 @@ async fn single_origin_deposed_owner_cannot_escalate_admin_routes_after_failed_t
         !fixture
             ._running
             .hosting
+            .cp
             .store()
             .account(member_b.id)
             .await
@@ -2387,6 +2451,7 @@ async fn single_origin_deposed_owner_cannot_escalate_admin_routes_after_failed_t
         fixture
             ._running
             .hosting
+            .cp
             .store()
             .account(member_b.id)
             .await
@@ -2412,6 +2477,7 @@ async fn single_origin_deposed_owner_cannot_escalate_admin_routes_after_failed_t
         fixture
             ._running
             .hosting
+            .cp
             .admission_settings()
             .await
             .unwrap()
@@ -2428,6 +2494,7 @@ async fn single_origin_deposed_owner_cannot_escalate_admin_routes_after_failed_t
         fixture
             ._running
             .hosting
+            .cp
             .store()
             .account(member_b.id)
             .await
@@ -2488,6 +2555,7 @@ async fn single_origin_deposed_owner_cannot_escalate_admin_routes_after_failed_t
         fixture
             ._running
             .hosting
+            .cp
             .store()
             .account(owner_a.id)
             .await
@@ -2506,6 +2574,7 @@ async fn failed_record_directory_sync_converges_on_maintenance_round() {
     let owner = fixture
         ._running
         .hosting
+        .cp
         .store()
         .operator_account()
         .await
@@ -2539,6 +2608,7 @@ async fn failed_record_directory_sync_converges_on_maintenance_round() {
         fixture
             ._running
             .hosting
+            .cp
             .store()
             .space(space_id)
             .await
@@ -2560,6 +2630,7 @@ async fn failed_record_directory_sync_converges_on_maintenance_round() {
         fixture
             ._running
             .hosting
+            .cp
             .store()
             .space(space_id)
             .await
@@ -2572,6 +2643,7 @@ async fn failed_record_directory_sync_converges_on_maintenance_round() {
         fixture
             ._running
             .hosting
+            .cp
             .store()
             .account(member.id)
             .await
@@ -2583,6 +2655,7 @@ async fn failed_record_directory_sync_converges_on_maintenance_round() {
         !fixture
             ._running
             .hosting
+            .cp
             .store()
             .account(owner.id)
             .await
@@ -2603,6 +2676,7 @@ async fn steady_state_sync_directory_performs_zero_redundant_writes() {
     let owner = fixture
         ._running
         .hosting
+        .cp
         .store()
         .operator_account()
         .await
@@ -2633,6 +2707,7 @@ async fn steady_state_sync_directory_performs_zero_redundant_writes() {
         fixture
             ._running
             .hosting
+            .cp
             .store()
             .space(space_id)
             .await
@@ -2647,6 +2722,7 @@ async fn steady_state_sync_directory_performs_zero_redundant_writes() {
     let host_db = fixture
         ._running
         .hosting
+        .cp
         .root()
         .join("host")
         .join(crate::hosting::store::DATABASE_FILE);
@@ -2711,20 +2787,20 @@ async fn steady_state_sync_directory_performs_zero_redundant_writes() {
     // 2. Cross-Pod persistent watermark verification: a brand-new Hosting
     //    instance with empty in-memory caches and no open runtime skips cold
     //    sync via `host_spaces.directory_synced_seq` with 0 writes and 0 syncs.
-    let fresh_store = crate::hosting::HostStore::open(fixture._running.hosting.root())
+    let fresh_store = crate::hosting::HostStore::open(fixture._running.hosting.cp.root())
         .await
         .expect("fresh host store");
     let mut fresh_hosting =
-        crate::hosting::Hosting::for_test(fixture._running.hosting.config.clone(), fresh_store);
-    let fresh_mut = Arc::get_mut(&mut fresh_hosting).expect("unique fresh hosting");
-    fresh_mut.key = fixture._running.hosting.key;
-    fresh_mut
-        .store
-        .set_subject_key(fixture._running.hosting.key);
-    fresh_mut.space_backend = Arc::new(crate::space_backend::SqliteSpaceBackend::new(
-        fixture._running.hosting.root().join("spaces"),
-    ));
+        crate::hosting::Hosting::for_test(fixture._running.hosting.cp.config.clone(), fresh_store);
+    let key = fixture._running.hosting.cp.key;
+    let spaces = fixture._running.hosting.cp.root().join("spaces");
+    crate::hosting::with_control_plane_mut(&mut fresh_hosting, |cp| {
+        cp.key = key;
+        cp.store.set_subject_key(key);
+        cp.space_backend = Arc::new(crate::space_backend::SqliteSpaceBackend::new(spaces));
+    });
     let space_row = fresh_hosting
+        .cp
         .store()
         .space(space_id)
         .await
@@ -2813,6 +2889,7 @@ async fn steady_state_sync_directory_performs_zero_redundant_writes() {
         fixture
             ._running
             .hosting
+            .cp
             .store()
             .space(space_id)
             .await
@@ -2847,6 +2924,7 @@ async fn steady_state_sync_directory_performs_zero_redundant_writes() {
         fixture
             ._running
             .hosting
+            .cp
             .store()
             .space_role(space_id, member.id)
             .await
@@ -2866,6 +2944,7 @@ async fn steady_state_sync_directory_performs_zero_redundant_writes() {
         fixture
             ._running
             .hosting
+            .cp
             .store()
             .space_role(space_id, member.id)
             .await
@@ -2878,6 +2957,7 @@ async fn steady_state_sync_directory_performs_zero_redundant_writes() {
         fixture
             ._running
             .hosting
+            .cp
             .store()
             .space(space_id)
             .await
@@ -2900,6 +2980,7 @@ async fn indexed_subject_lookup_resolves_directory_and_backfills_legacy_null_sub
     let owner = fixture
         ._running
         .hosting
+        .cp
         .store()
         .operator_account()
         .await
@@ -2909,13 +2990,14 @@ async fn indexed_subject_lookup_resolves_directory_and_backfills_legacy_null_sub
     let member_local = fixture.local_account(space_id, member.id).await;
     let orphan_local = Id::new();
 
-    let owner_subject = fixture._running.hosting.subject(space_id, owner.id);
-    let member_subject = fixture._running.hosting.subject(space_id, member.id);
+    let owner_subject = fixture._running.hosting.cp.subject(space_id, owner.id);
+    let member_subject = fixture._running.hosting.cp.subject(space_id, member.id);
 
     // Clear `space_members.subject` to simulate pre-upgrade v12 rows.
     let host_db = fixture
         ._running
         .hosting
+        .cp
         .root()
         .join("host")
         .join(crate::hosting::store::DATABASE_FILE);
@@ -2945,6 +3027,7 @@ async fn indexed_subject_lookup_resolves_directory_and_backfills_legacy_null_sub
     let (resolved_owner, mut resolved_roles) = fixture
         ._running
         .hosting
+        .cp
         .resolve_space_directory(space_id, Some(owner.id), &roles, &delegated)
         .await
         .expect("indexed directory resolve");
@@ -2957,6 +3040,7 @@ async fn indexed_subject_lookup_resolves_directory_and_backfills_legacy_null_sub
         fixture
             ._running
             .hosting
+            .cp
             .store()
             .unbackfilled_space_member_accounts(space_id)
             .await
@@ -2991,6 +3075,7 @@ async fn indexed_subject_lookup_resolves_directory_and_backfills_legacy_null_sub
     let member_session = fixture
         ._running
         .hosting
+        .cp
         .store()
         .create_session(member.id, "web", "Browser", &[77; 32])
         .await
@@ -3020,6 +3105,7 @@ async fn indexed_subject_lookup_resolves_directory_and_backfills_legacy_null_sub
         fixture
             ._running
             .hosting
+            .cp
             .store()
             .unbackfilled_space_member_accounts(space_id)
             .await
@@ -3034,6 +3120,7 @@ async fn indexed_subject_lookup_resolves_directory_and_backfills_legacy_null_sub
     let race_session = fixture
         ._running
         .hosting
+        .cp
         .store()
         .create_session(member.id, "web", "Race Browser", &[78; 32])
         .await
@@ -3085,6 +3172,7 @@ async fn indexed_subject_lookup_resolves_directory_and_backfills_legacy_null_sub
         fixture
             ._running
             .hosting
+            .cp
             .ensure_space_member_subjects(space_id),
         fixture
             ._running

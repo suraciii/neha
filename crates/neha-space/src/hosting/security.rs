@@ -14,8 +14,8 @@ use webauthn_rs::prelude::{
 };
 
 use super::{
-    DeviceApproval, DeviceLoginPreview, DeviceLoginStart, DeviceLoginState, HostAccount, HostError,
-    HostSession, Hosting, HostingError,
+    ControlPlane, DeviceApproval, DeviceLoginPreview, DeviceLoginStart, DeviceLoginState,
+    HostAccount, HostError, HostSession, HostingError,
 };
 use crate::auth_state::{self, AuthStateBackend, RateLimitPermit};
 use crate::authenticator;
@@ -62,7 +62,7 @@ pub(super) fn passkeys(origin: &str, state: Arc<dyn AuthStateBackend>) -> Option
     Passkeys::with_backend(&origin, state, "host").ok()
 }
 
-impl Hosting {
+impl ControlPlane {
     /// Returns the Host passkey service or the uniform unavailable answer.
     pub(super) fn passkeys(&self) -> Result<&Passkeys, HostingError> {
         self.passkeys
@@ -303,7 +303,8 @@ impl Hosting {
         let Some(revoked) = self.store.remove_passkey(account, credential_id).await? else {
             return Err(HostingError::NotFound("no such passkey"));
         };
-        self.notify_revoked_sessions(&space_ids, &revoked, false)
+        self.space_control()?
+            .notify_revoked_sessions(&space_ids, &revoked, false)
             .await?;
         Ok(())
     }

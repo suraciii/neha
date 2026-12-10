@@ -14,7 +14,7 @@ use sqlx::PgPool;
 use sqlx::Row;
 use sqlx::postgres::{PgConnection, PgRow};
 
-use crate::commands::plane::{
+use super::{
     DepartureBotRow, DepartureGroupRow, DepartureImpact, DeparturePageRow, DepartureStandingWorkRow,
 };
 use crate::entities::{EntityKindName, EntityPayload};
@@ -593,8 +593,7 @@ impl SpaceBackend for PgSpaceBackend {
         &self,
         space_id: Id,
         subject: &str,
-    ) -> BoxFuture<'static, Result<crate::commands::plane::DepartureImpact, SpaceBackendError>>
-    {
+    ) -> BoxFuture<'static, Result<DepartureImpact, SpaceBackendError>> {
         let pool = self.pool.clone();
         let subject = subject.to_owned();
         let this = self.clone();
@@ -604,15 +603,13 @@ impl SpaceBackend for PgSpaceBackend {
                 .delegated_account(crate::server::DELEGATED_ISSUER, &subject)
                 .await?
             else {
-                return Ok(crate::commands::plane::DepartureImpact::default());
+                return Ok(DepartureImpact::default());
             };
             if let Some(impact) = this.departure_impact_direct(space_id, account.id).await? {
                 return Ok(impact);
             }
             let state = read_projection(&pool, space_id).await?;
-            Ok(crate::commands::plane::DepartureImpact::for_state(
-                &state, account.id,
-            ))
+            Ok(DepartureImpact::for_state(&state, account.id))
         })
     }
 

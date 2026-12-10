@@ -6224,7 +6224,7 @@ impl HostBackend for SqliteHostStore {
     }
     fn record_deployment_usage<'a>(
         &'a self,
-        debit: &'a crate::server::DeploymentUsageDebit,
+        debit: &'a crate::hosting::seam::UsageDebit,
     ) -> BoxFuture<'a, Result<bool, HostError>> {
         Box::pin(self.record_deployment_usage(debit))
     }
@@ -6237,7 +6237,7 @@ impl HostBackend for SqliteHostStore {
     }
     fn record_host_compute_usage<'a>(
         &'a self,
-        debit: &'a crate::server::ComputeUsageDebit,
+        debit: &'a crate::hosting::seam::ComputeUsageDebit,
     ) -> BoxFuture<'a, Result<super::HostSpaceCreditRecord, HostError>> {
         Box::pin(self.record_host_compute_usage(debit))
     }

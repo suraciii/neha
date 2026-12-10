@@ -281,18 +281,18 @@ async fn two_hostings_keep_their_own_deployment_policy() {
         multi_store,
     );
 
-    assert_eq!(single.policy.ux_mode, UxMode::Single);
+    assert_eq!(single.cp.policy.ux_mode, UxMode::Single);
     assert!(matches!(
-        single.policy.address_mode,
+        single.cp.policy.address_mode,
         AddressMode::SingleOrigin { .. }
     ));
-    assert!(single.policy.security.allow_private_endpoints);
-    assert_eq!(multi.policy.ux_mode, UxMode::Multi);
+    assert!(single.cp.policy.security.allow_private_endpoints);
+    assert_eq!(multi.cp.policy.ux_mode, UxMode::Multi);
     assert!(matches!(
-        multi.policy.address_mode,
+        multi.cp.policy.address_mode,
         AddressMode::Subdomain { .. }
     ));
-    assert!(!multi.policy.security.allow_private_endpoints);
+    assert!(!multi.cp.policy.security.allow_private_endpoints);
 
     // Both run in this process, and building the strict one must not change
     // the permissive one built before it.
@@ -649,6 +649,7 @@ impl Fixture {
         let account = self
             ._running
             .hosting
+            .cp
             .store
             .create_account(email, display_name, "unused-password-hash", false, quota)
             .await
@@ -656,10 +657,11 @@ impl Fixture {
         let token = self
             ._running
             .hosting
+            .cp
             .issue_host_session(account.id, "browser", "")
             .await
             .expect("a session");
-        let cookie = self._running.hosting.session_cookie(&token);
+        let cookie = self._running.hosting.cp.session_cookie(&token);
         (account, cookie)
     }
 
@@ -1438,8 +1440,8 @@ async fn member_departure_disposes_resources_and_replays_the_same_state(owner_re
             .cloned()
             .expect("the open Space");
         let server = &runtime.server;
-        let member_subject = fixture._running.hosting.subject(space_key, member.id);
-        let other_subject = fixture._running.hosting.subject(space_key, other.id);
+        let member_subject = fixture._running.hosting.cp.subject(space_key, member.id);
+        let other_subject = fixture._running.hosting.cp.subject(space_key, other.id);
         let member_local = server
             .identity
             .delegated_account(crate::server::DELEGATED_ISSUER, &member_subject)
@@ -1508,6 +1510,7 @@ async fn member_departure_disposes_resources_and_replays_the_same_state(owner_re
         let hosted_workspace = fixture
             ._running
             .hosting
+            .cp
             .root()
             .join(hosted["workspace"].as_str().expect("the Workspace"));
         std::fs::create_dir_all(&hosted_workspace).expect("the local Workspace sentinel");
@@ -1517,14 +1520,16 @@ async fn member_departure_disposes_resources_and_replays_the_same_state(owner_re
         )
         .expect("the local Workspace sentinel");
         let space_computer = Id::new();
-        let space_workspace = fixture
-            ._running
-            .hosting
-            .root()
-            .join(crate::workers::workspace_path(
-                Some(&space_key.to_string()),
-                space_computer,
-            ));
+        let space_workspace =
+            fixture
+                ._running
+                .hosting
+                .cp
+                .root()
+                .join(crate::workers::workspace_path(
+                    Some(&space_key.to_string()),
+                    space_computer,
+                ));
         std::fs::create_dir_all(&space_workspace).expect("the Space Computer Workspace");
         crate::commands::append(
             &server.store,
