@@ -3665,6 +3665,36 @@ async fn compute_ledger_merges_monthly_and_unsynced_spend<F: ContractFixture>() 
             .unwrap()
             .is_empty()
     );
+
+    // A legal hourly rate and a delayed slice exceed int32. A 32-bit column
+    // would silently clamp the immutable row; the exact u64 must round-trip.
+    let mut large = compute_billing_row(
+        user,
+        Id::new(),
+        "session-large",
+        ComputeBillingScope::Space,
+        2_147_500_000,
+        true,
+        1_800_000_005_000_000,
+    );
+    large.duration_seconds = 7_731;
+    large.rate_micro_usd_per_hour = 1_000_000_000;
+    fixture
+        .store
+        .record_compute_usage(large.clone())
+        .await
+        .unwrap();
+    let stored = fixture
+        .store
+        .compute_usage_records(None, Some(user))
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|row| row.id == large.id)
+        .expect("the large Hosted Compute row");
+    assert_eq!(stored.duration_seconds, 7_731);
+    assert_eq!(stored.rate_micro_usd_per_hour, 1_000_000_000);
+    assert_eq!(stored.cost_micro_usd, 2_147_500_000);
 }
 
 /// The immutable usage ledger, its aggregates, and the quota configuration are

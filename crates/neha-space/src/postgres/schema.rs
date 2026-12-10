@@ -216,7 +216,7 @@ const V38_SCHEMA: &[&str] = &[
 /// other Space table, and the partial index serves the reconciliation scan over
 /// unsynced Deployment rows only.
 const V40_SCHEMA: &[&str] = &[
-    "CREATE TABLE IF NOT EXISTS compute_usage_records (space_id UUID NOT NULL, id TEXT NOT NULL, idempotency_key TEXT NOT NULL, created_at BIGINT NOT NULL, month_key TEXT NOT NULL, day_key TEXT NOT NULL, owner_user_id TEXT NOT NULL, computer_id TEXT NOT NULL, computer_name TEXT NOT NULL, is_default INTEGER NOT NULL DEFAULT 0, session_id TEXT NOT NULL, slice_index INTEGER NOT NULL, duration_seconds INTEGER NOT NULL, billing_scope TEXT NOT NULL, rate_micro_usd_per_hour INTEGER NOT NULL, cost_micro_usd INTEGER NOT NULL, deployment_synced INTEGER NOT NULL DEFAULT 1, PRIMARY KEY(space_id, id))",
+    "CREATE TABLE IF NOT EXISTS compute_usage_records (space_id UUID NOT NULL, id TEXT NOT NULL, idempotency_key TEXT NOT NULL, created_at BIGINT NOT NULL, month_key TEXT NOT NULL, day_key TEXT NOT NULL, owner_user_id TEXT NOT NULL, computer_id TEXT NOT NULL, computer_name TEXT NOT NULL, is_default INTEGER NOT NULL DEFAULT 0, session_id TEXT NOT NULL, slice_index BIGINT NOT NULL, duration_seconds BIGINT NOT NULL, billing_scope TEXT NOT NULL, rate_micro_usd_per_hour BIGINT NOT NULL, cost_micro_usd BIGINT NOT NULL, deployment_synced INTEGER NOT NULL DEFAULT 1, PRIMARY KEY(space_id, id))",
     "CREATE UNIQUE INDEX IF NOT EXISTS compute_usage_idempotency ON compute_usage_records(space_id, idempotency_key)",
     "CREATE INDEX IF NOT EXISTS compute_usage_month_owner ON compute_usage_records(space_id, month_key, owner_user_id)",
     "CREATE INDEX IF NOT EXISTS compute_usage_owner_created ON compute_usage_records(space_id, owner_user_id, created_at DESC)",

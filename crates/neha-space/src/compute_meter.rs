@@ -47,6 +47,10 @@ struct ActiveSession {
     slice_index: u64,
     /// The rate the current billing segment runs at.
     segment_rate: u64,
+    /// Whether `segment_rate` came from an authoritative policy read. A
+    /// session opened during a Control Plane outage starts unknown and the
+    /// first successful read reprices its whole unbilled span.
+    rate_known: bool,
     segment_billed_seconds: u64,
     segment_billed_cost: u64,
 }
@@ -251,8 +255,8 @@ impl ComputeMeter {
             },
             Err(_) => (computer_name, is_default),
         };
-        let policy = match self.policy_result().await {
-            Ok(policy) => policy,
+        let (policy, rate_known) = match self.policy_result().await {
+            Ok(policy) => (policy, true),
             Err(error) => {
                 tracing::warn!(
                     target: "neha::compute",
@@ -261,7 +265,8 @@ impl ComputeMeter {
                     error = %error,
                     "opening a Hosted Compute session at the last known rate"
                 );
-                self.cached_policy().unwrap_or(self.fixed_policy)
+                let cached = self.cached_policy();
+                (cached.unwrap_or(self.fixed_policy), cached.is_some())
             }
         };
         let now = Timestamp::now().as_microseconds();
@@ -275,6 +280,7 @@ impl ComputeMeter {
             settled_at: now,
             slice_index: 0,
             segment_rate: policy.rate_micro_usd_per_hour,
+            rate_known,
             segment_billed_seconds: 0,
             segment_billed_cost: 0,
         };
@@ -425,7 +431,26 @@ impl ComputeMeter {
                     return None;
                 }
                 // A disconnect must still settle its last seconds. Use the
-                // last known rate; a successful later read covers the rest.
+                // last known rate when one exists; an unknown session must not
+                // write a permanent row at a guessed (often Free) rate.
+                let known_rate = self
+                    .cached_policy()
+                    .map(|policy| policy.rate_micro_usd_per_hour)
+                    .or(if snapshot.rate_known {
+                        Some(snapshot.segment_rate)
+                    } else {
+                        None
+                    });
+                let Some(known_rate) = known_rate else {
+                    tracing::warn!(
+                        target: "neha::compute",
+                        event = "compute.final_slice_unverified",
+                        %computer,
+                        error = %error,
+                        "dropping the final Hosted Compute slice because its rate was never known"
+                    );
+                    return None;
+                };
                 tracing::warn!(
                     target: "neha::compute",
                     event = "compute.policy_unavailable_final",
@@ -434,11 +459,7 @@ impl ComputeMeter {
                     "settling the final Hosted Compute slice at the last known rate"
                 );
                 ComputePolicy {
-                    rate_micro_usd_per_hour: self
-                        .cached_policy()
-                        .map_or(snapshot.segment_rate, |policy| {
-                            policy.rate_micro_usd_per_hour
-                        }),
+                    rate_micro_usd_per_hour: known_rate,
                     paused: false,
                 }
             }
@@ -503,9 +524,6 @@ impl ComputeMeter {
             now_micros,
             Some((delta_seconds, &charge)),
         );
-        if policy.rate_micro_usd_per_hour == 0 && !policy.paused {
-            return None;
-        }
         // The settlement has no caller, so its refusal must never carry the
         // owner's amounts: the Worker runtime only relays its message to
         // whoever triggered the running action. Entry points check again with
@@ -545,6 +563,7 @@ impl ComputeMeter {
                 .saturating_add(i64::try_from(delta_seconds).unwrap_or(i64::MAX) * 1_000_000);
             session.slice_index = snapshot.slice_index.saturating_add(1);
             session.segment_rate = charge.rate_micro_usd_per_hour;
+            session.rate_known = true;
             session.segment_billed_seconds = charge.segment_billed_seconds;
             session.segment_billed_cost = charge.segment_billed_cost;
         }
@@ -679,6 +698,7 @@ mod tests {
         paused: bool,
         policy_ok: AtomicBool,
         exhausted: AtomicBool,
+        suspended: AtomicBool,
         debit_ok: AtomicBool,
         debits: Mutex<Vec<ComputeUsageDebit>>,
     }
@@ -701,11 +721,12 @@ mod tests {
             _space_id: Id,
         ) -> BoxFuture<'_, Result<Option<SpaceCreditSummary>, String>> {
             let exhausted = self.exhausted.load(Ordering::SeqCst);
+            let suspended = self.suspended.load(Ordering::SeqCst);
             Box::pin(async move {
                 Ok(Some(if exhausted {
-                    build_credit_summary(1_000, 1_000, false, false)
+                    build_credit_summary(1_000, 1_000, suspended, false)
                 } else {
-                    build_credit_summary(1_000_000_000, 0, false, false)
+                    build_credit_summary(1_000_000_000, 0, suspended, false)
                 }))
             })
         }
@@ -756,6 +777,7 @@ mod tests {
             paused: false,
             policy_ok: AtomicBool::new(true),
             exhausted: AtomicBool::new(false),
+            suspended: AtomicBool::new(false),
             debit_ok: AtomicBool::new(true),
             debits: Mutex::new(Vec::new()),
         });
@@ -1021,6 +1043,7 @@ mod tests {
             paused: true,
             policy_ok: AtomicBool::new(true),
             exhausted: AtomicBool::new(false),
+            suspended: AtomicBool::new(false),
             debit_ok: AtomicBool::new(true),
             debits: Mutex::new(Vec::new()),
         });
@@ -1067,5 +1090,71 @@ mod tests {
             ComputeRefusal::SpaceCreditExhausted { .. }
         ));
         assert!(refusals[0].1.message().contains("credit is exhausted"));
+    }
+
+    #[tokio::test]
+    async fn an_initial_policy_outage_never_writes_a_final_free_row() {
+        let (_dir, store, state, delegated) = fixture().await;
+        let space_id = delegated.space_id;
+        let meter: Arc<dyn DelegatedModels> = delegated.clone();
+        let meter = ComputeMeter::new_with_settle_interval(
+            store.clone(),
+            state,
+            Some(space_id),
+            Some(meter),
+            ComputePolicy::free(),
+            Duration::from_secs(3_600),
+        );
+        delegated.policy_ok.store(false, Ordering::SeqCst);
+        let computer = Id::new();
+        let _ = meter
+            .on_connected(computer, Id::new(), "Default Computer".to_owned(), true)
+            .await;
+        advance(&meter, computer, 30);
+
+        assert!(meter.on_disconnected(computer).await.is_none());
+        assert!(
+            store
+                .compute_usage_records(None, None)
+                .await
+                .unwrap()
+                .is_empty(),
+            "a session whose rate was never known must not record a guessed Free slice"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_free_worker_still_drains_when_the_space_is_suspended() {
+        let (_dir, store, state, _delegated) = fixture().await;
+        let space_id = Id::new();
+        let free = Arc::new(StubDelegated {
+            space_id,
+            rate: 0,
+            paused: false,
+            policy_ok: AtomicBool::new(true),
+            exhausted: AtomicBool::new(false),
+            suspended: AtomicBool::new(false),
+            debit_ok: AtomicBool::new(true),
+            debits: Mutex::new(Vec::new()),
+        });
+        let meter: Arc<dyn DelegatedModels> = free.clone();
+        let meter = ComputeMeter::new_with_settle_interval(
+            store,
+            state,
+            Some(space_id),
+            Some(meter),
+            ComputePolicy::free(),
+            Duration::ZERO,
+        );
+        let computer = Id::new();
+        let _ = meter
+            .on_connected(computer, Id::new(), "Default Computer".to_owned(), true)
+            .await;
+        free.suspended.store(true, Ordering::SeqCst);
+        advance(&meter, computer, 60);
+        let refusals = meter.settle_due().await;
+        assert_eq!(refusals.len(), 1);
+        assert_eq!(refusals[0].0, computer);
+        assert!(matches!(refusals[0].1, ComputeRefusal::SpaceSuspended));
     }
 }

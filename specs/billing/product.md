@@ -75,7 +75,7 @@ Billing decides every entrance that can start Hosted Compute. A refusal stops th
 | A queued Run that would wake a Hosted Computer | The Worker does not start, and the Computer's queued and waiting Runs fail with the reason |
 | An `always_on` Hosted Computer | A refusal stops it as it stops any other Hosted Computer |
 
-A paused Deployment refuses every entrance. A Free rate passes unless the Deployment is paused.
+A paused Deployment refuses every entrance. A Free rate passes unless the Deployment is paused or the Space is suspended.
 
 A Space with no remaining credit refuses, a suspended Space refuses, and a reached Member limit refuses. A Space that cannot read its balance refuses.
 

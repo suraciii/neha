@@ -2088,7 +2088,7 @@ impl_compute_usage_row_decoder!(
     decode_postgres_compute_usage_row,
     sqlx::postgres::PgRow,
     i32,
-    i32
+    i64
 );
 
 /// The record cannot be read or written.

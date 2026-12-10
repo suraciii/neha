@@ -76,10 +76,10 @@ One function decides every entrance. It reads the policy, the owner's monthly sp
 ```text
 admit(policy, owner_spend, owner_limit, balance):
   if policy.paused: refuse Paused
+  if balance is present and balance.suspended: refuse Suspended
   if policy.rate == 0: allow
   if owner_limit is finite and owner_spend >= owner_limit: refuse OwnerLimitExceeded
-  if balance is absent: allow
-  if balance.suspended: refuse Suspended
+  if balance is absent: refuse SpaceCreditExhausted
   if balance.remaining == 0: refuse SpaceCreditExhausted
   allow
 ```
