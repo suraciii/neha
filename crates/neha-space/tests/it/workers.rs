@@ -445,6 +445,15 @@ async fn fake_supervisor_with_reset(
                     let reset_post_lost = Arc::clone(&reset_post_lost_for_post);
                     let gates = gates_for_reset_post.clone();
                     async move {
+                        if reset_state == "delayed-conflict" {
+                            gates.reset_post_received.notify_one();
+                            gates.release_reset_post.notified().await;
+                            return (
+                                axum::http::StatusCode::CONFLICT,
+                                Json(json!({"error": "workspace is busy"})),
+                            )
+                                .into_response();
+                        }
                         if reset_state == "post-502-then-complete" {
                             resets.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                             recorded.lock().unwrap().push(Call {
@@ -554,6 +563,7 @@ async fn fake_supervisor_with_reset(
                             "retry-then-delayed" => ("complete", generation),
                             "post-502-then-complete" if generation == 0 => ("none", generation),
                             "post-502-then-complete" => ("complete", generation),
+                            "delayed-conflict" => ("none", generation),
                             _ => (reset_state, generation),
                         };
                         Json(json!({
@@ -1577,6 +1587,125 @@ async fn the_manager_wakes_a_queued_run_after_reset_recovery() {
             ),
         }
     };
+    assert!(matches!(
+        frame,
+        neha_computer::channel::HostFrame::Action { .. }
+    ));
+    let shown = command(&mut socket, CommandCall::RunShow { run }).await;
+    assert_eq!(shown["status"], "running");
+
+    device.close(None).await.ok();
+    provider_task.abort();
+    supervisor_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_reset_wakes_the_run_it_queued() {
+    let dir = tempfile::tempdir().unwrap();
+    let (supervisor, calls, supervisor_task, gates) =
+        fake_supervisor_with_reset(false, "delayed-conflict").await;
+    let (running, mut socket) = worker_owner(&dir, supervisor, (3, 10)).await;
+    let (provider, provider_task) = fake_tool_provider().await;
+    command(
+        &mut socket,
+        CommandCall::ProviderAdd(neha::surface::ProviderAdd {
+            selected_models: Vec::new(),
+            declarations: Vec::new(),
+            metadata_vendor: None,
+            protocol: neha::surface::ProviderProtocol::ChatCompletions,
+            base_url: provider,
+            api_key: "sk-test".to_owned(),
+            models: vec![neha::surface::ModelSpec {
+                name: "test-model".to_owned(),
+                context_limit: 128_000,
+                max_output: 8_192,
+                reads_images: false,
+                thinks: false,
+                tools: true,
+                thinking: None,
+                thinking_levels: Vec::new(),
+            }],
+            default_model: Some("test-model".to_owned()),
+            thinking: None,
+            vendor: None,
+            discover: false,
+            personal: false,
+        }),
+    )
+    .await;
+    let bot = command(
+        &mut socket,
+        CommandCall::BotCreate(BotCreate {
+            name: "Scout".to_owned(),
+            computer: None,
+            thinking: None,
+            model: None,
+            picture: None,
+            instructions: None,
+        }),
+    )
+    .await;
+    let computer: Id = serde_json::from_value(bot["computer"]["id"].clone()).unwrap();
+    let chat: Id = serde_json::from_value(bot["chat"]["id"].clone()).unwrap();
+    let created = wait_for_call(&calls, "/v1/workers").await;
+    let token = created.body.as_ref().unwrap()["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut device = connect_worker_channel(&running, &token, computer).await;
+    assert!(matches!(
+        next_device_frame(&mut device).await,
+        neha_computer::channel::HostFrame::Welcome
+    ));
+    wait_worker_online(&mut socket, computer).await;
+
+    // A second connection sends the reset while the first keeps working.
+    let session = neha_space::test_support::server::sign_in(&running, "Ada").await;
+    let reset_token = session["token"].as_str().unwrap().to_owned();
+    let mut reset_socket = open_socket(&running.url(), &reset_token).await;
+    let reset_task = tokio::spawn(async move {
+        try_command(&mut reset_socket, CommandCall::ComputerReset { computer }).await
+    });
+    tokio::time::timeout(Duration::from_secs(5), gates.reset_post_received.notified())
+        .await
+        .expect("the reset reached the Supervisor");
+
+    // The reset mark holds the pump, so the Run queued now waits for it.
+    let sent = command(
+        &mut socket,
+        CommandCall::MessageSend(MessageSend {
+            chat,
+            text: "dispatch after a failed reset".to_owned(),
+            file: None,
+            cwd: None,
+            cwd_writable: None,
+            mentions: Vec::new(),
+            all_bots: false,
+            reply_to: None,
+            in_flight_mode: None,
+            app_context: Vec::new(),
+        }),
+    )
+    .await;
+    let run: Id = serde_json::from_value(sent["targets"][0]["run"].clone()).unwrap();
+    assert_eq!(sent["targets"][0]["kind"], "queued");
+
+    // The Supervisor refuses the reset. The command returns an error and no
+    // `Outcome`, so only the handler's guard can clear the mark and wake the
+    // pump; without it the Run would wait for another wake that never comes.
+    gates.release_reset_post.notify_one();
+    assert!(
+        reset_task.await.unwrap().is_err(),
+        "the Supervisor refused the reset"
+    );
+    let frame = tokio::time::timeout(Duration::from_secs(5), next_device_frame(&mut device))
+        .await
+        .expect("a failed reset still wakes the Run it queued");
+    assert!(
+        !running.is_resetting_for_test(computer),
+        "a definitive failure releases the reset mark"
+    );
     assert!(matches!(
         frame,
         neha_computer::channel::HostFrame::Action { .. }

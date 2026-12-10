@@ -27,13 +27,14 @@ use crate::state::{CanvasView, State};
 /// Answers one Canvas tool call from the record.
 pub(crate) async fn answer(
     log: &RunLog<'_>,
+    admission: Option<&crate::commands::CommandContext<'_>>,
     step: u32,
     call: &LoopCall,
     request: &MemoryCall,
 ) -> Result<ToolOutput, LoopError> {
     match request {
         MemoryCall::CanvasRead => read(log, step, call).await,
-        MemoryCall::CanvasEdit(request) => edit(log, step, call, request).await,
+        MemoryCall::CanvasEdit(request) => edit(log, admission, step, call, request).await,
         _ => Err(LoopError::Record(
             "the Canvas reader was given another memory call".to_owned(),
         )),
@@ -73,6 +74,7 @@ async fn read(log: &RunLog<'_>, step: u32, call: &LoopCall) -> Result<ToolOutput
 /// answer and writes nothing.
 async fn edit(
     log: &RunLog<'_>,
+    admission: Option<&crate::commands::CommandContext<'_>>,
     step: u32,
     call: &LoopCall,
     request: &CanvasEditCall,
@@ -83,6 +85,13 @@ async fn edit(
     let _write = log.approvals.lock().await;
     if let Some(answer) = recorded_answer(log, step, call)? {
         return Ok(ToolOutput::full(answer));
+    }
+    // This call records a save but never passes `action_started`, so it owns
+    // both first-layer checks: the acting Member and the write freeze.
+    if let Some(context) = admission {
+        crate::commands::admit_write_gate(context, log.acting, true, true)
+            .await
+            .map_err(|error| LoopError::Record(error.to_string()))?;
     }
     // The command surface takes the same Group lock, so a client's save and
     // this Run's save never plan from one revision and write two.

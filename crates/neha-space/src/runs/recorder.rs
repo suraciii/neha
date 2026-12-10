@@ -319,6 +319,14 @@ impl RunLog<'_> {
         to: Id,
         text: String,
     ) -> Result<Value, LoopError> {
+        // A Handoff writes a Message, so it admits like every other write.
+        // The dispatched action already checked the acting Member.
+        if let Some(plane) = self.plane {
+            let context = plane.context(Id::new());
+            crate::commands::admit_write_gate(&context, self.acting, true, false)
+                .await
+                .map_err(|error| LoopError::Record(error.to_string()))?;
+        }
         let runtime = self
             .deps
             .as_ref()
@@ -1660,7 +1668,9 @@ impl Recorder for RunRecorder<'_> {
         // A Canvas call reads or writes the Group's shared document, which the
         // record already holds; it never plans a memory write.
         if matches!(request, MemoryCall::CanvasRead | MemoryCall::CanvasEdit(_)) {
-            return crate::runs::canvas::answer(&self.log, step, call, request).await;
+            let admission = self.log.plane.map(|plane| plane.context(Id::new()));
+            return crate::runs::canvas::answer(&self.log, admission.as_ref(), step, call, request)
+                .await;
         }
         // The history and Group tools read the record instead of writing
         // memory, and their answer needs the record reader, not the write

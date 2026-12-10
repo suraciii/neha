@@ -884,16 +884,17 @@ pub(super) async fn computer_reset(
         runtime.begin_reset(computer);
         (workspace, bots, shared)
     };
+    // The mark keeps Run pumps off this Computer until the clear finished or
+    // failed. Every exit below, success or error, must clear it and wake the
+    // pumps a Message queued during the reset, because no `Outcome` reaches
+    // the caller on an error path.
+    let mut wake = ResetWake::new(context, computer);
     let claimed = context.store.claim_command(command_id, &fingerprint).await;
     let claimed = match claimed {
         Ok(claimed) => claimed,
-        Err(error) => {
-            end_reset(context, computer)?;
-            return Err(store_error(error));
-        }
+        Err(error) => return Err(store_error(error)),
     };
     if let Some(record) = claimed {
-        end_reset(context, computer)?;
         return reset_replayed(record, account, computer);
     }
 
@@ -902,8 +903,12 @@ pub(super) async fn computer_reset(
         // not interleave with its create/start/stop on the Supervisor.
         let _lifecycle = worker.lock_lifecycle(computer).await;
         if let Err(error) = worker.reset(computer).await {
-            if !error.is_unknown() {
-                let _ = end_reset(context, computer);
+            if error.is_unknown() {
+                // The Supervisor may still be clearing the Workspace, so the
+                // mark stays until its result is known. The pumps are woken
+                // anyway: they wait on the mark, and the manager wakes them
+                // again when it recovers the result.
+                wake.defuse();
             }
             return Err(ApiError::unavailable(format!(
                 "cannot reset the Computer workspace: {}",
@@ -945,7 +950,6 @@ pub(super) async fn computer_reset(
             Err(error) => Some(error.to_string()),
         };
         if let Some(error) = failed {
-            let _ = end_reset(context, computer);
             return Err(ApiError::internal(format!(
                 "cannot reset the Computer workspace: {error}"
             )));
@@ -961,7 +965,6 @@ pub(super) async fn computer_reset(
         .store
         .settle_command(command_id, result.clone())
         .await;
-    end_reset(context, computer)?;
     match settled {
         Ok(()) => Ok(Outcome {
             committed: None,
@@ -1474,15 +1477,46 @@ fn remove_computer_workspace(path: &Path) -> std::io::Result<()> {
     }
 }
 
-/// Drops the in-memory reset mark after a command's effect finished or failed.
-fn end_reset(context: &CommandContext<'_>, computer: Id) -> Result<(), ApiError> {
-    let mut runtime = context
-        .runtime
-        .lock()
-        .map_err(|_| ApiError::internal("runtime state lock"))?;
-    runtime.end_reset(computer);
+/// Clears a Computer's reset mark and wakes the pumps when it is dropped.
+///
+/// A reset command returns `Err(ApiError)` on failure and produces no
+/// `Outcome`, so the wake cannot ride on the command surface. The guard owns
+/// both effects on every exit: [`defuse`](ResetWake::defuse) keeps the mark for
+/// a Supervisor result that is still unknown, while the wake always happens.
+struct ResetWake<'a> {
+    context: &'a CommandContext<'a>,
+    computer: Id,
+    clear: bool,
+}
 
-    Ok(())
+impl<'a> ResetWake<'a> {
+    fn new(context: &'a CommandContext<'a>, computer: Id) -> Self {
+        Self {
+            context,
+            computer,
+            clear: true,
+        }
+    }
+
+    /// Keeps the reset mark for a result the Supervisor has not settled.
+    fn defuse(&mut self) {
+        self.clear = false;
+    }
+}
+
+impl Drop for ResetWake<'_> {
+    fn drop(&mut self) {
+        if self.clear {
+            // Best effort: a poisoned runtime lock already leaves the Space
+            // unhealthy, and the worker manager recovers an unresolved mark.
+            if let Ok(mut runtime) = self.context.runtime.lock() {
+                runtime.end_reset(self.computer);
+            }
+        }
+        if let Some(deps) = &self.context.run_wake {
+            self.context.runs.wake_all_deps(deps);
+        }
+    }
 }
 
 /// Returns the result of a reset this command id already recorded.

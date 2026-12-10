@@ -308,6 +308,7 @@ impl CommandPlane {
             mcp_tools: &self.mcp_tools,
             roles: &self.roles,
             runs: &self.runs,
+            run_wake: None,
             expiry: self.expiry.clone(),
             standing: &self.standing,
             events: &self.events,

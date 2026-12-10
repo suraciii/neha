@@ -2207,6 +2207,23 @@ async fn a_pending_legacy_import_rejects_mutations_before_append() {
     execute_test_command(server, &owner, CommandCall::ProviderList)
         .await
         .expect("read commands remain available");
+    // Showing a skill writes nothing, so the freeze lets the read through to
+    // its own lookup: an unknown skill is not found, never unavailable.
+    let unknown = execute_test_command(
+        server,
+        &owner,
+        CommandCall::SkillDetail {
+            skill: Id::new(),
+            script: None,
+        },
+    )
+    .await
+    .expect_err("an unknown skill is not found");
+    assert_eq!(
+        unknown.code(),
+        neha::error::ErrorCode::NotFound,
+        "a pending import does not block a skill read"
+    );
 }
 
 #[test]

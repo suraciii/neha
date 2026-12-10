@@ -209,7 +209,7 @@ async fn a_canvas_edit_saves_once_and_a_replay_writes_nothing() {
     let log = log(&space);
 
     let read_call = call("call-1", "canvas_read");
-    let read = crate::runs::canvas::answer(&log, 1, &read_call, &MemoryCall::CanvasRead)
+    let read = crate::runs::canvas::answer(&log, None, 1, &read_call, &MemoryCall::CanvasRead)
         .await
         .unwrap();
     let read_text = read.text.clone();
@@ -223,7 +223,7 @@ async fn a_canvas_edit_saves_once_and_a_replay_writes_nothing() {
     );
 
     let edit_call = call("call-2", "canvas_edit");
-    let answer = crate::runs::canvas::answer(&log, 2, &edit_call, &edit(0, None, "# Goals"))
+    let answer = crate::runs::canvas::answer(&log, None, 2, &edit_call, &edit(0, None, "# Goals"))
         .await
         .unwrap();
     let answer_json: Value = serde_json::from_str(&answer.text).unwrap();
@@ -244,7 +244,7 @@ async fn a_canvas_edit_saves_once_and_a_replay_writes_nothing() {
     // The recorded answer replays exactly, with no second save and no second
     // answer event.
     let seq = space.last_seq().await;
-    let replay = crate::runs::canvas::answer(&log, 2, &edit_call, &edit(0, None, "# Goals"))
+    let replay = crate::runs::canvas::answer(&log, None, 2, &edit_call, &edit(0, None, "# Goals"))
         .await
         .unwrap();
     assert_eq!(replay.text, answer.text);
@@ -258,6 +258,7 @@ async fn a_stale_canvas_edit_answers_the_current_revision() {
     let log = log(&space);
     crate::runs::canvas::answer(
         &log,
+        None,
         1,
         &call("call-1", "canvas_edit"),
         &edit(0, None, "one"),
@@ -267,6 +268,7 @@ async fn a_stale_canvas_edit_answers_the_current_revision() {
 
     let stale = crate::runs::canvas::answer(
         &log,
+        None,
         2,
         &call("call-2", "canvas_edit"),
         &edit(0, None, "two"),
@@ -283,6 +285,7 @@ async fn a_stale_canvas_edit_answers_the_current_revision() {
     // count and change nothing.
     let missing = crate::runs::canvas::answer(
         &log,
+        None,
         3,
         &call("call-3", "canvas_edit"),
         &edit(1, Some("absent"), "x"),
@@ -295,6 +298,7 @@ async fn a_stale_canvas_edit_answers_the_current_revision() {
 
     crate::runs::canvas::answer(
         &log,
+        None,
         4,
         &call("call-4", "canvas_edit"),
         &edit(1, None, "x x"),
@@ -303,6 +307,7 @@ async fn a_stale_canvas_edit_answers_the_current_revision() {
     .unwrap();
     let twice = crate::runs::canvas::answer(
         &log,
+        None,
         5,
         &call("call-5", "canvas_edit"),
         &edit(2, Some("x"), "y"),
@@ -314,10 +319,15 @@ async fn a_stale_canvas_edit_answers_the_current_revision() {
     assert_eq!(space.canvas().content, "x x");
 
     // An empty whole write clears the Canvas at a new revision.
-    let cleared =
-        crate::runs::canvas::answer(&log, 6, &call("call-6", "canvas_edit"), &edit(2, None, ""))
-            .await
-            .unwrap();
+    let cleared = crate::runs::canvas::answer(
+        &log,
+        None,
+        6,
+        &call("call-6", "canvas_edit"),
+        &edit(2, None, ""),
+    )
+    .await
+    .unwrap();
     let cleared: Value = serde_json::from_str(&cleared.text).unwrap();
     assert_eq!(cleared["revision"], 3);
     assert_eq!(space.canvas().content, "");
@@ -365,5 +375,85 @@ fn a_group_list_stays_bounded_with_full_canvases() {
     assert!(
         serde_json::to_vec(&listed).unwrap().len() < 64 * 1024,
         "sixteen listed Groups stay far below one frame"
+    );
+}
+
+#[tokio::test]
+async fn a_pending_legacy_import_refuses_a_canvas_edit_but_keeps_reads() {
+    let space = canvas_space().await;
+    let log = log(&space);
+    let context = space.space.context();
+    space.space.secrets.mark_legacy_import_pending();
+
+    // A read records nothing, so the freeze leaves it available.
+    crate::runs::canvas::answer(
+        &log,
+        Some(&context),
+        1,
+        &call("call-1", "canvas_read"),
+        &MemoryCall::CanvasRead,
+    )
+    .await
+    .expect("a Canvas read stays available while the import is pending");
+
+    let seq = space.last_seq().await;
+    let refused = crate::runs::canvas::answer(
+        &log,
+        Some(&context),
+        2,
+        &call("call-2", "canvas_edit"),
+        &edit(0, None, "# Goals"),
+    )
+    .await;
+    match refused {
+        Err(error) => assert!(
+            error
+                .to_string()
+                .contains("legacy secret import is pending"),
+            "the edit is refused by the write freeze: {error}"
+        ),
+        Ok(output) => panic!("the edit must be refused, got {}", output.text),
+    }
+    assert_eq!(
+        space.last_seq().await,
+        seq,
+        "a refused edit records nothing"
+    );
+    assert!(
+        space.space.state.read().unwrap().groups[&space.group]
+            .canvas
+            .is_none(),
+        "a refused edit leaves no Canvas"
+    );
+}
+
+#[tokio::test]
+async fn a_canvas_edit_is_refused_when_the_acting_member_left() {
+    let space = canvas_space().await;
+    let log = log(&space);
+    let context = inactive_member_context(&space.space);
+    let seq = space.last_seq().await;
+
+    let refused = crate::runs::canvas::answer(
+        &log,
+        Some(&context),
+        1,
+        &call("call-1", "canvas_edit"),
+        &edit(0, None, "# Goals"),
+    )
+    .await;
+    match refused {
+        Err(error) => assert!(
+            error
+                .to_string()
+                .contains("no longer a Member of this Space"),
+            "the edit is refused for the departed Member: {error}"
+        ),
+        Ok(output) => panic!("the edit must be refused, got {}", output.text),
+    }
+    assert_eq!(
+        space.last_seq().await,
+        seq,
+        "a refused edit records nothing"
     );
 }

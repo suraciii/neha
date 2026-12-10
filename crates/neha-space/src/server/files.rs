@@ -90,6 +90,10 @@ pub(super) async fn file_upload(
     let chat = chat
         .parse()
         .map_err(|_| ApiError::not_found("no such Conversation"))?;
+    // An upload writes a File, so a frozen Space or a Member who left refuses
+    // it before its bytes are prepared for the record.
+    let context = server.command_context();
+    commands::admit_write_gate(&context, account.id, true, true).await?;
     let Query(query) = query
         .map_err(|_| ApiError::invalid_argument("the upload needs a name and a media_type"))?;
     let bytes = match body {
@@ -503,6 +507,9 @@ pub(super) async fn bot_message(
 ) -> Result<Json<Value>, ApiError> {
     let (token, raw_token) = bot_bearer(&server, &headers).await?;
     refuse_subagent_write(&token)?;
+    // A Message is a write; the bearer already checked the acting Member.
+    let context = server.command_context();
+    commands::admit_write_gate(&context, token.acting, true, false).await?;
     let scrubber = bot_write_scrubber(&server, &token, &raw_token).await?;
     let text = scrub_bot_write_text(&scrubber, &request.text)?;
     let chat = request.chat.unwrap_or(token.chat);
@@ -579,6 +586,9 @@ pub(super) async fn bot_file_upload(
 ) -> Result<Json<Value>, ApiError> {
     let (token, _) = bot_bearer(&server, &headers).await?;
     refuse_subagent_write(&token)?;
+    // An upload is a write; the bearer already checked the acting Member.
+    let context = server.command_context();
+    commands::admit_write_gate(&context, token.acting, true, false).await?;
     let Query(query) = query
         .map_err(|_| ApiError::invalid_argument("the upload needs a name and a media_type"))?;
     let bytes = match body {
@@ -721,6 +731,9 @@ pub(super) async fn bot_page_create(
 ) -> Result<Json<Value>, ApiError> {
     let (token, raw_token) = bot_bearer(&server, &headers).await?;
     refuse_subagent_write(&token)?;
+    // Creating a Page is a write; the bearer already checked the acting Member.
+    let context = server.command_context();
+    commands::admit_write_gate(&context, token.acting, true, false).await?;
     let Query(query) =
         query.map_err(|_| ApiError::invalid_argument("a Page needs a command and a title"))?;
     let bytes = page_body(body)?;
@@ -763,6 +776,9 @@ pub(super) async fn bot_page_save(
 ) -> Result<Json<Value>, ApiError> {
     let (token, raw_token) = bot_bearer(&server, &headers).await?;
     refuse_subagent_write(&token)?;
+    // Saving a Page is a write; the bearer already checked the acting Member.
+    let context = server.command_context();
+    commands::admit_write_gate(&context, token.acting, true, false).await?;
     let page = page
         .parse()
         .map_err(|_| ApiError::not_found("no such Page"))?;

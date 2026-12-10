@@ -147,6 +147,11 @@ pub struct SpaceServer {
     pub(crate) ownership: Arc<dyn OwnershipGuard>,
     /// The command authority shared with the Run pumps.
     pub(crate) plane: Arc<CommandPlane>,
+    /// The pump handles a command context hands to a reset's wake guard.
+    ///
+    /// Built once from this server's handles: every field is shared, and a
+    /// command only needs it while it runs.
+    run_wake: std::sync::OnceLock<Arc<crate::runs::RunDeps>>,
     storage: Storage,
     pub(crate) model: Arc<ModelClient>,
     /// The sessions a command or a sign-out just ended, so a socket holding one
@@ -329,7 +334,11 @@ impl SpaceServer {
         &self,
         connection: Id,
     ) -> crate::commands::CommandContext<'_> {
-        self.plane.context(connection)
+        let mut context = self.plane.context(connection);
+        context.run_wake = Some(Arc::clone(
+            self.run_wake.get_or_init(|| Arc::new(self.run_deps())),
+        ));
+        context
     }
 
     /// Stops Runs for one delegated Account after the deployment froze it.

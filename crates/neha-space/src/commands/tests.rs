@@ -1,5 +1,6 @@
 //! Command tests, grouped by the command family they exercise.
 
+mod admission;
 mod canvas;
 mod mcp;
 mod memory;
