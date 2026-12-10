@@ -413,4 +413,35 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
+
+  /* Hosted Compute stays quiet beside the Computer card: the rate is a fact,
+   and the draining line is a soft notice, not an alarm. */
+
+  .computer__compute {
+    margin-top: -8px;
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    line-height: 1.5;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .computer__drain {
+    margin-top: -4px;
+    padding: 8px 10px;
+    border: 1px solid var(--line);
+    border-radius: var(--r-sm);
+    background: var(--sunken);
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.5;
+    text-wrap: pretty;
+  }
+
+  .computer__controls {
+    display: flex;
+  }
+
+  .computer__stop {
+    min-height: 36px;
+  }
 }

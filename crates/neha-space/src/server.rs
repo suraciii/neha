@@ -77,7 +77,8 @@ pub(crate) use guard::add_space_security_headers;
 use guard::lock_order_root;
 use guard::{guard, matched_route, trace_request};
 pub(crate) use models::{
-    DelegatedModels, DeploymentModelCatalog, DeploymentModelRuntime, DeploymentUsageDebit,
+    ComputeUsageDebit, DelegatedModels, DeploymentModelCatalog, DeploymentModelRuntime,
+    DeploymentUsageDebit,
 };
 #[cfg(any(test, feature = "test-support"))]
 use pairing::MAX_PAIRING_FIELD_BYTES;
@@ -1182,6 +1183,11 @@ pub mod test_support {
     /// Returns the runtime's Worker client.
     pub fn worker_runtime(server: &SpaceServer) -> Option<Arc<crate::workers::WorkerRuntime>> {
         server.worker_runtime.clone()
+    }
+
+    /// Returns the runtime's Hosted Compute meter.
+    pub fn compute_meter(server: &SpaceServer) -> Option<Arc<crate::compute_meter::ComputeMeter>> {
+        server.compute_meter().cloned()
     }
 
     /// Sets the connected-browser gauge for a passivation boundary test.

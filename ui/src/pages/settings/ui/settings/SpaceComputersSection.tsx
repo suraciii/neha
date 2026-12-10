@@ -1,5 +1,7 @@
 import { createEffect, createSignal, createUniqueId, For, Show } from "solid-js";
+import { computerComputeSupported } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
+import { formatHourlyRate } from "@/shared/lib/usage";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import type { AdminComputer, DesktopCapability, SettingsReadStatus } from "../../model/store";
 import type { createSpaceComputersSectionState } from "./sectionState";
@@ -190,6 +192,17 @@ export default function SpaceComputersSection(props: {
     return t("computer.state.awake");
   }
 
+  // The rate a Hosted Computer's running time is billed at. A paused deployment
+  // says so first; a Free rate says Free rather than `$0.00`.
+  function computeLabel(): string | null {
+    if (!computerComputeSupported(props.capability)) return null;
+    if (props.capability.compute_paused === true) return t("settings.computers.compute.paused");
+    const rate = props.capability.compute_rate_micro_usd_per_hour ?? 0;
+    return rate > 0
+      ? t("settings.computers.compute.rate", { rate: formatHourlyRate(rate) })
+      : t("settings.computers.compute.free");
+  }
+
   async function stopAdminComputer(computer: string) {
     if (props.busy) return;
     props.onNote(null);
@@ -205,6 +218,9 @@ export default function SpaceComputersSection(props: {
       aria-busy={props.status === "idle" || props.status === "loading" ? "true" : "false"}
     >
       <h2 class="settings-section__title">{t("settings.section.space-computers")}</h2>
+      <Show when={computeLabel()}>
+        <p class="settings-section__meta">{computeLabel()}</p>
+      </Show>
       <Show
         when={props.status === "idle" || props.status === "loading" || props.status === "error"}
       >

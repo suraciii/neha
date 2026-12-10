@@ -557,6 +557,18 @@ impl ComputerLink {
         }
     }
 
+    /// Returns how many requests this channel still owes an answer.
+    ///
+    /// A draining Worker waits for this count to reach zero before it stops,
+    /// so an Action that is already on the Computer still gets its result.
+    #[must_use]
+    pub fn pending_actions(&self) -> usize {
+        self.pending
+            .lock()
+            .map(|pending| pending.len())
+            .unwrap_or(0)
+    }
+
     /// Fails every pending request and refuses new ones.
     pub fn close(&self) {
         self.closed.store(true, Ordering::SeqCst);
@@ -877,6 +889,14 @@ impl ComputerLinks {
             .lock()
             .expect("computer links lock")
             .contains_key(&computer)
+    }
+
+    /// Returns how many requests the Computer's channel still owes.
+    ///
+    /// A Computer with no live channel has no request in flight.
+    #[must_use]
+    pub fn pending_actions(&self, computer: Id) -> usize {
+        self.link(computer).map_or(0, |link| link.pending_actions())
     }
 
     /// Returns the Computer's channel, when it is up.

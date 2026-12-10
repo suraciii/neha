@@ -1,7 +1,13 @@
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
-import { type Bot, type Computer, computerOffersScreen } from "@/shared/api";
+import {
+  type Bot,
+  type Computer,
+  computerComputeSupported,
+  computerOffersScreen,
+} from "@/shared/api";
 import { spacePageBridge } from "@/shared/desktop";
 import { permissionSummary, t } from "@/shared/i18n";
+import { computeAwakeSeconds, formatComputeDuration, formatHourlyRate } from "@/shared/lib/usage";
 import ActionMenu from "@/shared/ui/ActionMenu";
 import Icon from "@/shared/ui/Icon";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
@@ -80,9 +86,31 @@ export default function ComputersSection(
     armedComputerRevoke,
     setArmedComputerRevoke,
   } = props.state;
-  // The Computers the browser client lists here: every User has one built-in
-  // Space Computer, which has no control in this list.
-  const managed = createMemo(() => props.computers.filter((computer) => !computer.space));
+  // A worker-backed Space bills its Default Computer by running time, so the
+  // reader sees it first and can stop the charge. A Space that runs no worker
+  // keeps the Default Computer out of this list: there is nothing to control.
+  const computeSupported = () => computerComputeSupported(props.computersCapability);
+  const managed = createMemo(() => {
+    const others = props.computers.filter((computer) => !computer.space);
+    if (!computeSupported()) return others;
+    const spaceComputer = props.computers.find((computer) => computer.space);
+    return spaceComputer ? [spaceComputer, ...others] : others;
+  });
+  const displayName = (computer: Computer) =>
+    computer.space ? t("computer.space") : computer.name;
+  // The Default Computer is a worker-backed Hosted Computer even when it offers
+  // no Screen, so its row names the worker phase and the time it has been awake.
+  const stateWithRuntime = (computer: Computer): string => {
+    if (!computeSupported() || (!computer.space && !computerOffersScreen(computer))) {
+      return stateOf(computer);
+    }
+    if (computer.starting) return t("computer.state.starting");
+    if (computer.asleep) return t("computer.state.asleep");
+    const awake = t("computer.state.awake");
+    const seconds = computeAwakeSeconds(computer);
+    return seconds === null ? awake : `${awake} · ${formatComputeDuration(seconds)}`;
+  };
+  const computeRate = () => props.computersCapability.compute_rate_micro_usd_per_hour ?? 0;
   // The Bots that work on one Computer, and what each of them may write. A
   // Local Computer's access belongs to its Bots, so this is where the summary
   // lives; the Bot's own page is where it changes.
@@ -432,11 +460,23 @@ export default function ComputersSection(
                 >
                   <span class="row__text">
                     <Show when={renaming() !== computer.id}>
-                      <span class="row__name">{computer.name}</span>
+                      <span class="row__name">{displayName(computer)}</span>
                     </Show>
                     <span class="row__meta">
-                      {kindOf(computer)} · {sharingOf(computer)} · {stateOf(computer)}
+                      {kindOf(computer)} · {sharingOf(computer)} · {stateWithRuntime(computer)}
                     </span>
+                    <Show when={computer.space && computeRate() > 0}>
+                      <span class="row__meta">
+                        {t("settings.computers.compute.rate", {
+                          rate: formatHourlyRate(computeRate()),
+                        })}
+                      </span>
+                    </Show>
+                    <Show
+                      when={computer.space && props.computersCapability.compute_paused === true}
+                    >
+                      <span class="row__meta">{t("settings.computers.compute.paused")}</span>
+                    </Show>
                     <span class="row__meta mono">{computer.workspace}</span>
                     <Show when={computer.kind === "local"}>
                       <span class="row__meta">
@@ -456,6 +496,9 @@ export default function ComputersSection(
                       </span>
                     </Show>
                     <span class="chips">
+                      <Show when={computer.space}>
+                        <span class="chip">{t("computer.default")}</span>
+                      </Show>
                       <Show
                         when={botsOn(computer).length > 0}
                         fallback={<span class="chip">{t("settings.computers.bots.none")}</span>}
@@ -561,7 +604,9 @@ export default function ComputersSection(
                       disabled={props.busy || renaming() === computer.id}
                       onTrigger={(element) => menuTriggers.set(computer.id, element)}
                       items={[
-                        ...(computer.kind === "hosted" && computer.sharing === "exclusive"
+                        ...(computer.kind === "hosted" &&
+                        !computer.space &&
+                        computer.sharing === "exclusive"
                           ? [
                               {
                                 label: t("settings.computers.share"),

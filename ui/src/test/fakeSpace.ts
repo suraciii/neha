@@ -89,6 +89,9 @@ type DesktopCapability = {
   space_limit: number;
   space_used: number;
   always_on: boolean;
+  compute_supported?: boolean;
+  compute_rate_micro_usd_per_hour?: number;
+  compute_paused?: boolean;
 };
 
 type AdminComputer = {
@@ -1709,7 +1712,12 @@ export const space = {
     desktops: false,
     limit: 3,
     used: 0,
+    space_limit: 10,
+    space_used: 0,
     always_on: false,
+    compute_supported: false,
+    compute_rate_micro_usd_per_hour: 0,
+    compute_paused: false,
   } as DesktopCapability,
   // The clients signed in as the account, and the one the caller reads through.
   // The session commands answer from the list, and only that id reads current.
@@ -2037,6 +2045,9 @@ export const space = {
       space_limit: 10,
       space_used: 0,
       always_on: false,
+      compute_supported: false,
+      compute_rate_micro_usd_per_hour: 0,
+      compute_paused: false,
     };
     space.sessions = defaultSessions();
     space.sessionId = "s2";

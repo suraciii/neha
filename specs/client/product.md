@@ -80,7 +80,9 @@ An Operator opens `/admin` for Invitations, Accounts, Spaces, Models, and Credit
 
 The `/admin` Models view manages Deployment Providers, published Models, authoritative prices, the Deployment default Model, and the global hosted-Model pause switch. A custom Provider connection previews the endpoint's Models and offers a searchable selection; manual Model IDs remain as a fallback.
 
-The hosted Model editor edits specs, image and tool capabilities, and pricing on one screen. An unchanged price schedule is omitted, so hidden tier and reasoning rates survive a spec edit. The Credits view shows actual spend, total committed remaining balance, and per-Space credit grants, revocations, suspensions, and one-time initial credit policy.
+The hosted Model editor edits specs, image and tool capabilities, and pricing on one screen. An unchanged price schedule is omitted, so hidden tier and reasoning rates survive a spec edit. The Credits view shows actual spend split into Models and Computers, total committed remaining balance, and per-Space credit grants, revocations, suspensions, and one-time initial credit policy.
+
+A Hosted Compute card at the top of Credits sets the hourly rate and the pause switch, with the confirmation stating that a paused Computer stops within 60 seconds and keeps its Workspace.
 
 ## The desktop entry
 
@@ -708,6 +710,10 @@ The panel states the Chat's current work: its state, and the Run's step and tool
 
 The panel places the screen status beneath its header and the Computer's details below it. The panel reserves a preview frame for a Computer that offers a screen; choosing the preview frame opens the Screen, and the preview collapses while the Screen is open.
 
+The panel shows a worker-backed Hosted Computer's awake time and, when its rate is above zero, the effective rate. While that Computer is idle, the panel offers Stop.
+
+When the Space drains the Computer, the panel shows a quiet notice that it stops within 60 seconds and keeps its Files.
+
 ### The screen
 
 A Chat offers the Screen of its Bot's worker-backed Hosted Computer beside the Messages. The header opens and hides it.
@@ -995,15 +1001,15 @@ The dialog groups its sections under Personal and Space. Personal appears first.
 | Group | Section | What it holds | Who changes it |
 | --- | --- | --- | --- |
 | Personal | [Preferences](#preferences) | Language, Appearance, Sending, Approvals, and Run details | The signed-in User |
-| Personal | [Usage](#personal-usage) | Personal spend, cache savings, tokens, Runs, and Space monthly quota status | The signed-in User (read-only) |
+| Personal | [Usage](#personal-usage) | Personal and Hosted Compute spend, cache savings, tokens, Runs, and the merged Space limit status | The signed-in User (read-only) |
 | Personal | [Notifications](#notifications) | The whole-Space mute and this device's push setting | The signed-in User |
 | Personal | [Vault](#vault) | The signed-in User's Vault entries | The entry's owner |
-| Personal | [Personal Computers](#personal-computers) | The Computers the User added or created | Each Computer's owner |
+| Personal | [Personal Computers](#personal-computers) | The Computers the User added or created, and the Default Computer on a worker-backed Space | Each Computer's owner |
 | Personal | [Account](#account) | Identity and Account security, inline in SingleOrigin and linked to the root Account view in Subdomain | The signed-in User |
 | Space | [General](#general) | First Bot, Automation pause, and Personal Providers policy | The Space Owner or an Admin |
 | Space | [Models](#models) | Deployment hosted Models, Space Providers, the signed-in User's Personal Providers, pricing overrides, default Model, and Catalog | An Admin; a User changes their own Personal Providers |
-| Space | [Usage & Limits](#space-usage-and-limits) | Space spend, Deployment credit balance, and monthly Member quotas | Space Owner (all); Admin (Members) |
-| Space | [Space Computers](#space-computers) | Hosted Computer quotas and Space Hosted Computers | The Space Owner or an Admin |
+| Space | [Usage & Limits](#space-usage-and-limits) | Space spend split by Models and Computers, Deployment credit balance, monthly Member quotas, and Space Computers detail | Space Owner (all); Admin (Members) |
+| Space | [Space Computers](#space-computers) | Hosted Computer quotas, Space Hosted Computers, and the effective Hosted Compute rate | The Space Owner or an Admin |
 | Space | [Members](#members) | Users, roles, removal, and Operator Authenticator reset | The Space Owner; an Admin removes only a Member |
 | Space | [Invitations](#invitations) | Pending Space invitations in every Space | The Space Owner or an Admin |
 
@@ -1203,13 +1209,17 @@ The User changes their password there with the current password and a new one ty
 
 The Personal Usage section shows four summary metrics for the selected time range (`today`, `7d`, `month`, `30d`, `all`): total cost, cache savings, total tokens, and Run count.
 
-When the Space sets a monthly quota or Deployment credit balance, the section shows the User's current-month progress and next UTC reset time.
+The total cost carries a secondary line that splits Models and Computers. The section adds a Hosted Compute metric with runtime and session count when the Space runs Workers or holds compute history.
 
-It shows daily spend trends and breakdowns by Model, Bot, and call kind, separating Space-provided Models from Personal Models and noting any unpriced calls.
+When the Space sets a monthly Member limit or holds Deployment credit, the section shows the combined progress and the next UTC reset time. An `All | Models | Computers` filter narrows every metric, trend, and breakdown to one kind.
+
+Daily spend trends split Models and Computers, and the breakdowns cover Model, Bot, call kind, and Computer. The breakdowns separate Space-provided Models from Personal Models and note any unpriced calls.
+
+The Computer breakdown gives each Computer's runtime, sessions, and cost, including the Default Computer and a deleted Computer under its saved name.
 
 A total that covers only unpriced calls shows Unknown instead of `$0.00`. A total that mixes priced and unpriced calls shows the recorded amount with a plus suffix and keeps the unpriced call count.
 
-When a User's remaining monthly quota or the Space's remaining Deployment credit falls below 20 percent, the Chat header area displays one dismissible quiet banner.
+When the combined remaining balance falls below 20 percent, the Chat header area displays one dismissible quiet banner.
 
 ### General
 
@@ -1219,7 +1229,13 @@ The Space Owner or an Admin sets First Bot, toggles Personal Providers for Membe
 
 ### Space Usage and Limits
 
-Only the Space Owner and Admins read Space Usage and Limits. It shows Space-provided spend (Deployment hosted and Space Providers), Deployment credit balance when present, and unpriced Space Model warnings.
+Only the Space Owner and Admins read Space Usage and Limits. It splits Space spend into Deployment Models, Space Models, and Hosted Computers, shows the Deployment credit balance when present, and warns about unpriced Space Models.
+
+The Deployment credit card shows granted, spent, and remaining, with the spent amount split into Models and Computers. The Member table gives each Member a Models amount, a Computers amount with runtime, and a Total against the monthly limit; Personal Provider usage never appears.
+
+[Billing](../billing/product.md#one-wallet) owns the monthly limit and the credit balance these figures report.
+
+A Space Computers table lists each Hosted Computer with its name, Default mark, owner, runtime, and cost. It holds no Chat, File, or conversation content.
 
 The spend figure follows the same Unknown and plus-suffix rule as Personal Usage, and a Member row keeps its unpriced call count.
 
@@ -1347,11 +1363,15 @@ A User who is neither the Space Owner nor an Admin sees no Invitations section. 
 
 ## Personal Computers
 
-Settings → Personal → Computers lists the Computers the User added or created: Local Computers and Hosted Computers. It does not list the Default Computer and offers no control for it: every User has one, Bots run on it by default, and it needs no setup. [Computer](../computer/product.md) owns what a Computer is.
+Settings → Personal → Computers lists the Computers the User added or created: Local Computers and Hosted Computers. On a Space that runs worker-backed Hosted Computers, the list starts with the Default Computer under a Default mark, and its row offers Wake and Stop alone with no rename, delete, reset, or sharing control.
+
+Every other Space shows no Default Computer row, and [Computer](../computer/product.md) owns what a Computer is.
 
 Each listed Computer shows its name, kind, sharing, and status. A Computer also says what a Bot's shell runs as on it, and one that has not answered the Space yet says it waits.
 
 The client shows a worker-backed Hosted Computer as Asleep, Setting up, or Awake; a Computer without a Screen shows Online or Offline. A live Screen also offers Take control and I'm done. [Computer](../computer/product.md#worker-backed-hosted-computers) owns what a worker-backed Hosted Computer is.
+
+A worker-backed Hosted Computer also shows its awake time, its rate when above zero, and, while draining, that it stops soon and keeps its Files.
 
 On a Space that runs worker-backed Hosted Computers, a User creates one there, naming it and choosing its sharing. The form shows the User's usage against the per-User Hosted Computer quota. It stops when either quota is full and names whether the User's or the Space's limit was reached.
 
@@ -1359,7 +1379,7 @@ A Member reads that quota hint and receives no quota control. A Space that runs 
 
 Pairing shows a CommandSnippet for `neha computer pair --space <origin>`, with `<origin>` replaced by the current Space origin. The User runs it on the Computer to add and enters the printed code.
 
-A Hosted Computer's owner renames it in its row: Rename turns the name into an input, and Save sends the new name. Each worker-backed Hosted Computer row offers Wake while it is asleep and Stop while it is starting or awake, unless the Space keeps them awake.
+A Hosted Computer's owner renames it in its row: Rename turns the name into an input, and Save sends the new name. Each worker-backed Hosted Computer row offers Wake while it is asleep and Stop while it is starting or awake, unless the Space keeps them awake, and the Default Computer row offers Wake and Stop alone.
 
 Each Bot on a worker-backed Hosted Computer is a chip; choosing it opens that Bot's Chat and Screen. A Hosted Computer the User created with no Bot offers Delete, which asks for confirmation; on a worker-backed one this removes its Worker and its Workspace. The owner makes an exclusive Computer shared there.
 
@@ -1379,7 +1399,7 @@ A Bot moves on its own details panel, between the Computers its owner owns.
 
 ## Space Computers
 
-Only the Space Owner and Admins read Settings → Space → Computers. It shows the Space's per-User and per-Space Hosted Computer quotas and lets those roles change them.
+Only the Space Owner and Admins read Settings → Space → Computers. It shows the Space's per-User and per-Space Hosted Computer quotas and lets those roles change them. Its header states the effective Hosted Compute rate, as an hourly amount or Free (`$0/hr`).
 
 It also shows a read-only Hosted Computers list: each Hosted Computer, its owner, whether it is a Default Computer, its state, and its Bots. Only this section reads that inventory; Personal Computers never does.
 
@@ -1410,6 +1430,11 @@ Code, commands, and serialized values stay in English in both locales. The Chine
 | Passkey | 通行密钥 |
 | Vault | 凭证库 |
 | Computer | 计算机 |
+| Hosted Compute | 托管算力 |
+| Compute usage | 算力用量 |
+| Runtime | 运行时长 |
+| Hourly rate | 小时单价 |
+| Free (`$0/hr`) | 免费（`$0/小时`） |
 | Automation | 自动化 |
 | Group | 群组 |
 | Chat | 聊天 |

@@ -214,6 +214,9 @@ pub struct CommandPlane {
     /// The command-plane locks, in the one global order.
     pub(crate) locks: Arc<Locks>,
     pub(crate) worker_runtime: Option<Arc<WorkerRuntime>>,
+    /// Bills worker-backed Hosted Computer sessions; absent when the Space runs
+    /// no Workers (Local, or a deployment with Hosted Computers disabled).
+    pub(crate) compute_meter: Option<Arc<crate::compute_meter::ComputeMeter>>,
     pub(crate) mcp_tools: McpToolsCache,
     pub(crate) runs: Arc<RunQueue>,
     pub(crate) expiry: Expiry,
@@ -306,6 +309,7 @@ impl CommandPlane {
             management_held: false,
             hosted: self.hosted_backend(),
             worker: self.worker_runtime.as_deref(),
+            compute_meter: self.compute_meter.as_ref(),
             mcp_tools: &self.mcp_tools,
             runs: &self.runs,
             run_wake: None,

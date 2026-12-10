@@ -8,17 +8,36 @@
 
 use neha::id::Id;
 use neha::usage::Usage;
-use sqlx::Row;
+use sqlx::{ColumnIndex, Decode, Row, Type};
 
 use crate::hosting::store::{
-    HostDeploymentConfig, HostDeploymentUsageRow, HostModelRecord, HostProviderRecord,
-    HostSpaceCreditGrant, HostSpaceCreditRecord,
+    HostComputeUsageRow, HostDeploymentConfig, HostDeploymentUsageRow, HostModelRecord,
+    HostProviderRecord, HostSpaceCreditGrant, HostSpaceCreditRecord,
 };
 
 use super::HostError;
 
 pub(crate) fn parse_id_col(raw: String) -> Result<Id, sqlx::Error> {
     raw.parse().map_err(|_| sqlx::Error::RowNotFound)
+}
+
+/// Reads one integer column from either backend row.
+///
+/// SQLite stores every integer as `INTEGER` while the PostgreSQL Host ledger
+/// declares its counters `INTEGER`, so one shared decoder must accept both
+/// `INT4` and `INT8`. The `i64` read covers SQLite and PostgreSQL `BIGINT`;
+/// the `i32` fallback covers PostgreSQL `INTEGER`.
+fn integer_column<'r, R>(row: &'r R, column: &'r str) -> Result<i64, sqlx::Error>
+where
+    R: Row,
+    &'r str: ColumnIndex<R>,
+    i64: Decode<'r, R::Database> + Type<R::Database>,
+    i32: Decode<'r, R::Database> + Type<R::Database>,
+{
+    match row.try_get::<i64, _>(column) {
+        Ok(value) => Ok(value),
+        Err(_) => row.try_get::<i32, _>(column).map(i64::from),
+    }
 }
 
 /// Validates one credit grant/revoke amount and returns it in database range.
@@ -95,6 +114,10 @@ macro_rules! impl_billing_rows {
                         .unwrap_or(0),
                     spent_micro_usd: u64::try_from(row.try_get::<i64, _>("spent_micro_usd")?)
                         .unwrap_or(0),
+                    compute_spent_micro_usd: u64::try_from(
+                        row.try_get::<i64, _>("compute_spent_micro_usd")?,
+                    )
+                    .unwrap_or(0),
                     suspended: row.try_get::<i64, _>("suspended")? != 0,
                     updated_at: row.try_get("updated_at")?,
                 })
@@ -146,6 +169,31 @@ macro_rules! impl_billing_rows {
                 })
             }
 
+            pub(crate) fn compute_usage_from_row(
+                row: &$row,
+            ) -> Result<HostComputeUsageRow, sqlx::Error> {
+                Ok(HostComputeUsageRow {
+                    id: parse_id_col(row.try_get("id")?)?,
+                    idempotency_key: row.try_get("idempotency_key")?,
+                    space_id: parse_id_col(row.try_get("space_id")?)?,
+                    computer_id: parse_id_col(row.try_get("computer_id")?)?,
+                    session_id: row.try_get("session_id")?,
+                    slice_index: u64::try_from(integer_column(row, "slice_index")?).unwrap_or(0),
+                    duration_seconds: u64::try_from(integer_column(row, "duration_seconds")?)
+                        .unwrap_or(0),
+                    rate_micro_usd_per_hour: u64::try_from(integer_column(
+                        row,
+                        "rate_micro_usd_per_hour",
+                    )?)
+                    .unwrap_or(0),
+                    cost_micro_usd: u64::try_from(integer_column(row, "cost_micro_usd")?)
+                        .unwrap_or(0),
+                    created_at: row.try_get("created_at")?,
+                    month_key: row.try_get("month_key")?,
+                    day_key: row.try_get("day_key")?,
+                })
+            }
+
             pub(crate) fn deployment_config_from_row(
                 row: &$row,
             ) -> Result<HostDeploymentConfig, HostError> {
@@ -159,6 +207,11 @@ macro_rules! impl_billing_rows {
                 let default_space_quota: Option<i64> = row.try_get("default_space_quota")?;
                 Ok(HostDeploymentConfig {
                     managed_models_paused: row.try_get::<i64, _>("managed_models_paused")? != 0,
+                    hosted_compute_rate_micro_usd_per_hour: u64::try_from(
+                        row.try_get::<i64, _>("hosted_compute_rate_micro_usd_per_hour")?,
+                    )
+                    .unwrap_or(0),
+                    hosted_compute_paused: row.try_get::<i64, _>("hosted_compute_paused")? != 0,
                     default_initial_credit_micro_usd: u64::try_from(
                         row.try_get::<i64, _>("default_initial_credit_micro_usd")?,
                     )

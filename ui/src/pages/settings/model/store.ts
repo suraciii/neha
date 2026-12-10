@@ -5,6 +5,7 @@ import type {
   ApprovalMode,
   CatalogStatus,
   CatalogVendor,
+  ComputerCapability,
   DeploymentConfig,
   InFlightMode,
   QuotaStatusResult,
@@ -18,16 +19,10 @@ import type {
   User,
   VaultEntry,
 } from "@/shared/api";
+import type { UsageKind } from "@/shared/lib/usage";
 
 /** Whether this Space runs managed Desktops, and how many it allows. */
-export interface DesktopCapability {
-  desktops: boolean;
-  limit: number;
-  used: number;
-  space_limit: number;
-  space_used: number;
-  always_on: boolean;
-}
+export type DesktopCapability = ComputerCapability;
 
 /** One Hosted Computer as the Space Owner or an Admin sees it. */
 export interface AdminComputer {
@@ -76,6 +71,8 @@ export interface SettingsState {
   lastProviderDefault: string | null;
   // Usage & quota reads owned by the Settings dialog.
   usagePeriod: UsagePeriod;
+  // Which usage families the personal Usage read aggregates.
+  myUsageKind: UsageKind;
   myUsage: UsageSummaryResult | null;
   myUsageStatus: SettingsReadStatus;
   spaceUsagePeriod: UsagePeriod;
@@ -134,6 +131,7 @@ export function emptySettingsState(): SettingsState {
     defaultThinking: null,
     lastProviderDefault: null,
     usagePeriod: "month",
+    myUsageKind: "all",
     myUsage: null,
     myUsageStatus: "idle",
     spaceUsagePeriod: "month",
@@ -153,6 +151,9 @@ export function emptySettingsState(): SettingsState {
       space_limit: 0,
       space_used: 0,
       always_on: false,
+      compute_supported: false,
+      compute_rate_micro_usd_per_hour: 0,
+      compute_paused: false,
     },
     adminComputers: [],
     computersStatus: "idle",

@@ -33,8 +33,10 @@ import type {
   VaultEntry,
   VaultUpdate,
 } from "@/shared/api";
+import { computerComputeSupported } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
 import { holdFocusIn } from "@/shared/lib/focusTrap";
+import type { UsageKind } from "@/shared/lib/usage";
 import Icon, { type IconName } from "@/shared/ui/Icon";
 import type { CustomProviderInput } from "@/shared/ui/ProviderConnectForm";
 import type { SettingsSection } from "../model/settings";
@@ -138,6 +140,8 @@ export interface SettingsDialogState {
   lastProviderDefault?: string | null;
   /** Usage and quota slices. */
   usagePeriod?: UsagePeriod;
+  /** From SettingsState.myUsageKind. */
+  myUsageKind?: UsageKind;
   myUsage?: UsageSummaryResult | null;
   myUsageStatus?: SettingsReadStatus;
   spaceUsagePeriod?: UsagePeriod;
@@ -313,7 +317,7 @@ export interface SettingsDialogActions {
   onStandingWorkPaused?: (value: boolean) => Promise<boolean>;
   /** From createSettings().setAllowPersonalProviders. */
   onAllowPersonalProviders?: (value: boolean) => Promise<boolean>;
-  onRefreshMyUsage?: (period?: UsagePeriod) => Promise<void>;
+  onRefreshMyUsage?: (period?: UsagePeriod, kind?: UsageKind) => Promise<void>;
   onRefreshSpaceUsage?: (period?: UsagePeriod) => Promise<void>;
   onRefreshSpaceQuota?: () => Promise<void>;
   onSetSpaceQuotaDefault?: (limitMicroUsd: number | null) => Promise<boolean>;
@@ -629,10 +633,15 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                 <UsageSection
                   shown={shown() === "usage"}
                   period={props.state.usagePeriod ?? "month"}
+                  kind={props.state.myUsageKind ?? "all"}
                   summary={props.state.myUsage ?? null}
                   status={props.state.myUsageStatus ?? "idle"}
+                  computeSupported={computerComputeSupported(props.state.computersCapability)}
                   onPeriod={async (period) => {
                     await props.actions.onRefreshMyUsage?.(period);
+                  }}
+                  onKind={async (kind) => {
+                    await props.actions.onRefreshMyUsage?.(props.state.usagePeriod, kind);
                   }}
                   onRefresh={async () => {
                     await props.actions.onRefreshMyUsage?.();
@@ -689,6 +698,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                   summaryStatus={props.state.spaceUsageStatus ?? "idle"}
                   quota={props.state.spaceQuota ?? null}
                   quotaStatus={props.state.spaceQuotaStatus ?? "idle"}
+                  computeSupported={computerComputeSupported(props.state.computersCapability)}
                   busy={props.state.busy}
                   onPeriod={async (period) => {
                     await props.actions.onRefreshSpaceUsage?.(period);

@@ -47,16 +47,18 @@ function menuButton(text: string) {
 describe("App computer management", () => {
   useView();
 
-  it("explains the Space Computer when the list holds none of the User's own", async () => {
+  it("shows the Space Computer when the list holds none of the User's own", async () => {
     space.computers = [space.hostedComputer];
     space.bot.computer = "p5";
     space.otherBot.computer = "p5";
     space.computersCapability.desktops = true;
     const view = await openSettings("Personal Computers", "computers");
 
-    expect(view.container.querySelector(".side-empty__title")?.textContent).toBe(
-      "No Computer added yet",
-    );
+    const rows = view.container.querySelectorAll(".computer-rows .row");
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.querySelector(".row__name")?.textContent).toBe("Default Computer");
+    expect(rows[0]?.textContent).toContain("Default");
+    expect(rows[0]?.textContent).toContain("Awake");
     expect(view.container.textContent).toContain(
       "Bots run on your Default Computer unless you choose another.",
     );

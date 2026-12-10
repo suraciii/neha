@@ -2791,6 +2791,22 @@ fn a_user_creates_and_shares_a_hosted_computer() {
         "{listed}"
     );
 
+    // A Space that refuses a command is its own answer: the CLI exits 2 so a
+    // script can tell it from a failure of the command itself.
+    let refused = cli(&home, &credential, &["computer", "wake", &computer]);
+    assert_eq!(
+        refused.status.code(),
+        Some(2),
+        "a refused wake exits 2:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&refused.stdout),
+        String::from_utf8_lossy(&refused.stderr),
+    );
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("does not run managed Desktops"),
+        "stderr: {}",
+        String::from_utf8_lossy(&refused.stderr)
+    );
+
     let explicit = run(
         &home,
         &credential,
@@ -2964,6 +2980,52 @@ async fn a_bot_created_with_computer_hosted_works_in_the_space() {
     );
 
     provider_task.abort();
+    drop(server);
+}
+
+#[test]
+fn usage_reports_take_a_kind_and_carry_the_compute_fields() {
+    let directory = tempfile::tempdir().unwrap();
+    let home = directory.path().join("home");
+    let credential = directory.path().join("session").join("credential.json");
+    let (server, _url, invite) = serve(&home);
+    let invite = invite.expect("a fresh Space prints an invitation");
+    run(&home, &credential, &["join", &invite, "--name", "Ada"]);
+
+    let personal = run(
+        &home,
+        &credential,
+        &["usage", "me", "--kind", "compute", "--json"],
+    );
+    let personal: serde_json::Value = serde_json::from_str(&personal).expect("usage JSON");
+    assert!(
+        personal.get("compute_cost_micro_usd").is_some(),
+        "the answer names Hosted Compute cost: {personal}"
+    );
+    assert!(
+        personal.get("compute_rate_micro_usd_per_hour").is_some(),
+        "the answer names the effective rate: {personal}"
+    );
+
+    let compute = run(&home, &credential, &["usage", "me", "--kind", "compute"]);
+    assert!(compute.contains("Hosted Compute: 0s"), "{compute}");
+    assert!(!compute.contains("Tokens:"), "{compute}");
+
+    let models = run(&home, &credential, &["usage", "me", "--kind", "model"]);
+    assert!(models.contains("Tokens:"), "{models}");
+    assert!(!models.contains("Hosted Compute:"), "{models}");
+
+    let space = run(
+        &home,
+        &credential,
+        &["usage", "space", "--kind", "compute", "--json"],
+    );
+    let space: serde_json::Value = serde_json::from_str(&space).expect("Space usage JSON");
+    assert!(
+        space.get("compute_sessions").is_some(),
+        "the Space answer names Hosted Compute sessions: {space}"
+    );
+
     drop(server);
 }
 

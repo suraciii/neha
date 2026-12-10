@@ -30,6 +30,7 @@ use crate::projection::{
 use crate::schema;
 use crate::state::{MessageView, State, WakeupState};
 
+use super::decode_sqlite_compute_usage_row;
 #[cfg(feature = "test-support")]
 use super::legacy_marker_fails_for_test;
 use super::preload::{
@@ -174,6 +175,14 @@ enum WriteRequest {
         reply: oneshot::Sender<Result<Option<CommandRecord>, StoreError>>,
     },
     MarkDeploymentUsageSynced {
+        id: Id,
+        reply: oneshot::Sender<Result<(), StoreError>>,
+    },
+    RecordComputeUsage {
+        row: Box<crate::billing::ComputeUsageRecordRow>,
+        reply: oneshot::Sender<Result<(), StoreError>>,
+    },
+    MarkComputeUsageSynced {
         id: Id,
         reply: oneshot::Sender<Result<(), StoreError>>,
     },
@@ -1989,6 +1998,12 @@ fn spawn_writer(
                 }
                 WriteRequest::MarkDeploymentUsageSynced { id, reply } => {
                     let _ = reply.send(sqlite_mark_deployment_synced(&mut connection, id).await);
+                }
+                WriteRequest::RecordComputeUsage { row, reply } => {
+                    let _ = reply.send(sqlite_record_compute_usage(&mut connection, *row).await);
+                }
+                WriteRequest::MarkComputeUsageSynced { id, reply } => {
+                    let _ = reply.send(sqlite_mark_compute_synced(&mut connection, id).await);
                 }
                 WriteRequest::Shutdown { reply } => {
                     let _ = reply.send(());
@@ -5523,10 +5538,16 @@ impl SqliteStore {
         month_key: String,
     ) -> Result<u64, StoreError> {
         let total: i64 = sqlx::query_scalar(
-            "SELECT COALESCE(SUM(cost_micro_usd), 0) FROM usage_records \
-             WHERE month_key = ? AND acting_user_id = ? AND provider_scope IN ('space', 'deployment')",
+            "SELECT \
+                 COALESCE((SELECT SUM(cost_micro_usd) FROM usage_records \
+                     WHERE month_key = ? AND acting_user_id = ? \
+                     AND provider_scope IN ('space', 'deployment')), 0) \
+               + COALESCE((SELECT SUM(cost_micro_usd) FROM compute_usage_records \
+                     WHERE month_key = ? AND owner_user_id = ?), 0)",
         )
-        .bind(month_key)
+        .bind(&month_key)
+        .bind(user.to_string())
+        .bind(&month_key)
         .bind(user.to_string())
         .fetch_one(&self.reader)
         .await?;
@@ -5537,16 +5558,16 @@ impl SqliteStore {
         &self,
         month_key: String,
     ) -> Result<HashMap<Id, u64>, StoreError> {
+        let mut totals: HashMap<Id, u64> = HashMap::new();
         let rows = sqlx::query(
             "SELECT acting_user_id, COALESCE(SUM(cost_micro_usd), 0) AS total \
              FROM usage_records \
              WHERE month_key = ? AND provider_scope IN ('space', 'deployment') \
              GROUP BY acting_user_id",
         )
-        .bind(month_key)
+        .bind(&month_key)
         .fetch_all(&self.reader)
         .await?;
-        let mut totals = HashMap::new();
         for row in rows {
             let user_text: String = row.try_get("acting_user_id")?;
             let user = user_text
@@ -5554,6 +5575,23 @@ impl SqliteStore {
                 .map_err(|_| corrupt("usage acting_user_id"))?;
             let total: i64 = row.try_get("total")?;
             totals.insert(user, u64::try_from(total.max(0)).unwrap_or(0));
+        }
+        let compute_rows = sqlx::query(
+            "SELECT owner_user_id, COALESCE(SUM(cost_micro_usd), 0) AS total \
+             FROM compute_usage_records WHERE month_key = ? GROUP BY owner_user_id",
+        )
+        .bind(&month_key)
+        .fetch_all(&self.reader)
+        .await?;
+        for row in compute_rows {
+            let user_text: String = row.try_get("owner_user_id")?;
+            let user = user_text
+                .parse::<Id>()
+                .map_err(|_| corrupt("compute usage owner_user_id"))?;
+            let total: i64 = row.try_get("total")?;
+            let total = u64::try_from(total.max(0)).unwrap_or(0);
+            let entry = totals.entry(user).or_default();
+            *entry = entry.saturating_add(total);
         }
         Ok(totals)
     }
@@ -5791,9 +5829,13 @@ impl SqliteStore {
 
     async fn unsynced_deployment_spend_micro_usd_inner(&self) -> Result<u64, StoreError> {
         let total: i64 = sqlx::query_scalar(
-            "SELECT COALESCE(SUM(cost_micro_usd), 0) \
-             FROM usage_records INDEXED BY usage_records_unsynced_deployment \
-             WHERE provider_scope = 'deployment' AND deployment_synced = 0",
+            "SELECT \
+                 COALESCE((SELECT SUM(cost_micro_usd) \
+                     FROM usage_records INDEXED BY usage_records_unsynced_deployment \
+                     WHERE provider_scope = 'deployment' AND deployment_synced = 0), 0) \
+               + COALESCE((SELECT SUM(cost_micro_usd) \
+                     FROM compute_usage_records INDEXED BY compute_usage_unsynced_deployment \
+                     WHERE billing_scope = 'deployment' AND deployment_synced = 0), 0)",
         )
         .fetch_one(&self.reader)
         .await?;
@@ -5807,6 +5849,91 @@ impl SqliteStore {
             .await
             .map_err(|_| StoreError::WriterGone)?;
         answer.await.map_err(|_| StoreError::WriterGone)?
+    }
+
+    async fn record_compute_usage_inner(
+        &self,
+        row: crate::billing::ComputeUsageRecordRow,
+    ) -> Result<(), StoreError> {
+        let (reply, answer) = oneshot::channel();
+        self.writer
+            .send(WriteRequest::RecordComputeUsage {
+                row: Box::new(row),
+                reply,
+            })
+            .await
+            .map_err(|_| StoreError::WriterGone)?;
+        answer.await.map_err(|_| StoreError::WriterGone)?
+    }
+
+    async fn compute_usage_records_inner(
+        &self,
+        since: Option<i64>,
+        owner: Option<Id>,
+    ) -> Result<Vec<crate::billing::ComputeUsageRecordRow>, StoreError> {
+        let mut sql = String::from(
+            "SELECT id, idempotency_key, created_at, month_key, day_key, owner_user_id, \
+             computer_id, computer_name, is_default, session_id, slice_index, \
+             duration_seconds, billing_scope, rate_micro_usd_per_hour, cost_micro_usd, \
+             deployment_synced FROM compute_usage_records WHERE 1 = 1",
+        );
+        if since.is_some() {
+            sql.push_str(" AND created_at >= ?");
+        }
+        if owner.is_some() {
+            sql.push_str(" AND owner_user_id = ?");
+        }
+        sql.push_str(" ORDER BY created_at ASC, id ASC");
+        let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
+        if let Some(since) = since {
+            query = query.bind(since);
+        }
+        if let Some(owner) = owner {
+            query = query.bind(owner.to_string());
+        }
+        let rows = query.fetch_all(&self.reader).await?;
+        rows.into_iter()
+            .map(|row| decode_sqlite_compute_usage_row(&row))
+            .collect()
+    }
+
+    async fn unsynced_compute_usage_inner(
+        &self,
+    ) -> Result<Vec<crate::billing::ComputeUsageRecordRow>, StoreError> {
+        let rows = sqlx::query(
+            "SELECT id, idempotency_key, created_at, month_key, day_key, owner_user_id, \
+             computer_id, computer_name, is_default, session_id, slice_index, \
+             duration_seconds, billing_scope, rate_micro_usd_per_hour, cost_micro_usd, \
+             deployment_synced FROM compute_usage_records \
+             INDEXED BY compute_usage_unsynced_deployment \
+             WHERE billing_scope = 'deployment' AND deployment_synced = 0 \
+             ORDER BY created_at ASC",
+        )
+        .fetch_all(&self.reader)
+        .await?;
+        rows.into_iter()
+            .map(|row| decode_sqlite_compute_usage_row(&row))
+            .collect()
+    }
+
+    async fn mark_compute_usage_synced_inner(&self, id: Id) -> Result<(), StoreError> {
+        let (reply, answer) = oneshot::channel();
+        self.writer
+            .send(WriteRequest::MarkComputeUsageSynced { id, reply })
+            .await
+            .map_err(|_| StoreError::WriterGone)?;
+        answer.await.map_err(|_| StoreError::WriterGone)?
+    }
+
+    async fn unsynced_compute_spend_micro_usd_inner(&self) -> Result<u64, StoreError> {
+        let total: i64 = sqlx::query_scalar(
+            "SELECT COALESCE(SUM(cost_micro_usd), 0) FROM compute_usage_records \
+             INDEXED BY compute_usage_unsynced_deployment \
+             WHERE billing_scope = 'deployment' AND deployment_synced = 0",
+        )
+        .fetch_one(&self.reader)
+        .await?;
+        Ok(u64::try_from(total.max(0)).unwrap_or(0))
     }
 }
 
@@ -5848,6 +5975,44 @@ async fn sqlite_record_usage(
     .bind(i64::try_from(row.cost_micro_usd).unwrap_or(i64::MAX))
     .bind(i64::try_from(row.cache_savings_micro_usd).unwrap_or(i64::MAX))
     .bind(row.pricing_status.as_str())
+    .bind(i64::from(row.deployment_synced))
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+async fn sqlite_record_compute_usage(
+    connection: &mut SqliteConnection,
+    row: crate::billing::ComputeUsageRecordRow,
+) -> Result<(), StoreError> {
+    let mut tx = connection
+        .begin_with(sqlx::AssertSqlSafe("BEGIN IMMEDIATE"))
+        .await?;
+    sqlx::query(
+        "INSERT INTO compute_usage_records (\
+         id, idempotency_key, created_at, month_key, day_key, owner_user_id, \
+         computer_id, computer_name, is_default, session_id, slice_index, \
+         duration_seconds, billing_scope, rate_micro_usd_per_hour, cost_micro_usd, \
+         deployment_synced\
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
+         ON CONFLICT(idempotency_key) DO NOTHING",
+    )
+    .bind(row.id.to_string())
+    .bind(&row.idempotency_key)
+    .bind(row.created_at)
+    .bind(&row.month_key)
+    .bind(&row.day_key)
+    .bind(row.owner_user_id.to_string())
+    .bind(row.computer_id.to_string())
+    .bind(&row.computer_name)
+    .bind(i64::from(row.is_default))
+    .bind(&row.session_id)
+    .bind(i64::try_from(row.slice_index).unwrap_or(i64::MAX))
+    .bind(i64::try_from(row.duration_seconds).unwrap_or(i64::MAX))
+    .bind(row.billing_scope.as_str())
+    .bind(i64::try_from(row.rate_micro_usd_per_hour).unwrap_or(i64::MAX))
+    .bind(i64::try_from(row.cost_micro_usd).unwrap_or(i64::MAX))
     .bind(i64::from(row.deployment_synced))
     .execute(&mut *tx)
     .await?;
@@ -6110,6 +6275,21 @@ async fn sqlite_mark_deployment_synced(
     Ok(())
 }
 
+async fn sqlite_mark_compute_synced(
+    connection: &mut SqliteConnection,
+    id: Id,
+) -> Result<(), StoreError> {
+    let mut tx = connection
+        .begin_with(sqlx::AssertSqlSafe("BEGIN IMMEDIATE"))
+        .await?;
+    sqlx::query("UPDATE compute_usage_records SET deployment_synced = 1 WHERE id = ?")
+        .bind(id.to_string())
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
 impl RecordBackend for SqliteStore {
     fn reader(&self) -> Arc<dyn ReadBackend> {
         Arc::new(SqliteReader {
@@ -6359,6 +6539,30 @@ impl RecordBackend for SqliteStore {
     }
     fn mark_deployment_usage_synced(&self, id: Id) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(self.mark_deployment_usage_synced_inner(id))
+    }
+    fn record_compute_usage(
+        &self,
+        row: crate::billing::ComputeUsageRecordRow,
+    ) -> BoxFuture<'_, Result<(), StoreError>> {
+        Box::pin(self.record_compute_usage_inner(row))
+    }
+    fn compute_usage_records(
+        &self,
+        since: Option<i64>,
+        owner: Option<Id>,
+    ) -> BoxFuture<'_, Result<Vec<crate::billing::ComputeUsageRecordRow>, StoreError>> {
+        Box::pin(self.compute_usage_records_inner(since, owner))
+    }
+    fn unsynced_compute_usage(
+        &self,
+    ) -> BoxFuture<'_, Result<Vec<crate::billing::ComputeUsageRecordRow>, StoreError>> {
+        Box::pin(self.unsynced_compute_usage_inner())
+    }
+    fn mark_compute_usage_synced(&self, id: Id) -> BoxFuture<'_, Result<(), StoreError>> {
+        Box::pin(self.mark_compute_usage_synced_inner(id))
+    }
+    fn unsynced_compute_spend_micro_usd(&self) -> BoxFuture<'_, Result<u64, StoreError>> {
+        Box::pin(self.unsynced_compute_spend_micro_usd_inner())
     }
     fn claim_command(
         &self,

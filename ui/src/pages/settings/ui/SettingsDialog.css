@@ -1003,6 +1003,12 @@
     background: var(--raised);
   }
 
+  /* Hosted Compute is one more fact, not a fifth column: it takes a full row
+     so the four spend counters keep their reading rhythm. */
+  .usage-kpi--wide {
+    grid-column: 1 / -1;
+  }
+
   .usage-kpi__label {
     font-size: var(--text-sm);
     color: var(--ink-3);
@@ -1141,6 +1147,11 @@
     background: var(--line-strong);
   }
 
+  .usage-swatch--compute,
+  .usage-chart__seg--compute {
+    background: var(--accent-2);
+  }
+
   .usage-chart {
     display: grid;
     gap: 6px;
@@ -1207,6 +1218,14 @@
     text-align: right;
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
+  }
+
+  /* A second quiet line inside a numeric cell (a runtime under its cost). */
+  .usage-cell__sub {
+    display: block;
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    font-variant-numeric: tabular-nums;
   }
 
   .usage-inline-form {

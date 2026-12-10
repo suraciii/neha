@@ -62,6 +62,8 @@ pub(super) fn apply_created<S: StateAccess>(
             // view overlays it.
             asleep: false,
             starting: false,
+            awake_since: None,
+            draining_reason: None,
             // A Local Computer declares what it serves at its handshake; a
             // Hosted Computer serves neither grants nor full access.
             supports_grants: local,

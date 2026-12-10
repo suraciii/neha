@@ -85,6 +85,40 @@ afterEach(() => {
 });
 
 describe("SpaceComputersSection quotas", () => {
+  it("names the Hosted Compute hourly rate in the page header", () => {
+    const view = renderSection({
+      capability: {
+        ...capability,
+        compute_supported: true,
+        compute_rate_micro_usd_per_hour: 60_000,
+      },
+    });
+    expect(view.getByText("Hosted Compute: $0.06/hr")).toBeTruthy();
+  });
+
+  it("says Free when Hosted Compute bills nothing", () => {
+    const view = renderSection({
+      capability: {
+        ...capability,
+        compute_supported: true,
+        compute_rate_micro_usd_per_hour: 0,
+      },
+    });
+    expect(view.getByText("Hosted Compute: Free ($0/hr)")).toBeTruthy();
+  });
+
+  it("says Paused when the Operator paused Hosted Compute", () => {
+    const view = renderSection({
+      capability: {
+        ...capability,
+        compute_supported: true,
+        compute_rate_micro_usd_per_hour: 60_000,
+        compute_paused: true,
+      },
+    });
+    expect(view.getByText("Hosted Compute: Paused")).toBeTruthy();
+  });
+
   it("initializes drafts from the capability and saves valid quotas", async () => {
     const onSetDesktopQuotas = vi.fn(async () => true);
     const onNote = vi.fn();

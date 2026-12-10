@@ -155,7 +155,7 @@ At either per-Run limit, the Run stops before its next Action. The source Conver
 
 The Operator sets the Thread Handoff budget through `[limits].max_thread_handoffs`. [Group](../messaging/group/product.md#who-answers) owns its reset and refusal rules.
 
-A quiet Watcher check stays silent: it records the same explanation on the Run and writes no Message.
+A quiet Watcher check stays silent: it records the same explanation on the Run and writes no Message. It makes no Model call and meets no Model limit, and on a hosted Computer it passes [Hosted Compute admission](../billing/product.md#admission) before its command runs.
 
 At the Automation concurrency or hourly limit, the Firing is `skipped` with the reason, starts no Run, and leaves the next run time unchanged.
 
@@ -167,27 +167,13 @@ A Subagent Run uses the stricter of the global Run limit and its own. The Operat
 
 ## Usage, billing, and quotas
 
-Every Model call, including compaction and failed attempts that report tokens, writes an immutable usage ledger row attributed to the Run's Acting User. Historical ledger entries stay intact when Bots, Providers, or Members are removed.
+[Billing](../billing/product.md) owns the immutable usage ledgers, the Space Member monthly limit, and the Deployment credit balance. Every Model call and every Compute slice is recorded there, attributed to a User, and a historical row stays intact when a Bot, Provider, or Member is removed.
 
-### Space Member quotas
-
-The Space Owner MAY set a default UTC calendar-month spending limit covering all Space-provided Models (Space Providers and Deployment Models). The Space Owner MAY override any User's monthly limit (`custom`, `$0`, or `unlimited`); an Admin MAY override Members only.
-
-Personal Models NEVER consume Space Member quotas or Deployment credits.
-
-Neha checks quotas before a Run starts and before every subsequent Model step, including retries. A refusal names the triggered limit and reset time without auto-retrying Board Tasks. A quiet Watcher shell check makes no Model call and bypasses Model quotas until its command output or exit code changes and starts a Model Run.
-
-When the Acting User has a finite monthly spending limit (`$0` or greater), Neha MUST refuse calls to an unpriced Space Model (`pricing` is `None`) until an Admin sets its price or marks it Free (`$0`). Members with an `unlimited` limit MAY use unpriced Space Models normally.
+[Model](../model/product.md#pricing) owns when a Model has no price and which calls it refuses. [Billing](../billing/product.md#one-wallet) states how the limit and the credit settle Model and Hosted Compute usage.
 
 When a Space enforces Member quotas while runnable unpriced Space Models exist, Space Settings MUST warn Admins that those Models are blocked for Members with a monthly limit and link to price configuration.
 
-### Deployment credit balances
-
-On a multi-Space Deployment, the Operator MAY configure Deployment Providers, published Models with authoritative prices, and per-Space dollar credit balances (`granted`, `spent`, `remaining`).
-
-The Operator MAY grant or revoke credits with an audit note, suspend a Space's hosted access, pause all hosted Models globally, or configure a default initial credit granted at most once per Account. When email delivery is configured, automatic initial credit is granted only once the Account's email is verified.
-
-Deleting a Space freezes its remaining Deployment credit during seven-day retention and never refunds it on recreation. Control Plane usage ledgers record billing metadata only and MUST NOT store chat content or Bot names.
+A deleted Space freezes its remaining Deployment credit during the seven-day retention and never refunds it on recreation.
 
 ## Notifications
 

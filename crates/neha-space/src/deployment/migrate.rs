@@ -37,7 +37,7 @@ use crate::kek::{self, EnvKek, FileKek, KekProvider};
 use crate::postgres::{self, PostgresError};
 use crate::projection::ProjectionTrust;
 use crate::schema::{
-    RETIRED_V39_TABLES, SCHEMA_VERSION, V37_TABLES, V38_PROJECTION_TABLES, V38_TABLES,
+    RETIRED_V39_TABLES, SCHEMA_VERSION, V37_TABLES, V38_PROJECTION_TABLES, V38_TABLES, V40_TABLES,
 };
 use crate::secrets::{self, SecretsError};
 use crate::state::{State, WakeupState};
@@ -72,7 +72,7 @@ const SPACE_SKIPPED_TABLES: [&str; 9] = [
     RETIRED_V39_TABLES[6],
 ];
 
-const HOST_TABLE_MAP: [(&str, &str); 21] = [
+const HOST_TABLE_MAP: [(&str, &str); 22] = [
     ("accounts", "host_accounts"),
     ("sessions", "host_sessions"),
     ("spaces", "host_spaces"),
@@ -97,7 +97,19 @@ const HOST_TABLE_MAP: [(&str, &str); 21] = [
     ),
     ("host_space_credit_grants", "host_space_credit_grants"),
     ("host_deployment_usage", "host_deployment_usage"),
+    (
+        "host_deployment_compute_usage",
+        "host_deployment_compute_usage",
+    ),
 ];
+
+/// Host tables a stopped older v12 source may predate.
+///
+/// The Host schema version stays 12 while its security and billing tables grew
+/// idempotently, so a source database written before Hosted Compute exists has
+/// no `host_deployment_compute_usage`. The target starts it empty instead of
+/// refusing the migration.
+const OPTIONAL_HOST_SOURCE_TABLES: [&str; 1] = ["host_deployment_compute_usage"];
 
 const COPY_BATCH_ROWS: usize = 500;
 const CHECKSUM_BATCH_ROWS: usize = 1_000;
@@ -348,6 +360,7 @@ async fn migrate_locked(
                     &mut transaction,
                     space.can_copy_projections(),
                     space.can_copy_v38(),
+                    space.can_copy_v40(),
                 )
                 .await?;
                 for plan in &space_plans {
@@ -405,6 +418,7 @@ async fn migrate_locked(
                 &mut owner_connection,
                 space.can_copy_projections(),
                 space.can_copy_v38(),
+                space.can_copy_v40(),
             )
             .await?;
             for plan in &space_plans {
@@ -584,6 +598,10 @@ impl SourceSpace {
     fn can_copy_v38(&self) -> bool {
         self.schema_version >= 38
     }
+
+    fn can_copy_v40(&self) -> bool {
+        self.schema_version >= 40
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -690,6 +708,9 @@ impl SourceHost {
         verify_source_version(&mut connection, HOST_SCHEMA_VERSION, "Host", false).await?;
         let tables = list_tables(&mut connection).await?;
         for (source, _) in HOST_TABLE_MAP {
+            if OPTIONAL_HOST_SOURCE_TABLES.contains(&source) && !tables.contains(source) {
+                continue;
+            }
             require(tables.contains(source), || {
                 format!("Host database is missing table {source}")
             })?;
@@ -708,6 +729,9 @@ impl SourceHost {
         let mut columns = BTreeMap::new();
         let mut counts = BTreeMap::new();
         for (source, _) in HOST_TABLE_MAP {
+            if !tables.contains(source) {
+                continue;
+            }
             columns.insert(
                 source.to_owned(),
                 table_columns(&mut connection, source).await?,
@@ -777,6 +801,7 @@ impl SourceSpace {
                     || V37_TABLES.contains(&table.as_str())
                     || V38_TABLES.contains(&table.as_str())
                     || V38_PROJECTION_TABLES.contains(&table.as_str())
+                    || V40_TABLES.contains(&table.as_str())
                     || table.starts_with("proj_messages_fts")
                     || table.starts_with("sqlite_"),
                 || {
@@ -821,6 +846,20 @@ impl SourceSpace {
             }
         }
         for table in V38_PROJECTION_TABLES {
+            if tables.contains(table) {
+                columns.insert(
+                    table.to_owned(),
+                    table_columns(&mut connection, table).await?,
+                );
+                counts.insert(
+                    table.to_owned(),
+                    count_sqlite(&mut connection, table).await?,
+                );
+            }
+        }
+        // Schema 39 sources predate the Hosted Compute ledger; the target
+        // treats it as synthetic and starts it empty instead of refusing.
+        for table in V40_TABLES {
             if tables.contains(table) {
                 columns.insert(
                     table.to_owned(),
@@ -1154,6 +1193,7 @@ fn primary_key(table: &str) -> &'static [&'static str] {
         "run_reasoning" => &["run", "step"],
         "run_metadata" => &["run"],
         "usage_records" => &["id"],
+        "compute_usage_records" => &["id"],
         "space_quota_policy" => &["policy_key"],
         "space_member_quotas" => &["user_id"],
         other => panic!("no primary key for {other}"),
@@ -1533,6 +1573,7 @@ async fn build_space_plans(
     connection: &mut PgConnection,
     include_projections: bool,
     include_v38: bool,
+    include_v40: bool,
 ) -> Result<Vec<TablePlan>, MigrationError> {
     let mut plans = Vec::new();
     for table in SPACE_SOURCE_TABLES
@@ -1541,6 +1582,7 @@ async fn build_space_plans(
         .chain(V37_TABLES)
         .chain(V38_TABLES)
         .chain(V38_PROJECTION_TABLES)
+        .chain(V40_TABLES)
     {
         let columns = target_columns(connection, table).await?;
         require(
@@ -1575,7 +1617,8 @@ async fn build_space_plans(
             synthetic: SPACE_TARGET_ONLY_TABLES.contains(&table)
                 || (!include_projections && V37_TABLES.contains(&table))
                 || (!include_projections && V38_PROJECTION_TABLES.contains(&table))
-                || (!include_v38 && V38_TABLES.contains(&table)),
+                || (!include_v38 && V38_TABLES.contains(&table))
+                || (!include_v40 && V40_TABLES.contains(&table)),
         });
     }
     Ok(plans)
@@ -1595,13 +1638,16 @@ async fn build_host_plans(
 ) -> Result<Vec<TablePlan>, MigrationError> {
     let mut plans = Vec::new();
     for (source, target) in HOST_TABLE_MAP {
-        let source_table_columns = source_columns.get(source);
+        let Some(source_table_columns) = source_columns.get(source) else {
+            // A stopped older v12 source predates this optional table; the
+            // target starts it empty and nothing is copied.
+            continue;
+        };
         let columns = target_columns(connection, target)
             .await?
             .into_iter()
             .filter(|column| {
-                let present =
-                    source_table_columns.is_some_and(|cols| cols.contains(column.name.as_str()));
+                let present = source_table_columns.contains(column.name.as_str());
                 present || !OPTIONAL_HOST_SOURCE_COLUMNS.contains(&(source, column.name.as_str()))
             })
             .collect();
@@ -1745,7 +1791,7 @@ async fn verify_target_versions(
                 && host_minimum == Some(HOST_SCHEMA_VERSION - 2)));
     require(space_supported && host_supported, || {
         format!(
-            "unsupported PostgreSQL target schema versions: Space {}/{}, Host {}/{}; expected Space {}/{} or expanded {}/{} with schema 38 objects, and Host {}/{} or expanded {}/{} or {}/{} with Host schema 11 and 12 objects; run migrate-schema --expand before migration",
+            "unsupported PostgreSQL target schema versions: Space {}/{}, Host {}/{}; expected Space {}/{} or expanded {}/{} with schema 40 objects, and Host {}/{} or expanded {}/{} or {}/{} with Host schema 11 and 12 objects; run migrate-schema --expand before migration",
             space_version,
             version_label(space_minimum),
             host_version,
@@ -1764,9 +1810,10 @@ async fn verify_target_versions(
     })?;
     if !postgres::v37_tables_present(connection).await?
         || !postgres::v38_tables_present(connection).await?
+        || !postgres::v40_tables_present(connection).await?
     {
         return Err(invalid(format!(
-            "unsupported PostgreSQL target schema: Space {}/{} has no schema 37 or 38 objects; run migrate-schema --expand before migration",
+            "unsupported PostgreSQL target schema: Space {}/{} has no schema 37, 38, or 40 objects; run migrate-schema --expand before migration",
             space_version,
             space_minimum.expect("supported Space minimum")
         )));
@@ -1870,6 +1917,7 @@ async fn target_has_data(
             .chain(V37_TABLES)
             .chain(V38_TABLES)
             .chain(V38_PROJECTION_TABLES)
+            .chain(V40_TABLES)
             .chain(SPACE_SKIPPED_TABLES)
         {
             if table_exists(connection, table).await? {
@@ -2510,6 +2558,7 @@ async fn verify_space_in_transaction(
         })?;
         let (source_checksum, target_checksum) = if is_rebuilt_projection
             || V38_TABLES.contains(&plan.target.as_str())
+            || V40_TABLES.contains(&plan.target.as_str())
         {
             let (source_checksum, target_checksum) = if rebuilt_projections {
                 (
@@ -2641,6 +2690,14 @@ fn render_source_only(report: &mut String, source: &SourceLayout) -> Result<(), 
             .ok();
         }
         for table in V38_PROJECTION_TABLES {
+            writeln!(
+                report,
+                "  {table}: {} -> -",
+                space.counts.get(table).copied().unwrap_or(0)
+            )
+            .ok();
+        }
+        for table in V40_TABLES {
             writeln!(
                 report,
                 "  {table}: {} -> -",
@@ -3040,7 +3097,7 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn postgres_v37_initialize_adds_entity_prefix_index_for_migration_targets() {
+    async fn postgres_v38_initialize_adds_entity_prefix_index_for_migration_targets() {
         let Some(url) = crate::postgres::test_database_url() else {
             return;
         };
@@ -3082,14 +3139,16 @@ mod tests {
         .unwrap();
         assert!(definition.contains("COLLATE \"C\""), "{definition}");
 
-        // An already expanded v37 Space keeps its v37 tables but may predate
+        // An already expanded N-2 Space keeps its tables but may predate
         // the additive index. Startup must repair it on the owner connection
         // without bumping either baseline.
+        let baseline = SCHEMA_VERSION - 2;
         sqlx::query("DROP INDEX space_entities_entity_c")
             .execute(&admin)
             .await
             .unwrap();
-        sqlx::query("UPDATE neha_schema SET version = 37, min_reader_version = 37")
+        sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
+            .bind(baseline)
             .execute(&admin)
             .await
             .unwrap();
@@ -3099,7 +3158,7 @@ mod tests {
                 .fetch_one(&admin)
                 .await
                 .unwrap();
-        assert_eq!(expanded_version, (37, 37));
+        assert_eq!(expanded_version, (baseline, baseline));
         assert!(
             sqlx::query_scalar::<_, bool>(
                 "SELECT to_regclass('space_entities_entity_c') IS NOT NULL",

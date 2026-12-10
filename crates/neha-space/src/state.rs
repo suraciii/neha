@@ -521,6 +521,13 @@ pub struct ComputerView {
     /// Whether a worker-backed Desktop is starting.
     #[serde(default)]
     pub starting: bool,
+    /// When the current Hosted Compute billing session opened, while a
+    /// worker-backed Desktop is awake and billed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub awake_since: Option<neha::time::Timestamp>,
+    /// Why a worker-backed Desktop is draining its Worker, when it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draining_reason: Option<String>,
     /// Whether its owner may grant it folders and name a run's directory.
     ///
     /// A real Computer declares this in its channel greeting; the projection

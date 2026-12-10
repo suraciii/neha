@@ -10,6 +10,7 @@ import type {
 import { type MessageKey, t } from "@/shared/i18n";
 import { tokenCount } from "@/shared/lib/format";
 import {
+  formatComputeDuration,
   formatCostCoverage,
   formatMicroUsd,
   microUsdToInput,
@@ -39,6 +40,8 @@ export default function SpaceUsageSection(props: {
   summaryStatus: SettingsReadStatus;
   quota: SpaceQuotaGetResult | null;
   quotaStatus: SettingsReadStatus;
+  /** Whether this Space runs worker-backed Hosted Computers. */
+  computeSupported: boolean;
   busy: boolean;
   onPeriod: (period: UsagePeriod) => Promise<void>;
   onRefresh: () => Promise<void>;
@@ -66,6 +69,20 @@ export default function SpaceUsageSection(props: {
   );
 
   const credit = () => props.quota?.deployment_credit ?? props.summary?.deployment_credit ?? null;
+  // Compute stays out of a Space that neither runs Hosted Computers nor holds
+  // any Compute history, so an empty block never implies a charge.
+  const hasCompute = () => {
+    const summary = props.summary;
+    if (props.computeSupported) return true;
+    if (summary == null) return false;
+    return (
+      (summary.compute_cost_micro_usd ?? 0) > 0 ||
+      (summary.compute_seconds ?? 0) > 0 ||
+      (summary.compute_sessions ?? 0) > 0
+    );
+  };
+  const computeSeconds = () => props.summary?.compute_seconds ?? 0;
+  const computeCost = () => props.summary?.compute_cost_micro_usd ?? 0;
   const unpriced = () =>
     props.quota?.unpriced_space_models ?? props.summary?.unpriced_space_models ?? [];
   const members = () => {
@@ -151,6 +168,100 @@ export default function SpaceUsageSection(props: {
     }
   }
 
+  // The Monthly limit column also shows this month's merged (Models +
+  // Computers) spend, because the quota it edits is enforced against it.
+  function limitCell(row: MemberUsageRow) {
+    return (
+      <td class="usage-num">
+        <Show
+          when={editingMember() === row.user_id}
+          fallback={
+            <span>
+              <Show when={hasCompute()}>
+                <span class="usage-cell__sub mono">
+                  {formatMicroUsd(row.month_spent_micro_usd)} /{" "}
+                </span>
+              </Show>
+              {row.effective_limit_micro_usd != null
+                ? formatMicroUsd(row.effective_limit_micro_usd)
+                : t("settings.spaceUsage.mode.unlimited")}{" "}
+              <span class="badge">{t(`settings.spaceUsage.mode.${row.mode}` as MessageKey)}</span>
+            </span>
+          }
+        >
+          <div class="usage-inline-form">
+            <select
+              class="input"
+              name={`member_quota_mode_${row.user_id}`}
+              aria-label={t("settings.spaceUsage.members.limit")}
+              value={memberMode()}
+              disabled={props.busy}
+              onChange={(event) => setMemberMode(event.currentTarget.value as MemberQuotaMode)}
+            >
+              <option value="default">{t("settings.spaceUsage.mode.default")}</option>
+              <option value="unlimited">{t("settings.spaceUsage.mode.unlimited")}</option>
+              <option value="custom">{t("settings.spaceUsage.mode.custom")}</option>
+            </select>
+            <Show when={memberMode() === "custom"}>
+              <input
+                class="input mono usage-usd-input"
+                type="text"
+                name={`member_quota_usd_${row.user_id}`}
+                aria-label={t("settings.spaceUsage.members.limit")}
+                inputmode="decimal"
+                placeholder="0.00"
+                value={memberDraft()}
+                disabled={props.busy}
+                onInput={(event) => setMemberDraft(event.currentTarget.value)}
+              />
+            </Show>
+          </div>
+        </Show>
+      </td>
+    );
+  }
+
+  function memberActionsCell(row: MemberUsageRow) {
+    return (
+      <td>
+        <Show when={canEditMember(row)}>
+          <Show
+            when={editingMember() === row.user_id}
+            fallback={
+              <button
+                class="row-action"
+                type="button"
+                disabled={props.busy}
+                onClick={() => startEditMember(row)}
+              >
+                {t("settings.models.edit")}
+              </button>
+            }
+          >
+            <div class="usage-inline-form">
+              <button
+                class="btn btn--quiet"
+                type="button"
+                disabled={props.busy}
+                onClick={() => setEditingMember(null)}
+              >
+                {t("common.cancel")}
+              </button>
+              <button
+                class="btn btn--primary"
+                type="button"
+                disabled={props.busy}
+                onClick={() => void saveMemberLimit(row.user_id)}
+              >
+                {t("common.save")}
+              </button>
+            </div>
+          </Show>
+        </Show>
+      </td>
+    );
+  }
+
   return (
     <Show when={props.shown}>
       <section class="settings-section usage-section">
@@ -218,6 +329,14 @@ export default function SpaceUsageSection(props: {
                     style={{ width: `${pct()}%` }}
                   />
                 </div>
+                <Show when={hasCompute()}>
+                  <p class="panel__note">
+                    {t("settings.spaceUsage.credit.split", {
+                      models: formatMicroUsd(c().model_spent_micro_usd ?? 0),
+                      computers: formatMicroUsd(c().compute_spent_micro_usd ?? 0),
+                    })}
+                  </p>
+                </Show>
                 <Show when={c().global_paused}>
                   <p class="panel__note usage-quota__warn">
                     {t("settings.models.deployment.paused")}
@@ -245,12 +364,30 @@ export default function SpaceUsageSection(props: {
                     summary().call_count,
                   )}
                 </span>
-                <span class="usage-kpi__sub">
-                  {t("settings.usage.scope.deployment")}{" "}
-                  {formatMicroUsd(summary().deployment_cost_micro_usd)} ·{" "}
-                  {t("settings.usage.scope.space")}{" "}
-                  {formatMicroUsd(summary().space_owned_cost_micro_usd)}
-                </span>
+                <Show
+                  when={hasCompute()}
+                  fallback={
+                    <span class="usage-kpi__sub">
+                      {t("settings.usage.scope.deployment")}{" "}
+                      {formatMicroUsd(summary().deployment_cost_micro_usd)} ·{" "}
+                      {t("settings.usage.scope.space")}{" "}
+                      {formatMicroUsd(summary().space_owned_cost_micro_usd)}
+                    </span>
+                  }
+                >
+                  <span class="usage-kpi__sub">
+                    {t("settings.spaceUsage.kpi.modelSplit", {
+                      deployment: formatMicroUsd(summary().deployment_cost_micro_usd),
+                      space: formatMicroUsd(summary().space_owned_cost_micro_usd),
+                    })}
+                  </span>
+                  <span class="usage-kpi__sub">
+                    {t("settings.spaceUsage.kpi.computeSplit", {
+                      computers: formatMicroUsd(computeCost()),
+                      runtime: formatComputeDuration(computeSeconds()),
+                    })}
+                  </span>
+                </Show>
               </div>
               <div class="usage-kpi">
                 <span class="usage-kpi__label">{t("settings.usage.kpi.cacheSavings")}</span>
@@ -339,14 +476,35 @@ export default function SpaceUsageSection(props: {
                 <thead>
                   <tr>
                     <th scope="col">{t("settings.spaceUsage.members.member")}</th>
+                    <Show
+                      when={hasCompute()}
+                      fallback={
+                        <>
+                          <th scope="col" class="usage-num">
+                            {t("settings.spaceUsage.members.periodSpend")}
+                          </th>
+                          <th scope="col" class="usage-num">
+                            {t("settings.spaceUsage.members.monthSpend")}
+                          </th>
+                        </>
+                      }
+                    >
+                      <th scope="col" class="usage-num">
+                        {t("settings.spaceUsage.members.models")}
+                      </th>
+                      <th scope="col" class="usage-num">
+                        {t("settings.spaceUsage.members.computers")}
+                      </th>
+                      <th scope="col" class="usage-num">
+                        {t("settings.spaceUsage.members.total")}
+                      </th>
+                    </Show>
                     <th scope="col" class="usage-num">
-                      {t("settings.spaceUsage.members.periodSpend")}
-                    </th>
-                    <th scope="col" class="usage-num">
-                      {t("settings.spaceUsage.members.monthSpend")}
-                    </th>
-                    <th scope="col" class="usage-num">
-                      {t("settings.spaceUsage.members.limit")}
+                      {t(
+                        hasCompute()
+                          ? "settings.spaceUsage.members.monthly"
+                          : "settings.spaceUsage.members.limit",
+                      )}
                     </th>
                     <th scope="col">{t("host.admin.credits.col.actions")}</th>
                   </tr>
@@ -359,101 +517,43 @@ export default function SpaceUsageSection(props: {
                           <span>{row.display_name}</span>{" "}
                           <span class="badge">{t(roleLabel(row.role))}</span>
                         </td>
-                        <td class="usage-num">
-                          {formatCostCoverage(
-                            row.period_spent_micro_usd,
-                            row.unpriced_calls,
-                            row.calls,
-                          )}
-                        </td>
-                        <td class="usage-num">{formatMicroUsd(row.month_spent_micro_usd)}</td>
-                        <td class="usage-num">
-                          <Show
-                            when={editingMember() === row.user_id}
-                            fallback={
-                              <span>
-                                {row.effective_limit_micro_usd != null
-                                  ? formatMicroUsd(row.effective_limit_micro_usd)
-                                  : t("settings.spaceUsage.mode.unlimited")}{" "}
-                                <span class="badge">
-                                  {t(`settings.spaceUsage.mode.${row.mode}` as MessageKey)}
-                                </span>
+                        <Show
+                          when={hasCompute()}
+                          fallback={
+                            <>
+                              <td class="usage-num">
+                                {formatCostCoverage(
+                                  row.period_spent_micro_usd,
+                                  row.unpriced_calls,
+                                  row.calls,
+                                )}
+                              </td>
+                              <td class="usage-num">{formatMicroUsd(row.month_spent_micro_usd)}</td>
+                            </>
+                          }
+                        >
+                          <td class="usage-num">
+                            {formatCostCoverage(
+                              Math.max(
+                                0,
+                                row.period_spent_micro_usd - (row.compute_cost_micro_usd ?? 0),
+                              ),
+                              row.unpriced_calls,
+                              row.calls,
+                            )}
+                          </td>
+                          <td class="usage-num">
+                            {formatMicroUsd(row.compute_cost_micro_usd ?? 0)}
+                            <Show when={(row.compute_seconds ?? 0) > 0}>
+                              <span class="usage-cell__sub">
+                                {formatComputeDuration(row.compute_seconds ?? 0)}
                               </span>
-                            }
-                          >
-                            <div class="usage-inline-form">
-                              <select
-                                class="input"
-                                name={`member_quota_mode_${row.user_id}`}
-                                aria-label={t("settings.spaceUsage.members.limit")}
-                                value={memberMode()}
-                                disabled={props.busy}
-                                onChange={(event) =>
-                                  setMemberMode(event.currentTarget.value as MemberQuotaMode)
-                                }
-                              >
-                                <option value="default">
-                                  {t("settings.spaceUsage.mode.default")}
-                                </option>
-                                <option value="unlimited">
-                                  {t("settings.spaceUsage.mode.unlimited")}
-                                </option>
-                                <option value="custom">
-                                  {t("settings.spaceUsage.mode.custom")}
-                                </option>
-                              </select>
-                              <Show when={memberMode() === "custom"}>
-                                <input
-                                  class="input mono usage-usd-input"
-                                  type="text"
-                                  name={`member_quota_usd_${row.user_id}`}
-                                  aria-label={t("settings.spaceUsage.members.limit")}
-                                  inputmode="decimal"
-                                  placeholder="0.00"
-                                  value={memberDraft()}
-                                  disabled={props.busy}
-                                  onInput={(event) => setMemberDraft(event.currentTarget.value)}
-                                />
-                              </Show>
-                            </div>
-                          </Show>
-                        </td>
-                        <td>
-                          <Show when={canEditMember(row)}>
-                            <Show
-                              when={editingMember() === row.user_id}
-                              fallback={
-                                <button
-                                  class="row-action"
-                                  type="button"
-                                  disabled={props.busy}
-                                  onClick={() => startEditMember(row)}
-                                >
-                                  {t("settings.models.edit")}
-                                </button>
-                              }
-                            >
-                              <div class="usage-inline-form">
-                                <button
-                                  class="btn btn--quiet"
-                                  type="button"
-                                  disabled={props.busy}
-                                  onClick={() => setEditingMember(null)}
-                                >
-                                  {t("common.cancel")}
-                                </button>
-                                <button
-                                  class="btn btn--primary"
-                                  type="button"
-                                  disabled={props.busy}
-                                  onClick={() => void saveMemberLimit(row.user_id)}
-                                >
-                                  {t("common.save")}
-                                </button>
-                              </div>
                             </Show>
-                          </Show>
-                        </td>
+                          </td>
+                          <td class="usage-num">{formatMicroUsd(row.period_spent_micro_usd)}</td>
+                        </Show>
+                        {limitCell(row)}
+                        {memberActionsCell(row)}
                       </tr>
                     )}
                   </For>
@@ -495,6 +595,55 @@ export default function SpaceUsageSection(props: {
                         </td>
                         <td class="usage-num">{row.calls.toLocaleString()}</td>
                         <td class="usage-num">{tokenCount(totalTokens(row.usage))}</td>
+                        <td class="usage-num">{formatMicroUsd(row.cost_micro_usd)}</td>
+                      </tr>
+                    )}
+                  </For>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </Show>
+
+        <Show when={hasCompute() && (props.summary?.by_computer?.length ?? 0) > 0}>
+          <div class="usage-block">
+            <h3 class="usage-block__title">{t("settings.spaceUsage.byComputer.title")}</h3>
+            <p class="panel__note">{t("settings.spaceUsage.byComputer.hint")}</p>
+            <div class="usage-table-wrap">
+              <table class="usage-table">
+                <thead>
+                  <tr>
+                    <th scope="col">{t("settings.usage.col.computer")}</th>
+                    <th scope="col" class="usage-num">
+                      {t("settings.usage.col.runtime")}
+                    </th>
+                    <th scope="col" class="usage-num">
+                      {t("settings.usage.col.cost")}
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <For each={props.summary?.by_computer ?? []}>
+                    {(row) => (
+                      <tr>
+                        <td>
+                          <Show
+                            when={!row.deleted}
+                            fallback={
+                              <span>
+                                {t("settings.usage.deletedComputer", {
+                                  name: row.computer_name,
+                                })}
+                              </span>
+                            }
+                          >
+                            <span>{row.is_default ? t("computer.space") : row.computer_name}</span>
+                            <Show when={row.is_default}>
+                              <span class="badge">{t("computer.default")}</span>
+                            </Show>
+                          </Show>
+                        </td>
+                        <td class="usage-num">{formatComputeDuration(row.seconds)}</td>
                         <td class="usage-num">{formatMicroUsd(row.cost_micro_usd)}</td>
                       </tr>
                     )}

@@ -50,6 +50,49 @@ pub(super) fn escape_text(text: &str) -> String {
     escaped
 }
 
+/// Formats a Hosted Compute duration in the compact units a list or summary
+/// uses: `12h 35m`, `14m`, or `45s`.
+pub(super) fn format_duration(seconds: u64) -> String {
+    if seconds >= 3_600 {
+        format!("{}h {}m", seconds / 3_600, seconds % 3_600 / 60)
+    } else if seconds >= 60 {
+        format!("{}m", seconds / 60)
+    } else {
+        format!("{seconds}s")
+    }
+}
+
+/// Formats a Hosted Compute hourly rate in micro-USD per hour, naming the
+/// explicit Free rate instead of a bare zero.
+pub(super) fn format_compute_price(rate_micro_usd_per_hour: u64) -> String {
+    if rate_micro_usd_per_hour == 0 {
+        "Free ($0/hr)".to_owned()
+    } else {
+        format!(
+            "{}/hr",
+            neha::usage::format_micro_usd(rate_micro_usd_per_hour)
+        )
+    }
+}
+
+/// Formats the body of a Hosted Compute line: the runtime, the session count
+/// when there is one, and the cost when the deployment bills for compute.
+pub(super) fn compute_usage_text(
+    seconds: u64,
+    sessions: u64,
+    cost_micro_usd: Option<u64>,
+) -> String {
+    let mut text = format_duration(seconds);
+    if sessions > 0 {
+        text.push_str(&format!(" · {sessions} sessions"));
+    }
+    if let Some(cost) = cost_micro_usd {
+        text.push_str(&format!(" · {}", neha::usage::format_micro_usd(cost)));
+    }
+
+    text
+}
+
 /// Returns the identifier in one of the candidate fields.
 pub(super) fn entity_id(value: &Value, fields: &[&str]) -> Result<Id> {
     for field in fields {
@@ -91,7 +134,34 @@ pub(super) fn text_of<'a>(value: &'a Value, field: &str) -> Result<&'a str> {
 
 #[cfg(test)]
 mod tests {
-    use super::visible_text;
+    use super::{compute_usage_text, format_compute_price, format_duration, visible_text};
+
+    #[test]
+    fn a_compute_duration_uses_its_largest_units() {
+        assert_eq!(format_duration(0), "0s");
+        assert_eq!(format_duration(45), "45s");
+        assert_eq!(format_duration(60), "1m");
+        assert_eq!(format_duration(14 * 60), "14m");
+        assert_eq!(format_duration(3_600), "1h 0m");
+        assert_eq!(format_duration(12 * 3_600 + 35 * 60), "12h 35m");
+    }
+
+    #[test]
+    fn a_compute_price_names_free_and_billed_rates() {
+        assert_eq!(format_compute_price(0), "Free ($0/hr)");
+        assert_eq!(format_compute_price(60_000), "$0.06/hr");
+        assert_eq!(format_compute_price(2_500_000), "$2.50/hr");
+    }
+
+    #[test]
+    fn a_compute_line_drops_the_cost_when_nothing_is_billed() {
+        assert_eq!(
+            compute_usage_text(45_300, 8, Some(4_200_000)),
+            "12h 35m · 8 sessions · $4.20"
+        );
+        assert_eq!(compute_usage_text(45_300, 8, None), "12h 35m · 8 sessions");
+        assert_eq!(compute_usage_text(0, 0, None), "0s");
+    }
 
     #[test]
     fn a_memory_text_escapes_controls_and_keeps_unicode() {

@@ -17,6 +17,7 @@ pub mod builtin_plugins;
 pub(crate) mod clock;
 pub mod commands;
 mod commit;
+pub mod compute_meter;
 pub(crate) mod computer;
 pub mod computer_link;
 pub mod config;

@@ -641,6 +641,11 @@ impl SpaceServer {
             )
         };
         let space_id = space_id.unwrap_or_else(|| store.space_scope().to_owned());
+        // A single-Space worker-backed deployment registers its runtime and
+        // billing meter under the same stable Space identity a delegated
+        // deployment uses, so a Model debit can wake its manager.
+        let worker_config =
+            worker_config.map(|config| config.with_registration_space(space_id.clone()));
         let runtime = SharedRuntime::default();
         store.add_commit_observer({
             let runtime = Arc::clone(&runtime);
@@ -701,6 +706,13 @@ impl SpaceServer {
             store.shared_state(),
             Arc::clone(&fanout),
         )));
+        // The Worker manager and the Compute meter share the settlement
+        // cadence; capture it before the config moves into the runtime.
+        let compute_settle = worker_config
+            .as_ref()
+            .map_or(crate::compute_meter::DEFAULT_SETTLE_INTERVAL, |config| {
+                config.compute_settle()
+            });
         let worker_runtime = match worker_config {
             Some(config) => {
                 let runtime = match shared.as_ref() {
@@ -717,6 +729,23 @@ impl SpaceServer {
         };
 
         let state = store.shared_state();
+        // Hosted Compute is billed only for worker-backed Computers. A Local
+        // deployment is always free and must ignore the hosted rate setting.
+        let compute_meter = worker_runtime.as_ref().map(|_| {
+            let fixed_policy = if deployment_mode == DeploymentMode::Local {
+                neha::usage::ComputePolicy::free()
+            } else {
+                hosted_compute_fixed_policy()
+            };
+            crate::compute_meter::ComputeMeter::new_with_settle_interval(
+                store.record().as_ref().clone(),
+                state.clone(),
+                space_id.parse::<Id>().ok(),
+                models.clone(),
+                fixed_policy,
+                compute_settle,
+            )
+        });
         crate::commands::migrate_installed_packages(&home, &state, &blobs).await;
         let server = Self {
             _home_lock: home_lock,
@@ -746,6 +775,7 @@ impl SpaceServer {
                 pairings: tokio::sync::Mutex::new(PairingAttempts::default()),
                 locks: Arc::new(crate::commands::Locks::default()),
                 worker_runtime,
+                compute_meter: compute_meter.clone(),
                 mcp_tools: crate::commands::McpToolsCache::default(),
                 runs,
                 expiry: crate::bot::expiry::Expiry::with_clock(
@@ -827,6 +857,11 @@ impl SpaceServer {
         self.closed.load(Ordering::SeqCst)
     }
 
+    /// Returns the Hosted Compute meter, when this Space bills worker run time.
+    pub(crate) fn compute_meter(&self) -> Option<&Arc<crate::compute_meter::ComputeMeter>> {
+        self.plane.compute_meter.as_ref()
+    }
+
     /// Subscribes to the synchronous fatal/normal-close signal.
     pub(crate) fn subscribe_stopping(&self) -> broadcast::Receiver<()> {
         self.stopping.subscribe()
@@ -840,6 +875,11 @@ impl SpaceServer {
 
     /// Marks the Pod draining before shutdown releases any Space.
     pub(crate) async fn begin_drain(&self) {
+        // A session is process-local: settle its final slice while the store
+        // is still open and this Space still accepts writes.
+        if let Some(meter) = self.compute_meter() {
+            meter.flush_all().await;
+        }
         #[cfg(feature = "postgres")]
         if let Some(node) = self.cluster_node()
             && let Err(error) = node.drain().await
@@ -1879,6 +1919,36 @@ async fn diagnostics(
 /// Membership whose join Event never reached this Record; that projection is
 /// dropped. The Record decides every role, and a recorded User without a
 /// Membership projection refuses startup rather than serving broken authority.
+/// Reads the fixed Hosted Compute rate for a deployment with no Control Plane.
+///
+/// `$0/hr` (Free) is the default. A malformed value warns and keeps Free
+/// rather than refusing to start the Space; Local deployments never read it.
+fn hosted_compute_fixed_policy() -> neha::usage::ComputePolicy {
+    let Some(raw) = std::env::var("NEHA_HOSTED_COMPUTE_RATE_USD_PER_HOUR")
+        .ok()
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+    else {
+        return neha::usage::ComputePolicy::free();
+    };
+    match neha::usage::parse_usd_to_micro_usd(&raw) {
+        Ok(rate_micro_usd_per_hour) => neha::usage::ComputePolicy {
+            rate_micro_usd_per_hour,
+            paused: false,
+        },
+        Err(error) => {
+            tracing::warn!(
+                target: "neha::space",
+                event = "space.compute_rate_invalid",
+                rate = %raw,
+                error = %error,
+                "ignoring an invalid NEHA_HOSTED_COMPUTE_RATE_USD_PER_HOUR; Hosted Compute stays Free"
+            );
+            neha::usage::ComputePolicy::free()
+        }
+    }
+}
+
 async fn reconcile_identity(
     identity: &Identity,
     recorded: &std::collections::HashMap<Id, neha::role::Role>,

@@ -47,6 +47,31 @@ const BOT_HOST_ENV: &str = "NEHA_BOT_HOST";
 /// The shared context for a request that could not reach its Space.
 pub(crate) const SPACE_UNREACHABLE: &str = "the Space could not be reached";
 
+/// A command the Space read and refused.
+///
+/// A refusal is the Space's answer, not a failure of the client or the
+/// connection, so `neha` exits 2 for it and 1 for every other error. Scripts
+/// can then tell "the Space said no" from "the command broke".
+#[derive(Debug)]
+pub struct SpaceRefusal {
+    /// The stable error code the Space named.
+    pub code: String,
+    /// The sentence the Space gave the caller.
+    pub message: String,
+}
+
+impl std::fmt::Display for SpaceRefusal {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "the Space refused ({}): {}",
+            self.code, self.message
+        )
+    }
+}
+
+impl std::error::Error for SpaceRefusal {}
+
 /// The account the CLI acts as.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SignedIn {
@@ -997,7 +1022,10 @@ async fn command_on(socket: &mut Socket, command: CommandCall) -> Result<Value> 
         match serde_json::from_str::<ServerFrame>(text.as_str()) {
             Ok(ServerFrame::Confirmed { result, .. }) => return Ok(result),
             Ok(ServerFrame::Error { code, message, .. }) => {
-                bail!("the Space refused ({code}): {message}");
+                return Err(anyhow::Error::new(SpaceRefusal {
+                    code: code.to_string(),
+                    message,
+                }));
             }
             Ok(ServerFrame::ProtocolError { message, .. }) => {
                 bail!("the Space could not read the command: {message}");

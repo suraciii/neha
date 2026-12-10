@@ -39,6 +39,52 @@ cost_micro_usd: number,
 unpriced_calls: number, };
 
 /**
+ * The effective Hosted Compute billing policy for one Space.
+ */
+export type ComputePolicy = { 
+/**
+ * Hourly computed rate in integer micro-USD; `0` is explicit Free.
+ */
+rate_micro_usd_per_hour: number, 
+/**
+ * Whether the Operator paused Hosted Compute deployment-wide.
+ */
+paused: boolean, };
+
+/**
+ * One Computer's Hosted Compute usage over a query window.
+ */
+export type ComputerUsageRow = { 
+/**
+ * Computer identifier, when it still exists.
+ */
+computer_id?: string, 
+/**
+ * Current Computer name, or the name snapshotted with the session.
+ */
+computer_name: string, 
+/**
+ * Whether the Computer is its owner's Default Computer.
+ */
+is_default: boolean, 
+/**
+ * Whether the Computer no longer exists in the Space.
+ */
+deleted: boolean, 
+/**
+ * Distinct billed sessions.
+ */
+sessions: number, 
+/**
+ * Billed running seconds.
+ */
+seconds: number, 
+/**
+ * Recorded cost in micro-USD.
+ */
+cost_micro_usd: number, };
+
+/**
  * Daily aggregated spend and token point for trend charts.
  */
 export type DailyUsagePoint = { 
@@ -62,6 +108,14 @@ space_cost_micro_usd: number,
  * Deployment Provider cost on this day in micro-USD.
  */
 deployment_cost_micro_usd: number, 
+/**
+ * Hosted Compute cost on this day in micro-USD.
+ */
+compute_cost_micro_usd: number, 
+/**
+ * Billed Hosted Compute seconds on this day.
+ */
+compute_seconds: number, 
 /**
  * Total budgeted tokens on this day.
  */
@@ -145,6 +199,18 @@ space_cost_micro_usd: number,
  * Selected-period Deployment hosted Provider spend in micro-USD.
  */
 deployment_cost_micro_usd: number, 
+/**
+ * Selected-period Hosted Compute spend charged to this Member in micro-USD.
+ */
+compute_cost_micro_usd: number, 
+/**
+ * Selected-period Hosted Compute billed seconds owned by this Member.
+ */
+compute_seconds: number, 
+/**
+ * Selected-period Hosted Compute sessions owned by this Member.
+ */
+compute_sessions: number, 
 /**
  * Selected-period normalized token totals on Space-provided Models.
  */
@@ -305,6 +371,14 @@ granted_micro_usd: number,
  */
 spent_micro_usd: number, 
 /**
+ * Consumed Deployment spend attributable to Hosted Compute in micro-USD.
+ */
+compute_spent_micro_usd: number, 
+/**
+ * Consumed Deployment spend attributable to Models in micro-USD.
+ */
+model_spent_micro_usd: number, 
+/**
  * Remaining Deployment credit in micro-USD (`granted.saturating_sub(spent)`).
  */
 remaining_micro_usd: number, 
@@ -453,6 +527,11 @@ reasoning: number, };
 export type UsageCallKind = "chat" | "group" | "automation" | "board_task" | "subagent" | "compaction" | "review";
 
 /**
+ * Which usage families a summary or trend includes.
+ */
+export type UsageKindFilter = "all" | "model" | "compute";
+
+/**
  * Preset time window for usage reports.
  */
 export type UsagePeriod = "today" | "days7" | "month" | "days30" | "all";
@@ -475,6 +554,10 @@ scope: UsageQueryScope,
  */
 period: UsagePeriod, 
 /**
+ * Which usage families to aggregate.
+ */
+kind: UsageKindFilter, 
+/**
  * Optional Bot filter.
  */
 bot?: string, };
@@ -495,6 +578,30 @@ period: UsagePeriod,
  * Total cost in micro-USD for this query scope and period.
  */
 total_cost_micro_usd: number, 
+/**
+ * Model cost in micro-USD for this query scope and period.
+ */
+model_cost_micro_usd: number, 
+/**
+ * Hosted Compute cost in micro-USD for this query scope and period.
+ */
+compute_cost_micro_usd: number, 
+/**
+ * Billed Hosted Compute seconds for this query scope and period.
+ */
+compute_seconds: number, 
+/**
+ * Distinct Hosted Compute sessions for this query scope and period.
+ */
+compute_sessions: number, 
+/**
+ * The Space's effective Hosted Compute hourly rate in micro-USD (`0` = Free).
+ */
+compute_rate_micro_usd_per_hour: number, 
+/**
+ * Whether the Operator paused Hosted Compute deployment-wide.
+ */
+hosted_compute_paused: boolean, 
 /**
  * Total prompt cache savings in micro-USD.
  */
@@ -547,6 +654,10 @@ by_bot: Array<BotUsageRow>,
  * Breakdown by call kind.
  */
 by_origin: Array<OriginUsageRow>, 
+/**
+ * Breakdown by Computer, highest cost first.
+ */
+by_computer?: Array<ComputerUsageRow>, 
 /**
  * Breakdown by Member (populated for `space` scope).
  */

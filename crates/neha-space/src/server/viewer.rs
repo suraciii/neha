@@ -187,6 +187,28 @@ async fn attach_viewer(
         let _ = write_viewer(&mut sink, Message::Text(text.into())).await;
         return;
     }
+    // Hosted Compute is checked before the watch registers and before the
+    // Worker manager is told this screen is demand: a watch that cannot be
+    // billed must not wake a Worker or open a screen session.
+    if !is_local
+        && let Some(meter) = server.compute_meter()
+        && let Some(owner) = server
+            .state
+            .read()
+            .ok()
+            .and_then(|state| state.computers.get(&computer).map(|view| view.owner))
+        && let Err(refusal) = meter.check_allowed(computer, owner, account_id).await
+    {
+        drop(_assignment);
+        let (mut sink, _) = socket.split();
+        let text = serde_json::json!({
+            "error": refusal.message(),
+            "code": refusal_code(&refusal),
+        })
+        .to_string();
+        let _ = write_viewer(&mut sink, Message::Text(text.into())).await;
+        return;
+    }
     // The watch's start is recorded before it registers: a manager task that
     // observes the new watcher can record a pull failure before the wait
     // begins, and that failure belongs to this watch.
@@ -213,6 +235,20 @@ async fn attach_viewer(
     .await;
     // The stop waits for this handler to end before it returns.
     drop(live_socket);
+}
+
+/// The stable viewer refusal code for one Hosted Compute refusal.
+fn refusal_code(refusal: &crate::billing::ComputeRefusal) -> &'static str {
+    use crate::billing::ComputeRefusal;
+
+    match refusal {
+        ComputeRefusal::Paused => "paused",
+        ComputeRefusal::OwnerLimitExceeded { .. } | ComputeRefusal::SpaceCreditExhausted { .. } => {
+            "quota_exceeded"
+        }
+        ComputeRefusal::SpaceSuspended => "suspended",
+        ComputeRefusal::StoreUnavailable => "unavailable",
+    }
 }
 
 /// Copies a viewer's screen both ways until either end stops.

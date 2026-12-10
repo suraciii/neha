@@ -1844,6 +1844,7 @@ async fn control_plane_security_storage_contract() {
     super::super::security_tests::passkey_contract(&store).await;
     super::super::security_tests::authenticator_contract(&store).await;
     super::super::security_tests::device_login_contract(&store).await;
+    super::super::security_tests::compute_billing_contract(&store).await;
 }
 
 #[tokio::test]
@@ -2097,6 +2098,119 @@ async fn v12_host_db_without_directory_watermark_and_subject_columns_upgrades_id
             .await
             .unwrap(),
         Some(owner_id)
+    );
+}
+
+#[tokio::test]
+async fn a_v12_database_gains_hosted_compute_billing_without_losing_credit_rows() {
+    use crate::server::{ComputeUsageDebit, DeploymentUsageDebit};
+
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let store = SqliteHostStore::open(directory.path())
+        .await
+        .expect("the current Host store");
+    let space = neha::id::Id::new();
+    let operator = neha::id::Id::new();
+    store
+        .grant_space_credit(space, 5_000, Some("seed"), operator)
+        .await
+        .expect("an existing credit grant");
+    store
+        .record_deployment_usage(&DeploymentUsageDebit {
+            idempotency_key: format!("{space}:run:call:0"),
+            space_id: space,
+            provider_id: neha::id::Id::new(),
+            model_id: None,
+            model_name: "model".to_owned(),
+            usage: neha::usage::Usage::default(),
+            cost_micro_usd: 1_000,
+            cache_savings_micro_usd: 0,
+            created_at: 10,
+            month_key: "2026-12".to_owned(),
+            day_key: "2026-12-10".to_owned(),
+        })
+        .await
+        .expect("an existing Model debit");
+    // Return the database to the pre-Hosted-Compute v12 shape: the schema
+    // version stays 12 and only the additive objects disappear.
+    for statement in [
+        "DROP INDEX host_deployment_compute_usage_created",
+        "DROP INDEX host_deployment_compute_usage_space_created",
+        "DROP TABLE host_deployment_compute_usage",
+        "ALTER TABLE host_deployment_config \
+         DROP COLUMN hosted_compute_rate_micro_usd_per_hour",
+        "ALTER TABLE host_deployment_config DROP COLUMN hosted_compute_paused",
+        "ALTER TABLE host_space_credits DROP COLUMN compute_spent_micro_usd",
+    ] {
+        sqlx::query(statement)
+            .execute(&store.pool)
+            .await
+            .expect("downgrade");
+    }
+    store.pool.close().await;
+
+    let upgraded = SqliteHostStore::open(directory.path())
+        .await
+        .expect("the upgraded store");
+    let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+        .fetch_one(&upgraded.pool)
+        .await
+        .expect("the schema version");
+    assert_eq!(version, SCHEMA_VERSION);
+    let config = upgraded
+        .deployment_config()
+        .await
+        .expect("the upgraded config");
+    assert_eq!(config.hosted_compute_rate_micro_usd_per_hour, 0);
+    assert!(!config.hosted_compute_paused);
+    let credit = upgraded
+        .space_credit(space)
+        .await
+        .expect("the credit read")
+        .expect("the preserved credit row");
+    assert_eq!(credit.granted_micro_usd, 5_000);
+    assert_eq!(credit.spent_micro_usd, 1_000);
+    assert_eq!(
+        credit.compute_spent_micro_usd, 0,
+        "pre-existing spend is Model spend"
+    );
+    let record = upgraded
+        .record_host_compute_usage(&ComputeUsageDebit {
+            idempotency_key: format!("compute:{space}:session:0"),
+            space_id: space,
+            computer_id: neha::id::Id::new(),
+            session_id: "session".to_owned(),
+            slice_index: 0,
+            duration_seconds: 60,
+            rate_micro_usd_per_hour: 60_000,
+            cost_micro_usd: 1_000,
+            created_at: 20,
+            month_key: "2026-12".to_owned(),
+            day_key: "2026-12-10".to_owned(),
+        })
+        .await
+        .expect("a Hosted Compute debit on the upgraded table");
+    assert_eq!(record.spent_micro_usd, 2_000);
+    assert_eq!(record.compute_spent_micro_usd, 1_000);
+    drop(upgraded);
+
+    // Re-opening is a clean idempotent no-op and keeps the new shape.
+    let reopened = SqliteHostStore::open(directory.path())
+        .await
+        .expect("the reopened store");
+    let config = reopened
+        .deployment_config()
+        .await
+        .expect("the reopened config");
+    assert_eq!(config.hosted_compute_rate_micro_usd_per_hour, 0);
+    assert_eq!(
+        reopened
+            .space_credit(space)
+            .await
+            .expect("the reopened credit")
+            .expect("the credit row")
+            .compute_spent_micro_usd,
+        1_000
     );
 }
 
