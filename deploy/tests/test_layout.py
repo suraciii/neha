@@ -176,6 +176,7 @@ class DeploymentLayoutTests(unittest.TestCase):
             worker_stage,
         )
         self.assertIn("ln -s /usr/local/bin/neha-worker /usr/local/bin/neha", worker_stage)
+        self.assertIn('LABEL org.neha.egress-guard="1"', worker_stage)
         self.assertIn("USER 10001:10001", worker_stage)
         self.assertIn('ENTRYPOINT ["neha-worker"]', worker_stage)
         self.assertIn(

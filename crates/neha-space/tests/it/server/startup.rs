@@ -636,6 +636,15 @@ async fn internal_request(
     server.router().oneshot(request).await.unwrap()
 }
 
+/// The id this router's Space actually serves, so a request names a real
+/// Space rather than a random one that would 404 anyway.
+fn served_space(server: &std::sync::Arc<SpaceServer>) -> Id {
+    neha_space::test_support::server::store(server)
+        .space_scope()
+        .parse()
+        .expect("the Space's record scope is its id")
+}
+
 /// A Local Space has no Gateway and applies control in-process; its router
 /// must answer `404` for the whole internal tree instead of letting a
 /// loopback peer reach it.
@@ -647,10 +656,19 @@ async fn a_local_space_router_answers_internal_with_404() {
             .await
             .unwrap(),
     );
-    let space = Id::new();
+    let space = served_space(&server);
+    // The wake route is mounted on every Space router. With the Space's real
+    // id the handler would answer `204` without the middleware, so this
+    // assertion fails if the guard is removed; the other paths have no route
+    // on this router and document the absent surface.
+    let wake = format!("/internal/spaces/{space}/wake");
+    assert_eq!(
+        internal_request(&server, &wake).await.status(),
+        StatusCode::NOT_FOUND,
+        "a Local Space must not serve {wake}"
+    );
     for path in [
         "/internal".to_owned(),
-        format!("/internal/spaces/{space}/wake"),
         format!("/internal/spaces/{space}/session-revoke"),
         format!("/internal/spaces/{space}/stop-workers"),
     ] {
@@ -676,7 +694,7 @@ async fn a_standalone_space_router_answers_internal_with_404() {
                 .await
                 .unwrap(),
         );
-        let path = format!("/internal/spaces/{}/wake", Id::new());
+        let path = format!("/internal/spaces/{}/wake", served_space(&server));
         assert_eq!(
             internal_request(&server, &path).await.status(),
             StatusCode::NOT_FOUND

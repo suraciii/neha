@@ -237,14 +237,18 @@ fn ipv4_gateway(routes: &str) -> Option<Ipv4Addr> {
 /// and nothing else, and in particular it must not inherit the Worker's
 /// token, Space URL, or credential variables. `nft` is a system tool; a
 /// compromised ruleset can do no more than the guard already may.
-fn nft_command() -> Command {
+fn cleaned_command(program: &str) -> Command {
     let path = std::env::var_os("PATH").unwrap_or_else(|| {
         std::ffi::OsString::from("/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
     });
-    let mut command = Command::new("nft");
+    let mut command = Command::new(program);
+    command.env_clear().env("PATH", path);
     command
-        .env_clear()
-        .env("PATH", path)
+}
+
+fn nft_command() -> Command {
+    let mut command = cleaned_command("nft");
+    command
         .args(["-f", "-"])
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
@@ -406,7 +410,8 @@ fn drop_privileges() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::{
-        DROPPED_IPV4, DROPPED_IPV6, EgressPolicy, enforce, ipv4_gateway, nft_command, wait_bounded,
+        DROPPED_IPV4, DROPPED_IPV6, EgressPolicy, cleaned_command, enforce, ipv4_gateway,
+        wait_bounded,
     };
     use std::cell::Cell;
     use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -508,19 +513,24 @@ eth0\t000011AC\t00000000\t0001\t0\t0\t0\t0000FFFF\t0\t0\t0
     /// process: `nft` needs only `PATH`.
     #[test]
     fn the_nft_child_gets_a_clean_environment() {
-        let command = nft_command();
-        let names: Vec<String> = command
-            .get_envs()
-            .map(|(name, _)| name.to_string_lossy().into_owned())
+        // Spawn a child that prints its real environment: `get_envs` on the
+        // builder cannot show what the process actually receives.
+        let output = cleaned_command("env")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .output()
+            .expect("the image has env");
+        let text = String::from_utf8_lossy(&output.stdout);
+        let mut names: Vec<&str> = text
+            .lines()
+            .filter_map(|line| line.split_once('=').map(|(name, _)| name))
             .collect();
+        names.sort_unstable();
         assert_eq!(
             names,
             ["PATH"],
-            "nft inherits no Worker variable: {names:?}"
-        );
-        assert!(
-            !names.iter().any(|name| name.contains("NEHA_WORKER")),
-            "the Worker token or Space URL must never reach nft: {names:?}"
+            "the guard passes only PATH to its child: {text}"
         );
     }
 
