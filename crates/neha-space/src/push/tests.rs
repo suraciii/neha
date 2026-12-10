@@ -867,6 +867,7 @@ async fn a_standing_work_result_is_addressed_only_to_its_creator() {
                 ..Default::default()
             }),
             prompt: "do it".to_owned(),
+            prompt_author: Some(user),
             time_zone: "UTC".to_owned(),
             paused: false,
             done: false,

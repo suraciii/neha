@@ -191,12 +191,116 @@ pub(crate) async fn task_transition_for_run(
     .map_err(store_error)
 }
 
+/// Whether a Run's finish emits its bound Task's event.
+///
+/// A caller that writes its own Task event — an operator stopping a Board Run
+/// writes `Canceled` — passes [`TaskTransition::Omit`] and gets no Task draft.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TaskTransition {
+    /// Emit the Task event that follows the Run.
+    Include,
+    /// The caller writes its own Task event.
+    Omit,
+}
+
+/// The Task events that follow one Run's terminal status.
+///
+/// A completion (`Succeeded` or `Failed`) closes the Run's bound Task and, on
+/// success, readies the waiting Tasks whose needs are now met. A Run that never
+/// reached completion has no Task event here: its stop path writes its own.
+///
+/// The SQL indexes `active_task_for_run` and `completion_task_ids` find the
+/// Task and its dependents, so this never walks the Hot Task map.
+pub(crate) async fn task_drafts_on_run_finished(
+    store: &crate::store::Store,
+    state: crate::state::StateRef<'_>,
+    run: BoardRun,
+    status: crate::state::RunStatus,
+    transition: TaskTransition,
+) -> Result<Vec<EventDraft>, ApiError> {
+    if transition == TaskTransition::Omit
+        || !matches!(
+            status,
+            crate::state::RunStatus::Succeeded | crate::state::RunStatus::Failed
+        )
+    {
+        return Ok(Vec::new());
+    }
+    let succeeded = status == crate::state::RunStatus::Succeeded;
+    let ids = store
+        .reader()
+        .completion_task_ids(run.run)
+        .await
+        .map_err(store_error)?;
+    let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
+    let Some(task) = ids
+        .active
+        .and_then(|task| state.tasks.get(&task))
+        .filter(|task| task.active_run == Some(run.run))
+    else {
+        return Ok(Vec::new());
+    };
+    let target = if succeeded {
+        neha::record::TaskState::Completed
+    } else {
+        neha::record::TaskState::Failed
+    };
+    let mut drafts = vec![
+        EventDraft::new(
+            EventKind::TaskStateChanged,
+            Author::Bot(run.bot),
+            json!({
+                "task": task.task,
+                "state": target,
+                "run": null,
+                "bot": null,
+                "by": task.owner,
+            }),
+        )
+        .acting(run.acting),
+    ];
+    if succeeded {
+        for dependent in ids
+            .dependents
+            .iter()
+            .filter_map(|dependent| state.tasks.get(dependent))
+            .filter(|dependent| {
+                dependent.group == task.group
+                    && dependent.state == neha::record::TaskState::Waiting
+                    && dependent.needs.contains(&task.task)
+                    && dependent.needs.iter().all(|need| {
+                        *need == task.task
+                            || state.tasks.get(need).is_some_and(|need| {
+                                need.state == neha::record::TaskState::Completed
+                            })
+                    })
+            })
+        {
+            drafts.push(
+                EventDraft::new(
+                    EventKind::TaskStateChanged,
+                    Author::Bot(run.bot),
+                    json!({
+                        "task": dependent.task,
+                        "state": neha::record::TaskState::Ready,
+                        "run": null,
+                        "bot": null,
+                        "by": dependent.owner,
+                    }),
+                )
+                .acting(run.acting),
+            );
+        }
+    }
+    Ok(drafts)
+}
+
 /// The capabilities a bot-side Board write needs from the Run it works.
 pub(crate) struct BoardWrite<'a> {
     pub(crate) store: &'a crate::store::ProjectedStore,
     pub(crate) state: crate::state::StateRef<'a>,
     pub(crate) groups: &'a crate::commands::GroupLocks,
-    pub(crate) runs: &'a crate::runs::RunQueue,
+    pub(crate) runs: &'a crate::bot::run::RunQueue,
     /// Admits the write before it reads the revision it changes.
     pub(crate) plane: &'a crate::commands::plane::CommandPlane,
 }
@@ -914,13 +1018,7 @@ pub(super) async fn task_cancel(
                 .runs
                 .get(&run_id)
                 .ok_or_else(|| ApiError::not_found("no such run"))?;
-            if !matches!(
-                run.status,
-                crate::state::RunStatus::Queued
-                    | crate::state::RunStatus::Running
-                    | crate::state::RunStatus::Waiting
-                    | crate::state::RunStatus::Cancelled
-            ) {
+            if !run.status.is_active() && run.status != crate::state::RunStatus::Cancelled {
                 return Err(ApiError::invalid_argument(
                     "the Task's Run already finished; reopen or inspect the Task",
                 ));
@@ -934,7 +1032,8 @@ pub(super) async fn task_cancel(
         let (mut drafts, confirmation) = if run.status == crate::state::RunStatus::Cancelled {
             (Vec::new(), None)
         } else {
-            let (drafts, confirmation) = super::runs::stop_end_events_without_task(context, &run)?;
+            let (drafts, confirmation) =
+                crate::bot::commands::runs::stop_end_events_without_task(context, &run)?;
             (drafts, Some(confirmation))
         };
         drafts.insert(
@@ -1333,7 +1432,7 @@ pub(crate) async fn schedule_group(
     store: &crate::store::ProjectedStore,
     state: crate::state::StateRef<'_>,
     groups: &crate::commands::GroupLocks,
-    runs: &crate::runs::RunQueue,
+    runs: &crate::bot::run::RunQueue,
     group: Id,
 ) -> Result<Vec<Id>, ApiError> {
     let _group_lock = groups.lock_many(&[group]).await;
@@ -1344,7 +1443,7 @@ pub(crate) async fn schedule_group(
 async fn schedule_group_locked(
     store: &crate::store::ProjectedStore,
     state: crate::state::StateRef<'_>,
-    runs: &crate::runs::RunQueue,
+    runs: &crate::bot::run::RunQueue,
     group: Id,
 ) -> Result<Vec<Id>, ApiError> {
     let mut queued = Vec::new();
@@ -1527,14 +1626,10 @@ pub(crate) async fn create_from_bot(
     let gate = runs.gate(bot).await;
     {
         let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
-        let live = state.runs.get(&run).is_some_and(|run| {
-            matches!(
-                run.status,
-                crate::state::RunStatus::Queued
-                    | crate::state::RunStatus::Running
-                    | crate::state::RunStatus::Waiting
-            )
-        });
+        let live = state
+            .runs
+            .get(&run)
+            .is_some_and(|run| run.status.is_active());
         if !live {
             return Err(ApiError::conflict("the Run already ended"));
         }
@@ -1647,14 +1742,10 @@ pub(crate) async fn settle_from_bot(
     let _gate = runs.gate(bot).await;
     let owner = {
         let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
-        let live = state.runs.get(&run).is_some_and(|run| {
-            matches!(
-                run.status,
-                crate::state::RunStatus::Queued
-                    | crate::state::RunStatus::Running
-                    | crate::state::RunStatus::Waiting
-            )
-        });
+        let live = state
+            .runs
+            .get(&run)
+            .is_some_and(|run| run.status.is_active());
         if !live {
             return Err(ApiError::conflict("the Run already ended"));
         }

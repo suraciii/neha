@@ -25,7 +25,7 @@ export default function ResetView(props: { config: DeploymentConfig | null }) {
       await api.requestPasswordReset(email().trim());
       setSent(true);
     } catch (reason) {
-      setError(entryError(reason, "reset"));
+      setError(entryError(reason, "reset", props.config?.require_email));
     } finally {
       setPending(false);
     }
@@ -47,7 +47,7 @@ export default function ResetView(props: { config: DeploymentConfig | null }) {
       setCode("");
       setDone(true);
     } catch (reason) {
-      setError(entryError(reason, "reset"));
+      setError(entryError(reason, "reset", props.config?.require_email));
     } finally {
       setPending(false);
     }

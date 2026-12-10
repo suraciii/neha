@@ -119,7 +119,13 @@ export default function LoginView(props: LoginViewProps) {
       setEmailCodeSent(true);
       setNote(t("auth.otp.sent"));
     } catch (reason) {
-      setError(entryError(reason, mode() === "register" ? "register" : "login"));
+      setError(
+        entryError(
+          reason,
+          mode() === "register" ? "register" : "login",
+          props.config?.require_email,
+        ),
+      );
     } finally {
       setSendingCode(false);
     }
@@ -177,7 +183,13 @@ export default function LoginView(props: LoginViewProps) {
         backToPassword();
         setNote(t("auth.totp.timeout"));
       } else {
-        setError(entryError(reason, mode() === "register" ? "register" : "login"));
+        setError(
+          entryError(
+            reason,
+            mode() === "register" ? "register" : "login",
+            props.config?.require_email,
+          ),
+        );
       }
     } finally {
       setPending(false);
@@ -198,7 +210,7 @@ export default function LoginView(props: LoginViewProps) {
         await finish(result);
       }
     } catch (reason) {
-      setError(entryError(reason, "login"));
+      setError(entryError(reason, "login", props.config?.require_email));
     } finally {
       setPending(false);
     }
@@ -224,7 +236,7 @@ export default function LoginView(props: LoginViewProps) {
       } else if (reason instanceof ApiError && (reason.status === 401 || reason.status === 404)) {
         setNote(t("auth.passkey.refused"));
       } else {
-        setError(entryError(reason, "login"));
+        setError(entryError(reason, "login", props.config?.require_email));
       }
     } finally {
       setPending(false);

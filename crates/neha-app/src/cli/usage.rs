@@ -708,7 +708,8 @@ mod tests {
                     "output": 30,
                     "reasoning": 0
                 },
-                "cost_micro_usd": 1_000_000
+                "cost_micro_usd": 1_000_000,
+                "unpriced_calls": 0
             }],
             "by_computer": [{
                 "computer_name": "Space Computer",

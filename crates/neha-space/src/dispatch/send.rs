@@ -4,7 +4,7 @@
 //! Bot targets, takes the Group and Bot locks in the order the queue expects,
 //! plans the Runs it starts, and records the Message and those Runs in one
 //! transaction. The Conversation rules live in [`crate::conversation`]; the
-//! Run placement lives in [`crate::run::admission`].
+//! Run placement lives in [`crate::bot::run::admission`].
 //!
 //! A Bot handoff records one Bot Message that starts a Run for another Bot in
 //! the same Group. It keeps the token's two liveness checks, the Group and
@@ -24,6 +24,8 @@ use neha::record::{
 use neha::surface::{DispatchTarget, MessageSend, MessageSendResult};
 use serde_json::{Value, json};
 
+use crate::bot::run::RunQueue;
+use crate::bot::run::admission::{self, NewRun};
 use crate::commands::{
     CommandContext, GroupLocks, Outcome, append, append_confirming, ensure_bot_token_live,
     existing, existing_outcome, json_error, message_bot, recorded_outcome,
@@ -36,8 +38,6 @@ use crate::conversation::drafts::MessageDraft;
 use crate::conversation::route::{GroupRoute, resolve_group_route};
 use crate::dispatch::locks::LockPlan;
 use crate::identity::Account;
-use crate::run::admission::{self, NewRun};
-use crate::runs::RunQueue;
 use crate::server::ApiError;
 use crate::state::{QuestionView, RunStatus, RunView, SharedRuntime, State};
 use crate::store::read::HandoffBudgetRequest;
@@ -971,7 +971,7 @@ async fn plan_send(
                 .state
                 .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
-            crate::expiry::due_request(
+            crate::bot::expiry::due_request(
                 &state,
                 &context.expiry,
                 crate::state::waits::ExpirableWait::Question(question.question),
@@ -1057,7 +1057,7 @@ async fn plan_send(
         question_expiries
             .iter()
             .copied()
-            .map(crate::expiry::expiry_draft),
+            .map(crate::bot::expiry::expiry_draft),
     );
     for (question, run, text) in &question_answers {
         if let Some(task) = crate::commands::task_transition_for_run(

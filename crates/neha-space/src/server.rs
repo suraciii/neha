@@ -154,7 +154,7 @@ pub struct SpaceServer {
     ///
     /// Built once from this server's handles: every field is shared, and a
     /// command only needs it while it runs.
-    run_wake: std::sync::OnceLock<Arc<crate::runs::RunDeps>>,
+    run_wake: std::sync::OnceLock<Arc<crate::bot::run::RunDeps>>,
     storage: Storage,
     pub(crate) model: Arc<ModelClient>,
     /// The sessions a command or a sign-out just ended, so a socket holding one
@@ -595,11 +595,11 @@ pub mod test_support {
         ApiError, BoxFuture, DelegatedIdentity, PairingAttempts, Running, ServerError, SpaceServer,
         StreamError,
     };
+    use crate::bot::run::RunQueue;
     use crate::catalog::CatalogStore;
     use crate::computer_link::ComputerLinks;
     use crate::home::{Home, HomeError};
     use crate::identity::Identity;
-    use crate::runs::RunQueue;
     use crate::secrets::Secrets;
     use crate::state::State;
     use crate::store::{Store, StoreError, StoreReader};
@@ -1111,7 +1111,7 @@ pub mod test_support {
     pub async fn spawn_standing_for_test(
         server: Arc<SpaceServer>,
     ) -> Result<tokio::task::JoinHandle<()>, String> {
-        crate::standing::spawn(server).await
+        crate::bot::automation::spawn(server).await
     }
 
     /// Returns the runtime's Record.
@@ -1643,12 +1643,12 @@ pub mod test_support {
 
         /// Resets the child-pump iteration counter.
         pub fn reset_child_iterations_for_test(&self) {
-            crate::runs::reset_child_iterations_for_test();
+            crate::bot::run::reset_child_iterations_for_test();
         }
 
         /// Returns the child-pump iteration counter.
         pub fn child_iterations_for_test(&self) -> u64 {
-            crate::runs::child_iterations_for_test()
+            crate::bot::run::child_iterations_for_test()
         }
 
         /// Returns how many Subagent lanes the queue holds.
@@ -1768,14 +1768,14 @@ pub mod test_support {
 
     /// Installs a pause for one Bot's next run start; returns (reached, release).
     pub fn pause_start_for_test(bot: neha::id::Id) -> (Arc<Notify>, Arc<Notify>) {
-        crate::runs::pause_start_for_test(bot)
+        crate::bot::run::pause_start_for_test(bot)
     }
 
     /// Installs a pause for one Bot's pump before it takes the Bot's admit
     /// lock; returns (reached, release). Commands that take the same lock still
     /// run while the pump waits.
     pub fn pause_work_for_test(bot: neha::id::Id) -> (Arc<Notify>, Arc<Notify>) {
-        crate::runs::pause_work_for_test(bot)
+        crate::bot::run::pause_work_for_test(bot)
     }
 
     /// Wakes one Bot's pump so an installed test pause can reach its barrier.
@@ -1863,12 +1863,12 @@ pub mod test_support {
 
     /// Returns how many callers wait for one Bot's admit lock.
     pub fn admit_waiters(bot: neha::id::Id) -> usize {
-        crate::runs::admit_waiters(bot)
+        crate::bot::run::admit_waiters(bot)
     }
 
     /// Returns how many callers wait for one Bot's gate.
     pub fn gate_waiters(bot: neha::id::Id) -> usize {
-        crate::runs::gate_waiters(bot)
+        crate::bot::run::gate_waiters(bot)
     }
 
     /// The fixed page a Card's sandbox proxy answers with.

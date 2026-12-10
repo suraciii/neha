@@ -480,7 +480,7 @@ pub(super) async fn vault_submit(
                 "the run that asked for the credential is no longer waiting",
             ));
         }
-        crate::expiry::due_request(
+        crate::bot::expiry::due_request(
             &state,
             &context.expiry,
             crate::state::waits::ExpirableWait::Credential(request.request),
@@ -497,7 +497,7 @@ pub(super) async fn vault_submit(
             context.store,
             command_id,
             fingerprint,
-            vec![crate::expiry::expiry_draft(due)],
+            vec![crate::bot::expiry::expiry_draft(due)],
             Some(result.clone()),
             None,
         )
@@ -675,7 +675,7 @@ pub(super) async fn vault_decline(
             ));
         }
 
-        let due = crate::expiry::due_request(
+        let due = crate::bot::expiry::due_request(
             &state,
             &context.expiry,
             crate::state::waits::ExpirableWait::Credential(request.request),
@@ -693,7 +693,7 @@ pub(super) async fn vault_decline(
             context.store,
             command_id,
             fingerprint,
-            vec![crate::expiry::expiry_draft(due)],
+            vec![crate::bot::expiry::expiry_draft(due)],
             Some(result.clone()),
             None,
         )
@@ -744,20 +744,15 @@ pub(super) async fn vault_decline(
         )
         .into_draft(),
     );
-    drafts.push(
-        EventDraft::new(
-            EventKind::RunFinished,
-            Author::Bot(request.bot),
-            json!({
-                "run": run.id,
-                "status": RunStatus::Failed,
-                "reply": reply,
-                "usage": usage,
-                "error": text,
-            }),
-        )
-        .acting(account.id),
-    );
+    drafts.push(crate::bot::run::finish_run(
+        request.bot,
+        account.id,
+        run.id,
+        RunStatus::Failed,
+        Some(reply),
+        usage,
+        Some(text.to_owned()),
+    ));
     let result = json!({
         "request": request.request,
         "run": run.id,

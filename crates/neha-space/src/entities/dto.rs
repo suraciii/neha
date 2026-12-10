@@ -977,6 +977,7 @@ copy_dto!(StandingWorkDto, StandingWorkView {
     name: String = "String::new",
     trigger: neha::record::StandingTrigger = "default_standing_trigger",
     prompt: String = "String::new",
+    prompt_author: Option<Id> = "Default::default",
     time_zone: String = "String::new",
     paused: bool = "Default::default",
     done: bool = "Default::default",

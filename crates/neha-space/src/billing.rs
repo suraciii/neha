@@ -1203,13 +1203,14 @@ pub fn aggregate_usage_summary(
         calls: u64,
         usage: Usage,
         cost_micro_usd: u64,
+        unpriced_calls: u64,
     }
 
     let mut daily_map: BTreeMap<String, DailyUsagePoint> = BTreeMap::new();
     let mut model_map: HashMap<(ProviderScope, String, String), ModelUsageRow> = HashMap::new();
     let mut bot_map: HashMap<Option<Id>, BotAggregate> = HashMap::new();
     let mut origin_map: HashMap<UsageCallKind, OriginUsageRow> = HashMap::new();
-    let mut member_period_map: HashMap<Id, (u64, u64, u64, Usage, u64)> = HashMap::new();
+    let mut member_period_map: HashMap<Id, (u64, u64, u64, Usage, u64, u64)> = HashMap::new();
 
     let model_rows: &[UsageRecordRow] = if kind.includes_model() { rows } else { &[] };
     for row in model_rows {
@@ -1254,10 +1255,14 @@ pub fn aggregate_usage_summary(
                 compute_seconds: 0,
                 tokens: 0,
                 calls: 0,
+                unpriced_calls: 0,
             });
         day.cost_micro_usd = day.cost_micro_usd.saturating_add(row.cost_micro_usd);
         day.tokens = day.tokens.saturating_add(row.usage.budgeted());
         day.calls = day.calls.saturating_add(1);
+        if row.pricing_status == PricingStatus::Unpriced {
+            day.unpriced_calls = day.unpriced_calls.saturating_add(1);
+        }
         match row.provider_scope {
             ProviderScope::Personal => {
                 day.personal_cost_micro_usd = day
@@ -1339,6 +1344,7 @@ pub fn aggregate_usage_summary(
             calls: 0,
             usage: Usage::default(),
             cost_micro_usd: 0,
+            unpriced_calls: 0,
         });
         if let Some(run_id) = row.run_id {
             bot_entry.runs.insert(run_id);
@@ -1346,6 +1352,9 @@ pub fn aggregate_usage_summary(
         bot_entry.calls = bot_entry.calls.saturating_add(1);
         bot_entry.usage += row.usage;
         bot_entry.cost_micro_usd = bot_entry.cost_micro_usd.saturating_add(row.cost_micro_usd);
+        if row.pricing_status == PricingStatus::Unpriced {
+            bot_entry.unpriced_calls = bot_entry.unpriced_calls.saturating_add(1);
+        }
 
         let origin_entry = origin_map
             .entry(row.call_kind)
@@ -1354,17 +1363,21 @@ pub fn aggregate_usage_summary(
                 calls: 0,
                 usage: Usage::default(),
                 cost_micro_usd: 0,
+                unpriced_calls: 0,
             });
         origin_entry.calls = origin_entry.calls.saturating_add(1);
         origin_entry.usage += row.usage;
         origin_entry.cost_micro_usd = origin_entry
             .cost_micro_usd
             .saturating_add(row.cost_micro_usd);
+        if row.pricing_status == PricingStatus::Unpriced {
+            origin_entry.unpriced_calls = origin_entry.unpriced_calls.saturating_add(1);
+        }
 
         if scope == UsageQueryScope::Space {
             let member = member_period_map
                 .entry(row.acting_user_id)
-                .or_insert_with(|| (0, 0, 0, Usage::default(), 0));
+                .or_insert_with(|| (0, 0, 0, Usage::default(), 0, 0));
             member.0 = member.0.saturating_add(row.cost_micro_usd);
             match row.provider_scope {
                 ProviderScope::Space => member.1 = member.1.saturating_add(row.cost_micro_usd),
@@ -1373,6 +1386,9 @@ pub fn aggregate_usage_summary(
             }
             member.3 += row.usage;
             member.4 = member.4.saturating_add(1);
+            if row.pricing_status == PricingStatus::Unpriced {
+                member.5 = member.5.saturating_add(1);
+            }
         }
     }
 
@@ -1421,6 +1437,7 @@ pub fn aggregate_usage_summary(
                 compute_seconds: 0,
                 tokens: 0,
                 calls: 0,
+                unpriced_calls: 0,
             });
         day.cost_micro_usd = day.cost_micro_usd.saturating_add(row.cost_micro_usd);
         day.compute_cost_micro_usd = day
@@ -1495,6 +1512,7 @@ pub fn aggregate_usage_summary(
             calls: agg.calls,
             usage: agg.usage,
             cost_micro_usd: agg.cost_micro_usd,
+            unpriced_calls: agg.unpriced_calls,
         })
         .collect();
     by_bot.sort_by(|a, b| {
@@ -1517,8 +1535,8 @@ pub fn aggregate_usage_summary(
             policy,
             member_overrides,
             month_spend_by_member,
-            &member_period_map,
             &compute_by_member,
+            &member_period_map,
             now,
         )
     } else {
@@ -1570,8 +1588,8 @@ pub fn build_member_usage_rows(
     policy: &StoredQuotaPolicy,
     member_overrides: &[StoredMemberQuota],
     month_spend_by_member: &HashMap<Id, u64>,
-    period_by_member: &HashMap<Id, (u64, u64, u64, Usage, u64)>,
     compute_by_member: &HashMap<Id, MemberComputeTotals>,
+    period_by_member: &HashMap<Id, (u64, u64, u64, Usage, u64, u64)>,
     now: Timestamp,
 ) -> Vec<MemberUsageRow> {
     let overrides: HashMap<Id, &StoredMemberQuota> = member_overrides
@@ -1581,10 +1599,11 @@ pub fn build_member_usage_rows(
     let mut rows = Vec::new();
     for user in state.users.values() {
         let month_spent = month_spend_by_member.get(&user.id).copied().unwrap_or(0);
-        let (model_period_spent, space_cost, dep_cost, member_usage, calls) = period_by_member
-            .get(&user.id)
-            .copied()
-            .unwrap_or((0, 0, 0, Usage::default(), 0));
+        let (period_spent, space_cost, dep_cost, member_usage, calls, unpriced_calls) =
+            period_by_member
+                .get(&user.id)
+                .copied()
+                .unwrap_or((0, 0, 0, Usage::default(), 0, 0));
         let compute = compute_by_member.get(&user.id).copied().unwrap_or_default();
         let status =
             resolve_member_quota_status(now, policy, overrides.get(&user.id).copied(), month_spent);
@@ -1593,7 +1612,7 @@ pub fn build_member_usage_rows(
             display_name: user.display_name.clone(),
             role: user.role,
             month_spent_micro_usd: month_spent,
-            period_spent_micro_usd: model_period_spent.saturating_add(compute.cost_micro_usd),
+            period_spent_micro_usd: period_spent.saturating_add(compute.cost_micro_usd),
             space_cost_micro_usd: space_cost,
             deployment_cost_micro_usd: dep_cost,
             compute_cost_micro_usd: compute.cost_micro_usd,
@@ -1601,6 +1620,7 @@ pub fn build_member_usage_rows(
             compute_sessions: compute.sessions,
             usage: member_usage,
             calls,
+            unpriced_calls,
             mode: status.mode,
             effective_limit_micro_usd: status.limit_micro_usd,
             exhausted: status.exhausted,
@@ -1618,17 +1638,18 @@ pub fn build_member_usage_rows(
             continue;
         }
         let month_spent = month_spend_by_member.get(&uid).copied().unwrap_or(0);
-        let (model_period_spent, space_cost, dep_cost, member_usage, calls) = period_by_member
-            .get(&uid)
-            .copied()
-            .unwrap_or((0, 0, 0, Usage::default(), 0));
+        let (period_spent, space_cost, dep_cost, member_usage, calls, unpriced_calls) =
+            period_by_member
+                .get(&uid)
+                .copied()
+                .unwrap_or((0, 0, 0, Usage::default(), 0, 0));
         let compute = compute_by_member.get(&uid).copied().unwrap_or_default();
         rows.push(MemberUsageRow {
             user_id: uid,
             display_name: "Former member".to_owned(),
             role: Role::Member,
             month_spent_micro_usd: month_spent,
-            period_spent_micro_usd: model_period_spent.saturating_add(compute.cost_micro_usd),
+            period_spent_micro_usd: period_spent.saturating_add(compute.cost_micro_usd),
             space_cost_micro_usd: space_cost,
             deployment_cost_micro_usd: dep_cost,
             compute_cost_micro_usd: compute.cost_micro_usd,
@@ -1636,6 +1657,7 @@ pub fn build_member_usage_rows(
             compute_sessions: compute.sessions,
             usage: member_usage,
             calls,
+            unpriced_calls,
             mode: MemberQuotaMode::Default,
             effective_limit_micro_usd: policy.default_monthly_limit_micro_usd,
             exhausted: false,

@@ -21,6 +21,7 @@ export default function AdminModelsTab(props: AdminModelsTabProps) {
   const [baseUrl, setBaseUrl] = createSignal("");
   const [apiKey, setApiKey] = createSignal("");
   const [customModels, setCustomModels] = createSignal("");
+  const [discoverModels, setDiscoverModels] = createSignal(false);
   const [formError, setFormError] = createSignal<string | null>(null);
 
   const [editingModelId, setEditingModelId] = createSignal<string | null>(null);
@@ -64,19 +65,21 @@ export default function AdminModelsTab(props: AdminModelsTabProps) {
       .split(",")
       .map((entry) => entry.trim())
       .filter((entry) => entry !== "");
-    if (url === "" || modelNames.length === 0) return;
+    if (url === "" || (!discoverModels() && modelNames.length === 0)) return;
     const ok = await props.billing.addProvider({
       ...(providerName().trim() === "" ? {} : { name: providerName().trim() }),
       protocol: protocol(),
       base_url: url,
       api_key: key,
-      models: modelNames.map((name) => ({ name })),
+      discover: discoverModels(),
+      ...(discoverModels() ? {} : { models: modelNames.map((name) => ({ name })) }),
     });
     if (ok) {
       setApiKey("");
       setProviderName("");
       setBaseUrl("");
       setCustomModels("");
+      setDiscoverModels(false);
     }
   }
 
@@ -254,17 +257,31 @@ export default function AdminModelsTab(props: AdminModelsTabProps) {
                     />
                   </label>
                   <label class="field host__billing-grid-full">
-                    <span class="field__label">{t("host.admin.models.providerModels")}</span>
-                    <input
-                      class="input mono"
-                      type="text"
-                      name="deployment_provider_models"
-                      required
-                      placeholder="gpt-4o-mini, claude-sonnet-4-5"
-                      value={customModels()}
-                      disabled={props.busy}
-                      onInput={(event) => setCustomModels(event.currentTarget.value)}
-                    />
+                    <span class="field__label">
+                      <input
+                        type="checkbox"
+                        name="deployment_provider_discover"
+                        checked={discoverModels()}
+                        disabled={props.busy}
+                        onChange={(event) => setDiscoverModels(event.currentTarget.checked)}
+                      />{" "}
+                      {t("host.admin.models.discover")}
+                    </span>
+                    <Show
+                      when={!discoverModels()}
+                      fallback={<p class="host__muted">{t("host.admin.models.discoverHint")}</p>}
+                    >
+                      <input
+                        class="input mono"
+                        type="text"
+                        name="deployment_provider_models"
+                        required
+                        placeholder="gpt-4o-mini, claude-sonnet-4-5"
+                        value={customModels()}
+                        disabled={props.busy}
+                        onInput={(event) => setCustomModels(event.currentTarget.value)}
+                      />
+                    </Show>
                   </label>
                 </div>
               }

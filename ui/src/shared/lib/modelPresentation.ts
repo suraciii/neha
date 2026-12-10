@@ -17,6 +17,31 @@ export function providerDisplayName(provider: Provider, vendors: CatalogVendor[]
   return provider.vendor ?? provider.base_url;
 }
 
+// The endpoint part that tells two Providers with one name apart.
+export function providerAddress(provider: Provider): string {
+  try {
+    const url = new URL(provider.base_url);
+    const path = url.pathname.replace(/\/+$/, "");
+    return `${url.host}${path}`;
+  } catch {
+    return provider.base_url;
+  }
+}
+
+// The name a chooser shows for a Provider. Two Providers may share a catalog
+// name or a custom name; then the endpoint's host and path disambiguate them.
+export function providerChooserName(
+  provider: Provider,
+  vendors: CatalogVendor[],
+  all: Provider[],
+): string {
+  const name = providerDisplayName(provider, vendors);
+  const clash = all.some(
+    (other) => other.id !== provider.id && providerDisplayName(other, vendors) === name,
+  );
+  return clash ? `${name} · ${providerAddress(provider)}` : name;
+}
+
 // A Model's readable label: the provider's display name when it has one, the
 // Model's own name otherwise.
 export function modelDisplayName(model: Model): string {

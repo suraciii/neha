@@ -20,8 +20,8 @@ use crate::postgres::{pg_query, pg_query_as, pg_query_scalar};
 use super::{
     DELETED_SPACE_RETENTION, Handoff, HostAccount, HostBackend, HostBackendInternal, HostError,
     HostInvitation, HostMaintenanceLock, HostSession, HostSpace, HostSpaceDirectoryLock,
-    HostSpaceInvitation, HostSpaceInvitationSummary, HostSpaceMember, SessionRevocation,
-    SpaceInvitationLookup, SpaceLeave, SpaceSession, normalize_invitation_label,
+    HostSpaceInvitation, HostSpaceInvitationSummary, HostSpaceMember, OfflineRecovery,
+    SessionRevocation, SpaceInvitationLookup, SpaceLeave, SpaceSession, normalize_invitation_label,
     normalize_username, pairwise_subject, space_invitation_token,
 };
 
@@ -207,9 +207,7 @@ impl PostgresHostStore {
         let email = normalize_email(email)?;
         let display_name = display_name.trim();
         if display_name.is_empty() || display_name.chars().count() > 64 {
-            return Err(HostError::Invalid(
-                "a display name is 1 to 64 characters".to_owned(),
-            ));
+            return Err(HostError::InvalidDisplayName);
         }
         let id = Id::new();
         let created_at = Timestamp::now().as_microseconds();
@@ -312,9 +310,7 @@ impl PostgresHostStore {
         let email = normalize_email(email)?;
         let display_name = display_name.trim();
         if display_name.is_empty() || display_name.chars().count() > 64 {
-            return Err(HostError::Invalid(
-                "a display name is 1 to 64 characters".to_owned(),
-            ));
+            return Err(HostError::InvalidDisplayName);
         }
         let id = Id::new();
         let created_at = Timestamp::now().as_microseconds();
@@ -1969,6 +1965,83 @@ impl PostgresHostStore {
                 account_id: account,
                 sessions,
                 credentials,
+            }))
+        }
+        .await;
+        match result {
+            Ok(answer) => {
+                transaction.commit().await?;
+                Ok(answer)
+            }
+            Err(error) => {
+                let _ = transaction.rollback().await;
+                Err(error)
+            }
+        }
+    }
+
+    /// Replaces a password and clears every Session, Space credential, and
+    /// handoff of the Account in one transaction.
+    pub async fn recover_password_offline(
+        &self,
+        account: Id,
+        password_hash: &str,
+    ) -> Result<Option<OfflineRecovery>, HostError> {
+        let mut transaction = self.pool.begin().await?;
+        let result = async {
+            let updated = pg_query("UPDATE host_accounts SET password_hash = ? WHERE id = ?")
+                .bind(password_hash)
+                .bind(account.to_string())
+                .execute(&mut *transaction)
+                .await?;
+            if updated.rows_affected() == 0 {
+                return Ok(None);
+            }
+            let (revoked, revoked_handoffs, _) =
+                clear_offline_credentials(&mut transaction, account, false).await?;
+            Ok(Some(OfflineRecovery {
+                account_id: account,
+                removed_authenticator: false,
+                revoked,
+                revoked_handoffs,
+            }))
+        }
+        .await;
+        match result {
+            Ok(answer) => {
+                transaction.commit().await?;
+                Ok(answer)
+            }
+            Err(error) => {
+                let _ = transaction.rollback().await;
+                Err(error)
+            }
+        }
+    }
+
+    /// Removes an Authenticator and clears every Session, Space credential,
+    /// and handoff of the Account in one transaction.
+    pub async fn recover_authenticator_offline(
+        &self,
+        account: Id,
+    ) -> Result<Option<OfflineRecovery>, HostError> {
+        let mut transaction = self.pool.begin().await?;
+        let result = async {
+            let exists: Option<String> =
+                pg_query_scalar("SELECT id FROM host_accounts WHERE id = ?")
+                    .bind(account.to_string())
+                    .fetch_optional(&mut *transaction)
+                    .await?;
+            if exists.is_none() {
+                return Ok(None);
+            }
+            let (revoked, revoked_handoffs, removed_authenticator) =
+                clear_offline_credentials(&mut transaction, account, true).await?;
+            Ok(Some(OfflineRecovery {
+                account_id: account,
+                removed_authenticator,
+                revoked,
+                revoked_handoffs,
             }))
         }
         .await;
@@ -4414,6 +4487,62 @@ fn parse_revocation_credentials(rows: Vec<(String, String)>) -> Result<Vec<(Id, 
         .collect()
 }
 
+/// Deletes every credential row one Account holds inside a recovery
+/// transaction.
+async fn clear_offline_credentials(
+    connection: &mut PgConnection,
+    account: Id,
+    remove_authenticator: bool,
+) -> Result<(SessionRevocation, usize, bool), HostError> {
+    let removed: Vec<String> =
+        pg_query_scalar("DELETE FROM host_sessions WHERE account_id = ? RETURNING id")
+            .bind(account.to_string())
+            .fetch_all(&mut *connection)
+            .await?;
+    let sessions = removed
+        .into_iter()
+        .map(|id| {
+            id.parse()
+                .map_err(|_| HostError::Invalid("bad session id".to_owned()))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let rows: Vec<(String, String)> = pg_query_as(
+        "DELETE FROM space_sessions \
+         WHERE account_id = ? RETURNING space_id, host_session_id",
+    )
+    .bind(account.to_string())
+    .fetch_all(&mut *connection)
+    .await?;
+    let credentials = parse_revocation_credentials(rows)?;
+    let revoked_handoffs = usize::try_from(
+        pg_query("DELETE FROM handoffs WHERE account_id = ?")
+            .bind(account.to_string())
+            .execute(&mut *connection)
+            .await?
+            .rows_affected(),
+    )
+    .unwrap_or(usize::MAX);
+    let removed_authenticator = if remove_authenticator {
+        pg_query("DELETE FROM host_authenticators WHERE account_id = ?")
+            .bind(account.to_string())
+            .execute(&mut *connection)
+            .await?
+            .rows_affected()
+            != 0
+    } else {
+        false
+    };
+    Ok((
+        SessionRevocation {
+            account_id: account,
+            sessions,
+            credentials,
+        },
+        revoked_handoffs,
+        removed_authenticator,
+    ))
+}
+
 /// Reads a Membership inside the caller's transaction. The Owner fallback
 /// keeps Spaces made before the Membership table usable without inventing
 /// Member rows for them.
@@ -4460,9 +4589,7 @@ pub(crate) fn normalize_email(email: &str) -> Result<String, HostError> {
         || email.ends_with('@')
         || email.chars().any(char::is_whitespace)
     {
-        return Err(HostError::Invalid(
-            "enter an email address, such as you@example.com".to_owned(),
-        ));
+        return Err(HostError::InvalidEmail);
     }
     Ok(email)
 }
@@ -4663,6 +4790,19 @@ impl HostBackend for PostgresHostStore {
         password_hash: &'a str,
     ) -> BoxFuture<'a, Result<bool, HostError>> {
         Box::pin(self.set_password_hash(account_id, password_hash))
+    }
+    fn recover_password_offline<'a>(
+        &'a self,
+        account: Id,
+        password_hash: &'a str,
+    ) -> BoxFuture<'a, Result<Option<OfflineRecovery>, HostError>> {
+        Box::pin(self.recover_password_offline(account, password_hash))
+    }
+    fn recover_authenticator_offline(
+        &self,
+        account: Id,
+    ) -> BoxFuture<'_, Result<Option<OfflineRecovery>, HostError>> {
+        Box::pin(self.recover_authenticator_offline(account))
     }
 
     fn account(&self, account: Id) -> BoxFuture<'_, Result<Option<HostAccount>, HostError>> {

@@ -1,6 +1,7 @@
 import { createEffect, createSignal, For, Show } from "solid-js";
 import type { FileSummary, PlanState, RunActivity, ToolAction } from "@/shared/api";
 import { t } from "@/shared/i18n";
+import { failureLooksLikeModel } from "@/shared/lib/runFailure";
 import { hasUsage } from "@/shared/lib/usage";
 import BotAvatar, { type BotColour, type BotShape } from "@/shared/ui/BotAvatar";
 import Icon from "@/shared/ui/Icon";
@@ -24,6 +25,9 @@ interface ActivityCardProps {
   // A Group holds several Bots' Runs, so each activity row names its own Bot.
   showBot?: boolean;
   onOpenRun?: (run: string, trigger: HTMLElement) => void;
+  // A failed Run that looks like a Model or Provider problem offers the
+  // Settings → Models shortcut beside its reason.
+  onOpenSettingsModels?: () => void;
 }
 
 // How one action ended, in the reader's language.
@@ -81,6 +85,9 @@ export default function ActivityCard(props: ActivityCardProps) {
   };
   // Why the Run failed: its own reason, else the last action that failed.
   const reason = () => runFailure(props.activity);
+  // Only a failure that names the Model or Provider layer sends the reader to
+  // Settings → Models; a failed tool has its own explanation here.
+  const needsModelsSettings = () => failureLooksLikeModel(reason());
   const usage = () => (hasUsage(props.activity.usage) ? props.activity.usage : null);
 
   return (
@@ -212,6 +219,15 @@ export default function ActivityCard(props: ActivityCardProps) {
         </Show>
         <Show when={reason()}>
           {(why) => <p class="activity__reason">{t("chat.activity.reason", { reason: why() })}</p>}
+        </Show>
+        <Show when={props.failed && needsModelsSettings() && props.onOpenSettingsModels}>
+          <button
+            class="activity__details"
+            type="button"
+            onClick={() => props.onOpenSettingsModels?.()}
+          >
+            {t("runDetails.openModels")}
+          </button>
         </Show>
         <Show when={props.onOpenRun}>
           <button

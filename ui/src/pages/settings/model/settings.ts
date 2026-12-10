@@ -18,11 +18,13 @@ import type {
   InFlightMode,
   MemberQuotaMode,
   Model,
+  ModelDeclaration,
   ModelOverrideField,
   ModelOverrides,
   Provider,
   ProviderPreviewResult,
   ProviderProtocol,
+  ProviderTestResult,
   QuotaStatusResult,
   SpaceMember,
   SpaceQuotaGetResult,
@@ -472,6 +474,7 @@ export function createSettings(deps: SettingsDeps) {
     baseUrl: string | null;
     protocol: ProviderProtocol | null;
     thinking: ThinkingLevel | null;
+    name?: string;
     personal?: boolean;
   }): Promise<boolean> {
     patch({ managing: true, manageError: null });
@@ -480,6 +483,7 @@ export function createSettings(deps: SettingsDeps) {
       if (input.baseUrl) args.base_url = input.baseUrl;
       if (input.protocol) args.protocol = input.protocol;
       if (input.thinking) args.thinking = input.thinking;
+      if (input.name) args.name = input.name;
       if (input.personal) args.personal = true;
       const added = await commands.command<{ default_model?: string | null }>(
         "provider_connect",
@@ -527,7 +531,88 @@ export function createSettings(deps: SettingsDeps) {
       patch({ managing: false });
       return true;
     } catch (reason) {
-      patch({ manageError: reason, managing: false });
+      patch({ manageError: providerWriteError(reason), managing: false });
+      return false;
+    }
+  }
+
+  // Tests one saved Provider's endpoint. The probe is a read: an unreachable
+  // or unauthorized answer is its result, not a thrown command error.
+  async function testProvider(provider: string, model?: string): Promise<ProviderTestResult> {
+    return await commands.command<ProviderTestResult>(
+      "provider_test",
+      { provider, ...(model ? { model } : {}) },
+      60_000,
+    );
+  }
+
+  // Tests the form's unsaved draft before it spends a key on a connection.
+  async function testProviderDraft(input: {
+    baseUrl: string;
+    apiKey: string;
+    protocol: ProviderProtocol;
+    model?: string;
+  }): Promise<ProviderTestResult> {
+    return await commands.command<ProviderTestResult>(
+      "provider_test",
+      {
+        base_url: input.baseUrl,
+        protocol: input.protocol,
+        api_key: input.apiKey,
+        ...(input.model ? { model: input.model } : {}),
+      },
+      60_000,
+    );
+  }
+
+  // Adds Models to a custom Provider without touching the ones it already has.
+  async function addProviderModels(provider: string, names: string[]): Promise<boolean> {
+    const declarations: ModelDeclaration[] = names
+      .map((name) => name.trim())
+      .filter((name, index, all) => name !== "" && all.indexOf(name) === index)
+      .map((name) => ({ name }));
+    if (declarations.length === 0) return false;
+    patch({ managing: true, manageError: null });
+    try {
+      await commands.command("provider_edit", { provider, add_models: declarations });
+      await refreshProviders();
+      patch({ managing: false });
+      return true;
+    } catch (reason) {
+      patch({ manageError: providerWriteError(reason), managing: false });
+      return false;
+    }
+  }
+
+  // Removes one Model from a custom Provider.
+  async function removeProviderModel(provider: string, model: string): Promise<boolean> {
+    patch({ managing: true, manageError: null });
+    try {
+      await commands.command("provider_edit", { provider, remove_models: [model] });
+      await refreshProviders();
+      patch({ managing: false });
+      return true;
+    } catch (reason) {
+      patch({ manageError: providerWriteError(reason), managing: false });
+      return false;
+    }
+  }
+
+  // Enables or disables several Models in one write. The Space keeps its
+  // default Model enabled and names it in the answer.
+  async function setProviderModelsEnabled(
+    provider: string,
+    models: string[],
+    enabled: boolean,
+  ): Promise<boolean> {
+    patch({ managing: true, manageError: null });
+    try {
+      await commands.command("model_set_enabled", { provider, models, enabled });
+      await refreshProviders();
+      patch({ managing: false });
+      return true;
+    } catch (reason) {
+      patch({ manageError: providerWriteError(reason), managing: false });
       return false;
     }
   }
@@ -558,15 +643,17 @@ export function createSettings(deps: SettingsDeps) {
     }
   }
 
-  async function refreshProviderModels(provider: string): Promise<boolean> {
+  async function refreshProviderModels(provider: string): Promise<"endpoint" | "metadata" | false> {
     patch({ managing: true, manageError: null });
     try {
-      await commands.command("provider_refresh", { provider });
+      const answer = await commands.command<{ refreshed_from?: string }>("provider_refresh", {
+        provider,
+      });
       await refreshProviders();
       patch({ managing: false });
-      return true;
+      return answer?.refreshed_from === "endpoint" ? "endpoint" : "metadata";
     } catch (reason) {
-      patch({ manageError: reason, managing: false });
+      patch({ manageError: providerWriteError(reason), managing: false });
       return false;
     }
   }
@@ -610,20 +697,17 @@ export function createSettings(deps: SettingsDeps) {
     }
   }
 
-  // Both previews are reads. A failure leaves the last form draft intact and
-  // writes no Provider, Model, key, or command-log entry.
+  // Both previews are reads. They write no Provider, Model, key, or command-log
+  // entry, and a refused read reaches the form with the Space's own words,
+  // so the reader can fix the field that was wrong.
   async function previewCatalog(
     vendor: string,
     protocol: ProviderProtocol | null,
-  ): Promise<CatalogPreview | null> {
-    try {
-      return await commands.command<CatalogPreview>("catalog_show", {
-        vendor,
-        ...(protocol === null ? {} : { protocol }),
-      });
-    } catch {
-      return null;
-    }
+  ): Promise<CatalogPreview> {
+    return await commands.command<CatalogPreview>("catalog_show", {
+      vendor,
+      ...(protocol === null ? {} : { protocol }),
+    });
   }
 
   async function previewProvider(input: {
@@ -631,18 +715,14 @@ export function createSettings(deps: SettingsDeps) {
     apiKey: string;
     protocol: ProviderProtocol;
     metadataVendor: string | null;
-  }): Promise<ProviderPreviewResult | null> {
-    try {
-      return await commands.command<ProviderPreviewResult>("provider_preview", {
-        base_url: input.baseUrl,
-        api_key: input.apiKey,
-        protocol: input.protocol,
-        discover: true,
-        ...(input.metadataVendor === null ? {} : { metadata_vendor: input.metadataVendor }),
-      });
-    } catch {
-      return null;
-    }
+  }): Promise<ProviderPreviewResult> {
+    return await commands.command<ProviderPreviewResult>("provider_preview", {
+      base_url: input.baseUrl,
+      api_key: input.apiKey,
+      protocol: input.protocol,
+      discover: true,
+      ...(input.metadataVendor === null ? {} : { metadata_vendor: input.metadataVendor }),
+    });
   }
 
   async function refreshCatalog(): Promise<boolean> {
@@ -1326,7 +1406,12 @@ export function createSettings(deps: SettingsDeps) {
     revokeComputer,
     connectVendor,
     connectProvider,
+    addProviderModels,
+    removeProviderModel,
+    setProviderModelsEnabled,
     editProvider,
+    testProvider,
+    testProviderDraft,
     replaceProviderKey,
     removeProvider,
     refreshProviderModels,

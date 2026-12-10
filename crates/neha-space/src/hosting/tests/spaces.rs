@@ -1182,7 +1182,7 @@ async fn deleting_a_space_checks_the_name_before_stopping_its_runtime_and_runs()
         .expect("the Space state")
         .runs
         .insert(run_id, run);
-    let (reached, release) = crate::runs::pause_work_for_test(bot);
+    let (reached, release) = crate::bot::run::pause_work_for_test(bot);
     let reached = reached.notified();
     runtime.server.runs.set_active_run(bot, run_id, None);
     runtime
@@ -1296,7 +1296,7 @@ async fn deleting_a_space_while_it_opens_shuts_down_the_late_runtime() {
         .expect("the Space state")
         .runs
         .insert(run_id, running_run(bot, run_id));
-    let (reached, release) = crate::runs::pause_work_for_test(bot);
+    let (reached, release) = crate::bot::run::pause_work_for_test(bot);
     let reached = reached.notified();
     runtime.server.runs.set_active_run(bot, run_id, None);
     runtime
@@ -2119,6 +2119,7 @@ async fn a_pending_legacy_import_rejects_mutations_before_append() {
         server,
         &owner,
         CommandCall::ProviderAdd(neha::surface::ProviderAdd {
+            name: None,
             protocol: neha::surface::ProviderProtocol::ChatCompletions,
             base_url: "https://provider.example/v1".to_owned(),
             api_key: "provider-key".to_owned(),

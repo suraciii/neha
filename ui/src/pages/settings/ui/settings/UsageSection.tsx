@@ -4,6 +4,7 @@ import { type MessageKey, t } from "@/shared/i18n";
 import { dateTimeLabel, tokenCount } from "@/shared/lib/format";
 import {
   formatComputeDuration,
+  formatCostCoverage,
   formatHourlyRate,
   formatMicroUsd,
   totalTokens,
@@ -90,7 +91,9 @@ export default function UsageSection(props: {
   };
 
   const dailyTitle = (point: UsageSummaryResult["daily"][number]): string => {
-    const total = formatMicroUsd(point.cost_micro_usd);
+    const total = hasCompute()
+      ? formatMicroUsd(point.cost_micro_usd)
+      : formatCostCoverage(point.cost_micro_usd, point.unpriced_calls, point.calls);
     if (!hasCompute()) return `${point.day}: ${total}`;
     return t("settings.usage.daily.tooltip", {
       day: point.day,
@@ -160,7 +163,11 @@ export default function UsageSection(props: {
                 <div class="usage-kpi">
                   <span class="usage-kpi__label">{t("settings.usage.kpi.cost")}</span>
                   <span class="usage-kpi__value">
-                    {formatMicroUsd(summary().total_cost_micro_usd)}
+                    {formatCostCoverage(
+                      summary().total_cost_micro_usd,
+                      summary().unpriced_calls,
+                      summary().call_count,
+                    )}
                   </span>
                   <Show
                     when={hasCompute()}
@@ -385,7 +392,11 @@ export default function UsageSection(props: {
                               </Show>
                             </div>
                             <span class="usage-chart__val">
-                              {formatMicroUsd(point.cost_micro_usd)}
+                              {formatCostCoverage(
+                                point.cost_micro_usd,
+                                point.unpriced_calls,
+                                point.calls,
+                              )}
                             </span>
                           </li>
                         );
@@ -425,7 +436,18 @@ export default function UsageSection(props: {
                               </td>
                               <td class="usage-num">{row.calls.toLocaleString()}</td>
                               <td class="usage-num">{tokenCount(totalTokens(row.usage))}</td>
-                              <td class="usage-num">{formatMicroUsd(row.cost_micro_usd)}</td>
+                              <td class="usage-num">
+                                {formatCostCoverage(
+                                  row.cost_micro_usd,
+                                  row.unpriced_calls,
+                                  row.calls,
+                                )}
+                                <Show when={row.unpriced_calls > 0}>
+                                  <span class="caption">
+                                    {t("usage.cost.unpriced", { count: row.unpriced_calls })}
+                                  </span>
+                                </Show>
+                              </td>
                             </tr>
                           )}
                         </For>
@@ -465,7 +487,18 @@ export default function UsageSection(props: {
                               </td>
                               <td class="usage-num">{row.runs.toLocaleString()}</td>
                               <td class="usage-num">{tokenCount(totalTokens(row.usage))}</td>
-                              <td class="usage-num">{formatMicroUsd(row.cost_micro_usd)}</td>
+                              <td class="usage-num">
+                                {formatCostCoverage(
+                                  row.cost_micro_usd,
+                                  row.unpriced_calls,
+                                  row.calls,
+                                )}
+                                <Show when={row.unpriced_calls > 0}>
+                                  <span class="caption">
+                                    {t("usage.cost.unpriced", { count: row.unpriced_calls })}
+                                  </span>
+                                </Show>
+                              </td>
                             </tr>
                           )}
                         </For>
@@ -501,7 +534,18 @@ export default function UsageSection(props: {
                               <td>{t(originLabel(row.kind))}</td>
                               <td class="usage-num">{row.calls.toLocaleString()}</td>
                               <td class="usage-num">{tokenCount(totalTokens(row.usage))}</td>
-                              <td class="usage-num">{formatMicroUsd(row.cost_micro_usd)}</td>
+                              <td class="usage-num">
+                                {formatCostCoverage(
+                                  row.cost_micro_usd,
+                                  row.unpriced_calls,
+                                  row.calls,
+                                )}
+                                <Show when={row.unpriced_calls > 0}>
+                                  <span class="caption">
+                                    {t("usage.cost.unpriced", { count: row.unpriced_calls })}
+                                  </span>
+                                </Show>
+                              </td>
                             </tr>
                           )}
                         </For>

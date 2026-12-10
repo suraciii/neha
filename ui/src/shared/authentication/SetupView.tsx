@@ -43,7 +43,7 @@ export default function SetupView(props: SetupViewProps) {
       setDisplayName("");
       await props.onAuthed(account);
     } catch (reason) {
-      setError(entryError(reason, "setup"));
+      setError(entryError(reason, "setup", props.config?.require_email));
     } finally {
       setPending(false);
     }

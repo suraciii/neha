@@ -266,7 +266,10 @@ impl ModelClient {
                     allow_loopback: false,
                 }));
         }
-        let http = Arc::new(builder.build().map_err(|_| ModelError::Transport)?);
+        let http = Arc::new(builder.build().map_err(|error| ModelError::Transport {
+            kind: TransportKind::Other,
+            detail: error.to_string(),
+        })?);
 
         Ok(Self {
             http,
@@ -283,12 +286,19 @@ impl ModelClient {
 
     /// Opens one Provider request after checking an address literal.
     pub(crate) fn post(&self, url: &str) -> Result<reqwest::RequestBuilder, ModelError> {
-        let parsed = reqwest::Url::parse(url).map_err(|_| ModelError::Transport)?;
+        let parsed = reqwest::Url::parse(url).map_err(|_| ModelError::Transport {
+            kind: TransportKind::Policy,
+            detail: "the Provider address is not a valid URL".to_owned(),
+        })?;
         if !self.security.allow_private_endpoints
             && !private_endpoints_for_test()
             && !crate::net::destination_is_allowed(parsed.host_str().unwrap_or_default(), false)
         {
-            return Err(ModelError::Transport);
+            return Err(ModelError::Transport {
+                kind: TransportKind::Policy,
+                detail: "the Provider address is not allowed by the deployment's outbound policy"
+                    .to_owned(),
+            });
         }
         Ok(self.http.post(url))
     }
@@ -362,6 +372,20 @@ impl ModelClient {
         let duration_ms = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX);
         let protocol = protocol_label(request.protocol);
         let metrics = crate::metrics::install();
+        // The log carries only classification, never the Provider body: an
+        // error body can quote an API key, an org id, or a billing balance.
+        let key_secrets = if request.api_key.is_empty() {
+            crate::vault::SecretSet::empty()
+        } else {
+            crate::vault::SecretSet::single(request.api_key)
+        };
+        let provider_host = log_safe(
+            &key_secrets,
+            reqwest::Url::parse(request.base_url)
+                .ok()
+                .and_then(|url| url.host_str().map(str::to_owned))
+                .unwrap_or_default(),
+        );
         match &result {
             Ok(reply) => {
                 metrics.model_call(protocol, "ok", elapsed.as_secs_f64());
@@ -389,6 +413,9 @@ impl ModelClient {
                 target: "neha::model",
                 event = "model.call",
                 outcome = "ok",
+                http_status = 200_u16,
+                transport_kind = Option::<&str>::None,
+                provider_host = %provider_host,
                 duration_ms,
                 input_tokens = reply.usage.uncached_input,
                 cache_read_tokens = reply.usage.cache_read,
@@ -402,6 +429,9 @@ impl ModelClient {
                 event = "model.call",
                 outcome = "failed",
                 error_kind = model_error_kind(error),
+                http_status = error.http_status(),
+                transport_kind = error.transport_kind(),
+                provider_host = %provider_host,
                 duration_ms,
                 "the Model call failed"
             ),
@@ -584,23 +614,88 @@ fn private_endpoints_for_test() -> bool {
 /// Sends a request and keeps a failed status beside the shared error.
 async fn send_response(
     builder: reqwest::RequestBuilder,
+    request: &ChatRequest<'_>,
 ) -> Result<reqwest::Response, (Option<reqwest::StatusCode>, ModelError)> {
     let response = builder
         .send()
         .await
-        .map_err(|_| (None, ModelError::Transport))?;
+        .map_err(|error| (None, transport_error(&error)))?;
     let status = response.status();
     if status.is_success() {
         return Ok(response);
     }
     let retry_after = retry_after(response.headers());
     let text = response.text().await.unwrap_or_default();
-    Err((Some(status), map_status(status, retry_after, &text)))
+    Err((
+        Some(status),
+        map_status(
+            status,
+            retry_after,
+            &text,
+            request.protocol,
+            request.base_url,
+        ),
+    ))
 }
 
 /// Sends a request, mapping a failed status to the shared error vocabulary.
-async fn send(builder: reqwest::RequestBuilder) -> Result<reqwest::Response, ModelError> {
-    send_response(builder).await.map_err(|(_, error)| error)
+async fn send(
+    builder: reqwest::RequestBuilder,
+    request: &ChatRequest<'_>,
+) -> Result<reqwest::Response, ModelError> {
+    send_response(builder, request)
+        .await
+        .map_err(|(_, error)| error)
+}
+
+/// Classifies one failed `reqwest` exchange.
+///
+/// The classification is what a log and a `model.call` record show; the
+/// detail keeps the root cause instead of replacing it with a bare variant.
+fn transport_error(error: &reqwest::Error) -> ModelError {
+    let detail = error.to_string();
+    let lower = detail.to_ascii_lowercase();
+    let kind = if error.is_timeout() {
+        TransportKind::Timeout
+    } else if lower.contains("dns error")
+        || lower.contains("failed to lookup address")
+        || lower.contains("name or service not known")
+        || lower.contains("nodename nor servname")
+    {
+        TransportKind::Dns
+    } else if lower.contains("connection refused") {
+        TransportKind::ConnectionRefused
+    } else if lower.contains("certificate")
+        || lower.contains("tls")
+        || lower.contains("ssl")
+        || lower.contains("unknown issuer")
+    {
+        TransportKind::Tls
+    } else {
+        TransportKind::Other
+    };
+    ModelError::Transport {
+        kind,
+        detail: truncate_detail(&detail),
+    }
+}
+
+/// The error a stream read raises after the response started.
+fn stream_transport_error(error: impl std::fmt::Display) -> ModelError {
+    ModelError::Transport {
+        kind: TransportKind::Stream,
+        detail: truncate_detail(&error.to_string()),
+    }
+}
+
+/// Scrub one log-only value and refuse it when a secret still survives.
+fn log_safe(secrets: &crate::vault::SecretSet, text: String) -> String {
+    let scrubbed = secrets.scrub_text(&text);
+    if secrets.contains_unredacted_in_text(&scrubbed) {
+        "[redacted]".to_owned()
+    } else {
+        scrubbed
+    }
 }
 
 /// The delay an HTTP response names, when it names one this client honors.
@@ -705,15 +800,162 @@ fn map_status(
     status: reqwest::StatusCode,
     retry_after: Option<Duration>,
     body: &str,
+    protocol: ProviderProtocol,
+    base_url: &str,
 ) -> ModelError {
+    let detail = response_detail(status, body, protocol, base_url);
     match status.as_u16() {
-        401 | 403 => ModelError::Unauthorized,
-        429 => ModelError::RateLimited { retry_after },
+        401 | 403 => ModelError::Unauthorized {
+            status: status.as_u16(),
+            detail,
+        },
+        429 => ModelError::RateLimited {
+            retry_after,
+            status: status.as_u16(),
+            detail,
+        },
         413 => ModelError::ContextTooLarge,
-        500..=599 => ModelError::Server { retry_after },
+        500..=599 => ModelError::Server {
+            retry_after,
+            status: status.as_u16(),
+            detail,
+        },
         _ if body_says_input_too_long(body) => ModelError::ContextTooLarge,
-        _ => ModelError::Request(body.to_owned()),
+        _ => ModelError::Request {
+            status: status.as_u16(),
+            detail,
+            body: body.to_owned(),
+        },
     }
+}
+
+/// The short, scrubbed detail one failed response shows.
+///
+/// A protocol error body names its message in JSON; an HTML proxy page is
+/// folded to its text; an empty body falls back to the HTTP status phrase.
+/// The caller never sees a dangling colon after "rejected the request:".
+fn response_detail(
+    status: reqwest::StatusCode,
+    body: &str,
+    protocol: ProviderProtocol,
+    base_url: &str,
+) -> String {
+    let trimmed = body.trim();
+    let detail = if trimmed.is_empty() {
+        http_status_detail(status)
+    } else if let Ok(value) = serde_json::from_str::<Value>(trimmed) {
+        let message = provider_error(&value, "").trim().to_owned();
+        if message.is_empty() {
+            http_status_detail(status)
+        } else {
+            truncate_detail(&message)
+        }
+    } else if looks_like_html(trimmed) {
+        let text = html_text(trimmed);
+        if text.is_empty() {
+            http_status_detail(status)
+        } else {
+            truncate_detail(&text)
+        }
+    } else {
+        truncate_detail(trimmed)
+    };
+    with_v1_hint(detail, status, protocol, base_url)
+}
+
+/// The status phrase an empty or unreadable error body leaves.
+fn http_status_detail(status: reqwest::StatusCode) -> String {
+    // `StatusCode`'s Display already carries the canonical phrase.
+    format!("HTTP {status}")
+}
+
+/// Whether a response body is an HTML page rather than a protocol error.
+fn looks_like_html(body: &str) -> bool {
+    let lower = body
+        .get(..body.len().min(512))
+        .unwrap_or(body)
+        .to_ascii_lowercase();
+    lower.starts_with('<') || lower.contains("<html") || lower.contains("<!doctype")
+}
+
+/// Folds an HTML error page to its visible text.
+fn html_text(html: &str) -> String {
+    let mut text = String::with_capacity(html.len().min(512));
+    let mut in_tag = false;
+    let mut in_script = false;
+    let lower = html.to_ascii_lowercase();
+    let mut index = 0;
+    while index < html.len() {
+        if !in_tag && lower[index..].starts_with("<script") {
+            in_script = true;
+        }
+        let character = html[index..].chars().next().unwrap_or_default();
+        match character {
+            '<' => {
+                in_tag = true;
+                if lower[index..].starts_with("</script") {
+                    in_script = false;
+                }
+            }
+            '>' => in_tag = false,
+            _ if !in_tag && !in_script => text.push(character),
+            _ => {}
+        }
+        index += character.len_utf8();
+    }
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Collapses one detail to a stable short line.
+fn truncate_detail(text: &str) -> String {
+    const MAX_DETAIL_CHARS: usize = 240;
+    let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.chars().count() <= MAX_DETAIL_CHARS {
+        return collapsed;
+    }
+    let mut short: String = collapsed.chars().take(MAX_DETAIL_CHARS).collect();
+    short.push('…');
+    short
+}
+
+/// Adds the `/v1` troubleshooting hint to an OpenAI 404.
+///
+/// A gateway's OpenAI-compatible base usually ends in `/v1`; a base without it
+/// answers 404 for every chat request, and the hint names the address to try.
+fn with_v1_hint(
+    detail: String,
+    status: reqwest::StatusCode,
+    protocol: ProviderProtocol,
+    base_url: &str,
+) -> String {
+    if status != reqwest::StatusCode::NOT_FOUND
+        || !matches!(
+            protocol,
+            ProviderProtocol::ChatCompletions | ProviderProtocol::OpenAiResponses
+        )
+    {
+        return detail;
+    }
+    let Some(suggested) = suggested_v1_base(base_url) else {
+        return detail;
+    };
+    format!("{detail}; check the base URL — did you mean {suggested}?")
+}
+
+/// The `/v1` sibling of an OpenAI base URL that does not end in `/v1`.
+pub(crate) fn suggested_v1_base(base_url: &str) -> Option<String> {
+    let base = base_url.trim().trim_end_matches('/');
+    if base.is_empty() {
+        return None;
+    }
+    let path = reqwest::Url::parse(base)
+        .ok()
+        .map(|url| url.path().trim_end_matches('/').to_owned())
+        .unwrap_or_else(|| base.to_owned());
+    if path.ends_with("/v1") {
+        return None;
+    }
+    Some(format!("{base}/v1"))
 }
 
 /// The phrases a Provider uses for an input larger than its context.
@@ -787,11 +1029,11 @@ fn protocol_label(protocol: ProviderProtocol) -> &'static str {
 /// Provider body.
 fn model_error_kind(error: &ModelError) -> &'static str {
     match error {
-        ModelError::Unauthorized => "unauthorized",
+        ModelError::Unauthorized { .. } => "unauthorized",
         ModelError::RateLimited { .. } => "rate_limited",
         ModelError::ContextTooLarge => "context_too_large",
         ModelError::Server { .. } => "server",
-        ModelError::Transport => "transport",
+        ModelError::Transport { .. } => "transport",
         ModelError::Empty { .. } => "empty",
         ModelError::StreamEnded { .. } => "stream_ended",
         ModelError::Truncated { .. } => "truncated",
@@ -800,36 +1042,87 @@ fn model_error_kind(error: &ModelError) -> &'static str {
         ModelError::Retried { .. } => "retried",
         ModelError::Protocol { .. } => "protocol",
         ModelError::Provider(_) => "provider",
-        ModelError::Request(_) => "request",
+        ModelError::Request { .. } => "request",
         ModelError::Thinking(_) => "thinking",
         ModelError::BudgetExceeded(_) => "budget_exceeded",
         ModelError::QuotaExceeded(_) => "quota_exceeded",
     }
 }
 
+/// How a Provider exchange failed before its reply could be read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TransportKind {
+    /// The Provider host did not resolve.
+    Dns,
+    /// The connection was refused.
+    ConnectionRefused,
+    /// TLS setup failed.
+    Tls,
+    /// The exchange timed out.
+    Timeout,
+    /// The deployment's outbound policy refused the destination.
+    Policy,
+    /// The reply stream failed after the response started.
+    Stream,
+    /// Any other transport failure.
+    Other,
+}
+
+impl std::fmt::Display for TransportKind {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::Dns => "dns",
+            Self::ConnectionRefused => "connection_refused",
+            Self::Tls => "tls",
+            Self::Timeout => "timeout",
+            Self::Policy => "policy",
+            Self::Stream => "stream",
+            Self::Other => "other",
+        })
+    }
+}
+
 #[derive(Debug, Error)]
 pub enum ModelError {
     /// The Provider's credential is not accepted.
-    #[error("the Provider rejected the credential")]
-    Unauthorized,
+    #[error("the Provider rejected the credential (HTTP {status}): {detail}")]
+    Unauthorized {
+        /// The HTTP status the Provider answered.
+        status: u16,
+        /// A short, cleaned message the Provider supplied.
+        detail: String,
+    },
     /// The Provider asked the Space to slow down.
-    #[error("the Provider rate-limited the call")]
+    #[error("the Provider rate-limited the call (HTTP {status}): {detail}")]
     RateLimited {
         /// The delay the Provider named.
         retry_after: Option<Duration>,
+        /// The HTTP status the Provider answered.
+        status: u16,
+        /// A short, cleaned message the Provider supplied.
+        detail: String,
     },
     /// The request is larger than the Model's context.
     #[error("the request is larger than the Model's context")]
     ContextTooLarge,
     /// The Provider failed.
-    #[error("the Provider failed")]
+    #[error("the Provider failed (HTTP {status}): {detail}")]
     Server {
         /// The delay the Provider named.
         retry_after: Option<Duration>,
+        /// The HTTP status the Provider answered.
+        status: u16,
+        /// A short, cleaned message the Provider supplied.
+        detail: String,
     },
     /// The connection failed.
-    #[error("the Provider could not be reached")]
-    Transport,
+    #[error("the Provider could not be reached ({kind}): {detail}")]
+    Transport {
+        /// How the exchange failed.
+        kind: TransportKind,
+        /// The root cause `reqwest` reported.
+        detail: String,
+    },
     /// The reply was empty.
     #[error("the Model returned an empty reply")]
     Empty {
@@ -894,8 +1187,15 @@ pub enum ModelError {
     #[error("the Provider reported an error: {0}")]
     Provider(String),
     /// The request itself was rejected.
-    #[error("the Provider rejected the request: {0}")]
-    Request(String),
+    #[error("the Provider rejected the request (HTTP {status}): {detail}")]
+    Request {
+        /// The HTTP status the Provider answered.
+        status: u16,
+        /// A short, cleaned message the Provider supplied.
+        detail: String,
+        /// The raw body, kept for protocol-specific retry decisions.
+        body: String,
+    },
     /// The Model's thinking mapping cannot serve the step, so nothing is sent.
     #[error("the Model cannot serve this thinking level: {0}")]
     Thinking(String),
@@ -908,6 +1208,37 @@ pub enum ModelError {
 }
 
 impl ModelError {
+    /// Returns the HTTP status the Provider answered, when it answered.
+    #[must_use]
+    pub fn http_status(&self) -> Option<u16> {
+        match self {
+            Self::Unauthorized { status, .. }
+            | Self::RateLimited { status, .. }
+            | Self::Server { status, .. }
+            | Self::Request { status, .. } => Some(*status),
+            Self::Retried { source, .. } => source.http_status(),
+            _ => None,
+        }
+    }
+
+    /// Returns how a transport failure happened, for logs.
+    #[must_use]
+    pub fn transport_kind(&self) -> Option<&'static str> {
+        match self {
+            Self::Transport { kind, .. } => Some(match kind {
+                TransportKind::Dns => "dns",
+                TransportKind::ConnectionRefused => "connection_refused",
+                TransportKind::Tls => "tls",
+                TransportKind::Timeout => "timeout",
+                TransportKind::Policy => "policy",
+                TransportKind::Stream => "stream",
+                TransportKind::Other => "other",
+            }),
+            Self::Retried { source, .. } => source.transport_kind(),
+            _ => None,
+        }
+    }
+
     /// Returns whether retrying the step can help.
     #[must_use]
     pub fn retryable(&self) -> bool {
@@ -915,7 +1246,7 @@ impl ModelError {
             self,
             Self::RateLimited { .. }
                 | Self::Server { .. }
-                | Self::Transport
+                | Self::Transport { .. }
                 | Self::Empty { .. }
                 | Self::StreamEnded { .. }
                 | Self::ProviderStream {
@@ -929,7 +1260,9 @@ impl ModelError {
     #[must_use]
     pub fn retry_after(&self) -> Option<Duration> {
         match self {
-            Self::RateLimited { retry_after } | Self::Server { retry_after } => *retry_after,
+            Self::RateLimited { retry_after, .. } | Self::Server { retry_after, .. } => {
+                *retry_after
+            }
             Self::Retried { source, .. } => source.retry_after(),
             _ => None,
         }
@@ -1008,11 +1341,11 @@ impl ModelError {
     #[must_use]
     pub fn code(&self) -> ErrorCode {
         match self {
-            Self::Unauthorized => ErrorCode::Unauthorized,
+            Self::Unauthorized { .. } => ErrorCode::Unauthorized,
             Self::RateLimited { .. } => ErrorCode::RateLimited,
             Self::QuotaExceeded(_) => ErrorCode::Quota,
             Self::Server { .. }
-            | Self::Transport
+            | Self::Transport { .. }
             | Self::StreamEnded { .. }
             | Self::ProviderStream { .. } => ErrorCode::Unavailable,
             Self::Retried { source, .. } => source.code(),
@@ -1022,7 +1355,7 @@ impl ModelError {
             | Self::Truncated { .. }
             | Self::Filtered { .. }
             | Self::Provider(_)
-            | Self::Request(_)
+            | Self::Request { .. }
             | Self::Thinking(_)
             | Self::BudgetExceeded(_) => ErrorCode::InvalidArgument,
         }
@@ -1070,7 +1403,7 @@ mod tests {
         assert!(local.post("http://127.0.0.1:1/v1/chat").is_ok());
         assert!(matches!(
             strict.post("http://127.0.0.1:1/v1/chat"),
-            Err(ModelError::Transport)
+            Err(ModelError::Transport { .. })
         ));
         assert!(local.post("https://api.example.com/v1/chat").is_ok());
         assert!(strict.post("https://api.example.com/v1/chat").is_ok());
@@ -1244,7 +1577,7 @@ mod tests {
 
         let error = client.chat(request(&base, "sk-test")).await.unwrap_err();
 
-        assert!(matches!(error, ModelError::Unauthorized));
+        assert!(matches!(error, ModelError::Unauthorized { .. }));
         assert_eq!(error.code(), neha::error::ErrorCode::Unauthorized);
         task.abort();
     }
@@ -1397,7 +1730,8 @@ mod tests {
         assert!(matches!(
             error,
             ModelError::RateLimited {
-                retry_after: Some(_)
+                retry_after: Some(_),
+                ..
             }
         ));
         assert_eq!(error.code(), neha::error::ErrorCode::RateLimited);
@@ -1409,13 +1743,25 @@ mod tests {
     fn only_an_input_too_long_error_compacts() {
         let too_large = |body: &str| {
             matches!(
-                map_status(reqwest::StatusCode::BAD_REQUEST, None, body),
+                map_status(
+                    reqwest::StatusCode::BAD_REQUEST,
+                    None,
+                    body,
+                    ProviderProtocol::ChatCompletions,
+                    "https://api.example.com/v1"
+                ),
                 ModelError::ContextTooLarge
             )
         };
         // An explicit too-long status or code is the context limit.
         assert!(matches!(
-            map_status(reqwest::StatusCode::PAYLOAD_TOO_LARGE, None, ""),
+            map_status(
+                reqwest::StatusCode::PAYLOAD_TOO_LARGE,
+                None,
+                "",
+                ProviderProtocol::ChatCompletions,
+                "https://api.example.com/v1"
+            ),
             ModelError::ContextTooLarge
         ));
         assert!(too_large(r#"{"error":{"code":"context_length_exceeded"}}"#));
@@ -1437,9 +1783,11 @@ mod tests {
             map_status(
                 reqwest::StatusCode::BAD_REQUEST,
                 None,
-                r#"{"error":{"message":"unsupported context parameter"}}"#
+                r#"{"error":{"message":"unsupported context parameter"}}"#,
+                ProviderProtocol::ChatCompletions,
+                "https://api.example.com/v1"
             ),
-            ModelError::Request(_)
+            ModelError::Request { .. }
         ));
         assert!(!says_input_too_long(
             &json!({"error": {"message": "the request is fine"}})
@@ -1452,6 +1800,95 @@ mod tests {
         assert!(says_input_too_long(&json!({
             "error": {"code": "context_length_exceeded"},
         })));
+    }
+
+    #[test]
+    fn a_failed_status_carries_a_cleaned_short_detail() {
+        let map = |status, body, base_url| {
+            map_status(
+                status,
+                None,
+                body,
+                ProviderProtocol::ChatCompletions,
+                base_url,
+            )
+        };
+
+        // An empty body names the status instead of leaving a dangling colon.
+        match map(
+            reqwest::StatusCode::NOT_FOUND,
+            "",
+            "https://api.example.com/v1",
+        ) {
+            ModelError::Request { status, detail, .. } => {
+                assert_eq!(status, 404);
+                assert_eq!(detail, "HTTP 404 Not Found");
+            }
+            error => panic!("expected a request error, got {error:?}"),
+        }
+
+        // A JSON protocol error reads the message the Provider wrote.
+        match map(
+            reqwest::StatusCode::UNAUTHORIZED,
+            r#"{"error":{"message":"Incorrect API key provided"}}"#,
+            "https://api.example.com/v1",
+        ) {
+            ModelError::Unauthorized { status, detail } => {
+                assert_eq!(status, 401);
+                assert_eq!(detail, "Incorrect API key provided");
+            }
+            error => panic!("expected an unauthorized error, got {error:?}"),
+        }
+
+        // An HTML proxy page folds to its visible text, not raw markup.
+        match map(
+            reqwest::StatusCode::BAD_GATEWAY,
+            "<html><head><title>502</title></head><body><h1>502 Bad Gateway</h1><p>nginx</p><script>hidden()</script></body></html>",
+            "https://api.example.com/v1",
+        ) {
+            ModelError::Server { status, detail, .. } => {
+                assert_eq!(status, 502);
+                assert!(detail.contains("502 Bad Gateway"), "{detail}");
+                assert!(detail.contains("nginx"), "{detail}");
+                assert!(!detail.contains("<"), "{detail}");
+                assert!(!detail.contains("hidden"), "{detail}");
+            }
+            error => panic!("expected a server error, got {error:?}"),
+        }
+
+        // An OpenAI 404 on a base without `/v1` names the address to try.
+        match map(
+            reqwest::StatusCode::NOT_FOUND,
+            "",
+            "https://api.example.com",
+        ) {
+            ModelError::Request { detail, .. } => assert!(
+                detail.contains("did you mean https://api.example.com/v1?"),
+                "{detail}"
+            ),
+            error => panic!("expected a request error, got {error:?}"),
+        }
+        // A base that already ends in `/v1` gets no misleading hint.
+        match map(
+            reqwest::StatusCode::NOT_FOUND,
+            "",
+            "https://api.example.com/v1",
+        ) {
+            ModelError::Request { detail, .. } => assert_eq!(detail, "HTTP 404 Not Found"),
+            error => panic!("expected a request error, got {error:?}"),
+        }
+        // A non-OpenAI protocol keeps its own error message unhinted.
+        let anthropic = map_status(
+            reqwest::StatusCode::NOT_FOUND,
+            None,
+            "not found",
+            ProviderProtocol::AnthropicMessages,
+            "https://api.example.com",
+        );
+        assert!(matches!(
+            anthropic,
+            ModelError::Request { ref detail, .. } if detail == "not found"
+        ));
     }
 
     /// One SSE reply for a scripted Provider.

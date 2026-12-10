@@ -37,25 +37,25 @@ pub(crate) struct DiscoveredModel {
 #[derive(Clone, Debug, PartialEq, Eq, Error)]
 pub(crate) enum DiscoveryError {
     /// The configured base is not an HTTP(S) URL with a host.
-    #[error("the Provider base URL is not valid; declare its Models with --model")]
+    #[error("the Provider base URL is not a valid HTTP(S) address")]
     InvalidBaseUrl,
     /// The destination is outside the deployment's outbound policy.
-    #[error("the Provider address is not allowed; declare its Models with --model")]
+    #[error("the Provider address is not allowed by the deployment's outbound policy")]
     AddressNotAllowed,
     /// The request could not be sent or its response could not be read.
-    #[error("the Provider did not list its Models; declare them with --model")]
+    #[error("the Provider did not answer when asked for its Model list")]
     Transport,
     /// The endpoint answered with a non-success status.
-    #[error("the Provider answered HTTP {0} when asked for its Models; declare them with --model")]
+    #[error("the Provider answered HTTP {0} when asked for its Model list")]
     HttpStatus(u16),
     /// The response body outgrew the discovery limit.
-    #[error("the Provider's Model list is larger than 4 MiB; declare them with --model")]
+    #[error("the Provider's Model list is larger than 4 MiB")]
     ResponseTooLarge,
     /// The response body was not JSON.
-    #[error("the Provider's Model list is not JSON; declare them with --model")]
+    #[error("the Provider's Model list is not JSON")]
     InvalidJson,
     /// The response had no supported listing shape or no usable entries.
-    #[error("the Provider's Model list has no usable Models; declare them with --model")]
+    #[error("the Provider's Model list has no usable Models")]
     InvalidListing,
 }
 

@@ -30,6 +30,27 @@ pub enum RunStatus {
     Cancelled,
 }
 
+impl RunStatus {
+    /// Whether the run still holds its Bot: it waits in the queue, works, or
+    /// waits for a person.
+    #[must_use]
+    pub fn is_active(&self) -> bool {
+        match self {
+            Self::Queued | Self::Running | Self::Waiting => true,
+            Self::Succeeded | Self::Failed | Self::Cancelled => false,
+        }
+    }
+
+    /// Whether the run has ended, so it does no more work.
+    #[must_use]
+    pub fn is_terminal(&self) -> bool {
+        match self {
+            Self::Queued | Self::Running | Self::Waiting => false,
+            Self::Succeeded | Self::Failed | Self::Cancelled => true,
+        }
+    }
+}
+
 /// Where a run came from.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
@@ -420,7 +441,7 @@ pub struct RunAccess {
 }
 
 /// The data of `neha.run.finished`.
-#[derive(Clone, Debug, PartialEq, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
 #[serde(deny_unknown_fields)]
 pub struct RunFinished {

@@ -3,7 +3,6 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use neha::id::Id;
-use neha::record::RunStatus;
 use neha::seq::Seq;
 use serde_json::Value;
 use thiserror::Error;
@@ -1317,7 +1316,7 @@ fn collect_runs(
     for (id, seq) in touched {
         let change = runs.get(&id).copied();
         let (run, active) = match change {
-            Some(Change::Upsert(touch)) => (&touch.value, is_active(&touch.value)),
+            Some(Change::Upsert(touch)) => (&touch.value, touch.value.status.is_active()),
             Some(Change::Delete { .. }) => {
                 let Some(run) = state.runs.get(&id) else {
                     continue;
@@ -1333,7 +1332,7 @@ fn collect_runs(
                 let Some(run) = state.runs.get(&id) else {
                     continue;
                 };
-                (run, is_active(run))
+                (run, run.status.is_active())
             }
         };
         if !active {
@@ -1543,15 +1542,8 @@ fn final_run<'a>(state: &'a State, changes: &RunChangeMap<'a>, id: Id) -> Option
     }
 }
 
-fn is_active(run: &RunView) -> bool {
-    matches!(
-        run.status,
-        RunStatus::Queued | RunStatus::Running | RunStatus::Waiting
-    )
-}
-
 fn is_active_run(state: &State, changes: &RunChangeMap<'_>, id: Id) -> bool {
-    final_run(state, changes, id).is_some_and(is_active)
+    final_run(state, changes, id).is_some_and(|run| run.status.is_active())
 }
 
 fn changed_value<K: Eq, V: Clone>(

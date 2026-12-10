@@ -176,12 +176,6 @@ impl ProxyConfig {
         self.deployment
     }
 
-    /// Returns whether internal routes must pass Gateway authentication.
-    #[must_use]
-    pub(crate) fn internal_auth_required(&self) -> bool {
-        self.deployment.is_cluster() || self.gateway.is_some()
-    }
-
     /// Returns the policy for a delegated Space listener.
     ///
     /// Without Gateway authentication, delegated Spaces keep their historical
@@ -198,8 +192,13 @@ impl ProxyConfig {
         }
     }
 
-    /// Returns the client address, trusting forwarded values only from an
-    /// authenticated Gateway in the configured ranges.
+    /// Returns the client address, trusting forwarded values only from a
+    /// configured proxy: a signed Gateway in its ranges, or an address named
+    /// in [`TrustedProxies`].
+    ///
+    /// A loopback peer is not trusted by default. A process inside a sandbox
+    /// shares the machine's loopback, so trusting it would let that process
+    /// choose the address a sign-in attempt counts against.
     pub(crate) fn client_ip(
         &self,
         peer: IpAddr,
@@ -226,17 +225,10 @@ impl ProxyConfig {
                         .as_ref()
                         .is_some_and(|trusted| trusted.allows(peer))
             }
-            DeploymentMode::Local | DeploymentMode::Standalone if self.gateway.is_some() => self
+            DeploymentMode::Local | DeploymentMode::Standalone => self
                 .trusted
                 .as_ref()
                 .is_some_and(|trusted| trusted.allows(peer)),
-            DeploymentMode::Local | DeploymentMode::Standalone => {
-                peer.is_loopback()
-                    || self
-                        .trusted
-                        .as_ref()
-                        .is_some_and(|trusted| trusted.allows(peer))
-            }
         };
         if !trusted_peer {
             return peer;
@@ -1014,9 +1006,12 @@ mod tests {
         let remote = ip([10, 9, 9, 9]);
         let client = ip([203, 0, 113, 7]);
 
+        // A loopback peer is a process on the Space's own machine — including
+        // a sandboxed one. Without an explicit trusted proxy it names only
+        // itself, exactly like any other untrusted peer.
         assert_eq!(
             client_ip(proxy, &headers("10.0.0.4, 203.0.113.7"), None),
-            client
+            proxy
         );
         assert_eq!(client_ip(remote, &headers("203.0.113.7"), None), remote);
         assert_eq!(client_ip(proxy, &headers("garbage"), None), proxy);
@@ -1045,11 +1040,28 @@ mod tests {
                 &headers("203.0.113.7"),
                 None
             ),
-            ip([203, 0, 113, 7])
+            proxy
         );
         assert_eq!(
             client_ip(ip([10, 0, 0, 2]), &headers("198.51.100.9"), Some(&proxies)),
             ip([10, 0, 0, 2])
+        );
+
+        // A single-host reverse proxy on loopback is configured explicitly:
+        // naming 127.0.0.1 (or ::1) in NEHA_TRUSTED_PROXIES restores the
+        // forwarded address, and nothing else does.
+        let loopback = TrustedProxies::parse_with("127.0.0.1, ::1", |_| unreachable!()).unwrap();
+        assert_eq!(
+            client_ip(proxy, &headers("203.0.113.7"), Some(&loopback)),
+            client
+        );
+        assert_eq!(
+            client_ip(
+                "::ffff:127.0.0.1".parse().unwrap(),
+                &headers("203.0.113.7"),
+                Some(&loopback)
+            ),
+            client
         );
     }
 
@@ -1087,11 +1099,12 @@ mod tests {
 
     #[test]
     fn a_forwarded_address_survives_several_header_fields() {
+        let proxies = trusted("10.0.0.1");
         let mut fields = HeaderMap::new();
         fields.append("x-forwarded-for", HeaderValue::from_static("198.51.100.9"));
         fields.append("x-forwarded-for", HeaderValue::from_static("203.0.113.7"));
         assert_eq!(
-            client_ip(ip([127, 0, 0, 1]), &fields, None),
+            client_ip(ip([10, 0, 0, 1]), &fields, Some(&proxies)),
             ip([203, 0, 113, 7])
         );
 
@@ -1102,8 +1115,8 @@ mod tests {
             HeaderValue::from_bytes(&[0xFF]).expect("obs-text is a header value"),
         );
         assert_eq!(
-            client_ip(ip([127, 0, 0, 1]), &invalid, None),
-            ip([127, 0, 0, 1])
+            client_ip(ip([10, 0, 0, 1]), &invalid, Some(&proxies)),
+            ip([10, 0, 0, 1])
         );
     }
 

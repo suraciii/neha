@@ -232,10 +232,7 @@ pub(crate) fn transition<W: WaitSlots>(
             // terminal status, reviving to Running when allowed. A denial
             // resumes a live Run without the action, but never revives one
             // that already ended.
-            let terminal = matches!(
-                slots.status(),
-                RunStatus::Succeeded | RunStatus::Failed | RunStatus::Cancelled
-            );
+            let terminal = slots.status().is_terminal();
             if slots.active_wait() == Some(ActiveWait::Approval(approval)) {
                 slots.set_active_wait(None);
             }

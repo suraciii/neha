@@ -61,7 +61,7 @@ fn mcp_http_failure_reason(error: crate::mcp::McpError) -> String {
 ///
 /// An HTTP call spends its budget on one request; a stdio call spends the same
 /// budget on one use of a freshly started client.
-pub(super) const STDIO_CALL_TIMEOUT: Duration = Duration::from_secs(30);
+pub(crate) const STDIO_CALL_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The one deadline a stdio action's call and app read share.
 ///
@@ -70,16 +70,16 @@ pub(super) const STDIO_CALL_TIMEOUT: Duration = Duration::from_secs(30);
 /// deadline is computed once, before the start, and the app read gets only what
 /// the call left of it. An HTTP action keeps its own client's budget.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct StdioDeadline(tokio::time::Instant);
+pub(crate) struct StdioDeadline(tokio::time::Instant);
 
 impl StdioDeadline {
     /// The deadline an action started now gets.
-    pub(super) fn after(budget: Duration) -> Self {
+    pub(crate) fn after(budget: Duration) -> Self {
         Self(tokio::time::Instant::now() + budget)
     }
 
     /// Runs one phase of an action within what is left of its budget.
-    pub(super) async fn run<F: std::future::Future>(
+    pub(crate) async fn run<F: std::future::Future>(
         self,
         phase: F,
     ) -> Result<F::Output, tokio::time::error::Elapsed> {
@@ -200,7 +200,7 @@ pub(super) fn recorded_working_directory(
 /// successfully read `None` means no credential: a Vault read that fails is not
 /// an absent one, so it is refused rather than launching or calling as another
 /// account. The fixed answer names the failure and never a credential.
-pub(super) async fn selected_mcp_credential(
+pub(crate) async fn selected_mcp_credential(
     secrets: &Secrets,
     server: Id,
     acting: Id,
@@ -230,7 +230,7 @@ pub(super) async fn selected_mcp_credential(
 /// account. A machine whose sandbox cannot start a process refuses the launch
 /// here too, before it reaches a client.
 #[allow(clippy::too_many_arguments)]
-pub(super) async fn stdio_spec(
+pub(crate) async fn stdio_spec(
     state: crate::state::StateRef<'_>,
     local_plugins: Option<&LocalPluginRoot>,
     blobs: &Blobs,

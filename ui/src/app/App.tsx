@@ -57,6 +57,7 @@ import {
   type InFlightMode,
   type ProviderPreviewResult,
   type ProviderProtocol,
+  type ProviderTestResult,
   type SpaceSettings,
   type TaskView,
   type ThinkingLevel,
@@ -892,15 +893,11 @@ export default function App() {
   async function previewCatalog(
     vendor: string,
     protocol: ProviderProtocol | null,
-  ): Promise<CatalogPreview | null> {
-    try {
-      return await commands.command<CatalogPreview>("catalog_show", {
-        vendor,
-        ...(protocol === null ? {} : { protocol }),
-      });
-    } catch {
-      return null;
-    }
+  ): Promise<CatalogPreview> {
+    return await commands.command<CatalogPreview>("catalog_show", {
+      vendor,
+      ...(protocol === null ? {} : { protocol }),
+    });
   }
 
   async function previewProvider(input: {
@@ -908,18 +905,41 @@ export default function App() {
     apiKey: string;
     protocol: ProviderProtocol;
     metadataVendor: string | null;
-  }): Promise<ProviderPreviewResult | null> {
-    try {
-      return await commands.command<ProviderPreviewResult>("provider_preview", {
+  }): Promise<ProviderPreviewResult> {
+    return await commands.command<ProviderPreviewResult>("provider_preview", {
+      base_url: input.baseUrl,
+      api_key: input.apiKey,
+      protocol: input.protocol,
+      discover: true,
+      ...(input.metadataVendor === null ? {} : { metadata_vendor: input.metadataVendor }),
+    });
+  }
+
+  // First run probes a draft endpoint before spending the key on a connection.
+  async function testProviderDraft(input: {
+    baseUrl: string;
+    apiKey: string;
+    protocol: ProviderProtocol;
+    model?: string;
+  }): Promise<ProviderTestResult> {
+    return await commands.command<ProviderTestResult>(
+      "provider_test",
+      {
         base_url: input.baseUrl,
-        api_key: input.apiKey,
         protocol: input.protocol,
-        discover: true,
-        ...(input.metadataVendor === null ? {} : { metadata_vendor: input.metadataVendor }),
-      });
-    } catch {
-      return null;
-    }
+        api_key: input.apiKey,
+        ...(input.model ? { model: input.model } : {}),
+      },
+      60_000,
+    );
+  }
+
+  // A Run that failed on its Model or Provider sends the reader to the one
+  // place that can repair it. Run details and the Bot panel share the path.
+  function openModelsSettings() {
+    runDetails.close();
+    openSettings();
+    chooseSettingsSection("models");
   }
 
   async function openDeviceSessions(): Promise<void> {
@@ -1114,6 +1134,7 @@ export default function App() {
           <TerminalApprovalPage
             account={account()}
             code={untrack(() => pendingDeviceCode() ?? null)}
+            standalone
             onLeave={leaveDevice}
             onOpenSessions={openDeviceSessions}
           />
@@ -1443,6 +1464,7 @@ export default function App() {
                                   onProvider={(input) => connectProvider(input)}
                                   onPreviewCatalog={previewCatalog}
                                   onPreviewProvider={previewProvider}
+                                  onTestProvider={testProviderDraft}
                                 />
                               }
                               sendMessage={sendMessage}
@@ -1472,6 +1494,7 @@ export default function App() {
                               onOpenTask={(task) => void openTask(task)}
                               onOpenRun={runDetails.open}
                               onOpenPlugins={() => openPluginsTab("added")}
+                              onOpenModelsSettings={openModelsSettings}
                             />
                             <Show when={runDetailsEnabled() && runDetails.run()} keyed>
                               {(run) => (
@@ -1480,6 +1503,7 @@ export default function App() {
                                   commands={commands}
                                   onClose={runDetails.close}
                                   onOpenRun={runDetails.open}
+                                  onOpenSettingsModels={openModelsSettings}
                                 />
                               )}
                             </Show>

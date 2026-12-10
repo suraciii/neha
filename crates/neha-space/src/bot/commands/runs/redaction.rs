@@ -1,0 +1,483 @@
+//! Run-side redaction adapters over [`crate::vault::SecretSet`].
+//!
+//! Reasoning capture normalization/truncation, Computer action result scrubbing,
+//! and app Card construction live here, while the authoritative secret matching
+//! and scrubbing rules live in [`crate::vault::SecretSet`].
+
+use neha::id::Id;
+use neha::record::{APP_CARD_KIND, CardData};
+use neha_computer::{ActionResult, ActionStatus, ToolOutput};
+use neha_loop::model::ReasoningCapture;
+use serde_json::Value;
+
+use crate::commands::{VAULT_WITHHELD_FAILURE, VAULT_WITHHELD_SUCCESS};
+use crate::store::{MAX_REASONING_BYTES, MAX_REASONING_PREVIEW_CHARS, ReasoningRow};
+use crate::vault::SecretSet;
+
+/// The beginning of an overlong reasoning text that is kept.
+const REASONING_HEAD_BYTES: usize = 16 * 1024;
+/// The end of an overlong reasoning text that is kept.
+const REASONING_TAIL_BYTES: usize = 48 * 1024;
+
+/// A compiled set of secrets that one Run's recorded results must not carry.
+///
+/// Thin Run-side adapter over [`SecretSet`]: compiles the run token and Vault
+/// values once and implements [`crate::bot::run::ActionScrubber`] for recovered
+/// actions.
+pub(crate) struct Scrubbed {
+    secrets: SecretSet,
+}
+
+impl Scrubbed {
+    /// Returns an empty scrubber that matches nothing.
+    pub(crate) fn empty() -> Self {
+        Self {
+            secrets: SecretSet::empty(),
+        }
+    }
+
+    /// Compiles one scrubber for the run token and Vault values in scope.
+    ///
+    /// Both the run token (`NEHA_BOT_TOKEN`) and every Vault value receive
+    /// full treatment through [`SecretSet`].
+    pub(crate) fn new(token: Option<&str>, values: &[String]) -> Self {
+        let mut builder = SecretSet::builder();
+        if let Some(token) = token {
+            builder.add_secret(token);
+        }
+        builder.extend_secrets(values);
+        Self {
+            secrets: builder.build(),
+        }
+    }
+
+    /// Returns the underlying compiled [`SecretSet`].
+    pub(crate) fn as_secret_set(&self) -> &SecretSet {
+        &self.secrets
+    }
+
+    /// Returns `text` with every secret removed in one pass.
+    pub(crate) fn text(&self, text: &str) -> String {
+        self.secrets.scrub_text(text)
+    }
+}
+
+impl crate::bot::run::ActionScrubber for Scrubbed {
+    fn text(&self, text: &str) -> String {
+        self.secrets.scrub_text(text)
+    }
+}
+
+/// Builds the bounded row stored for one normalized Provider capture.
+///
+/// This entry point is for text that has already been redacted. A Run uses
+/// [`reasoning_row_with`] so the final stored text and preview are checked too.
+pub(crate) fn reasoning_row(capture: ReasoningCapture) -> ReasoningRow {
+    reasoning_row_with(capture, &Scrubbed::empty())
+}
+
+/// Builds the bounded row stored for one Provider capture and its scrubber.
+///
+/// NUL is replaced before any length is counted. Redaction runs before
+/// truncation and again on both final strings: joining the head and tail, or
+/// folding preview whitespace, can otherwise assemble a secret that was split
+/// in the Provider's text. A capture that still carries an unredacted secret
+/// on that final pass is withheld whole rather than risking a larger
+/// replacement or a partial erase.
+pub(crate) fn reasoning_row_with(capture: ReasoningCapture, scrubbed: &Scrubbed) -> ReasoningRow {
+    let ReasoningCapture { text, redacted } = capture;
+    let Some(text) = text else {
+        return hidden_reasoning_row(redacted);
+    };
+    let text = normalize_reasoning_text(&scrubbed.text(&text));
+    let (text, omitted_bytes) = truncate_reasoning(text);
+    let preview = reasoning_preview(&text);
+    if scrubbed.as_secret_set().contains_unredacted_in_text(&text)
+        || scrubbed
+            .as_secret_set()
+            .contains_unredacted_in_text(&preview)
+    {
+        return hidden_reasoning_row(redacted);
+    }
+    let text_bytes = text.len() as u64;
+    ReasoningRow {
+        text: Some(text),
+        preview,
+        text_bytes,
+        omitted_bytes,
+        redacted,
+    }
+}
+
+fn hidden_reasoning_row(redacted: bool) -> ReasoningRow {
+    ReasoningRow {
+        text: None,
+        preview: String::new(),
+        text_bytes: 0,
+        omitted_bytes: 0,
+        redacted,
+    }
+}
+
+/// Makes Provider text safe for PostgreSQL's TEXT columns without counting the
+/// replacement as part of the original capture.
+fn normalize_reasoning_text(text: &str) -> String {
+    if text.contains('\0') {
+        text.replace('\0', " ")
+    } else {
+        text.to_owned()
+    }
+}
+
+/// Keeps a bounded head and tail without adding bytes to the stored text.
+fn truncate_reasoning(text: String) -> (String, u64) {
+    if text.len() <= MAX_REASONING_BYTES {
+        return (text, 0);
+    }
+    let head_end = floor_boundary(&text, REASONING_HEAD_BYTES);
+    let tail_start = ceil_boundary(&text, text.len() - REASONING_TAIL_BYTES);
+    let omitted_bytes = (tail_start - head_end) as u64;
+    let mut kept = String::with_capacity(MAX_REASONING_BYTES);
+    kept.push_str(&text[..head_end]);
+    kept.push_str(&text[tail_start..]);
+    (kept, omitted_bytes)
+}
+
+/// Returns the first nonempty paragraph as one whitespace-folded line.
+fn reasoning_preview(text: &str) -> String {
+    let mut paragraph = String::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            if !paragraph.is_empty() {
+                break;
+            }
+            continue;
+        }
+        if !paragraph.is_empty() {
+            paragraph.push(' ');
+        }
+        paragraph.extend(line.chars().map(|character| {
+            if character.is_control() {
+                ' '
+            } else {
+                character
+            }
+        }));
+    }
+    paragraph
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(MAX_REASONING_PREVIEW_CHARS)
+        .collect()
+}
+
+fn floor_boundary(text: &str, mut index: usize) -> usize {
+    while index > 0 && !text.is_char_boundary(index) {
+        index -= 1;
+    }
+    index
+}
+
+fn ceil_boundary(text: &str, mut index: usize) -> usize {
+    while index < text.len() && !text.is_char_boundary(index) {
+        index += 1;
+    }
+    index
+}
+
+/// Replaces one run's token and Vault values in a Computer action's result.
+///
+/// It uses the same [`SecretSet::scrub_text`] rule every recorded path uses,
+/// so a test that wraps a runtime without a Space holds the run's own
+/// implementation.
+pub(crate) fn redacted_result(
+    mut result: neha_computer::ActionResult,
+    scrubbed: &Scrubbed,
+) -> neha_computer::ActionResult {
+    result.output.text = scrubbed.text(&result.output.text);
+    if let Some(error) = &mut result.error {
+        *error = scrubbed.text(error);
+    }
+    let complete_shell = result
+        .output
+        .shell
+        .as_ref()
+        .is_some_and(|shell| shell.stdout_complete);
+    if !complete_shell {
+        result.output.shell = None;
+    } else if let Some(shell) = result.output.shell.as_mut() {
+        // Fingerprint the redacted stdout, never the secret-bearing bytes
+        // or their digest. Redaction is deterministic, so unchanged output
+        // keeps a stable fingerprint without recording a secret hash.
+        let redacted = scrubbed.text(&shell.stdout);
+        shell.stdout_sha256 = crate::blobs::digest(redacted.as_bytes());
+        let display = neha_computer::output::truncate(redacted);
+        shell.stdout_truncated = display.truncated;
+        shell.stdout = display.text;
+    }
+
+    result
+}
+
+/// Replaces one action's result with a value-free one of the same status.
+///
+/// Used when the action may have printed a Vault value the Space can no longer
+/// name: scrubbing cannot remove bytes it cannot find, so the output and the
+/// error are withheld instead. The status is kept, so the loop still knows
+/// whether the action succeeded; only the text changes.
+pub(crate) fn withheld_vault_result(
+    result: neha_computer::ActionResult,
+) -> neha_computer::ActionResult {
+    match result.status {
+        ActionStatus::Succeeded => {
+            ActionResult::succeeded(ToolOutput::full(VAULT_WITHHELD_SUCCESS))
+        }
+        status => ActionResult {
+            status,
+            output: ToolOutput::full(VAULT_WITHHELD_FAILURE),
+            error: Some(VAULT_WITHHELD_FAILURE.to_owned()),
+        },
+    }
+}
+
+/// Serializes one JSON value with every decoded string, key, and scalar
+/// redacted through `secrets`.
+#[cfg(test)]
+pub(crate) fn serialized_redacted(value: &Value, secrets: &SecretSet) -> String {
+    serde_json::to_string(&secrets.scrub_json(value.clone())).unwrap_or_default()
+}
+
+/// Builds the app Card one accepted answer shows.
+///
+/// Every string, key, and scalar the record keeps goes through `secrets`:
+/// the tool's arguments, the answer's raw result, and the policy. The Card
+/// names the server that made it, so a client can relay the app's calls, and
+/// the permissions the server's resource declared, which the Space already
+/// limited to the ones it understands.
+pub(crate) fn scrubbed_app_card(
+    arguments: &Value,
+    raw: &Value,
+    csp: &str,
+    secrets: &SecretSet,
+    server: Id,
+    permissions: &[String],
+) -> CardData {
+    let input = secrets.scrub_json(arguments.clone());
+    let result = secrets.scrub_json(raw.clone());
+    CardData {
+        kind: APP_CARD_KIND.to_owned(),
+        file: Some(Id::new()),
+        input: matches!(input, Value::Object(_) | Value::Array(_) | Value::Null).then_some(input),
+        result: Some(result),
+        csp: Some(secrets.scrub_text(csp)),
+        server: Some(server),
+        permissions: (!permissions.is_empty()).then(|| permissions.to_vec()),
+        question: None,
+        task: None,
+    }
+}
+
+/// Whether one MCP content block hides a Vault value or the run token.
+#[cfg(test)]
+pub(crate) fn content_carries_vault(content: &crate::mcp::McpContent, secrets: &SecretSet) -> bool {
+    content.carries_credential(secrets)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        MAX_REASONING_BYTES, REASONING_HEAD_BYTES, REASONING_TAIL_BYTES, Scrubbed,
+        reasoning_preview, reasoning_row, reasoning_row_with, truncate_reasoning,
+    };
+    use neha_loop::model::ReasoningCapture;
+
+    #[test]
+    fn short_and_exact_limit_reasoning_is_kept_whole() {
+        for text in ["short".to_owned(), "a".repeat(MAX_REASONING_BYTES)] {
+            let (kept, omitted) = truncate_reasoning(text.clone());
+            assert_eq!(kept, text);
+            assert_eq!(omitted, 0);
+        }
+    }
+
+    #[test]
+    fn overlong_reasoning_keeps_the_head_and_tail() {
+        let text = format!(
+            "{}{}{}",
+            "h".repeat(REASONING_HEAD_BYTES),
+            "m".repeat(100),
+            "t".repeat(REASONING_TAIL_BYTES)
+        );
+        let (kept, omitted) = truncate_reasoning(text);
+        assert_eq!(kept.len(), MAX_REASONING_BYTES);
+        assert_eq!(omitted, 100);
+        assert!(kept.starts_with(&"h".repeat(REASONING_HEAD_BYTES)));
+        assert!(kept.ends_with(&"t".repeat(REASONING_TAIL_BYTES)));
+    }
+
+    #[test]
+    fn truncation_never_splits_a_multibyte_character() {
+        let text = "é界".repeat(16_000);
+        let (kept, omitted) = truncate_reasoning(text.clone());
+        assert_eq!(text.len(), 80_000);
+        assert_eq!(kept.len(), 65_532);
+        assert_eq!(omitted, 14_468);
+        assert_eq!(kept.chars().count(), 26_213);
+        assert!(kept.starts_with('é'));
+        assert!(kept.ends_with('界'));
+    }
+
+    #[test]
+    fn a_reasoning_row_previews_the_first_nonempty_paragraph() {
+        let row = reasoning_row(ReasoningCapture {
+            text: Some(format!(
+                "\n\t\n  first   line\nsecond\tline\n\n{}",
+                "x".repeat(200)
+            )),
+            redacted: false,
+        });
+        assert_eq!(row.preview, "first line second line");
+        assert!(!row.preview.contains('\n'));
+        assert!(!row.redacted, "Vault replacement is not Provider redaction");
+        assert_eq!(row.text_bytes, row.text.as_ref().unwrap().len() as u64);
+        let long = reasoning_row(ReasoningCapture {
+            text: Some("x".repeat(200)),
+            redacted: false,
+        });
+        assert_eq!(long.preview.chars().count(), 160);
+        assert_eq!(
+            reasoning_preview(" \n\t\n only   words \n next \n\nlater"),
+            "only words next"
+        );
+        assert_eq!(reasoning_preview("a\u{1b}b\nc"), "a b c");
+    }
+
+    #[test]
+    fn a_hidden_capture_has_no_text_or_preview() {
+        let row = reasoning_row(ReasoningCapture {
+            text: None,
+            redacted: true,
+        });
+        assert_eq!(row.text, None);
+        assert!(row.preview.is_empty());
+        assert_eq!(row.text_bytes, 0);
+        assert_eq!(row.omitted_bytes, 0);
+        assert!(row.redacted);
+    }
+
+    #[test]
+    fn a_reasoning_row_normalizes_nul_before_counting_bytes() {
+        let row = reasoning_row(ReasoningCapture {
+            text: Some("before\0after".to_owned()),
+            redacted: false,
+        });
+        assert_eq!(row.text.as_deref(), Some("before after"));
+        assert_eq!(row.preview, "before after");
+        assert_eq!(row.text_bytes, 12);
+        assert_eq!(row.omitted_bytes, 0);
+    }
+
+    #[test]
+    fn final_redaction_rejects_a_secret_assembled_at_the_truncation_seam() {
+        let secret = "seam-secret";
+        // The middle is omitted, so the kept head and tail spell the secret
+        // only after truncation joins them.
+        let text = format!(
+            "{}{}{}{}{}",
+            "h".repeat(REASONING_HEAD_BYTES - 5),
+            &secret[..5],
+            "m".repeat(100),
+            &secret[5..],
+            "t".repeat(REASONING_TAIL_BYTES - (secret.len() - 5)),
+        );
+        let values = vec![secret.to_owned()];
+        let scrubbed = Scrubbed::new(None, &values);
+        let row = reasoning_row_with(
+            ReasoningCapture {
+                text: Some(text),
+                redacted: false,
+            },
+            &scrubbed,
+        );
+        assert_eq!(row.text, None);
+        assert!(row.preview.is_empty());
+        assert_eq!(row.text_bytes, 0);
+        assert_eq!(row.omitted_bytes, 0);
+        assert!(!row.redacted, "Vault withholding is not Provider redaction");
+    }
+
+    #[test]
+    fn final_redaction_rejects_a_secret_assembled_by_preview_folding() {
+        let secret = "folded secret";
+        let values = vec![secret.to_owned()];
+        let scrubbed = Scrubbed::new(None, &values);
+        let row = reasoning_row_with(
+            ReasoningCapture {
+                text: Some("folded\tsecret".to_owned()),
+                redacted: true,
+            },
+            &scrubbed,
+        );
+        assert_eq!(row.text, None);
+        assert!(row.preview.is_empty());
+        assert!(
+            row.redacted,
+            "the Provider's flag survives Vault withholding"
+        );
+    }
+
+    #[test]
+    fn truncation_counts_only_the_bytes_left_after_redaction() {
+        let secret = "sk-a-secret-value";
+        let text = format!(
+            "{}{}{}",
+            "a".repeat(MAX_REASONING_BYTES),
+            secret,
+            "z".repeat(MAX_REASONING_BYTES)
+        );
+        let values = vec![secret.to_owned()];
+        let redacted = Scrubbed::new(None, &values).text(&text);
+        let expected_omitted = redacted.len() - MAX_REASONING_BYTES;
+        let row = reasoning_row(ReasoningCapture {
+            text: Some(redacted),
+            redacted: false,
+        });
+        assert_eq!(row.text.as_ref().unwrap().len(), MAX_REASONING_BYTES);
+        assert_eq!(row.omitted_bytes, expected_omitted as u64);
+        assert!(!row.text.unwrap().contains(secret));
+        assert!(!row.redacted);
+    }
+
+    #[test]
+    fn short_secrets_do_not_withhold_ordinary_reasoning_prose() {
+        // `"helloworld"` base64-decodes to bytes containing `'+'`, and `"type"`
+        // decodes to bytes containing `'*'`; neither may withhold prose.
+        let punct = vec!["+".to_owned(), "*".to_owned()];
+        let scrubbed_punct = Scrubbed::new(None, &punct);
+        let row = reasoning_row_with(
+            ReasoningCapture {
+                text: Some("hello world".to_owned()),
+                redacted: false,
+            },
+            &scrubbed_punct,
+        );
+        assert_eq!(row.text.as_deref(), Some("hello world"));
+        assert_eq!(row.preview, "hello world");
+
+        // A 1-byte letter secret `"r"` scrubs literally without withholding
+        // via base64 false positives on the surrounding words.
+        let letter = vec!["r".to_owned(), "+".to_owned(), "*".to_owned()];
+        let scrubbed_letter = Scrubbed::new(None, &letter);
+        let row = reasoning_row_with(
+            ReasoningCapture {
+                text: Some("object boolean type".to_owned()),
+                redacted: false,
+            },
+            &scrubbed_letter,
+        );
+        assert_eq!(row.text.as_deref(), Some("object boolean type"));
+    }
+}

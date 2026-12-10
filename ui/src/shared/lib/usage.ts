@@ -1,5 +1,5 @@
 import type { ModelPricing, Usage, UsageKindFilter } from "@/shared/api";
-import { type Locale, locale } from "@/shared/i18n";
+import { type Locale, locale, t } from "@/shared/i18n";
 
 export const MICRO_USD_PER_USD = 1_000_000;
 
@@ -49,6 +49,30 @@ export function formatMicroUsd(microUsd: number): string {
   if (safe === 0) return "$0.00";
   if (safe < 10_000) return `$${usd.toFixed(4)}`;
   return `$${usd.toFixed(2)}`;
+}
+
+/**
+ * Formats a recorded cost together with its pricing coverage.
+ *
+ * Calls whose Model has no price contribute nothing to the total, so a plain
+ * `$0.00` would claim the work was free. A fully unpriced group says Unknown;
+ * a partly unpriced one carries the plus suffix and the caller shows the
+ * unpriced count beside it.
+ */
+export function formatCostCoverage(microUsd: number, unpricedCalls: number, calls: number): string {
+  if (calls > 0 && unpricedCalls > 0 && unpricedCalls >= calls && microUsd === 0) {
+    return t("usage.cost.unknown");
+  }
+  if (unpricedCalls > 0) return `${formatMicroUsd(microUsd)}+`;
+  return formatMicroUsd(microUsd);
+}
+
+/** Formats a Run's recorded cost; a Run has no call count beside it. */
+export function formatRunCost(microUsd: number, unpricedCalls: number): string {
+  if (unpricedCalls > 0) {
+    return microUsd === 0 ? t("usage.cost.unknown") : `${formatMicroUsd(microUsd)}+`;
+  }
+  return formatMicroUsd(microUsd);
 }
 
 /** Formats a signed micro-USD delta (e.g. `+$100.00` or `-$25.00`). */

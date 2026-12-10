@@ -11,7 +11,7 @@ import type {
 import { type MessageKey, t } from "@/shared/i18n";
 import { dateTimeLabel, durationLabel } from "@/shared/lib/format";
 import { runDetailsEnabled } from "@/shared/lib/runDetails";
-import { formatMicroUsd } from "@/shared/lib/usage";
+import { formatRunCost } from "@/shared/lib/usage";
 import Icon from "@/shared/ui/Icon";
 import BotUsageGroup from "../BotUsageGroup";
 import "./ActivityTab.css";
@@ -290,11 +290,15 @@ export default function ActivityTab(props: ActivityTabProps) {
                         <Show
                           when={
                             entry.cost_micro_usd !== undefined &&
-                            (entry.cost_micro_usd > 0 || entry.provider_scope !== undefined)
+                            (entry.cost_micro_usd > 0 ||
+                              (entry.unpriced_calls ?? 0) > 0 ||
+                              entry.provider_scope !== undefined)
                           }
                         >
                           {" · "}
-                          <span class="mono">{formatMicroUsd(entry.cost_micro_usd ?? 0)}</span>
+                          <span class="mono">
+                            {formatRunCost(entry.cost_micro_usd ?? 0, entry.unpriced_calls ?? 0)}
+                          </span>
                         </Show>
                       </span>
                     </span>

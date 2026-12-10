@@ -1,7 +1,13 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { CatalogVendor } from "@/shared/api";
+import {
+  ApiError,
+  type CatalogVendor,
+  type ProviderPreviewResult,
+  type ProviderProtocol,
+  type ProviderTestResult,
+} from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import ProviderConnectForm, { type CustomProviderInput } from "./ProviderConnectForm";
 
@@ -31,7 +37,9 @@ function form(
     initialMode?: "catalog" | "custom";
     failure?: string | null;
     providerResult?: boolean;
-    onPreviewProvider?: () => Promise<null>;
+    onPreviewProvider?: () => Promise<ProviderPreviewResult>;
+    previewError?: unknown;
+    testResult?: ProviderTestResult;
   } = {},
 ) {
   const [initialVendor, setInitialVendor] = createSignal(options.initialVendor ?? "");
@@ -40,6 +48,7 @@ function form(
   );
   const [failure, setFailure] = createSignal<string | null>(options.failure ?? null);
   let submitted: CustomProviderInput | null = null;
+  let tested: { baseUrl: string; apiKey: string; protocol: ProviderProtocol } | null = null;
   const onProvider = vi.fn(async (input: CustomProviderInput) => {
     submitted = input;
     return options.providerResult ?? true;
@@ -54,7 +63,21 @@ function form(
       onConnect={async () => true}
       onProvider={onProvider}
       onCancel={() => undefined}
-      onPreviewProvider={options.onPreviewProvider}
+      onPreviewProvider={
+        options.previewError === undefined
+          ? options.onPreviewProvider
+          : async () => {
+              throw options.previewError;
+            }
+      }
+      onTestProvider={
+        options.testResult === undefined
+          ? undefined
+          : async (input) => {
+              tested = input;
+              return options.testResult as ProviderTestResult;
+            }
+      }
       submitLabel="Connect Provider"
       showCancel={false}
     />
@@ -66,6 +89,7 @@ function form(
     setFailure,
     onProvider,
     submitted: () => submitted,
+    tested: () => tested,
   };
 }
 
@@ -178,6 +202,80 @@ describe("ProviderConnectForm", () => {
     expect(view.container.textContent).toContain("Beta");
     expect(view.getByRole("button", { name: "Change Provider" })).toBeTruthy();
     expect(view.container.querySelector('input[name="api_key"]')).not.toBeNull();
+  });
+
+  it("tests a catalog connection with the preset address", async () => {
+    const view = form({
+      initialVendor: "acme",
+      testResult: { ok: true, status: "ok", latency_ms: 5, model_count: 2 },
+    });
+    input(view.container, "api_key", "sk-test");
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Test connection" })));
+    await waitFor(() =>
+      expect(view.container.textContent).toContain("Connection OK · 5ms · 2 models"),
+    );
+    expect(view.tested()?.baseUrl).toBe("https://api.acme.test/v1");
+    expect(view.tested()?.protocol).toBe("chat_completions");
+  });
+
+  it("passes the optional Provider name to the connection", async () => {
+    const view = form({ initialMode: "custom" });
+    input(view.container, "provider_name", "Atlas");
+    input(view.container, "base_url", "https://api.acme.test/v1");
+    input(view.container, "api_key", "sk-test");
+    input(view.container, "model", "acme-chat");
+    submit(view.container);
+    await waitFor(() => expect(view.onProvider).toHaveBeenCalled());
+    expect(view.submitted()?.name).toBe("Atlas");
+  });
+
+  it("turns only the field that failed red", () => {
+    const view = form({ initialMode: "custom" });
+    input(view.container, "base_url", "https://api.acme.test/v1");
+    input(view.container, "api_key", "sk-test");
+    submit(view.container);
+    const key = view.container.querySelector<HTMLInputElement>('input[name="api_key"]');
+    const model = view.container.querySelector<HTMLTextAreaElement>('textarea[name="model"]');
+    expect(key?.getAttribute("aria-invalid")).toBe("false");
+    expect(model?.getAttribute("aria-invalid")).toBe("true");
+
+    input(view.container, "base_url", "");
+    submit(view.container);
+    expect(
+      view.container
+        .querySelector<HTMLInputElement>('input[name="base_url"]')
+        ?.getAttribute("aria-invalid"),
+    ).toBe("true");
+    expect(key?.getAttribute("aria-invalid")).toBe("false");
+  });
+
+  it("shows a structured probe answer and keeps the entered key", async () => {
+    const view = form({
+      initialMode: "custom",
+      testResult: { ok: false, status: "auth_failed", http_status: 401, latency_ms: 20 },
+    });
+    input(view.container, "base_url", "https://api.acme.test/v1");
+    input(view.container, "api_key", "sk-secret");
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Test connection" })));
+    await waitFor(() =>
+      expect(view.container.textContent).toContain("The API key was rejected (HTTP 401)"),
+    );
+    expect(view.container.querySelector<HTMLInputElement>('input[name="api_key"]')?.value).toBe(
+      "sk-secret",
+    );
+  });
+
+  it("passes a preview failure's own words to the reader", async () => {
+    const view = form({
+      initialMode: "custom",
+      previewError: new ApiError(400, "invalid_argument", "the endpoint's Model list is not JSON"),
+    });
+    input(view.container, "base_url", "https://api.acme.test/v1");
+    input(view.container, "api_key", "sk-test");
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Fetch available models" })));
+    await waitFor(() =>
+      expect(view.container.textContent).toContain("the endpoint's Model list is not JSON"),
+    );
   });
 
   it("shows the Space's own refusal instead of a generic sentence", async () => {

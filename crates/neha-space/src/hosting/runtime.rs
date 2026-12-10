@@ -52,6 +52,15 @@ impl DrainPolicy {
     }
 }
 
+/// Cancels a Hosted Space's tracked background tasks when a projection fault
+/// closes it; the unload path then joins them.
+fn install_fatal_task_canceller(server: &Arc<SpaceServer>, tasks: &crate::space_tasks::SpaceTasks) {
+    server.store.add_fatal_handler({
+        let tasks = tasks.clone();
+        Arc::new(move || tasks.abort_all())
+    });
+}
+
 impl Hosting {
     /// Runs one cross-process singleton maintenance round and reports whether
     /// this Pod acquired the maintenance lock and ran it.
@@ -653,6 +662,7 @@ impl Hosting {
         {
             runtime.server.close();
             runtime.server.runs.shutdown().await;
+            runtime.tasks.shutdown().await;
             let _ = Self::park_workers(runtime).await;
             let _ = runtime.server.store.checkpoint().await;
         }
@@ -660,6 +670,7 @@ impl Hosting {
         if let Some(runtime) = runtime {
             runtime.server.close();
             runtime.server.runs.shutdown().await;
+            runtime.tasks.shutdown().await;
             let _ = Self::park_workers(&runtime).await;
             let _ = runtime.server.store.checkpoint().await;
         }
@@ -971,7 +982,7 @@ impl Hosting {
             space.id.to_string(),
             Arc::clone(self) as Arc<dyn SessionAuthority>,
             self.directory(),
-            delegated_models,
+            delegated_models.clone(),
             cluster_node,
             self.policy.clone(),
             Arc::clone(&self.shared_transport),
@@ -998,7 +1009,30 @@ impl Hosting {
                 HostingError::Message("the Space runtime state is unavailable".to_owned())
             })?
             .url = Some(bot_url);
-        let mut tasks = Vec::new();
+        let tasks = crate::space_tasks::SpaceTasks::new();
+        // A fatal projection fault must cancel this Space's background tasks at
+        // once; the unload path then waits for them before it releases the
+        // lease and the home.
+        install_fatal_task_canceller(&server, &tasks);
+        if let Some(delegated) = delegated_models.clone()
+            && let Ok(parsed_space_id) = server.space_id.parse::<Id>()
+        {
+            let store = server.store.record().clone();
+            tasks.spawn(async move {
+                crate::billing::reconcile_unsynced_deployment_usage(
+                    &store,
+                    &delegated,
+                    parsed_space_id,
+                )
+                .await;
+            });
+        }
+        if let Some(meter) = server.compute_meter() {
+            let meter = Arc::clone(meter);
+            tasks.spawn(async move {
+                meter.reconcile_unsynced().await;
+            });
+        }
         let opened = async {
             let owner = self
                 .store
@@ -1018,27 +1052,30 @@ impl Hosting {
                     .await?;
             }
             self.refresh_invitations_on_open(space.id, &server).await;
-            server.catalog.clone().spawn_background();
+            tasks.track(server.catalog.clone().spawn_background());
             // Take the cursor before recovery: a Run this recovery fails must be
             // seen by the push follower too.
             let cursor = server.store.last_seq().await?;
             server.recover_interrupted_runs().await?;
-            tasks.push(crate::push::spawn(Arc::clone(&server), cursor));
-            tasks.push(
-                crate::expiry::spawn(Arc::clone(&server))
-                    .await
-                    .map_err(HostingError::Task)?,
+            tasks.track(crate::push::spawn(Arc::clone(&server), cursor));
+            tasks.track(
+                crate::bot::expiry::spawn(
+                    Arc::clone(&server.plane),
+                    server.run_deps(),
+                    server.subscribe_stopping(),
+                )
+                .await
+                .map_err(HostingError::Task)?,
             );
-            tasks.push(
-                crate::standing::spawn(Arc::clone(&server))
+            tasks.track(
+                crate::bot::automation::spawn(Arc::clone(&server))
                     .await
                     .map_err(HostingError::Task)?,
             );
             if let Some(runtime) = server.worker_runtime.clone() {
-                tasks.push(crate::workers::spawn(Arc::clone(&server), runtime));
+                tasks.track(crate::workers::spawn(Arc::clone(&server), runtime));
             }
             server.runs.wake_all_deps(&server.run_deps());
-            tasks.retain(|task| !task.is_finished());
             Ok::<(), HostingError>(())
         }
         .await;
@@ -1362,9 +1399,7 @@ impl Hosting {
         };
         runtime.server.close();
         runtime.server.runs.shutdown().await;
-        for task in &runtime.tasks {
-            task.abort();
-        }
+        runtime.tasks.shutdown().await;
         let checkpoint_result = if release {
             let _ = Self::park_workers(&runtime).await;
             if prepare_passivation {
@@ -1670,12 +1705,10 @@ impl Hosting {
     }
 
     /// Closes a partially activated Space and releases its lease.
-    async fn abort_server(server: &Arc<SpaceServer>, tasks: &[JoinHandle<()>]) {
+    async fn abort_server(server: &Arc<SpaceServer>, tasks: &crate::space_tasks::SpaceTasks) {
         server.close();
         server.runs.shutdown().await;
-        for task in tasks {
-            task.abort();
-        }
+        tasks.shutdown().await;
         let _ = server.store.checkpoint().await;
     }
 
@@ -2014,7 +2047,7 @@ mod tests {
                 Arc::new(SpaceRuntime {
                     server,
                     router: Router::new(),
-                    tasks: Vec::new(),
+                    tasks: crate::space_tasks::SpaceTasks::new(),
                 }),
             );
             if passivate {
@@ -2169,12 +2202,15 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
+        let failed_tasks = crate::space_tasks::SpaceTasks::new();
+        install_fatal_task_canceller(&failed_server, &failed_tasks);
+        failed_tasks.spawn(std::future::pending());
         hosting.spaces.lock().await.insert(
             failed,
             Arc::new(SpaceRuntime {
                 server: Arc::clone(&failed_server),
                 router: Router::new(),
-                tasks: Vec::new(),
+                tasks: failed_tasks.clone(),
             }),
         );
         hosting.spaces.lock().await.insert(
@@ -2182,7 +2218,7 @@ mod tests {
             Arc::new(SpaceRuntime {
                 server: Arc::clone(&healthy_server),
                 router: Router::new(),
-                tasks: Vec::new(),
+                tasks: crate::space_tasks::SpaceTasks::new(),
             }),
         );
 
@@ -2199,6 +2235,13 @@ mod tests {
         .unwrap_err();
         assert!(matches!(error, StoreError::FatalProjection(_)));
         assert!(failed_server.is_closed());
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while failed_tasks.running_for_test() != 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("a fatal projection cancels the Space's tracked tasks");
 
         hosting.cluster_round(true).await.unwrap();
 
@@ -2246,7 +2289,7 @@ mod tests {
             Arc::new(SpaceRuntime {
                 server: Arc::clone(&old_server),
                 router: Router::new(),
-                tasks: Vec::new(),
+                tasks: crate::space_tasks::SpaceTasks::new(),
             }),
         );
 

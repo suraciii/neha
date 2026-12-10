@@ -876,10 +876,7 @@ impl State {
                 }
                 continue;
             };
-            if !matches!(
-                status,
-                RunStatus::Queued | RunStatus::Running | RunStatus::Waiting
-            ) {
+            if !status.is_active() {
                 board::apply_run_finished(self, run_id, status);
             }
         }
@@ -2570,12 +2567,7 @@ impl State {
         self.group_threads.clear();
         self.compactions.clear();
         self.standing_firings.clear();
-        self.runs.retain(|_, run| {
-            matches!(
-                run.status,
-                RunStatus::Queued | RunStatus::Running | RunStatus::Waiting
-            )
-        });
+        self.runs.retain(|_, run| run.status.is_active());
         let active_runs = &self.runs;
         self.run_usage
             .retain(|run, _| active_runs.contains_key(run));
@@ -2591,14 +2583,11 @@ impl State {
 
     fn background(&self, chat: Id, thread: Option<Id>, viewer: Option<Id>) -> Vec<SubagentView> {
         let mut latest: HashMap<Id, &RunView> = HashMap::new();
-        for run in self.runs.values().filter(|run| {
-            run.chat == chat
-                && run.subagent.is_some()
-                && matches!(
-                    run.status,
-                    RunStatus::Queued | RunStatus::Running | RunStatus::Waiting
-                )
-        }) {
+        for run in self
+            .runs
+            .values()
+            .filter(|run| run.chat == chat && run.subagent.is_some() && run.status.is_active())
+        {
             if let Some(thread) = thread {
                 let anchor_thread = self.run_thread_id(run);
                 if anchor_thread != Some(thread) {
@@ -2649,10 +2638,7 @@ impl State {
             .values()
             .filter(|run| run.chat == group && run.subagent.is_none())
         {
-            if !matches!(
-                run.status,
-                RunStatus::Queued | RunStatus::Running | RunStatus::Waiting
-            ) {
+            if !run.status.is_active() {
                 continue;
             }
             if self.run_thread_id(run) != Some(thread) {
@@ -2707,7 +2693,7 @@ pub(crate) fn app_context_prompt(entries: &[neha::record::AppContextEntry]) -> S
     );
     for entry in entries {
         section.push_str("\n- ");
-        section.push_str(&crate::runs::prompt_line(&entry.text));
+        section.push_str(&crate::bot::run::prompt_line(&entry.text));
     }
     section
 }

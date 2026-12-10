@@ -347,7 +347,7 @@ model: string,
  * A reset restores the defaults of the Model's protocol for a Model
  * that has a mapping, and leaves a Model that has none untouched.
  */
-levels?: Array<ThinkingLevelInput> | null, } } | { "name": "model_set", "args": ModelSet } | { "name": "model_reset", "args": { 
+levels?: Array<ThinkingLevelInput> | null, } } | { "name": "model_set", "args": ModelSet } | { "name": "model_set_enabled", "args": ModelSetEnabled } | { "name": "model_reset", "args": { 
 /**
  * The Model to reset.
  */
@@ -355,7 +355,7 @@ model: string,
 /**
  * The fields to clear; empty clears every field.
  */
-fields?: Array<ModelOverrideField>, } } | { "name": "provider_preview", "args": ProviderPreview } | { "name": "usage_summary", "args": UsageSummaryRequest } | { "name": "quota_status" } | { "name": "space_quota_get" } | { "name": "space_quota_default_set", "args": SpaceQuotaDefaultSet } | { "name": "space_quota_member_set", "args": SpaceQuotaMemberSet } | { "name": "computer_add", "args": { 
+fields?: Array<ModelOverrideField>, } } | { "name": "provider_preview", "args": ProviderPreview } | { "name": "provider_test", "args": ProviderTest } | { "name": "usage_summary", "args": UsageSummaryRequest } | { "name": "quota_status" } | { "name": "space_quota_get" } | { "name": "space_quota_default_set", "args": SpaceQuotaDefaultSet } | { "name": "space_quota_member_set", "args": SpaceQuotaMemberSet } | { "name": "computer_add", "args": { 
 /**
  * The pairing code the machine showed.
  */
@@ -1485,6 +1485,23 @@ model: string,
 overrides: ModelOverrides, };
 
 /**
+ * The parameters of `model_set_enabled`.
+ */
+export type ModelSetEnabled = { 
+/**
+ * The Provider whose Models change.
+ */
+provider: string, 
+/**
+ * The Models to enable or disable.
+ */
+models: Array<string>, 
+/**
+ * Whether they become enabled or disabled.
+ */
+enabled: boolean, };
+
+/**
  * Where the values of one Model came from.
  */
 export type ModelSource = { "kind": "catalog", 
@@ -1824,6 +1841,10 @@ seq: string, };
  */
 export type ProviderAdd = { 
 /**
+ * A friendly name shown beside the endpoint; absent uses the endpoint.
+ */
+name?: string | null, 
+/**
  * The provider protocol spoken.
  */
 protocol: ProviderProtocol, 
@@ -1891,6 +1912,10 @@ export type ProviderConnect = {
  */
 vendor: string, 
 /**
+ * A friendly name shown beside the vendor; absent uses the vendor's name.
+ */
+name?: string | null, 
+/**
  * The API key, which the Space stores encrypted.
  */
 api_key: string, 
@@ -1946,7 +1971,15 @@ protocol?: ProviderProtocol | null,
 /**
  * A catalog vendor whose metadata its Models inherit; empty clears it.
  */
-metadata_vendor?: string | null, };
+metadata_vendor?: string | null, 
+/**
+ * Models to add to a custom Provider, keeping every Model it already has.
+ */
+add_models?: Array<ModelDeclaration>, 
+/**
+ * Model names to remove from a custom Provider.
+ */
+remove_models?: Array<string>, };
 
 /**
  * The parameters of `provider_preview`.
@@ -1985,6 +2018,39 @@ discover?: boolean, };
  * A provider protocol the Space can speak.
  */
 export type ProviderProtocol = "chat_completions" | "openai_responses" | "anthropic_messages";
+
+/**
+ * The parameters of `provider_test`.
+ *
+ * The command probes one saved Provider, named by `provider`, or an unsaved
+ * draft named by `base_url` (or a catalog `vendor`). It stores nothing and
+ * reads only the one `/models` answer, so a failed probe never clears a key.
+ */
+export type ProviderTest = { 
+/**
+ * The saved Provider to test; absent tests the draft fields below.
+ */
+provider?: string | null, 
+/**
+ * A catalog vendor whose preset address and protocol the draft uses.
+ */
+vendor?: string | null, 
+/**
+ * The draft endpoint; absent uses the vendor's preset or the saved Provider's.
+ */
+base_url?: string | null, 
+/**
+ * The draft protocol; absent uses the saved one or the vendor's.
+ */
+protocol?: ProviderProtocol | null, 
+/**
+ * The draft key; a saved Provider reads its sealed key instead.
+ */
+api_key?: string, 
+/**
+ * A Model name to look for in the listing.
+ */
+model?: string | null, };
 
 /**
  * The parameters of `provider_update`.

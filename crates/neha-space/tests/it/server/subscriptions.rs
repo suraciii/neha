@@ -1025,6 +1025,7 @@ async fn event_payloads_follow_the_readers_capabilities() {
         &mut admin_socket,
         Id::new(),
         CommandCall::ProviderAdd(ProviderAdd {
+            name: None,
             selected_models: Vec::new(),
             declarations: Vec::new(),
             metadata_vendor: None,
@@ -1527,6 +1528,7 @@ async fn provider_metadata_follows_the_readers_capability() {
         &mut admin_socket,
         Id::new(),
         CommandCall::ProviderConnect(ProviderConnect {
+            name: None,
             vendor: "openai".to_owned(),
             api_key: "sk-test".to_owned(),
             base_url: None,

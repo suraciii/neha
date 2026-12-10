@@ -154,6 +154,7 @@ async fn the_catalog_gates_and_connects_a_known_vendor() {
         &mut socket,
         Id::new(),
         CommandCall::ProviderConnect(ProviderConnect {
+            name: None,
             vendor: "meragpt".to_owned(),
             api_key: "sk-test".to_owned(),
             base_url: None,
@@ -169,6 +170,7 @@ async fn the_catalog_gates_and_connects_a_known_vendor() {
         &mut socket,
         Id::new(),
         CommandCall::ProviderConnect(ProviderConnect {
+            name: None,
             vendor: "databricks".to_owned(),
             api_key: "sk-test".to_owned(),
             base_url: None,
@@ -187,6 +189,7 @@ async fn the_catalog_gates_and_connects_a_known_vendor() {
         &mut socket,
         Id::new(),
         CommandCall::ProviderConnect(ProviderConnect {
+            name: None,
             vendor: "openai".to_owned(),
             api_key: "sk-test".to_owned(),
             base_url: None,
@@ -209,6 +212,7 @@ async fn the_catalog_gates_and_connects_a_known_vendor() {
         &mut socket,
         Id::new(),
         CommandCall::ProviderConnect(ProviderConnect {
+            name: None,
             vendor: "databricks".to_owned(),
             api_key: "sk-test".to_owned(),
             base_url: Some("https://example.test/v1".to_owned()),
@@ -224,6 +228,7 @@ async fn the_catalog_gates_and_connects_a_known_vendor() {
         &mut socket,
         Id::new(),
         CommandCall::ProviderConnect(ProviderConnect {
+            name: None,
             vendor: "google".to_owned(),
             api_key: "sk-test".to_owned(),
             base_url: None,
@@ -278,6 +283,7 @@ async fn the_catalog_refreshes_and_uses_its_cache() {
         &mut socket,
         Id::new(),
         CommandCall::ProviderConnect(ProviderConnect {
+            name: None,
             vendor: "fake".to_owned(),
             api_key: "sk-test".to_owned(),
             base_url: None,
@@ -405,6 +411,7 @@ async fn catalog_metadata_is_previewed_inherited_and_overridden() {
         &mut socket,
         Id::new(),
         CommandCall::ProviderAdd(ProviderAdd {
+            name: None,
             declarations: vec![
                 ModelDeclaration {
                     name: "fake-tool".to_owned(),
@@ -635,6 +642,7 @@ async fn a_partial_catalog_limit_falls_through_to_discovery_and_survives_an_edit
         &mut socket,
         Id::new(),
         CommandCall::ProviderAdd(ProviderAdd {
+            name: None,
             declarations: Vec::new(),
             metadata_vendor: Some("fake".to_owned()),
             protocol: ProviderProtocol::ChatCompletions,
@@ -789,6 +797,7 @@ async fn discovery_inherits_a_named_catalog_and_keeps_overrides_across_refresh()
         &mut socket,
         Id::new(),
         CommandCall::ProviderAdd(ProviderAdd {
+            name: None,
             selected_models: Vec::new(),
             declarations: Vec::new(),
             metadata_vendor: Some("fake".to_owned()),
@@ -907,6 +916,7 @@ async fn discovery_adds_only_the_selected_model_names() {
         &mut socket,
         Id::new(),
         CommandCall::ProviderAdd(ProviderAdd {
+            name: None,
             declarations: Vec::new(),
             metadata_vendor: None,
             protocol: ProviderProtocol::ChatCompletions,
@@ -936,6 +946,7 @@ async fn discovery_adds_only_the_selected_model_names() {
         &mut socket,
         Id::new(),
         CommandCall::ProviderAdd(ProviderAdd {
+            name: None,
             declarations: Vec::new(),
             metadata_vendor: None,
             protocol: ProviderProtocol::ChatCompletions,
@@ -974,6 +985,7 @@ async fn a_provider_write_waits_for_the_bot_selection_lock() {
         &mut socket,
         Id::new(),
         CommandCall::ProviderAdd(ProviderAdd {
+            name: None,
             selected_models: Vec::new(),
             declarations: Vec::new(),
             metadata_vendor: None,
@@ -1040,6 +1052,7 @@ async fn a_provider_write_waits_for_the_bot_selection_lock() {
             &mut provider_socket,
             Id::new(),
             CommandCall::ProviderAdd(ProviderAdd {
+                name: None,
                 selected_models: Vec::new(),
                 declarations: Vec::new(),
                 metadata_vendor: None,
@@ -1131,6 +1144,7 @@ async fn a_provider_add_leaves_a_stranded_bot_to_its_next_request() {
         &mut socket,
         Id::new(),
         CommandCall::ProviderAdd(ProviderAdd {
+            name: None,
             selected_models: Vec::new(),
             declarations: Vec::new(),
             metadata_vendor: None,
@@ -1171,6 +1185,7 @@ async fn a_provider_add_leaves_a_stranded_bot_to_its_next_request() {
     // A second Provider's Model becomes the default; Scout keeps `high`, and
     // its next request is refused before a Model call.
     let plain = CommandCall::ProviderAdd(ProviderAdd {
+        name: None,
         selected_models: Vec::new(),
         declarations: Vec::new(),
         metadata_vendor: None,
@@ -1248,6 +1263,7 @@ async fn a_provider_refresh_leaves_a_changed_model_to_the_next_run() {
         &mut socket,
         Id::new(),
         CommandCall::ProviderConnect(ProviderConnect {
+            name: None,
             vendor: "mut".to_owned(),
             api_key: "sk-test".to_owned(),
             base_url: None,
@@ -1402,6 +1418,7 @@ async fn a_provider_refresh_refuses_an_unusable_default_model() {
         &mut socket,
         Id::new(),
         CommandCall::ProviderConnect(ProviderConnect {
+            name: None,
             vendor: "mut".to_owned(),
             api_key: "sk-test".to_owned(),
             base_url: None,
@@ -1512,6 +1529,7 @@ async fn a_provider_discovers_and_refreshes_its_models() {
         &mut socket,
         Id::new(),
         CommandCall::ProviderAdd(ProviderAdd {
+            name: None,
             selected_models: Vec::new(),
             declarations: Vec::new(),
             metadata_vendor: None,
@@ -3262,6 +3280,7 @@ async fn a_catalog_vendors_thinking_values_can_be_overridden_and_reset() {
         &mut socket,
         Id::new(),
         CommandCall::ProviderAdd(ProviderAdd {
+            name: None,
             selected_models: Vec::new(),
             declarations: Vec::new(),
             metadata_vendor: None,
@@ -3368,6 +3387,7 @@ async fn a_manual_refresh_keeps_an_admins_thinking_values() {
         &mut socket,
         Id::new(),
         CommandCall::ProviderAdd(ProviderAdd {
+            name: None,
             selected_models: Vec::new(),
             declarations: Vec::new(),
             metadata_vendor: None,
@@ -3577,6 +3597,7 @@ async fn a_provider_without_discovery_is_declared_manually() {
         &mut socket,
         Id::new(),
         CommandCall::ProviderAdd(ProviderAdd {
+            name: None,
             selected_models: Vec::new(),
             declarations: Vec::new(),
             metadata_vendor: None,
@@ -3597,8 +3618,8 @@ async fn a_provider_without_discovery_is_declared_manually() {
     };
     assert_eq!(code, ErrorCode::InvalidArgument);
     assert!(
-        message.contains("--model"),
-        "a failed discovery asks for manual Models: {message}"
+        message.contains("Model list"),
+        "a failed discovery states what could not be read, without CLI flags: {message}"
     );
     let providers = command(&mut socket, Id::new(), CommandCall::ProviderList).await;
     assert!(providers.as_array().unwrap().is_empty());
@@ -3644,6 +3665,7 @@ async fn a_responses_provider_refreshes_its_discovered_models() {
         &mut socket,
         Id::new(),
         CommandCall::ProviderAdd(ProviderAdd {
+            name: None,
             selected_models: Vec::new(),
             declarations: Vec::new(),
             metadata_vendor: None,
@@ -3871,6 +3893,7 @@ async fn a_default_model_change_is_left_to_the_next_request() {
         &mut socket,
         Id::new(),
         CommandCall::ProviderAdd(ProviderAdd {
+            name: None,
             selected_models: Vec::new(),
             declarations: Vec::new(),
             metadata_vendor: None,

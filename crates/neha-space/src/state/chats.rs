@@ -275,12 +275,7 @@ where
     // reuses an ID: the direct replay and a split batch must agree.
     if message.handoff.is_some()
         && let Some(run_id) = message.run
-        && optional(state.run(&run_id))?.is_some_and(|run| {
-            matches!(
-                run.status,
-                RunStatus::Queued | RunStatus::Running | RunStatus::Waiting
-            )
-        })
+        && optional(state.run(&run_id))?.is_some_and(|run| run.status.is_active())
     {
         state.insert_handed_off_run(run_id);
     }

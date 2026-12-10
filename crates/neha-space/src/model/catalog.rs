@@ -262,7 +262,7 @@ impl CatalogStore {
     ///
     /// A fresh home has no cache and never touches the network here: a Space
     /// that starts offline must not wait on, or fail because of, the fetch.
-    pub fn spawn_background(self: Arc<Self>) {
+    pub fn spawn_background(self: Arc<Self>) -> tokio::task::JoinHandle<()> {
         tokio::spawn(async move {
             let Some(path) = self.cache.path() else {
                 return;
@@ -286,7 +286,7 @@ impl CatalogStore {
                     "the model catalog did not refresh"
                 );
             }
-        });
+        })
     }
 
     /// Handles a 304 answer: the cached catalog is still current.

@@ -212,9 +212,9 @@ At a terminal, `neha chat send` prints the waiting Question and these commands. 
 
 ## Choose how often Bots ask
 
-Settings → Personal → Preferences → Approvals offers three choices. **Standard** is the behavior this guide describes. **Minimal prompts** runs routine actions without asking: an MCP write you have not allowed, the first use of a Local Computer or its apps, and a Local skill's first script run. **Auto review** asks the Space's review Model to judge a routine external write, as [Auto review](#auto-review) describes.
+Settings → Personal → Preferences → Approvals offers three choices. **Standard** is the behavior this guide describes. **Minimal prompts** runs routine actions without asking in an attended private Chat: an MCP write you have not allowed, the first use of a Local Computer, and a Local skill's first script run. **Auto review** asks the Space's review Model to judge a routine external write, as [Auto review](#auto-review) describes.
 
-Minimal prompts never skips a folder grant or an Ask rule you set. Deleting a Bot, changing its instructions, changing Group permissions, and adding another person to a Group still ask. A Run nobody started always asks before it manages the Space.
+Minimal prompts never skips the first use of an app or app control, a folder grant, or an Ask rule you set. It also keeps the Local first use and the first MCP write of a Group Run and of a Run nobody started, and a Bot with full access keeps the Local first use and its Local script's first run: no file fence remains there. Deleting a Bot, changing its instructions, changing Group permissions, and adding another person to a Group still ask. A Run nobody started always asks before it manages the Space.
 
 The choice belongs to you and applies to every client. Record it from a terminal instead:
 
@@ -239,7 +239,7 @@ An Automation Run reviews with its Standing Work prompt as the User's request. S
 
 You choose Auto review in Settings or with `neha preference approval-mode auto`. The review runs only where Standard would raise a card for a routine external write: an MCP write you have not allowed for good, and a Space management write in a Run you did not start. When the review allows it, the action runs and no card is written. When the review asks, the card appears with the reviewer's one-sentence reason. A timeout, a Provider error, or a malformed answer keeps the card.
 
-A read-only tool from a server the Run already reached is not reviewed again; the first call to a new server during a tainted Run is reviewed once.
+A read-only tool from a server the Run already reached through a successful call is not reviewed again; a failed or timed-out call leaves the server untrusted, so its next read-only call is reviewed again. The first call to a new server during a tainted Run is reviewed once.
 
 Auto review never allows a hard boundary: the first use of a Local Computer, app control on it, a folder grant, deleting a Bot, changing a Bot's instructions, changing a Group grant, or adding or removing a human in a Group. Those always wait for you.
 
@@ -247,7 +247,7 @@ A Space with no `review_model`, or one whose Model or Provider key is unavailabl
 
 ### Tainted Runs
 
-A Run is tainted once it reads text it did not write: an MCP tool's answer, a shell command's output, a file read, a skill's script, a screen or app snapshot, or another person's Message in a Group. A tainted Run reviews its durable writes even when Standard would run them without asking: a memory write, a standing-work write, and an MCP call no lasting Allow covers.
+A Run is tainted once it reads text it did not write: an MCP tool's answer, a shell command's output, a file read, a skill's script, a screen or app snapshot, or another person's Message in a Group. A tainted Run reviews its durable writes even when Standard would run them without asking: a memory write, a standing-work write, and an MCP call no lasting Allow covers. Under Minimal prompts the same two writes keep their card (or go to a configured reviewer): a Standing Work creation or update, and an MCP write no lasting Allow covers.
 
 A review that does not allow a durable memory or Standing Work write raises a Review card. Allow runs that one write; Deny records the refusal as its result and the Run continues. A tainted Run's MCP call that Standard would run raises the same Review card instead of running.
 

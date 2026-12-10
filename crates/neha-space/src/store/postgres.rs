@@ -1057,7 +1057,7 @@ impl PostgresStore {
                 .lock()
                 .expect("wakeup cache lock") = None;
         }
-        crate::runs::observe_recorded_events(&events);
+        crate::bot::run::observe_recorded_events(&events);
         Ok(PlannedAppend {
             result: AppendResult {
                 events,

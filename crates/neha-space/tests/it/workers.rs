@@ -845,6 +845,7 @@ async fn a_worker_is_created_and_started_on_demand() {
     command(
         &mut socket,
         CommandCall::ProviderAdd(neha::surface::ProviderAdd {
+            name: None,
             selected_models: Vec::new(),
             declarations: Vec::new(),
             metadata_vendor: None,
@@ -1495,6 +1496,7 @@ async fn the_manager_wakes_a_queued_run_after_reset_recovery() {
     command(
         &mut socket,
         CommandCall::ProviderAdd(neha::surface::ProviderAdd {
+            name: None,
             selected_models: Vec::new(),
             declarations: Vec::new(),
             metadata_vendor: None,
@@ -1613,6 +1615,7 @@ async fn a_failed_reset_wakes_the_run_it_queued() {
     command(
         &mut socket,
         CommandCall::ProviderAdd(neha::surface::ProviderAdd {
+            name: None,
             selected_models: Vec::new(),
             declarations: Vec::new(),
             metadata_vendor: None,
@@ -4027,6 +4030,7 @@ async fn a_draining_computer_waits_for_its_pending_action() {
     command(
         &mut socket,
         CommandCall::ProviderAdd(neha::surface::ProviderAdd {
+            name: None,
             selected_models: Vec::new(),
             declarations: Vec::new(),
             metadata_vendor: None,

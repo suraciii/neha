@@ -59,6 +59,22 @@ A custom Provider chooses its default Model by these rules:
 - If every Model is deprecated, Neha chooses the first Model that calls tools.
 - A custom Provider with no Model that calls tools cannot connect.
 
+An Admin MAY edit a custom Provider in place: its name, base address, protocol, or `metadata_vendor`. A key replacement stays its own write. An edit MUST reject an address that is not an HTTP(S) URL with a host and MUST reject a `metadata_vendor` outside the Catalog.
+
+An Admin MAY add or remove Models of a custom Provider without replacing the Provider. A kept Model MUST keep its identity and overrides. An added Model resolves through the same layers as a connection.
+
+Removing the Space's default Model MUST be refused, and a Provider MUST keep at least one Model. One edit records one Models update, not one event per Model.
+
+An Admin MAY enable or disable several Models of one Provider in one write. The Space's default Model MUST stay enabled; the answer names it instead of failing the batch.
+
+### Connection test
+
+An Admin MAY test a saved Provider or an unsaved draft before saving it. A test reads one `/models` answer and stores nothing; a failed test MUST NOT clear an entered key. Testing a saved Provider requires the same permission as editing it, and testing a draft requires the permission to connect one.
+
+For an OpenAI protocol, a `404` on a base URL whose path does not end in `/v1` MAY retry the `/v1` sibling and report the address to adopt. When both listings answer `404`, or the base already ends in `/v1`, the result is an unsupported listing rather than not found.
+
+An endpoint that answers without a readable listing is reported as an unsupported listing, not as an unreachable endpoint: a manual Model can still connect.
+
 ## Catalog
 
 Neha ships a complete models.dev catalog snapshot. It names every vendor, whether Neha can speak its protocol, and each Model's limits and capabilities.
@@ -136,6 +152,8 @@ An Admin can refresh a Provider's Models. Refresh follows the Provider's mode.
 
 A failed refresh changes no Models.
 
+A Catalog or Custom-Named refresh reads local metadata and MUST say so; it MUST NOT claim to have refreshed the endpoint.
+
 ### Legacy records
 
 A Model record without source metadata from a custom Provider is a Legacy Model. Neha preserves its resolved values across refresh until an Admin resets its overrides.
@@ -147,6 +165,8 @@ An older client's complete `ModelSpec` becomes explicit overrides, including val
 Model pricing resolves independently in this order: explicit pricing override, exact Catalog `cost` entry, then unpriced (`None`).
 
 An explicit `$0` free price (`input = 0`, `output = 0`) is distinct from unpriced (`None`). Unpriced calls record tokens normally, record zero cost, and carry pricing status `unpriced`.
+
+A cost summary that covers only unpriced calls MUST show Unknown or a dash, never `$0.00`. A summary that mixes priced and unpriced calls MUST show the recorded cost with a plus suffix and MUST keep the unpriced call count.
 
 For Personal and Space Models, a Provider response that natively reports exact call cost overrides rate-table estimation with status `reported`. For Deployment Models, the Operator's published Model pricing is always authoritative.
 

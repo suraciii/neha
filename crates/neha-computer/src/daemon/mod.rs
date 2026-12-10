@@ -28,6 +28,7 @@ pub mod bot;
 pub mod channel;
 mod config;
 pub mod diag;
+pub mod egress;
 pub mod screen;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;

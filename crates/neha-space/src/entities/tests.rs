@@ -240,6 +240,7 @@ fn standing(id: Id) -> StandingWorkView {
             monthly: None,
         }),
         prompt: "check".to_owned(),
+        prompt_author: Some(Id::new()),
         time_zone: "UTC".to_owned(),
         paused: false,
         done: false,

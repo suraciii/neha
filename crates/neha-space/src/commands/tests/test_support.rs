@@ -276,7 +276,7 @@ pub(super) fn vault_runtime<'a>(
     workspace: &std::path::Path,
 ) -> super::super::RedactingRuntime<'a> {
     let (access, computer, bot_name) = {
-        let state = space.state.read().unwrap();
+        let state = space.plane.state.read().unwrap();
         let request = pending(&state, bot, chat, owner);
         (
             request.access,
@@ -285,18 +285,8 @@ pub(super) fn vault_runtime<'a>(
         )
     };
     let log = super::super::RunLog {
-        deps: None,
-        plane: None,
-        store: &space.store,
-        state: &space.state,
-        events: &space.events,
-        fanout: &space.fanout,
-        runs: &space.runs,
-        links: &space.links,
-        blobs: &space.blobs,
-        locks: &space.locks,
-        expiry: space.expiry.clone(),
-        standing: &space.standing,
+        plane: &space.plane,
+        deps: space.deps(),
         bot,
         acting: owner,
         run,
@@ -313,7 +303,7 @@ pub(super) fn vault_runtime<'a>(
             acting: owner,
             skills: String::new(),
             prerequisite_previews: std::collections::HashMap::new(),
-            runtime: space.runtime.clone(),
+            runtime: space.plane.runtime.clone(),
         },
         history_cursors: Vec::new(),
     };
@@ -326,20 +316,20 @@ pub(super) fn vault_runtime<'a>(
         secret: None,
         system_env: Vec::new(),
         computer,
-        state: &space.state,
-        store: &space.store,
-        local_plugins: Some(&space.local_plugins),
-        blobs: &space.blobs,
+        state: &space.plane.state,
+        store: &space.plane.store,
+        local_plugins: Some(space.local_plugins()),
+        blobs: &space.plane.blobs,
         bot,
         run,
         instructions_only: false,
         acting: owner,
-        secrets: Some(&space.secrets),
+        secrets: Some(&space.plane.secrets),
         groups,
         deps: None,
         log: Some(log),
         mcp: super::super::McpCatalog::default(),
-        screens: &space.screens,
+        screens: &space.plane.screens,
         standing_aside: Mutex::new(None),
         plane: None,
     }
@@ -348,6 +338,9 @@ pub(super) fn vault_runtime<'a>(
 /// Opens a Space with one owner, one Bot, one Chat, and one started run.
 pub(super) async fn vault_recorder_space() -> (TestSpace, Id, Id, Id, Id) {
     let space = TestSpace::open().await;
+    // These tests exercise the recorder itself; a live pump would consume the
+    // queued Runs each combined call enqueues, so the queue stays stopped.
+    space.plane.runs.stop();
     let owner = Id::new();
     let bot = Id::new();
     let computer = Id::new();
@@ -471,22 +464,12 @@ pub(super) fn vault_recorder<'a>(
     calls: Vec<LoopCall>,
 ) -> super::super::RunRecorder<'a> {
     let request = {
-        let state = space.state.read().unwrap();
+        let state = space.plane.state.read().unwrap();
         pending(&state, bot, chat, owner)
     };
     let log = super::super::RunLog {
-        deps: None,
-        plane: None,
-        store: &space.store,
-        state: &space.state,
-        events: &space.events,
-        fanout: &space.fanout,
-        runs: &space.runs,
-        links: &space.links,
-        blobs: &space.blobs,
-        locks: &space.locks,
-        expiry: space.expiry.clone(),
-        standing: &space.standing,
+        plane: &space.plane,
+        deps: space.deps(),
         bot,
         acting: owner,
         run,
@@ -503,7 +486,7 @@ pub(super) fn vault_recorder<'a>(
             acting: owner,
             skills: String::new(),
             prerequisite_previews: std::collections::HashMap::new(),
-            runtime: space.runtime.clone(),
+            runtime: space.plane.runtime.clone(),
         },
         history_cursors: Vec::new(),
     };

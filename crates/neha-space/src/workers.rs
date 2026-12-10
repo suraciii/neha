@@ -1773,7 +1773,7 @@ pub fn spawn(server: Arc<SpaceServer>, runtime: Arc<WorkerRuntime>) -> tokio::ta
                         for (computer, refusal) in meter.settle_due().await {
                             let reason = refusal.message();
                             runtime.mark_draining(computer, &reason);
-                            crate::runs::fail_queued_runs_on_computer(
+                            crate::bot::run::fail_queued_runs_on_computer(
                                 &server, computer, &reason,
                             )
                             .await;
@@ -2276,7 +2276,7 @@ async fn refuse_compute_start(
 ) {
     let reason = refusal.message();
     runtime.mark_draining(computer, &reason);
-    crate::runs::fail_queued_runs_on_computer(server, computer, &reason).await;
+    crate::bot::run::fail_queued_runs_on_computer(server, computer, &reason).await;
     runtime.notify_demand();
 }
 
@@ -2373,7 +2373,7 @@ async fn drain_computer_tick(
     // The runs behind this Worker end with it: a Running one keeps its
     // Workspace files, and a Waiting one gets a terminal answer now instead of
     // after the next restart.
-    crate::runs::fail_runs_on_computer(server, computer, &reason).await;
+    crate::bot::run::fail_runs_on_computer(server, computer, &reason).await;
     match supervised(computer, "stop", runtime.stop_worker(computer)).await {
         Ok(()) => {
             runtime.clear_draining(computer);
@@ -2788,15 +2788,11 @@ fn computer_active(
         return true;
     }
     state.runs.values().any(|run| {
-        matches!(
-            run.status,
-            crate::state::RunStatus::Queued
-                | crate::state::RunStatus::Running
-                | crate::state::RunStatus::Waiting
-        ) && run
-            .computer
-            .or_else(|| state.bots.get(&run.bot).map(|bot| bot.computer))
-            == Some(computer)
+        run.status.is_active()
+            && run
+                .computer
+                .or_else(|| state.bots.get(&run.bot).map(|bot| bot.computer))
+                == Some(computer)
     })
 }
 

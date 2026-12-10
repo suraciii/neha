@@ -522,7 +522,7 @@ export function providerCommand<T>(
       const asked = args as { provider: string };
       state.refreshes.push(asked.provider);
       emit("neha.provider.models_updated", { provider: asked.provider });
-      return { provider: asked.provider, models: [] } as T;
+      return { provider: asked.provider, models: [], refreshed_from: "endpoint" } as T;
     }
     case "model_default": {
       const asked = args as { model: string };

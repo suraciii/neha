@@ -27,6 +27,7 @@ fn priced_provider_add(
     pricing: ModelPricing,
 ) -> CommandCall {
     CommandCall::ProviderAdd(ProviderAdd {
+        name: None,
         declarations: vec![ModelDeclaration {
             name: model.to_owned(),
             overrides: ModelOverrides {
@@ -721,6 +722,7 @@ async fn unpriced_space_model_blocked_under_finite_limit_and_board_task_does_not
         &mut owner_ws,
         Id::new(),
         CommandCall::ProviderAdd(ProviderAdd {
+            name: None,
             declarations: vec![
                 ModelDeclaration {
                     name: "unpriced-runnable".to_owned(),

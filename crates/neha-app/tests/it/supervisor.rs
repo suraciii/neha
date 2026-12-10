@@ -251,6 +251,21 @@ mod unix_subprocess {
                         Json(json!({"message": "no such container"})),
                     );
                 }
+                // `auto` verifies the Worker image's egress-guard label before
+                // it creates or starts anything; the mock image carries it.
+                if method == "GET"
+                    && rel
+                        .strip_prefix("/images/")
+                        .is_some_and(|rest| rest.ends_with("/json"))
+                {
+                    return (
+                        StatusCode::OK,
+                        Json(json!({
+                            "Id": "sha256:mock",
+                            "Config": {"Labels": {"org.neha.egress-guard": "1"}},
+                        })),
+                    );
+                }
                 if method == "POST" && rel == "/containers/create" {
                     let name = query.strip_prefix("name=").unwrap_or("worker").to_owned();
                     let body = body.unwrap_or(Value::Null);
@@ -451,7 +466,19 @@ mod unix_subprocess {
             })
             .expect("v1.43 container create recorded");
         let create_body = create_call.2.as_ref().unwrap();
-        assert_eq!(create_body["User"], "10001:10001");
+        // The Standalone `auto` Worker starts as the guard user, installs its
+        // netns egress policy, and only then drops to `10001:10001`.
+        assert_eq!(create_body["User"], "0:0");
+        assert_eq!(
+            create_body["HostConfig"]["CapAdd"],
+            json!(["NET_ADMIN", "SETUID", "SETGID", "SETPCAP"])
+        );
+        assert!(
+            create_body["Env"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("NEHA_WORKER_EGRESS_GUARD=1"))
+        );
         assert_eq!(
             create_body["HostConfig"]["Binds"],
             json!([format!(

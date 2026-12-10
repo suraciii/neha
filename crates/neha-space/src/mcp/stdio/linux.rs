@@ -10,6 +10,8 @@ use std::process::Stdio;
 
 use tokio::process::{Child, Command};
 
+use neha_computer::sandbox::{RESOLVER_CONF, resolver_mount_args_for};
+
 use super::{
     StdioError, StdioSpec, bwrap_environment, canonical_or_original, is_executable, prepare_launch,
     sandbox_unavailable_error, sandboxed_environment, unreachable_error,
@@ -47,6 +49,10 @@ const SANDBOX_SMOKE_FAILED: &str =
 #[cfg(target_os = "linux")]
 const HOME_EXPOSED: &str =
     "a system directory the sandbox mounts contains the Space's home, so it would expose it";
+
+/// The fixed reason the host's resolver configuration cannot be shown.
+#[cfg(target_os = "linux")]
+const RESOLVER_UNUSABLE: &str = "the host's resolver configuration cannot be shown to the sandbox";
 
 /// One Linux server process and the sandbox that owns its lifetime.
 pub(super) struct Process {
@@ -129,6 +135,15 @@ pub fn sandbox_command(spec: &StdioSpec) -> Result<Command, StdioError> {
 /// them.
 #[cfg(target_os = "linux")]
 fn sandbox_arguments(spec: &StdioSpec) -> Result<Vec<OsString>, StdioError> {
+    sandbox_arguments_with(spec, Path::new(RESOLVER_CONF))
+}
+
+/// [`sandbox_arguments`] for one resolver configuration path.
+///
+/// Production launches pass the host's [`RESOLVER_CONF`]; a test passes a
+/// temporary layout so the symlink rule is exercised on every machine.
+#[cfg(target_os = "linux")]
+fn sandbox_arguments_with(spec: &StdioSpec, resolver: &Path) -> Result<Vec<OsString>, StdioError> {
     // The Space's home is compared with the system mounts before anything the
     // launch writes: a launch that would expose it creates nothing.
     let system_mounts = mounted_system_directories();
@@ -150,6 +165,13 @@ fn sandbox_arguments(spec: &StdioSpec) -> Result<Vec<OsString>, StdioError> {
         arguments.push(directory.as_os_str().to_owned());
         arguments.push(directory.as_os_str().to_owned());
     }
+    // A resolver that names a file outside those mounts — systemd-resolved,
+    // NetworkManager, NixOS — is bound as the one resolved file, so the
+    // server resolves names. The whole `/run` is never mounted.
+    arguments.extend(
+        resolver_mount_args_for(resolver, &spec.private_roots, &system_mounts)
+            .map_err(|_| sandbox_unavailable_error(RESOLVER_UNUSABLE))?,
+    );
     arguments.push(OsString::from("--proc"));
     arguments.push(OsString::from("/proc"));
     arguments.push(OsString::from("--dev"));
@@ -262,7 +284,14 @@ pub(crate) fn sandbox_smoke() -> bool {
 
 /// Checks one Linux launch without creating its working directory.
 pub(crate) fn check_launch(spec: &StdioSpec) -> Result<(), StdioError> {
-    check_space_home(&spec.space_home, &mounted_system_directories())?;
+    let system_mounts = mounted_system_directories();
+    check_space_home(&spec.space_home, &system_mounts)?;
+    resolver_mount_args_for(
+        Path::new(RESOLVER_CONF),
+        &spec.private_roots,
+        &system_mounts,
+    )
+    .map_err(|_| sandbox_unavailable_error(RESOLVER_UNUSABLE))?;
     super::check_launch_spec(spec)
 }
 

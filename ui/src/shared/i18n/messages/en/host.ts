@@ -123,6 +123,9 @@ const host = {
   "host.admin.models.providerMode.catalog": "Catalog vendor",
   "host.admin.models.providerMode.custom": "Custom endpoint",
   "host.admin.models.providerModels": "Model names (comma-separated)",
+  "host.admin.models.discover": "Discover Models from the endpoint",
+  "host.admin.models.discoverHint":
+    "Neha lists the endpoint's Models; publish the ones you want after connecting.",
   "host.admin.models.providerName": "Display name (optional)",
   "host.admin.models.providerProtocol": "Protocol",
   "host.admin.models.providerUrl": "Base URL",

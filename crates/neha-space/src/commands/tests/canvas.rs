@@ -31,7 +31,7 @@ async fn canvas_space() -> CanvasSpace {
     let run = Id::new();
     let command = Id::new();
     {
-        let mut state = space.state.write().unwrap();
+        let mut state = space.plane.state.write().unwrap();
         state
             .apply(&event(
                 EventKind::UserJoined,
@@ -129,20 +129,10 @@ fn call(call: &str, tool: &str) -> neha_loop::RecordedCall {
 }
 
 /// The run's recorder log, built the way a live run builds it.
-fn log(space: &CanvasSpace) -> crate::runs::RunLog<'_> {
-    crate::runs::RunLog {
-        deps: None,
-        plane: None,
-        store: &space.space.store,
-        state: &space.space.state,
-        events: &space.space.events,
-        fanout: &space.space.fanout,
-        runs: &space.space.runs,
-        links: &space.space.links,
-        blobs: &space.space.blobs,
-        locks: &space.space.locks,
-        expiry: space.space.expiry.clone(),
-        standing: &space.space.standing,
+fn log(space: &CanvasSpace) -> crate::bot::run::RunLog<'_> {
+    crate::bot::run::RunLog {
+        plane: &space.space.plane,
+        deps: space.space.deps(),
         bot: space.bot,
         acting: space.owner,
         run: space.run,
@@ -155,7 +145,7 @@ fn log(space: &CanvasSpace) -> crate::runs::RunLog<'_> {
         },
         cards: std::sync::Arc::new(Mutex::new(HashMap::new())),
         attempted: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
-        parts: crate::runs::PromptParts {
+        parts: crate::bot::run::PromptParts {
             bot_name: "Scout".to_owned(),
             bot: space.bot,
             chat: space.group,
@@ -163,7 +153,7 @@ fn log(space: &CanvasSpace) -> crate::runs::RunLog<'_> {
             acting: space.owner,
             skills: String::new(),
             prerequisite_previews: Default::default(),
-            runtime: space.space.runtime.clone(),
+            runtime: space.space.plane.runtime.clone(),
         },
         history_cursors: Vec::new(),
     }
@@ -180,6 +170,7 @@ fn edit(expected_revision: u64, old_text: Option<&str>, new_text: &str) -> Memor
 impl CanvasSpace {
     fn answer(&self, step: u32, call: &neha_loop::RecordedCall) -> Option<String> {
         self.space
+            .plane
             .state
             .read()
             .unwrap()
@@ -189,6 +180,7 @@ impl CanvasSpace {
 
     fn canvas(&self) -> crate::state::CanvasView {
         self.space
+            .plane
             .state
             .read()
             .unwrap()
@@ -199,7 +191,7 @@ impl CanvasSpace {
     }
 
     async fn last_seq(&self) -> Seq {
-        self.space.store.record().last_seq().await.unwrap()
+        self.space.plane.store.record().last_seq().await.unwrap()
     }
 }
 
@@ -209,7 +201,7 @@ async fn a_canvas_edit_saves_once_and_a_replay_writes_nothing() {
     let log = log(&space);
 
     let read_call = call("call-1", "canvas_read");
-    let read = crate::runs::canvas::answer(&log, None, 1, &read_call, &MemoryCall::CanvasRead)
+    let read = crate::bot::run::canvas::answer(&log, None, 1, &read_call, &MemoryCall::CanvasRead)
         .await
         .unwrap();
     let read_text = read.text.clone();
@@ -223,9 +215,10 @@ async fn a_canvas_edit_saves_once_and_a_replay_writes_nothing() {
     );
 
     let edit_call = call("call-2", "canvas_edit");
-    let answer = crate::runs::canvas::answer(&log, None, 2, &edit_call, &edit(0, None, "# Goals"))
-        .await
-        .unwrap();
+    let answer =
+        crate::bot::run::canvas::answer(&log, None, 2, &edit_call, &edit(0, None, "# Goals"))
+            .await
+            .unwrap();
     let answer_json: Value = serde_json::from_str(&answer.text).unwrap();
     assert_eq!(answer_json["revision"], 1);
     assert_eq!(answer_json["updated_by"]["kind"], "bot");
@@ -244,9 +237,10 @@ async fn a_canvas_edit_saves_once_and_a_replay_writes_nothing() {
     // The recorded answer replays exactly, with no second save and no second
     // answer event.
     let seq = space.last_seq().await;
-    let replay = crate::runs::canvas::answer(&log, None, 2, &edit_call, &edit(0, None, "# Goals"))
-        .await
-        .unwrap();
+    let replay =
+        crate::bot::run::canvas::answer(&log, None, 2, &edit_call, &edit(0, None, "# Goals"))
+            .await
+            .unwrap();
     assert_eq!(replay.text, answer.text);
     assert_eq!(space.last_seq().await, seq, "a replay writes nothing");
     assert_eq!(space.canvas().revision, 1);
@@ -256,7 +250,7 @@ async fn a_canvas_edit_saves_once_and_a_replay_writes_nothing() {
 async fn a_stale_canvas_edit_answers_the_current_revision() {
     let space = canvas_space().await;
     let log = log(&space);
-    crate::runs::canvas::answer(
+    crate::bot::run::canvas::answer(
         &log,
         None,
         1,
@@ -266,7 +260,7 @@ async fn a_stale_canvas_edit_answers_the_current_revision() {
     .await
     .unwrap();
 
-    let stale = crate::runs::canvas::answer(
+    let stale = crate::bot::run::canvas::answer(
         &log,
         None,
         2,
@@ -283,7 +277,7 @@ async fn a_stale_canvas_edit_answers_the_current_revision() {
 
     // `old_text` must name exactly one occurrence: zero and two answer their
     // count and change nothing.
-    let missing = crate::runs::canvas::answer(
+    let missing = crate::bot::run::canvas::answer(
         &log,
         None,
         3,
@@ -296,7 +290,7 @@ async fn a_stale_canvas_edit_answers_the_current_revision() {
     assert_eq!(missing["matches"], 0);
     assert_eq!(space.canvas().content, "one");
 
-    crate::runs::canvas::answer(
+    crate::bot::run::canvas::answer(
         &log,
         None,
         4,
@@ -305,7 +299,7 @@ async fn a_stale_canvas_edit_answers_the_current_revision() {
     )
     .await
     .unwrap();
-    let twice = crate::runs::canvas::answer(
+    let twice = crate::bot::run::canvas::answer(
         &log,
         None,
         5,
@@ -319,7 +313,7 @@ async fn a_stale_canvas_edit_answers_the_current_revision() {
     assert_eq!(space.canvas().content, "x x");
 
     // An empty whole write clears the Canvas at a new revision.
-    let cleared = crate::runs::canvas::answer(
+    let cleared = crate::bot::run::canvas::answer(
         &log,
         None,
         6,
@@ -383,10 +377,10 @@ async fn a_pending_legacy_import_refuses_a_canvas_edit_but_keeps_reads() {
     let space = canvas_space().await;
     let log = log(&space);
     let context = space.space.context();
-    space.space.secrets.mark_legacy_import_pending();
+    space.space.plane.secrets.mark_legacy_import_pending();
 
     // A read records nothing, so the freeze leaves it available.
-    crate::runs::canvas::answer(
+    crate::bot::run::canvas::answer(
         &log,
         Some(&context),
         1,
@@ -397,7 +391,7 @@ async fn a_pending_legacy_import_refuses_a_canvas_edit_but_keeps_reads() {
     .expect("a Canvas read stays available while the import is pending");
 
     let seq = space.last_seq().await;
-    let refused = crate::runs::canvas::answer(
+    let refused = crate::bot::run::canvas::answer(
         &log,
         Some(&context),
         2,
@@ -420,7 +414,7 @@ async fn a_pending_legacy_import_refuses_a_canvas_edit_but_keeps_reads() {
         "a refused edit records nothing"
     );
     assert!(
-        space.space.state.read().unwrap().groups[&space.group]
+        space.space.plane.state.read().unwrap().groups[&space.group]
             .canvas
             .is_none(),
         "a refused edit leaves no Canvas"
@@ -434,7 +428,7 @@ async fn a_canvas_edit_is_refused_when_the_acting_member_left() {
     let context = inactive_member_context(&space.space);
     let seq = space.last_seq().await;
 
-    let refused = crate::runs::canvas::answer(
+    let refused = crate::bot::run::canvas::answer(
         &log,
         Some(&context),
         1,

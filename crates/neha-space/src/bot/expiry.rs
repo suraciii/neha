@@ -1,0 +1,911 @@
+//! Server-authoritative expiry for unattended waiting requests.
+//!
+//! The record says when a request expires. This module watches those deadlines,
+//! writes one expiry event for each still-pending request, and wakes the run's
+//! Bot. Startup scans the projection as well, so a Space that was asleep when a
+//! deadline passed catches up before it serves new work.
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
+use std::time::Duration;
+
+use neha::id::Id;
+use neha::record::EventDraft;
+use neha::time::Timestamp;
+use tokio::sync::broadcast::error::RecvError;
+use tokio::task::JoinHandle;
+
+use crate::bot::run::RunDeps;
+use crate::clock::Clock;
+use crate::commands::plane::CommandPlane;
+use crate::state::waits::{ExpirableWait, ExpirableWaitMeta, WaitExpiryPolicy};
+use crate::state::{RunStatus, RunView, State};
+use crate::store::{AppendRequest, ProjectedStore};
+use neha::diagnostics::scrub_error;
+
+/// How often the expiry cycle checks for a Run whose pump disappeared.
+const STALE_SCAN_INTERVAL: Duration = Duration::from_secs(30);
+/// The minimum age of a Run's last event before a missing pump can close it.
+const RUN_STALE_AFTER: Duration = Duration::from_secs(10 * 60);
+
+/// The expiry policy and clock one Space uses.
+#[derive(Clone)]
+pub struct Expiry {
+    clock: Arc<dyn Clock>,
+    unattended_expiry: Duration,
+}
+
+impl Expiry {
+    /// Uses an explicit clock and limit.
+    pub(crate) fn with_clock(clock: Arc<dyn Clock>, unattended_expiry: Duration) -> Self {
+        Self {
+            clock,
+            unattended_expiry,
+        }
+    }
+
+    /// Returns the clock.
+    pub(crate) fn clock(&self) -> Arc<dyn Clock> {
+        Arc::clone(&self.clock)
+    }
+
+    /// Returns the deadline a request made now carries.
+    ///
+    /// Delegates to [`WaitExpiryPolicy::for_run`] so one authoritative policy
+    /// owns attendance and origin rules.
+    pub(crate) fn expires_at(&self, state: &State, run: &RunView) -> Option<Timestamp> {
+        match WaitExpiryPolicy::for_run(state, run) {
+            WaitExpiryPolicy::NoExpiry => None,
+            policy @ WaitExpiryPolicy::Unattended => {
+                policy.deadline(self.clock.now(), self.unattended_expiry)
+            }
+        }
+    }
+}
+
+fn timestamp_after(at: Timestamp, duration: Duration) -> Timestamp {
+    let micros = i64::try_from(duration.as_micros()).unwrap_or(i64::MAX);
+    Timestamp::from_microseconds(at.as_microseconds().saturating_add(micros)).unwrap_or(at)
+}
+
+fn stale_candidate(
+    run: &RunView,
+    last_activity: Option<Timestamp>,
+    now: Timestamp,
+    stale_after: Duration,
+) -> bool {
+    run.status == RunStatus::Running
+        && last_activity.is_some_and(|at| timestamp_after(at, stale_after) <= now)
+}
+
+/// Projection metadata for one due waiting request.
+pub(crate) type DueRequest = ExpirableWaitMeta;
+
+/// Returns the request when its deadline has passed and it still waits.
+///
+/// Answer handlers and the watcher both call this while holding the Bot gate.
+/// The clock, not the watcher's event, is the authority for `now >= expires_at`.
+pub(crate) fn due_request(
+    state: &State,
+    expiry: &Expiry,
+    wait: ExpirableWait,
+) -> Option<DueRequest> {
+    let now = expiry.clock().now();
+    let (at, meta) = wait.pending_deadline(state)?;
+    (at <= now).then_some(meta)
+}
+
+/// Builds the one event that closes a due request.
+pub(crate) fn expiry_draft(request: DueRequest) -> EventDraft {
+    request.expiry_draft()
+}
+
+/// Writes a due request's expiry event. The caller holds the Bot gate.
+pub(crate) async fn expire_request(
+    store: &ProjectedStore,
+    state: crate::state::StateRef<'_>,
+    expiry: &Expiry,
+    wait: ExpirableWait,
+) -> Result<Option<Vec<neha::record::Event>>, String> {
+    let request = {
+        let state = state.read().map_err(|_| "state lock".to_owned())?;
+        let Some(request) = due_request(&state, expiry, wait) else {
+            return Ok(None);
+        };
+        request
+    };
+    append_expiry(store, state, request).await.map(Some)
+}
+
+async fn append_expiry(
+    store: &ProjectedStore,
+    _state: crate::state::StateRef<'_>,
+    request: DueRequest,
+) -> Result<Vec<neha::record::Event>, String> {
+    let kind = request.wait.expiry_event_kind();
+    let appended = store
+        .append(AppendRequest::new(
+            request.expiry_command(),
+            format!("expiry:{}:{}", kind.as_str(), request.id()),
+            vec![expiry_draft(request)],
+        ))
+        .await
+        .map_err(|error| error.to_string())?;
+    Ok(appended.events)
+}
+
+type Deadline = (Timestamp, ExpirableWait);
+
+fn take_due(deadlines: &mut BTreeSet<Deadline>, now: Timestamp) -> Vec<ExpirableWait> {
+    let mut due = Vec::new();
+    while let Some(&(at, wait)) = deadlines.first() {
+        if at > now {
+            break;
+        }
+        deadlines.pop_first();
+        due.push(wait);
+    }
+    due
+}
+
+fn schedule_request(state: &State, deadlines: &mut BTreeSet<Deadline>, wait: ExpirableWait) {
+    if let Some(at) = wait.lookup(state).and_then(|meta| meta.expires_at) {
+        deadlines.insert((at, wait));
+    }
+}
+
+fn initial_deadlines(state: &State) -> BTreeSet<Deadline> {
+    pending_expiries(state)
+        .into_iter()
+        .map(|(at, request)| (at, request.wait))
+        .collect()
+}
+
+fn next_backoff(current: Duration) -> Duration {
+    if current.is_zero() {
+        Duration::from_secs(1)
+    } else {
+        (current * 2).min(Duration::from_secs(30))
+    }
+}
+
+/// Runs the startup expiry scan, then starts the deadline watcher.
+///
+/// The returned future resolves only after the first scan has committed its
+/// events, so the listener never serves a Space with an unscanned backlog.
+pub(crate) async fn spawn(
+    server: Arc<CommandPlane>,
+    deps: RunDeps,
+    mut stopping: tokio::sync::broadcast::Receiver<()>,
+) -> Result<JoinHandle<()>, String> {
+    if server.is_closed() {
+        return Ok(tokio::spawn(async {}));
+    }
+    // The caller subscribes before spawning: a request committed between the
+    // startup scan and the first receive is already in the receiver's backlog.
+    let mut events = server.events.subscribe();
+    let pending = {
+        let state = server.state.read().map_err(|_| "state lock".to_owned())?;
+        pending_expiries(&state)
+    };
+    let mut deadlines: BTreeSet<Deadline> = pending
+        .iter()
+        .map(|(at, request)| (*at, request.wait))
+        .collect();
+    let now = server.expiry.clock().now();
+    let due: Vec<DueRequest> = pending
+        .into_iter()
+        .filter(|(at, _)| *at <= now)
+        .map(|(_, request)| request)
+        .collect();
+    if !due.is_empty() {
+        // The startup scan runs in the starting task; a spawn does not inherit
+        // task-locals, so it enters its own command root here.
+        let closed = crate::commands::command_root(async {
+            let _answers = server.locks.approvals().await;
+            for request in due {
+                if server.is_closed() {
+                    return Ok::<bool, String>(true);
+                }
+                let _gate = server.runs.gate(request.bot).await;
+                if server.is_closed() {
+                    return Ok(true);
+                }
+                let first_use = approval_first_use(&server.state, request.wait);
+                if expire_request(&server.store, &server.state, &server.expiry, request.wait)
+                    .await?
+                    .is_some()
+                {
+                    if let Some(key) = first_use {
+                        server.runs.release_first_use(key);
+                    }
+                    server.runs.enqueue_deps(&deps, request.bot);
+                }
+            }
+            Ok(false)
+        })
+        .await?;
+        if closed {
+            return Ok(tokio::spawn(async {}));
+        }
+    }
+    Ok(tokio::spawn(crate::commands::command_root(async move {
+        let mut backoff = Duration::ZERO;
+        let mut next_stale_scan = server.expiry.clock().now();
+        loop {
+            if server.is_closed() {
+                return;
+            }
+            let now = server.expiry.clock().now();
+            let due = take_due(&mut deadlines, now);
+            let mut failed = false;
+            if !due.is_empty() {
+                let _answers = server.locks.approvals().await;
+                for wait in due {
+                    if server.is_closed() {
+                        return;
+                    }
+                    let request = {
+                        let Ok(state) = server.state.read() else {
+                            return;
+                        };
+                        wait.lookup(&state).map(|meta| meta.bot)
+                    };
+                    let Some(bot) = request else {
+                        continue;
+                    };
+                    let _gate = server.runs.gate(bot).await;
+                    if server.is_closed() {
+                        return;
+                    }
+                    let first_use = approval_first_use(&server.state, wait);
+                    match expire_request(&server.store, &server.state, &server.expiry, wait).await {
+                        Ok(Some(_)) => {
+                            if let Some(key) = first_use {
+                                server.runs.release_first_use(key);
+                            }
+                            server.runs.enqueue_deps(&deps, bot);
+                        }
+                        Ok(None) => {}
+                        Err(error) => {
+                            failed = true;
+                            backoff = next_backoff(backoff);
+                            deadlines.insert((
+                                Timestamp::from_microseconds(
+                                    server.expiry.clock().now().as_microseconds()
+                                        + i64::try_from(backoff.as_micros()).unwrap_or(i64::MAX),
+                                )
+                                .unwrap_or(Timestamp::UNIX_EPOCH),
+                                wait,
+                            ));
+                            tracing::warn!(
+                                target: "neha::expiry",
+                                event = "expiry.failed",
+                                error_message = %error,
+                                "cannot record an expired request"
+                            );
+                        }
+                    }
+                }
+                if !failed {
+                    backoff = Duration::ZERO;
+                }
+            }
+            if !server.is_closed() && now >= next_stale_scan {
+                fail_stale_runs(&server, &deps).await;
+                next_stale_scan = timestamp_after(now, STALE_SCAN_INTERVAL);
+            }
+            if failed {
+                // Retry persistent store failures without holding the answer
+                // lock or spinning on the expired deadline.
+                tokio::time::sleep(backoff).await;
+            }
+            let next = deadlines
+                .first()
+                .map(|(at, _)| *at)
+                .into_iter()
+                .chain(std::iter::once(next_stale_scan))
+                .min();
+            let clock = server.expiry.clock();
+            tokio::select! {
+                _ = stopping.recv() => return,
+                result = events.recv() => match result {
+                    Ok(event) => {
+                        if server.is_closed() {
+                            return;
+                        }
+                        if let Some(wait) = ExpirableWait::from_request_event(&event) {
+                            let Ok(state) = server.state.read() else {
+                                return;
+                            };
+                            schedule_request(&state, &mut deadlines, wait);
+                        }
+                    }
+                    Err(RecvError::Lagged(_)) => {
+                        let Ok(state) = server.state.read() else {
+                            return;
+                        };
+                        deadlines = initial_deadlines(&state);
+                    }
+                    Err(RecvError::Closed) => return,
+                },
+                _ = async move {
+                    if let Some(at) = next {
+                        clock.sleep_until(at).await;
+                    } else {
+                        std::future::pending::<()>().await;
+                    }
+                } => {}
+            }
+        }
+    })))
+}
+
+/// Closes Running runs whose pump is gone and last event is old. The
+/// active-pump recheck happens under the Bot gate, the same gate that starts a
+/// Run, so a newly live pump cannot be failed by this sweep. A remaining
+/// recovery marker protects only the restart-to-pump handoff; the pump clears
+/// it when taking over.
+async fn fail_stale_runs(server: &CommandPlane, deps: &RunDeps) {
+    let now = server.expiry.clock().now();
+    let candidates: Vec<RunView> = {
+        let Ok(state) = server.state.read() else {
+            return;
+        };
+        state
+            .runs
+            .values()
+            .filter(|run| !state.is_recovering(run))
+            .filter(|run| {
+                stale_candidate(
+                    run,
+                    state.run_activity.get(&run.id).copied().or(run.started_at),
+                    now,
+                    RUN_STALE_AFTER,
+                )
+            })
+            .cloned()
+            .collect()
+    };
+    for run in candidates {
+        let _gate = server.runs.gate(run.bot).await;
+        if server.is_closed() {
+            return;
+        }
+        let current = {
+            let Ok(state) = server.state.read() else {
+                return;
+            };
+            state.runs.get(&run.id).cloned()
+        };
+        let Some(current) = current else {
+            continue;
+        };
+        if server.runs.has_active_run(current.id)
+            || !stale_candidate(
+                &current,
+                server
+                    .state
+                    .read()
+                    .ok()
+                    .and_then(|state| state.run_activity.get(&current.id).copied())
+                    .or(current.started_at),
+                server.expiry.clock().now(),
+                RUN_STALE_AFTER,
+            )
+        {
+            continue;
+        }
+        tracing::warn!(
+            target: "neha::runs",
+            event = "run.stale",
+            run_id = %current.id,
+            bot_id = %current.bot,
+            budget_deadline = current.budget_deadline.map(|deadline| deadline.to_string()),
+            "a Run has no live pump and stopped making progress"
+        );
+        let result = crate::bot::run::fail_run_locked(
+            &server.store,
+            &server.state,
+            &current,
+            "I could not continue my run: it stopped making progress.",
+            "the Run's pump stopped before the Run finished",
+        )
+        .await
+        .map_err(|error| error.to_string());
+        match result {
+            Ok(_) => {
+                server
+                    .runs
+                    .clear_active_run(current.bot, current.id, current.subagent);
+                server.runs.enqueue_deps(deps, current.bot);
+            }
+            Err(error) => tracing::warn!(
+                target: "neha::runs",
+                event = "run.recover.failed",
+                run_id = %current.id,
+                error_message = scrub_error(&error).as_str(),
+                "cannot record a stale Run's failure"
+            ),
+        }
+    }
+}
+
+/// The first-use key an expiring Approval appeared on, if it was such a card.
+fn approval_first_use(
+    state: crate::state::StateRef<'_>,
+    wait: ExpirableWait,
+) -> Option<(Id, Id, Id)> {
+    let ExpirableWait::Approval(id) = wait else {
+        return None;
+    };
+    let state = state.read().ok()?;
+    let approval = state.approvals.iter().find(|view| view.approval == id)?;
+    if approval.reason != neha::record::ApprovalReason::FirstUseLocal {
+        return None;
+    }
+    Some((approval.bot, approval.acting, approval.computer))
+}
+
+pub(crate) fn pending_expiries(state: &State) -> Vec<(Timestamp, DueRequest)> {
+    ExpirableWait::all_pending(state)
+}
+
+#[cfg(test)]
+mod tests {
+    use neha::record::{Author, EventKind};
+
+    use super::*;
+    use crate::clock::ManualClock;
+
+    #[test]
+    fn scheduler_recomputes_only_for_requests_and_bounds_backoff() {
+        let question = Id::new();
+        let event = neha::record::Event {
+            seq: neha::seq::Seq::ZERO,
+            kind: EventKind::QuestionRequested,
+            version: 1,
+            at: Timestamp::UNIX_EPOCH,
+            author: Author::Bot(Id::new()),
+            acting: Some(Id::new()),
+            command: None,
+            data: serde_json::json!({"question": question}),
+        };
+        assert_eq!(
+            ExpirableWait::from_request_event(&event),
+            Some(ExpirableWait::Question(question))
+        );
+        let message = neha::record::Event {
+            kind: EventKind::MessageAdded,
+            ..event.clone()
+        };
+        assert_eq!(ExpirableWait::from_request_event(&message), None);
+        assert_eq!(next_backoff(Duration::ZERO), Duration::from_secs(1));
+        assert_eq!(next_backoff(Duration::from_secs(1)), Duration::from_secs(2));
+        assert_eq!(
+            next_backoff(Duration::from_secs(30)),
+            Duration::from_secs(30)
+        );
+    }
+
+    #[test]
+    fn scheduler_consumes_only_the_due_deadline_prefix() {
+        let now = Timestamp::from_microseconds(100).unwrap();
+        let first = Id::new();
+        let second = Id::new();
+        let future = Id::new();
+        let mut deadlines = BTreeSet::from([
+            (now, ExpirableWait::Approval(first)),
+            (now, ExpirableWait::Question(second)),
+            (
+                Timestamp::from_microseconds(101).unwrap(),
+                ExpirableWait::Credential(future),
+            ),
+        ]);
+        assert_eq!(
+            take_due(&mut deadlines, now),
+            vec![
+                ExpirableWait::Approval(first),
+                ExpirableWait::Question(second),
+            ]
+        );
+        assert_eq!(deadlines.len(), 1);
+        assert_eq!(deadlines.first().unwrap().1.request_id(), future);
+    }
+
+    #[test]
+    fn an_expiry_retry_uses_the_same_command() {
+        let request = Id::new();
+        assert_eq!(
+            ExpirableWait::Approval(request).expiry_command(),
+            ExpirableWait::Approval(request).expiry_command()
+        );
+        assert_ne!(
+            ExpirableWait::Approval(request).expiry_command(),
+            ExpirableWait::Question(request).expiry_command()
+        );
+        assert_ne!(
+            ExpirableWait::Approval(request).expiry_command(),
+            ExpirableWait::Approval(Id::new()).expiry_command()
+        );
+    }
+
+    #[test]
+    fn a_run_without_a_user_source_has_a_deadline() {
+        let state = State::default();
+        let clock = Arc::new(ManualClock::default());
+        let expiry = Expiry::with_clock(clock.clone(), Duration::from_secs(60));
+        let run = RunView {
+            result: None,
+            delivered: false,
+            subagent: None,
+            subagent_title: None,
+            subagent_parent: None,
+            input: None,
+            id: Id::new(),
+            chat: Id::new(),
+            bot: Id::new(),
+            acting: Id::new(),
+            command: Id::new(),
+            settles_command: true,
+            origin: neha::record::RunOrigin::User,
+            standing_work: None,
+            quiet: false,
+            standing_command: None,
+            standing_interval: None,
+            standing_generation: None,
+            standing_scheduled_at: None,
+            standing_manual: false,
+            standing_instruction: None,
+            session_time_zone: None,
+            budget_deadline: None,
+            allow_silent: false,
+            message: Id::new(),
+            thread_id: None,
+            seq: neha::seq::Seq::ZERO,
+            started: None,
+            started_at: None,
+            finished_at: None,
+            status: RunStatus::Running,
+            reply: None,
+            usage: None,
+            usage_seq: neha::seq::Seq::ZERO,
+            error: None,
+            approval: None,
+            vault_request: None,
+            question: None,
+            cwd: None,
+            cwd_writable: false,
+            once_grant: None,
+            computer: None,
+            access: None,
+            steps: Vec::new(),
+            actions: Vec::new(),
+            plan: Vec::new(),
+            waiting: None,
+        };
+        assert!(!state.attended(&run));
+        assert_eq!(
+            expiry.expires_at(&state, &run),
+            Some(Timestamp::from_microseconds(clock.now().as_microseconds() + 60_000_000).unwrap())
+        );
+    }
+
+    fn running_run(now: Timestamp) -> RunView {
+        RunView {
+            result: None,
+            delivered: false,
+            subagent: None,
+            subagent_title: None,
+            subagent_parent: None,
+            input: None,
+            id: Id::new(),
+            chat: Id::new(),
+            bot: Id::new(),
+            acting: Id::new(),
+            command: Id::new(),
+            settles_command: false,
+            allow_silent: false,
+            origin: neha::record::RunOrigin::User,
+            standing_work: None,
+            quiet: false,
+            standing_command: None,
+            standing_interval: None,
+            standing_generation: None,
+            standing_scheduled_at: None,
+            standing_manual: false,
+            standing_instruction: None,
+            session_time_zone: None,
+            budget_deadline: Some(
+                Timestamp::from_microseconds(now.as_microseconds() - 61_000_000).unwrap(),
+            ),
+            message: Id::new(),
+            thread_id: None,
+            seq: neha::seq::Seq::ZERO,
+            started: None,
+            started_at: Some(
+                Timestamp::from_microseconds(now.as_microseconds() - 601_000_000).unwrap(),
+            ),
+            finished_at: None,
+            status: RunStatus::Running,
+            reply: None,
+            usage: None,
+            usage_seq: neha::seq::Seq::ZERO,
+            error: None,
+            approval: None,
+            vault_request: None,
+            question: None,
+            cwd: None,
+            cwd_writable: false,
+            once_grant: None,
+            computer: None,
+            access: None,
+            steps: Vec::new(),
+            actions: Vec::new(),
+            plan: Vec::new(),
+            waiting: None,
+        }
+    }
+
+    #[test]
+    fn a_stale_run_needs_old_activity_but_not_an_exhausted_budget() {
+        let now = Timestamp::from_microseconds(2_000_000_000).unwrap();
+        let mut run = running_run(now);
+        let old = Timestamp::from_microseconds(now.as_microseconds() - 601_000_000).unwrap();
+        assert!(stale_candidate(&run, Some(old), now, RUN_STALE_AFTER));
+
+        let recent = Timestamp::from_microseconds(now.as_microseconds() - 599_000_000).unwrap();
+        assert!(!stale_candidate(&run, Some(recent), now, RUN_STALE_AFTER));
+
+        run.budget_deadline =
+            Some(Timestamp::from_microseconds(now.as_microseconds() + 60_000_000).unwrap());
+        assert!(stale_candidate(&run, Some(old), now, RUN_STALE_AFTER));
+
+        run.status = RunStatus::Waiting;
+        assert!(!stale_candidate(&run, Some(old), now, RUN_STALE_AFTER));
+    }
+
+    #[test]
+    fn run_activity_is_derived_and_absent_from_persisted_state() {
+        let mut state = State::default();
+        state.run_activity.insert(Id::new(), Timestamp::UNIX_EPOCH);
+        let value = serde_json::to_value(&state).unwrap();
+        assert!(value.get("run_activity").is_none());
+        let restored: State = serde_json::from_value(value).unwrap();
+        assert!(restored.run_activity.is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn fail_stale_runs_transitions_bound_board_task_to_failed() {
+        let dir = tempfile::tempdir().unwrap();
+        let home =
+            crate::home::Home::open_with_ticket_directory(dir.path(), dir.path().join("tickets"))
+                .unwrap();
+        let clock = Arc::new(ManualClock::default());
+        let running = crate::server::start_with_clock(home, 0, clock.clone())
+            .await
+            .unwrap();
+
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while clock.sleepers() == 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("expiry watcher armed its timer");
+
+        let owner = Id::new();
+        let computer = Id::new();
+        let bot = Id::new();
+        let chat = Id::new();
+        let group = Id::new();
+        let root = Id::new();
+        let task = Id::new();
+        let run = Id::new();
+        let run_command = Id::new();
+        let started_at = clock.now();
+        running
+            .server
+            .store
+            .append(
+                AppendRequest::new(
+                    Id::new(),
+                    format!("test.stale.board.task:{task}"),
+                    vec![
+                        EventDraft::new(
+                            EventKind::UserJoined,
+                            Author::User(owner),
+                            serde_json::json!({
+                                "display_name": "Owner",
+                                "is_admin": true,
+                            }),
+                        ),
+                        EventDraft::new(
+                            EventKind::ComputerCreated,
+                            Author::User(owner),
+                            serde_json::json!({
+                                "computer": computer,
+                                "owner": owner,
+                                "kind": "managed",
+                                "workspace": "/tmp/workspace",
+                            }),
+                        ),
+                        EventDraft::new(
+                            EventKind::BotCreated,
+                            Author::User(owner),
+                            serde_json::json!({
+                                "bot": bot,
+                                "owner": owner,
+                                "name": "Worker",
+                                "computer": computer,
+                                "chat": chat,
+                            }),
+                        ),
+                        EventDraft::new(
+                            EventKind::GroupCreated,
+                            Author::User(owner),
+                            serde_json::json!({
+                                "group": group,
+                                "owner": owner,
+                                "name": "Ops",
+                            }),
+                        ),
+                        EventDraft::new(
+                            EventKind::GroupGrantSet,
+                            Author::User(owner),
+                            serde_json::json!({
+                                "group": group,
+                                "principal": {"kind": "bot", "id": bot},
+                                "role": "post",
+                            }),
+                        ),
+                        EventDraft::new(
+                            EventKind::MessageAdded,
+                            Author::User(owner),
+                            serde_json::json!({
+                                "message": root,
+                                "chat": group,
+                                "text": "stale task",
+                                "mentions": [],
+                                "all_bots": false,
+                            }),
+                        ),
+                        EventDraft::new(
+                            EventKind::TaskCreated,
+                            Author::User(owner),
+                            serde_json::json!({
+                                "task": task,
+                                "group": group,
+                                "root_message": root,
+                                "owner": owner,
+                                "state": "ready",
+                                "tags": [],
+                                "needs": [],
+                            }),
+                        ),
+                        EventDraft::new(
+                            EventKind::TaskStateChanged,
+                            Author::Bot(bot),
+                            serde_json::json!({
+                                "task": task,
+                                "state": "claimed",
+                                "run": run,
+                                "bot": bot,
+                                "by": owner,
+                            }),
+                        )
+                        .acting(owner),
+                        EventDraft::new(
+                            EventKind::RunQueued,
+                            Author::Bot(bot),
+                            serde_json::json!({
+                                "run": run,
+                                "chat": group,
+                                "bot": bot,
+                                "message": root,
+                                "command": run_command,
+                                "settles_command": false,
+                                "origin": "board_task",
+                            }),
+                        )
+                        .acting(owner),
+                        EventDraft::new(
+                            EventKind::RunStarted,
+                            Author::Bot(bot),
+                            serde_json::json!({
+                                "run": run,
+                                "chat": group,
+                                "bot": bot,
+                                "command": run_command,
+                                "message": root,
+                            }),
+                        )
+                        .acting(owner),
+                    ],
+                )
+                .with_at(started_at),
+            )
+            .await
+            .unwrap();
+
+        // Advance the ManualClock past RUN_STALE_AFTER (10m) so fail_stale_runs closes the Run.
+        clock.advance(Duration::from_secs(11 * 60));
+
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let done = running
+                    .server
+                    .state
+                    .read()
+                    .unwrap()
+                    .tasks
+                    .get(&task)
+                    .is_some_and(|view| view.state == neha::record::TaskState::Failed);
+                if done {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("fail_stale_runs moves the bound Board Task to failed");
+
+        let events = running
+            .server
+            .store
+            .events_from(neha::seq::Seq::ZERO, 1000)
+            .await
+            .unwrap()
+            .events;
+        let finished = events
+            .iter()
+            .find(|event| {
+                event.kind == EventKind::RunFinished && event.data["run"] == serde_json::json!(run)
+            })
+            .expect("stale sweep writes RunFinished");
+        let task_failed = events
+            .iter()
+            .find(|event| {
+                event.kind == EventKind::TaskStateChanged
+                    && event.data["task"] == serde_json::json!(task)
+                    && event.data["state"] == serde_json::json!("failed")
+            })
+            .expect("stale sweep writes TaskStateChanged(Failed)");
+        assert_eq!(
+            task_failed.command, finished.command,
+            "fail_stale_runs commits TaskStateChanged(Failed) atomically with RunFinished"
+        );
+        assert!(task_failed.seq < finished.seq);
+        {
+            let state = running.server.state.read().unwrap();
+            assert!(!state.runs.contains_key(&run));
+            assert_eq!(state.tasks[&task].state, neha::record::TaskState::Failed);
+            assert!(state.tasks[&task].active_run.is_none());
+            assert_eq!(state.tasks[&task].changed_seq, task_failed.seq);
+        }
+        assert_eq!(
+            running
+                .server
+                .store
+                .reader()
+                .run_by_id(run)
+                .await
+                .unwrap()
+                .unwrap()
+                .status,
+            RunStatus::Failed
+        );
+        assert_eq!(
+            running
+                .server
+                .store
+                .reader()
+                .active_task_for_run(run)
+                .await
+                .unwrap(),
+            None
+        );
+
+        running.shutdown().await;
+    }
+}

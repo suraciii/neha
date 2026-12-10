@@ -1,4 +1,4 @@
-import { createEffect, createSignal, For, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import type {
   CatalogVendor,
   Model,
@@ -6,11 +6,16 @@ import type {
   ModelOverrides,
   Provider,
   ProviderProtocol,
+  ProviderTestResult,
 } from "@/shared/api";
-import { t } from "@/shared/i18n";
+import { type MessageKey, t } from "@/shared/i18n";
+import { messageFor, providerWriteError } from "@/shared/lib/errors";
 import { modelEnabled, providerDisplayName, providerEnabled } from "@/shared/lib/modelPresentation";
+import { providerTestMessage } from "@/shared/lib/providerTest";
 import ActionMenu from "@/shared/ui/ActionMenu";
+import FilterChip from "@/shared/ui/FilterChip";
 import Icon from "@/shared/ui/Icon";
+import IconButton from "@/shared/ui/IconButton";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import ProviderMark from "@/shared/ui/ProviderMark";
 import ModelRow from "./ModelRow";
@@ -25,9 +30,19 @@ function ProviderStatus(props: { enabled: boolean }) {
   );
 }
 
+// The protocol a Provider speaks, in the reader's words.
+function protocolLabel(protocol: string): string {
+  return t(`settings.protocol.${protocol}` as MessageKey);
+}
+
+// The Provider list's forward action: a refresh from the endpoint, or a
+// metadata-only refresh that touches no network.
+export type ProviderRefreshOutcome = "endpoint" | "metadata" | false;
+
 // One connected Provider: its identity in the head, its Models in the body. The
 // head keeps the two frequent controls (open, more); the menu keeps the
-// maintenance actions out of the row's way.
+// maintenance actions out of the row's way. The body owns in-place editing,
+// the connection probe, and the Model list's add/remove/batch controls.
 export default function ProviderCard(props: {
   provider: Provider;
   models: Model[];
@@ -38,12 +53,22 @@ export default function ProviderCard(props: {
   onArmRemove: (provider: string) => void;
   onCancelRemove: () => void;
   onRemove: (provider: string) => Promise<unknown>;
-  onRefresh: (provider: string) => Promise<unknown>;
+  onRefresh: (provider: string) => Promise<ProviderRefreshOutcome>;
+  onTest: (provider: string) => Promise<ProviderTestResult>;
   onReplaceKey: (provider: string, apiKey: string) => Promise<boolean>;
   onEdit: (
     provider: string,
-    changes: { enabled?: boolean; name?: string; base_url?: string; protocol?: ProviderProtocol },
+    changes: {
+      enabled?: boolean;
+      name?: string;
+      base_url?: string;
+      protocol?: ProviderProtocol;
+      metadata_vendor?: string;
+    },
   ) => Promise<boolean>;
+  onAddModels: (provider: string, names: string[]) => Promise<boolean>;
+  onRemoveModel: (provider: string, model: string) => Promise<boolean>;
+  onSetModelsEnabled: (provider: string, models: string[], enabled: boolean) => Promise<boolean>;
   onSet: (model: string, overrides: ModelOverrides) => Promise<boolean>;
   onReset: (model: string, fields: ModelOverrideField[]) => Promise<boolean>;
   onDefault?: (model: string) => Promise<boolean>;
@@ -66,57 +91,202 @@ export default function ProviderCard(props: {
   total?: number;
 }) {
   const [query, setQuery] = createSignal("");
-  const [replacing, setReplacing] = createSignal(false);
-  const [replacement, setReplacement] = createSignal("");
-  const [showReplacement, setShowReplacement] = createSignal(false);
-  const [renaming, setRenaming] = createSignal(false);
-  const [rename, setRename] = createSignal("");
+  const [onlyEnabledHere, setOnlyEnabledHere] = createSignal(false);
+  const [editing, setEditing] = createSignal(false);
+  const [editName, setEditName] = createSignal("");
+  const [editBaseUrl, setEditBaseUrl] = createSignal("");
+  const [editProtocol, setEditProtocol] = createSignal<ProviderProtocol>("chat_completions");
+  const [editMetadataVendor, setEditMetadataVendor] = createSignal("");
+  const [editKey, setEditKey] = createSignal("");
+  const [showEditKey, setShowEditKey] = createSignal(false);
+  const [addingModels, setAddingModels] = createSignal(false);
+  const [newModels, setNewModels] = createSignal("");
+  const [note, setNote] = createSignal<string | null>(null);
+  const [testing, setTesting] = createSignal(false);
+  const [testResult, setTestResult] = createSignal<ProviderTestResult | null>(null);
+  const [saving, setSaving] = createSignal(false);
   // A key draft belongs to the permission that opened it. When the Space stops
   // allowing Personal Provider maintenance, the draft goes with the form.
   createEffect(
     () => props.maintain,
     (maintain) => {
       if (maintain === false) {
-        setReplacing(false);
-        setReplacement("");
-        setRenaming(false);
-        setRename("");
+        setEditing(false);
+        setEditKey("");
+        setAddingModels(false);
       }
     },
   );
   const name = () => providerDisplayName(props.provider, props.vendors);
   const enabled = () => providerEnabled(props.provider);
+  const custom = () => props.provider.vendor === null;
   const total = () => props.total ?? props.models.length;
   const enabledCount = () =>
     props.enabledCount ?? props.models.filter((model) => modelEnabled(model)).length;
   const models = () => props.models;
+  const filteredByState = createMemo(() =>
+    onlyEnabledHere() || props.onlyEnabled === true
+      ? models().filter((model) => modelEnabled(model))
+      : models(),
+  );
   const shown = () => {
     const needle = query().trim().toLowerCase();
-    if (needle === "") return models();
-    return models().filter(
+    if (needle === "") return filteredByState();
+    return filteredByState().filter(
       (model) =>
         model.name.toLowerCase().includes(needle) ||
         (model.display_name ?? "").toLowerCase().includes(needle),
     );
   };
+  const otherModels = () => models().filter((model) => !model.is_default);
+  // The edit form's Save answers only a stated change: a blank key on
+  // unchanged fields is not a write.
+  const editDirty = () => {
+    if (editKey().trim() !== "") return true;
+    if (editName().trim() !== (props.provider.name ?? "")) return true;
+    if (!custom()) return false;
+    return (
+      (editBaseUrl().trim() !== "" && editBaseUrl().trim() !== props.provider.base_url) ||
+      editProtocol() !== props.provider.protocol ||
+      editMetadataVendor().trim() !== (props.provider.metadata_vendor ?? "")
+    );
+  };
+  const anyOtherEnabled = () => otherModels().some((model) => modelEnabled(model));
+  const canMaintainModels = () => props.admin && props.maintain !== false && enabled();
 
-  async function renameProvider() {
-    const next = rename().trim();
-    if (props.busy) return;
-    // An empty name clears the custom one and returns the catalog or endpoint
-    // name the reader already knows.
-    if (await props.onEdit(props.provider.id, { name: next })) {
-      setRenaming(false);
-      setRename("");
+  function showNote(text: string | null) {
+    setNote(text);
+  }
+
+  // An edit form starts from the record. The key stays out of it: it is write
+  // only, and an empty field keeps the saved one.
+  function openEdit() {
+    setEditing(true);
+    setAddingModels(false);
+    setNote(null);
+    setEditName(props.provider.name ?? "");
+    setEditBaseUrl(props.provider.base_url ?? "");
+    setEditProtocol((props.provider.protocol as ProviderProtocol) ?? "chat_completions");
+    setEditMetadataVendor(props.provider.metadata_vendor ?? "");
+    setEditKey("");
+    setShowEditKey(false);
+    setTestResult(null);
+  }
+
+  async function saveEdit() {
+    if (props.busy || saving()) return;
+    const changes: {
+      name?: string;
+      base_url?: string;
+      protocol?: ProviderProtocol;
+      metadata_vendor?: string;
+    } = {};
+    const nextName = editName().trim();
+    if (nextName !== (props.provider.name ?? "")) changes.name = nextName;
+    if (custom()) {
+      const nextBase = editBaseUrl().trim();
+      if (nextBase !== "" && nextBase !== props.provider.base_url) changes.base_url = nextBase;
+      if (editProtocol() !== props.provider.protocol) changes.protocol = editProtocol();
+      const nextMetadata = editMetadataVendor().trim();
+      if (nextMetadata !== (props.provider.metadata_vendor ?? "")) {
+        changes.metadata_vendor = nextMetadata;
+      }
+    }
+    setSaving(true);
+    let saved = true;
+    if (Object.keys(changes).length > 0) saved = await props.onEdit(props.provider.id, changes);
+    // A key replacement is its own command: a blank field keeps the sealed key.
+    if (saved && editKey().trim() !== "") {
+      saved = await props.onReplaceKey(props.provider.id, editKey().trim());
+    }
+    setSaving(false);
+    if (saved) {
+      setEditing(false);
+      setEditKey("");
+      setShowEditKey(false);
+      showNote(t("settings.providers.edited"));
     }
   }
 
+  async function refresh() {
+    if (props.busy) return;
+    showNote(null);
+    const outcome = await props.onRefresh(props.provider.id);
+    if (outcome === "endpoint") showNote(t("settings.providers.refreshed"));
+    else if (outcome === "metadata") showNote(t("settings.providers.refreshed.metadata"));
+  }
+
+  async function test() {
+    if (props.busy || testing()) return;
+    showNote(null);
+    setTestResult(null);
+    setTesting(true);
+    try {
+      setTestResult(await props.onTest(props.provider.id));
+    } catch (reason) {
+      setTestResult(null);
+      showNote(messageFor(providerWriteError(reason)));
+    } finally {
+      setTesting(false);
+    }
+  }
+
+  async function addModels() {
+    if (props.busy || saving()) return;
+    const names = newModels()
+      .split(/[,，\n]+/)
+      .map((entry) => entry.trim())
+      .filter((entry, index, all) => entry !== "" && all.indexOf(entry) === index);
+    if (names.length === 0) return;
+    setSaving(true);
+    const saved = await props.onAddModels(props.provider.id, names);
+    setSaving(false);
+    if (saved) {
+      setNewModels("");
+      setAddingModels(false);
+      showNote(t("settings.providers.addModel.done"));
+    }
+  }
+
+  async function removeModel(model: string) {
+    if (props.busy || saving()) return;
+    setSaving(true);
+    const saved = await props.onRemoveModel(props.provider.id, model);
+    setSaving(false);
+    if (saved) {
+      showNote(t("settings.providers.removeModel.done"));
+    }
+  }
+
+  async function enableAll() {
+    if (props.busy || saving()) return;
+    setSaving(true);
+    const saved = await props.onSetModelsEnabled(
+      props.provider.id,
+      models().map((model) => model.id),
+      true,
+    );
+    setSaving(false);
+    if (saved) showNote(t("settings.providers.modelsEnabled"));
+  }
+
+  async function keepOnlyDefault() {
+    if (props.busy || saving() || !props.holdsDefault) return;
+    setSaving(true);
+    const saved = await props.onSetModelsEnabled(
+      props.provider.id,
+      otherModels().map((model) => model.id),
+      false,
+    );
+    setSaving(false);
+    if (saved) showNote(t("settings.providers.modelsEnabled"));
+  }
+
   async function replaceKey() {
-    if (props.busy || replacement().trim() === "") return;
-    if (await props.onReplaceKey(props.provider.id, replacement().trim())) {
-      setReplacing(false);
-      setReplacement("");
-      setShowReplacement(false);
+    if (props.busy || editKey().trim() === "") return;
+    if (await props.onReplaceKey(props.provider.id, editKey().trim())) {
+      setEditKey("");
+      showNote(t("settings.providers.keySaved"));
     }
   }
 
@@ -141,6 +311,10 @@ export default function ProviderCard(props: {
                     total: total(),
                   })}
             </span>
+          </p>
+          <p class="provider-card__meta provider-card__address">
+            <span class="mono">{props.provider.base_url}</span>
+            <span class="badge">{protocolLabel(props.provider.protocol)}</span>
           </p>
         </div>
         <div class="provider-card__actions">
@@ -171,37 +345,30 @@ export default function ProviderCard(props: {
                         ? []
                         : [
                             {
+                              label: t("settings.providers.test"),
+                              icon: "wifi" as const,
+                              disabled: props.busy || testing(),
+                              onSelect: () => {
+                                props.onToggle(true);
+                                void test();
+                              },
+                            },
+                            {
                               label: t("settings.providers.refresh"),
                               icon: "repeat" as const,
                               disabled: props.busy,
                               onSelect: () => {
                                 props.onToggle(true);
-                                void props.onRefresh(props.provider.id);
+                                void refresh();
                               },
                             },
                             {
-                              label: t("settings.providers.rename"),
+                              label: t("settings.providers.edit"),
                               icon: "edit" as const,
                               disabled: props.busy,
                               onSelect: () => {
                                 props.onToggle(true);
-                                setRename(props.provider.name ?? "");
-                                setReplacing(false);
-                                setReplacement("");
-                                setShowReplacement(false);
-                                setRenaming(true);
-                              },
-                            },
-                            {
-                              label: t("settings.providers.replace"),
-                              icon: "key" as const,
-                              disabled: props.busy,
-                              onSelect: () => {
-                                props.onToggle(true);
-                                setRenaming(false);
-                                setRename("");
-                                setShowReplacement(false);
-                                setReplacing(true);
+                                openEdit();
                               },
                             },
                             {
@@ -249,89 +416,171 @@ export default function ProviderCard(props: {
 
       <Show when={props.open}>
         <div class="provider-card__body">
-          <Show when={renaming() && props.maintain !== false}>
+          <Show when={note()}>
+            <p class="panel__note settings-models__note" role="status">
+              {note()}
+            </p>
+          </Show>
+
+          <Show when={editing() && props.maintain !== false}>
             <form
-              class="provider-replace"
+              class="provider-edit"
               onSubmit={(event) => {
                 event.preventDefault();
-                void renameProvider();
+                void saveEdit();
               }}
             >
-              <input
-                class="input"
-                name="provider_name"
-                type="text"
-                autocomplete="off"
-                aria-label={t("settings.providers.rename.label")}
-                placeholder={t("settings.providers.rename.placeholder")}
-                value={rename()}
-                onInput={(event) => setRename(event.currentTarget.value)}
-              />
-              <button
-                class="btn btn--quiet"
-                type="button"
-                onClick={() => {
-                  setRenaming(false);
-                  setRename("");
-                }}
-              >
-                {t("common.cancel")}
-              </button>
-              <button class="btn btn--primary" type="submit" disabled={props.busy}>
-                {props.busy ? t("common.working") : t("common.save")}
-              </button>
-              <span class="field__hint provider-replace__hint">
-                {t("settings.providers.rename.clearHint")}
-              </span>
+              <label class="field">
+                <span class="field__label">{t("settings.providers.rename.label")}</span>
+                <input
+                  class="input"
+                  name="provider_name"
+                  type="text"
+                  autocomplete="off"
+                  placeholder={t("settings.providers.rename.placeholder")}
+                  value={editName()}
+                  onInput={(event) => setEditName(event.currentTarget.value)}
+                />
+              </label>
+              <Show when={custom()}>
+                <div class="field-row">
+                  <label class="field">
+                    <span class="field__label">{t("settings.providers.baseUrl")}</span>
+                    <input
+                      class="input mono"
+                      name="provider_base_url"
+                      inputmode="url"
+                      autocomplete="off"
+                      value={editBaseUrl()}
+                      onInput={(event) => setEditBaseUrl(event.currentTarget.value)}
+                    />
+                  </label>
+                  <label class="field">
+                    <span class="field__label">{t("settings.providers.protocol")}</span>
+                    <select
+                      class="input"
+                      name="provider_protocol"
+                      value={editProtocol()}
+                      onChange={(event) =>
+                        setEditProtocol(event.currentTarget.value as ProviderProtocol)
+                      }
+                    >
+                      <option value="chat_completions">
+                        {t("settings.protocol.chat_completions")}
+                      </option>
+                      <option value="openai_responses">
+                        {t("settings.protocol.openai_responses")}
+                      </option>
+                      <option value="anthropic_messages">
+                        {t("settings.protocol.anthropic_messages")}
+                      </option>
+                    </select>
+                  </label>
+                </div>
+                <label class="field">
+                  <span class="field__label">{t("settings.providers.metadataVendor")}</span>
+                  <select
+                    class="input"
+                    name="provider_metadata_vendor"
+                    value={editMetadataVendor()}
+                    onChange={(event) => setEditMetadataVendor(event.currentTarget.value)}
+                  >
+                    <option value="">{t("settings.providers.metadataVendor.none")}</option>
+                    <For each={props.vendors}>
+                      {(vendor) => <option value={vendor.id}>{vendor.name}</option>}
+                    </For>
+                  </select>
+                </label>
+              </Show>
+              <label class="field">
+                <span class="field__label">{t("settings.providers.edit.key")}</span>
+                <div class="provider-key-field">
+                  <input
+                    class="input"
+                    name="replace_api_key"
+                    type={showEditKey() ? "text" : "password"}
+                    autocomplete="off"
+                    placeholder={t("settings.providers.replace.label")}
+                    value={editKey()}
+                    onInput={(event) => setEditKey(event.currentTarget.value)}
+                  />
+                  <button
+                    class="icon-btn provider-key-field__toggle"
+                    type="button"
+                    aria-label={showEditKey() ? t("setup.apiKey.hide") : t("setup.apiKey.show")}
+                    title={showEditKey() ? t("setup.apiKey.hide") : t("setup.apiKey.show")}
+                    aria-pressed={showEditKey() ? "true" : "false"}
+                    onClick={() => setShowEditKey((shown) => !shown)}
+                  >
+                    <Icon name={showEditKey() ? "eye-off" : "eye"} size="sm" />
+                  </button>
+                </div>
+                <span class="field__hint">{t("settings.providers.edit.hint")}</span>
+              </label>
+              <div class="provider-edit__actions">
+                <button
+                  class="btn btn--quiet"
+                  type="button"
+                  onClick={() => {
+                    setEditing(false);
+                    setEditKey("");
+                  }}
+                >
+                  {t("common.cancel")}
+                </button>
+                <button
+                  class="btn btn--quiet"
+                  type="button"
+                  disabled={props.busy || editKey().trim() === ""}
+                  onClick={() => void replaceKey()}
+                >
+                  {t("settings.providers.replace")}
+                </button>
+                <button
+                  class="btn btn--primary"
+                  type="submit"
+                  disabled={props.busy || saving() || !editDirty()}
+                >
+                  {props.busy || saving() ? t("common.working") : t("common.save")}
+                </button>
+              </div>
             </form>
           </Show>
 
-          <Show when={replacing() && props.maintain !== false}>
-            <form
-              class="provider-replace"
-              onSubmit={(event) => {
-                event.preventDefault();
-                void replaceKey();
-              }}
-            >
-              <input
-                class="input"
-                name="replace_api_key"
-                type={showReplacement() ? "text" : "password"}
-                autocomplete="off"
-                aria-label={t("settings.providers.replace.label")}
-                value={replacement()}
-                onInput={(event) => setReplacement(event.currentTarget.value)}
-              />
-              <button
-                class="icon-btn"
-                type="button"
-                aria-label={showReplacement() ? t("setup.apiKey.hide") : t("setup.apiKey.show")}
-                title={showReplacement() ? t("setup.apiKey.hide") : t("setup.apiKey.show")}
-                aria-pressed={showReplacement() ? "true" : "false"}
-                onClick={() => setShowReplacement((shown) => !shown)}
+          <Show when={testResult()}>
+            {(result) => (
+              <div
+                class={
+                  result().ok
+                    ? "provider-test provider-test--ok"
+                    : "provider-test provider-test--warn"
+                }
+                role="status"
               >
-                <Icon name={showReplacement() ? "eye-off" : "eye"} size="sm" />
-              </button>
-              <button
-                class="btn btn--quiet"
-                type="button"
-                onClick={() => {
-                  setReplacing(false);
-                  setReplacement("");
-                  setShowReplacement(false);
-                }}
-              >
-                {t("common.cancel")}
-              </button>
-              <button
-                class="btn btn--primary"
-                type="submit"
-                disabled={props.busy || replacement().trim() === ""}
-              >
-                {props.busy ? t("common.working") : t("common.save")}
-              </button>
-            </form>
+                <p class="provider-test__line">{providerTestMessage(result())}</p>
+                <Show when={result().model_found !== undefined}>
+                  <p class="caption">
+                    {result().model_found
+                      ? t("settings.providers.test.modelFound")
+                      : t("settings.providers.test.modelMissing")}
+                  </p>
+                </Show>
+                <Show when={result().suggested_base_url}>
+                  {(suggested) => (
+                    <button
+                      class="link-btn"
+                      type="button"
+                      onClick={() => {
+                        setEditBaseUrl(suggested());
+                        setEditing(true);
+                      }}
+                    >
+                      {t("settings.providers.test.useSuggested", { url: suggested() })}
+                    </button>
+                  )}
+                </Show>
+              </div>
+            )}
           </Show>
 
           <div class="provider-card__tools">
@@ -348,13 +597,101 @@ export default function ProviderCard(props: {
                 onInput={(event) => setQuery(event.currentTarget.value)}
               />
             </label>
+            <Show when={custom() && canMaintainModels()}>
+              <button
+                class="row-action"
+                type="button"
+                disabled={props.busy || saving()}
+                onClick={() => {
+                  setAddingModels((open) => !open);
+                  setEditing(false);
+                }}
+              >
+                <Icon name="plus" size="sm" />
+                {t("settings.providers.addModel")}
+              </button>
+            </Show>
           </div>
+
+          <fieldset
+            class="model-filter provider-card__filters"
+            aria-label={t("settings.models.filter")}
+          >
+            <FilterChip active={!onlyEnabledHere()} onClick={() => setOnlyEnabledHere(false)}>
+              {t("settings.models.filter.allCount", { count: total() })}
+            </FilterChip>
+            <FilterChip active={onlyEnabledHere()} onClick={() => setOnlyEnabledHere(true)}>
+              {t("settings.models.filter.enabledCount", { count: enabledCount() })}
+            </FilterChip>
+            <Show when={canMaintainModels()}>
+              <span class="provider-card__batch">
+                <button
+                  class="link-btn"
+                  type="button"
+                  disabled={props.busy || saving() || enabledCount() === total()}
+                  onClick={() => void enableAll()}
+                >
+                  {t("settings.providers.enableAll")}
+                </button>
+                <button
+                  class="link-btn"
+                  type="button"
+                  disabled={props.busy || saving() || !props.holdsDefault || !anyOtherEnabled()}
+                  onClick={() => void keepOnlyDefault()}
+                >
+                  {t("settings.providers.keepDefault")}
+                </button>
+              </span>
+            </Show>
+          </fieldset>
+
+          <Show when={addingModels() && canMaintainModels()}>
+            <form
+              class="provider-add-model"
+              onSubmit={(event) => {
+                event.preventDefault();
+                void addModels();
+              }}
+            >
+              <label class="field">
+                <span class="field__label">{t("settings.providers.addModel.title")}</span>
+                <textarea
+                  class="input mono provider-manual__input"
+                  name="new_models"
+                  rows={2}
+                  placeholder={t("settings.providers.addModel.placeholder")}
+                  value={newModels()}
+                  onInput={(event) => setNewModels(event.currentTarget.value)}
+                />
+                <span class="field__hint">{t("settings.providers.addModel.hint")}</span>
+              </label>
+              <div class="provider-edit__actions">
+                <button
+                  class="btn btn--quiet"
+                  type="button"
+                  onClick={() => {
+                    setAddingModels(false);
+                    setNewModels("");
+                  }}
+                >
+                  {t("common.cancel")}
+                </button>
+                <button
+                  class="btn btn--primary"
+                  type="submit"
+                  disabled={props.busy || saving() || newModels().trim() === ""}
+                >
+                  {t("settings.providers.addModel")}
+                </button>
+              </div>
+            </form>
+          </Show>
 
           <Show
             when={models().length > 0}
             fallback={
               <p class="rows__empty">
-                {props.onlyEnabled === true && total() > 0
+                {props.onlyEnabled === true || onlyEnabledHere()
                   ? t("settings.models.filter.empty")
                   : t("settings.models.empty.provider")}
               </p>
@@ -368,18 +705,25 @@ export default function ProviderCard(props: {
                     vendor={props.provider.vendor}
                     protocol={props.provider.protocol}
                     admin={props.admin}
-                    busy={props.busy}
+                    busy={props.busy || saving()}
                     configurable={props.maintain !== false}
                     providerEnabled={enabled()}
                     onSet={props.onSet}
                     onReset={props.onReset}
                     onDefault={enabled() ? props.onDefault : undefined}
+                    onRemove={
+                      custom() && canMaintainModels() && !model.is_default
+                        ? async () => removeModel(model.name)
+                        : undefined
+                    }
                   />
                 )}
               </For>
               <Show when={shown().length === 0}>
                 <p class="rows__empty" role="status">
-                  {t("search.empty", { query: query().trim() })}
+                  {query().trim() !== ""
+                    ? t("search.empty", { query: query().trim() })
+                    : t("settings.models.filter.empty")}
                 </p>
               </Show>
             </div>

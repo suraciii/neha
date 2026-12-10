@@ -23,6 +23,7 @@ use serde_json::json;
 use subtle::ConstantTimeEq as _;
 
 use crate::blobs::Blobs;
+use crate::bot::run::{RecoveryPlan, RunDeps, RunQueue, known_usage};
 use crate::catalog::{CatalogCache, CatalogStore};
 use crate::commands;
 use crate::computer_link::ComputerLinks;
@@ -31,7 +32,6 @@ use crate::conversation::drafts::MessageDraft;
 use crate::local::{LocalPluginRoot, LocalSandboxRoot};
 use crate::model::ModelClient;
 use crate::proxy::ProxyConfig;
-use crate::runs::{RecoveryPlan, RunDeps, RunQueue, known_usage};
 use crate::secrets::Secrets;
 use crate::state::SharedRuntime;
 use crate::store::{AppendRequest, ProjectedStore, Store, StoreError};
@@ -180,18 +180,8 @@ impl RunQueue {
     /// The record already holds the run, so a lost wake-up, or a pump that
     /// ended after a store failure, is healed by the next wake or start.
     ///
-    /// This is the original public entry point. The pump itself receives only
-    /// the narrow run-dependency bundle.
-    ///
-    /// ```
-    /// use neha::id::Id;
-    /// use neha_space::runs::RunQueue;
-    /// use neha_space::SpaceServer;
-    /// use std::sync::Arc;
-    ///
-    /// let _: fn(&RunQueue, &Arc<SpaceServer>, Id) = RunQueue::enqueue;
-    /// let _: fn(&RunQueue, &Arc<SpaceServer>) = RunQueue::wake_all;
-    /// ```
+    /// This is the original entry point. The pump itself receives only the
+    /// narrow run-dependency bundle.
     pub fn enqueue(&self, server: &Arc<SpaceServer>, bot: Id) {
         self.enqueue_deps(&server.run_deps(), bot);
     }
@@ -437,25 +427,6 @@ impl SpaceServer {
             private_roots,
         )
         .await?;
-        if let Some(delegated) = models
-            && let Ok(parsed_space_id) = server.space_id.parse::<Id>()
-        {
-            let store = server.store.record().clone();
-            tokio::spawn(async move {
-                crate::billing::reconcile_unsynced_deployment_usage(
-                    &store,
-                    &delegated,
-                    parsed_space_id,
-                )
-                .await;
-            });
-        }
-        if let Some(meter) = server.compute_meter() {
-            let meter = Arc::clone(meter);
-            tokio::spawn(async move {
-                meter.reconcile_unsynced().await;
-            });
-        }
         let authority = authority.unwrap_or_else(|| server.browser_host.clone());
         let state_url = server
             .public_url
@@ -996,14 +967,16 @@ impl SpaceServer {
                 compute_meter: compute_meter.clone(),
                 mcp_tools: crate::commands::McpToolsCache::default(),
                 runs,
-                expiry: crate::expiry::Expiry::with_clock(
+                expiry: crate::bot::expiry::Expiry::with_clock(
                     clock,
                     space_config.limits.unattended_expiry,
                 ),
-                standing: std::sync::Arc::new(crate::standing::StandingControl::with_fanout(
-                    space_config.limits,
-                    Arc::clone(&fanout),
-                )),
+                standing: std::sync::Arc::new(
+                    crate::bot::automation::StandingControl::with_fanout(
+                        space_config.limits,
+                        Arc::clone(&fanout),
+                    ),
+                ),
                 package_indexes: crate::package_index::PackageIndexCache::default(),
                 signins: tokio::sync::Mutex::new(HashMap::new()),
                 oauth: match shared.as_ref() {
@@ -1112,16 +1085,10 @@ impl SpaceServer {
     /// Returns whether all four passivity conditions held for the idle window.
     #[cfg(feature = "postgres")]
     pub(crate) fn passivation_due(&self, idle_window: Duration) -> bool {
-        let busy_runs = self.state.read().is_ok_and(|state| {
-            state.runs.values().any(|run| {
-                matches!(
-                    run.status,
-                    crate::state::RunStatus::Queued
-                        | crate::state::RunStatus::Running
-                        | crate::state::RunStatus::Waiting
-                )
-            })
-        });
+        let busy_runs = self
+            .state
+            .read()
+            .is_ok_and(|state| state.runs.values().any(|run| run.status.is_active()));
         let busy = self.ws_clients.load(Ordering::SeqCst) > 0
             || busy_runs
             || self.workers_running.load(Ordering::SeqCst) > 0
@@ -1163,27 +1130,10 @@ impl SpaceServer {
     /// Returns the narrow capabilities a Run pump owns.
     pub(crate) fn run_deps(&self) -> RunDeps {
         RunDeps {
-            _home_lock: Arc::clone(&self._home_lock),
-            store: Arc::clone(&self.store),
-            state: self.state.clone(),
-            runtime: Arc::clone(&self.runtime),
-            config: self.config.clone(),
-            local_hosted: self.local_hosted.clone(),
-            local_plugins: self.local_plugins.clone(),
-            blobs: Arc::clone(&self.blobs),
-            secrets: Arc::clone(&self.secrets),
-            model: Arc::clone(&self.model),
-            events: self.events.clone(),
-            tool_timeout: self.tool_timeout,
-            links: Arc::clone(&self.links),
-            screens: Arc::clone(&self.screens),
-            locks: Arc::clone(&self.locks),
-            runs: Arc::clone(&self.runs),
-            expiry: self.expiry.clone(),
-            standing: Arc::clone(&self.standing),
             plane: Arc::clone(&self.plane),
-            closed: Arc::clone(&self.closed),
-            worker: self.worker_runtime.clone(),
+            _home_lock: Arc::clone(&self._home_lock),
+            model: Arc::clone(&self.model),
+            tool_timeout: self.tool_timeout,
         }
     }
 
@@ -1335,22 +1285,32 @@ impl SpaceServer {
     }
 }
 
-/// Refuses internal control requests that did not come from an authenticated
-/// Gateway in the configured CIDR. Local and Standalone starts keep their
-/// existing routing because they do not enable Gateway authentication.
+/// Serves internal control requests only on a Cluster deployment, behind the
+/// authenticated Gateway and its configured CIDR. A Local or Standalone Space
+/// answers `404` for the whole tree: its owner applies control in-process and
+/// it has no signed Gateway in front of it, so a loopback peer must not reach
+/// `session-revoke`, `stop-workers`, or `unfreeze`.
 async fn internal_gateway_guard(
     State(server): State<Arc<SpaceServer>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     request: Request<Body>,
     next: Next,
 ) -> Response {
-    if request.uri().path().starts_with("/internal/") {
+    let path = request.uri().path();
+    if path == "/internal" || path.starts_with("/internal/") {
+        // Only a Cluster Space Pod serves internal control requests, and only
+        // behind the signed Gateway. A Local or Standalone Space answers 404
+        // for the whole tree, so a loopback request cannot reach a follow-up
+        // action such as `session-revoke` or `stop-workers`.
+        if !server.proxy.deployment().is_cluster() {
+            return StatusCode::NOT_FOUND.into_response();
+        }
         let allowed = server.proxy.internal_allowed(
             peer.ip(),
             request.method(),
             request.uri(),
             request.headers(),
-        ) || (!server.proxy.internal_auth_required() && peer.ip().is_loopback());
+        );
         if !allowed {
             return StatusCode::FORBIDDEN.into_response();
         }
@@ -1682,7 +1642,6 @@ pub(super) async fn start_prepared_with_clock(
     // startup is a RunFinished and belongs to this start's notification stream.
     let push_cursor = server.store.last_seq().await.map_err(ServerError::Store)?;
     recover_interrupted(&server.store, &server.state).await?;
-    server.catalog.clone().spawn_background();
     reconcile_pairings(&server).await?;
     // The record is the truth about Computers: a token whose Computer the
     // replay does not hold is an orphan from a crash between a pairing's token
@@ -2221,7 +2180,7 @@ async fn record_recovered_management(
         else {
             continue;
         };
-        let expected = crate::commands::space_management::tool_fingerprint(&call);
+        let expected = crate::bot::management::tool_fingerprint(&call);
         if record.fingerprint != expected {
             continue;
         }
@@ -2312,7 +2271,7 @@ async fn recover_interrupted(
         // resume is recorded so a later restart reads the run as working.
         let resume = crate::state::waits::startup_screen_resume(&run);
         #[cfg(test)]
-        let plan = crate::runs::prepare_recovery_snapshot(
+        let plan = crate::bot::run::prepare_recovery_snapshot(
             store,
             state,
             &run,
@@ -2401,34 +2360,30 @@ async fn fail_interrupted(
         MessageDraft::bot_reply(run.bot, run.acting, run.chat, message, text.clone(), run.id)
             .into_draft(),
     ];
-    if let Some(task) = crate::commands::task_state_draft_for_run(
-        store,
-        state,
-        crate::commands::BoardRun {
-            bot: run.bot,
-            run: run.id,
-            acting: run.acting,
-        },
-        neha::record::TaskState::Failed,
-    )
-    .await?
-    {
-        drafts.push(task);
-    }
-    drafts.push(
-        EventDraft::new(
-            EventKind::RunFinished,
-            Author::Bot(run.bot),
-            serde_json::json!({
-                "run": run.id,
-                "status": crate::state::RunStatus::Failed,
-                "reply": message,
-                "usage": usage,
-                "error": error,
-            }),
+    drafts.extend(
+        crate::commands::task_drafts_on_run_finished(
+            store,
+            state,
+            crate::commands::BoardRun {
+                bot: run.bot,
+                run: run.id,
+                acting: run.acting,
+            },
+            crate::state::RunStatus::Failed,
+            crate::commands::TaskTransition::Include,
         )
-        .acting(run.acting),
+        .await
+        .map_err(|error| crate::store::StoreError::Corrupt(error.to_string()))?,
     );
+    drafts.push(crate::bot::run::finish_run(
+        run.bot,
+        run.acting,
+        run.id,
+        crate::state::RunStatus::Failed,
+        Some(message),
+        usage,
+        Some(error.clone()),
+    ));
     let mut request = AppendRequest::new(Id::new(), format!("recover:{}", run.id), drafts);
     if let Some((command, confirmation)) = crate::commands::maybe_settle_legacy_command(
         run.settles_command,

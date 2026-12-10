@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use axum::Router;
 use axum::body::Body;
-use axum::extract::{ConnectInfo, Path, State};
-use axum::http::{HeaderMap, Request, StatusCode};
+use axum::extract::{Path, State};
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use axum::routing::post;
 use neha::id::Id;
@@ -29,7 +29,6 @@ use sqlx::postgres::{PgConnectOptions, PgPool, PgPoolOptions, PgRow};
 use sqlx::{AssertSqlSafe, Connection as _, Row};
 use tempfile::TempDir;
 use tokio::sync::Mutex;
-use tower::ServiceExt as _;
 
 static SCANNER_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
@@ -772,19 +771,10 @@ async fn a_cold_space_keeps_its_due_wakeup_for_the_elected_scanner() {
         due
     );
 
-    let router: Router = first.router();
-    let request = Request::builder()
-        .method("POST")
-        .uri(format!("/internal/spaces/{}/wake", fixture.space))
-        .header("host", "localhost:7337")
-        .body(Body::empty())
-        .unwrap();
-    let mut request = request;
-    request.extensions_mut().insert(ConnectInfo(
-        "127.0.0.1:1234".parse::<std::net::SocketAddr>().unwrap(),
-    ));
-    let response = router.oneshot(request).await.unwrap();
-    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    // The internal wake routes exist only on Cluster Space Pods; this fixture
+    // opens a Local test runtime. Drive the same wake path the handler runs,
+    // through the test support that owns that equivalence.
+    server_test::wake_runtime_for_test(first);
 
     let pod = server_test::pod_id_for_test(first).unwrap();
     server_test::stop_heartbeat_for_test(first);

@@ -317,8 +317,24 @@ pub fn run() -> Result<()> {
     }
 }
 
-#[tokio::main]
-async fn run_command(cli: Cli) -> Result<()> {
+/// The worker stack the async command path needs.
+///
+/// Tokio's 2 MiB default is not enough for the nested Run-pump futures in debug
+/// and test builds: the chaos suite overflowed inside `read_projection_snapshot`
+/// after the command-plane lock refactor added frames to the same chain. Use
+/// the same 8 MiB headroom as the binary's own entry thread.
+const WORKER_STACK_BYTES: usize = 8 * 1024 * 1024;
+
+fn run_command(cli: Cli) -> Result<()> {
+    tokio::runtime::Builder::new_multi_thread()
+        .thread_stack_size(WORKER_STACK_BYTES)
+        .enable_all()
+        .build()
+        .context("build the command runtime")?
+        .block_on(run_command_inner(cli))
+}
+
+async fn run_command_inner(cli: Cli) -> Result<()> {
     // The dependency graph carries one rustls provider (aws-lc-rs, pulled in
     // by reqwest's `rustls` feature). The command socket chooses it explicitly
     // before it connects.

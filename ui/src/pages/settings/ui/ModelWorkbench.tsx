@@ -92,6 +92,10 @@ export default function ModelWorkbench(props: {
           onProvider={props.model.onProvider}
           onProviderEdit={props.model.onProviderEdit}
           onRefresh={props.model.onRefresh}
+          onTest={props.model.onTest}
+          onAddModels={props.model.onAddModels}
+          onRemoveModel={props.model.onRemoveModel}
+          onSetModelsEnabled={props.model.onSetModelsEnabled}
           onReplaceKey={props.model.onReplaceKey}
           onRemove={props.model.onRemove}
           onDefault={props.model.onDefault}
@@ -99,6 +103,7 @@ export default function ModelWorkbench(props: {
           onReset={props.model.onReset}
           onPreviewCatalog={props.model.onPreviewCatalog}
           onPreviewProvider={props.model.onPreviewProvider}
+          onTestProvider={props.model.onTestProvider}
           embedded
         />
       </Show>
@@ -117,6 +122,10 @@ export default function ModelWorkbench(props: {
           onConnect={props.model.onConnect}
           onProvider={props.model.onProvider}
           onRefresh={props.model.onRefresh}
+          onTest={props.model.onTest}
+          onAddModels={props.model.onAddModels}
+          onRemoveModel={props.model.onRemoveModel}
+          onSetModelsEnabled={props.model.onSetModelsEnabled}
           onReplaceKey={props.model.onReplaceKey}
           onEdit={props.model.onProviderEdit ?? (async () => false)}
           onRemove={props.model.onRemove}
@@ -124,6 +133,7 @@ export default function ModelWorkbench(props: {
           onReset={props.model.onReset}
           onPreviewCatalog={props.model.onPreviewCatalog}
           onPreviewProvider={props.model.onPreviewProvider}
+          onTestProvider={props.model.onTestProvider}
         />
       </Show>
     </div>

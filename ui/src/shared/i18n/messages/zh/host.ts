@@ -115,6 +115,8 @@ const host: Record<HostKey, string> = {
   "host.admin.models.providerMode.catalog": "内置模型目录",
   "host.admin.models.providerMode.custom": "自定义端点",
   "host.admin.models.providerModels": "模型名称（逗号分隔）",
+  "host.admin.models.discover": "从端点自动发现模型",
+  "host.admin.models.discoverHint": "Neha 会列出该端点的模型；连接后选用需要的模型。",
   "host.admin.models.providerName": "显示名称（可选）",
   "host.admin.models.providerProtocol": "协议",
   "host.admin.models.providerUrl": "端点地址",

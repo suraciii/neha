@@ -2505,7 +2505,7 @@ async fn verify_space_in_transaction(
             .await?;
     let pg_now = Timestamp::from_microseconds(pg_now_micros)
         .ok_or_else(|| invalid("PostgreSQL now() is outside the Timestamp range"))?;
-    let next_wakeup = crate::standing::next_wakeup_at_including_overdue(&state, pg_now);
+    let next_wakeup = crate::bot::automation::next_wakeup_at_including_overdue(&state, pg_now);
     if write_wakeup {
         if let Some(next) = next_wakeup {
             sqlx::query("INSERT INTO space_next_wakeups (space_id, next_due_at) VALUES ($1, $2)")

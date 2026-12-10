@@ -122,9 +122,11 @@ A CLI session's name is the machine name and the terminal or process name the CL
 NEHA_PROVIDER_KEY=... neha provider connect openai
 ```
 
-`neha provider connect <vendor> [--personal] [--base-url <url>] [--protocol <protocol>] [--thinking <level>]` overrides the preset. `--personal` adds a Personal Provider for the signed-in User when allowed by Space policy. The Models inherit the vendor's catalog metadata and pricing.
+`neha provider connect <vendor> [--personal] [--name <name>] [--base-url <url>] [--protocol <protocol>] [--thinking <level>]` overrides the preset. `--personal` adds a Personal Provider for the signed-in User when allowed by Space policy. `--name` sets the friendly name the Provider list shows.
 
-`neha provider add [--personal]` connects a custom endpoint and its Models. The key comes from `NEHA_PROVIDER_KEY` or the terminal prompt, never from the command line.
+The Models inherit the vendor's catalog metadata and pricing.
+
+`neha provider add [--personal] [--name <name>]` connects a custom endpoint and its Models. The key comes from `NEHA_PROVIDER_KEY` or the terminal prompt, never from the command line.
 
 ```bash
 NEHA_PROVIDER_KEY=... neha provider add --base-url https://api.example.com/v1 \
@@ -179,9 +181,19 @@ The preview writes nothing, enters no `command_log`, and neither saves nor logs 
 
 A Model whose name is unchanged keeps its identity and overrides. A removed Model is retired.
 
+Catalog and Named refreshes read local metadata and print that they did; only a Discover refresh contacts the endpoint.
+
 `neha provider enable <provider>` and `neha provider disable <provider>` resume or pause a Provider. A paused Provider keeps its Models and key, and a Run that would use one fails with that reason. The Provider holding the Space default Model cannot be paused.
 
 `neha provider edit <provider> [--name <name>] [--base-url <url>] [--protocol <protocol>] [--metadata-vendor <vendor>]` changes only the fields it names. An empty `--name` or `--metadata-vendor` clears it.
+
+`neha provider edit <provider> [--add-model <name>]... [--remove-model <name>]...` changes a custom Provider's Model list in place. A kept Model keeps its identity and overrides.
+
+The Space default Model MUST NOT be removed, and the Provider MUST keep at least one Model. A Model edit and a field edit stay separate commands.
+
+`neha provider test <provider> [--model <name>]` probes the saved Provider's Model-list endpoint without changing anything. It prints the status, latency, HTTP status when one was answered, the Model count, whether `--model` is listed, and any suggested `/v1` base URL.
+
+A failed test exits non-zero and never clears the saved key.
 
 Changing the protocol is refused while a Model keeps thinking values the new protocol cannot read; reset those thinking overrides first. A changed metadata vendor applies to the Models on their next refresh.
 
@@ -214,7 +226,7 @@ Only an Admin sets the default, and every Bot without its own Model uses it.
 
 Every Model command that accepts `<name-or-id>` uses the same exact-name resolution and ambiguity errors.
 
-`neha model enable <name-or-id>` and `neha model disable <name-or-id>` resume or pause a Model. A paused Model leaves Settings pickers, and a Run that would use it fails with that reason. The default Model cannot be paused.
+`neha model enable <name-or-id>...` and `neha model disable <name-or-id>...` resume or pause Models in one write per Provider. A paused Model leaves Settings pickers, and a Run that would use it fails with that reason. The default Model stays enabled and the command prints it when a batch pause skipped it.
 
 `neha model set <name-or-id>` changes only the fields it names:
 
@@ -732,6 +744,12 @@ A deployment with no Spaces cannot be detected, so stopping the service remains 
 It then clears Host and Space sessions, Account and Space invitations, handoffs, Operator tokens, email codes, sealed Worker tokens, and Local Computer pairing tokens.
 
 Every Local Computer MUST pair again. External File-store bytes and Worker containers are handled separately.
+
+`neha deployment reset-password --account <username-or-email> [--data <root>] [--password-stdin]` replaces a locked-out Account's password on a stopped deployment. It reads the new password without echo, or from standard input. The command never accepts a password argument.
+
+`neha deployment reset-authenticator --account <username-or-email> [--data <root>]` removes that Account's Authenticator on a stopped deployment.
+
+Both commands open an existing host database without creating or migrating it, refuse a newer schema, and clear the Account's Host Sessions, Space sessions, and handoffs in the same transaction. With `NEHA_DATABASE_URL`, they recover a PostgreSQL deployment instead; the running service MUST restart or close its WebSocket sessions before the change applies.
 
 ## Database migration
 

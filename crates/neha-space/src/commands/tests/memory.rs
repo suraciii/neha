@@ -1588,7 +1588,7 @@ fn the_bot_instructions_reach_every_conversation_and_owner_rules_stay_private() 
     let state = crate::state::SharedState::from_state(state);
 
     let prompt =
-        |chat, acting| crate::runs::prompt_for(&state, "Scout", bot, chat, run, acting, "");
+        |chat, acting| crate::bot::run::prompt_for(&state, "Scout", bot, chat, run, acting, "");
     let owner_prompt = prompt(chat, owner);
     assert!(
         owner_prompt.contains("Keep answers short."),
@@ -1664,7 +1664,7 @@ fn each_memory_scope_has_its_own_budget_and_used() {
     ));
 
     let used = |acting, chat| {
-        serde_json::from_str::<Value>(&crate::memory::list_memories_output(
+        serde_json::from_str::<Value>(&crate::bot::memory::list_memories_output(
             &state, bot, acting, chat, owner,
         ))
         .unwrap()
@@ -2009,8 +2009,9 @@ fn the_memory_tool_guidance_names_the_conversation() {
     let group = group_for(&mut state, owner, bot, 6);
     let state = crate::state::SharedState::from_state(state);
 
-    let prompt =
-        |chat, acting| crate::runs::prompt_for(&state, "Scout", bot, chat, Id::new(), acting, "");
+    let prompt = |chat, acting| {
+        crate::bot::run::prompt_for(&state, "Scout", bot, chat, Id::new(), acting, "")
+    };
     assert!(
         prompt(chat, owner).contains("your owner's Chat"),
         "the owner's Chat says so"
@@ -2087,7 +2088,7 @@ async fn a_flush_note_lands_in_the_groups_scope_and_replaces_its_target() {
     let run = Id::new();
     let replaced = Id::new();
     {
-        let mut state = space.state.write().unwrap();
+        let mut state = space.plane.state.write().unwrap();
         for (id, admin, seq) in [(owner, true, 1), (member, false, 2)] {
             state
                 .apply(&event(
@@ -2194,19 +2195,9 @@ async fn a_flush_note_lands_in_the_groups_scope_and_replaces_its_target() {
             .resume_notes
             .insert(run, "one-time resume hint".to_owned());
     }
-    let log = crate::runs::RunLog {
-        deps: None,
-        plane: None,
-        store: &space.store,
-        state: &space.state,
-        events: &space.events,
-        fanout: &space.fanout,
-        runs: &space.runs,
-        links: &space.links,
-        blobs: &space.blobs,
-        locks: &space.locks,
-        expiry: space.expiry.clone(),
-        standing: &space.standing,
+    let log = crate::bot::run::RunLog {
+        plane: &space.plane,
+        deps: space.deps(),
         bot,
         acting: member,
         run,
@@ -2227,7 +2218,7 @@ async fn a_flush_note_lands_in_the_groups_scope_and_replaces_its_target() {
             acting: member,
             skills: String::new(),
             prerequisite_previews: std::collections::HashMap::new(),
-            runtime: space.runtime.clone(),
+            runtime: space.plane.runtime.clone(),
         },
         history_cursors: Vec::new(),
     };
@@ -2239,17 +2230,17 @@ async fn a_flush_note_lands_in_the_groups_scope_and_replaces_its_target() {
         "the flush prompt leaves the resume note for the run: {system}"
     );
     assert_eq!(
-        space.state.read().unwrap().resume_note(run),
+        space.plane.state.read().unwrap().resume_note(run),
         Some("one-time resume hint"),
         "building the flush prompt consumes nothing"
     );
-    log.write_flushed_notes(vec![crate::runs::FlushedNote {
+    log.write_flushed_notes(vec![crate::bot::run::FlushedNote {
         text: "merged group fact".to_owned(),
         replaces: vec![replaced],
     }])
     .await;
 
-    let state = space.state.read().unwrap();
+    let state = space.plane.state.read().unwrap();
     let active = state.active_memories_of(bot);
     assert_eq!(active.len(), 1);
     let entry = active[0];
@@ -2284,7 +2275,7 @@ fn each_scope_and_kind_has_its_own_budget() {
         4,
     );
     assert!(matches!(
-        crate::memory::plan_remember(
+        crate::bot::memory::plan_remember(
             &state,
             bot,
             owner,

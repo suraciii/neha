@@ -1,17 +1,16 @@
 //! The running Space and its background task lifecycle.
 
-use std::future::Future;
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
 use tokio::net::TcpListener;
-use tokio::task::JoinHandle;
 
 use crate::config::Storage;
 use crate::server::{ServerError, SpaceServer};
+use crate::space_tasks::SpaceTasks;
 
 /// A server listening on a bound address.
 pub struct Running {
@@ -24,58 +23,20 @@ pub struct Running {
     pub(crate) home_root: PathBuf,
     storage: Storage,
     pub(crate) server: Arc<SpaceServer>,
-    tasks: RuntimeTasks,
-}
-
-/// The listener and background tasks one normal shutdown already owns.
-#[derive(Clone, Default)]
-struct RuntimeTasks(Arc<Mutex<Vec<JoinHandle<()>>>>);
-
-impl RuntimeTasks {
-    fn track(&self, task: JoinHandle<()>) {
-        self.0.lock().expect("runtime tasks").push(task);
-    }
-
-    fn spawn(&self, future: impl Future<Output = ()> + Send + 'static) {
-        self.track(tokio::spawn(future));
-    }
-
-    fn abort_all(&self) {
-        let tasks = self.0.lock().expect("runtime tasks");
-        for task in tasks.iter() {
-            task.abort();
-        }
-    }
-
-    async fn shutdown(&self) {
-        let tasks = std::mem::take(&mut *self.0.lock().expect("runtime tasks"));
-        for task in tasks {
-            task.abort();
-            let _ = task.await;
-        }
-    }
+    tasks: SpaceTasks,
 }
 
 impl Running {
     /// Returns how many listener/background tasks are still running.
     #[cfg(feature = "test-support")]
     pub fn background_tasks_running_for_test(&self) -> usize {
-        self.tasks
-            .0
-            .lock()
-            .expect("runtime tasks")
-            .iter()
-            .filter(|task| !task.is_finished())
-            .count()
+        self.tasks.running_for_test()
     }
 
     /// Joins listener/background tasks without aborting them again.
     #[cfg(feature = "test-support")]
     pub async fn join_background_tasks_for_test(&self) {
-        let tasks = std::mem::take(&mut *self.tasks.0.lock().expect("runtime tasks"));
-        for task in tasks {
-            let _ = task.await;
-        }
+        self.tasks.join_for_test().await;
     }
 
     /// Starts the background tasks and the listener for an opened Space.
@@ -90,7 +51,10 @@ impl Running {
         storage: Storage,
         home_root: PathBuf,
     ) -> Result<Self, ServerError> {
-        let tasks = RuntimeTasks::default();
+        let tasks = SpaceTasks::new();
+        // Start the catalog refresh only once the server exists; a failed
+        // start cancels it with the rest of the set below.
+        tasks.track(server.catalog.clone().spawn_background());
         server.store.add_fatal_handler({
             let tasks = tasks.clone();
             Arc::new(move || tasks.abort_all())
@@ -99,13 +63,27 @@ impl Running {
         // and can notify the runs recovery just failed. `wake_all` runs after this
         // spawn, and the task's catch-up covers the window before its subscription.
         tasks.track(crate::push::spawn(Arc::clone(&server), push_cursor));
-        let expiry_task = crate::expiry::spawn(Arc::clone(&server))
-            .await
-            .map_err(ServerError::Expiry)?;
+        let expiry_task = match crate::bot::expiry::spawn(
+            Arc::clone(&server.plane),
+            server.run_deps(),
+            server.subscribe_stopping(),
+        )
+        .await
+        {
+            Ok(task) => task,
+            Err(error) => {
+                tasks.abort_all();
+                return Err(ServerError::Expiry(error));
+            }
+        };
         tasks.track(expiry_task);
-        let standing_task = crate::standing::spawn(Arc::clone(&server))
-            .await
-            .map_err(ServerError::Standing)?;
+        let standing_task = match crate::bot::automation::spawn(Arc::clone(&server)).await {
+            Ok(task) => task,
+            Err(error) => {
+                tasks.abort_all();
+                return Err(ServerError::Standing(error));
+            }
+        };
         tasks.track(standing_task);
         if let Some(runtime) = server.worker_runtime.clone() {
             tasks.track(crate::workers::spawn(Arc::clone(&server), runtime));

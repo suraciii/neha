@@ -556,6 +556,7 @@ async fn deleted_space_model_in_automation_is_not_misclassified_as_quota_exceede
         &server,
         &owner_local,
         CommandCall::ProviderAdd(neha::surface::ProviderAdd {
+            name: None,
             declarations: vec![neha::surface::ModelDeclaration {
                 name: "ephemeral-space-model".to_owned(),
                 overrides: neha::surface::ModelOverrides {
@@ -651,7 +652,9 @@ async fn deleted_space_model_in_automation_is_not_misclassified_as_quota_exceede
     assert!(
         matches!(
             fired,
-            crate::standing::FireResult::Fired(neha::record::StandingOutcome::Started { .. })
+            crate::bot::automation::FireResult::Fired(
+                neha::record::StandingOutcome::Started { .. }
+            )
         ),
         "deleted Space Model must queue and fail with missing-model semantics, not QuotaExceeded: {fired:?}"
     );

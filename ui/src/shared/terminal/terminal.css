@@ -3,9 +3,13 @@
    no workspace shell. Its tokens and controls come from the client stylesheet. */
 
   .terminal-approval {
-    min-height: var(--viewport-height, 100dvh);
     display: flex;
     flex-direction: column;
+    flex: 1;
+  }
+
+  .terminal-approval--standalone {
+    min-height: var(--viewport-height, 100dvh);
     background: var(--ground);
   }
 
@@ -41,6 +45,12 @@
     font-size: 18px;
     font-weight: 600;
     line-height: 1.35;
+  }
+
+  /* The heading is focused only to place the screen reader's cursor; a
+     keyboard focus ring around a title reads as a broken control. */
+  .terminal-approval__title:focus:not(:focus-visible) {
+    outline: none;
   }
 
   .terminal-approval__sub {

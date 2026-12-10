@@ -1,5 +1,6 @@
 use super::super::*;
 use super::test_support::*;
+use crate::state::RunStatus;
 use crate::store::Projection as _;
 
 fn empty_history_snapshot() -> crate::store::read::HistorySnapshot {
@@ -197,7 +198,7 @@ fn windows_grants_are_canonical_and_compared_without_case() {
 
 #[test]
 fn windows_action_scopes_resolve_and_match_on_the_target_machine() {
-    use crate::approvals::{
+    use crate::bot::approval::{
         grant_folder_for, lasting_rule_path_at_for, path_covers_for, path_matches_at_for,
         persistable_grant_for, resolve_action_path_for,
     };
@@ -270,7 +271,7 @@ fn windows_action_scopes_resolve_and_match_on_the_target_machine() {
         r"c:\äwork\notes.txt",
     ] {
         assert!(
-            crate::approvals::ambiguous_rule_at(
+            crate::bot::approval::ambiguous_rule_at(
                 &write(ambiguous),
                 std::slice::from_ref(&unicode_rule),
                 None,
@@ -2028,13 +2029,13 @@ async fn local_app_actions_require_the_computer_owner_at_approval_and_dispatch()
     };
     let mut recorder = vault_recorder(&space, &model, (owner, bot, chat, run), vec![call.clone()]);
     let describe = |kind: &str, computer_owner| {
-        let mut state = space.state.write().unwrap();
+        let mut state = space.plane.state.write().unwrap();
         let view = state.computers.get_mut(&runtime.computer).unwrap();
         view.kind = kind.into();
         view.owner = computer_owner;
     };
     let (tx, _rx) = tokio::sync::mpsc::channel(1);
-    space.links.connect_with_origin(
+    space.plane.links.connect_with_origin(
         runtime.computer,
         tx,
         AccessCapabilities::UNSUPPORTED,
@@ -2068,8 +2069,11 @@ async fn local_app_actions_require_the_computer_owner_at_approval_and_dispatch()
             .unwrap(),
         neha_loop::Authorization::Wait(_)
     ));
-    let approval = space.state.read().unwrap().runs[&run].approval.unwrap();
+    let approval = space.plane.state.read().unwrap().runs[&run]
+        .approval
+        .unwrap();
     let card = space
+        .plane
         .state
         .read()
         .unwrap()
@@ -2085,7 +2089,7 @@ async fn local_app_actions_require_the_computer_owner_at_approval_and_dispatch()
     );
     let mut user = account(false);
     user.id = owner;
-    super::super::approvals::approval_decide(
+    crate::bot::commands::approvals::approval_decide(
         &space.context(),
         &user,
         Id::new(),
@@ -2097,7 +2101,7 @@ async fn local_app_actions_require_the_computer_owner_at_approval_and_dispatch()
     .await
     .unwrap();
     {
-        let state = space.state.read().unwrap();
+        let state = space.plane.state.read().unwrap();
         let rules = state.rules_of(bot);
         assert_eq!(rules.len(), neha_loop::tools::APP_NAMES.len());
         assert!(
@@ -2111,7 +2115,7 @@ async fn local_app_actions_require_the_computer_owner_at_approval_and_dispatch()
         assert!(!state.first_use_allowed(bot, owner, runtime.computer));
         assert!(!state.screen_run_allowed(run));
         assert!(
-            crate::approvals::screen_answer_rules(&state, bot, owner, Some(Id::new()))
+            crate::bot::approval::screen_answer_rules(&state, bot, owner, Some(Id::new()))
                 .iter()
                 .all(|(_, tool)| tool.is_some())
         );
@@ -2154,10 +2158,10 @@ fn screenshot_waiting_state(image: Option<&str>) -> (State, crate::state::RunVie
 async fn a_replayed_screenshot_carries_the_picture_its_record_names() {
     let space = TestSpace::open().await;
     let bytes = test_jpeg();
-    let digest = space.blobs.put_slice(&bytes).await.unwrap();
+    let digest = space.plane.blobs.put_slice(&bytes).await.unwrap();
     let (state, run, approved_action) = screenshot_waiting_state(Some(&digest));
 
-    let pictures = super::super::recorded_pictures(&space.blobs, &run).await;
+    let pictures = super::super::recorded_pictures(&space.plane.blobs, &run).await;
     let (messages, _history_cursors, resume, _usage) = prepare_resume(
         &crate::state::SharedState::from_state(state),
         &run,
@@ -2194,10 +2198,10 @@ async fn a_replayed_picture_that_does_not_decode_is_not_forwarded() {
     // The bytes are stored under their own digest, so the recorded digest
     // matches: only the decode can tell they are no picture.
     let bytes = b"not a JPEG".to_vec();
-    let digest = space.blobs.put_slice(&bytes).await.unwrap();
+    let digest = space.plane.blobs.put_slice(&bytes).await.unwrap();
     let (state, run, _approved_action) = screenshot_waiting_state(Some(&digest));
 
-    let pictures = super::super::recorded_pictures(&space.blobs, &run).await;
+    let pictures = super::super::recorded_pictures(&space.plane.blobs, &run).await;
     assert!(
         pictures.is_empty(),
         "bytes that do not decode are no picture"
@@ -2226,13 +2230,14 @@ async fn a_replayed_picture_that_does_not_match_its_digest_is_not_forwarded() {
     let recorded = test_jpeg();
     let digest = crate::blobs::digest(&recorded);
     space
+        .plane
         .blobs
         .put_unchecked(&digest, &test_jpeg_other())
         .await
         .unwrap();
     let (state, run, _approved_action) = screenshot_waiting_state(Some(&digest));
 
-    let pictures = super::super::recorded_pictures(&space.blobs, &run).await;
+    let pictures = super::super::recorded_pictures(&space.plane.blobs, &run).await;
     assert!(
         pictures.is_empty(),
         "bytes that do not hash to the recorded digest are no picture"
@@ -3557,7 +3562,7 @@ async fn a_finished_actions_picture_is_stored_and_named_by_its_digest() {
     let chat = Id::new();
     let run = Id::new();
     {
-        let mut state = space.state.write().unwrap();
+        let mut state = space.plane.state.write().unwrap();
         let recorded = [
             (
                 EventKind::ComputerCreated,
@@ -3621,18 +3626,8 @@ async fn a_finished_actions_picture_is_stored_and_named_by_its_digest() {
         }
     }
     let log = super::super::RunLog {
-        deps: None,
-        plane: None,
-        store: &space.store,
-        state: &space.state,
-        events: &space.events,
-        fanout: &space.fanout,
-        runs: &space.runs,
-        links: &space.links,
-        blobs: &space.blobs,
-        locks: &space.locks,
-        expiry: space.expiry.clone(),
-        standing: &space.standing,
+        plane: &space.plane,
+        deps: space.deps(),
         bot,
         acting: owner,
         run,
@@ -3653,7 +3648,7 @@ async fn a_finished_actions_picture_is_stored_and_named_by_its_digest() {
             acting: owner,
             skills: String::new(),
             prerequisite_previews: HashMap::new(),
-            runtime: space.runtime.clone(),
+            runtime: space.plane.runtime.clone(),
         },
         history_cursors: Vec::new(),
     };
@@ -3722,8 +3717,8 @@ async fn a_finished_actions_picture_is_stored_and_named_by_its_digest() {
 
     // The bytes are in the Blob store under the digest the record names.
     let digest = crate::blobs::digest(&picture.bytes);
-    assert_eq!(space.blobs.get(&digest).await.unwrap(), picture.bytes);
-    let state = space.state.read().unwrap();
+    assert_eq!(space.plane.blobs.get(&digest).await.unwrap(), picture.bytes);
+    let state = space.plane.state.read().unwrap();
     let view = state.runs.get(&run).unwrap();
     assert_eq!(view.actions[0].image.as_deref(), Some(digest.as_str()));
 }
@@ -3752,7 +3747,7 @@ async fn a_subagent_spawn_records_one_child_run_and_replays_once() {
     let output = recorder.subagent(1, &call, &request).await.unwrap();
     assert!(output.text.contains("\"status\":\"queued\""));
 
-    let state = space.state.read().unwrap();
+    let state = space.plane.state.read().unwrap();
     let children: Vec<_> = state
         .runs
         .values()
@@ -3770,13 +3765,13 @@ async fn a_subagent_spawn_records_one_child_run_and_replays_once() {
 async fn a_subagent_history_is_its_delegated_input_only() {
     let (space, owner, bot, chat, _run) = vault_recorder_space().await;
     let mut request = {
-        let state = space.state.read().unwrap();
+        let state = space.plane.state.read().unwrap();
         pending(&state, bot, chat, owner)
     };
     request.subagent = Some(Id::new());
     request.input = Some("Find X".into());
 
-    let history = crate::runs::build_history(&space.state, &request).unwrap();
+    let history = crate::bot::run::build_history(&space.plane.state, &request).unwrap();
     assert_eq!(history.len(), 1, "a Subagent reads no Chat history");
     assert_eq!(history[0].content.as_deref(), Some("Find X"));
 }
@@ -3795,7 +3790,7 @@ async fn prompt_and_recovery_read_the_same_history_snapshot() {
         .await;
     let (owner, bot, chat, run) = (fixture.user, fixture.bot, fixture.chat, fixture.run);
     let parent_message = {
-        let state = space.state.read().unwrap();
+        let state = space.plane.state.read().unwrap();
         let view = state.runs[&run].clone();
         view.message
     };
@@ -3923,6 +3918,7 @@ async fn prompt_and_recovery_read_the_same_history_snapshot() {
         )
         .await;
     let parent_message_seq = space
+        .plane
         .store
         .reader()
         .message_by_id(parent_message)
@@ -3952,7 +3948,7 @@ async fn prompt_and_recovery_read_the_same_history_snapshot() {
         }
     }
     let hook = Hook {
-        store: std::sync::Arc::clone(&space.store),
+        store: std::sync::Arc::clone(&space.plane.store),
         drafts: vec![
             EventDraft::new(
                 EventKind::RunStarted,
@@ -4005,11 +4001,12 @@ async fn prompt_and_recovery_read_the_same_history_snapshot() {
     };
     set_history_snapshot_hook_for_test(run, std::sync::Arc::new(hook));
     let request = {
-        let shared = space.store.shared_state();
+        let shared = space.plane.store.shared_state();
         let state = shared.read().unwrap();
         crate::store::read::HistoryRequest::for_run(state.runs.get(&run).unwrap(), &state)
     };
     let snapshot = space
+        .plane
         .store
         .record()
         .reader()
@@ -4018,11 +4015,12 @@ async fn prompt_and_recovery_read_the_same_history_snapshot() {
     clear_history_snapshot_hook_for_test(run);
     let snapshot = snapshot.unwrap();
     {
-        let state_guard = space.state.read().unwrap();
+        let state_guard = space.plane.state.read().unwrap();
         let mut request = pending(&state_guard, bot, chat, owner);
         request.run = run;
         request.message = parent_message;
-        let history = crate::runs::build_history_from_snapshot(&snapshot, &state_guard, &request);
+        let history =
+            crate::bot::run::build_history_from_snapshot(&snapshot, &state_guard, &request);
         assert!(
             history
                 .iter()
@@ -4046,13 +4044,13 @@ async fn prompt_and_recovery_read_the_same_history_snapshot() {
         assert!(snapshot.run(delivery_child).is_some());
 
         let current = state_guard.runs[&run].clone();
-        let input = crate::runs::RecoveryInput {
+        let input = crate::bot::run::RecoveryInput {
             history: history.clone(),
             history_cursors: Vec::new(),
             snapshot,
             mcp: &McpCatalog::default(),
         };
-        let (messages, _history_cursors, resume, _usage) = crate::runs::plan_resume(
+        let (messages, _history_cursors, resume, _usage) = crate::bot::run::plan_resume(
             &state_guard,
             &current,
             input,
@@ -4091,9 +4089,10 @@ async fn prompt_and_recovery_read_the_same_history_snapshot() {
                 .is_none_or(|content| !content.contains("new result"))
         }));
     }
-    let (fresh, _state_guard) = crate::runs::load_history_snapshot(&space.store, &space.state, run)
-        .await
-        .unwrap();
+    let (fresh, _state_guard) =
+        crate::bot::run::load_history_snapshot(&space.plane.store, &space.plane.state, run)
+            .await
+            .unwrap();
     assert_eq!(fresh.compactions.len(), 1);
     assert_eq!(
         fresh
@@ -4110,7 +4109,7 @@ async fn a_subagent_prompt_reports_to_its_parent_not_the_user() {
     let (space, owner, bot, chat, run) = vault_recorder_space().await;
     let subagent = Id::new();
     let mut request = {
-        let mut state = space.state.write().unwrap();
+        let mut state = space.plane.state.write().unwrap();
         state.runs.get_mut(&run).unwrap().subagent = Some(subagent);
         pending(&state, bot, chat, owner)
     };
@@ -4118,7 +4117,7 @@ async fn a_subagent_prompt_reports_to_its_parent_not_the_user() {
     request.subagent = Some(subagent);
     request.input = Some("Find X".into());
 
-    let prompt = crate::runs::system_prompt(&space.state, &request);
+    let prompt = crate::bot::run::system_prompt(&space.plane.state, &request);
     assert!(prompt.contains("Subagent"));
     assert!(prompt.contains("parent Bot"));
     assert!(!prompt.contains("answer the User's Message"));
@@ -4129,7 +4128,7 @@ async fn a_subagent_prompt_reports_to_its_parent_not_the_user() {
 async fn a_failed_subagent_does_not_write_to_the_chat() {
     let (space, owner, bot, chat, run) = vault_recorder_space().await;
     let parent_message = {
-        let state = space.state.read().unwrap();
+        let state = space.plane.state.read().unwrap();
         state.runs[&run].message
     };
     let child = Id::new();
@@ -4162,23 +4161,24 @@ async fn a_failed_subagent_does_not_write_to_the_chat() {
         )
         .await;
     let child_view = {
-        let state = space.state.read().unwrap();
+        let state = space.plane.state.read().unwrap();
         state.runs[&child].clone()
     };
 
-    crate::runs::fail_queued_run(
-        &space.store,
-        &space.state,
-        &space.events,
-        &space.fanout,
+    crate::bot::run::fail_queued_run(
+        &space.plane.store,
+        &space.plane.state,
+        &space.plane.events,
+        &space.plane.fanout,
         &child_view,
         "the Machine is offline",
-        &space.runs,
+        &space.plane.runs,
     )
     .await
     .unwrap();
 
     let child_run = space
+        .plane
         .store
         .reader()
         .run_by_id(child)
@@ -4187,6 +4187,7 @@ async fn a_failed_subagent_does_not_write_to_the_chat() {
         .unwrap();
     assert_eq!(child_run.status, RunStatus::Failed);
     let chat_messages = space
+        .plane
         .store
         .reader()
         .messages_after(chat, None, neha::seq::Seq::ZERO, None)
@@ -4225,7 +4226,7 @@ async fn a_spawn_over_the_concurrency_limit_still_records_a_queued_subagent() {
             output.text
         );
     }
-    let state = space.state.read().unwrap();
+    let state = space.plane.state.read().unwrap();
     assert_eq!(
         state
             .runs
@@ -4262,7 +4263,7 @@ async fn a_subagent_send_queues_a_turn_and_rebuilds_the_private_history() {
         .await
         .unwrap();
     let (subagent, first) = {
-        let state = space.state.read().unwrap();
+        let state = space.plane.state.read().unwrap();
         let first = state
             .runs
             .values()
@@ -4303,7 +4304,7 @@ async fn a_subagent_send_queues_a_turn_and_rebuilds_the_private_history() {
         .unwrap();
 
     let second = {
-        let mut state = space.state.write().unwrap();
+        let mut state = space.plane.state.write().unwrap();
         let runs: Vec<_> = state
             .runs
             .values()
@@ -4321,31 +4322,31 @@ async fn a_subagent_send_queues_a_turn_and_rebuilds_the_private_history() {
     };
 
     let mut request = {
-        let state = space.state.read().unwrap();
+        let state = space.plane.state.read().unwrap();
         pending(&state, bot, chat, owner)
     };
     request.run = second;
     request.subagent = Some(subagent);
     request.input = Some("Now explain it.".into());
-    let history = crate::runs::build_history(&space.state, &request).unwrap();
+    let history = crate::bot::run::build_history(&space.plane.state, &request).unwrap();
     let contents: Vec<_> = history
         .iter()
         .map(|message| message.content.as_deref().unwrap_or_default())
         .collect();
     assert_eq!(contents, ["Find X", "X is 42.", "Now explain it."]);
     struct NoMcp;
-    impl crate::runs::RecordedToolNames for NoMcp {
+    impl crate::bot::run::RecordedToolNames for NoMcp {
         fn model_name(&self, _: Id, _: &str) -> Option<&str> {
             None
         }
     }
     let view = {
-        let state = space.state.read().unwrap();
+        let state = space.plane.state.read().unwrap();
         state.runs[&second].clone()
     };
     let recovered = {
-        let state = space.state.read().unwrap();
-        crate::commands::runs::recovery::recovery_input(&state, &view, &NoMcp)
+        let state = space.plane.state.read().unwrap();
+        crate::bot::commands::runs::recovery::recovery_input(&state, &view, &NoMcp)
     };
     let recovered: Vec<_> = recovered
         .history
@@ -4384,7 +4385,7 @@ async fn a_stop_with_an_unknown_subagent_is_a_tool_refusal() {
         .unwrap();
     assert!(output.text.contains("No such Subagent"), "{}", output.text);
     assert_eq!(
-        space.state.read().unwrap().runs[&parent].status,
+        space.plane.state.read().unwrap().runs[&parent].status,
         RunStatus::Running,
         "an unknown Subagent does not end the parent Run"
     );
@@ -4415,7 +4416,7 @@ async fn stopping_a_subagent_ends_every_active_and_queued_turn() {
         .await
         .unwrap();
     let (subagent, first) = {
-        let state = space.state.read().unwrap();
+        let state = space.plane.state.read().unwrap();
         let first = state
             .runs
             .values()
@@ -4442,7 +4443,7 @@ async fn stopping_a_subagent_ends_every_active_and_queued_turn() {
         .await
         .unwrap();
     let (stopped, second) = {
-        let state = space.state.read().unwrap();
+        let state = space.plane.state.read().unwrap();
         let second = state
             .runs
             .values()
@@ -4457,7 +4458,7 @@ async fn stopping_a_subagent_ends_every_active_and_queued_turn() {
             .cloned()
             .collect::<Vec<_>>();
         (
-            crate::commands::subagents::stop_drafts(&state, subagent, bot, chat, owner, &runs)
+            crate::bot::commands::subagents::stop_drafts(&state, subagent, bot, chat, owner, &runs)
                 .unwrap(),
             second,
         )
@@ -4497,7 +4498,7 @@ async fn subagent_list_show_and_tool_prefer_waiting_over_queued_continuation() {
         .await
         .unwrap();
     let (subagent, first) = {
-        let state = space.state.read().unwrap();
+        let state = space.plane.state.read().unwrap();
         let first = state
             .runs
             .values()
@@ -4525,8 +4526,8 @@ async fn subagent_list_show_and_tool_prefer_waiting_over_queued_continuation() {
         .unwrap();
     // Move the first turn to Waiting with recorded step and plan progress while
     // the continuation remains Queued.
-    let computer = space.state.read().unwrap().bots[&bot].computer;
-    let anchor = space.state.read().unwrap().runs[&first].message;
+    let computer = space.plane.state.read().unwrap().bots[&bot].computer;
+    let anchor = space.plane.state.read().unwrap().runs[&first].message;
     let waiting_events = vec![
         EventDraft::new(
             EventKind::RunStarted,
@@ -4612,7 +4613,7 @@ async fn subagent_list_show_and_tool_prefer_waiting_over_queued_continuation() {
         .acting(owner),
     ];
     append(
-        &space.store,
+        &space.plane.store,
         Id::new(),
         format!("wait:{first}"),
         waiting_events,
@@ -4655,13 +4656,13 @@ async fn subagent_list_show_and_tool_prefer_waiting_over_queued_continuation() {
         role: neha::role::Role::Owner,
     };
     let context = space.context();
-    let listed = crate::commands::subagents::list(&context, &account, chat)
+    let listed = crate::bot::commands::subagents::list(&context, &account, chat)
         .await
         .unwrap();
     assert_eq!(listed.result["subagents"][0]["status"], json!("waiting"));
     assert_eq!(listed.result["subagents"][0]["runs"], json!(2));
     assert_eq!(listed.result["subagents"][0]["can_stop"], json!(true));
-    let shown = crate::commands::subagents::show(&context, &account, subagent)
+    let shown = crate::bot::commands::subagents::show(&context, &account, subagent)
         .await
         .unwrap();
     assert_eq!(shown.result["run"], json!(first));
@@ -4680,7 +4681,7 @@ async fn group_approval_cards_include_thread_for_acting_user_subagent_card() {
     let subagent = Id::new();
     let approval = Id::new();
     let action = Id::new();
-    let computer = space.state.read().unwrap().bots[&bot].computer;
+    let computer = space.plane.state.read().unwrap().bots[&bot].computer;
 
     let drafts = vec![
         EventDraft::new(
@@ -4776,7 +4777,7 @@ async fn group_approval_cards_include_thread_for_acting_user_subagent_card() {
         .acting(owner),
     ];
     append(
-        &space.store,
+        &space.plane.store,
         Id::new(),
         format!("group-approval-thread:{group}"),
         drafts,
@@ -4786,8 +4787,8 @@ async fn group_approval_cards_include_thread_for_acting_user_subagent_card() {
     .await
     .unwrap();
 
-    let state = space.state.read().unwrap();
-    let cards = crate::commands::approvals::approval_cards_in(&state, group, owner).unwrap();
+    let state = space.plane.state.read().unwrap();
+    let cards = crate::bot::commands::approvals::approval_cards_in(&state, group, owner).unwrap();
     assert_eq!(cards.len(), 1);
     assert_eq!(cards[0]["run"], json!(child));
     assert_eq!(cards[0]["thread"], json!(root));
@@ -4818,7 +4819,7 @@ async fn a_failed_subagent_delivery_names_the_id_and_reason() {
         .await
         .unwrap();
     let child = {
-        let mut state = space.state.write().unwrap();
+        let mut state = space.plane.state.write().unwrap();
         let id = state
             .runs
             .values()
@@ -4830,7 +4831,7 @@ async fn a_failed_subagent_delivery_names_the_id_and_reason() {
         run.error = Some("the Machine is offline".into());
         run.clone()
     };
-    let text = crate::runs::delivery_text(&child);
+    let text = crate::bot::run::delivery_text(&child);
     assert!(text.contains(&child.subagent.unwrap().to_string()));
     assert!(text.contains("the Machine is offline"));
 }
@@ -4933,6 +4934,7 @@ async fn recorder_deliveries_match_the_hot_pending_subagents() {
     let read = recorder.deliveries().await.unwrap();
     let mut replayed = State::default();
     for event in space
+        .plane
         .store
         .events_from(neha::seq::Seq::ZERO, 1000)
         .await
@@ -5057,6 +5059,7 @@ async fn a_delivery_follows_the_anchor_message_thread_recorded_after_its_run() {
         .await;
     assert_eq!(
         space
+            .plane
             .store
             .reader()
             .run_by_id(child)
@@ -5087,6 +5090,7 @@ async fn a_delivery_follows_the_anchor_message_thread_recorded_after_its_run() {
         .await;
 
     let candidates = space
+        .plane
         .store
         .reader()
         .pending_deliveries(crate::store::read::PendingDeliveryQuery {
@@ -5104,6 +5108,7 @@ async fn a_delivery_follows_the_anchor_message_thread_recorded_after_its_run() {
     );
     assert_eq!(
         space
+            .plane
             .store
             .reader()
             .message_by_id(anchor)
@@ -5114,8 +5119,8 @@ async fn a_delivery_follows_the_anchor_message_thread_recorded_after_its_run() {
         Some(root),
         "the anchor Message joined its Thread after the Run was queued"
     );
-    let state = space.state.read().unwrap();
-    let deliveries = crate::runs::deliveries_in_thread(&state, parent, candidates);
+    let state = space.plane.state.read().unwrap();
+    let deliveries = crate::bot::run::deliveries_in_thread(&state, parent, candidates);
     assert_eq!(
         deliveries.iter().map(|run| run.id).collect::<Vec<_>>(),
         [child],
@@ -5380,7 +5385,7 @@ async fn queue_budget_and_task_reads_match_hot_state_parity() {
         )
         .await;
 
-    let reader = space.store.reader();
+    let reader = space.plane.store.reader();
     let main_lane = reader
         .lane_runs(crate::store::read::LaneRunQuery {
             bot,
@@ -5396,7 +5401,15 @@ async fn queue_budget_and_task_reads_match_hot_state_parity() {
         .await
         .unwrap();
     let active_subs = reader.active_subagent_runs(bot).await.unwrap();
-    let queued_2_seq = space.state.read().unwrap().runs.get(&queued_2).unwrap().seq;
+    let queued_2_seq = space
+        .plane
+        .state
+        .read()
+        .unwrap()
+        .runs
+        .get(&queued_2)
+        .unwrap()
+        .seq;
     let sql_place = reader
         .queue_place(crate::store::read::QueuePlaceQuery {
             bot,
@@ -5415,6 +5428,7 @@ async fn queue_budget_and_task_reads_match_hot_state_parity() {
         .await
         .unwrap();
     let parent_view = space
+        .plane
         .state
         .read()
         .unwrap()
@@ -5423,16 +5437,16 @@ async fn queue_budget_and_task_reads_match_hot_state_parity() {
         .unwrap()
         .clone();
     let sql_transition = crate::commands::task_transition_for_run(
-        &space.store,
-        &space.state,
+        &space.plane.store,
+        &space.plane.state,
         &parent_view,
         neha::record::TaskState::Blocked,
     )
     .await
     .unwrap();
     let sql_ready = crate::commands::task_transition_for_run(
-        &space.store,
-        &space.state,
+        &space.plane.store,
+        &space.plane.state,
         &parent_view,
         neha::record::TaskState::Ready,
     )
@@ -5441,7 +5455,7 @@ async fn queue_budget_and_task_reads_match_hot_state_parity() {
 
     // Verify exact parity against Hot State scans.
     let hot_task = {
-        let state = space.state.read().unwrap();
+        let state = space.plane.state.read().unwrap();
         let hot_main_queued = state
             .runs
             .values()
@@ -5499,6 +5513,7 @@ async fn queue_budget_and_task_reads_match_hot_state_parity() {
 
     let mut replayed = State::default();
     for event in space
+        .plane
         .store
         .events_from(neha::seq::Seq::ZERO, 1000)
         .await
@@ -5609,7 +5624,7 @@ async fn recorder_steers_point_reads_projected_message_and_file_after_hot_evicti
     // Hot Messages and Files are already evicted on commit; verify they are
     // absent from Hot and point-read projection still produces the identical Steer.
     {
-        let state = space.state.read().unwrap();
+        let state = space.plane.state.read().unwrap();
         assert!(state.messages.is_empty());
         assert!(state.files.is_empty());
     }
@@ -5644,7 +5659,7 @@ async fn stopping_a_waiting_subagent_releases_its_first_use_claim() {
         .await
         .unwrap();
     let (subagent, child) = {
-        let mut state = space.state.write().unwrap();
+        let mut state = space.plane.state.write().unwrap();
         let child = state
             .runs
             .values()
@@ -5655,11 +5670,11 @@ async fn stopping_a_waiting_subagent_releases_its_first_use_claim() {
         (state.runs[&child].subagent.unwrap(), child)
     };
     let key = (bot, owner, chat);
-    space.runs.claim_first_use(key, child).await.keep();
+    space.plane.runs.claim_first_use(key, child).await.keep();
     assert!(
         tokio::time::timeout(
             std::time::Duration::from_millis(50),
-            space.runs.claim_first_use(key, Id::new()),
+            space.plane.runs.claim_first_use(key, Id::new()),
         )
         .await
         .is_err(),
@@ -5677,7 +5692,7 @@ async fn stopping_a_waiting_subagent_releases_its_first_use_claim() {
         .unwrap();
     let claimed = tokio::time::timeout(
         std::time::Duration::from_millis(200),
-        space.runs.claim_first_use(key, Id::new()),
+        space.plane.runs.claim_first_use(key, Id::new()),
     )
     .await;
     assert!(
@@ -5719,7 +5734,7 @@ mod read_details {
             run.chat = chat;
             run.acting = owner.id;
             {
-                let mut state = space.state.write().unwrap();
+                let mut state = space.plane.state.write().unwrap();
                 state.users.insert(
                     owner.id,
                     UserView {
@@ -5763,7 +5778,7 @@ mod read_details {
 
         fn outsider(&self) -> Account {
             let outsider = account(false);
-            self.space.state.write().unwrap().users.insert(
+            self.space.plane.state.write().unwrap().users.insert(
                 outsider.id,
                 UserView {
                     id: outsider.id,
@@ -5808,6 +5823,7 @@ mod read_details {
 
         fn replace_run(&self, run: &RunView) {
             self.space
+                .plane
                 .state
                 .write()
                 .unwrap()
@@ -5820,7 +5836,7 @@ mod read_details {
         }
 
         async fn record_run_at(&self, run: &RunView, started: bool, at: Option<Timestamp>) {
-            self.space.state.write().unwrap().runs.remove(&run.id);
+            self.space.plane.state.write().unwrap().runs.remove(&run.id);
             let mut drafts = vec![
                 EventDraft::new(
                     EventKind::RunQueued,
@@ -5876,7 +5892,7 @@ mod read_details {
             if let Some(at) = at {
                 request = request.with_at(at);
             }
-            self.space.store.append(request).await.unwrap();
+            self.space.plane.store.append(request).await.unwrap();
         }
 
         async fn record_reasoning(
@@ -5892,6 +5908,7 @@ mod read_details {
                 redacted,
             });
             self.space
+                .plane
                 .store
                 .append(
                     AppendRequest::new(
@@ -6004,7 +6021,7 @@ mod read_details {
         );
 
         let group = Id::new();
-        details.space.state.write().unwrap().groups.insert(
+        details.space.plane.state.write().unwrap().groups.insert(
             group,
             GroupView {
                 id: group,
@@ -6302,7 +6319,14 @@ mod read_details {
                 .push(action(step, "shell", json!({"command": "true"}), "ok"));
         }
         details.replace_run(&run);
-        details.space.state.write().unwrap().runs.remove(&run.id);
+        details
+            .space
+            .plane
+            .state
+            .write()
+            .unwrap()
+            .runs
+            .remove(&run.id);
         let mut drafts = vec![
             EventDraft::new(
                 EventKind::RunQueued,
@@ -6418,6 +6442,7 @@ mod read_details {
         run.actions.push(remote);
         details
             .space
+            .plane
             .state
             .write()
             .unwrap()
@@ -6626,7 +6651,7 @@ mod read_details {
             .push(action(1, "shell", json!({"command": "true"}), "ok"));
         details.replace_run(&run);
         {
-            let mut state = details.space.state.write().unwrap();
+            let mut state = details.space.plane.state.write().unwrap();
             state.groups.insert(
                 group,
                 GroupView {
@@ -6698,6 +6723,7 @@ mod read_details {
         let details = Details::open().await;
         details
             .space
+            .plane
             .state
             .write()
             .unwrap()
@@ -6906,6 +6932,7 @@ mod read_details {
         let details = Details::open().await;
         details
             .space
+            .plane
             .state
             .write()
             .unwrap()
@@ -7255,12 +7282,12 @@ async fn fail_run_locked_transitions_bound_board_task_to_failed() {
                 json!({}),
             )
             .await;
-        let run_view = space.state.read().unwrap().runs[&run_id].clone();
+        let run_view = space.plane.state.read().unwrap().runs[&run_id].clone();
 
-        let _gate = space.runs.gate(bot).await;
-        let events = crate::runs::fail_run_locked(
-            &space.store,
-            &space.state,
+        let _gate = space.plane.runs.gate(bot).await;
+        let events = crate::bot::run::fail_run_locked(
+            &space.plane.store,
+            &space.plane.state,
             &run_view,
             "I could not continue my run.",
             "the Run's pump stopped",
@@ -7286,7 +7313,7 @@ async fn fail_run_locked_transitions_bound_board_task_to_failed() {
         assert!(events[task_idx].data["run"].is_null());
 
         {
-            let state = space.state.read().unwrap();
+            let state = space.plane.state.read().unwrap();
             let task = &state.tasks[&task_id];
             assert_eq!(task.state, neha::record::TaskState::Failed);
             assert!(task.active_run.is_none());
@@ -7295,6 +7322,7 @@ async fn fail_run_locked_transitions_bound_board_task_to_failed() {
 
         assert_eq!(
             space
+                .plane
                 .store
                 .reader()
                 .active_task_for_run(run_id)
@@ -7478,7 +7506,7 @@ async fn non_owner_acting_user_cannot_accept_take_control_but_can_decline_not_no
     .expect("non-owner Acting User must not enter unclaimable taking_control");
     assert_eq!(accepted.code(), ErrorCode::Forbidden);
     assert_eq!(
-        space.state.read().unwrap().tasks[&task_id].state,
+        space.plane.state.read().unwrap().tasks[&task_id].state,
         neha::record::TaskState::Blocked
     );
 
@@ -7506,7 +7534,7 @@ async fn non_owner_acting_user_cannot_accept_take_control_but_can_decline_not_no
         "Not now emits TaskStateChanged(Claimed) atomically"
     );
     assert_eq!(
-        space.state.read().unwrap().tasks[&task_id].state,
+        space.plane.state.read().unwrap().tasks[&task_id].state,
         neha::record::TaskState::Claimed
     );
 }

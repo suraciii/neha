@@ -11,6 +11,7 @@ import { type MessageKey, t } from "@/shared/i18n";
 import { tokenCount } from "@/shared/lib/format";
 import {
   formatComputeDuration,
+  formatCostCoverage,
   formatMicroUsd,
   microUsdToInput,
   parseUsdInputToMicroUsd,
@@ -357,7 +358,11 @@ export default function SpaceUsageSection(props: {
               <div class="usage-kpi">
                 <span class="usage-kpi__label">{t("settings.usage.kpi.cost")}</span>
                 <span class="usage-kpi__value">
-                  {formatMicroUsd(summary().total_cost_micro_usd)}
+                  {formatCostCoverage(
+                    summary().total_cost_micro_usd,
+                    summary().unpriced_calls,
+                    summary().call_count,
+                  )}
                 </span>
                 <Show
                   when={hasCompute()}
@@ -517,18 +522,26 @@ export default function SpaceUsageSection(props: {
                           fallback={
                             <>
                               <td class="usage-num">
-                                {formatMicroUsd(
-                                  Math.max(
-                                    0,
-                                    row.period_spent_micro_usd - (row.compute_cost_micro_usd ?? 0),
-                                  ),
+                                {formatCostCoverage(
+                                  row.period_spent_micro_usd,
+                                  row.unpriced_calls,
+                                  row.calls,
                                 )}
                               </td>
                               <td class="usage-num">{formatMicroUsd(row.month_spent_micro_usd)}</td>
                             </>
                           }
                         >
-                          <td class="usage-num">{formatMicroUsd(row.period_spent_micro_usd)}</td>
+                          <td class="usage-num">
+                            {formatCostCoverage(
+                              Math.max(
+                                0,
+                                row.period_spent_micro_usd - (row.compute_cost_micro_usd ?? 0),
+                              ),
+                              row.unpriced_calls,
+                              row.calls,
+                            )}
+                          </td>
                           <td class="usage-num">
                             {formatMicroUsd(row.compute_cost_micro_usd ?? 0)}
                             <Show when={(row.compute_seconds ?? 0) > 0}>

@@ -1015,6 +1015,12 @@ describe("App computer management", () => {
     await waitFor(() =>
       expect(element(view, ".terminal-approval__code").textContent).toBe("WXYZ-9876"),
     );
+    // The whole route owns its entry head and ground; the page body centres
+    // the one column inside it.
+    expect(view.container.querySelector(".terminal-approval--standalone")).toBeTruthy();
+    expect(view.container.querySelector(".terminal-approval__head .brand")).toBeTruthy();
+    expect(view.container.querySelector(".terminal-approval__body")).toBeTruthy();
+    expect(view.container.querySelectorAll("main.terminal-approval")).toHaveLength(1);
     expect(location.pathname).toBe("/device");
     expect(view.container.querySelector("form.composer")).toBeNull();
   });

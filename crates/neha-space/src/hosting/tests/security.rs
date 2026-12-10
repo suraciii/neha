@@ -1129,9 +1129,11 @@ async fn a_device_code_approval_creates_a_bearer_authenticated_host_session() {
     let code = started["code"].as_str().expect("the code").to_owned();
     assert_eq!(started["expires_in"], json!(900));
     assert_eq!(started["interval"], json!(2));
+    let display = crate::identity::display_code(&code);
+    assert_eq!(display, format!("{}-{}", &code[..4], &code[4..]));
     assert_eq!(
         started["verification_url"],
-        json!(format!("{}/device?code={code}", fixture.origin))
+        json!(format!("{}/device?code={display}", fixture.origin))
     );
     let pending = fixture
         .post(
@@ -1421,7 +1423,7 @@ async fn password_change_keeps_the_caller_and_revokes_other_root_and_space_sessi
     assert_eq!(
         wrong.json::<Value>().await.unwrap(),
         json!({
-            "code": "invalid_argument",
+            "code": "invalid_current_password",
             "message": "the current password is not correct",
         })
     );
@@ -1799,4 +1801,78 @@ async fn sqlite_discovery_failure_returns_503_without_changing_the_password() {
         old_hash
     );
     assert!(fixture.hosting.control_retries.lock().await.is_empty());
+}
+
+#[tokio::test]
+async fn credential_fields_report_their_own_error_codes() {
+    let local = LocalFixture::start().await;
+    let short = local
+        .post(
+            "/api/host/setup",
+            None,
+            json!({
+                "token": "b".repeat(43),
+                "username": "ada",
+                "password": "short",
+            }),
+        )
+        .await;
+    assert_eq!(short.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        short.json::<Value>().await.unwrap()["code"],
+        json!("password_too_short")
+    );
+
+    let bad_username = local
+        .post(
+            "/api/host/setup",
+            None,
+            json!({
+                "token": "b".repeat(43),
+                "username": " ada ",
+                "password": "correct horse battery",
+            }),
+        )
+        .await;
+    assert_eq!(bad_username.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        bad_username.json::<Value>().await.unwrap()["code"],
+        json!("invalid_username")
+    );
+
+    let bad_name = local
+        .post(
+            "/api/host/setup",
+            None,
+            json!({
+                "token": "b".repeat(43),
+                "username": "ada",
+                "display_name": "x".repeat(65),
+                "password": "correct horse battery",
+            }),
+        )
+        .await;
+    assert_eq!(bad_name.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        bad_name.json::<Value>().await.unwrap()["code"],
+        json!("invalid_display_name")
+    );
+
+    // A refused field never spends the one-use setup token.
+    local.set_up().await;
+
+    let hosted = Fixture::start().await;
+    let bad_email = hosted
+        .post(
+            "/api/host/login",
+            DOMAIN,
+            None,
+            json!({"email": "not-an-email", "password": "correct horse battery"}),
+        )
+        .await;
+    assert_eq!(bad_email.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        bad_email.json::<Value>().await.unwrap()["code"],
+        json!("invalid_email")
+    );
 }

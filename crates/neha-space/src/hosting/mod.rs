@@ -14,6 +14,7 @@ mod directory;
 mod key;
 mod membership;
 mod providers;
+mod recovery;
 mod routes;
 mod runtime;
 mod security;
@@ -63,6 +64,9 @@ pub use providers::{
     AdminAddProviderRequest, AdminCatalogVendor, AdminModelDeclaration, AdminModelView,
     AdminProviderView, AdminUpdateModelRequest,
 };
+pub use recovery::{RecoveredAccount, RecoveryError, recover_authenticator, recover_password};
+#[cfg(feature = "postgres")]
+pub use recovery::{recover_authenticator_postgres, recover_password_postgres};
 pub use store::{
     DATABASE_FILE as HOST_DATABASE_FILE, DEFAULT_SPACE_INVITATION_MAX_USES, DeviceApproval,
     DeviceLoginPreview, DeviceLoginStart, DeviceLoginState, HostAccount, HostDeploymentConfig,
@@ -476,7 +480,7 @@ static UNFREEZE_DONE: std::sync::Mutex<Option<HashMap<Id, Arc<tokio::sync::Notif
 struct SpaceRuntime {
     server: Arc<SpaceServer>,
     router: Router,
-    tasks: Vec<JoinHandle<()>>,
+    tasks: crate::space_tasks::SpaceTasks,
 }
 
 impl SpaceRuntime {
@@ -488,9 +492,7 @@ impl SpaceRuntime {
 impl Drop for SpaceRuntime {
     fn drop(&mut self) {
         self.server.close();
-        for task in &self.tasks {
-            task.abort();
-        }
+        self.tasks.abort_all();
     }
 }
 
@@ -2517,9 +2519,7 @@ impl Hosting {
     ) -> Result<String, HostingError> {
         let local_name = match local_name.map(str::trim) {
             Some(name) if name.is_empty() || name.chars().count() > MAX_DISPLAY_NAME_CHARS => {
-                return Err(HostingError::Message(
-                    "a display name is 1 to 64 characters".to_owned(),
-                ));
+                return Err(HostingError::Host(HostError::InvalidDisplayName));
             }
             name => name,
         };
@@ -2621,15 +2621,11 @@ impl Hosting {
             Some(username)
         };
         if password.len() < crate::identity::MIN_PASSWORD_BYTES {
-            return Err(HostingError::Message(
-                "a password is at least 8 characters".to_owned(),
-            ));
+            return Err(HostingError::PasswordTooShort);
         }
         let local_name = match local_name.map(str::trim) {
             Some(name) if name.is_empty() || name.chars().count() > MAX_DISPLAY_NAME_CHARS => {
-                return Err(HostingError::Message(
-                    "a display name is 1 to 64 characters".to_owned(),
-                ));
+                return Err(HostingError::Host(HostError::InvalidDisplayName));
             }
             name => name,
         };
@@ -2811,14 +2807,13 @@ impl Hosting {
         request: Request<Body>,
     ) -> Response {
         let path = request.uri().path();
-        if hosting.single_origin()
-            && (path == "/internal" || path.starts_with("/internal/"))
-            && !hosting.proxy.deployment().is_cluster()
-        {
-            return StatusCode::NOT_FOUND.into_response();
-        }
         if path == "/internal" || path.starts_with("/internal/") {
-            if hosting.role == Role::Host {
+            // The internal control surface exists only on Cluster Space Pods,
+            // behind the signed Gateway. A Local or Standalone deployment has
+            // no Gateway in front of it and applies its owner's control
+            // in-process, so the routes are absent rather than reachable by
+            // any loopback request.
+            if hosting.role == Role::Host || !hosting.proxy.deployment().is_cluster() {
                 return StatusCode::NOT_FOUND.into_response();
             }
             let allowed = hosting.proxy.internal_allowed(
@@ -2826,7 +2821,7 @@ impl Hosting {
                 request.method(),
                 request.uri(),
                 request.headers(),
-            ) || (!hosting.proxy.internal_auth_required() && peer.ip().is_loopback());
+            );
             if !allowed {
                 return StatusCode::FORBIDDEN.into_response();
             }
@@ -3252,9 +3247,7 @@ impl Hosting {
         password: &str,
     ) -> Result<(HostAccount, String), HostingError> {
         if password.len() < crate::identity::MIN_PASSWORD_BYTES {
-            return Err(HostingError::Message(
-                "a password is at least 8 characters".to_owned(),
-            ));
+            return Err(HostingError::PasswordTooShort);
         }
         let token_hash = store::hash_token(token);
         self.store.setup_ready(&token_hash).await?;
@@ -3266,16 +3259,14 @@ impl Hosting {
         let hash = crate::identity::hash_password(password)?;
         let quota = if self.single_origin() { 1 } else { 3 };
         let account = if self.policy.security.require_email {
-            let email = email.ok_or_else(|| {
-                HostError::Invalid("enter an email address, such as you@example.com".to_owned())
-            })?;
+            let email = email.ok_or_else(|| HostError::InvalidEmail)?;
             HostStore::validate_signup(email, display_name)?;
             self.store
                 .claim_operator(&token_hash, email, display_name, &hash, quota)
                 .await?
         } else {
             let username = username.ok_or_else(|| {
-                HostError::Invalid("a username is 1 to 64 printable characters".to_owned())
+                HostError::InvalidUsername("a username is 1 to 64 printable characters")
             })?;
             let display_name = if display_name.trim().is_empty() {
                 username
@@ -3723,9 +3714,7 @@ impl Hosting {
             return Err(HostingError::RegistrationClosed);
         }
         if password.len() < crate::identity::MIN_PASSWORD_BYTES {
-            return Err(HostingError::Message(
-                "a password is at least 8 characters".to_owned(),
-            ));
+            return Err(HostingError::PasswordTooShort);
         }
         let client = Self::normalize_login_client(client)?;
         let (email, username, resolved_name) = if self.policy.security.require_email {
@@ -3737,7 +3726,9 @@ impl Hosting {
             (Some(email), None, name)
         } else {
             let username = store::normalize_username(username.ok_or_else(|| {
-                HostingError::Message("a username is 1 to 64 printable characters".to_owned())
+                HostingError::Host(HostError::InvalidUsername(
+                    "a username is 1 to 64 printable characters",
+                ))
             })?)?;
             let name = match display_name.map(str::trim) {
                 Some(name) if !name.is_empty() => name.to_owned(),
@@ -4030,9 +4021,7 @@ impl Hosting {
         }
         HostStore::validate_signup(email, display_name)?;
         if password.len() < crate::identity::MIN_PASSWORD_BYTES {
-            return Err(HostingError::Message(
-                "a password is at least 8 characters".to_owned(),
-            ));
+            return Err(HostingError::PasswordTooShort);
         }
         let email = store::normalize_email(email)?;
         let require_code = self.verification_required();
@@ -4171,9 +4160,7 @@ impl Hosting {
         }
         let email = store::normalize_email(email)?;
         if new_password.len() < crate::identity::MIN_PASSWORD_BYTES {
-            return Err(HostingError::Message(
-                "a password is at least 8 characters".to_owned(),
-            ));
+            return Err(HostingError::PasswordTooShort);
         }
         let account = self
             .store
@@ -4463,17 +4450,13 @@ impl Hosting {
         new_password: &str,
     ) -> Result<(), HostingError> {
         if new_password.len() < crate::identity::MIN_PASSWORD_BYTES {
-            return Err(HostingError::Message(
-                "a password is at least 8 characters".to_owned(),
-            ));
+            return Err(HostingError::PasswordTooShort);
         }
         let old_hash = self
             .store
             .account_password_hash(account)
             .await?
-            .ok_or_else(|| {
-                HostingError::Message("the current password is not correct".to_owned())
-            })?;
+            .ok_or(HostingError::InvalidCurrentPassword)?;
         let expected_old_hash = old_hash.clone();
         let current_password = current_password.to_owned();
         let new_password = new_password.to_owned();
@@ -4493,9 +4476,7 @@ impl Hosting {
         .await
         .map_err(|_| HostingError::Message("password work was interrupted".to_owned()))??;
         let Some(new_hash) = new_hash else {
-            return Err(HostingError::Message(
-                "the current password is not correct".to_owned(),
-            ));
+            return Err(HostingError::InvalidCurrentPassword);
         };
         let space_ids = self.account_space_ids(account).await?;
         let revoked = self
@@ -5161,6 +5142,12 @@ pub enum HostingError {
     /// The Space Owner must open before the requested Member name can be applied.
     #[error("the Space Owner is not ready; retry joining with the same Space name")]
     MemberProvisionPending,
+    /// A new password is shorter than the Control Plane accepts.
+    #[error("a password is at least 8 characters")]
+    PasswordTooShort,
+    /// The current password offered for a credential change does not match.
+    #[error("the current password is not correct")]
+    InvalidCurrentPassword,
     /// The configuration or request is unusable.
     #[error("{0}")]
     Message(String),

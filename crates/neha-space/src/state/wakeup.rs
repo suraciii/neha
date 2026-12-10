@@ -19,7 +19,7 @@ use neha::id::Id;
 use neha::record::{Event, EventData, EventKind, StandingTrigger};
 use neha::time::Timestamp;
 
-use crate::standing;
+use crate::bot::automation as standing;
 use crate::state::waits::ExpirableWait;
 use crate::state::{StandingWorkView, State, StateCollections};
 

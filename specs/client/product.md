@@ -765,6 +765,8 @@ The step stream shows one-line reasoning previews and one merged row for each ex
 
 The reader shows a Run-level failure reason in place. It shows no raw event ledger, internal bookkeeping, or opaque Provider state.
 
+When the reason names the Model or Provider layer, the reader offers **Open Models settings** beside it. The same shortcut appears on a failed Activity card.
+
 ## Needs attention
 
 The client has no Needs attention view. A waiting Question, Approval, or Credential request shows on the Bot's roster row and in the Chat header; [Messaging](../messaging/product.md#waiting) owns what waits and when the wait ends.
@@ -809,6 +811,8 @@ A row states its label and its value, or the control that changes it; some rows 
 | Automations | The Bot's Automations the reader can read: name, `When to run`, next run time, state, recent 20 Firings with `started`, `skipped`, or `checked` outcomes, and the controls the reader MAY use |
 
 The Activity tab shows the signed-in User's Usage on this Bot in three groups. Each group shows the five [Usage](../../CONTEXT.md) counters and the recorded cost.
+
+Its recent-run rows show the start time, duration, tool-call count, and recorded cost. A cost that covers only unpriced calls shows Unknown; a partly unpriced cost shows the recorded amount with a plus suffix.
 
 | Group | Runs it covers |
 | --- | --- |
@@ -1040,7 +1044,9 @@ Sending a Message never stops a Run. The Sending subsection states that only Sto
 
 #### Approvals
 
-The Approvals subsection chooses how often the signed-in User's Bots ask before acting. Standard, the default, asks for the actions [Bot](../bot/product.md#asking-before-an-action) names. Minimal prompts skips routine cards but keeps deletion, permission changes, folder grants, and the User's Ask rules.
+The Approvals subsection chooses how often the signed-in User's Bots ask before acting. Standard, the default, asks for the actions [Bot](../bot/product.md#asking-before-an-action) names.
+
+Minimal prompts skips routine cards in an attended private Chat only. It keeps deletion, permission changes, folder grants, the User's Ask rules, and every boundary [Bot](../bot/product.md#asking-before-an-action) names. A Group or unattended Run keeps its first use and first MCP write, and a tainted Run keeps its durable writes.
 
 Auto review lets the Space's review Model judge a routine external write. The card names that Model's reason when it asks, and a Space with no review Model keeps Standard behavior.
 
@@ -1161,6 +1167,8 @@ Daily spend trends split Models and Computers, and the breakdowns cover Model, B
 
 The Computer breakdown gives each Computer's runtime, sessions, and cost, including the Default Computer and a deleted Computer under its saved name.
 
+A total that covers only unpriced calls shows Unknown instead of `$0.00`. A total that mixes priced and unpriced calls shows the recorded amount with a plus suffix and keeps the unpriced call count.
+
 When the combined remaining balance falls below 20 percent, the Chat header area displays one dismissible quiet banner.
 
 ### General
@@ -1179,6 +1187,10 @@ The Deployment credit card shows granted, spent, and remaining, with the spent a
 
 A Space Computers table lists each Hosted Computer with its name, Default mark, owner, runtime, and cost. It holds no Chat, File, or conversation content.
 
+The spend figure follows the same Unknown and plus-suffix rule as Personal Usage, and a Member row keeps its unpriced call count.
+
+The Space Owner sets the default monthly Member limit and overrides any User. An Admin overrides Members only. No Personal Provider usage or spend ever appears here.
+
 ### Models
 
 Models is one workbench for Space and Personal Providers. When the Space has more than one Member and Personal Providers are enabled, or when this User already holds a Personal Provider, a Space / My models switch separates the two lists. Without that switch the workbench shows the Space list alone.
@@ -1189,11 +1201,15 @@ The Models section opens with one **Space default Model** card: the value, its a
 
 A Space with no default says so and asks an Admin to choose one. Every Bot without a Model of its own uses this one.
 
-Below it, **Connected** lists each Space Provider as a card: a monogram, the Provider's name, its state, and how many Models it offers. A card opens in place into its Models.
+Below it, **Connected** lists each Space Provider as a card: a monogram, the Provider's name, its state, how many Models it offers, its endpoint, and its protocol. A card opens in place into its Models.
 
 Connecting a Provider when the Space already has a default Model never replaces that default. The Admin chooses a new default from the picker.
 
-Its quiet menu keeps Rename, Pause or Enable, Refresh Models, Replace key, and Remove. A paused Provider keeps its Models in Settings but runs nothing until it is enabled again.
+Its quiet menu keeps Test connection, Refresh Models, Edit provider, Pause or Enable, and Remove. A paused Provider keeps its Models in Settings but runs nothing until it is enabled again.
+
+Edit provider opens one form for the name, endpoint, protocol, metadata vendor, and an optional replacement key. A blank key keeps the saved one. Test connection reports whether the endpoint answered, its latency, and how many Models it listed.
+
+A refresh says whether it read the endpoint or local metadata. A Catalog or Named Provider notes that only metadata was refreshed and no network request was made.
 
 The Provider that holds the Space default Model cannot be paused; choose another default first. Remove asks first, and its confirmation says that the Provider's Models and saved key go with it and that Bots using them fail their next request.
 
@@ -1201,7 +1217,11 @@ Each Model row shows its display name, its identifier when that differs from the
 
 A switch on the row pauses or enables that Model. A paused Model stays listed, leaves every picker, and is refused before a Run.
 
-The default Model's switch stays disabled; the Space refuses to pause it. A filter above the cards shows all Models or only enabled ones.
+The default Model's switch stays disabled; the Space refuses to pause it.
+
+Each card filters its list by **All (N)** or **Enabled (M)**, and offers **Enable all** and **Keep only default** for one batched write. The default Model stays enabled in every batch.
+
+A custom Provider adds Models in place or removes one Model, with a confirmation. A removed Model cannot be the Space default, and the Provider MUST keep at least one Model.
 
 The row's gear opens the Model configuration dialog, and a Model that can call tools offers **Set as default** in place.
 
@@ -1231,13 +1251,19 @@ It sends no API key, makes no network request to the vendor, and writes nothing.
 
 Catalog mode takes a vendor and an API key, with address, protocol, and thinking overrides under Advanced. The empty thinking choice reads `Medium (default)`; the Space then runs at Medium.
 
+Every connection mode accepts an optional **Provider name**; a blank name uses the vendor's name or the endpoint's host. **Test connection** probes the entered key against the vendor's preset or the entered address before anything is saved.
+
 Custom mode uses `provider_add` and requires an address, a protocol, an API key, and either a Model name or a discovery selection. Its optional **Metadata vendor** selector sits under Advanced and names the catalog vendor whose models.dev metadata the Models inherit.
+
+A custom draft's **Test connection** reports a wrong key, an unreachable endpoint, or a missing `/v1` path with the address to adopt. Adopting the suggestion fills the address and keeps the entered key.
 
 Only that selector enables catalog inheritance; the client never sniffs the URL to choose metadata.
 
 When the address matches a catalog vendor's official address, Advanced says so and offers an explicit choice of that metadata vendor. The form does not select it without the Admin's action.
 
 **Fetch available models** calls `provider_preview` with `discover: true`, the entered key, and the selected metadata vendor. The picker lists each discovered Model's identifier, display name, resolved limits, capabilities, and source.
+
+An endpoint without a readable `/models` listing is reported as connected but unsupported, not as a failure. The form then offers the manual Model path, and the entered key stays.
 
 The Admin narrows the list with search, selects all or none, and chooses which Models to connect. The submit action then reads **Connect the N selected Models** and sends `provider_add` with `discover: true` and only those names; there is no second confirmation step.
 

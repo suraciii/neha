@@ -20,6 +20,7 @@ import type {
   Provider,
   ProviderPreviewResult,
   ProviderProtocol,
+  ProviderTestResult,
   QuotaStatusResult,
   Session,
   SpaceInvitation,
@@ -245,12 +246,32 @@ export interface SettingsDialogActions {
     baseUrl: string | null;
     protocol: ProviderProtocol | null;
     thinking: ThinkingLevel | null;
+    name?: string;
     personal?: boolean;
   }) => Promise<boolean>;
   /** From createSettings().connectProvider. */
   onProvider: (input: CustomProviderInput) => Promise<boolean>;
   /** From createSettings().refreshProviderModels. */
-  onRefresh: (provider: string) => Promise<boolean>;
+  onRefresh: (provider: string) => Promise<"endpoint" | "metadata" | false>;
+  /** From createSettings().testProvider. */
+  onProviderTest: (provider: string) => Promise<ProviderTestResult>;
+  /** From createSettings().testProviderDraft. */
+  onProviderTestDraft: (input: {
+    baseUrl: string;
+    apiKey: string;
+    protocol: ProviderProtocol;
+    model?: string;
+  }) => Promise<ProviderTestResult>;
+  /** From createSettings().addProviderModels. */
+  onProviderAddModels: (provider: string, names: string[]) => Promise<boolean>;
+  /** From createSettings().removeProviderModel. */
+  onProviderRemoveModel: (provider: string, model: string) => Promise<boolean>;
+  /** From createSettings().setProviderModelsEnabled. */
+  onProviderSetModelsEnabled: (
+    provider: string,
+    models: string[],
+    enabled: boolean,
+  ) => Promise<boolean>;
   /** From createSettings().editProvider. */
   onProviderEdit?: (
     provider: string,
@@ -273,17 +294,14 @@ export interface SettingsDialogActions {
   /** From createSettings().resetModelFields. */
   onResetModel: (model: string, fields: ModelOverrideField[]) => Promise<boolean>;
   /** From createSettings().previewCatalog. */
-  onPreviewCatalog: (
-    vendor: string,
-    protocol: ProviderProtocol | null,
-  ) => Promise<CatalogPreview | null>;
+  onPreviewCatalog: (vendor: string, protocol: ProviderProtocol | null) => Promise<CatalogPreview>;
   /** From createSettings().previewProvider. */
   onPreviewProvider: (input: {
     baseUrl: string;
     apiKey: string;
     protocol: ProviderProtocol;
     metadataVendor: string | null;
-  }) => Promise<ProviderPreviewResult | null>;
+  }) => Promise<ProviderPreviewResult>;
   /** From createSettings().refreshCatalog. */
   onCatalog: () => Promise<boolean>;
   /** From createSettings().createInvitation. */
@@ -654,6 +672,11 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                       onProvider: props.actions.onProvider,
                       onProviderEdit: props.actions.onProviderEdit,
                       onRefresh: props.actions.onRefresh,
+                      onTest: props.actions.onProviderTest,
+                      onTestProvider: props.actions.onProviderTestDraft,
+                      onAddModels: props.actions.onProviderAddModels,
+                      onRemoveModel: props.actions.onProviderRemoveModel,
+                      onSetModelsEnabled: props.actions.onProviderSetModelsEnabled,
                       onRefreshCatalog: props.actions.onRefreshCatalog,
                       onRefreshProviders: props.actions.onRefreshProviders,
                       onReplaceKey: props.actions.onReplaceKey,

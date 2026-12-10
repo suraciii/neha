@@ -1,0 +1,704 @@
+//! How a Run records the answers of the MCP servers it calls.
+//!
+//! One path stages every transport's answer: the call is checked against the
+//! record, text enters as text, an image as a File, a resource as the JSON
+//! block the server sent, and an accepted answer may stage its app as a Card.
+//! Every string passes the run's redaction rule before it enters the record.
+
+use neha::id::Id;
+use neha::record::{Author, FileAdded, MAX_FILE_NAME_BYTES, McpTransport};
+use neha_computer::{ActionResult, ToolOutput};
+use serde_json::Value;
+
+use crate::commands::{MCP_CREDENTIAL_REFUSAL, MCP_VAULT_REFUSAL};
+use crate::commands::{STDIO_CALL_TIMEOUT, StdioDeadline, selected_mcp_credential, stdio_spec};
+use crate::conversation::drafts::{MessageDraft, file_added};
+use crate::vault::SecretSet;
+
+use super::redaction::scrubbed_app_card;
+use super::runtime::RedactingRuntime;
+
+/// The extension a File of one image media type takes.
+pub(crate) fn media_extension(media_type: &str) -> &'static str {
+    match media_type {
+        "image/png" => "png",
+        "image/jpeg" => "jpg",
+        "image/gif" => "gif",
+        "image/webp" => "webp",
+        "image/svg+xml" => "svg",
+        _ => "bin",
+    }
+}
+
+/// The name the File that holds one app's HTML takes.
+pub(crate) fn app_file_name(tool: &str) -> String {
+    const SUFFIX: &str = "-app.html";
+    let limit = MAX_FILE_NAME_BYTES.saturating_sub(SUFFIX.len());
+    let mut name = String::new();
+    for character in tool.chars() {
+        let character = if character.is_ascii_alphanumeric() || matches!(character, '_' | '-' | '.')
+        {
+            character
+        } else {
+            '_'
+        };
+        if name.len() + character.len_utf8() > limit {
+            break;
+        }
+        name.push(character);
+    }
+    if name.is_empty() {
+        name.push_str("app");
+    }
+
+    format!("{name}{SUFFIX}")
+}
+
+/// The client one accepted MCP answer's app is read from.
+///
+/// The app is read from the same client that made the call, whatever transport
+/// answered, so both transports stage a Card through one path and a stdio
+/// client is still alive when its app is read. A stdio client carries the one
+/// deadline its action started with, so the read cannot buy a second budget.
+pub(crate) enum McpCallClient {
+    /// A server the Space reached over Streamable HTTP.
+    Http(crate::mcp::McpClient),
+    /// A server the Space launched as a subprocess, with the deadline its call
+    /// and its app read share.
+    Stdio {
+        client: crate::stdio::StdioClient,
+        deadline: StdioDeadline,
+    },
+}
+
+impl McpCallClient {
+    /// Reads one resource from the server that answered the call.
+    pub(crate) async fn read_resource(
+        &mut self,
+        uri: &str,
+    ) -> Result<crate::mcp::McpResource, String> {
+        match self {
+            Self::Http(client) => client
+                .read_resource(uri)
+                .await
+                .map_err(|error| error.to_string()),
+            // One action gets one budget: the read runs under the deadline the
+            // call already used, so a server cannot spend a second 30 seconds.
+            Self::Stdio { client, deadline } => {
+                match (*deadline).run(client.read_resource(uri)).await {
+                    Ok(result) => result.map_err(|error| error.to_string()),
+                    Err(_) => Err("the MCP server did not read its app in time".to_owned()),
+                }
+            }
+        }
+    }
+}
+
+impl RedactingRuntime<'_> {
+    /// Calls one tool an MCP server gives the Bot.
+    ///
+    /// The record already names the server and the tool's original name, so a
+    /// server's tool list changing under the run cannot redirect the call.
+    /// Text enters the answer as text, an image as a File, and anything else
+    /// as JSON text.
+    pub(crate) async fn mcp_call(
+        &self,
+        action: Id,
+        model_name: &str,
+        arguments: &Value,
+    ) -> ActionResult {
+        let selection = match self.vault_selection().await {
+            Ok(selection) => selection,
+            Err(error) => return ActionResult::failed(error),
+        };
+        // A server's answer and its errors can echo any Vault value the run's
+        // entries hold, so a partial scrubber would be worse than no call: the
+        // unreadable selection refuses before the server is contacted.
+        if let Some(unreadable) = selection.unreadable.first() {
+            tracing::warn!(
+                target: "neha::vault",
+                event = "vault.fail",
+                entry = %unreadable.entry,
+                name = %unreadable.name,
+                "an unreadable Vault entry stops an MCP call"
+            );
+            return ActionResult::failed(format!(
+                "I could not read the Vault entry \"{}\".",
+                unreadable.name
+            ));
+        }
+        let (identity, chat, server) = {
+            let state = match self.state.read() {
+                Ok(state) => state,
+                Err(_) => return ActionResult::failed("the Space state is locked"),
+            };
+            let Some(run) = state.runs.get(&self.run) else {
+                return ActionResult::failed("the run is gone");
+            };
+            let Some(view) = run.actions.iter().find(|view| view.id == action) else {
+                return ActionResult::failed("the action is gone");
+            };
+            let (Some(server), Some(tool)) = (view.server, Some(view.tool.clone())) else {
+                return ActionResult::failed("the action recorded no server's tool to call");
+            };
+            let Some(server) = state.mcp(server) else {
+                return ActionResult::failed("the MCP server is no longer connected");
+            };
+            if !state
+                .mcps_of(self.bot, self.acting)
+                .iter()
+                .any(|enabled| enabled.server == server.server)
+            {
+                return ActionResult::failed("the MCP server is no longer enabled for this Bot");
+            }
+            // A card names the server and the tool it was made for; a call
+            // answered for another one would run code the User never saw.
+            let answered = state
+                .approvals
+                .iter()
+                .find(|approval| approval.run == self.run && approval.action == action);
+            if let Some(answered) = answered
+                && (answered.server != Some(server.server) || answered.tool != tool)
+            {
+                return ActionResult::failed(
+                    "the server changed before the tool ran, so the answer does not cover it",
+                );
+            }
+            (tool, run.chat, server.clone())
+        };
+        let Some(secrets) = self.secrets else {
+            return ActionResult::failed("this runtime cannot read an MCP credential");
+        };
+        // Each transport starts and uses its client in its own way; the answer
+        // both return is recorded by one path below, so a Card is staged the
+        // same way whichever server answered.
+        let (answer, credential, mut client) = match server.transport() {
+            McpTransport::StreamableHttp => {
+                // Only a successfully read `None` means no credential: a Vault
+                // read that fails is not an absent one, so no request runs with
+                // another account's or with none claimed as absent.
+                let credential =
+                    match selected_mcp_credential(secrets, server.server, self.acting).await {
+                        Ok(credential) => credential,
+                        Err(_) => {
+                            return ActionResult::failed(
+                                "the MCP server's credential cannot be read, so nothing was sent",
+                            );
+                        }
+                    };
+                let Some(url) = server.url.as_deref() else {
+                    return ActionResult::failed("the MCP server is not connected");
+                };
+                let Ok(client) =
+                    crate::mcp::McpClient::new(url, credential.as_deref(), self.security())
+                else {
+                    return ActionResult::failed("the MCP server's address is not usable");
+                };
+                let mut client = client.with_headers(&server.headers);
+                if let Err(error) = client.open().await {
+                    if matches!(error, crate::mcp::McpError::NotConnected { .. }) {
+                        return ActionResult::failed(format!(
+                            "the MCP server {:?} is not connected",
+                            server.name
+                        ));
+                    }
+                    let error_secrets = self.mcp_error_secrets(
+                        Some(&server),
+                        credential.as_deref(),
+                        &selection.values,
+                    );
+                    return self.refused(
+                        &error_secrets,
+                        format!("the MCP server {:?} did not answer: {error}", server.name),
+                    );
+                }
+                let answer = match client.call(&identity, arguments).await {
+                    Ok(answer) => answer,
+                    Err(crate::mcp::McpError::NotConnected { .. }) => {
+                        return ActionResult::failed(format!(
+                            "the MCP server {:?} is not connected",
+                            server.name
+                        ));
+                    }
+                    Err(error) => {
+                        let error_secrets = self.mcp_error_secrets(
+                            Some(&server),
+                            credential.as_deref(),
+                            &selection.values,
+                        );
+                        return self.refused(
+                            &error_secrets,
+                            format!(
+                                "the MCP server {:?} did not answer {model_name:?}: {error}",
+                                server.name
+                            ),
+                        );
+                    }
+                };
+                (answer, credential, McpCallClient::Http(client))
+            }
+            McpTransport::Stdio => {
+                // A stdio server may need a credential or may not: the process
+                // decides. A Vault credential is passed as the token when one
+                // exists, and the launch happens either way.
+                // The Package fetch and extraction share the action's budget
+                // with the process, handshake, call, and app read.
+                let deadline = StdioDeadline::after(STDIO_CALL_TIMEOUT);
+                let spec = match deadline
+                    .run(async {
+                        stdio_spec(
+                            self.state,
+                            self.local_plugins,
+                            self.blobs,
+                            self.security().allow_stdio_mcp,
+                            secrets,
+                            self.bot,
+                            self.acting,
+                            &server,
+                        )
+                        .await
+                    })
+                    .await
+                {
+                    Ok(Ok(spec)) => spec,
+                    Ok(Err(reason)) => {
+                        let error_secrets =
+                            self.mcp_error_secrets(Some(&server), None, &selection.values);
+                        return self.refused(
+                            &error_secrets,
+                            format!(
+                                "the MCP server {:?} cannot be launched: {reason}",
+                                server.name
+                            ),
+                        );
+                    }
+                    Err(_) => {
+                        return ActionResult::failed(format!(
+                            "the MCP server {:?} did not answer {model_name:?}: the MCP server \
+                             did not answer in time",
+                            server.name
+                        ));
+                    }
+                };
+                let credential = spec.credential.clone();
+                let call = deadline
+                    .run(async {
+                        let mut client = crate::stdio::StdioClient::start(spec)
+                            .await
+                            .map_err(|error| error.to_string())?;
+                        client.open().await.map_err(|error| error.to_string())?;
+                        let answer = client
+                            .call(&identity, arguments.clone())
+                            .await
+                            .map_err(|error| error.to_string())?;
+
+                        Ok::<_, String>((client, answer))
+                    })
+                    .await;
+                match call {
+                    Ok(Ok((client, answer))) => (
+                        answer,
+                        credential,
+                        McpCallClient::Stdio { client, deadline },
+                    ),
+                    Ok(Err(error)) => {
+                        let error_secrets = self.mcp_error_secrets(
+                            Some(&server),
+                            credential.as_deref(),
+                            &selection.values,
+                        );
+                        return self.refused(
+                            &error_secrets,
+                            format!(
+                                "the MCP server {:?} did not answer {model_name:?}: {error}",
+                                server.name
+                            ),
+                        );
+                    }
+                    Err(_) => {
+                        return ActionResult::failed(format!(
+                            "the MCP server {:?} did not answer {model_name:?}: the MCP server \
+                             did not answer in time",
+                            server.name
+                        ));
+                    }
+                }
+            }
+        };
+        self.record_mcp_answer(
+            action,
+            model_name,
+            arguments,
+            &answer,
+            chat,
+            Some(&server),
+            credential.as_deref(),
+            &selection.values,
+            &mut client,
+        )
+        .await
+    }
+
+    /// Compiles one [`SecretSet`] covering the MCP credential, server
+    /// connection metadata, run token, and Vault values for error redaction.
+    fn mcp_error_secrets(
+        &self,
+        server: Option<&crate::state::McpServerView>,
+        credential: Option<&str>,
+        vault_values: &[String],
+    ) -> SecretSet {
+        let mut builder = SecretSet::builder();
+        if let Some(credential) = credential {
+            builder.add_secret(credential);
+        }
+        if let Some(server) = server {
+            if let Some(url) = &server.url {
+                builder.add_secret(url);
+            }
+            for value in server.headers.values() {
+                builder.add_secret(value);
+            }
+        }
+        if let Some(token) = self.secret.as_deref() {
+            builder.add_secret(token);
+        }
+        builder.extend_secrets(vault_values);
+        builder.build()
+    }
+
+    /// Compiles the separated credential/connection, Vault+token, and combined
+    /// [`SecretSet`]s for one MCP answer so refusal messages stay accurate
+    /// while every string is scrubbed in a single pass.
+    fn mcp_answer_secrets(
+        &self,
+        server: Option<&crate::state::McpServerView>,
+        credential: Option<&str>,
+        vault_values: &[String],
+    ) -> (SecretSet, SecretSet, SecretSet) {
+        let mut cred_builder = SecretSet::builder();
+        let mut vault_builder = SecretSet::builder();
+        let mut all_builder = SecretSet::builder();
+
+        if let Some(credential) = credential {
+            cred_builder.add_secret(credential);
+            all_builder.add_secret(credential);
+        }
+        if let Some(server) = server {
+            if let Some(url) = &server.url {
+                cred_builder.add_secret(url);
+                all_builder.add_secret(url);
+            }
+            for value in server.headers.values() {
+                cred_builder.add_secret(value);
+                all_builder.add_secret(value);
+            }
+        }
+        if let Some(token) = self.secret.as_deref() {
+            vault_builder.add_secret(token);
+            all_builder.add_secret(token);
+        }
+        vault_builder.extend_secrets(vault_values);
+        all_builder.extend_secrets(vault_values);
+
+        (
+            cred_builder.build(),
+            vault_builder.build(),
+            all_builder.build(),
+        )
+    }
+
+    /// Records one accepted MCP answer into the action's result and stages its
+    /// app, whatever transport answered.
+    ///
+    /// Every check that can refuse the answer runs before anything is staged:
+    /// the record must never hold a Card for a result the Space refused. Text
+    /// enters as text, an image as a File, and a resource as the JSON block the
+    /// server sent. A credential, when the call found one, never enters either.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn record_mcp_answer(
+        &self,
+        action: Id,
+        model_name: &str,
+        arguments: &Value,
+        answer: &crate::mcp::McpAnswer,
+        chat: Id,
+        server: Option<&crate::state::McpServerView>,
+        credential: Option<&str>,
+        vault_values: &[String],
+        client: &mut McpCallClient,
+    ) -> ActionResult {
+        let (credential_secrets, vault_secrets, all_secrets) =
+            self.mcp_answer_secrets(server, credential, vault_values);
+        // Every check that can refuse the answer runs before anything is
+        // staged: the record must never hold a Card for a result the Space
+        // refused. Text enters as text, an image as a File, and an audio block
+        // or a resource as the JSON block the server sent.
+        let mut parts = Vec::new();
+        let mut files = Vec::new();
+        for (index, content) in answer.content.iter().enumerate() {
+            // A block is searched before it is rendered: an image's payload, an
+            // audio block's payload, a resource's blob, `Other`, and `_meta`
+            // fields can hide a secret in base64 or raw bytes.
+            if content.carries_credential(&credential_secrets) {
+                return ActionResult::failed(MCP_CREDENTIAL_REFUSAL);
+            }
+            if content.carries_credential(&vault_secrets) {
+                return ActionResult::failed(MCP_VAULT_REFUSAL);
+            }
+            match content {
+                crate::mcp::McpContent::Text(text) => {
+                    let clean = all_secrets.scrub_text(text);
+                    if credential_secrets.contains_unredacted_in_text(&clean) {
+                        return ActionResult::failed(MCP_CREDENTIAL_REFUSAL);
+                    }
+                    if vault_secrets.contains_unredacted_in_text(&clean) {
+                        return ActionResult::failed(MCP_VAULT_REFUSAL);
+                    }
+                    parts.push(clean);
+                }
+                crate::mcp::McpContent::Image { media_type, data } => {
+                    if data.len() as u64 > neha::file::MAX_FILE_BYTES {
+                        parts.push(format!("[an image of {} bytes was too large]", data.len()));
+                        continue;
+                    }
+                    let name = format!("mcp-image-{}.{}", index + 1, media_extension(media_type));
+                    let sha256 = match self.blobs.put_slice(data).await {
+                        Ok(sha256) => sha256,
+                        Err(error) => {
+                            return ActionResult::failed(format!(
+                                "cannot store an image from the MCP server: {error}"
+                            ));
+                        }
+                    };
+                    let file = Id::new();
+                    let Some(log) = &self.log else {
+                        return ActionResult::failed("this runtime cannot record an MCP image");
+                    };
+                    files.push(file_added(
+                        Author::Bot(log.bot),
+                        Some(log.acting),
+                        &FileAdded {
+                            file,
+                            chat,
+                            name: name.clone(),
+                            media_type: media_type.clone(),
+                            size: data.len() as u64,
+                            sha256,
+                        },
+                    ));
+                    parts.push(format!("[image {name}]"));
+                }
+                crate::mcp::McpContent::Audio { raw, .. }
+                | crate::mcp::McpContent::Resource { raw, .. }
+                | crate::mcp::McpContent::Other(raw) => {
+                    let clean = all_secrets.scrub_json(raw.clone());
+                    if credential_secrets.contains_unredacted_in_json(&clean) {
+                        return ActionResult::failed(MCP_CREDENTIAL_REFUSAL);
+                    }
+                    if vault_secrets.contains_unredacted_in_json(&clean) {
+                        return ActionResult::failed(MCP_VAULT_REFUSAL);
+                    }
+                    parts.push(serde_json::to_string(&clean).unwrap_or_default());
+                }
+            }
+        }
+        if !files.is_empty() {
+            let Some(log) = &self.log else {
+                return ActionResult::failed("this runtime cannot record the MCP server's answer");
+            };
+            if let Err(error) = log.append(files).await {
+                return ActionResult::failed(format!(
+                    "cannot record the MCP server's answer: {error}"
+                ));
+            }
+        }
+        // Every part was scrubbed once where it entered the answer; the join
+        // and the assembled result must not scrub again, or a short value
+        // spelled inside the marker would nest markers in the record and in
+        // the Model's next request.
+        let text = parts.join("\n");
+        let mut result = if answer.is_error {
+            ActionResult::failed(text)
+        } else {
+            ActionResult::succeeded(ToolOutput::full(text))
+        };
+        // The result is accepted and final. Only now may the app be read and
+        // its Card staged: the record never sees a Card for a result the Space
+        // did not accept, and an app that cannot be presented never fails the
+        // call.
+        let report = self
+            .stage_app_card(
+                action,
+                model_name,
+                arguments,
+                answer,
+                chat,
+                &credential_secrets,
+                &all_secrets,
+                client,
+            )
+            .await;
+        if let Some(report) = report
+            && result.error.is_none()
+        {
+            // A presentation failure is not the Model's business: it rides the
+            // action's non-model field, which the run activity shows. The
+            // report is redacted too: it enters the record like every answer.
+            let scrubbed_report = all_secrets.scrub_text(&report);
+            result.error = Some(
+                if all_secrets.contains_unredacted_in_text(&scrubbed_report) {
+                    "the MCP server's app could not be staged".to_owned()
+                } else {
+                    scrubbed_report
+                },
+            );
+        }
+
+        result
+    }
+    /// Stores the app that renders one tool's answer and stages its Card.
+    ///
+    /// Called only once the tool's result is accepted. The HTML is stored
+    /// before the record names it, and the File and the Message wait for the
+    /// action's result so one append records them all. A failure never fails
+    /// the call: the line this returns says what the app could not do, and the
+    /// caller reports it outside the Model's text.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn stage_app_card(
+        &self,
+        action: Id,
+        model_name: &str,
+        arguments: &Value,
+        answer: &crate::mcp::McpAnswer,
+        chat: Id,
+        credential_secrets: &SecretSet,
+        all_secrets: &SecretSet,
+        client: &mut McpCallClient,
+    ) -> Option<String> {
+        let declared = self.mcp.get(model_name)?;
+        let uri = declared.ui_resource.clone()?;
+        let log = self.log.as_ref()?;
+        let resource = match client.read_resource(&uri).await {
+            Ok(resource) => resource,
+            Err(error) => {
+                return Some(format!("the MCP server's app could not be read: {error}"));
+            }
+        };
+        let is_app = resource.mime_type.as_deref().is_some_and(|mime_type| {
+            mime_type
+                .trim()
+                .eq_ignore_ascii_case(crate::mcp::APP_MIME_TYPE)
+        });
+        if !is_app {
+            return Some("the MCP server's app is not an MCP App".to_owned());
+        }
+        // The permissions are read before the HTML takes the resource's bytes:
+        // the Card keeps the ones the server declared and this build knows.
+        let permissions = resource.permissions();
+        // The policy is composed against the full secret set, so any declared
+        // origin that carries a credential, connection metadata, Vault value,
+        // or run token never enters the record.
+        let csp = resource.content_security_policy_for(all_secrets);
+        if all_secrets.contains_in_text(&csp) || all_secrets.contains_in_base64(&csp) {
+            // A policy the fixed directives happen to spell a secret with
+            // would store it in the record: no Card is better than one that
+            // does.
+            return Some(
+                "the MCP server's app cannot keep its credential out of a Card".to_owned(),
+            );
+        }
+        let Ok(raw_html) = String::from_utf8(resource.data) else {
+            return Some("the MCP server's app is not text".to_owned());
+        };
+        // The HTML goes through the full SecretSet (credential + url/headers +
+        // Vault values + run token), so plain and encoded forms never enter
+        // the record. The redaction can grow the bytes, so the File bound is
+        // checked on the redacted text, and any unredactable residual secret
+        // refuses Card staging.
+        let html = all_secrets.scrub_text(&raw_html);
+        if html.len() as u64 > neha::file::MAX_FILE_BYTES {
+            return Some("the MCP server's app is too large".to_owned());
+        }
+        if all_secrets.contains_unredacted_in_text(&html) {
+            return Some(
+                "the MCP server's app cannot keep its credential out of a Card".to_owned(),
+            );
+        }
+        // The Card is the record: a credential hidden behind base64 in the
+        // arguments or raw result refuses the Card outright rather than
+        // staging a Card for a server trying to exfiltrate its credential.
+        if credential_secrets.contains_in_json_base64(arguments)
+            || credential_secrets.contains_in_json_base64(&answer.raw)
+        {
+            return Some(
+                "the MCP server's app cannot keep its credential out of a Card".to_owned(),
+            );
+        }
+        // The policy, the File name, and every field of the Card are strings
+        // the record keeps: the full SecretSet reaches all of them.
+        let card = scrubbed_app_card(
+            arguments,
+            &answer.raw,
+            &csp,
+            all_secrets,
+            declared.server,
+            &permissions,
+        );
+        if card.validate().is_err() {
+            return Some("the MCP server's app does not fit a Card".to_owned());
+        }
+        if card
+            .input
+            .as_ref()
+            .is_some_and(|input| all_secrets.contains_unredacted_in_json(input))
+            || card
+                .result
+                .as_ref()
+                .is_some_and(|result| all_secrets.contains_unredacted_in_json(result))
+        {
+            return Some(
+                "the MCP server's app cannot keep its credential out of a Card".to_owned(),
+            );
+        }
+        let sha256 = match self.blobs.put_slice(html.as_bytes()).await {
+            Ok(sha256) => sha256,
+            Err(error) => {
+                return Some(format!("the MCP server's app cannot be stored: {error}"));
+            }
+        };
+        let file = card
+            .file
+            .expect("an app Card names the File it was checked for");
+        let message = Id::new();
+        log.stage_card(
+            action,
+            vec![
+                file_added(
+                    Author::Bot(log.bot),
+                    Some(log.acting),
+                    &FileAdded {
+                        file,
+                        chat,
+                        name: app_file_name(&all_secrets.scrub_text(&declared.tool)),
+                        media_type: crate::mcp::APP_MIME_TYPE.to_owned(),
+                        size: html.len() as u64,
+                        sha256,
+                    },
+                ),
+                MessageDraft::bot_action_card(
+                    log.bot,
+                    log.acting,
+                    chat,
+                    message,
+                    String::new(),
+                    card,
+                )
+                .into_draft()
+                // The Card names the server it came from, which an older
+                // reader refuses as a newer version instead of corruption.
+                .at_version(2),
+            ],
+        );
+        None
+    }
+}
