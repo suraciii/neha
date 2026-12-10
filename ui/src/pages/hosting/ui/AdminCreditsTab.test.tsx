@@ -42,26 +42,42 @@ function creditsOverview(): AdminCreditsOverview {
 }
 
 function usageSummary(kind: UsageKind): AdminUsageSummary {
+  // The Host reports each family's own total; with `compute` the Space row's
+  // `cost_micro_usd` is the compute total, and with `all` it is Models +
+  // Computers. The row split reads the same contract in both views.
+  const costs =
+    kind === "model"
+      ? { total: 1_000_000, model: 1_000_000, compute: 0, seconds: 0, sessions: 0, calls: 4 }
+      : kind === "compute"
+        ? { total: 500_000, model: 0, compute: 500_000, seconds: 9_000, sessions: 3, calls: 0 }
+        : {
+            total: 1_500_000,
+            model: 1_000_000,
+            compute: 500_000,
+            seconds: 9_000,
+            sessions: 3,
+            calls: 4,
+          };
   return {
     period: "month",
     kind,
-    total_cost_micro_usd: 1_500_000,
-    model_cost_micro_usd: 1_000_000,
-    compute_cost_micro_usd: 500_000,
-    compute_seconds: 9_000,
-    compute_sessions: 3,
+    total_cost_micro_usd: costs.total,
+    model_cost_micro_usd: costs.model,
+    compute_cost_micro_usd: costs.compute,
+    compute_seconds: costs.seconds,
+    compute_sessions: costs.sessions,
     cache_savings_micro_usd: 0,
     active_remaining_exposure_micro_usd: 8_500_000,
     usage: { uncached_input: 10, cache_read: 0, cache_write: 0, output: 20, reasoning: 0 },
-    calls: 4,
+    calls: costs.calls,
     daily: [
       {
         day: "2026-12-10",
-        cost_micro_usd: 1_500_000,
-        compute_cost_micro_usd: 500_000,
-        compute_seconds: 9_000,
+        cost_micro_usd: costs.total,
+        compute_cost_micro_usd: costs.compute,
+        compute_seconds: costs.seconds,
         tokens: 30,
-        calls: 4,
+        calls: costs.calls,
       },
     ],
     by_space: [
@@ -69,11 +85,11 @@ function usageSummary(kind: UsageKind): AdminUsageSummary {
         space_id: "s1",
         space_name: "Studio",
         space_address: "studio",
-        calls: 4,
+        calls: costs.calls,
         usage: { uncached_input: 10, cache_read: 0, cache_write: 0, output: 20, reasoning: 0 },
-        cost_micro_usd: 1_500_000,
-        compute_cost_micro_usd: 500_000,
-        compute_seconds: 9_000,
+        cost_micro_usd: costs.total,
+        compute_cost_micro_usd: costs.compute,
+        compute_seconds: costs.seconds,
         remaining_micro_usd: 4_500_000,
       },
     ],
@@ -81,9 +97,9 @@ function usageSummary(kind: UsageKind): AdminUsageSummary {
       {
         space_id: "s1",
         computer_id: "c1",
-        sessions: 3,
-        seconds: 9_000,
-        cost_micro_usd: 500_000,
+        sessions: costs.sessions,
+        seconds: costs.seconds,
+        cost_micro_usd: costs.compute,
       },
     ],
     by_model: [],
@@ -169,6 +185,19 @@ function rateInput(container: HTMLElement): HTMLInputElement {
   return found;
 }
 
+// One row of a Deployment usage table, by its caption. A Space row is the
+// surface that proves Models and Computers stay separate amounts under one
+// family total.
+function usageRows(container: HTMLElement, caption: string): string[][] {
+  const table = [...container.querySelectorAll("table")].find((candidate) =>
+    candidate.querySelector("caption")?.textContent?.includes(caption),
+  );
+  if (!table) throw new Error(`no ${caption} table`);
+  return [...table.querySelectorAll("tbody tr")].map((row) =>
+    [...row.querySelectorAll("td")].map((cell) => (cell.textContent ?? "").trim()),
+  );
+}
+
 beforeEach(() => {
   setLocale("en-US");
   Object.defineProperty(window, "requestAnimationFrame", {
@@ -241,14 +270,30 @@ describe("AdminCreditsTab Deployment usage", () => {
     expect(getAllByRole("columnheader", { name: "Computers" }).length).toBeGreaterThan(0);
     expect(getAllByRole("columnheader", { name: "Runtime" }).length).toBeGreaterThan(0);
     expect(container.textContent).toContain("2h 30m");
+
+    // The Space row's cost is the compute-only total the Host reports for this
+    // family, not the Model+Compute total of the All read.
+    const [row] = usageRows(container, "Usage by Space");
+    expect(row?.[0]).toContain("Studio");
+    expect(row?.[1]).toBe("$0.50");
+    expect(row?.[2]).toBe("2h 30m");
+    expect(row?.[3]).toBe("$0.50");
+    expect(row?.[4]).toBe("$4.50");
   });
 
-  it("splits a Space's spend into Models and Computers and shows its remaining credit", () => {
+  it("splits each Space row into Models and Computers under a cost total", () => {
     const { container } = renderTab();
     expect(container.textContent).toContain("Usage by Space");
-    expect(container.textContent).toContain("$1.00");
-    expect(container.textContent).toContain("$0.50");
-    expect(container.textContent).toContain("$4.50");
+    // `cost_micro_usd` is Models + Computers, so the Models cell is the
+    // difference and the Cost cell the total. The sum must not read as Models
+    // alone (a row would then show $1.50 there and $1.50 again as cost).
+    const [row] = usageRows(container, "Usage by Space");
+    expect(row?.[0]).toContain("Studio");
+    expect(row?.[1]).toBe("$1.00");
+    expect(row?.[2]).toBe("$0.50");
+    expect(row?.[3]).toBe("2h 30m");
+    expect(row?.[4]).toBe("$1.50");
+    expect(row?.[5]).toBe("$4.50");
     expect(container.textContent).toContain("Usage by Computer");
   });
 });

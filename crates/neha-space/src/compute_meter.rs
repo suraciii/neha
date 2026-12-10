@@ -549,25 +549,42 @@ impl ComputeMeter {
     ///
     /// Called on the graceful start of a Space stop: sessions are not durable,
     /// so the final slices must reach the local ledger while the store is open.
+    ///
+    /// The pass snapshots each session's identity before settling it. A channel
+    /// that finishes its handshake while this flush is in flight opens a new
+    /// session this pass has not billed; removing it by Computer alone would
+    /// silently drop that billed time, so a session leaves only while its
+    /// identifier still matches the snapshot this flush settled.
     pub async fn flush_all(&self) {
         let now = Timestamp::now().as_microseconds();
         let _settlement = self.settlement.lock().await;
-        let computers: Vec<Id> = self
+        let snapshot: Vec<(Id, String)> = self
             .sessions
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .keys()
-            .copied()
+            .iter()
+            .map(|(computer, session)| (*computer, session.session_id.clone()))
             .collect();
-        for computer in computers {
-            self.settle_session(computer, true, now, None).await;
+        for (computer, session_id) in &snapshot {
+            self.settle_session(*computer, true, now, Some(session_id.as_str()))
+                .await;
         }
         self.flush_pending_final().await;
         self.flush_pending_local().await;
-        self.sessions
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clear();
+        {
+            let mut sessions = self
+                .sessions
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            for (computer, session_id) in &snapshot {
+                if sessions
+                    .get(computer)
+                    .is_some_and(|session| &session.session_id == session_id)
+                {
+                    sessions.remove(computer);
+                }
+            }
+        }
         drop(_settlement);
         self.reconcile_unsynced().await;
     }
@@ -1108,6 +1125,10 @@ mod tests {
         suspended: AtomicBool,
         debit_ok: AtomicBool,
         debits: Mutex<Vec<ComputeUsageDebit>>,
+        /// When armed, the next policy read announces that it started and then
+        /// waits for its release notify, so a test can interleave a connection
+        /// with a settlement that already took its snapshot.
+        policy_gate: Mutex<Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>>,
     }
 
     impl DelegatedModels for StubDelegated {
@@ -1146,11 +1167,22 @@ mod tests {
             if !self.policy_ok.load(Ordering::SeqCst) {
                 return Box::pin(async { Err("host db unreachable".to_owned()) });
             }
+            let gate = self
+                .policy_gate
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take();
             let policy = ComputePolicy {
                 rate_micro_usd_per_hour: self.rate,
                 paused: self.paused,
             };
-            Box::pin(async move { Ok(policy) })
+            Box::pin(async move {
+                if let Some((entered, release)) = gate {
+                    entered.notify_one();
+                    release.notified().await;
+                }
+                Ok(policy)
+            })
         }
 
         fn record_compute_debit(
@@ -1187,6 +1219,7 @@ mod tests {
             suspended: AtomicBool::new(false),
             debit_ok: AtomicBool::new(true),
             debits: Mutex::new(Vec::new()),
+            policy_gate: Mutex::new(None),
         });
         (dir, store, state, delegated)
     }
@@ -1318,6 +1351,87 @@ mod tests {
         assert_eq!(rows[0].cost_micro_usd, 500);
         assert!(meter.awake_since(computer).is_none());
         assert!(meter.on_disconnected(computer, None).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_flush_keeps_a_session_that_connects_while_it_is_settling() {
+        let (_dir, store, state, delegated) = fixture().await;
+        let space_id = delegated.space_id;
+        let meter = ComputeMeter::new_with_settle_interval(
+            store.clone(),
+            state,
+            Some(space_id),
+            Some(Arc::clone(&delegated) as Arc<dyn DelegatedModels>),
+            None,
+            ComputePolicy::free(),
+            Duration::ZERO,
+        );
+        let owner = Id::new();
+        let early = Id::new();
+        let late = Id::new();
+        let _ = meter
+            .on_connected(early, owner, "Default Computer".to_owned(), true, || true)
+            .await;
+        advance(&meter, early, 30);
+
+        // Hold the flush inside the first settlement's policy read: its
+        // snapshot is already taken, so a connection that finishes its
+        // handshake now is exactly the session an unconditional clear would
+        // silently drop.
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        *delegated
+            .policy_gate
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            Some((Arc::clone(&entered), Arc::clone(&release)));
+        let flushing = tokio::spawn({
+            let meter = Arc::clone(&meter);
+            async move { meter.flush_all().await }
+        });
+        entered.notified().await;
+        let _ = meter
+            .on_connected(late, owner, "Late Computer".to_owned(), false, || true)
+            .await;
+        assert!(meter.awake_since(late).is_some());
+        release.notify_one();
+        flushing.await.unwrap();
+
+        assert!(
+            meter.awake_since(early).is_none(),
+            "the flushed session was settled and closed"
+        );
+        assert!(
+            meter.awake_since(late).is_some(),
+            "a session opened during the flush must not be cleared"
+        );
+        let rows = store
+            .compute_usage_records(None, Some(owner))
+            .await
+            .unwrap();
+        assert!(
+            rows.iter()
+                .any(|row| row.computer_id == early && row.duration_seconds == 30),
+            "the session present at the snapshot is settled"
+        );
+        assert!(
+            !rows.iter().any(|row| row.computer_id == late),
+            "the flush does not invent a slice for a session it never snapshotted"
+        );
+
+        // The surviving session is still billed by the next flush.
+        advance(&meter, late, 20);
+        meter.flush_all().await;
+        assert!(meter.awake_since(late).is_none());
+        let rows = store
+            .compute_usage_records(None, Some(owner))
+            .await
+            .unwrap();
+        assert!(
+            rows.iter()
+                .any(|row| row.computer_id == late && row.duration_seconds == 20),
+            "a later flush settles the session that arrived mid-flight"
+        );
     }
 
     #[tokio::test]
@@ -1473,6 +1587,7 @@ mod tests {
             suspended: AtomicBool::new(false),
             debit_ok: AtomicBool::new(true),
             debits: Mutex::new(Vec::new()),
+            policy_gate: Mutex::new(None),
         });
         let paused_meter = ComputeMeter::new(
             store,
@@ -1591,6 +1706,7 @@ mod tests {
             suspended: AtomicBool::new(false),
             debit_ok: AtomicBool::new(true),
             debits: Mutex::new(Vec::new()),
+            policy_gate: Mutex::new(None),
         });
         let meter: Arc<dyn DelegatedModels> = free.clone();
         let meter = ComputeMeter::new_with_settle_interval(

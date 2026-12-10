@@ -912,7 +912,7 @@ impl<'a> StandingOps<'a> {
                 {
                     return Ok(Admission::Skip(
                         StandingSkipReason::QuotaExceeded,
-                        Some(refusal.message()),
+                        Some(crate::bot::run::quota_refusal_text(refusal, in_group)),
                     ));
                 }
             }

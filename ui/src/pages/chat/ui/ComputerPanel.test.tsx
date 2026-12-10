@@ -547,14 +547,26 @@ describe("ComputerPanel Hosted Compute controls", () => {
     return { command } as unknown as Commands;
   }
 
-  it("offers the owner Stop while the Chat works and closes the panel after it", async () => {
+  it("offers the owner Stop only while the Chat is idle and closes the panel after it", async () => {
     const commands = hostedCommands({ stop: true });
+    const working = view(
+      { kind: "hosted", screen: true, online: true, awake_since: "2026-12-10T10:00:00Z" },
+      null,
+      bot,
+      { commands, status: "working" },
+    );
+    // The Space refuses a Stop while a Run or watcher holds the Computer.
+    await waitFor(() =>
+      expect(working.container.textContent).toContain("Hosted Compute: $0.06/hr"),
+    );
+    expect(working.container.querySelector(".computer__stop")).toBeNull();
+
     const onClose = vi.fn();
     const panel = view(
       { kind: "hosted", screen: true, online: true, awake_since: "2026-12-10T10:00:00Z" },
       null,
       bot,
-      { commands, status: "working", onClose },
+      { commands, onClose },
     );
     const stop = await waitFor(() => {
       const found = panel.container.querySelector<HTMLButtonElement>(".computer__stop");
@@ -565,6 +577,19 @@ describe("ComputerPanel Hosted Compute controls", () => {
     expect(stop.classList.contains("btn--sm")).toBe(true);
     fireEvent.click(stop);
     await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+  });
+
+  it("never reads a Local Computer as awake from the Space's Compute capability", () => {
+    // A Local Computer is never billed, so it keeps the channel's online word
+    // and the panel never reads the Space's Compute capability for it. A Space
+    // that runs worker-backed Hosted Computers must not turn it into a Desktop.
+    const commands = hostedCommands({});
+    const panel = view({ kind: "local", screen: false, online: true }, null, bot, { commands });
+    expect(
+      panel.container.querySelector(".computer__details .computer__facts")?.textContent,
+    ).toContain("Online");
+    expect(panel.container.textContent).not.toContain("Awake");
+    expect(commands.command).not.toHaveBeenCalledWith("computer_capabilities");
   });
 
   it("offers no Stop to another User or on a Computer this Space does not bill", async () => {

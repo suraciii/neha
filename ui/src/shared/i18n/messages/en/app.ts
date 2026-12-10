@@ -524,6 +524,8 @@ const app = {
     "Space Deployment credit is low: {remaining} remaining of {granted}. Hosted Models and billed Hosted Computers stop at zero.",
   "chat.quotaBanner.creditPaused":
     "Deployment hosted Models and Hosted Computers are paused by the deployment Operator.",
+  "chat.quotaBanner.computeOwnerLimit":
+    "This Hosted Computer's owner reached their monthly Space limit, so it is stopping. Ask the owner or a Space Admin for more room.",
   "chat.quotaBanner.computePaused":
     "Hosted Compute is paused by the deployment Operator. This Computer cannot wake until it resumes.",
   "chat.quotaBanner.dismiss": "Dismiss",

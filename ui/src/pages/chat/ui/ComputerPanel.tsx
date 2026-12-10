@@ -225,12 +225,15 @@ export default function ComputerPanel(props: ComputerPanelProps) {
     return computer.space ? t("computer.space") : computer.name;
   };
   // A Desktop states its worker's phase; a Computer without a screen keeps the
-  // online or offline word the record and its channel agree on.
+  // online or offline word the record and its channel agree on. Only a Hosted
+  // Computer is billed for Compute, so a Local Computer never reads a billing
+  // phase from the Space's Compute capability.
   const desktopState = (): "asleep" | "starting" | "awake" | null => {
     const computer = props.computer;
     // A Hosted Computer bills while it is awake whether or not it offers a
     // screen, so the worker phase is shown for either capability.
-    if (computer === null || (!screenOffered() && !computeSupported())) return null;
+    const hostedCompute = computer?.kind === "hosted" && computeSupported();
+    if (computer === null || (!screenOffered() && !hostedCompute)) return null;
     if (computer.starting) return "starting";
     if (computer.asleep) return "asleep";
     return "awake";
@@ -251,12 +254,13 @@ export default function ComputerPanel(props: ComputerPanelProps) {
   const computeRate = () => capability()?.compute_rate_micro_usd_per_hour ?? 0;
   const drainingReason = () => computeDrainingReason(props.computer);
   const draining = () => drainingReason() !== null;
-  // Stopping ends a billed Computer now. The owner keeps it at any moment and
-  // does not wait for an idle Chat, but never on an always-on Space and never
-  // on a Computer this Space does not bill.
+  // Stopping ends a billed Computer now. The owner keeps it while the Chat is
+  // idle, because the Space refuses a Stop with a Run or watcher in flight, and
+  // never on an always-on Space or a Computer this Space does not bill.
   const canStopComputer = () =>
     props.computer?.kind === "hosted" &&
     props.computer.owner === props.accountId &&
+    props.status === "idle" &&
     capability() !== null &&
     computeSupported() &&
     capability()?.always_on !== true &&

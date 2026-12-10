@@ -1194,15 +1194,18 @@ fn operator_usage_text(summary: &Value, period: &str, kind: UsageKind) -> String
                     "SPACE", "ADDRESS", "MODELS", "COMPUTERS", "TOTAL", "REMAINING"
                 ));
                 for row in spaces {
-                    let models = row["cost_micro_usd"].as_u64().unwrap_or(0);
+                    let total = row["cost_micro_usd"].as_u64().unwrap_or(0);
                     let computers = row["compute_cost_micro_usd"].as_u64().unwrap_or(0);
+                    // `cost_micro_usd` is the per-Space total; Models is the
+                    // remainder after its itemized Hosted Compute share.
+                    let models = total.saturating_sub(computers);
                     out.push_str(&format!(
                         "  {:<22} {:<16} {:<12} {:<12} {:<12} {:<12}\n",
                         escape_text(row["space_name"].as_str().unwrap_or_default()),
                         escape_text(row["space_address"].as_str().unwrap_or_default()),
                         format_micro_usd(models),
                         format_micro_usd(computers),
-                        format_micro_usd(models.saturating_add(computers)),
+                        format_micro_usd(total),
                         format_micro_usd(row["remaining_micro_usd"].as_u64().unwrap_or(0)),
                     ));
                 }
@@ -1686,7 +1689,8 @@ mod tests {
                 "space_name": "Work",
                 "space_address": "work",
                 "calls": 2,
-                "cost_micro_usd": 1_000_000,
+                // The per-Space cost is Models + Hosted Compute.
+                "cost_micro_usd": 5_200_000,
                 "compute_cost_micro_usd": 4_200_000,
                 "compute_seconds": 45_300,
                 "remaining_micro_usd": 0
@@ -1708,6 +1712,14 @@ mod tests {
 
         let all = operator_usage_text(&summary, "month", UsageKind::All);
         assert!(all.contains("Models $1.00 · Computers $4.20"), "{all}");
+        let work_row = all
+            .lines()
+            .find(|line| line.contains("Work"))
+            .expect("the per-Space row");
+        assert!(
+            work_row.contains("$1.00") && work_row.contains("$4.20") && work_row.contains("$5.20"),
+            "Models and TOTAL split the per-Space total: {work_row}"
+        );
         assert!(
             all.contains("Hosted Compute:            12h 35m · 8 sessions · $4.20"),
             "{all}"
@@ -1715,7 +1727,15 @@ mod tests {
         assert!(all.contains("By Computer:"), "{all}");
         assert!(all.contains("By Model:"), "{all}");
 
-        let compute = operator_usage_text(&summary, "month", UsageKind::Compute);
+        // The server filters one family, so its per-Space cost is that family's
+        // spend alone.
+        let mut compute_summary = summary.clone();
+        compute_summary["total_cost_micro_usd"] = json!(4_200_000);
+        compute_summary["model_cost_micro_usd"] = json!(0);
+        compute_summary["calls"] = json!(0);
+        compute_summary["by_space"][0]["cost_micro_usd"] = json!(4_200_000);
+        compute_summary["by_model"] = json!([]);
+        let compute = operator_usage_text(&compute_summary, "month", UsageKind::Compute);
         assert!(
             compute.contains("Total cost:                $4.20"),
             "{compute}"
@@ -1724,7 +1744,16 @@ mod tests {
         assert!(!compute.contains("By Model:"), "{compute}");
         assert!(!compute.contains("Calls:"), "{compute}");
 
-        let models = operator_usage_text(&summary, "month", UsageKind::Model);
+        let mut models_summary = summary.clone();
+        models_summary["total_cost_micro_usd"] = json!(1_000_000);
+        models_summary["compute_cost_micro_usd"] = json!(0);
+        models_summary["compute_seconds"] = json!(0);
+        models_summary["compute_sessions"] = json!(0);
+        models_summary["by_space"][0]["cost_micro_usd"] = json!(1_000_000);
+        models_summary["by_space"][0]["compute_cost_micro_usd"] = json!(0);
+        models_summary["by_space"][0]["compute_seconds"] = json!(0);
+        models_summary["by_computer"] = json!([]);
+        let models = operator_usage_text(&models_summary, "month", UsageKind::Model);
         assert!(
             models.contains("Total cost:                $1.00"),
             "{models}"

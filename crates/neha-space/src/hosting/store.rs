@@ -326,7 +326,11 @@ impl HostDeploymentConfig {
     }
 
     /// Applies one raw default rate only while no rate is explicitly configured.
-    fn with_rate_default(mut self, raw: Option<&str>) -> Self {
+    ///
+    /// Crate-visible so the migration tests can prove a legacy explicit rate
+    /// stays authoritative without mutating the process environment.
+    #[must_use]
+    pub(crate) fn with_rate_default(mut self, raw: Option<&str>) -> Self {
         if self.hosted_compute_rate_configured {
             return self;
         }

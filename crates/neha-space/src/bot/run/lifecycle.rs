@@ -319,7 +319,9 @@ pub(crate) async fn resume_pending_with_billing(
             })
             .await
         {
-            return Err(ApiError::invalid_argument(refusal.message()));
+            return Err(ApiError::invalid_argument(quota_refusal_text(
+                refusal, is_group,
+            )));
         }
     }
 
@@ -389,6 +391,19 @@ pub(crate) fn compute_refusal_text(
     refusal: crate::billing::ComputeRefusal,
     in_group: bool,
 ) -> String {
+    let refusal = if in_group {
+        refusal.privacy_safe()
+    } else {
+        refusal
+    };
+    refusal.message()
+}
+
+/// Returns the text a Model quota refusal may show in a Run's Conversation.
+///
+/// A Group reply and its record are read by every member, so a Member's exact
+/// monthly amounts stay out of them even when that Member is the one acting.
+pub(crate) fn quota_refusal_text(refusal: crate::billing::QuotaRefusal, in_group: bool) -> String {
     let refusal = if in_group {
         refusal.privacy_safe()
     } else {
@@ -1183,6 +1198,31 @@ mod tests {
         );
         assert!(
             group.contains("monthly Space spending limit"),
+            "the refusal still says which limit it hit: {group}"
+        );
+    }
+
+    #[test]
+    fn a_group_never_learns_the_acting_members_monthly_model_amounts() {
+        let refusal = crate::billing::QuotaRefusal::MemberLimitExceeded {
+            spent_micro_usd: 12_340_000,
+            limit_micro_usd: 20_000_000,
+            resets_at: neha::time::Timestamp::UNIX_EPOCH,
+            for_owner: true,
+        };
+
+        let private = super::quota_refusal_text(refusal.clone(), false);
+        assert!(
+            private.contains("$12.34") && private.contains("$20.00"),
+            "a private Chat tells the Member what they spent: {private}"
+        );
+        let group = super::quota_refusal_text(refusal, true);
+        assert!(
+            !group.contains('$') && !group.contains("12.34") && !group.contains("20.00"),
+            "a Group reply must never carry the Member's amounts: {group}"
+        );
+        assert!(
+            group.contains("monthly Space Model spending limit"),
             "the refusal still says which limit it hit: {group}"
         );
     }

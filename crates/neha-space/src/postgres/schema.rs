@@ -340,7 +340,7 @@ const HOST_V12_DIRECTORY_INDEXES: [&str; 2] = [
 ];
 
 /// Additive Host schema 12 security and Deployment billing tables applied to an expanded v11 baseline.
-const HOST_V12_SCHEMA: [&str; 32] = [
+const HOST_V12_SCHEMA: [&str; 31] = [
     "CREATE TABLE IF NOT EXISTS host_passkeys (credential_id BYTEA PRIMARY KEY, account_id TEXT NOT NULL, passkey_json TEXT NOT NULL, name TEXT, created_at BIGINT NOT NULL)",
     "CREATE INDEX IF NOT EXISTS host_passkeys_account ON host_passkeys(account_id)",
     "CREATE TABLE IF NOT EXISTS host_authenticators (account_id TEXT PRIMARY KEY, sealed_seed BYTEA NOT NULL, confirmed BIGINT NOT NULL DEFAULT 0, last_step BIGINT, updated_at BIGINT NOT NULL)",
@@ -352,7 +352,6 @@ const HOST_V12_SCHEMA: [&str; 32] = [
     "ALTER TABLE host_deployment_config ADD COLUMN IF NOT EXISTS hosted_compute_rate_micro_usd_per_hour BIGINT NOT NULL DEFAULT 0",
     "ALTER TABLE host_deployment_config ADD COLUMN IF NOT EXISTS hosted_compute_rate_configured BIGINT NOT NULL DEFAULT 0",
     "ALTER TABLE host_deployment_config ADD COLUMN IF NOT EXISTS hosted_compute_paused BIGINT NOT NULL DEFAULT 0",
-    "UPDATE host_deployment_config SET hosted_compute_rate_configured = 1 WHERE hosted_compute_rate_micro_usd_per_hour > 0",
     "ALTER TABLE space_invitations ADD COLUMN IF NOT EXISTS max_uses BIGINT NOT NULL DEFAULT 1",
     "ALTER TABLE space_invitations ADD COLUMN IF NOT EXISTS use_count BIGINT NOT NULL DEFAULT 0",
     "ALTER TABLE host_spaces ADD COLUMN IF NOT EXISTS directory_synced_seq BIGINT",
@@ -597,9 +596,25 @@ async fn existing_column_count(
 
 /// Adds the Host schema 11 columns, constraint, and partial index in place.
 pub(super) async fn ensure_host_schema(connection: &mut PgConnection) -> Result<(), SchemaError> {
+    let rate_marker_present = column_exists(
+        connection,
+        "host_deployment_config",
+        "hosted_compute_rate_configured",
+    )
+    .await?;
     sqlx::raw_sql(sqlx::AssertSqlSafe(HOST_SCHEMA_UPGRADE_SQL.as_str()))
         .execute(&mut *connection)
         .await?;
+    if !rate_marker_present {
+        // Every row that predates the explicit-setting marker stored its rate
+        // as the operator's choice, and an explicit $0 means Free. Mark all of
+        // them so the environment default cannot override an old Free
+        // deployment. Rows written after this migration default to false and
+        // still follow the environment default.
+        sqlx::query("UPDATE host_deployment_config SET hosted_compute_rate_configured = 1")
+            .execute(&mut *connection)
+            .await?;
+    }
     Ok(())
 }
 
@@ -4196,6 +4211,80 @@ mod tests {
             .unwrap();
         assert!(store.all_spaces().await.unwrap().is_empty());
 
+        admin.close().await;
+    }
+
+    #[tokio::test]
+    async fn a_legacy_pg_rate_marker_keeps_every_persisted_rate_authoritative() {
+        let Some(url) = crate::postgres::test_database_url() else {
+            return;
+        };
+        let (_pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
+        let admin = crate::postgres::test_admin_pool(&url, &schema)
+            .await
+            .unwrap();
+        crate::postgres::initialize(&admin).await.unwrap();
+        sqlx::query(
+            "INSERT INTO host_deployment_config \
+             (config_key, managed_models_paused, hosted_compute_rate_micro_usd_per_hour, \
+              hosted_compute_paused, default_initial_credit_micro_usd, updated_at) \
+             VALUES ('default', 0, 0, 0, 0, 1), ('legacy-priced', 0, 60000, 0, 0, 1)",
+        )
+        .execute(&admin)
+        .await
+        .unwrap();
+        // Return the table to the build before the explicit-setting marker.
+        sqlx::query(
+            "ALTER TABLE host_deployment_config DROP COLUMN hosted_compute_rate_configured",
+        )
+        .execute(&admin)
+        .await
+        .unwrap();
+
+        let mut connection = admin.acquire().await.unwrap();
+        super::ensure_host_schema(&mut connection).await.unwrap();
+        let rows: Vec<(String, i64, i64)> = sqlx::query_as(
+            "SELECT config_key, hosted_compute_rate_micro_usd_per_hour, \
+                    hosted_compute_rate_configured \
+             FROM host_deployment_config ORDER BY config_key",
+        )
+        .fetch_all(&mut *connection)
+        .await
+        .unwrap();
+        assert_eq!(
+            rows,
+            vec![
+                ("default".to_owned(), 0, 1),
+                ("legacy-priced".to_owned(), 60_000, 1),
+            ],
+            "every legacy rate, including an explicit $0, is marked as configured"
+        );
+
+        // A row written after the migration stays unconfigured and follows the
+        // environment default; re-running the upgrade must not rewrite it.
+        sqlx::query(
+            "INSERT INTO host_deployment_config \
+             (config_key, managed_models_paused, hosted_compute_rate_micro_usd_per_hour, \
+              hosted_compute_paused, default_initial_credit_micro_usd, updated_at) \
+             VALUES ('fresh', 0, 0, 0, 0, 2)",
+        )
+        .execute(&mut *connection)
+        .await
+        .unwrap();
+        super::ensure_host_schema(&mut connection).await.unwrap();
+        let fresh: i64 = sqlx::query_scalar(
+            "SELECT hosted_compute_rate_configured FROM host_deployment_config \
+             WHERE config_key = 'fresh'",
+        )
+        .fetch_one(&mut *connection)
+        .await
+        .unwrap();
+        assert_eq!(
+            fresh, 0,
+            "a fresh row keeps following the deployment default"
+        );
+
+        drop(connection);
         admin.close().await;
     }
 

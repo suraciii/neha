@@ -376,6 +376,7 @@ impl QuotaReservations {
                         .min(mem.limit_micro_usd),
                     limit_micro_usd: mem.limit_micro_usd,
                     resets_at: mem.resets_at,
+                    for_owner: true,
                 });
             }
         }
@@ -439,6 +440,9 @@ pub enum QuotaRefusal {
         limit_micro_usd: u64,
         /// Next UTC monthly reset timestamp.
         resets_at: Timestamp,
+        /// Whether the caller is the Member whose limit was reached (only then
+        /// are the exact amounts shown).
+        for_owner: bool,
     },
     /// The Space enforces a finite monthly Member limit, and this Space Model
     /// has no pricing configured (`None` rather than explicit `$0` Free).
@@ -470,10 +474,19 @@ impl QuotaRefusal {
                 spent_micro_usd,
                 limit_micro_usd,
                 resets_at,
+                for_owner: true,
             } => format!(
                 "your monthly Space Model spending limit is reached ({} / {}, resets {}); ask a Space Admin to adjust your limit or switch a private Bot to a Personal Model",
                 format_micro_usd(*spent_micro_usd),
                 format_micro_usd(*limit_micro_usd),
+                resets_at.date(),
+            ),
+            Self::MemberLimitExceeded {
+                resets_at,
+                for_owner: false,
+                ..
+            } => format!(
+                "the monthly Space Model spending limit was reached (resets {}); ask a Space Admin to adjust the limit or switch a private Bot to a Personal Model",
                 resets_at.date(),
             ),
             Self::UnpricedModelBlocked { model_name } => format!(
@@ -496,6 +509,26 @@ impl QuotaRefusal {
             Self::StoreUnavailable => {
                 "cannot verify Space spending quota right now; please try again".to_owned()
             }
+        }
+    }
+
+    /// Drops the Member's exact monthly amounts so the refusal may be shown in
+    /// a Group conversation every Member can read.
+    #[must_use]
+    pub fn privacy_safe(self) -> Self {
+        match self {
+            Self::MemberLimitExceeded {
+                spent_micro_usd,
+                limit_micro_usd,
+                resets_at,
+                ..
+            } => Self::MemberLimitExceeded {
+                spent_micro_usd,
+                limit_micro_usd,
+                resets_at,
+                for_owner: false,
+            },
+            other => other,
         }
     }
 }
@@ -914,6 +947,7 @@ async fn evaluate_quota(
             spent_micro_usd: status.spent_micro_usd,
             limit_micro_usd: status.limit_micro_usd.unwrap_or(0),
             resets_at: status.resets_at,
+            for_owner: true,
         });
     }
     let member_budget = status.limit_micro_usd.map(|limit| MemberBudget {

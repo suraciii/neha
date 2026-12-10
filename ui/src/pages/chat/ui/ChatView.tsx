@@ -491,6 +491,11 @@ export default function ChatView(props: ChatViewProps) {
       computerComputeSupported(capability) && (capability?.compute_rate_micro_usd_per_hour ?? 0) > 0
     );
   };
+  // Hosted Compute belongs to the Computer's owner, whatever Bot runs work
+  // there. A viewer of another User's billed Computer pays nothing for it, so
+  // the viewer's own monthly amount never stands in for the owner's limit.
+  const ownsBilledComputer = (): boolean =>
+    billedComputer() && props.computer?.owner === props.account.id;
   const computePaused = (): boolean => {
     const current = quotaStatus() as
       | (QuotaStatusResult & { hosted_compute_paused?: boolean })
@@ -549,6 +554,7 @@ export default function ChatView(props: ChatViewProps) {
     if (!current) return null;
     const scope = activeModelScope();
     const billed = billedComputer();
+    const owned = ownsBilledComputer();
     // Personal Models bypass Space monthly quotas and Deployment credits. A
     // billed Hosted Computer does not: its running time spends both.
     if (scope === "personal" && !billed) return null;
@@ -567,14 +573,23 @@ export default function ChatView(props: ChatViewProps) {
     if (creditRelevant && credit.exhausted) {
       return { key: "credit-exhausted", text: t("chat.quotaBanner.creditExhausted") };
     }
-    if (current.member?.exhausted) {
+    // The viewer's own Space quota governs their Model spend, and a Hosted
+    // Computer's running time only its owner's quota.
+    const member = billed && !owned ? null : current.member;
+    if (member?.exhausted) {
       return {
-        key: `member-exhausted:${current.member.month_key}`,
+        key: `member-exhausted:${member.month_key}`,
         text: t("chat.quotaBanner.memberExhausted", {
-          spent: formatMicroUsd(current.member.spent_micro_usd),
-          limit: formatMicroUsd(current.member.limit_micro_usd ?? 0),
+          spent: formatMicroUsd(member.spent_micro_usd),
+          limit: formatMicroUsd(member.limit_micro_usd ?? 0),
         }),
       };
+    }
+    // A Computer this viewer does not own still stops on its owner's limit. The
+    // drain reason names that limit, so the banner stays generic and spends no
+    // amount on a Computer that belongs to another User.
+    if (billed && !owned && props.computer?.draining_reason) {
+      return { key: "compute-owner-limit", text: t("chat.quotaBanner.computeOwnerLimit") };
     }
     if (creditRelevant && credit.low_credit) {
       return {
@@ -585,13 +600,13 @@ export default function ChatView(props: ChatViewProps) {
         }),
       };
     }
-    if (current.member?.low_quota) {
+    if (member?.low_quota) {
       return {
-        key: `member-low:${current.member.month_key}`,
+        key: `member-low:${member.month_key}`,
         text: t("chat.quotaBanner.memberLow", {
-          spent: formatMicroUsd(current.member.spent_micro_usd),
-          limit: formatMicroUsd(current.member.limit_micro_usd ?? 0),
-          month: current.member.month_key,
+          spent: formatMicroUsd(member.spent_micro_usd),
+          limit: formatMicroUsd(member.limit_micro_usd ?? 0),
+          month: member.month_key,
         }),
       };
     }

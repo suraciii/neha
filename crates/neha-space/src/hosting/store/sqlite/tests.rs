@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use super::SqliteHostStore;
-use crate::hosting::store::{HostError, SCHEMA_VERSION};
+use crate::hosting::store::{HostDeploymentConfig, HostError, SCHEMA_VERSION};
 
 #[tokio::test]
 async fn a_v1_database_gains_account_status_and_invitations() {
@@ -2215,6 +2215,96 @@ async fn a_v12_database_gains_hosted_compute_billing_without_losing_credit_rows(
             .expect("the credit row")
             .compute_spent_micro_usd,
         1_000
+    );
+}
+
+#[tokio::test]
+async fn a_legacy_rate_marker_keeps_every_persisted_rate_authoritative() {
+    // Both an old $0 (Free) and an old priced row were the Operator's choice;
+    // the environment default must not rewrite either after the marker lands.
+    for legacy_rate in [0, 60_000] {
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let store = SqliteHostStore::open(directory.path())
+            .await
+            .expect("the current Host store");
+        sqlx::query(
+            "INSERT INTO host_deployment_config \
+             (config_key, managed_models_paused, hosted_compute_rate_micro_usd_per_hour, \
+              hosted_compute_paused, default_initial_credit_micro_usd, updated_at) \
+             VALUES ('default', 0, ?, 0, 0, 1)",
+        )
+        .bind(i64::try_from(legacy_rate).unwrap())
+        .execute(&store.pool)
+        .await
+        .expect("a pre-marker configuration row");
+        // Return the table to the build before the explicit-setting marker.
+        sqlx::query(
+            "ALTER TABLE host_deployment_config \
+             DROP COLUMN hosted_compute_rate_configured",
+        )
+        .execute(&store.pool)
+        .await
+        .expect("the pre-marker shape");
+        store.pool.close().await;
+
+        let upgraded = SqliteHostStore::open(directory.path())
+            .await
+            .expect("the upgraded store");
+        let config = upgraded
+            .deployment_config()
+            .await
+            .expect("the upgraded config");
+        assert_eq!(
+            config.hosted_compute_rate_micro_usd_per_hour, legacy_rate,
+            "the legacy value is preserved"
+        );
+        assert!(
+            config.hosted_compute_rate_configured,
+            "a legacy rate, including $0, is an explicit setting"
+        );
+        assert_eq!(
+            config
+                .with_rate_default(Some("0.065"))
+                .hosted_compute_rate_micro_usd_per_hour,
+            legacy_rate,
+            "the deployment default cannot override a legacy explicit rate"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_fresh_rate_row_still_follows_the_deployment_default() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let store = SqliteHostStore::open(directory.path())
+        .await
+        .expect("the current Host store");
+    store
+        .set_deployment_config(&HostDeploymentConfig {
+            updated_at: 1,
+            ..HostDeploymentConfig::default()
+        })
+        .await
+        .expect("a fresh configuration row");
+    store.pool.close().await;
+
+    // The marker exists, so no migration rewrites the fresh row.
+    let reopened = SqliteHostStore::open(directory.path())
+        .await
+        .expect("the reopened store");
+    let config = reopened
+        .deployment_config()
+        .await
+        .expect("the reopened config");
+    assert!(
+        !config.hosted_compute_rate_configured,
+        "a fresh row has no explicit rate yet"
+    );
+    assert_eq!(
+        config
+            .with_rate_default(Some("0.065"))
+            .hosted_compute_rate_micro_usd_per_hour,
+        65_000,
+        "the deployment default still supplies an unconfigured rate"
     );
 }
 

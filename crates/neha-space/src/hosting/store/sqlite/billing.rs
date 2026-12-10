@@ -121,27 +121,25 @@ pub(super) async fn ensure_deployment_billing_schema(
         .execute(&mut *connection)
         .await?;
     }
-    if !config_columns
+    let rate_marker_missing = !config_columns
         .iter()
-        .any(|col| col == "hosted_compute_rate_configured")
-    {
+        .any(|col| col == "hosted_compute_rate_configured");
+    if rate_marker_missing {
         sqlx::query(
             "ALTER TABLE host_deployment_config \
              ADD COLUMN hosted_compute_rate_configured INTEGER NOT NULL DEFAULT 0",
         )
         .execute(&mut *connection)
         .await?;
+        // Every row that predates the explicit-setting marker stored its rate
+        // as the operator's choice, and an explicit $0 means Free. Mark all of
+        // them so the environment default cannot override an old Free
+        // deployment. Rows written after this migration default to false and
+        // still follow the environment default.
+        sqlx::query("UPDATE host_deployment_config SET hosted_compute_rate_configured = 1")
+            .execute(&mut *connection)
+            .await?;
     }
-    // A rate persisted by a build that predates the explicit-setting marker was
-    // itself the operator's choice, so it stays authoritative over the
-    // environment default.
-    sqlx::query(
-        "UPDATE host_deployment_config SET hosted_compute_rate_configured = 1 \
-         WHERE hosted_compute_rate_micro_usd_per_hour > 0 \
-           AND hosted_compute_rate_configured = 0",
-    )
-    .execute(&mut *connection)
-    .await?;
     let credit_columns: Vec<String> =
         sqlx::query_scalar("SELECT name FROM pragma_table_info('host_space_credits')")
             .fetch_all(&mut *connection)

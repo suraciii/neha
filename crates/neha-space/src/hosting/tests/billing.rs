@@ -920,6 +920,11 @@ async fn hosted_compute_policy_debits_and_admin_breakdown() {
         .iter()
         .find(|row| row["space_id"] == json!(space_id))
         .expect("Space usage row");
+    assert_eq!(
+        space_row["cost_micro_usd"],
+        json!(3_060_000),
+        "a Space's cost is Models + Hosted Compute"
+    );
     assert_eq!(space_row["compute_cost_micro_usd"], json!(60_000));
     assert_eq!(space_row["compute_seconds"], json!(3600));
 
@@ -950,6 +955,17 @@ async fn hosted_compute_policy_debits_and_admin_breakdown() {
         .find(|point| point["day"] == json!(now.date()))
         .expect("today's Model point");
     assert_eq!(model_day["cost_micro_usd"], json!(3_000_000));
+    let model_space_row = models_only["by_space"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["space_id"] == json!(space_id))
+        .expect("the Models-only Space row");
+    assert_eq!(
+        model_space_row["cost_micro_usd"],
+        json!(3_000_000),
+        "a Models-only report counts only Model spend per Space"
+    );
 
     let compute_only = fixture
         .get(
@@ -976,6 +992,18 @@ async fn hosted_compute_policy_debits_and_admin_breakdown() {
         .find(|point| point["day"] == json!(now.date()))
         .expect("today's Compute point");
     assert_eq!(compute_day["cost_micro_usd"], json!(60_000));
+    let compute_space_row = compute_only["by_space"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["space_id"] == json!(space_id))
+        .expect("the Computers-only Space row");
+    assert_eq!(
+        compute_space_row["cost_micro_usd"],
+        json!(60_000),
+        "a Computers-only report's per-Space cost equals its Compute cost"
+    );
+    assert_eq!(compute_space_row["compute_cost_micro_usd"], json!(60_000));
 
     let invalid_kind = fixture
         .get(
@@ -1174,6 +1202,70 @@ async fn deployment_provider_preview_lists_models_without_persisting() {
     );
 
     listing_task.abort();
+}
+
+#[tokio::test]
+async fn stopping_and_draining_a_space_flush_its_live_compute_session() {
+    let worker_config = crate::workers::WorkerConfig::for_test(
+        "http://127.0.0.1:9",
+        "supervisor-token",
+        false,
+        Duration::from_secs(1),
+    );
+    let fixture = Fixture::start_with(Some(worker_config)).await;
+    let root_cookie = fixture.set_up().await;
+    let hosting = Arc::clone(&fixture._running.hosting);
+    let owner = Id::new();
+
+    // Both single-Space teardown paths (delete/freeze and the bounded Pod
+    // drain) must settle an open Hosted Compute session while the Space store
+    // is still open, after the accepted socket handlers have ended.
+    for stop in [true, false] {
+        let space = fixture.create_space(&root_cookie, "Compute Teardown").await;
+        let space_id: Id = space["id"]
+            .as_str()
+            .expect("a Space id")
+            .parse()
+            .expect("a Space key");
+        let address = space["address"].as_str().expect("a Space address");
+        let computer = Id::new();
+        let runtime = hosting
+            .open_runtime(address)
+            .await
+            .expect("the Space opens");
+        let meter = runtime
+            .server
+            .compute_meter()
+            .expect("a worker-backed Space meters Compute");
+        let _ = meter
+            .on_connected(computer, owner, "Default Computer".to_owned(), true, || {
+                true
+            })
+            .await;
+        // A whole second must elapse or the forced settlement has no slice to
+        // write.
+        tokio::time::sleep(Duration::from_millis(1_100)).await;
+        if stop {
+            hosting.stop_space_runtime(space_id).await;
+        } else {
+            hosting.drain_space(space_id).await;
+        }
+        assert!(
+            !hosting.spaces.lock().await.contains_key(&space_id),
+            "the Space runtime was removed (stop={stop})"
+        );
+        let rows = hosting
+            .store
+            .list_host_compute_usage(None, Some(space_id))
+            .await
+            .expect("the Control Plane compute ledger");
+        assert_eq!(rows.len(), 1, "stop={stop}");
+        assert_eq!(rows[0].computer_id, computer);
+        assert!(
+            rows[0].duration_seconds >= 1,
+            "the final slice is billed: {rows:?}"
+        );
+    }
 }
 
 #[tokio::test]

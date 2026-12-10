@@ -2265,6 +2265,15 @@ async fn delete_host_rows(
     Ok(())
 }
 
+/// A source with a stored rate but no configured marker predates the marker:
+/// every row's rate is an explicit Operator choice.
+fn source_rate_is_authoritative(columns: Option<&std::collections::BTreeSet<String>>) -> bool {
+    columns.is_some_and(|columns| {
+        columns.contains("hosted_compute_rate_micro_usd_per_hour")
+            && !columns.contains("hosted_compute_rate_configured")
+    })
+}
+
 async fn migrate_host(
     source: &SourceHost,
     plans: &[TablePlan],
@@ -2283,6 +2292,15 @@ async fn migrate_host(
     }
     for plan in plans {
         copy_table(&mut source_connection, &mut transaction, plan, None).await?;
+    }
+    // A #731-era source has the rate column but not the configured marker.
+    // Every stored rate there is an Operator choice, including `$0`, so keep
+    // it authoritative instead of letting the current environment default
+    // turn an upgraded Free Deployment into a paid one.
+    if source_rate_is_authoritative(source.columns.get("host_deployment_config")) {
+        sqlx::query("UPDATE host_deployment_config SET hosted_compute_rate_configured = 1")
+            .execute(&mut *transaction)
+            .await?;
     }
     sqlx::query(
         "INSERT INTO host_schema (version, min_reader_version) VALUES ($1, $2) \
@@ -3235,5 +3253,15 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(streamed, one_batch);
+    }
+
+    #[test]
+    fn a_source_with_a_rate_but_no_marker_keeps_its_rate_authoritative() {
+        let mut columns = std::collections::BTreeSet::new();
+        columns.insert("hosted_compute_rate_micro_usd_per_hour".to_owned());
+        assert!(source_rate_is_authoritative(Some(&columns)));
+        columns.insert("hosted_compute_rate_configured".to_owned());
+        assert!(!source_rate_is_authoritative(Some(&columns)));
+        assert!(!source_rate_is_authoritative(None));
     }
 }

@@ -177,6 +177,11 @@ impl Hosting {
             self.reject_single_origin_mutation()?;
         }
         let mut config = self.store.deployment_config().await?;
+        // The read applies the environment default to an unconfigured rate, so
+        // this is the effective rate before the patch. An explicit $0 must be
+        // compared against it: a deployment default that priced the Computers
+        // changes when the Operator turns them Free.
+        let effective_rate = config.hosted_compute_rate_micro_usd_per_hour;
         // The read applies the environment default to an unconfigured rate.
         // Persisting that default would freeze it as if the Operator chose it,
         // so only an explicit patch writes a rate.
@@ -193,7 +198,7 @@ impl Hosting {
                     "hosted compute rate is too large".to_owned(),
                 ));
             }
-            compute_policy_changed |= rate != config.hosted_compute_rate_micro_usd_per_hour;
+            compute_policy_changed |= explicit_rate_changes(effective_rate, Some(rate));
             config.hosted_compute_rate_micro_usd_per_hour = rate;
             config.hosted_compute_rate_configured = true;
         }
@@ -640,16 +645,14 @@ impl Hosting {
                     space_address,
                     calls,
                     usage,
-                    cost_micro_usd: cost,
+                    cost_micro_usd: cost.saturating_add(compute_cost),
                     compute_cost_micro_usd: compute_cost,
                     compute_seconds,
                     remaining_micro_usd: remaining,
                 }
             })
             .collect();
-        by_space.sort_by_key(|a| {
-            std::cmp::Reverse(a.cost_micro_usd.saturating_add(a.compute_cost_micro_usd))
-        });
+        by_space.sort_by_key(|a| std::cmp::Reverse(a.cost_micro_usd));
 
         let mut by_computer: Vec<AdminComputerUsageRow> = compute_computer_map
             .into_iter()
@@ -830,4 +833,28 @@ fn credit_summary(
         record.suspended,
         config.managed_models_paused,
     )
+}
+
+/// Returns whether an explicitly patched rate changes the effective rate.
+///
+/// `effective_rate` is the environment-merged read, so an Operator's explicit
+/// `$0` is a change when the deployment default priced the Computers.
+fn explicit_rate_changes(effective_rate: u64, explicit_rate: Option<u64>) -> bool {
+    explicit_rate.is_some_and(|rate| rate != effective_rate)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::explicit_rate_changes;
+
+    #[test]
+    fn an_explicit_zero_changes_a_nonzero_environment_default() {
+        assert!(
+            explicit_rate_changes(65_000, Some(0)),
+            "PATCH $0 over a $0.065 deployment default must notify workers"
+        );
+        assert!(!explicit_rate_changes(65_000, Some(65_000)));
+        assert!(!explicit_rate_changes(0, Some(0)));
+        assert!(!explicit_rate_changes(65_000, None));
+    }
 }
