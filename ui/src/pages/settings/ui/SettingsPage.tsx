@@ -138,7 +138,6 @@ export default function SettingsPage(props: SettingsPageProps) {
     onProviderRemoveModel: settings.removeProviderModel,
     onProviderSetModelsEnabled: settings.setProviderModelsEnabled,
     onProviderEdit: settings.editProvider,
-    onReplaceKey: settings.replaceProviderKey,
     onRemove: settings.removeProvider,
     onRefresh: settings.refreshProviderModels,
     onDefault: settings.makeDefaultModel,

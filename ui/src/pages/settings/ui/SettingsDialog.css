@@ -868,22 +868,6 @@
     color: var(--ink-4);
   }
 
-  /* Replacing a key keeps the field and its two answers on one line under the
-   key it replaces. */
-
-  .provider-replace {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: var(--sp-2);
-    padding: 2px 0 var(--sp-2);
-  }
-
-  .provider-replace .input {
-    flex: 1;
-    min-width: 0;
-  }
-
   .provider-model-entry {
     display: flex;
     flex-wrap: wrap;
@@ -1326,8 +1310,10 @@
     }
 
     .model-row__actions {
+      flex-wrap: wrap;
       width: 100%;
       justify-content: flex-start;
+      row-gap: var(--sp-1);
     }
 
     .provider-card__expand span {
@@ -1395,7 +1381,41 @@
   .provider-add-model {
     display: grid;
     gap: var(--sp-2);
+    min-width: 0;
+    max-width: 100%;
     padding: var(--sp-2) 0;
+  }
+
+  .provider-add-model__discover {
+    display: grid;
+    gap: var(--sp-2);
+    min-width: 0;
+    max-width: 100%;
+    justify-items: start;
+  }
+
+  .provider-add-model__list {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sp-2) var(--sp-3);
+    min-width: 0;
+    max-width: 100%;
+    max-height: 12rem;
+    overflow-y: auto;
+  }
+
+  /* A discovered Model ID can be longer than the phone card. It wraps inside
+     its row instead of widening the form and being clipped by the pane. */
+  .provider-add-model__list .check {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .provider-add-model__list .mono {
+    min-width: 0;
+    max-width: 100%;
+    overflow-wrap: anywhere;
+    word-break: break-word;
   }
 
   /* A probe answer is a status line, not a dialog: it stays beside the action

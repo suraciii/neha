@@ -346,6 +346,7 @@ export interface ProviderTestResult {
   http_status?: number;
   latency_ms?: number;
   model_count?: number;
+  models?: string[];
   model_found?: boolean;
   suggested_base_url?: string;
   message?: string;

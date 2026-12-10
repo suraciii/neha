@@ -1243,6 +1243,8 @@ Its quiet menu keeps Test connection, Refresh Models, Edit provider, Pause or En
 
 Edit provider opens one form for the name, endpoint, protocol, metadata vendor, and an optional replacement key. A blank key keeps the saved one. The endpoint and a replacement key commit in one command, so a Run never reads a new address with the old key.
 
+Test connection uses the draft address, protocol, and key before Save.
+
 Test connection reports whether the endpoint answered, its latency, and how many Models it listed.
 
 A refresh says whether it read the endpoint or local metadata. A Catalog or Named Provider notes that only metadata was refreshed and no network request was made.
@@ -1257,7 +1259,7 @@ The default Model's switch stays disabled; the Space refuses to pause it.
 
 Each card filters its list by **All (N)** or **Enabled (M)**, and offers **Enable all** and **Keep only default** for one batched write. The default Model stays enabled in every batch.
 
-A custom Provider adds Models in place or removes one Model, with a confirmation. A removed Model cannot be the Space default, and the Provider MUST keep at least one Model.
+A custom Provider adds Models in place or removes one Model, with a confirmation. Add Model can fetch the endpoint's Model list with the saved key and append selected new names; manual identifiers remain the fallback. A removed Model cannot be the Space default, and the Provider MUST keep at least one Model that can call tools.
 
 The row's gear opens the Model configuration dialog, and a Model that can call tools offers **Set as default** in place.
 

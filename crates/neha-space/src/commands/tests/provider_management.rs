@@ -1375,6 +1375,85 @@ async fn an_address_and_key_edit_commit_together() {
 }
 
 #[tokio::test]
+async fn a_paused_provider_and_a_model_key_edit_are_refused_separately() {
+    let space = TestSpace::open().await;
+    let admin = account(true);
+    let (personal, _models) = add_personal_provider(&space, &admin).await;
+    provider_edit(
+        &space.context(),
+        &admin,
+        Id::new(),
+        "provider-edit:pause-before-models".to_owned(),
+        ProviderEdit {
+            api_key: None,
+            provider: personal,
+            name: None,
+            enabled: Some(false),
+            base_url: None,
+            protocol: None,
+            metadata_vendor: None,
+            add_models: Vec::new(),
+            remove_models: Vec::new(),
+        },
+    )
+    .await
+    .expect("the Personal Provider pauses");
+
+    let error = error_of(
+        provider_edit(
+            &space.context(),
+            &admin,
+            Id::new(),
+            "provider-edit:paused-models".to_owned(),
+            ProviderEdit {
+                api_key: None,
+                provider: personal,
+                name: None,
+                enabled: None,
+                base_url: None,
+                protocol: None,
+                metadata_vendor: None,
+                add_models: vec![ModelDeclaration {
+                    name: "later".to_owned(),
+                    overrides: ModelOverrides::default(),
+                }],
+                remove_models: Vec::new(),
+            },
+        )
+        .await,
+    );
+    assert_eq!(error.code(), ErrorCode::InvalidArgument);
+    assert!(error.message().contains("paused"));
+
+    let (active, _models) = add_personal_provider(&space, &admin).await;
+    let error = error_of(
+        provider_edit(
+            &space.context(),
+            &admin,
+            Id::new(),
+            "provider-edit:model-and-key".to_owned(),
+            ProviderEdit {
+                api_key: Some("sk-together".to_owned()),
+                provider: active,
+                name: None,
+                enabled: None,
+                base_url: None,
+                protocol: None,
+                metadata_vendor: None,
+                add_models: vec![ModelDeclaration {
+                    name: "later".to_owned(),
+                    overrides: ModelOverrides::default(),
+                }],
+                remove_models: Vec::new(),
+            },
+        )
+        .await,
+    );
+    assert_eq!(error.code(), ErrorCode::InvalidArgument);
+    assert!(error.message().contains("separately"));
+}
+
+#[tokio::test]
 async fn adding_a_tool_model_repairs_a_text_only_provider() {
     let space = TestSpace::open().await;
     let admin = account(true);
@@ -1422,6 +1501,48 @@ async fn adding_a_tool_model_repairs_a_text_only_provider() {
         models
             .iter()
             .any(|model| model["name"] == json!("tool") && model["tools"] == json!(true))
+    );
+}
+
+#[tokio::test]
+async fn a_whitespace_name_is_no_name_and_adds_no_update_event() {
+    let space = TestSpace::open().await;
+    let (admin, _member) = seed_accounts(&space).await;
+    let outcome = provider_add(
+        &space.context(),
+        &admin,
+        Id::new(),
+        "provider-add:blank-name".to_owned(),
+        ProviderAdd {
+            name: Some("   ".to_owned()),
+            declarations: vec![ModelDeclaration {
+                name: "fast".to_owned(),
+                overrides: ModelOverrides::default(),
+            }],
+            metadata_vendor: None,
+            protocol: ProviderProtocol::ChatCompletions,
+            base_url: "http://127.0.0.1:9/v1".to_owned(),
+            api_key: "sk-test".to_owned(),
+            models: Vec::new(),
+            default_model: Some("fast".to_owned()),
+            thinking: None,
+            vendor: None,
+            discover: false,
+            selected_models: Vec::new(),
+            personal: false,
+        },
+    )
+    .await
+    .unwrap();
+    let provider: Id = serde_json::from_value(outcome.result["provider"].clone()).unwrap();
+    assert!(outcome.result["name"].is_null());
+    assert!(provider_of(&space, provider).name.is_none());
+    assert!(
+        outcome
+            .events
+            .iter()
+            .all(|event| event.kind != EventKind::ProviderUpdated),
+        "a blank name is not an update"
     );
 }
 
@@ -1581,6 +1702,7 @@ async fn a_provider_test_reports_a_missing_v1_and_a_readable_listing() {
     assert_eq!(draft["status"], json!("missing_v1"));
     assert_eq!(draft["http_status"], json!(404));
     assert_eq!(draft["model_count"], json!(1));
+    assert_eq!(draft["models"], json!(["model-a"]));
     assert_eq!(draft["model_found"], json!(true));
     assert_eq!(
         draft["suggested_base_url"],
@@ -1615,6 +1737,7 @@ async fn a_provider_test_reports_a_missing_v1_and_a_readable_listing() {
     assert_eq!(saved["ok"], json!(true), "{saved}");
     assert_eq!(saved["status"], json!("ok"));
     assert_eq!(saved["model_count"], json!(1));
+    assert_eq!(saved["models"], json!(["model-a"]));
 
     // A refused key is a structured answer, not a command failure.
     let refused = crate::commands::provider_test(

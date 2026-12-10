@@ -449,14 +449,16 @@ pub(super) async fn provider_edit(
             "a Provider edit changes no field",
         ));
     }
-    if model_change && field_change {
+    if model_change && (field_change || key_change) {
         return Err(ApiError::invalid_argument(
-            "a Model change cannot edit the Provider's fields in the same command",
+            "a Model change commits separately from Provider fields or a key",
         ));
     }
-    // Removing a Model and a Bot choosing one are ordered by the approvals
-    // lock, so a Bot cannot select a Model in the window it disappears.
-    let _decisions = if model_change {
+    // Removing a Model, pausing a Provider, and a Bot choosing a Model are
+    // ordered by the approvals lock, so a Bot cannot select a Model or
+    // Provider in the window it disappears.
+    let pausing = arguments.enabled == Some(false);
+    let _decisions = if model_change || pausing {
         Some(context.locks.approvals().await)
     } else {
         None
@@ -542,9 +544,9 @@ pub(super) async fn provider_edit(
                 "a catalog Provider takes its Models from the catalog",
             ));
         }
-        if arguments.enabled == Some(false) {
+        if provider_view.enabled == Some(false) {
             return Err(ApiError::invalid_argument(
-                "a paused Provider cannot add or remove Models",
+                "a paused Provider cannot add or remove Models; resume it first",
             ));
         }
         Some(

@@ -277,10 +277,9 @@ export interface SettingsDialogActions {
       base_url?: string;
       protocol?: ProviderProtocol;
       metadata_vendor?: string;
+      api_key?: string;
     },
   ) => Promise<boolean>;
-  /** From createSettings().replaceProviderKey. */
-  onReplaceKey: (provider: string, apiKey: string) => Promise<boolean>;
   /** From createSettings().removeProvider. */
   onRemove: (provider: string) => Promise<boolean>;
   /** From createSettings().makeDefaultModel. */
@@ -670,7 +669,6 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                       onSetModelsEnabled: props.actions.onProviderSetModelsEnabled,
                       onRefreshCatalog: props.actions.onRefreshCatalog,
                       onRefreshProviders: props.actions.onRefreshProviders,
-                      onReplaceKey: props.actions.onReplaceKey,
                       onRemove: props.actions.onRemove,
                       onDefault: props.actions.onDefault,
                       onSet: props.actions.onSet,
