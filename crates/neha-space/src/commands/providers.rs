@@ -47,7 +47,7 @@ pub(super) fn require_provider_write_access(
         }
         if !allow_disabled_personal && !state.allow_personal_providers() {
             return Err(ApiError::forbidden(
-                "Personal Providers are disabled in this Space",
+                crate::model::personal::DISABLED_MESSAGE,
             ));
         }
         return Ok(());
@@ -722,7 +722,7 @@ pub(super) async fn model_default(
                     .providers
                     .get(&provider_id)
                     .ok_or_else(|| ApiError::invalid_argument("the Model has no Provider"))?;
-                if let Some(owner) = provider_view.owner {
+                if let Some(owner) = crate::model::personal::owner_of(&state, selected) {
                     if owner != account.id {
                         return Err(ApiError::not_found("no such Model"));
                     }

@@ -274,7 +274,7 @@ fn new_hosted(
     space: bool,
 ) -> Result<ComputerView, ApiError> {
     let computer = Id::new();
-    let worker_backed = context.worker.is_some();
+    let worker_backed = context.hosted.is_worker();
     let workspace = derived_hosted_workspace(context, computer)?;
     if !worker_backed && let Err(error) = std::fs::create_dir_all(&workspace) {
         return Err(ApiError::internal(format!(
@@ -496,7 +496,7 @@ fn derived_hosted_workspace(
     context: &CommandContext<'_>,
     computer: Id,
 ) -> Result<PathBuf, ApiError> {
-    if context.worker.is_some() {
+    if context.hosted.is_worker() {
         Ok(PathBuf::from(crate::workers::workspace_path(
             Some(context.space_id),
             computer,
@@ -593,7 +593,7 @@ pub(crate) async fn computer_create(
         Ok(appended) => appended,
         Err(error) => {
             discard_hosted_workspace(context, view.id);
-            if context.worker.is_none() {
+            if !context.hosted.is_worker() {
                 let _ = std::fs::remove_dir_all(&workspace);
             }
             return Err(error);
@@ -601,7 +601,7 @@ pub(crate) async fn computer_create(
     };
     if appended.existing {
         discard_hosted_workspace(context, view.id);
-        if context.worker.is_none() {
+        if !context.hosted.is_worker() {
             let _ = std::fs::remove_dir_all(&workspace);
         }
         return replay_owned_computer(context.store, command_id, &fingerprint, account)
@@ -1417,7 +1417,7 @@ async fn computer_delete_with_space(
     // would skip the Supervisor, leave its Docker volume behind, and could
     // resolve a host directory that only shares the identifier. Refuse before
     // any side effect and let the operator retry once the backend returns.
-    if context.worker.is_none() && context.local_hosted.is_none() {
+    if context.hosted == crate::computer::HostedBackend::Missing {
         return Err(ApiError::unavailable(
             "the container backend is offline; retry once it returns",
         ));
@@ -1442,7 +1442,7 @@ async fn computer_delete_with_space(
         None
     };
     let workspace = hosted_workspace(context, computer)?;
-    if context.worker.is_none() && remove_workspace_first {
+    if !context.hosted.is_worker() && remove_workspace_first {
         remove_computer_workspace(&workspace).map_err(|error| {
             ApiError::internal(format!(
                 "the departed Member's Computer Workspace could not be removed: {error}"
@@ -1473,7 +1473,7 @@ async fn computer_delete_with_space(
     // The worker is gone and the record no longer names the Desktop, so its
     // Workspace is a leftover. A failure to remove it leaves a directory but
     // must not undo the deletion.
-    if context.worker.is_none() && !remove_workspace_first {
+    if !context.hosted.is_worker() && !remove_workspace_first {
         let _ = remove_computer_workspace(&workspace);
     }
 

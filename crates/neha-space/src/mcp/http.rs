@@ -490,15 +490,12 @@ fn build_http_scrubber(
     headers: &HeaderMap,
 ) -> crate::vault::SecretSet {
     let mut builder = crate::vault::SecretSet::builder();
-    if let Some(credential) = credential {
-        builder.add_secret(credential);
-    }
-    builder.add_secret(url);
-    for value in headers.values() {
-        if let Ok(value) = value.to_str() {
-            builder.add_secret(value);
-        }
-    }
+    crate::vault::add_connection(
+        &mut builder,
+        credential,
+        Some(url),
+        headers.values().filter_map(|value| value.to_str().ok()),
+    );
     builder.build()
 }
 

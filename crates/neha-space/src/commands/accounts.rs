@@ -6,12 +6,10 @@ use serde_json::{Value, json};
 
 use crate::identity::Account;
 use crate::server::{ApiError, identity_error};
+use crate::space::authority::{owns_space, require_still_administers};
 use crate::state::{State, UserView};
 
-use super::{
-    CommandContext, Outcome, append, json_error, read, recorded_outcome, replay_owned,
-    require_still_administers,
-};
+use super::{CommandContext, Outcome, append, json_error, read, recorded_outcome, replay_owned};
 
 /// Returns the Space's Users in the order they joined.
 fn members(state: &State) -> Vec<&UserView> {
@@ -36,15 +34,6 @@ fn members_after_role(state: &State, user: Id, role: neha::role::Role) -> Value 
         .collect();
 
     json!(users)
-}
-
-/// Whether the record currently gives this account the Space Owner role.
-fn owns_space(state: crate::state::StateRef<'_>, account: Id) -> Result<bool, ApiError> {
-    let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
-    Ok(state
-        .users
-        .get(&account)
-        .is_some_and(|user| user.role.owns()))
 }
 
 /// Returns the User list as it will read once the Space transfers.

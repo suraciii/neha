@@ -1308,20 +1308,6 @@ pub(super) async fn board_delete(
     })
 }
 
-/// A Board is readable by its owner, an admin, or a reader of a Group it is
-/// attached to: the Group's Board view names it and its Tasks.
-fn reads_board(
-    state: &crate::state::State,
-    board: &crate::state::BoardView,
-    account: &Account,
-) -> bool {
-    board.owner == account.id
-        || account.is_admin
-        || state.groups.values().any(|group| {
-            group.board_id == Some(board.board) && state.reads_group(group.id, account.id).is_some()
-        })
-}
-
 pub(super) fn board_list(
     context: &CommandContext<'_>,
     account: &Account,
@@ -1330,7 +1316,7 @@ pub(super) fn board_list(
         let mut boards = state
             .boards
             .values()
-            .filter(|board| reads_board(state, board, account))
+            .filter(|board| crate::board::readable(state, board, account.id, account.administers()))
             .cloned()
             .collect::<Vec<_>>();
         boards.sort_by_key(|board| (board.created, board.board));
@@ -1349,7 +1335,7 @@ pub(super) fn board_show(
             .get(&board)
             .cloned()
             .ok_or_else(|| ApiError::not_found("no such Board"))?;
-        if !reads_board(state, &board, account) {
+        if !crate::board::readable(state, &board, account.id, account.administers()) {
             return Err(ApiError::not_found("no such Board"));
         }
         Ok(json!(board))
