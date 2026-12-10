@@ -26,13 +26,7 @@ pub(crate) fn require_group_bot_access(state: &State, bot: Id, user: Id) -> Resu
             bot_view.name
         )));
     }
-    if let Some(model_id) = bot_view.model
-        && let Some(model) = state.models.get(&model_id)
-        && state
-            .providers
-            .get(&model.provider)
-            .is_some_and(|provider| provider.owner.is_some())
-    {
+    if crate::model::personal::uses(state, bot_view) {
         return Err(Error::invalid_argument(format!(
             "{} uses a Personal Model and cannot join a Group; switch it to a Space or Deployment Model first",
             bot_view.name

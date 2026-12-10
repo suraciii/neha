@@ -278,7 +278,7 @@ fn check_connect_authority(
             .allow_personal_providers();
         if !allowed {
             return Err(ApiError::forbidden(
-                "Personal Providers are disabled in this Space",
+                crate::model::personal::DISABLED_MESSAGE,
             ));
         }
         Ok(Some(account.id))

@@ -614,9 +614,7 @@ async fn scrub_app_context(
             }
         }
     }
-    for value in &connection_values {
-        builder.add_plain_only(value);
-    }
+    crate::vault::add_plain_connection(&mut builder, connection_values.iter().map(String::as_str));
 
     if !vault_entries.is_empty() {
         let ids: Vec<Id> = vault_entries.iter().map(|(id, _, _)| *id).collect();

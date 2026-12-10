@@ -173,6 +173,7 @@ impl TestSpace {
     pub(crate) fn context_without_hosted_backend(&self) -> CommandContext<'_> {
         CommandContext {
             local_hosted: None,
+            hosted: crate::computer::HostedBackend::Missing,
             ..self.context()
         }
     }
@@ -184,7 +185,7 @@ impl TestSpace {
     ) -> CommandContext<'a> {
         CommandContext {
             local_hosted: None,
-            workers: true,
+            hosted: crate::computer::HostedBackend::Worker,
             worker: Some(worker),
             ..self.context()
         }

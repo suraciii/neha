@@ -729,12 +729,7 @@ impl Visibility {
 
         for board in boards {
             if let Some(board) = state.boards.get(&board)
-                && (board.owner == account
-                    || view.administers
-                    || state.groups.values().any(|group| {
-                        group.board_id == Some(board.board)
-                            && state.reads_group(group.id, account).is_some()
-                    }))
+                && crate::board::readable(state, board, account, view.administers)
             {
                 view.readable_boards.insert(board.board);
             }

@@ -31,12 +31,13 @@ use crate::plugins::{
     repository_source_identity, validate,
 };
 use crate::server::ApiError;
+use crate::space::authority::{require_still_administers, still_administers};
 use crate::state::State;
 
 use super::mcp::recorded_working_directory;
 use super::{
     CommandContext, Outcome, append, append_with_secrets, json_error, read, recorded_outcome,
-    replay_owned, require_still_administers, still_administers, store_error,
+    replay_owned, store_error,
 };
 
 /// Maps a package reader failure to the answer its caller sees.

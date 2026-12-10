@@ -104,8 +104,9 @@ pub(crate) use socket::project_event;
 use socket::socket;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use socket::{StreamError, Visibility, catch_up};
+pub(crate) use startup::{DelegatedSpaceOptions, SpaceOptions};
 #[cfg(feature = "test-support")]
-use startup::{migrate_legacy_hosted_workspaces, prepare_start_with, start_prepared_with_clock};
+use startup::{migrate_legacy_hosted_workspaces, prepare_start_with, start_prepared_with};
 pub use startup::{
     prepare_start, start, start_with_tool_timeout, start_with_ui, start_with_ui_prepared,
     start_with_ui_public,
@@ -241,16 +242,13 @@ pub async fn start_with_presence_clock(
     expiry_clock: Arc<dyn crate::clock::Clock>,
     presence_clock: Box<dyn crate::presence::Clock>,
 ) -> Result<Running, ServerError> {
+    let mut options = SpaceOptions::from_env(home)?;
+    options.public_url = None;
+    options.worker_config = None;
+    options.clock = expiry_clock;
+    options.presence_clock = presence_clock;
     let startup = prepare_start_with(port, None, None).await?;
-    start_prepared_with_clock(
-        home,
-        None,
-        neha_computer::local::DEFAULT_TIMEOUT,
-        startup,
-        expiry_clock,
-        presence_clock,
-    )
-    .await
+    start_prepared_with(options, startup).await
 }
 
 /// A validated start with its listener already bound.

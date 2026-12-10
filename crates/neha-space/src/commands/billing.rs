@@ -14,12 +14,10 @@ use crate::billing::{
 };
 use crate::identity::Account;
 use crate::server::ApiError;
+use crate::space::authority::require_still_administers;
 use crate::store::{MemberQuotaWrite, QuotaPolicyWrite};
 
-use super::{
-    CommandContext, Outcome, existing, existing_outcome, json_error, require_still_administers,
-    store_error,
-};
+use super::{CommandContext, Outcome, existing, existing_outcome, json_error, store_error};
 
 async fn load_space_credit(
     context: &CommandContext<'_>,

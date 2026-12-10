@@ -41,13 +41,8 @@ impl Scrubbed {
     /// Both the run token (`NEHA_BOT_TOKEN`) and every Vault value receive
     /// full treatment through [`SecretSet`].
     pub(crate) fn new(token: Option<&str>, values: &[String]) -> Self {
-        let mut builder = SecretSet::builder();
-        if let Some(token) = token {
-            builder.add_secret(token);
-        }
-        builder.extend_secrets(values);
         Self {
-            secrets: builder.build(),
+            secrets: crate::vault::run_scope(token, values),
         }
     }
 

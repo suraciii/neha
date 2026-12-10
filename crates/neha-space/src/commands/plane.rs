@@ -238,6 +238,14 @@ pub struct CommandPlane {
 }
 
 impl CommandPlane {
+    /// Returns where this Space's Hosted Computers run.
+    pub(crate) fn hosted_backend(&self) -> crate::computer::HostedBackend {
+        crate::computer::HostedBackend::of_runtime(
+            self.worker_runtime.is_some(),
+            self.local_hosted.is_some(),
+        )
+    }
+
     /// Returns whether the owning Space has stopped accepting work.
     pub(crate) fn is_closed(&self) -> bool {
         self.closed.load(std::sync::atomic::Ordering::SeqCst)
@@ -296,7 +304,7 @@ impl CommandPlane {
             pairings: &self.pairings,
             locks: &self.locks,
             management_held: false,
-            workers: self.worker_runtime.is_some(),
+            hosted: self.hosted_backend(),
             worker: self.worker_runtime.as_deref(),
             mcp_tools: &self.mcp_tools,
             runs: &self.runs,

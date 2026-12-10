@@ -1051,17 +1051,7 @@ pub(crate) fn server_secret_set(
     credential: Option<&str>,
     server: &crate::state::McpServerView,
 ) -> crate::vault::SecretSet {
-    let mut builder = crate::vault::SecretSet::builder();
-    if let Some(credential) = credential {
-        builder.add_secret(credential);
-    }
-    if let Some(url) = &server.url {
-        builder.add_secret(url);
-    }
-    for value in server.headers.values() {
-        builder.add_secret(value);
-    }
-    builder.build()
+    crate::vault::mcp_connection(credential, server)
 }
 
 /// Whether a tool declaration would carry a credential or connection secret

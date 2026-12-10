@@ -26,6 +26,7 @@ use crate::blobs::Blobs;
 use crate::bot::run::{RecoveryPlan, RunDeps, RunQueue, known_usage};
 use crate::catalog::{CatalogCache, CatalogStore};
 use crate::commands;
+use crate::computer::HostedBackend;
 use crate::computer_link::ComputerLinks;
 use crate::config::{Config, DeploymentMode, DeploymentPolicy, SecurityPolicy, Storage};
 use crate::conversation::drafts::MessageDraft;
@@ -152,19 +153,6 @@ pub(super) fn migrate_legacy_hosted_workspaces(
     }
 
     Ok(workspaces)
-}
-
-/// Where a Hosted Computer's Workspace lives in this process.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum HostedBackend {
-    /// A Supervisor owns it in a Worker container; the Space only names the
-    /// deployment-relative path it hands over.
-    Worker,
-    /// A sandbox in this process owns it under the Space home.
-    Local,
-    /// Neither is configured: the container backend is offline or absent and
-    /// this deployment runs no process-local Hosted Computers.
-    Missing,
 }
 
 /// Returns whether `path` is a directory and not a symlink.
@@ -336,98 +324,88 @@ async fn open_services(
     Ok((secrets, push, model))
 }
 
+/// The host and start options one Space open takes.
+pub(crate) struct SpaceOptions {
+    /// The home this Space opens.
+    pub home: Home,
+    /// The browser client to serve, when this Space serves one.
+    pub ui: Option<PathBuf>,
+    /// The limit one Computer action may take.
+    pub tool_timeout: Duration,
+    /// The public origin the browser uses, when this Space has one.
+    pub public_url: Option<String>,
+    /// The Supervisor the deployment configured, when it has one.
+    pub worker_config: Option<crate::workers::WorkerConfig>,
+    /// The trusted-proxy policy of this deployment.
+    pub proxy: ProxyConfig,
+    /// The clock unattended waits and expiry read.
+    pub clock: Arc<dyn crate::clock::Clock>,
+    /// The clock presence and screen leases read.
+    pub presence_clock: Box<dyn crate::presence::Clock>,
+    /// Credential directories outside the home that the `stdio` sandbox denies.
+    pub private_roots: crate::config::PrivateRoots,
+    /// The Hosting-only seams, present when a Hosting process opens this Space.
+    pub delegated: Option<DelegatedSpaceOptions>,
+}
+
+impl SpaceOptions {
+    /// Options for a Space that reads its deployment settings from the environment.
+    pub(crate) fn from_env(home: Home) -> Result<Self, ServerError> {
+        let deployment = DeploymentMode::from_env()?;
+        let proxy = ProxyConfig::from_env(deployment).map_err(ServerError::TrustedProxies)?;
+        Ok(Self {
+            home,
+            ui: None,
+            tool_timeout: neha_computer::local::DEFAULT_TIMEOUT,
+            public_url: None,
+            worker_config: crate::workers::WorkerConfig::from_env(),
+            proxy,
+            clock: Arc::new(crate::clock::SystemClock),
+            presence_clock: Box::new(crate::presence::SystemClock),
+            private_roots: crate::config::PrivateRoots::default(),
+            delegated: None,
+        })
+    }
+}
+
+/// The seams and overrides a Hosting process passes to one delegated Space.
+pub(crate) struct DelegatedSpaceOptions {
+    /// The Control Plane's session authority.
+    pub authority: Arc<dyn super::SessionAuthority>,
+    /// The Control Plane's Space directory.
+    pub directory: Arc<dyn super::SpaceDirectory>,
+    /// The Space's identifier in the Control Plane.
+    pub space_id: Option<String>,
+    /// The Hosting deployment's policy.
+    pub policy: DeploymentPolicy,
+    /// The Cluster node this runtime joined, when it runs under PostgreSQL.
+    pub cluster_node: Option<ClusterNodeHandle>,
+    /// The database the Hosting process opened for this Space.
+    pub database: DatabaseSelection,
+    /// The record's Space identifier, when it is not derived from the database.
+    pub space_id_override: Option<Id>,
+    /// The Storage the Control Plane assigned this Space.
+    pub storage: Option<Storage>,
+    /// The Hosting process's shared transport, when Spaces share one.
+    pub shared: Option<Arc<crate::hosting::SharedTransport>>,
+    /// The Deployment Models seam, when the Control Plane serves Models.
+    pub models: Option<Arc<dyn super::DelegatedModels>>,
+}
+
 impl SpaceServer {
     /// Opens a home and prepares its invitation when it has no account.
     pub async fn open(home: Home) -> Result<Self, ServerError> {
-        Self::open_with(home, neha_computer::local::DEFAULT_TIMEOUT).await
-    }
-
-    async fn open_with(home: Home, tool_timeout: Duration) -> Result<Self, ServerError> {
-        Self::open_with_ui(home, None, tool_timeout, None).await
-    }
-
-    /// Opens a home and serves the browser client from `ui`.
-    async fn open_with_ui(
-        home: Home,
-        ui: Option<PathBuf>,
-        tool_timeout: Duration,
-        public_url: Option<String>,
-    ) -> Result<Self, ServerError> {
-        Self::open_with_ui_workers(
-            home,
-            ui,
-            tool_timeout,
-            public_url,
-            crate::workers::WorkerConfig::from_env(),
-        )
-        .await
-    }
-
-    async fn open_with_ui_workers(
-        home: Home,
-        ui: Option<PathBuf>,
-        tool_timeout: Duration,
-        public_url: Option<String>,
-        worker_config: Option<crate::workers::WorkerConfig>,
-    ) -> Result<Self, ServerError> {
-        let deployment = DeploymentMode::from_env()?;
-        let proxy = ProxyConfig::from_env(deployment).map_err(ServerError::TrustedProxies)?;
-        Self::open_with_ui_workers_with_clock(
-            home,
-            ui,
-            tool_timeout,
-            public_url,
-            worker_config,
-            proxy,
-            Arc::new(crate::clock::SystemClock),
-            Box::new(crate::presence::SystemClock),
-            crate::config::PrivateRoots::default(),
-        )
-        .await
+        Self::open_with(SpaceOptions::from_env(home)?).await
     }
 
     /// Opens a delegated Space under the Hosting process's Pod membership.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) async fn open_delegated_with_cluster(
-        home: Home,
-        storage: Storage,
-        ui: Option<PathBuf>,
-        public_url: Option<String>,
-        worker_config: Option<crate::workers::WorkerConfig>,
-        proxy: ProxyConfig,
-        space_id: String,
-        auth: Arc<dyn super::SessionAuthority>,
-        directory: Arc<dyn super::SpaceDirectory>,
-        models: Option<Arc<dyn super::DelegatedModels>>,
-        cluster_node: Option<ClusterNodeHandle>,
-        policy: DeploymentPolicy,
-        shared: Arc<crate::hosting::SharedTransport>,
-        private_roots: crate::config::PrivateRoots,
-    ) -> Result<Self, ServerError> {
-        let authority = public_url.as_deref().and_then(authority_of);
-        let server = Self::open_with_ui_workers_with_clock_and_cluster(
-            home,
-            ui,
-            neha_computer::local::DEFAULT_TIMEOUT,
-            public_url,
-            worker_config,
-            proxy,
-            Arc::new(crate::clock::SystemClock),
-            Box::new(crate::presence::SystemClock),
-            auth,
-            directory,
-            Some(space_id),
-            policy,
-            cluster_node,
-            None,
-            None,
-            Some(storage),
-            Some(shared),
-            models.clone(),
-            private_roots,
-        )
-        .await?;
-        let authority = authority.unwrap_or_else(|| server.browser_host.clone());
+    pub(crate) async fn open_delegated(options: SpaceOptions) -> Result<Self, ServerError> {
+        let server = Self::open_with(options).await?;
+        let authority = server
+            .public_url
+            .as_deref()
+            .and_then(authority_of)
+            .unwrap_or_else(|| server.browser_host.clone());
         let state_url = server
             .public_url
             .clone()
@@ -443,192 +421,10 @@ impl SpaceServer {
         Ok(server)
     }
 
-    /// Opens a delegated PostgreSQL Space without process-wide startup settings.
-    #[cfg(all(feature = "postgres", feature = "test-support"))]
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) async fn open_delegated_with_cluster_for_test(
-        home: Home,
-        storage: Storage,
-        ui: Option<PathBuf>,
-        public_url: Option<String>,
-        worker_config: Option<crate::workers::WorkerConfig>,
-        proxy: ProxyConfig,
-        space_id: String,
-        auth: Arc<dyn super::SessionAuthority>,
-        directory: Arc<dyn super::SpaceDirectory>,
-        models: Option<Arc<dyn super::DelegatedModels>>,
-        cluster_node: Option<ClusterNodeHandle>,
-        policy: DeploymentPolicy,
-        pool: sqlx::PgPool,
-        control_pool: sqlx::PgPool,
-        shared: Arc<crate::hosting::SharedTransport>,
-        private_roots: crate::config::PrivateRoots,
-    ) -> Result<Self, ServerError> {
-        let space = space_id.parse::<Id>().map_err(|_| {
-            ServerError::Config(crate::config::ConfigError::Invalid(
-                "invalid Space id".to_owned(),
-            ))
-        })?;
-        let pools = Arc::new(crate::postgres::PgPools {
-            business: Arc::new(pool),
-            control: Arc::new(control_pool),
-        });
-        Self::open_with_ui_workers_with_clock_and_cluster(
-            home,
-            ui,
-            neha_computer::local::DEFAULT_TIMEOUT,
-            public_url,
-            worker_config,
-            proxy,
-            Arc::new(crate::clock::SystemClock),
-            Box::new(crate::presence::SystemClock),
-            auth,
-            directory,
-            Some(space_id),
-            policy,
-            cluster_node,
-            Some(crate::postgres::Database::Postgres(pools)),
-            Some(space),
-            Some(storage),
-            Some(shared),
-            models,
-            private_roots,
-        )
-        .await
-    }
-
-    /// Opens one independently owned PostgreSQL Space for multi-runtime tests.
-    #[cfg(all(feature = "postgres", feature = "test-support"))]
-    pub(crate) fn fail_next_open_for_test(space_id: Id) {
-        FAIL_NEXT_OPEN
-            .lock()
-            .expect("activation failure injection")
-            .insert(space_id);
-    }
-
-    /// Opens one independently owned PostgreSQL Space for multi-runtime tests.
-    #[cfg(all(feature = "postgres", feature = "test-support"))]
-    pub(crate) async fn open_postgres_for_test(
-        home: Home,
-        pool: sqlx::PgPool,
-        control_pool: sqlx::PgPool,
-        space_id: Id,
-    ) -> Result<Self, ServerError> {
-        Self::open_postgres_for_test_with_clock(
-            home,
-            pool,
-            control_pool,
-            space_id,
-            Arc::new(crate::clock::SystemClock),
-        )
-        .await
-    }
-
-    /// Opens a PostgreSQL test runtime with an injected expiry clock.
-    #[cfg(all(feature = "postgres", feature = "test-support"))]
-    pub(crate) async fn open_postgres_for_test_with_clock(
-        home: Home,
-        pool: sqlx::PgPool,
-        control_pool: sqlx::PgPool,
-        space_id: Id,
-        clock: Arc<dyn crate::clock::Clock>,
-    ) -> Result<Self, ServerError> {
-        let proxy = ProxyConfig::local_for_test();
-        let pools = Arc::new(crate::postgres::PgPools {
-            business: Arc::new(pool),
-            control: Arc::new(control_pool),
-        });
-        Self::open_with_ui_workers_with_clock_and_cluster(
-            home,
-            None,
-            neha_computer::local::DEFAULT_TIMEOUT,
-            None,
-            None,
-            proxy.clone(),
-            clock,
-            Box::new(crate::presence::SystemClock),
-            Arc::new(super::test_support::TestSessionAuthority),
-            Arc::new(super::test_support::TestSpaceDirectory),
-            Some(space_id.to_string()),
-            Self::local_test_policy(proxy.deployment()),
-            None,
-            Some(crate::postgres::Database::Postgres(pools)),
-            Some(space_id),
-            None,
-            None,
-            None,
-            crate::config::PrivateRoots::default(),
-        )
-        .await
-    }
-
-    /// The single-Space policy a test-only PostgreSQL open runs under.
-    #[cfg(all(feature = "postgres", feature = "test-support"))]
-    fn local_test_policy(deployment: DeploymentMode) -> DeploymentPolicy {
-        DeploymentPolicy::resolve(deployment, false, None, false, false, Some(1))
-            .expect("a single-origin policy needs no domain")
-    }
-
-    /// Rejects a host-native `stdio` policy whose credential fence is
-    /// incomplete.
-    ///
-    /// The start entry that resolved the machine's credential directories
-    /// reports whether it found all of them. Running a host-native `stdio`
-    /// server with fewer denies would be a fail-open: the missing directory
-    /// would stay readable through `(allow default)`.
-    fn require_complete_private_roots(
-        policy: &DeploymentPolicy,
-        private_roots: &crate::config::PrivateRoots,
-    ) -> Result<(), ServerError> {
-        if policy.security.allow_stdio_mcp && !private_roots.is_complete() {
-            return Err(ServerError::Config(crate::config::ConfigError::Invalid(
-                "a host-native stdio MCP policy needs every local credential directory to be \
-                 resolvable; set HOME, XDG_CONFIG_HOME, NEHA_COMPUTER_HOME, and NEHA_CREDENTIAL"
-                    .to_owned(),
-            )));
-        }
-        Ok(())
-    }
-
-    /// Recovers Runs interrupted before this start.
-    pub(crate) async fn recover_interrupted_runs(&self) -> Result<(), crate::store::StoreError> {
-        recover_interrupted(&self.store, &self.state).await
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    async fn open_with_ui_workers_with_clock(
-        home: Home,
-        ui: Option<PathBuf>,
-        tool_timeout: Duration,
-        public_url: Option<String>,
-        worker_config: Option<crate::workers::WorkerConfig>,
-        proxy: ProxyConfig,
-        clock: Arc<dyn crate::clock::Clock>,
-        presence_clock: Box<dyn crate::presence::Clock>,
-        private_roots: crate::config::PrivateRoots,
-    ) -> Result<Self, ServerError> {
-        let policy = DeploymentPolicy::resolve(
-            proxy.deployment(),
-            false,
-            public_url.as_deref().and_then(authority_of).as_deref(),
-            worker_config.is_some(),
-            crate::config::containerized_space(),
-            None,
-        )?;
-        #[cfg(any(test, feature = "test-support"))]
-        let authority: Arc<dyn super::SessionAuthority> =
-            Arc::new(super::test_support::TestSessionAuthority);
-        #[cfg(any(test, feature = "test-support"))]
-        let directory: Arc<dyn super::SpaceDirectory> =
-            Arc::new(super::test_support::TestSpaceDirectory);
-        #[cfg(not(any(test, feature = "test-support")))]
-        let authority: Arc<dyn super::SessionAuthority> =
-            Arc::new(super::auth::UnavailableSessionAuthority);
-        #[cfg(not(any(test, feature = "test-support")))]
-        let directory: Arc<dyn super::SpaceDirectory> =
-            Arc::new(super::directory::UnavailableSpaceDirectory);
-        Self::open_with_ui_workers_with_clock_and_cluster(
-            home,
+    /// The one constructor every open path goes through.
+    async fn open_with(options: SpaceOptions) -> Result<Self, ServerError> {
+        let SpaceOptions {
+            mut home,
             ui,
             tool_timeout,
             public_url,
@@ -636,43 +432,59 @@ impl SpaceServer {
             proxy,
             clock,
             presence_clock,
+            private_roots,
+            delegated,
+        } = options;
+        let (
             authority,
             directory,
-            None,
+            space_id,
             policy,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            private_roots,
-        )
-        .await
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    async fn open_with_ui_workers_with_clock_and_cluster(
-        mut home: Home,
-        ui: Option<PathBuf>,
-        tool_timeout: Duration,
-        public_url: Option<String>,
-        worker_config: Option<crate::workers::WorkerConfig>,
-        proxy: ProxyConfig,
-        clock: Arc<dyn crate::clock::Clock>,
-        presence_clock: Box<dyn crate::presence::Clock>,
-        authority: Arc<dyn super::SessionAuthority>,
-        directory: Arc<dyn super::SpaceDirectory>,
-        space_id: Option<String>,
-        policy: DeploymentPolicy,
-        _cluster_node: Option<ClusterNodeHandle>,
-        _database_override: DatabaseSelection,
-        _space_id_override: Option<Id>,
-        storage_override: Option<Storage>,
-        shared: Option<Arc<crate::hosting::SharedTransport>>,
-        models: Option<Arc<dyn super::DelegatedModels>>,
-        private_roots: crate::config::PrivateRoots,
-    ) -> Result<Self, ServerError> {
+            _cluster_node,
+            _database_override,
+            _space_id_override,
+            storage_override,
+            shared,
+            models,
+        ) = match delegated {
+            Some(delegated) => (
+                delegated.authority,
+                delegated.directory,
+                delegated.space_id,
+                delegated.policy,
+                delegated.cluster_node,
+                delegated.database,
+                delegated.space_id_override,
+                delegated.storage,
+                delegated.shared,
+                delegated.models,
+            ),
+            None => {
+                let policy = DeploymentPolicy::resolve(
+                    proxy.deployment(),
+                    false,
+                    public_url.as_deref().and_then(authority_of).as_deref(),
+                    worker_config.is_some(),
+                    crate::config::containerized_space(),
+                    None,
+                )?;
+                #[cfg(any(test, feature = "test-support"))]
+                let authority: Arc<dyn super::SessionAuthority> =
+                    Arc::new(super::test_support::TestSessionAuthority);
+                #[cfg(any(test, feature = "test-support"))]
+                let directory: Arc<dyn super::SpaceDirectory> =
+                    Arc::new(super::test_support::TestSpaceDirectory);
+                #[cfg(not(any(test, feature = "test-support")))]
+                let authority: Arc<dyn super::SessionAuthority> =
+                    Arc::new(super::auth::UnavailableSessionAuthority);
+                #[cfg(not(any(test, feature = "test-support")))]
+                let directory: Arc<dyn super::SpaceDirectory> =
+                    Arc::new(super::directory::UnavailableSpaceDirectory);
+                (
+                    authority, directory, None, policy, None, None, None, None, None, None,
+                )
+            }
+        };
         let deployment_mode = proxy.deployment();
         // A host-native stdio policy needs every credential directory the
         // sandbox must deny. A start entry that resolved some but not all of
@@ -698,19 +510,13 @@ impl SpaceServer {
         // changes the first one appends, and it must not clear the running
         // Space's scratch or rename its database while it is refused.
         let home_lock = Arc::new(HomeLock::acquire(&home)?);
-        let worker_backed = worker_config.is_some();
         let workers_disabled = crate::workers::workers_disabled_from_env();
-        let local_hosted = !worker_backed && !workers_disabled && !deployment_mode.is_cluster();
         // The container backend is switched off or absent and this deployment
         // runs no process-local Hosted Computers: startup must not invent a
         // host Workspace for an existing Hosted Computer.
-        let hosted = if worker_backed {
-            HostedBackend::Worker
-        } else if local_hosted {
-            HostedBackend::Local
-        } else {
-            HostedBackend::Missing
-        };
+        let hosted =
+            HostedBackend::resolve(deployment_mode, worker_config.as_ref(), workers_disabled);
+        let local_hosted = hosted.is_local();
         let local_plugins = policy.security.allow_stdio_mcp;
         home.prepare_after_lock(local_hosted, local_plugins)?;
         let session_cookie = authority.session_cookie_name(space_id.as_deref().unwrap_or("space"));
@@ -1102,6 +908,106 @@ impl SpaceServer {
         }
     }
 
+    /// Opens one independently owned PostgreSQL Space for multi-runtime tests.
+    #[cfg(all(feature = "postgres", feature = "test-support"))]
+    pub(crate) fn fail_next_open_for_test(space_id: Id) {
+        FAIL_NEXT_OPEN
+            .lock()
+            .expect("activation failure injection")
+            .insert(space_id);
+    }
+
+    /// Opens one independently owned PostgreSQL Space for multi-runtime tests.
+    #[cfg(all(feature = "postgres", feature = "test-support"))]
+    pub(crate) async fn open_postgres_for_test(
+        home: Home,
+        pool: sqlx::PgPool,
+        control_pool: sqlx::PgPool,
+        space_id: Id,
+    ) -> Result<Self, ServerError> {
+        Self::open_postgres_for_test_with_clock(
+            home,
+            pool,
+            control_pool,
+            space_id,
+            Arc::new(crate::clock::SystemClock),
+        )
+        .await
+    }
+
+    /// Opens a PostgreSQL test runtime with an injected expiry clock.
+    #[cfg(all(feature = "postgres", feature = "test-support"))]
+    pub(crate) async fn open_postgres_for_test_with_clock(
+        home: Home,
+        pool: sqlx::PgPool,
+        control_pool: sqlx::PgPool,
+        space_id: Id,
+        clock: Arc<dyn crate::clock::Clock>,
+    ) -> Result<Self, ServerError> {
+        let proxy = ProxyConfig::local_for_test();
+        let pools = Arc::new(crate::postgres::PgPools {
+            business: Arc::new(pool),
+            control: Arc::new(control_pool),
+        });
+        Self::open_with(SpaceOptions {
+            home,
+            ui: None,
+            tool_timeout: neha_computer::local::DEFAULT_TIMEOUT,
+            public_url: None,
+            worker_config: None,
+            proxy: proxy.clone(),
+            clock,
+            presence_clock: Box::new(crate::presence::SystemClock),
+            private_roots: crate::config::PrivateRoots::default(),
+            delegated: Some(DelegatedSpaceOptions {
+                authority: Arc::new(super::test_support::TestSessionAuthority),
+                directory: Arc::new(super::test_support::TestSpaceDirectory),
+                space_id: Some(space_id.to_string()),
+                policy: Self::local_test_policy(proxy.deployment()),
+                cluster_node: None,
+                database: Some(crate::postgres::Database::Postgres(pools)),
+                space_id_override: Some(space_id),
+                storage: None,
+                shared: None,
+                models: None,
+            }),
+        })
+        .await
+    }
+
+    /// The single-Space policy a test-only PostgreSQL open runs under.
+    #[cfg(all(feature = "postgres", feature = "test-support"))]
+    fn local_test_policy(deployment: DeploymentMode) -> DeploymentPolicy {
+        DeploymentPolicy::resolve(deployment, false, None, false, false, Some(1))
+            .expect("a single-origin policy needs no domain")
+    }
+
+    /// Rejects a host-native `stdio` policy whose credential fence is
+    /// incomplete.
+    ///
+    /// The start entry that resolved the machine's credential directories
+    /// reports whether it found all of them. Running a host-native `stdio`
+    /// server with fewer denies would be a fail-open: the missing directory
+    /// would stay readable through `(allow default)`.
+    fn require_complete_private_roots(
+        policy: &DeploymentPolicy,
+        private_roots: &crate::config::PrivateRoots,
+    ) -> Result<(), ServerError> {
+        if policy.security.allow_stdio_mcp && !private_roots.is_complete() {
+            return Err(ServerError::Config(crate::config::ConfigError::Invalid(
+                "a host-native stdio MCP policy needs every local credential directory to be \
+                 resolvable; set HOME, XDG_CONFIG_HOME, NEHA_COMPUTER_HOME, and NEHA_CREDENTIAL"
+                    .to_owned(),
+            )));
+        }
+        Ok(())
+    }
+
+    /// Recovers Runs interrupted before this start.
+    pub(crate) async fn recover_interrupted_runs(&self) -> Result<(), crate::store::StoreError> {
+        recover_interrupted(&self.store, &self.state).await
+    }
+
     /// Waits for every accepted upgrade handler to end, bounded.
     ///
     /// Each handler owns a server handle and the home lock lives as long as the
@@ -1337,14 +1243,9 @@ fn warn_legacy_vault_files(home: &Home) {
 
 /// Binds a home on loopback and starts serving it.
 pub async fn start(home: Home, port: u16) -> Result<Running, ServerError> {
-    start_with(
-        home,
-        port,
-        None,
-        neha_computer::local::DEFAULT_TIMEOUT,
-        public_url_from_env()?,
-    )
-    .await
+    let mut options = SpaceOptions::from_env(home)?;
+    options.public_url = public_url_from_env()?;
+    start_with_options(options, port).await
 }
 
 /// Binds a home on loopback and starts serving it with a browser client.
@@ -1366,14 +1267,10 @@ pub async fn start_with_ui_public(
     ui: Option<PathBuf>,
     public_url: Option<String>,
 ) -> Result<Running, ServerError> {
-    start_with(
-        home,
-        port,
-        ui,
-        neha_computer::local::DEFAULT_TIMEOUT,
-        normalize_public_url(public_url)?,
-    )
-    .await
+    let mut options = SpaceOptions::from_env(home)?;
+    options.ui = ui;
+    options.public_url = normalize_public_url(public_url)?;
+    start_with_options(options, port).await
 }
 
 /// Binds a home on loopback and starts serving it with a tool time limit.
@@ -1382,25 +1279,21 @@ pub async fn start_with_tool_timeout(
     port: u16,
     tool_timeout: Duration,
 ) -> Result<Running, ServerError> {
-    start_with(home, port, None, tool_timeout, public_url_from_env()?).await
+    let mut options = SpaceOptions::from_env(home)?;
+    options.tool_timeout = tool_timeout;
+    options.public_url = public_url_from_env()?;
+    start_with_options(options, port).await
 }
 
-async fn start_with(
-    home: Home,
-    port: u16,
-    ui: Option<PathBuf>,
-    tool_timeout: Duration,
-    public_url: Option<String>,
-) -> Result<Running, ServerError> {
-    start_with_workers(
-        home,
+/// Starts one Space from its options, binding its listener first.
+async fn start_with_options(options: SpaceOptions, port: u16) -> Result<Running, ServerError> {
+    let startup = prepare_start_with(
         port,
-        ui,
-        tool_timeout,
-        public_url,
-        crate::workers::WorkerConfig::from_env(),
+        options.public_url.clone(),
+        options.worker_config.clone(),
     )
-    .await
+    .await?;
+    start_prepared_with(options, startup).await
 }
 
 /// Starts a Space with an explicit worker configuration, for tests.
@@ -1410,15 +1303,10 @@ pub async fn start_with_worker_config(
     port: u16,
     worker_config: Option<crate::workers::WorkerConfig>,
 ) -> Result<Running, ServerError> {
-    start_with_workers(
-        home,
-        port,
-        None,
-        neha_computer::local::DEFAULT_TIMEOUT,
-        public_url_from_env()?,
-        worker_config,
-    )
-    .await
+    let mut options = SpaceOptions::from_env(home)?;
+    options.public_url = public_url_from_env()?;
+    options.worker_config = worker_config;
+    start_with_options(options, port).await
 }
 
 /// Starts a test Space with an explicit clock for unattended expiry.
@@ -1428,16 +1316,13 @@ pub async fn start_with_clock(
     port: u16,
     clock: Arc<dyn crate::clock::Clock>,
 ) -> Result<Running, ServerError> {
+    let mut options = SpaceOptions::from_env(home)?;
+    options.public_url = None;
+    options.worker_config = None;
+    options.clock = clock;
+    options.presence_clock = Box::new(crate::presence::SystemClock);
     let startup = prepare_start_with(port, None, None).await?;
-    start_prepared_with_clock(
-        home,
-        None,
-        neha_computer::local::DEFAULT_TIMEOUT,
-        startup,
-        clock,
-        Box::new(crate::presence::SystemClock),
-    )
-    .await
+    start_prepared_with(options, startup).await
 }
 
 /// Validates the startup configuration and binds its listener.
@@ -1511,46 +1396,40 @@ pub async fn start_with_ui_prepared(
     ui: Option<PathBuf>,
     startup: Startup,
 ) -> Result<Running, ServerError> {
-    start_prepared(home, ui, neha_computer::local::DEFAULT_TIMEOUT, startup).await
+    let mut options = SpaceOptions::from_env(home)?;
+    options.ui = ui;
+    start_prepared_with(options, startup).await
 }
 
-async fn start_with_workers(
-    home: Home,
-    port: u16,
-    ui: Option<PathBuf>,
-    tool_timeout: Duration,
-    public_url: Option<String>,
-    worker_config: Option<crate::workers::WorkerConfig>,
-) -> Result<Running, ServerError> {
-    let startup = prepare_start_with(port, public_url, worker_config).await?;
-    start_prepared(home, ui, tool_timeout, startup).await
-}
-
-async fn start_prepared(
-    home: Home,
-    ui: Option<PathBuf>,
-    tool_timeout: Duration,
+/// Starts one Space against an already-bound listener.
+pub(super) async fn start_prepared_with(
+    mut options: SpaceOptions,
     startup: Startup,
 ) -> Result<Running, ServerError> {
-    start_prepared_with_clock(
+    let Startup {
+        listener,
+        addr,
+        public_url,
+        proxy,
+        worker_config,
+        private_roots,
+    } = startup;
+    options.public_url = public_url;
+    options.proxy = proxy;
+    options.worker_config = worker_config;
+    options.private_roots = private_roots;
+    let SpaceOptions {
         home,
         ui,
         tool_timeout,
-        startup,
-        Arc::new(crate::clock::SystemClock),
-        Box::new(crate::presence::SystemClock),
-    )
-    .await
-}
-
-pub(super) async fn start_prepared_with_clock(
-    home: Home,
-    ui: Option<PathBuf>,
-    tool_timeout: Duration,
-    startup: Startup,
-    clock: Arc<dyn crate::clock::Clock>,
-    presence_clock: Box<dyn crate::presence::Clock>,
-) -> Result<Running, ServerError> {
+        public_url,
+        worker_config,
+        proxy,
+        clock,
+        presence_clock,
+        private_roots,
+        ..
+    } = options;
     crate::diagnostics::install_propagator();
     let _ = crate::metrics::install();
     if let Some(reason) = crate::metrics::token_problem() {
@@ -1567,18 +1446,10 @@ pub(super) async fn start_prepared_with_clock(
     {
         return Err(ServerError::Ui(dir.clone()));
     }
-    let Startup {
-        listener,
-        addr,
-        public_url,
-        proxy,
-        worker_config,
-        private_roots,
-    } = startup;
     let home_root = home.root().to_path_buf();
     let ticket_path = ticket::path(&home);
     let ticket_configuration = ticket::configuration_directory(&home);
-    let server = SpaceServer::open_with_ui_workers_with_clock(
+    let server = SpaceServer::open_with(SpaceOptions {
         home,
         ui,
         tool_timeout,
@@ -1588,7 +1459,8 @@ pub(super) async fn start_prepared_with_clock(
         clock,
         presence_clock,
         private_roots,
-    )
+        delegated: None,
+    })
     .await?;
     let server = Arc::new(server);
     validate_client_directory(&server, &home_root, ticket_configuration.as_deref()).await?;
@@ -2729,5 +2601,40 @@ mod startup_private_roots_tests {
             .is_ok(),
             "a deployment without a host-native stdio sandbox has no fence to complete"
         );
+    }
+}
+
+#[cfg(test)]
+mod space_options_tests {
+    use super::*;
+
+    #[test]
+    fn the_environment_fills_every_option_a_local_open_needs() {
+        let directory = tempfile::tempdir().unwrap();
+        let home = Home::open(directory.path()).unwrap();
+        let options = SpaceOptions::from_env(home).expect("the startup environment");
+
+        assert!(options.ui.is_none());
+        assert!(
+            options.delegated.is_none(),
+            "a local open carries no Hosting seams"
+        );
+        assert_eq!(options.tool_timeout, neha_computer::local::DEFAULT_TIMEOUT);
+        assert_eq!(
+            options.proxy.deployment(),
+            DeploymentMode::from_env().unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn the_options_constructor_opens_a_working_space() {
+        let directory = tempfile::tempdir().unwrap();
+        let home = Home::open(directory.path()).unwrap();
+        let server = SpaceServer::open_with(SpaceOptions::from_env(home).unwrap())
+            .await
+            .unwrap();
+
+        assert!(server.state.read().unwrap().users.is_empty());
+        drop(server);
     }
 }

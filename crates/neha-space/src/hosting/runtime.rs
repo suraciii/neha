@@ -931,64 +931,43 @@ impl Hosting {
             .config
             .multi_space
             .then(|| Arc::clone(self) as Arc<dyn crate::server::DelegatedModels>);
-        #[cfg(feature = "test-support")]
-        let server = if let Some((pool, control)) = &self.cluster_test_pool {
-            SpaceServer::open_delegated_with_cluster_for_test(
-                home,
-                storage,
-                self.config.ui.clone(),
-                Some(public_url.clone()),
-                worker_config,
-                self.proxy.for_delegated_space(),
-                space.id.to_string(),
-                Arc::clone(self) as Arc<dyn SessionAuthority>,
-                self.directory(),
-                delegated_models.clone(),
-                cluster_node,
-                self.policy.clone(),
-                pool.clone(),
-                control.clone(),
-                Arc::clone(&self.shared_transport),
-                self.stdio_private_roots(),
-            )
-            .await?
-        } else {
-            SpaceServer::open_delegated_with_cluster(
-                home,
-                storage,
-                self.config.ui.clone(),
-                Some(public_url.clone()),
-                worker_config,
-                self.proxy.for_delegated_space(),
-                space.id.to_string(),
-                Arc::clone(self) as Arc<dyn SessionAuthority>,
-                self.directory(),
-                delegated_models.clone(),
-                cluster_node,
-                self.policy.clone(),
-                Arc::clone(&self.shared_transport),
-                self.stdio_private_roots(),
-            )
-            .await?
-        };
-        #[cfg(not(feature = "test-support"))]
-        let server = SpaceServer::open_delegated_with_cluster(
+        let mut options = crate::server::SpaceOptions {
             home,
-            storage,
-            self.config.ui.clone(),
-            Some(public_url.clone()),
+            ui: self.config.ui.clone(),
+            tool_timeout: neha_computer::local::DEFAULT_TIMEOUT,
+            public_url: Some(public_url.clone()),
             worker_config,
-            self.proxy.for_delegated_space(),
-            space.id.to_string(),
-            Arc::clone(self) as Arc<dyn SessionAuthority>,
-            self.directory(),
-            delegated_models.clone(),
-            cluster_node,
-            self.policy.clone(),
-            Arc::clone(&self.shared_transport),
-            self.stdio_private_roots(),
-        )
-        .await?;
+            proxy: self.proxy.for_delegated_space(),
+            clock: Arc::new(crate::clock::SystemClock),
+            presence_clock: Box::new(crate::presence::SystemClock),
+            private_roots: self.stdio_private_roots(),
+            delegated: Some(crate::server::DelegatedSpaceOptions {
+                authority: Arc::clone(self) as Arc<dyn SessionAuthority>,
+                directory: self.directory(),
+                space_id: Some(space.id.to_string()),
+                policy: self.policy.clone(),
+                cluster_node,
+                database: None,
+                space_id_override: None,
+                storage: Some(storage),
+                shared: Some(Arc::clone(&self.shared_transport)),
+                models: delegated_models.clone(),
+            }),
+        };
+        #[cfg(feature = "test-support")]
+        if let Some((pool, control)) = &self.cluster_test_pool {
+            let pools = Arc::new(crate::postgres::PgPools {
+                business: Arc::new(pool.clone()),
+                control: Arc::new(control.clone()),
+            });
+            let delegated = options
+                .delegated
+                .as_mut()
+                .expect("a delegated open carries its seams");
+            delegated.database = Some(crate::postgres::Database::Postgres(pools));
+            delegated.space_id_override = Some(space.id);
+        }
+        let server = SpaceServer::open_delegated(options).await?;
         let server = Arc::new(server);
         if self.proxy.deployment() == crate::config::DeploymentMode::Local {
             server.links.set_public_host(Some(public_host));

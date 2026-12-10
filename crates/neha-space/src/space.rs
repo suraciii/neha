@@ -1,5 +1,7 @@
 //! The running Space and its background task lifecycle.
 
+pub(crate) mod authority;
+
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;

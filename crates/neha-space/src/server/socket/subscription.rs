@@ -1037,11 +1037,12 @@ mod tests {
 
     /// The independent full-State visibility oracle for a complete State.
     fn full_visibility(state: &State, account: Id) -> Visibility {
+        let administers = state
+            .users
+            .get(&account)
+            .is_some_and(|user| user.role.administers());
         Visibility {
-            administers: state
-                .users
-                .get(&account)
-                .is_some_and(|user| user.role.administers()),
+            administers,
             usable_bots: state
                 .bots
                 .values()
@@ -1130,17 +1131,7 @@ mod tests {
             readable_boards: state
                 .boards
                 .values()
-                .filter(|board| {
-                    board.owner == account
-                        || state
-                            .users
-                            .get(&account)
-                            .is_some_and(|user| user.role.administers())
-                        || state.groups.values().any(|group| {
-                            group.board_id == Some(board.board)
-                                && state.reads_group(group.id, account).is_some()
-                        })
-                })
+                .filter(|board| crate::board::readable(state, board, account, administers))
                 .map(|board| board.board)
                 .collect(),
             readable_chats_known: true,

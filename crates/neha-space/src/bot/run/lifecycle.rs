@@ -239,9 +239,8 @@ pub(crate) async fn resume_pending_with_billing(
     now: neha::time::Timestamp,
     run: &RunView,
 ) -> Result<PendingRun, ApiError> {
-    let (bot, chat, is_group, bot_in_group, allow_personal, default_thinking) = {
+    let (bot, chat, is_group, bot_in_group, default_thinking) = {
         let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
-        let allow_personal = state.allow_personal_providers();
         let default_thinking = state.default_thinking;
         if let Some(chat) = state.chats.get(&run.chat) {
             let bot = state
@@ -255,7 +254,6 @@ pub(crate) async fn resume_pending_with_billing(
                 crate::state::ConversationView::Chat(chat.clone()),
                 false,
                 bot_in_group,
-                allow_personal,
                 default_thinking,
             )
         } else {
@@ -278,7 +276,6 @@ pub(crate) async fn resume_pending_with_billing(
                 crate::state::ConversationView::Group(group),
                 true,
                 bot_in_group,
-                allow_personal,
                 default_thinking,
             )
         }
@@ -293,7 +290,6 @@ pub(crate) async fn resume_pending_with_billing(
         run.acting,
         is_group,
         bot_in_group,
-        allow_personal,
         default_thinking,
     )
     .await?;
@@ -362,6 +358,22 @@ pub(crate) async fn resume_pending_with_billing(
     })
 }
 
+/// Maps a Personal Model refusal to the Run-start answer.
+fn personal_refusal(refusal: crate::model::personal::Refusal) -> ApiError {
+    use crate::model::personal::Refusal;
+    match refusal {
+        Refusal::Disabled => ApiError::invalid_argument(
+            "Personal Providers are disabled in this Space; switch this Bot to a Space or Deployment Model",
+        ),
+        Refusal::NotOwner => ApiError::invalid_argument(
+            "this Bot uses a Personal Model that is only usable by its owner",
+        ),
+        Refusal::NotPrivate => ApiError::invalid_argument(
+            "a Personal Model can only run on a private Bot outside Groups; switch this Bot to a Space or Deployment Model",
+        ),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn resolve_run_model(
     store: Option<&crate::store::Store>,
@@ -372,7 +384,6 @@ async fn resolve_run_model(
     acting: Id,
     is_group: bool,
     bot_in_group: bool,
-    allow_personal: bool,
     default_thinking: Option<ThinkingLevel>,
 ) -> Result<(ModelView, ProviderView, String, Option<ThinkingLevel>), ApiError> {
     let local_lookup = |selected: Id| -> Result<Option<(ModelView, ProviderView)>, ApiError> {
@@ -387,28 +398,13 @@ async fn resolve_run_model(
             .ok_or_else(|| {
                 ApiError::invalid_argument("the Bot's Model has no Provider; choose another Model")
             })?;
+        crate::model::personal::admit(&state, bot, acting, is_group, bot_in_group)
+            .map_err(personal_refusal)?;
         Ok(Some((model, provider)))
     };
 
     let (model, provider, api_key) = if let Some(selected) = bot.model {
         if let Some((model, provider)) = local_lookup(selected)? {
-            if let Some(owner) = provider.owner {
-                if !allow_personal {
-                    return Err(ApiError::invalid_argument(
-                        "Personal Providers are disabled in this Space; switch this Bot to a Space or Deployment Model",
-                    ));
-                }
-                if owner != bot.owner || bot.owner != acting {
-                    return Err(ApiError::invalid_argument(
-                        "this Bot uses a Personal Model that is only usable by its owner",
-                    ));
-                }
-                if bot.access != neha::record::BotAccess::OwnerOnly || is_group || bot_in_group {
-                    return Err(ApiError::invalid_argument(
-                        "a Personal Model can only run on a private Bot outside Groups; switch this Bot to a Space or Deployment Model",
-                    ));
-                }
-            }
             let api_key = secrets.provider_key(provider.id).await.map_err(|_| {
                 ApiError::invalid_argument(
                     "the Provider key is missing; connect the Provider again",
@@ -1076,7 +1072,7 @@ mod tests {
 
         // The fixture resolves while both are enabled.
         let (resolved, resolved_provider, key, _) = resolve_run_model(
-            None, &state, &secrets, None, &bot, owner, false, false, true, None,
+            None, &state, &secrets, None, &bot, owner, false, false, None,
         )
         .await
         .unwrap();
@@ -1092,7 +1088,7 @@ mod tests {
             .unwrap()
             .enabled = Some(false);
         let error = resolve_run_model(
-            None, &state, &secrets, None, &bot, owner, false, false, true, None,
+            None, &state, &secrets, None, &bot, owner, false, false, None,
         )
         .await
         .unwrap_err();
@@ -1112,7 +1108,7 @@ mod tests {
             });
         }
         let error = resolve_run_model(
-            None, &state, &secrets, None, &bot, owner, false, false, true, None,
+            None, &state, &secrets, None, &bot, owner, false, false, None,
         )
         .await
         .unwrap_err();
