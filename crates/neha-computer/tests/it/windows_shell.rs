@@ -1062,7 +1062,11 @@ fn ps_quote(path: &std::path::Path) -> String {
 fn write_grandchild_helper(folder: &std::path::Path) {
     std::fs::write(
         folder.join("grandchild.cmd"),
-        "@echo off\r\npowershell.exe -NoLogo -NoProfile -Command \"[IO.File]::WriteAllText('grandchild.pid', [string]$PID); Start-Sleep -Seconds 60\"\r\n",
+        // The fence's read-restricted token can start PowerShell 7. Windows
+        // PowerShell 5.1 reads its policy registry keys with rights the
+        // read-restricted token does not carry, so the fenced shell uses
+        // `pwsh`; the test's grandchild runs the same shell.
+        "@echo off\r\npwsh.exe -NoLogo -NoProfile -Command \"[IO.File]::WriteAllText('grandchild.pid', [string]$PID); Start-Sleep -Seconds 60\"\r\n",
     )
     .unwrap();
 }

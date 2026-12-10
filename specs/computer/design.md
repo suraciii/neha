@@ -142,7 +142,9 @@ The same probe MUST permit a toolchain read, and it MUST write markers only unde
 
 Linux's fenced PID namespace and Windows' assigned Job Object contain a command's descendants. On macOS the daemon ends the shell's process group and tracks observed descendants by PID and start time. A descendant can survive if it leaves the group and its parent exits before the daemon observes it.
 
-On Windows, a granted Local Computer's shell runs under a read-and-write restricted token at Low integrity. The token's restricting SIDs are the logon SID, Everyone, Users, and one capability SID per folder the Bot MAY reach.
+On Windows, a granted Local Computer's shell runs under a read-and-write restricted token at Low integrity. The fence requires PowerShell 7 (`pwsh`).
+
+Windows PowerShell 5.1 cannot read its policy registry keys under the read-restricted token, so the startup probe fails closed rather than running it unfenced. The token's restricting SIDs are the logon SID, Everyone, Users, and one capability SID per folder the Bot MAY reach.
 
 The restricting check applies to reads as well as writes. The machine user's profile is therefore unreadable even though the daemon user owns it, while system directories and Program Files stay readable through the Users ACE they already carry.
 
