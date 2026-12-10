@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Build the real N-1 binary, then run the PostgreSQL Cluster rollout and chaos suite.
+# Build the real N-1 binary from eng/chaos-baseline.lock, then run the PostgreSQL
+# Cluster rollout and chaos suite.
 set -euo pipefail
 
 caller_pwd=$PWD
@@ -7,7 +8,10 @@ root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$root"
 unset CARGO_TARGET_DIR
 
-old_ref=${NEHA_TEST_OLD_REF:-7d4acf79734c40a7a538a033a8c21de95ba4d9a8}
+old_ref=${NEHA_TEST_OLD_REF:-}
+if [[ -z ${old_ref} && -z ${NEHA_TEST_OLD_BINARY:-} ]]; then
+  old_ref=$(python3 "$root/eng/chaos_baseline.py" rev)
+fi
 old_target=${NEHA_TEST_OLD_CACHE_DIR:-$root/target/chaos-old}
 if [[ "$old_target" != /* ]]; then
   old_target=$caller_pwd/$old_target
@@ -29,8 +33,12 @@ if [[ -z ${NEHA_TEST_OLD_BINARY:-} ]]; then
     exit 1
   fi
   if ((old_schema != current_schema - 1)); then
-    echo "NEHA_TEST_OLD_REF $old_ref has schema $old_schema; expected N-1=$((current_schema - 1))" >&2
-    echo "point it at the commit one schema version behind this checkout" >&2
+    if [[ -n ${NEHA_TEST_OLD_REF:-} ]]; then
+      echo "NEHA_TEST_OLD_REF $old_ref has schema $old_schema; expected N-1=$((current_schema - 1))" >&2
+    else
+      echo "the N-1 baseline $old_ref has schema $old_schema; expected N-1=$((current_schema - 1))" >&2
+      echo "run 'just chaos-baseline' to refresh eng/chaos-baseline.lock" >&2
+    fi
     exit 1
   fi
   if [[ ! -x "$old_binary" || ! -f "$old_target/ref" || $(<"$old_target/ref") != "$old_ref" ]]; then
