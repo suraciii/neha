@@ -84,7 +84,7 @@ impl Fence {
             "deny file-read* file-write*",
             Path::new("/private/var/run/docker.sock"),
         ));
-        for root in policy.readable {
+        for &root in &policy.readable {
             rules.push(("allow file-read*", root));
         }
         rules.push(("allow file-read* file-write*", scratch.as_path()));
@@ -151,7 +151,7 @@ pub(super) fn shell(
                 .map(|(path, _)| path.as_path()),
         )
         .collect();
-    let isolation: &ReadIsolation = runtime.isolation();
+    let isolation: &ReadIsolation = runtime.read_isolation();
     let readable = isolation
         .toolchain()
         .iter()
