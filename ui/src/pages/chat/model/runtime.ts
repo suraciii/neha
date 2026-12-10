@@ -1844,9 +1844,10 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     if (accountId === null) return;
     const muted = (chat: string | null, bot: string | null): boolean => {
       if (notifications.muted({ kind: "space" })) return true;
-      const group =
-        chat !== null && chatState.groups.some((known) => known.id === chat) ? chat : null;
-      if (group !== null && notifications.muted({ kind: "group", group })) return true;
+      // Chat and Group ids are globally unique, so a mute saved for this
+      // conversation can be consulted without the Group list loaded: a Chat
+      // simply never matches a Group mute.
+      if (chat !== null && notifications.muted({ kind: "group", group: chat })) return true;
       return bot !== null && notifications.muted({ kind: "bot", bot });
     };
     const botName = (bot: string): string =>
@@ -1861,9 +1862,9 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       // The Run names the Bot that worked, wherever its Chat is: the reply of
       // a background Chat is not in this page's Messages.
       const bot = runBots.get(data.run) ?? null;
-      // The recorded finished event names no Chat, so only the Space and Bot
-      // mutes apply, exactly as before the event union was typed.
-      if (muted(null, bot)) return;
+      // The finished event names no Chat; the page remembered it from the
+      // queue event, so every mute scope the User saved still applies.
+      if (muted(owner, bot)) return;
       rememberNotice(`run:${data.run}`);
       const name = bot === null ? t("group.member") : botName(bot);
       const failed = data.status === "failed";

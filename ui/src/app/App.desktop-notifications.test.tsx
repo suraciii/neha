@@ -74,6 +74,44 @@ describe("desktop notifications", () => {
     expect(notify).not.toHaveBeenCalled();
   });
 
+  it("follows a Group mute for a Group Run's desktop notice", async () => {
+    const notify = vi.fn();
+    desktop(notify);
+    vi.spyOn(document, "hasFocus").mockReturnValue(false);
+    space.storedNotificationMutes = [{ scope: { kind: "group", group: "g1" }, muted: true }];
+    await openChat();
+    await waitFor(() => expect(space.asked).toContain("notification_list"));
+
+    record("neha.run.queued", {
+      run: "r3",
+      chat: "g1",
+      bot: "b1",
+      message: "m3",
+      origin: "user",
+      command: "c3",
+    });
+    record(
+      "neha.run.finished",
+      {
+        run: "r3",
+        status: "succeeded",
+        reply: "mr3",
+        usage: {
+          uncached_input: 0,
+          cache_read: 0,
+          cache_write: 0,
+          output: 0,
+          reasoning: 0,
+        },
+        error: null,
+      },
+      { kind: "bot", id: "b1" },
+    );
+
+    await waitFor(() => expect(space.asked).toContain("notification_list"));
+    expect(notify).not.toHaveBeenCalled();
+  });
+
   it("reports a background Chat's result with that Bot's name", async () => {
     const notify = vi.fn();
     desktop(notify);
