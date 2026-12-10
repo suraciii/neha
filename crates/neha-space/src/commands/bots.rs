@@ -833,7 +833,11 @@ pub(super) async fn bot_move(
     // the Bot left is ordered before or after the whole move.
     #[cfg(any(test, feature = "test-support"))]
     context.screens.pause_move(bot).await;
-    let guards = context.screens.lock_controls_for_bot(bot).await;
+    let guards = context
+        .screens
+        .lock_controls_for_bot(bot)
+        .await
+        .map_err(|_| ApiError::internal("state lock"))?;
     let ended = context.screens.close_for_bot_locked(bot);
     for screen in &ended.sessions {
         if let Some(link) = context.links.link(screen.computer) {
@@ -1067,7 +1071,11 @@ pub(super) async fn bot_delete_inner(
     // Inspect the screen before BotDeleted removes the Bot's Computer. The
     // release and the waits it settles commit with the delete, while a shared
     // Local screen's generation can still advance for the Bots that survive.
-    let guards = context.screens.lock_controls_for_bot(bot).await;
+    let guards = context
+        .screens
+        .lock_controls_for_bot(bot)
+        .await
+        .map_err(|_| ApiError::internal("state lock"))?;
     let ended = context.screens.inspect_for_bot_locked(bot);
     #[cfg(any(test, feature = "test-support"))]
     context.screens.pause_move(bot).await;

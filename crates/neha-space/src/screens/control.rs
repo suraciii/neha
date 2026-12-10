@@ -516,29 +516,42 @@ impl Screens {
     /// A caller holds it from the state change through the Computer notice and
     /// whatever record the change writes, so the next change of that screen
     /// happens after this one's effect.
-    pub async fn lock_control(&self, computer: Id, bot: Id) -> tokio::sync::OwnedMutexGuard<()> {
-        let key = self.state.as_ref().map_or((computer, Some(bot)), |state| {
-            match state.read() {
-                Ok(state) => state.screen_key(computer, bot),
-                // A poisoned projection is already closing the Space; this
-                // guard only serializes later effects that will not run.
-                Err(_) => (computer, Some(bot)),
-            }
-        });
-        self.scope_guard(key).lock_owned().await
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::state::StatePoisoned`] when the Hot state cannot be
+    /// read. The Space is already closing then: no key is fabricated and no
+    /// caller may act on ownership the projection can no longer vouch for.
+    pub async fn lock_control(
+        &self,
+        computer: Id,
+        bot: Id,
+    ) -> Result<tokio::sync::OwnedMutexGuard<()>, crate::state::StatePoisoned> {
+        // The read guard ends with this statement, before the async lock: the
+        // key is read from the projection, never guessed.
+        let key = self.state.read()?.screen_key(computer, bot);
+        Ok(self.scope_guard(key).lock_owned().await)
     }
 
     /// Locks the ordering guards of every screen one Bot's move ends.
     ///
     /// The guards are taken in a fixed order, so two moves or a claim cannot
     /// deadlock over the same screens.
-    pub async fn lock_controls_for_bot(&self, bot: Id) -> Vec<tokio::sync::OwnedMutexGuard<()>> {
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::state::StatePoisoned`] when the Hot state cannot be
+    /// read; the guards taken before the failure are dropped.
+    pub async fn lock_controls_for_bot(
+        &self,
+        bot: Id,
+    ) -> Result<Vec<tokio::sync::OwnedMutexGuard<()>>, crate::state::StatePoisoned> {
         let pairs = self.pairs_of_bot(bot);
         let mut guards = Vec::with_capacity(pairs.len());
         for (computer, held_bot) in pairs {
-            guards.push(self.lock_control(computer, held_bot).await);
+            guards.push(self.lock_control(computer, held_bot).await?);
         }
-        guards
+        Ok(guards)
     }
 
     /// Returns the screens one Bot's move can end, in a fixed order.
@@ -782,7 +795,10 @@ impl Screens {
         // The move's end of control is ordered with every claim or release of
         // the same screens: the Computer hears the ends in the order the Space
         // applied them.
-        let _ordering = self.lock_controls_for_bot(bot).await;
+        let Ok(_ordering) = self.lock_controls_for_bot(bot).await else {
+            // The Space is closing: there is no screen state left to end.
+            return EndedBotScreens::default();
+        };
         self.close_for_bot_locked(bot)
     }
 
@@ -1038,7 +1054,11 @@ pub(crate) async fn resume_if_free(resume: ControlResume<'_>, run: Id) -> Option
     };
     #[cfg(any(test, feature = "test-support"))]
     pause_resume_free(bot).await;
-    let ordering = resume.screens.lock_control(computer, bot).await;
+    let Ok(ordering) = resume.screens.lock_control(computer, bot).await else {
+        // The Space is closing: a poisoned projection cannot decide whether
+        // the screen is free, so nothing is resumed.
+        return None;
+    };
     if resume.screens.controlled(computer, bot) {
         return None;
     }
@@ -1087,7 +1107,12 @@ pub(crate) async fn end_session(server: &Arc<SpaceServer>, session: &str) {
         let _ = server.screens.close(session);
         return;
     }
-    let ordering = server.screens.lock_control(computer, bot).await;
+    let Ok(ordering) = server.screens.lock_control(computer, bot).await else {
+        // The Space is closing: drop the registration without starting a
+        // grace nobody can serve.
+        let _ = server.screens.close(session);
+        return;
+    };
     let Some(closed) = server.screens.close(session) else {
         return;
     };
@@ -1165,7 +1190,11 @@ async fn wait_out_grace(server: std::sync::Weak<SpaceServer>, grace: crate::scre
             let Some(active) = server.upgrade() else {
                 return;
             };
-            let ordering = active.screens.lock_control(grace.computer, grace.bot).await;
+            let Ok(ordering) = active.screens.lock_control(grace.computer, grace.bot).await else {
+                // The Space is closing: the grace stays in the record for the
+                // next process to recover.
+                return;
+            };
             let now = std::time::Instant::now();
             let Some(change) =
                 active
@@ -1374,7 +1403,10 @@ pub(crate) async fn end_lost_input(
     computer: Id,
     bot: Id,
 ) -> LostInputEnd {
-    let ordering = server.screens.lock_control(computer, bot).await;
+    let Ok(ordering) = server.screens.lock_control(computer, bot).await else {
+        // The Space is closing: the end is neither recorded nor acknowledged.
+        return LostInputEnd::Unrecorded;
+    };
     let Some(change) = server.screens.release_intent(session) else {
         drop(ordering);
         return LostInputEnd::AlreadyFree;
@@ -1549,7 +1581,11 @@ where
     // Every change of one screen's control and the Computer notice it sends
     // happen under the same guard, so a reconnect's restatement can never be
     // overwritten by a change it raced.
-    let ordering = server.screens.lock_control(held_computer, held_bot).await;
+    let Ok(ordering) = server.screens.lock_control(held_computer, held_bot).await else {
+        // The Space is closing: a poisoned projection records no claim and
+        // moves no live lease.
+        return ClaimOutcome::Unrecorded;
+    };
     // The claim is planned, recorded, and only then applied: the record takes
     // the change and the waits it settles before the Space holds the screen or
     // the Computer hears it. A store failure then leaves a retry exactly one
@@ -1728,7 +1764,11 @@ pub(crate) async fn release_control(server: &Arc<SpaceServer>, session: &str) ->
     let Some((held_computer, held_bot)) = server.screens.control_target(session) else {
         return ReleaseOutcome::AlreadyFree;
     };
-    let ordering = server.screens.lock_control(held_computer, held_bot).await;
+    let Ok(ordering) = server.screens.lock_control(held_computer, held_bot).await else {
+        // The Space is closing: nothing is recorded and the control stays as
+        // the record has it.
+        return ReleaseOutcome::Unrecorded;
+    };
     let Some(change) = server.screens.release_intent(session) else {
         drop(ordering);
         return ReleaseOutcome::AlreadyFree;
@@ -1800,7 +1840,10 @@ where
     let Some((held_computer, held_bot)) = server.screens.control_target(session) else {
         return InheritOutcome::NotInherited;
     };
-    let ordering = server.screens.lock_control(held_computer, held_bot).await;
+    let Ok(ordering) = server.screens.lock_control(held_computer, held_bot).await else {
+        // The Space is closing: the viewer keeps no inherited control.
+        return InheritOutcome::NotInherited;
+    };
     if !session_can_control(server, session, held_computer) {
         return InheritOutcome::NotInherited;
     }
@@ -2292,6 +2335,51 @@ mod tests {
         assert_eq!(
             screens.expire(computer, bot, account, deadline),
             Some(intent)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_poisoned_state_refuses_the_control_guards_and_stops_teardown() {
+        let state = crate::state::SharedState::from_state(crate::state::HotControlState::default());
+        let poisoner = state.clone();
+        std::thread::spawn(move || {
+            let _guard = poisoner.write().expect("an unpoisoned state");
+            panic!("poison the Hot state");
+        })
+        .join()
+        .expect_err("the writer panicked while holding the lock");
+        let screens = Screens::with_state(state);
+        let (computer, bot, account) = (Id::new(), Id::new(), Id::new());
+        let first = viewer(&screens, computer, bot, account);
+
+        assert!(
+            screens.lock_control(computer, bot).await.is_err(),
+            "a poisoned projection refuses the screen's guard"
+        );
+        assert!(
+            screens.lock_controls_for_bot(bot).await.is_err(),
+            "a poisoned projection refuses every guard of the Bot's screens"
+        );
+        assert!(
+            screens
+                .inner
+                .lock()
+                .expect("control state")
+                .guards
+                .is_empty(),
+            "a poisoned projection must not fabricate a screen key or hand out a guard"
+        );
+
+        // A teardown that would take the guards first stops without ending the
+        // sessions it cannot order.
+        let ended = screens.close_for_bot(bot).await;
+        assert!(ended.sessions.is_empty());
+        assert!(ended.control.is_none());
+        let registered = screens.inner.lock().expect("control state").sessions.len();
+        assert_eq!(registered, 1, "the session outlives the poisoned teardown");
+        assert!(
+            screens.control_target(&first.session).is_some(),
+            "the viewer is still registered for a later teardown"
         );
     }
 }

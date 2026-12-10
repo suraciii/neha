@@ -706,7 +706,11 @@ async fn restate_controls(
     for held in server.screens.held_on(computer) {
         #[cfg(any(test, feature = "test-support"))]
         pause_restate(computer).await;
-        let ordering = server.screens.lock_control(computer, held.bot).await;
+        let Ok(ordering) = server.screens.lock_control(computer, held.bot).await else {
+            // A poisoned projection has already closed the Space: a ControlMode
+            // it cannot vouch for must never reach the Computer.
+            break;
+        };
         let Some(now) = server.screens.held_screen(computer, held.bot) else {
             continue;
         };
@@ -874,5 +878,63 @@ pub(super) async fn pause_inherit(computer: Id) {
     if let Some((reached, release)) = pause {
         reached.notify_one();
         release.notified().await;
+    }
+}
+
+#[cfg(all(test, feature = "test-support"))]
+mod tests {
+    use std::sync::Arc;
+
+    use neha::id::Id;
+    use tokio::sync::mpsc;
+
+    use super::restate_controls;
+    use crate::clock::ManualClock;
+    use crate::computer_link::{AccessCapabilities, ComputerLinks};
+    use crate::home::Home;
+    use crate::server::{start_with_clock, test_support::server_for_test};
+
+    #[tokio::test]
+    async fn a_poisoned_state_restates_no_control_mode() {
+        let directory = tempfile::tempdir().expect("temporary home");
+        let home =
+            Home::open_with_ticket_directory(directory.path(), directory.path().join("tickets"))
+                .expect("home");
+        let running = start_with_clock(home, 0, Arc::new(ManualClock::default()))
+            .await
+            .expect("Space");
+        let server = server_for_test(&running);
+        let (computer, bot, account) = (Id::new(), Id::new(), Id::new());
+        let viewer = server.screens.open(computer, bot, account);
+        server
+            .screens
+            .claim(&viewer.session)
+            .expect("the screen is free");
+
+        // The reconnection's notices leave on this channel, under the screen's
+        // control guard.
+        let (frames, mut sent) = mpsc::channel(8);
+        let link = ComputerLinks::new().connect(computer, frames, AccessCapabilities::UNSUPPORTED);
+
+        let poisoner = server.state.clone();
+        std::thread::spawn(move || {
+            let _guard = poisoner.write().expect("an unpoisoned state");
+            panic!("poison the Hot state");
+        })
+        .join()
+        .expect_err("the writer panicked while holding the lock");
+
+        restate_controls(&server, &link, computer).await;
+        assert!(
+            sent.try_recv().is_err(),
+            "a poisoned projection must restate no ControlMode"
+        );
+        assert!(
+            !link.is_closed(),
+            "no notice was attempted, so the refusal did not close the channel"
+        );
+
+        drop(server);
+        running.shutdown().await;
     }
 }

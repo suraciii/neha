@@ -681,7 +681,11 @@ impl RedactingRuntime<'_> {
     /// carries the generation it was checked at, so the Computer refuses it if
     /// a change lands in the moment before it executes.
     pub(super) async fn screen_input_is_refused(&self, expected: Option<u64>) -> bool {
-        let _ordering = self.screens.lock_control(self.computer, self.bot).await;
+        let Ok(_ordering) = self.screens.lock_control(self.computer, self.bot).await else {
+            // The Space is closing: an input the projection cannot vouch for
+            // must not run.
+            return true;
+        };
         let Ok(state) = self.state.read() else {
             return true;
         };

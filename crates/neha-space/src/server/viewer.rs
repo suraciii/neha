@@ -618,7 +618,11 @@ async fn forward_control(
     bot: Id,
     event: neha_computer::channel::ControlEvent,
 ) -> Forwarded {
-    let ordering = server.screens.lock_control(computer, bot).await;
+    let Ok(ordering) = server.screens.lock_control(computer, bot).await else {
+        // A poisoned projection has already closed the Space: forwarding input
+        // would act on ownership the Space can no longer vouch for.
+        return Forwarded::NotControlling;
+    };
     if !server.screens.controls(session)
         || !crate::screens::control::session_can_control(server, session, computer)
     {
