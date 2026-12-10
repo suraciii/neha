@@ -229,6 +229,8 @@ A Windows Local Computer's shell runs under a read-and-write restricted token at
 
 It can write and delete in the Bot folder, a private temporary directory, and granted or run directories that pass the Windows fence checks.
 
+The read-and-write restricted token requires PowerShell 7 (`pwsh`). A Computer that cannot start the fence with it MUST fail its startup probe instead of serving without read isolation.
+
 The Computer's configuration directory is hidden from that shell by a mandatory read label and from granted-mode file tools by daemon path checks; the restricted token is the shell's read boundary for everything else. Grants, full access, and a run directory use the same access model as Linux.
 
 A Windows Bot folder that contains a hard link, reparse point, or special file is refused until it is cleaned.

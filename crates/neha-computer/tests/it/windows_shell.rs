@@ -785,18 +785,21 @@ async fn timing_out_a_windows_shell_kills_its_grandchild() {
     use std::sync::Arc;
 
     let folder = tempfile::tempdir().unwrap();
-    write_grandchild_helper(folder.path());
     let runtime = Arc::new(
         LocalRuntime::machine_with_hidden(folder.path(), Vec::new())
             .unwrap()
             .with_timeout(std::time::Duration::from_secs(5)),
     );
+    write_grandchild_helper(folder.path(), &folder.path().join("grandchild.pid"));
+    let helper = ps_quote(&folder.path().join("grandchild.ps1"));
     let running = {
         let runtime = Arc::clone(&runtime);
         tokio::spawn(async move {
             runtime
                 .execute(Action::Shell {
-                    command: "cmd.exe /d /c grandchild.cmd".to_owned(),
+                    command: format!(
+                        "Start-Process -FilePath pwsh.exe -Wait -ArgumentList '-NoLogo','-NoProfile','-File',{helper}"
+                    ),
                 })
                 .await
         })
@@ -817,14 +820,17 @@ async fn a_windows_shell_that_exits_normally_kills_the_grandchild_it_started() {
     use std::sync::Arc;
 
     let folder = tempfile::tempdir().unwrap();
-    write_grandchild_helper(folder.path());
     let runtime = Arc::new(LocalRuntime::machine_with_hidden(folder.path(), Vec::new()).unwrap());
+    write_grandchild_helper(folder.path(), &folder.path().join("grandchild.pid"));
+    let helper = ps_quote(&folder.path().join("grandchild.ps1"));
     let running = {
         let runtime = Arc::clone(&runtime);
         tokio::spawn(async move {
             runtime
                 .execute(Action::Shell {
-                    command: "cmd.exe /d /c start \"\" /b grandchild.cmd; while (-not (Test-Path -LiteralPath 'grandchild.pid')) { Start-Sleep -Milliseconds 20 }; while (-not (Test-Path -LiteralPath 'grandchild.release')) { Start-Sleep -Milliseconds 20 }".to_owned(),
+                    command: format!(
+                        "Start-Process -FilePath pwsh.exe -ArgumentList '-NoLogo','-NoProfile','-File',{helper}; while (-not (Test-Path -LiteralPath 'grandchild.pid')) {{ Start-Sleep -Milliseconds 20 }}; while (-not (Test-Path -LiteralPath 'grandchild.release')) {{ Start-Sleep -Milliseconds 20 }}"
+                    ),
                 })
                 .await
         })
@@ -846,14 +852,17 @@ async fn cancelling_a_windows_shell_kills_its_grandchild() {
     use std::sync::Arc;
 
     let folder = tempfile::tempdir().unwrap();
-    write_grandchild_helper(folder.path());
     let runtime = Arc::new(LocalRuntime::machine_with_hidden(folder.path(), Vec::new()).unwrap());
+    write_grandchild_helper(folder.path(), &folder.path().join("grandchild.pid"));
+    let helper = ps_quote(&folder.path().join("grandchild.ps1"));
     let running = {
         let runtime = Arc::clone(&runtime);
         tokio::spawn(async move {
             runtime
                 .execute(Action::Shell {
-                    command: "cmd.exe /d /c grandchild.cmd".to_owned(),
+                    command: format!(
+                        "Start-Process -FilePath pwsh.exe -Wait -ArgumentList '-NoLogo','-NoProfile','-File',{helper}"
+                    ),
                 })
                 .await
         })
@@ -876,7 +885,6 @@ async fn dropping_a_windows_shell_future_kills_its_grandchild() {
 
     let folder = tempfile::tempdir().unwrap();
     let cwd = private_dir(folder.path(), "cwd");
-    write_grandchild_helper(&cwd);
     let before = icacls(&cwd, &[]);
     let runtime = Arc::new(
         LocalRuntime::machine(folder.path().join("bot"))
@@ -884,12 +892,17 @@ async fn dropping_a_windows_shell_future_kills_its_grandchild() {
             .with_machine_access(false, &[], cwd.to_str())
             .unwrap(),
     );
+    let helper_dir = folder.path().join("bot");
+    write_grandchild_helper(&helper_dir, &cwd.join("grandchild.pid"));
+    let helper = ps_quote(&helper_dir.join("grandchild.ps1"));
     let running = tokio::spawn({
         let runtime = Arc::clone(&runtime);
         async move {
             runtime
                 .execute(Action::Shell {
-                    command: "cmd.exe /d /c grandchild.cmd".to_owned(),
+                    command: format!(
+                        "Start-Process -FilePath pwsh.exe -Wait -ArgumentList '-NoLogo','-NoProfile','-File',{helper}"
+                    ),
                 })
                 .await
         }
@@ -1059,16 +1072,18 @@ fn ps_quote(path: &std::path::Path) -> String {
     format!("'{}'", path.to_string_lossy().replace('\'', "''"))
 }
 
-fn write_grandchild_helper(folder: &std::path::Path) {
-    std::fs::write(
-        folder.join("grandchild.cmd"),
-        // The fence's read-restricted token can start PowerShell 7. Windows
-        // PowerShell 5.1 reads its policy registry keys with rights the
-        // read-restricted token does not carry, so the fenced shell uses
-        // `pwsh`; the test's grandchild runs the same shell.
-        "@echo off\r\npwsh.exe -NoLogo -NoProfile -Command \"[IO.File]::WriteAllText('grandchild.pid', [string]$PID); Start-Sleep -Seconds 60\"\r\n",
-    )
-    .unwrap();
+/// Writes the grandchild script and names the pid file it records.
+///
+/// The helper is written **after** the runtime exists, inside a folder the
+/// fence grants, so the child inherits the capability ACE and the
+/// read-restricted token can read it. The pid path is absolute: a cwd-based
+/// test keeps the helper in the Bot folder and records into the cwd.
+fn write_grandchild_helper(helper_dir: &std::path::Path, pid_file: &std::path::Path) {
+    let script = format!(
+        "[IO.File]::WriteAllText({}, [string]$PID)\nStart-Sleep -Seconds 60\n",
+        ps_quote(pid_file)
+    );
+    std::fs::write(helper_dir.join("grandchild.ps1"), script).unwrap();
 }
 
 fn create_test_junction(link: &std::path::Path, target: &std::path::Path) {
