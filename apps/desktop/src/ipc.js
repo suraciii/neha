@@ -5,6 +5,11 @@
 // that gets nothing. A handler only reads its arguments and calls ctx.
 
 const { CHANNELS } = require("./ipc-channels");
+const {
+  MAX_LIVE_NOTIFICATIONS,
+  allowNotification,
+  notificationFrom,
+} = require("./notifications");
 
 /**
  * The shared shell every domain module reads and writes: configuration, live
@@ -17,8 +22,15 @@ const { CHANNELS } = require("./ipc-channels");
  * @param {{ ctx: ShellContext, electron: Record<string, any>, lib: Record<string, any> }} deps
  */
 module.exports = function createIpc({ ctx, electron, lib }) {
-  const { ipcMain, protocol } = electron;
+  const { ipcMain, protocol, Notification } = electron;
   const { URL, localComputerId, selection } = lib;
+  // Notifications the User has not dismissed yet; the operating system may
+  // collect an object the main process no longer holds. The set is bounded so
+  // a page that notifies repeatedly cannot grow it.
+  const liveNotifications = new Set();
+  // The last notification each Space asked for; the page supplies the words,
+  // so the shell rate limits them.
+  const notifiedAt = new Map();
 function keyOf(sender) {
   for (const entry of ctx.spaces.values()) {
     if (entry.view.webContents === sender) return entry.key;
@@ -229,6 +241,36 @@ function registerIpc() {
     const key = ctx.keyOf(event.sender);
     if (key === null) return "";
     return ctx.labelFor(key);
+  });
+
+  // A Space page asks for a native notification about its own Space. The
+  // payload carries a name and what happened, never work content; the page
+  // already applied the User's mutes.
+  ipcMain.handle(CHANNELS.spaceNotify, (event, payload) => {
+    const key = ctx.keyOf(event.sender);
+    if (key === null) return;
+    if (typeof Notification !== "function" || !Notification.isSupported()) return;
+    const parsed = notificationFrom(payload);
+    if (parsed === null || !allowNotification(notifiedAt, key, Date.now())) return;
+    const { title, body, chat, message } = parsed;
+    const notification = new Notification({ title, body });
+    liveNotifications.add(notification);
+    while (liveNotifications.size > MAX_LIVE_NOTIFICATIONS) {
+      const oldest = liveNotifications.values().next().value;
+      if (oldest === undefined) break;
+      liveNotifications.delete(oldest);
+    }
+    const forget = () => liveNotifications.delete(notification);
+    notification.on("close", forget);
+    notification.on("failed", forget);
+    notification.on("click", () => {
+      forget();
+      ctx.showMainWindow();
+      const entry = ctx.spaces.get(key);
+      if (entry === undefined || entry === null) return;
+      void ctx.showSpace(key).catch((error) => ctx.logLoadError("cannot open that Space", key, error));
+      entry.view.webContents.send(CHANNELS.notificationOpen, { chat, message });
+    });
   });
 
   // One-click pairing never takes a URL: the Space is the sender's own view.

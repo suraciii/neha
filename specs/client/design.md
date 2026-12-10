@@ -74,6 +74,10 @@ A Notification click focuses an existing client and navigates it to that URL; wi
 
 Turning notifications off removes this device's subscription.
 
+The Electron desktop shell uses native notifications instead of Web Push. Its page reports the completion and waiting events it receives, while the window is not focused, and the shell's main process draws one native notification.
+
+The payload carries the Bot name and what happened, never work content; the page applies the User's Bot, Group, and Space mutes first. Choosing the notification focuses the shell and opens the named Chat. This path sends no `@` address notice and keeps no lease, and the shell asks for no browser push permission.
+
 ### Active lease
 
 The desktop client renews an Active lease at a bounded interval while its window is visible and focused and the User has interacted recently. The renewal interval MUST be shorter than the lease lifetime.
@@ -145,7 +149,7 @@ A multi-Space Deployment root loads in a separate remote view. The root view is 
 
 Only a trusted page reads or changes the saved Space list. A Space page loads
 over its own origin with the same sandbox and no Node integration. It gets
-exactly these nine methods and never the list:
+exactly these eleven methods and never the list:
 
 | Method | What the Space page gets |
 | --- | --- |
@@ -158,6 +162,8 @@ exactly these nine methods and never the list:
 | `onSpaceAttention(callback)` | Calls back with the number of Bots waiting in the other Spaces, and returns a function that ends the subscription |
 | `hostedRoot()` | Resolves the normalized deployment-root origin for this Space, or `null` when no same-deployment root can be derived |
 | `openYourSpaces()` | In a multi-Space Deployment, opens that root in the root view and resolves `{ok:true}` or `{ok:false,message?}`; in SingleOrigin, resolves `{ok:false}` |
+| `notify(payload)` | Shows one native notification naming what happened; the payload carries no work content |
+| `onNotificationOpen(callback)` | Calls back with the Chat and optional Message when the User opens a notification, and returns a function that ends the subscription |
 
 The shell exposes these methods only to a page whose origin belongs to a saved
 Space. A Space page learns no other Space's name or address. Until the saved

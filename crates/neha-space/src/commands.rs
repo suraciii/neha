@@ -2329,6 +2329,7 @@ mod prompt_tests {
             compacted_summary: None,
             run_summary: None,
 
+            automation: None,
             app_context: Vec::new(),
         };
         let group = Id::new();
@@ -2428,6 +2429,7 @@ mod prompt_tests {
             compacted_summary: None,
             run_summary: None,
 
+            automation: None,
             app_context: Vec::new(),
         };
         let group = Id::new();
@@ -2514,6 +2516,7 @@ mod prompt_tests {
             compacted_summary: None,
             run_summary: None,
 
+            automation: None,
             app_context: Vec::new(),
         };
         let root_message = message(root, "root one", root, 1);

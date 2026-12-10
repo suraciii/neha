@@ -53,7 +53,9 @@ A replayed Bot member starts with the `mentions` Group subscription; the legacy 
 | `neha.group.canvas_saved` | Authority | Group, revision, Markdown content |
 | `neha.bot.deleted` | Authority | Bot, deleting owner, affected Group ids |
 
-`neha.message.added` keeps its legacy `run` field for old records and adds `runs`, `mentions`, `all_bots`, and `reply_to` for new records. `neha.run.queued` adds `settles_command`, which defaults true for old records; new Chat sends write false and settle at the Message's append.
+`neha.message.added` keeps its legacy `run` field for old records and adds `runs`, `mentions`, `all_bots`, and `reply_to` for new records. It also adds `automation` at event version 4: the id and the name the Automation held when the Message was written, so a later rename or deletion changes nothing already recorded.
+
+`neha.run.queued` adds `settles_command`, which defaults true for old records; new Chat sends write false and settle at the Message's append.
 
 ## Canvas
 

@@ -28,6 +28,7 @@ import { holdFocusIn } from "@/shared/lib/focusTrap";
 import { dateTimeLabel, durationLabel, tokenCount } from "@/shared/lib/format";
 import { failureLooksLikeModel } from "@/shared/lib/runFailure";
 import { openShortcutLayer } from "@/shared/lib/shortcuts";
+import { actionSummary, toolDisplayName } from "@/shared/lib/toolNames";
 import { formatRunCost } from "@/shared/lib/usage";
 import { createNarrowViewport } from "@/shared/lib/viewport";
 import Icon from "@/shared/ui/Icon";
@@ -111,6 +112,14 @@ function uniqueActions(actions: TraceAction[]): TraceAction[] {
     seen.add(action.action);
     return true;
   });
+}
+
+// A closing Step that only wrote the reply's text holds no call and no
+// reasoning; a Space that still sends one keeps its row out of the reader.
+function stepHasContent(step: TraceStep): boolean {
+  return (
+    step.actions.length > 0 || step.reasoning !== undefined || (step.usage?.reasoning ?? 0) > 0
+  );
 }
 
 // A page may repeat the Step whose action cursor it continued. Keep one Step,
@@ -272,8 +281,12 @@ function ActionRow(props: ActionRowProps) {
         aria-expanded={props.expanded ? "true" : "false"}
         onClick={props.onToggle}
       >
-        <span class="run-details__tool">{action().tool}</span>
-        <span class="run-details__summary">{action().summary}</span>
+        <span class="run-details__tool">
+          {toolDisplayName(action().tool, action().server != null)}
+        </span>
+        <span class="run-details__summary">
+          {actionSummary(action().tool, action().summary, action().server != null)}
+        </span>
         <span class={`run-details__status ${statusClass()}`}>
           {actionStatusLabel(action().status)}
         </span>
@@ -829,11 +842,11 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
                     </button>
                   </Show>
                   <Show
-                    when={shown().steps.length > 0}
+                    when={shown().steps.some(stepHasContent)}
                     fallback={<p class="run-details__state">{t("runDetails.empty")}</p>}
                   >
                     <ol class="run-details__steps">
-                      <For each={shown().steps}>
+                      <For each={shown().steps.filter(stepHasContent)}>
                         {(step) => (
                           <li class="run-details__step" data-step={step.step}>
                             <h2 class="run-details__step-title" data-step-title={step.step}>

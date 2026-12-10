@@ -1373,6 +1373,87 @@
     pointer-events: auto;
   }
 
+  /* A finished Run's folded activity line: one quiet line under its reply,
+     always visible, and no second reading surface until the reader opens it. */
+
+  .chat__run-summary {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    max-width: 100%;
+  }
+
+  .chat__run-summary-line {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 28px;
+    padding: 0 2px;
+    border: 0;
+    background: transparent;
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    text-align: start;
+  }
+
+  .chat__run-summary-line:hover {
+    color: var(--ink-2);
+  }
+
+  .chat__run-summary-chev {
+    flex: none;
+    transition: transform 140ms var(--ease-soft);
+  }
+
+  .chat__run-summary-line[aria-expanded="true"] .chat__run-summary-chev {
+    transform: rotate(90deg);
+  }
+
+  .chat__run-summary-actions {
+    display: grid;
+    gap: 2px;
+    margin: 0;
+    padding: 0 2px 2px 20px;
+    list-style: none;
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+  }
+
+  .chat__run-summary-action {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .chat__run-summary-action-name {
+    color: var(--ink-3);
+    white-space: nowrap;
+  }
+
+  .chat__run-summary-action-path {
+    overflow-wrap: anywhere;
+    font-family: var(--font-mono);
+  }
+
+  /* The Automation a Bot Message came from: one quiet attribution above the
+     bubble, never a second title. */
+
+  .chat__automation {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    margin: 0 0 4px;
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+  }
+
+  @media (max-width: 900px) {
+    .chat__run-summary-line {
+      min-height: 40px;
+    }
+  }
+
   @container (max-width: 680px) {
     .chat__bubble-row:has(.chat__run-entry) {
       flex-direction: column;

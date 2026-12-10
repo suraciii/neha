@@ -345,7 +345,7 @@ pub(crate) const VERSION_THIRTY_SEVEN_STATEMENTS: &[&str] = &[
          file_id TEXT, card_json TEXT, at BIGINT NOT NULL, seq BIGINT NOT NULL, \
          reply_to_id TEXT, handoff_json TEXT, runs_json TEXT NOT NULL, \
          mentions_json TEXT NOT NULL, all_bots INTEGER NOT NULL, \
-         compacted INTEGER NOT NULL, compacted_summary TEXT, \
+         compacted INTEGER NOT NULL, compacted_summary TEXT, automation_json TEXT, \
          PRIMARY KEY (message_id))",
     "CREATE INDEX IF NOT EXISTS proj_messages_chat_seq \
       ON proj_messages(chat_id, seq DESC)",
@@ -626,6 +626,11 @@ const V38_RUN_BASELINE_COLUMN_STATEMENTS: [&str; 4] = [
 const V38_STANDING_HISTORY_COLUMN_STATEMENT: &str =
     "ALTER TABLE proj_standing_firings ADD COLUMN seq BIGINT";
 
+/// Additive Message attribution; a row written before it reads as coming from
+/// no Automation, which is what those Messages did.
+const MESSAGE_AUTOMATION_COLUMN_STATEMENT: &str =
+    "ALTER TABLE proj_messages ADD COLUMN automation_json TEXT";
+
 /// Version 39 drops the 7 dead Space-local identity tables retired by Protocol 25.
 const VERSION_THIRTY_NINE_STATEMENTS: [&str; 7] = [
     "DROP TABLE IF EXISTS tokens",
@@ -804,6 +809,7 @@ async fn ensure_v37_columns(connection: &mut SqliteConnection) -> Result<(), Sch
     ensure_v38_message_cursors(connection).await?;
     ensure_v38_task_index(connection).await?;
     ensure_v38_standing_history_column(connection).await?;
+    ensure_message_automation_column(connection).await?;
     ensure_v38_billing_tables(connection).await?;
     // A restored or partially-created database may predate the projection
     // table; it has no Subagent columns to add yet.
@@ -1052,6 +1058,30 @@ async fn ensure_v38_standing_history_column(
             .await?;
     if !columns.iter().any(|column| column == "seq") {
         sqlx::query(V38_STANDING_HISTORY_COLUMN_STATEMENT)
+            .execute(&mut *connection)
+            .await?;
+    }
+    Ok(())
+}
+
+/// Adds the Automation attribution to a projection created before it.
+async fn ensure_message_automation_column(
+    connection: &mut SqliteConnection,
+) -> Result<(), SchemaError> {
+    let present: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'proj_messages'",
+    )
+    .fetch_one(&mut *connection)
+    .await?;
+    if present == 0 {
+        return Ok(());
+    }
+    let columns: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM pragma_table_info('proj_messages')")
+            .fetch_all(&mut *connection)
+            .await?;
+    if !columns.iter().any(|column| column == "automation_json") {
+        sqlx::query(MESSAGE_AUTOMATION_COLUMN_STATEMENT)
             .execute(&mut *connection)
             .await?;
     }

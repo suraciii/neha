@@ -172,7 +172,7 @@ describe("App with a Chat the Space already knows", () => {
     // The header marks the wait, not the later Run's work.
     await waitFor(() => expect(element(view, ".chat__attention").textContent).toContain("Waiting"));
     expect(view.container.querySelector(".chat__state--working")).toBeNull();
-    expect(badges(view)).toContain("Waiting on you: shell · printf hi > a.txt");
+    expect(badges(view)).toContain("Waiting on you: Shell command · printf hi > a.txt");
   });
 
   it("keeps one Chat's wait while another Chat's Run works", async () => {
@@ -197,9 +197,9 @@ describe("App with a Chat the Space already knows", () => {
     const view = await openChat();
 
     // Both Chats are marked, each with what it does.
-    expect(badges(view)).toEqual(["Waiting on you: shell · printf hi > a.txt", "Working"]);
+    expect(badges(view)).toEqual(["Waiting on you: Shell command · printf hi > a.txt", "Working"]);
     expect(element(view, ".roster__state").textContent).toBe(
-      "Waiting on you: shell · printf hi > a.txt",
+      "Waiting on you: Shell command · printf hi > a.txt",
     );
     expect(element(view, ".chat__attention").textContent).toContain("Waiting");
     // The page follows the waiting Run of the Chat on screen.
@@ -256,10 +256,10 @@ describe("App with a Chat the Space already knows", () => {
     expect(element(view, ".chat__attention").textContent).toContain("Waiting");
     await waitFor(() => expect(view.container.querySelector('[data-approval="a1"]')).toBeTruthy());
     expect(element(view, ".roster__state").textContent).toBe(
-      "Waiting on you: shell · printf hi > a.txt",
+      "Waiting on you: Shell command · printf hi > a.txt",
     );
     await drain();
-    expect(badges(view)).toEqual(["Waiting on you: shell · printf hi > a.txt"]);
+    expect(badges(view)).toEqual(["Waiting on you: Shell command · printf hi > a.txt"]);
   });
 
   it("keeps the waiting Run's wait when a later Run of the same Chat ends", async () => {
@@ -286,9 +286,9 @@ describe("App with a Chat the Space already knows", () => {
 
     // The page starts from what the Space said, without any event landing.
     expect(element(view, ".chat__attention").textContent).toContain("Waiting");
-    expect(badges(view)).toEqual(["Waiting on you: shell · printf hi > a.txt"]);
+    expect(badges(view)).toEqual(["Waiting on you: Shell command · printf hi > a.txt"]);
     expect(element(view, ".roster__state").textContent).toBe(
-      "Waiting on you: shell · printf hi > a.txt",
+      "Waiting on you: Shell command · printf hi > a.txt",
     );
     expect(view.container.querySelector('[data-approval="a1"]')).toBeTruthy();
 
@@ -309,7 +309,7 @@ describe("App with a Chat the Space already knows", () => {
     expect(view.container.querySelector(".chat__state--working")).toBeNull();
     expect(view.container.querySelector('[data-approval="a1"]')).toBeTruthy();
     expect(element(view, ".roster__state").textContent).toBe(
-      "Waiting on you: shell · printf hi > a.txt",
+      "Waiting on you: Shell command · printf hi > a.txt",
     );
   });
 
@@ -407,7 +407,7 @@ describe("App with a Chat the Space already knows", () => {
 
     // The page follows the Run the Space named: its wait is on screen.
     await waitFor(() => expect(element(view, ".chat__attention").textContent).toContain("Waiting"));
-    expect(badges(view)).toEqual(["Waiting on you: shell · printf hi > a.txt"]);
+    expect(badges(view)).toEqual(["Waiting on you: Shell command · printf hi > a.txt"]);
     // A calibration reads the Space's word about the Chat: it asks about r1,
     // the Run the Space names, and puts the Run in the page's own projection.
     space.resume([]);
@@ -445,7 +445,7 @@ describe("App with a Chat the Space already knows", () => {
     // The events of the Run the page follows show on its card.
     record("neha.action.started", { run: "r2", step: 1, action: "a9", tool: "read_file" });
     await waitFor(() =>
-      expect(element(view, ".activity__tools").textContent).toContain("read_file"),
+      expect(element(view, ".activity__tools").textContent).toContain("Read file"),
     );
     // The events of the Run queued behind it do not.
     record("neha.action.started", { run: "r3", step: 1, action: "a8", tool: "list_dir" });
@@ -455,7 +455,7 @@ describe("App with a Chat the Space already knows", () => {
     await drain();
     expect(element(view, ".chat__state").textContent).toBe("Working");
     expect(view.container.querySelector(".chat__state--failed")).toBeNull();
-    expect(element(view, ".activity__tools").textContent).toContain("read_file");
+    expect(element(view, ".activity__tools").textContent).toContain("Read file");
     expect(view.container.querySelector(".chat__attention")).toBeNull();
   });
 
@@ -789,7 +789,7 @@ describe("App with a Chat the Space already knows", () => {
     // the list still carried, and the Chat still waits.
     expect(space.runShows[read]).toBe("r2");
     expect(element(view, ".chat__attention").textContent).toContain("Waiting");
-    expect(badges(view)).toEqual(["Waiting on you: shell · printf hi > a.txt"]);
+    expect(badges(view)).toEqual(["Waiting on you: Shell command · printf hi > a.txt"]);
   });
 
   it("opens the composer when the Bot says the Chat is idle, though the list said Working", async () => {

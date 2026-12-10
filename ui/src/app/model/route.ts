@@ -254,7 +254,8 @@ export function createRoute(deps: RouteDeps) {
             view === "integrations" ||
             view === "skills" ||
             view === "boards" ||
-            view === "all-tasks"
+            view === "all-tasks" ||
+            view === "automations"
           ? view === "integrations" || view === "skills"
             ? "plugins"
             : view
@@ -298,6 +299,7 @@ export function createRoute(deps: RouteDeps) {
       (entry.view === "bots" ||
         entry.view === "boards" ||
         entry.view === "all-tasks" ||
+        entry.view === "automations" ||
         entry.settings ||
         entry.search) &&
       sameScreen(entry, screen())

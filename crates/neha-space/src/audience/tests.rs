@@ -211,6 +211,7 @@ fn fixture() -> Fixture {
         compacted: None,
         compacted_summary: None,
         run_summary: None,
+        automation: None,
         app_context: Vec::new(),
     });
     let approval_view: ApprovalView = serde_json::from_value(json!({

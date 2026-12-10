@@ -71,6 +71,10 @@ The Run's source decides whether it is an Unattended Run, not the Active lease.
 
 A Notification arrives as a desktop system notification, as Web Push from an installed browser app, and as Chat or Group state on the roster row and in the header.
 
+The Electron desktop shell draws its own system notification from the completion and waiting events this client already receives, while its window is not focused. Its payload names the Bot and what happened, never work content, and the page applies the User's Bot, Group, and Space mutes first.
+
+This path sends no `@` address notification, keeps no Active lease, and opens the named Chat rather than a Card when the User chooses it. The shell asks for no Web Push permission.
+
 A browser receives Web Push only after the User enables notifications on that device. On iOS and iPadOS, Web Push is available only to an installed Home Screen app; the client shows that prerequisite instead of asking for permission.
 
 A subscription belongs to one device. The Space stores it and sends only to the devices of each notified User who can read the source, over a public HTTPS push service. It connects directly and resolves only globally routable addresses; redirects stay disabled and a private destination is refused.
@@ -88,5 +92,5 @@ The Space decides whether to suppress push delivery from the User's Active lease
 ## Gaps
 
 - A native Android push service is outside this delivery path.
-- The Electron desktop shell does not use Web Push; use the installed browser client.
+- The Electron desktop shell does not use Web Push; it shows a native notification only while the app is running.
 - A departing Member's `Standing Work stopped` notice is push-only and opens `/`. It has no roster row or header state, and a deployment without Web Push does not show it.

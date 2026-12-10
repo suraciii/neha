@@ -2,6 +2,7 @@ import { createEffect, createSignal, For, Show } from "solid-js";
 import type { FileSummary, PlanState, RunActivity, ToolAction } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { failureLooksLikeModel } from "@/shared/lib/runFailure";
+import { toolDisplayName } from "@/shared/lib/toolNames";
 import { hasUsage } from "@/shared/lib/usage";
 import BotAvatar, { type BotColour, type BotShape } from "@/shared/ui/BotAvatar";
 import Icon from "@/shared/ui/Icon";
@@ -181,7 +182,9 @@ export default function ActivityCard(props: ActivityCardProps) {
                 <span class="activity__step-no">
                   {t("chat.activity.step", { count: action.step })}
                 </span>
-                <span class="activity__tool">{action.tool}</span>
+                <span class="activity__tool">
+                  {toolDisplayName(action.tool, action.server != null)}
+                </span>
                 <span class="activity__status">{statusOf(action)}</span>
                 <Show when={action.image}>
                   {(_image) => (

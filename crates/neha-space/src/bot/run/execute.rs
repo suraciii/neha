@@ -629,19 +629,21 @@ fn final_message_draft(
     text: &str,
 ) -> Result<(Id, EventDraft), ApiError> {
     let message = Id::new();
-    let mentions = {
+    let (mentions, automation) = {
         let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
-        let standing = state
-            .runs
-            .get(&run)
-            .is_some_and(|run| run.origin == neha::record::RunOrigin::StandingWork);
-        if state.groups.contains_key(&chat) && !standing {
+        let viewed = state.runs.get(&run);
+        let standing =
+            viewed.is_some_and(|run| run.origin == neha::record::RunOrigin::StandingWork);
+        let mentions = if state.groups.contains_key(&chat) && !standing {
             resolve_message_mentions(&state, chat, text)?
         } else {
             Vec::new()
-        }
+        };
+        let automation = viewed.and_then(|run| state.automation_of(run));
+        (mentions, automation)
     };
     let draft = MessageDraft::bot_final(bot, acting, chat, message, text.to_owned(), run, mentions)
+        .automation(automation)
         .into_draft();
     Ok((message, draft))
 }

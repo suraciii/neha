@@ -1317,7 +1317,7 @@ async fn an_event_that_does_not_fit_its_schema_is_rejected() {
     }
     assert!(matches!(
         store
-            .append(request(vec![draft(EventKind::MessageAdded).at_version(4)]))
+            .append(request(vec![draft(EventKind::MessageAdded).at_version(5)]))
             .await,
         Err(StoreError::UpgradeRequired { .. })
     ));

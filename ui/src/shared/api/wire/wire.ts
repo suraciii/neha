@@ -108,6 +108,8 @@ import type {
   RunListItem,
   RunListResult,
   RunSummary,
+  RunSummaryAction,
+  RunSummaryActionCount,
   RunTrace,
   RunTraceResult,
   Search,
@@ -234,6 +236,8 @@ export type {
   RunOrigin,
   RunStatus,
   RunSummary,
+  RunSummaryAction,
+  RunSummaryActionCount,
   RunTrace,
   RunTraceResult,
   RunWaitReason,
@@ -948,6 +952,9 @@ export interface ToolAction {
   step: number;
   // The tool's name.
   tool: string;
+  // The MCP server that owns the tool, when one does. A page names an
+  // external tool by its own name and a built-in one in its own language.
+  server?: string | null;
   // How it ended so far.
   status: ToolStatus;
   // Why it failed, when it did.

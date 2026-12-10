@@ -416,6 +416,23 @@ folder: string, } } | { "legacy": string };
 export type Author = { "kind": "user", "id": string } | { "kind": "bot", "id": string };
 
 /**
+ * The Automation that produced a Message.
+ *
+ * The name is the Automation's name when the Message was written: a later
+ * rename or deletion changes no Message already in the record, so history
+ * keeps its attribution.
+ */
+export type AutomationRef = { 
+/**
+ * The Automation identifier.
+ */
+id: string, 
+/**
+ * The Automation's name at the time.
+ */
+name: string, };
+
+/**
  * The data of `neha.board.created`.
  */
 export type BoardCreated = { 
@@ -1315,7 +1332,12 @@ app_context?: Array<AppContextEntry>,
 /**
  * The handoff chain, when this Bot Message requests another Bot.
  */
-handoff?: Handoff | null, };
+handoff?: Handoff | null, 
+/**
+ * The Automation that produced this Message, when one did. It is written
+ * once, so the attribution outlives the Automation.
+ */
+automation?: AutomationRef | null, };
 
 /**
  * One Model a Provider offers.

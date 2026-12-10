@@ -250,6 +250,7 @@ fn standing(id: Id) -> StandingWorkView {
         trigger_generation: 4,
         last_failed_run: Some(Id::new()),
         fingerprint: Some("fingerprint".to_owned()),
+        can_manage: None,
     }
 }
 

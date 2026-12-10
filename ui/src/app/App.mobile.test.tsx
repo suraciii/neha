@@ -71,7 +71,7 @@ describe("the mobile client", () => {
       [...element(view, ".roster__foot").querySelectorAll("button")].map((known) =>
         known.textContent?.trim(),
       ),
-    ).toEqual(["Boards", "All Tasks", "Plugins"]);
+    ).toEqual(["Boards", "All Tasks", "Automations", "Plugins"]);
 
     // The wide roster keeps the same reduced footer.
     setViewWidth(1024);
@@ -82,7 +82,7 @@ describe("the mobile client", () => {
       [...element(view, ".roster__foot").querySelectorAll("button")].map((known) =>
         known.textContent?.trim(),
       ),
-    ).toEqual(["Boards", "All Tasks", "Plugins"]);
+    ).toEqual(["Boards", "All Tasks", "Automations", "Plugins"]);
   });
 
   it("opens the New Bot keyboard shortcut as a sheet from a narrow Chat", async () => {

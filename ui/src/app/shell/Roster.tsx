@@ -46,7 +46,7 @@ import "./Roster.css";
 
 // What the main area shows beside the roster: Chats, a Bot's details panel, the
 // unified Plugins page, or the task boards. Settings is a surface of its own.
-export type ShellView = "chats" | "bots" | "plugins" | "boards" | "all-tasks";
+export type ShellView = "chats" | "bots" | "plugins" | "boards" | "all-tasks" | "automations";
 
 const LONG_PRESS_MS = 500;
 const LONG_PRESS_MOVE_PX = 10;
@@ -92,6 +92,7 @@ interface RosterProps {
   libraryOpen: boolean;
   boardsOpen?: boolean;
   allTasksOpen?: boolean;
+  automationsOpen?: boolean;
   // The Computers a new Bot may work on.
   computers: Computer[];
   // Whether the Space has a Provider to work with: the client creates no Bot
@@ -136,6 +137,7 @@ interface RosterProps {
   onPlugins: () => void;
   onBoards?: () => void;
   onAllTasks?: () => void;
+  onAutomations?: () => void;
   onSettings: () => void;
   // The Hosted Space this browser serves, when its deployment gave the client
   // a Your Spaces page. Absent in the desktop shell, which reads its own list,
@@ -1397,6 +1399,16 @@ export default function Roster(props: RosterProps) {
           >
             <Icon name="check" size="sm" />
             {t("all.title")}
+          </button>
+          <button
+            class={`roster__work${props.automationsOpen ? " is-active" : ""}`}
+            type="button"
+            aria-current={props.automationsOpen ? "page" : undefined}
+            disabled={!props.onAutomations}
+            onClick={props.onAutomations}
+          >
+            <Icon name="repeat" size="sm" />
+            {t("automations.title")}
           </button>
           <button
             class={`roster__plugins${props.libraryOpen ? " is-active" : ""}`}

@@ -18,13 +18,16 @@ Progress, steps, stopped runs, and ordinary Group posts send no notification. A 
 
 ## Enable
 
-Notifications need the public HTTPS origin from [Serve a Space on a domain](deploying.md). A local Space uses a `*.localhost` browser host and does not register the service worker, so Settings → Notifications shows that this client cannot receive them. The Electron desktop shell does not use Web Push either; use the installed browser app on the public origin.
+Notifications need the public HTTPS origin from [Serve a Space on a domain](deploying.md). A local Space uses a `*.localhost` browser host, so Settings → Notifications says that notifications need the Space's public HTTPS address. Web Push is not available from an insecure origin.
+
+The Electron desktop app does not use Web Push. It shows its own system notification when a Bot finishes or waits while the window is not focused; your operating system's notification settings control them, and the Bot, Group, and Space mutes still apply. Open the Chat by choosing the notification.
 
 ### Android and desktop browsers
 
 The Android app from [Use Neha on Android](android.md) cannot enable
 notifications: Android's system WebView has no Web Push, so Settings → Notifications
-shows that this client cannot receive them. Install the browser client instead.
+says so and suggests adding the Space to your browser's Home Screen. Install the
+browser client instead.
 
 1. Install Neha from its public origin, or open it in a supported browser.
 2. Open **Settings → Personal → Notifications**.
@@ -115,7 +118,10 @@ Subscriptions and the VAPID signing key stay in the Space's database. The key is
 
 | What you see | What to check |
 | --- | --- |
-| Notifications says this client cannot receive them | The Space is not on a public HTTPS origin, the browser does not support Web Push, or this is the Electron desktop shell. |
+| Notifications says the Space needs its public HTTPS address | Open the Space at its public HTTPS origin; a `*.localhost` or loopback address cannot subscribe. |
+| Notifications says the browser cannot receive them | The browser does not support Web Push; try a current Chrome, Edge, Firefox, or Safari. |
+| Notifications says the Android app cannot receive them | Android's WebView has no Web Push; add the Space to your browser's Home Screen. |
+| The desktop app shows system notifications | Expected: the Electron shell shows its own native notification while the window is not focused. |
 | Add to Home Screen hint on iPhone | Install from Safari's Share menu and open the installed app. |
 | Notifications are blocked | Allow notifications for this site in the browser's settings. |
 | Nothing arrives | Check the Bot, Group, and Space mutes, this device's notification setting, and whether the Space is running. |

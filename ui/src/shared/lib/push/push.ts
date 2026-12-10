@@ -1,15 +1,25 @@
 import type { PushSubscriptionBody } from "@/shared/api";
 import { shouldRegisterServiceWorker } from "../pwa";
 
-// What this browser can do with Web Push. A phone that has not installed the
-// web app cannot receive it on iOS, even when the browser supports the API.
-export type PushCapability = "unsupported" | "ios-install" | "ready";
+// What this client can do with Web Push. A phone that has not installed the
+// web app cannot receive it on iOS, the Electron shell shows native
+// notifications instead, and an insecure origin cannot subscribe at all.
+export type PushCapability =
+  | "ready"
+  | "ios-install"
+  | "desktop-shell"
+  | "insecure-origin"
+  | "android-webview"
+  | "browser-unsupported";
 
 export interface PushEnvironment {
   userAgent: string;
   platform: string;
   maxTouchPoints: number;
   standalone: boolean;
+  https: boolean;
+  desktopShell: boolean;
+  androidWebView: boolean;
   registration: boolean;
   notification: boolean;
   pushManager: boolean;
@@ -37,18 +47,44 @@ export function isStandalone(): boolean {
   );
 }
 
+/** Whether this window is the Electron shell rather than a plain browser. */
+export function isDesktopShell(): boolean {
+  if (typeof window === "undefined") return false;
+  return (window as Window & { nehaDesktop?: unknown }).nehaDesktop !== undefined;
+}
+
+/**
+ * Whether this is an Android system WebView, the shell the APK runs the
+ * client in. The WebView marks itself with `wv` in the user agent; the Space
+ * page gets no native bridge to ask.
+ */
+export function isAndroidWebView(userAgent: string): boolean {
+  return /Android/i.test(userAgent) && /(?:^|[;\s])wv[;)]/i.test(userAgent);
+}
+
 /** Classifies what the current browser can offer. */
 export function pushCapability(environment: PushEnvironment): PushCapability {
+  // The desktop shell has no Web Push: it shows native notifications from its
+  // own main process. Asking for a browser subscription there would only be
+  // refused by the shell's permission handler.
+  if (environment.desktopShell) return "desktop-shell";
   // iOS exposes no Web Push APIs outside an installed Home Screen app. The
   // install hint has to come before the API checks, or the control vanishes.
   if (isIos(environment) && !environment.standalone) return "ios-install";
+  // The APK runs the client in the system WebView, which has no Web Push. The
+  // installed browser client is the device that receives notifications.
+  if (environment.androidWebView) return "android-webview";
+  // Web Push needs a public HTTPS origin. A loopback or `*.localhost` origin is
+  // a secure context in some browsers, but its push service subscription does
+  // not survive the local address, so the panel names the real requirement.
+  if (!environment.https) return "insecure-origin";
   if (
     !environment.registration ||
     !environment.notification ||
     !environment.pushManager ||
     !environment.serviceWorker
   ) {
-    return "unsupported";
+    return "browser-unsupported";
   }
   return "ready";
 }
@@ -61,6 +97,9 @@ export function currentPushEnvironment(): PushEnvironment {
     platform: navigatorValue.platform,
     maxTouchPoints: navigatorValue.maxTouchPoints ?? 0,
     standalone: isStandalone(),
+    https: window.location.protocol === "https:",
+    desktopShell: isDesktopShell(),
+    androidWebView: isAndroidWebView(navigatorValue.userAgent),
     registration: shouldRegisterServiceWorker(window.location),
     notification: "Notification" in window,
     pushManager: "PushManager" in window,

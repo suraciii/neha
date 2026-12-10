@@ -212,6 +212,8 @@ export function approvalAudience(event: RecordEvent): ApprovalAudienceView | nul
   };
   // The Space names the Subagent whose Run asks, and the Thread it waits in,
   // when it knows them: a Group member reads the source instead of a bare tool.
+  const server = text("server");
+  if (server) view.server = server;
   const subagentTitle = text("subagent_title");
   if (subagentTitle) view.subagent_title = subagentTitle;
   const reviewReason = text("review_reason");
@@ -332,17 +334,4 @@ function detailOf(approval: Approval): string | null {
 // summary it sends, and a long one starts collapsed so the card stays short.
 export function isLongSummary(summary: string): boolean {
   return summary.length > LONG_SUMMARY || summary.split("\n").length > LONG_LINES;
-}
-
-// Everything but tab and newline: a carriage return or an escape sequence in
-// an action is something the User should see, not a line break.
-const CONTROLS =
-  // biome-ignore lint/suspicious/noControlCharactersInRegex: finding them is this expression's purpose.
-  /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/g;
-
-// Shows control and bidi characters as escapes, so a summary cannot mislead
-// the eye about what the Bot is about to do. Tabs and newlines stay, since the
-// card shows them.
-export function escapeControls(text: string): string {
-  return text.replace(CONTROLS, (char) => `\\u{${char.codePointAt(0)?.toString(16)}}`);
 }

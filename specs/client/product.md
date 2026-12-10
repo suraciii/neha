@@ -318,6 +318,9 @@ The New menu offers **New Bot** and **New Group**. A Space with no Provider, or 
 | Row | What it opens |
 | --- | --- |
 | A Bot | The Bot's Chat |
+| Boards | The Boards surface |
+| All Tasks | Every readable Task across the Space's Boards |
+| Automations | Every Automation the User MAY manage, grouped by Bot |
 | Plugins | The unified Plugins view, with Discover selected by default |
 | The account menu | The User's name and role, Settings, and Sign out |
 
@@ -390,6 +393,16 @@ The roster offers **Boards** and **All Tasks**. A Board shows readable Tasks fro
 A Board view groups Tasks by state and filters by tags. A client-side assignee narrowing changes no Board. Selecting a Task opens its Group `ThreadView`.
 
 The Boards surface creates and manages Boards, their claimants, tags, and attached Groups. A User with Group `Manage` can attach or detach that Group's one Board.
+
+## Automations
+
+The roster offers **Automations**: one surface listing every Automation the signed-in User can read across the Bots they can use, grouped by Bot. Each row names the Automation, its schedule or Watcher in words, its next run, and its state.
+
+Only its creator and the Bot's owner MAY change it: Pause or Resume and Run now act in place for them, while another reader sees a read-only row without those controls. Open Bot opens that Bot's Chat, where its details panel holds the Automation's full controls and Firing history.
+
+The view follows the record: a paused Automation, a one-time Automation that has run, and a Space whose Automations are paused each say so.
+
+[Bot](../bot/product.md#automations) owns what an Automation is and who MAY change one.
 
 ## The installed client
 
@@ -577,6 +590,10 @@ The first span of a day opens under the day's own label; a new time group opens 
 
 A Bot Message records the User the Bot acted for. The Chat adds no separate acting mark: the Message is the Bot's own.
 
+A Bot Message an Automation produced carries one quiet line above its bubble, `Automation · <name>`. The line names the Automation recorded with the Message, so it keeps the name the Message was written with; a Message without a recorded Automation shows none.
+
+It reads the same in a Chat and a Group, and every reader of the Conversation sees it.
+
 ### Bot Message Markdown
 
 A Bot Message MAY render the supported Markdown subset. A User's Message and a Question Card stay literal text.
@@ -741,6 +758,12 @@ A Page viewer that loads, has no Page, or cannot read one states loading, unavai
 While a Run works, the Chat shows one collapsible activity row for that Run. The row starts collapsed, and it opens in place. A stopped Run's row says that it stopped and shows the work the record holds: an action still in flight reads `unknown`, so the row MAY expand to show it.
 
 A Run with a [Plan](../bot/product.md#plan) shows its state in the title row, with a progress bar and the count of done lines, such as `3 / 7`. A Run with no Plan shows the state, the step, and the tools in use in its title row, and no progress bar.
+
+When a Run ends, its reply keeps one folded activity line: how many external calls it made and their names or file paths, such as `3 actions · Shell command ×2, report.md`. The line is the resting view of the ended Run; choosing it lists the calls.
+
+The counts cover every call the Run made, while the expanded list is a bounded sample whose last line says how many calls it left out, such as `+76 calls`.
+
+The live Activity row and the Run details reader keep their own states.
 
 Expanding the row shows the Plan's entries with their states, then the tools the Run used. When any [Usage](../../CONTEXT.md) counter is nonzero, the expansion shows all five token counters and the recorded cost. The Usage section is absent when all five are zero.
 
@@ -1065,6 +1088,10 @@ Run details is off by default. The choice belongs to this browser for the Space'
 
 The subsection follows Sending. Its checkbox shows On or Off and explains that it adds conversation entries for inspecting a Bot's reasoning and tool calls.
 
+The choice does not hide the work a Run already reported. A finished Run that made at least one external call shows one folded line under its reply, such as `3 actions · Shell command ×2, report.md`, whether the choice is on or off. Choosing the line lists a bounded sample of the calls and says how many it left out.
+
+Reasoning and each call's input and output stay behind the choice.
+
 While the choice is off, the client adds no Run details entry, Recent runs list, detail surface, or Run inspection request. The conversation, Bot details, and their requests keep the behavior they had before the choice existed.
 
 [Run details](#run-details) owns the enabled behavior.
@@ -1075,7 +1102,17 @@ The Notifications section controls the signed-in User's whole-Space mute. The Us
 
 A checked notification switch means On; an unchecked switch means Off.
 
-A browser that cannot receive notifications says so and offers no enable control. [The installed client](#the-installed-client) owns delivery, Active leases, and the per-scope mutes.
+A client that cannot receive Web Push says why and offers no enable control:
+
+| State | What the client says |
+| --- | --- |
+| Insecure origin, including a `*.localhost` development address | Notifications need the Space's public HTTPS address |
+| The Electron desktop shell | The desktop app shows native notifications; the operating system controls them |
+| iPhone or iPad outside an installed Home Screen app | Add the client to the Home Screen first |
+| The Android app's system WebView | The app cannot receive them; add the Space to the browser's Home Screen instead |
+| A browser without Web Push | This browser cannot receive notifications |
+
+[The installed client](#the-installed-client) owns delivery, Active leases, and the per-scope mutes.
 
 ### Vault
 

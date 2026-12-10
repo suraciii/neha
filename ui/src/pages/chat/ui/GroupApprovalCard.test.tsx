@@ -24,6 +24,29 @@ const review: ApprovalAudienceView = {
 };
 
 describe("GroupApprovalCard", () => {
+  it("names the built-in tool in the reader's language", () => {
+    const section = render(() => (
+      <GroupApprovalCard approval={review} botName="Scout" waitingName="Ada" canAnswer />
+    ));
+
+    expect(section.container.querySelector(".approval__tool")?.textContent).toBe("Shell command");
+    expect(section.container.querySelector(".approval__summary")?.textContent).toBe(
+      "Shell command: printf hi > a.txt",
+    );
+  });
+
+  it("keeps an external tool's recorded name", () => {
+    const external = { ...review, server: "s1" };
+    const section = render(() => (
+      <GroupApprovalCard approval={external} botName="Scout" waitingName="Ada" canAnswer />
+    ));
+
+    expect(section.container.querySelector(".approval__tool")?.textContent).toBe("shell");
+    expect(section.container.querySelector(".approval__summary")?.textContent).toBe(
+      "shell: printf hi > a.txt",
+    );
+  });
+
   it("shows the reviewer's escaped reason", () => {
     const section = render(() => (
       <GroupApprovalCard approval={review} botName="Scout" waitingName="Ada" canAnswer />

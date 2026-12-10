@@ -395,10 +395,11 @@ fn search_snippet(text: &str, needle: &str) -> Option<String> {
     let end = (start + window).min(characters.len());
     let start_byte = characters[start].0;
     let end_byte = characters.get(end).map_or(text.len(), |(byte, _)| *byte);
-    let mut snippet = text[start_byte..end_byte]
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
+    let mut snippet =
+        strip_line_markdown_with(&text[start_byte..end_byte], fenced_before(text, start_byte))
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
     if start > 0 {
         snippet.insert(0, '…');
     }
@@ -411,7 +412,10 @@ fn search_snippet(text: &str, needle: &str) -> Option<String> {
 
 /// Returns a Message's first words, as a File result shows where it was sent.
 fn search_preview(text: &str) -> Option<String> {
-    let mut preview = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut preview = strip_line_markdown(text)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
     if preview.is_empty() {
         return None;
     }
@@ -421,6 +425,111 @@ fn search_preview(text: &str) -> Option<String> {
     }
 
     Some(preview)
+}
+
+/// Strips the Markdown that opens a line before the line's words are joined
+/// into one preview line.
+///
+/// A heading, quote, list, or task-list marker belongs to the line's shape,
+/// not to its words: a result that collapsed `## Notes` into `## Notes` would
+/// show raw syntax. Inline emphasis is left to the client's plain-text
+/// preview, which still sees the marker.
+fn strip_line_markdown(text: &str) -> String {
+    strip_line_markdown_with(text, false)
+}
+
+/// Whether a fenced code block is open where `byte` starts.
+///
+/// A snippet can begin in the middle of a fence, where the slice alone cannot
+/// show that its lines are code; the whole text answers it.
+fn fenced_before(text: &str, byte: usize) -> bool {
+    let mut fenced = false;
+    let mut offset = 0;
+    for line in text.split_inclusive('\n') {
+        if offset >= byte {
+            break;
+        }
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            fenced = !fenced;
+        }
+        offset += line.len();
+    }
+    fenced
+}
+
+fn strip_line_markdown_with(text: &str, mut fenced: bool) -> String {
+    text.lines()
+        .map(|line| {
+            let trimmed = line.trim_start();
+            // A fenced code block keeps its lines as written: `#` and `-`
+            // inside a fence are code, not a heading or a list.
+            if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+                fenced = !fenced;
+                return String::new();
+            }
+            if fenced {
+                return line.to_owned();
+            }
+            let mut rest = trimmed;
+            loop {
+                let stripped = strip_one_line_prefix(rest);
+                if stripped.len() == rest.len() {
+                    break;
+                }
+                rest = stripped;
+            }
+            rest.to_owned()
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Removes one heading, quote, or list marker from the start of a line.
+fn strip_one_line_prefix(line: &str) -> &str {
+    let bytes = line.as_bytes();
+    // A heading: one to six '#' followed by a space.
+    let hashes = bytes.iter().take_while(|byte| **byte == b'#').count();
+    if (1..=6).contains(&hashes) && bytes.get(hashes) == Some(&b' ') {
+        return line[hashes + 1..].trim_start();
+    }
+    // A quote marker.
+    if bytes.first() == Some(&b'>') {
+        return line[1..].trim_start();
+    }
+    // A task-list item, then any other bullet or an ordered marker.
+    if let Some(rest) = strip_list_marker(line) {
+        let rest = rest.trim_start();
+        if let Some(after) = rest
+            .strip_prefix("[ ]")
+            .or_else(|| rest.strip_prefix("[x]"))
+            .or_else(|| rest.strip_prefix("[X]"))
+        {
+            return after.trim_start();
+        }
+        return rest;
+    }
+    line
+}
+
+/// Removes one bullet (`-`, `*`, `+`) or ordered (`1.`, `1)`) marker.
+fn strip_list_marker(line: &str) -> Option<&str> {
+    let mut chars = line.chars();
+    let first = chars.next()?;
+    if matches!(first, '-' | '*' | '+') {
+        let rest = chars.as_str();
+        return rest.strip_prefix(' ').or_else(|| rest.strip_prefix('\t'));
+    }
+    let digits = line.chars().take_while(char::is_ascii_digit).count();
+    if digits == 0 {
+        return None;
+    }
+    let marker = line[digits..].chars().next()?;
+    if matches!(marker, '.' | ')') {
+        let rest = &line[digits + marker.len_utf8()..];
+        return rest.strip_prefix(' ').or_else(|| rest.strip_prefix('\t'));
+    }
+    None
 }
 
 #[cfg(test)]
@@ -462,6 +571,40 @@ mod tests {
         assert_eq!(
             search_preview("  the   budget\nsheet ").as_deref(),
             Some("the budget sheet")
+        );
+    }
+
+    #[test]
+    fn a_preview_strips_a_line_opening_markdown_marker() {
+        assert_eq!(
+            search_snippet("## Notes\n- the budget sheet", "budget").as_deref(),
+            Some("Notes the budget sheet"),
+            "a heading marker never reaches the one-line snippet"
+        );
+        assert_eq!(
+            search_preview("# Plan\n\n> quoted\n1. first\n- [x] done").as_deref(),
+            Some("Plan quoted first done")
+        );
+        assert_eq!(
+            search_preview("ship #1 and -1 items").as_deref(),
+            Some("ship #1 and -1 items"),
+            "a marker that opens no line stays"
+        );
+        assert_eq!(
+            search_preview("intro\n```md\n# code heading\n- code item\n```\n- real item")
+                .as_deref(),
+            Some("intro # code heading - code item real item"),
+            "a fenced block keeps its lines"
+        );
+    }
+
+    #[test]
+    fn a_snippet_beginning_inside_a_fence_keeps_code_lines() {
+        let text = "intro\n```\n# code\n```\n- item";
+        let snippet = search_snippet(text, "code").expect("a snippet");
+        assert!(
+            snippet.contains("# code"),
+            "a window inside a fence must not strip the code's marker: {snippet}"
         );
     }
 }

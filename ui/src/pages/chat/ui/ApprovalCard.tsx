@@ -1,15 +1,11 @@
 import { createEffect, createSignal, For, Show } from "solid-js";
 import type { Approval, ApprovalScope, Caution } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
+import { escapeControls } from "@/shared/lib/format";
+import { actionSummary, toolDisplayName } from "@/shared/lib/toolNames";
 import BotAvatar, { type BotColour, type BotShape } from "@/shared/ui/BotAvatar";
 import Icon from "@/shared/ui/Icon";
-import {
-  cautionsOf,
-  escapeControls,
-  isLongSummary,
-  isWaitingApproval,
-  localScope,
-} from "../model/approvals";
+import { cautionsOf, isLongSummary, isWaitingApproval, localScope } from "../model/approvals";
 import "./ApprovalCard.css";
 
 interface ApprovalCardProps {
@@ -85,7 +81,9 @@ function scopeText(scope: ApprovalScope | string): string {
     return t("approval.scope.shell", { prefix: escapeControls(scope.shell.prefix) });
   if ("files" in scope)
     return t("approval.scope.files", { path: escapeControls(scope.files.path) });
-  if ("tool" in scope) return t("approval.scope.tool", { tool: escapeControls(scope.tool.tool) });
+  if ("tool" in scope) {
+    return t("approval.scope.tool", { tool: toolDisplayName(scope.tool.tool) });
+  }
   if ("script" in scope)
     return t("approval.scope.script", {
       script: escapeControls(scope.script.script),
@@ -119,10 +117,10 @@ export default function ApprovalCard(props: ApprovalCardProps) {
     },
   );
 
-  // The tool names an MCP server chose are external text: the card shows
-  // their control and bidi characters as escapes, as it does a summary, and
-  // the heading wraps them.
-  const tool = () => escapeControls(props.approval.tool);
+  // A built-in tool is named in the reader's language through the one catalog;
+  // the tool names an MCP server chose are external text, so the card shows
+  // their control and bidi characters as escapes and the heading wraps them.
+  const tool = () => toolDisplayName(props.approval.tool, Boolean(props.approval.server));
 
   // The question the card asks. It names the Bot and what it wants to do.
   const headline = () => t(headlineOf(props.approval), { name: props.botName, tool: tool() });
@@ -133,7 +131,7 @@ export default function ApprovalCard(props: ApprovalCardProps) {
   // The action's summary, in the Space's own words and with its own bound: a
   // summary over 4096 bytes says how many bytes it left out, and that sentence
   // must reach the reader rather than a raw argument the Space did not send.
-  const summary = () => escapeControls(props.approval.summary);
+  const summary = () => actionSummary(props.approval.tool, props.approval.summary, server());
   const long = () => isLongSummary(props.approval.summary);
   const folded = () => long() && !expanded();
 
@@ -278,7 +276,7 @@ export default function ApprovalCard(props: ApprovalCardProps) {
           may name a tool after a built-in one and the summary may repeat its
           tool's name. */}
       <div class="approval__action">
-        <p class="approval__tool mono">{tool()}</p>
+        <p class={`approval__tool${server() ? " mono" : ""}`}>{tool()}</p>
         <pre class={`approval__summary${folded() ? " approval__summary--folded" : ""}`}>
           {summary()}
         </pre>
