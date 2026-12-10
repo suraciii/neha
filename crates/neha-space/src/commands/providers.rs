@@ -22,8 +22,8 @@ use crate::store::{AppendRequest, CommandRecord, QuotaPolicyWrite};
 
 use super::provider_metadata::{edit_provider_models, ensure_event_fits, recorded_model_view};
 use super::{
-    CommandContext, Outcome, append, append_request, append_with_secrets, ensure_primary_bot,
-    existing, existing_outcome, json_error, recorded_outcome, store_error,
+    CommandContext, Outcome, append_request, append_with_secrets, ensure_primary_bot, existing,
+    existing_outcome, json_error, recorded_outcome, store_error,
 };
 
 /// The longest Provider name an Admin may set, in UTF-8 bytes.
@@ -419,8 +419,8 @@ pub(super) fn checked_provider_name(name: &str) -> Result<String, ApiError> {
     Ok(name.to_owned())
 }
 
-/// Changes a Provider's own fields. The key has its own command, so an edit
-/// never spends or rewrites it.
+/// Changes a Provider's own fields. A replacement key may ride along, sealed
+/// by the same command so the address and credential move together.
 pub(super) async fn provider_edit(
     context: &CommandContext<'_>,
     account: &Account,
@@ -443,7 +443,8 @@ pub(super) async fn provider_edit(
         || arguments.protocol.is_some()
         || arguments.metadata_vendor.is_some();
     let model_change = !arguments.add_models.is_empty() || !arguments.remove_models.is_empty();
-    if !field_change && !model_change {
+    let key_change = arguments.api_key.is_some();
+    if !field_change && !model_change && !key_change {
         return Err(ApiError::invalid_argument(
             "a Provider edit changes no field",
         ));
@@ -453,6 +454,13 @@ pub(super) async fn provider_edit(
             "a Model change cannot edit the Provider's fields in the same command",
         ));
     }
+    // Removing a Model and a Bot choosing one are ordered by the approvals
+    // lock, so a Bot cannot select a Model in the window it disappears.
+    let _decisions = if model_change {
+        Some(context.locks.approvals().await)
+    } else {
+        None
+    };
     let policy = context.store.quota_policy().await.map_err(store_error)?;
     let (owner, vendor, provider_view) = {
         let state = context
@@ -570,8 +578,22 @@ pub(super) async fn provider_edit(
     if let Some(owner) = owner {
         data["owner"] = json!(owner);
     }
+    let secret_write = match &arguments.api_key {
+        Some(api_key) => {
+            if api_key.trim().is_empty() {
+                return Err(ApiError::invalid_argument("a Provider key cannot be empty"));
+            }
+            Some(
+                context
+                    .secrets
+                    .seal_provider_key_write(arguments.provider, api_key)
+                    .map_err(|_| ApiError::internal("cannot store the Provider key"))?,
+            )
+        }
+        None => None,
+    };
     let mut result = data.clone();
-    let mut drafts = Vec::with_capacity(2);
+    let mut drafts = Vec::with_capacity(3);
     if field_change {
         ensure_event_fits(&data)?;
         drafts.push(EventDraft::new(
@@ -598,16 +620,28 @@ pub(super) async fn provider_edit(
             models_data,
         ));
     }
+    if secret_write.is_some() {
+        let mut key_data = json!({"provider": arguments.provider});
+        if let Some(owner) = owner {
+            key_data["owner"] = json!(owner);
+        }
+        ensure_event_fits(&key_data)?;
+        drafts.push(EventDraft::new(
+            EventKind::ProviderKeyReplaced,
+            Author::User(account.id),
+            key_data,
+        ));
+    }
     result["scope"] = json!(if owner.is_some() { "personal" } else { "space" });
     ensure_event_fits(&result)?;
     let _commit = context.locks.provider_commit().await;
-    let appended = append(
+    let appended = append_with_secrets(
         context.store,
         command_id,
         fingerprint,
         drafts,
         Some(result.clone()),
-        None,
+        secret_write.into_iter().collect(),
     )
     .await?;
     if appended.existing {

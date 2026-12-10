@@ -78,7 +78,9 @@ The `/admin` Spaces view lists active, disabled, and deleted Spaces with their d
 
 An Operator opens `/admin` for Invitations, Accounts, Spaces, Models, and Credits. The Accounts and Spaces views show metadata only and MAY disable or resume an Account or Space after confirmation. An Operator's own row and another Operator's row offer no disable action.
 
-The `/admin` Models view manages Deployment Providers, published Models, authoritative prices, the Deployment default Model, and the global hosted-Model pause switch. The Credits view shows actual spend, total committed remaining balance, and per-Space credit grants, revocations, suspensions, and one-time initial credit policy.
+The `/admin` Models view manages Deployment Providers, published Models, authoritative prices, the Deployment default Model, and the global hosted-Model pause switch. A custom Provider connection previews the endpoint's Models and offers a searchable selection; manual Model IDs remain as a fallback.
+
+The hosted Model editor edits specs, image and tool capabilities, and pricing on one screen. An unchanged price schedule is omitted, so hidden tier and reasoning rates survive a spec edit. The Credits view shows actual spend, total committed remaining balance, and per-Space credit grants, revocations, suspensions, and one-time initial credit policy.
 
 ## The desktop entry
 
@@ -1191,7 +1193,9 @@ Connecting a Provider when the Space already has a default Model never replaces 
 
 Its quiet menu keeps Test connection, Refresh Models, Edit provider, Pause or Enable, and Remove. A paused Provider keeps its Models in Settings but runs nothing until it is enabled again.
 
-Edit provider opens one form for the name, endpoint, protocol, metadata vendor, and an optional replacement key. A blank key keeps the saved one. Test connection reports whether the endpoint answered, its latency, and how many Models it listed.
+Edit provider opens one form for the name, endpoint, protocol, metadata vendor, and an optional replacement key. A blank key keeps the saved one. The endpoint and a replacement key commit in one command, so a Run never reads a new address with the old key.
+
+Test connection reports whether the endpoint answered, its latency, and how many Models it listed.
 
 A refresh says whether it read the endpoint or local metadata. A Catalog or Named Provider notes that only metadata was refreshed and no network request was made.
 

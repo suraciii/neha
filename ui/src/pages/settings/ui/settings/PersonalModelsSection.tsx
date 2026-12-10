@@ -58,7 +58,14 @@ export default function PersonalModelsSection(props: {
   onReplaceKey: (provider: string, apiKey: string) => Promise<boolean>;
   onEdit: (
     provider: string,
-    changes: { enabled?: boolean; name?: string; base_url?: string; protocol?: ProviderProtocol },
+    changes: {
+      enabled?: boolean;
+      name?: string;
+      base_url?: string;
+      protocol?: ProviderProtocol;
+      metadata_vendor?: string;
+      api_key?: string;
+    },
   ) => Promise<boolean>;
   onRemove: (provider: string) => Promise<boolean>;
   onSet: (model: string, overrides: ModelOverrides) => Promise<boolean>;

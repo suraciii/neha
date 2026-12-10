@@ -521,6 +521,7 @@ export function createSettings(deps: SettingsDeps) {
       base_url?: string;
       protocol?: ProviderProtocol;
       metadata_vendor?: string;
+      api_key?: string;
     },
   ): Promise<boolean> {
     patch({ managing: true, manageError: null });

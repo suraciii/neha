@@ -64,6 +64,7 @@ export default function ProviderCard(props: {
       base_url?: string;
       protocol?: ProviderProtocol;
       metadata_vendor?: string;
+      api_key?: string;
     },
   ) => Promise<boolean>;
   onAddModels: (provider: string, names: string[]) => Promise<boolean>;
@@ -180,6 +181,7 @@ export default function ProviderCard(props: {
       base_url?: string;
       protocol?: ProviderProtocol;
       metadata_vendor?: string;
+      api_key?: string;
     } = {};
     const nextName = editName().trim();
     if (nextName !== (props.provider.name ?? "")) changes.name = nextName;
@@ -192,13 +194,12 @@ export default function ProviderCard(props: {
         changes.metadata_vendor = nextMetadata;
       }
     }
+    if (editKey().trim() !== "") changes.api_key = editKey().trim();
     setSaving(true);
-    let saved = true;
-    if (Object.keys(changes).length > 0) saved = await props.onEdit(props.provider.id, changes);
-    // A key replacement is its own command: a blank field keeps the sealed key.
-    if (saved && editKey().trim() !== "") {
-      saved = await props.onReplaceKey(props.provider.id, editKey().trim());
-    }
+    // One command moves the address and its replacement key together. A blank
+    // field keeps the sealed key.
+    const saved =
+      Object.keys(changes).length === 0 ? true : await props.onEdit(props.provider.id, changes);
     setSaving(false);
     if (saved) {
       setEditing(false);

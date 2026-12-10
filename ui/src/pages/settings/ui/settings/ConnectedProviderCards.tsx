@@ -38,6 +38,7 @@ export default function ConnectedProviderCards(props: {
       base_url?: string;
       protocol?: ProviderProtocol;
       metadata_vendor?: string;
+      api_key?: string;
     },
   ) => Promise<boolean>;
   onSet: (model: string, overrides: ModelOverrides) => Promise<boolean>;

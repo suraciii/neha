@@ -659,3 +659,214 @@ async fn deleted_space_model_in_automation_is_not_misclassified_as_quota_exceede
         "deleted Space Model must queue and fail with missing-model semantics, not QuotaExceeded: {fired:?}"
     );
 }
+
+/// Serves one OpenAI-style Model listing so discovery runs against a local endpoint.
+async fn listing_server(listing: Value) -> (String, tokio::task::JoinHandle<()>) {
+    let app = axum::Router::new().route(
+        "/v1/models",
+        axum::routing::get(move || {
+            let listing = listing.clone();
+            async move { axum::Json(listing) }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a Model listing listener");
+    let address = listener.local_addr().expect("a Model listing address");
+    let task = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    (format!("http://{address}/v1"), task)
+}
+
+#[tokio::test]
+async fn deployment_provider_preview_lists_models_without_persisting() {
+    let fixture = Fixture::start_multi_allowing_private_endpoints().await;
+    let root_cookie = fixture.set_up().await;
+    let (_member, member_cookie) = fixture.account_cookie("previewer@example.com", 1).await;
+    let (base_url, listing_task) = listing_server(json!({
+        "data": [
+            {
+                "id": "atlas",
+                "name": "Atlas",
+                "context_window": 200_000,
+                "max_output_tokens": 8_192,
+            },
+            {
+                "id": "borealis",
+                "name": "Borealis",
+                "context_window": 128_000,
+            },
+        ],
+    }))
+    .await;
+
+    // 1. Only an Operator may preview an endpoint.
+    let refused = fixture
+        .post(
+            "/api/host/admin/providers/preview",
+            DOMAIN,
+            Some(&member_cookie),
+            json!({
+                "base_url": base_url,
+                "protocol": "chat_completions",
+                "api_key": "sk-preview-secret",
+            }),
+        )
+        .await;
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+
+    // 2. The preview lists the endpoint's Models and capacities.
+    let preview = fixture
+        .post(
+            "/api/host/admin/providers/preview",
+            DOMAIN,
+            Some(&root_cookie),
+            json!({
+                "base_url": base_url,
+                "protocol": "chat_completions",
+                "api_key": "sk-preview-secret",
+            }),
+        )
+        .await;
+    assert_eq!(preview.status(), StatusCode::OK);
+    let body = preview.json::<Value>().await.expect("a preview");
+    let models = body["models"].as_array().expect("previewed Models");
+    assert_eq!(models.len(), 2);
+    assert_eq!(models[0]["name"], json!("atlas"));
+    assert_eq!(models[0]["display_name"], json!("Atlas"));
+    assert_eq!(models[0]["context_limit"], json!(200_000));
+    assert_eq!(models[0]["max_output"], json!(8_192));
+    assert_eq!(models[1]["name"], json!("borealis"));
+    assert_eq!(models[1]["max_output"], json!(null));
+    assert!(
+        !body.to_string().contains("sk-preview-secret"),
+        "the preview must not return the API key: {body}"
+    );
+
+    // 3. Previewing writes neither Providers nor Models.
+    let providers = fixture
+        .get("/api/host/admin/providers", DOMAIN, Some(&root_cookie))
+        .await
+        .json::<Value>()
+        .await
+        .expect("providers");
+    assert_eq!(providers["providers"], json!([]));
+    let models = fixture
+        .get("/api/host/admin/models", DOMAIN, Some(&root_cookie))
+        .await
+        .json::<Value>()
+        .await
+        .expect("models");
+    assert_eq!(models["models"], json!([]));
+
+    // 4. An unreachable endpoint is a 400 invalid_argument, not a 500.
+    let unreachable = fixture
+        .post(
+            "/api/host/admin/providers/preview",
+            DOMAIN,
+            Some(&root_cookie),
+            json!({
+                "base_url": "http://127.0.0.1:1/v1",
+                "protocol": "chat_completions",
+                "api_key": "sk-preview-secret",
+            }),
+        )
+        .await;
+    assert_eq!(unreachable.status(), StatusCode::BAD_REQUEST);
+    let error = unreachable.json::<Value>().await.expect("an error");
+    assert_eq!(error["code"], json!("invalid_argument"));
+    assert!(
+        error["message"]
+            .as_str()
+            .is_some_and(|message| !message.is_empty()),
+        "the preview failure names a reason: {error}"
+    );
+
+    listing_task.abort();
+}
+
+#[tokio::test]
+async fn deployment_provider_add_keeps_only_selected_discovered_models() {
+    let fixture = Fixture::start_multi_allowing_private_endpoints().await;
+    let root_cookie = fixture.set_up().await;
+    let (base_url, listing_task) = listing_server(json!({
+        "data": [
+            { "id": "atlas", "context_window": 200_000 },
+            { "id": "borealis", "context_window": 128_000 },
+            { "id": "cirrus", "context_window": 8_192 },
+        ],
+    }))
+    .await;
+
+    let added = fixture
+        .post(
+            "/api/host/admin/providers",
+            DOMAIN,
+            Some(&root_cookie),
+            json!({
+                "name": "Selected Gateway",
+                "protocol": "chat_completions",
+                "base_url": base_url,
+                "api_key": "sk-operator-secret",
+                "discover": true,
+                "selected_models": ["atlas", "borealis"],
+            }),
+        )
+        .await;
+    assert_eq!(added.status(), StatusCode::OK);
+    let added = added.json::<Value>().await.expect("an added Provider");
+    let names: Vec<&str> = added["models"]
+        .as_array()
+        .expect("added Models")
+        .iter()
+        .map(|model| model["name"].as_str().expect("a Model name"))
+        .collect();
+    assert_eq!(names, ["atlas", "borealis"]);
+    assert!(
+        !added.to_string().contains("sk-operator-secret"),
+        "the added Provider never returns its API key"
+    );
+
+    let listed = fixture
+        .get("/api/host/admin/models", DOMAIN, Some(&root_cookie))
+        .await
+        .json::<Value>()
+        .await
+        .expect("models");
+    let listed_names: Vec<&str> = listed["models"]
+        .as_array()
+        .expect("listed Models")
+        .iter()
+        .map(|model| model["name"].as_str().expect("a Model name"))
+        .collect();
+    assert_eq!(listed_names, ["atlas", "borealis"]);
+
+    // A selected name the endpoint never lists is refused instead of skipped.
+    let unknown = fixture
+        .post(
+            "/api/host/admin/providers",
+            DOMAIN,
+            Some(&root_cookie),
+            json!({
+                "name": "Missing Model",
+                "protocol": "chat_completions",
+                "base_url": base_url,
+                "api_key": "sk-other-secret",
+                "discover": true,
+                "selected_models": ["atlas", "never-listed"],
+            }),
+        )
+        .await;
+    assert_eq!(unknown.status(), StatusCode::BAD_REQUEST);
+    let error = unknown.json::<Value>().await.expect("an error");
+    assert_eq!(error["code"], json!("invalid_argument"));
+    assert!(
+        error["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("never-listed")),
+        "the refusal names the unknown Model: {error}"
+    );
+
+    listing_task.abort();
+}

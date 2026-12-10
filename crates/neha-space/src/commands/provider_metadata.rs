@@ -1716,6 +1716,11 @@ pub(super) async fn edit_provider_models(
         ));
     }
     if add.is_empty() {
+        if !kept.iter().any(|model| model.tools) {
+            return Err(ApiError::invalid_argument(
+                "a Provider needs at least one Model that can call tools",
+            ));
+        }
         return Ok(ProviderModelsChange {
             default_model: kept
                 .iter()
@@ -1799,6 +1804,11 @@ pub(super) async fn edit_provider_models(
             &resolved,
             false,
             provider.scope,
+        ));
+    }
+    if !kept.iter().any(|model| model.tools) {
+        return Err(ApiError::invalid_argument(
+            "a Provider needs at least one Model that can call tools",
         ));
     }
     Ok(ProviderModelsChange {

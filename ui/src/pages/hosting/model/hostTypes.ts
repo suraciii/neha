@@ -117,10 +117,32 @@ export interface AdminAddProviderInput {
   api_key: string;
   discover?: boolean;
   models?: { name: string }[];
+  selected_models?: string[];
+}
+
+export interface AdminPreviewProviderInput {
+  base_url?: string;
+  protocol?: ProviderProtocol;
+  api_key?: string;
+  vendor?: string;
+}
+
+export interface AdminPreviewModel {
+  name: string;
+  display_name: string | null;
+  context_limit: number | null;
+  max_output: number | null;
+  reads_images: boolean;
+  tools: boolean;
+  pricing: ModelPricing | null;
 }
 
 export interface AdminUpdateModelInput {
-  pricing?: ModelPricing;
+  context_limit?: number;
+  max_output?: number;
+  reads_images?: boolean;
+  tools?: boolean;
+  pricing?: ModelPricing | null;
   published?: boolean;
   is_default?: boolean;
 }
