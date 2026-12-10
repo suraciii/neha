@@ -52,7 +52,10 @@ const MAX_TYPE_CHARS: usize = 2000;
 const MAX_SCREEN_ACTIONS: usize = 16;
 
 /// The most wheel steps one `screen_act` scroll action makes.
-const MAX_SCROLL_AMOUNT: u32 = 20;
+///
+/// Matches the driver's own cap, so the bound the Model reads is the bound
+/// the Computer applies.
+const MAX_SCROLL_AMOUNT: u32 = 10;
 
 /// The largest title a Subagent may have.
 pub const MAX_SUBAGENT_TITLE_BYTES: usize = 120;
@@ -73,6 +76,8 @@ pub const WRITE_FILE: &str = "write_file";
 pub const LIST_FILES: &str = "list_files";
 /// The tool that loads a skill's body.
 pub const SKILL: &str = "skill";
+/// The tool that loads the schemas of MCP tools on demand.
+pub const LOAD_MCP_TOOLS: &str = "load_mcp_tools";
 /// The tool that hands work to another Bot in the same Thread.
 pub const THREAD_REPLY: &str = "thread_reply";
 /// The tool that spawns a background Subagent.
@@ -163,7 +168,7 @@ pub const SCREEN_NAMES: [&str; 2] = [SCREENSHOT, SCREEN_ACT];
 /// The screen tools are built in and the loop parses them, but they are
 /// offered only to a run that may work a screen; [`specs`] names the tools
 /// every Bot has.
-pub const NAMES: [&str; 52] = [
+pub const NAMES: [&str; 53] = [
     SHELL,
     READ_FILE,
     WRITE_FILE,
@@ -216,6 +221,7 @@ pub const NAMES: [&str; 52] = [
     APP_NAMES[3],
     APP_NAMES[4],
     APP_NAMES[5],
+    LOAD_MCP_TOOLS,
 ];
 
 /// Whether a built-in name is a Board Task operation.
@@ -293,6 +299,12 @@ pub fn is_question(name: &str) -> bool {
     name == ASK_USER
 }
 
+/// Returns whether a tool loads the schemas of MCP tools on demand.
+#[must_use]
+pub fn is_load_mcp_tools(name: &str) -> bool {
+    name == LOAD_MCP_TOOLS
+}
+
 /// Returns whether a tool manages the Conversation's Subagents.
 #[must_use]
 pub fn is_subagent(name: &str) -> bool {
@@ -309,6 +321,16 @@ pub fn is_standing_work(name: &str) -> bool {
 #[must_use]
 pub fn is_computer(name: &str) -> bool {
     matches!(name, SHELL | READ_FILE | WRITE_FILE | LIST_FILES) || is_screen(name)
+}
+
+/// Whether a successful call is the look a handoff resume owes.
+///
+/// Only the built-in `screenshot` and the Local app snapshot end the
+/// obligation. A `screen_act` trailing picture is a fresh look for the record
+/// and the next decision, not the deliberate observation the resumed run owes.
+#[must_use]
+pub fn clears_observation(name: &str) -> bool {
+    name == SCREENSHOT || name == "app_snapshot"
 }
 
 /// A screenshot the `screenshot` tool took, or a `screen_act` returned, needs
@@ -1131,7 +1153,8 @@ pub fn screen_specs() -> Vec<ToolSpec> {
                                 },
                                 "direction": {
                                     "type": "string",
-                                    "enum": ["up", "down", "left", "right"]
+                                    "enum": ["up", "down"],
+                                    "description": "The wheel direction. A Hosted screen scrolls vertically."
                                 },
                                 "amount": {
                                     "type": "integer",
@@ -1180,6 +1203,49 @@ pub fn takeover_spec() -> ToolSpec {
                 }
             },
             "required": ["reason"],
+            "additionalProperties": false
+        }),
+    }
+}
+
+/// The most MCP tools one `load_mcp_tools` call loads.
+const MAX_LOAD_TOOLS: usize = 16;
+
+/// The longest MCP tool name or search query, in characters.
+const MAX_LOAD_CHARS: usize = 200;
+
+/// Returns the on-demand MCP tool loader, which a run offers when the
+/// discovered MCP catalog is larger than its direct-exposure limit.
+#[must_use]
+pub fn load_mcp_tools_spec() -> ToolSpec {
+    ToolSpec {
+        name: LOAD_MCP_TOOLS.to_owned(),
+        description: "Load the schemas of MCP tools into this Run's tool list before calling \
+                      them. Pass exact names from the MCP catalog in `tools`, or a `query` to \
+                      search server names, tool names, and descriptions when the catalog lists \
+                      only server summaries."
+            .to_owned(),
+        parameters: json!({
+            "type": "object",
+            "properties": {
+                "tools": {
+                    "type": "array",
+                    "items": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": MAX_LOAD_CHARS
+                    },
+                    "minItems": 1,
+                    "maxItems": MAX_LOAD_TOOLS,
+                    "description": "Exact tool names from the MCP catalog (e.g. 'linear/list_issues' or the model-facing name) to add to your tool list."
+                },
+                "query": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": MAX_LOAD_CHARS,
+                    "description": "Optional keyword search across MCP server names, tool names, and descriptions when the catalog only lists server summaries."
+                }
+            },
             "additionalProperties": false
         }),
     }
@@ -1424,6 +1490,15 @@ pub struct CanvasEditCall {
     pub new_text: String,
 }
 
+/// What one `load_mcp_tools` call asks for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LoadMcpToolsCall {
+    /// The exact catalog or model-facing names to load, in request order.
+    pub tools: Vec<String>,
+    /// A keyword search over server names, tool names, and descriptions.
+    pub query: Option<String>,
+}
+
 /// What one `read_history` call asks for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ReadHistoryCall {
@@ -1486,6 +1561,8 @@ pub enum SpaceCall {
         /// One exact reference file name, when reading a reference instead.
         reference: Option<String>,
     },
+    /// Loads the schemas of MCP tools the Model names, or searches the catalog.
+    LoadMcpTools(LoadMcpToolsCall),
     /// Hands the current Thread to another Bot.
     ThreadReply {
         /// The target Bot.
@@ -1726,6 +1803,9 @@ pub fn parse(name: &str, arguments: &str) -> Result<Call, String> {
                 reference: arguments.reference,
             }))
         }
+        LOAD_MCP_TOOLS => Ok(Call::Space(SpaceCall::LoadMcpTools(
+            load_mcp_tools_arguments(arguments)?,
+        ))),
         RUN_SKILL_SCRIPT => {
             if arguments.len() > MAX_SCRIPT_CALL_BYTES {
                 return Err(format!(
@@ -1936,6 +2016,77 @@ pub fn parse(name: &str, arguments: &str) -> Result<Call, String> {
         }
         _ => action(name, arguments).map(Call::Computer),
     }
+}
+
+/// Turns the arguments of a `load_mcp_tools` call into what it asks for.
+///
+/// The Model names exact catalog or model-facing names, or a keyword query,
+/// or both. Names are trimmed and bounded here, before the Space resolves
+/// them, so a malformed call fails on the step that made it.
+fn load_mcp_tools_arguments(arguments: &str) -> Result<LoadMcpToolsCall, String> {
+    let value: serde_json::Value =
+        serde_json::from_str(arguments).map_err(|error| error.to_string())?;
+    let object = value
+        .as_object()
+        .ok_or_else(|| "load_mcp_tools takes an object".to_owned())?;
+    if let Some(unknown) = object
+        .keys()
+        .find(|key| !matches!(key.as_str(), "tools" | "query"))
+    {
+        return Err(format!("load_mcp_tools does not take {unknown:?}"));
+    }
+    let tools = match object.get("tools") {
+        None => Vec::new(),
+        Some(serde_json::Value::Array(items)) => {
+            if items.is_empty() {
+                return Err("load_mcp_tools names at least one tool".to_owned());
+            }
+            if items.len() > MAX_LOAD_TOOLS {
+                return Err(format!(
+                    "load_mcp_tools loads at most {MAX_LOAD_TOOLS} tools in one call"
+                ));
+            }
+            let mut tools = Vec::with_capacity(items.len());
+            for item in items {
+                let name = item
+                    .as_str()
+                    .ok_or_else(|| "a load_mcp_tools name must be a string".to_owned())?;
+                if name.chars().count() > MAX_LOAD_CHARS {
+                    return Err(format!(
+                        "an MCP tool name is at most {MAX_LOAD_CHARS} characters"
+                    ));
+                }
+                let name = name.trim();
+                if name.is_empty() {
+                    return Err("a load_mcp_tools name is empty".to_owned());
+                }
+                tools.push(name.to_owned());
+            }
+            tools
+        }
+        Some(_) => return Err("load_mcp_tools `tools` must be an array of strings".to_owned()),
+    };
+    let query = match object.get("query") {
+        None => None,
+        Some(serde_json::Value::String(query)) => {
+            if query.is_empty() {
+                return Err("a load_mcp_tools query is empty".to_owned());
+            }
+            if query.chars().count() > MAX_LOAD_CHARS {
+                return Err(format!(
+                    "an MCP tool query is at most {MAX_LOAD_CHARS} characters"
+                ));
+            }
+            let query = query.trim();
+            (!query.is_empty()).then(|| query.to_owned())
+        }
+        Some(_) => return Err("load_mcp_tools `query` must be a string".to_owned()),
+    };
+    if tools.is_empty() && query.is_none() {
+        return Err("load_mcp_tools needs at least one tool name or a query".to_owned());
+    }
+
+    Ok(LoadMcpToolsCall { tools, query })
 }
 
 /// Turns one raw Vault tool call into what it asks for.
@@ -2176,8 +2327,18 @@ fn screen_command(index: usize, action: ScreenActionArguments) -> Result<ScreenC
                 ));
             }
             let delta = match direction {
-                ScrollDirection::Down | ScrollDirection::Right => amount as i32,
-                ScrollDirection::Up | ScrollDirection::Left => -(amount as i32),
+                ScrollDirection::Down => amount as i32,
+                ScrollDirection::Up => -(amount as i32),
+                ScrollDirection::Left | ScrollDirection::Right => {
+                    return Err(format!(
+                        "actions[{index}]: a screen scroll is up or down, not {}",
+                        match direction {
+                            ScrollDirection::Left => "left",
+                            ScrollDirection::Right => "right",
+                            _ => unreachable!(),
+                        }
+                    ));
+                }
             };
             ScreenCommand::Pointer {
                 pointer: Pointer::Scroll { x, y, delta },
@@ -2752,15 +2913,17 @@ mod tests {
     use super::{
         ASK_USER, CANVAS_EDIT, CANVAS_READ, Call, CanvasEditCall, DEFAULT_GROUP_MESSAGES,
         DEFAULT_GROUP_THREADS, FORGET_CREDENTIAL, GROUP_READ, GROUP_SEARCH, GroupReadCall,
-        GroupSearchCall, HistoryAuthor, LIST_VAULT, MAX_GROUP_CANVAS_BYTES, MAX_GROUP_MATCHES,
-        MAX_GROUP_MESSAGES, MAX_GROUP_THREADS, MAX_PLAN_ENTRIES, MAX_WAIT_MS, MemoryCall, NAMES,
-        PlanCall, PlanEntry, PlanState, READ_HISTORY, RECORD_NAMES, REQUEST_CREDENTIAL,
-        REQUEST_TAKEOVER, RUN_SKILL_SCRIPT, ReadHistoryCall, SCREEN_ACT, SCREEN_NAMES, SCREENSHOT,
-        SEARCH_HISTORY, SKILL, ScreenBatch, SearchHistoryCall, SpaceCall, TASK_CREATE, TASK_FAIL,
-        TASK_LIST, TASK_RELEASE, THREAD_REPLY, VAULT_NAMES, VaultCall, action, is_builtin,
-        is_computer, is_memory, is_plan, is_question, is_screen, is_space_management,
-        is_standing_work, is_takeover, is_vault, list_output, observes_screen, parse, plan_output,
-        request_output, screen_specs, space_management_specs, specs, takeover_spec, vault,
+        GroupSearchCall, HistoryAuthor, LIST_VAULT, LOAD_MCP_TOOLS, LoadMcpToolsCall,
+        MAX_GROUP_CANVAS_BYTES, MAX_GROUP_MATCHES, MAX_GROUP_MESSAGES, MAX_GROUP_THREADS,
+        MAX_PLAN_ENTRIES, MAX_WAIT_MS, MemoryCall, NAMES, PlanCall, PlanEntry, PlanState,
+        READ_HISTORY, RECORD_NAMES, REQUEST_CREDENTIAL, REQUEST_TAKEOVER, RUN_SKILL_SCRIPT,
+        ReadHistoryCall, SCREEN_ACT, SCREEN_NAMES, SCREENSHOT, SEARCH_HISTORY, SKILL, ScreenBatch,
+        SearchHistoryCall, SpaceCall, TASK_CREATE, TASK_FAIL, TASK_LIST, TASK_RELEASE,
+        THREAD_REPLY, VAULT_NAMES, VaultCall, action, is_builtin, is_computer, is_load_mcp_tools,
+        is_memory, is_plan, is_question, is_screen, is_space_management, is_standing_work,
+        is_takeover, is_vault, list_output, load_mcp_tools_spec, observes_screen, parse,
+        plan_output, request_output, screen_specs, space_management_specs, specs, takeover_spec,
+        vault,
     };
 
     #[test]
@@ -2769,6 +2932,7 @@ mod tests {
         declared.extend(space_management_specs().into_iter().map(|spec| spec.name));
         declared.extend(screen_specs().into_iter().map(|spec| spec.name));
         declared.extend(super::app_specs().into_iter().map(|spec| spec.name));
+        declared.extend(std::iter::once(load_mcp_tools_spec()).map(|spec| spec.name));
         assert_eq!(declared, NAMES, "every built-in tool has a schema");
 
         for name in NAMES {
@@ -2809,6 +2973,7 @@ mod tests {
                 is_question(name),
                 is_standing_work(name),
                 is_space_management(name),
+                is_load_mcp_tools(name),
                 matches!(
                     name,
                     SKILL
@@ -2850,6 +3015,117 @@ mod tests {
             assert!(is_screen(name), "{name} works the screen");
             assert!(is_computer(name), "{name} is a Computer action");
         }
+    }
+
+    #[test]
+    fn load_mcp_tools_takes_exact_names_or_a_query() {
+        let spec = load_mcp_tools_spec();
+        assert_eq!(spec.name, LOAD_MCP_TOOLS);
+        assert_eq!(spec.parameters["type"], "object");
+        assert_eq!(spec.parameters["additionalProperties"], false);
+        assert!(
+            spec.parameters.get("required").is_none(),
+            "either field may carry the call"
+        );
+        let tools = &spec.parameters["properties"]["tools"];
+        assert_eq!(tools["type"], "array");
+        assert_eq!(tools["minItems"], 1);
+        assert_eq!(tools["maxItems"], 16);
+        assert_eq!(tools["items"]["type"], "string");
+        assert_eq!(tools["items"]["minLength"], 1);
+        assert_eq!(tools["items"]["maxLength"], 200);
+        let query = &spec.parameters["properties"]["query"];
+        assert_eq!(query["type"], "string");
+        assert_eq!(query["minLength"], 1);
+        assert_eq!(query["maxLength"], 200);
+
+        assert_eq!(
+            parse(
+                LOAD_MCP_TOOLS,
+                r#"{"tools":[" linear/list_issues ","mcp__linear__create_issue"]}"#,
+            )
+            .unwrap(),
+            Call::Space(SpaceCall::LoadMcpTools(LoadMcpToolsCall {
+                tools: vec![
+                    "linear/list_issues".to_owned(),
+                    "mcp__linear__create_issue".to_owned(),
+                ],
+                query: None,
+            }))
+        );
+        assert_eq!(
+            parse(LOAD_MCP_TOOLS, r#"{"query":"  list issues  "}"#).unwrap(),
+            Call::Space(SpaceCall::LoadMcpTools(LoadMcpToolsCall {
+                tools: Vec::new(),
+                query: Some("list issues".to_owned()),
+            }))
+        );
+        assert_eq!(
+            parse(
+                LOAD_MCP_TOOLS,
+                r#"{"tools":["linear/list_issues"],"query":"issue"}"#,
+            )
+            .unwrap(),
+            Call::Space(SpaceCall::LoadMcpTools(LoadMcpToolsCall {
+                tools: vec!["linear/list_issues".to_owned()],
+                query: Some("issue".to_owned()),
+            }))
+        );
+        assert_eq!(
+            parse(
+                LOAD_MCP_TOOLS,
+                r#"{"tools":["linear/list_issues"],"query":"   "}"#,
+            )
+            .unwrap(),
+            Call::Space(SpaceCall::LoadMcpTools(LoadMcpToolsCall {
+                tools: vec!["linear/list_issues".to_owned()],
+                query: None,
+            })),
+            "a blank query is no query"
+        );
+        let sixteen = (0..16)
+            .map(|index| format!("linear/tool_{index}"))
+            .collect::<Vec<_>>();
+        assert!(
+            parse(
+                LOAD_MCP_TOOLS,
+                &serde_json::json!({"tools": sixteen}).to_string()
+            )
+            .is_ok(),
+            "sixteen tools fit one call"
+        );
+        for arguments in [
+            "{}".to_owned(),
+            r#"{"query":"   "}"#.to_owned(),
+            r#"{"tools":[]}"#.to_owned(),
+            r#"{"tools":[""]}"#.to_owned(),
+            r#"{"tools":["   "],"query":"search"}"#.to_owned(),
+            r#"{"tools":["linear/list_issues"],"extra":1}"#.to_owned(),
+            r#"{"query":null}"#.to_owned(),
+            r#"{"tools":["linear/list_issues"],"query":null}"#.to_owned(),
+            r#"{"tools":["linear/list_issues"],"query":""}"#.to_owned(),
+            r#"{"tools":"linear/list_issues"}"#.to_owned(),
+            r#"{"tools":[null]}"#.to_owned(),
+            serde_json::json!({"tools": [format!(" {} ", "x".repeat(200))]}).to_string(),
+            serde_json::json!({"tools": ["x".repeat(201)]}).to_string(),
+            serde_json::json!({"query": "x".repeat(201)}).to_string(),
+            serde_json::json!({"tools": (0..17).map(|index| format!("t{index}")).collect::<Vec<_>>()})
+                .to_string(),
+        ] {
+            assert!(
+                parse(LOAD_MCP_TOOLS, &arguments).is_err(),
+                "the call is refused: {arguments}"
+            );
+        }
+
+        assert!(is_load_mcp_tools(LOAD_MCP_TOOLS));
+        assert!(!is_load_mcp_tools("mcp__linear__list_issues"));
+        assert!(!is_load_mcp_tools(""), "an empty name is not the loader");
+        assert!(
+            !is_computer(LOAD_MCP_TOOLS),
+            "loading schemas runs nothing on the Computer"
+        );
+        assert!(is_builtin(LOAD_MCP_TOOLS), "the loader is a built-in tool");
     }
 
     #[test]
@@ -3086,12 +3362,11 @@ mod tests {
             .observe
         );
 
-        // A scroll's direction is the wheel's sign, and the amount defaults
-        // to one step.
+        // A Hosted screen scrolls vertically: the direction is the wheel's
+        // sign, and the amount defaults to one step.
         let batch = screen_batch(serde_json::json!({"actions": [
             {"kind": "scroll", "x": 1, "y": 2, "direction": "up"},
-            {"kind": "scroll", "x": 1, "y": 2, "direction": "left", "amount": 4},
-            {"kind": "scroll", "x": 1, "y": 2, "direction": "right", "amount": 2},
+            {"kind": "scroll", "x": 1, "y": 2, "direction": "down", "amount": 4},
         ]}));
         assert_eq!(
             batch.commands,
@@ -3107,14 +3382,7 @@ mod tests {
                     pointer: Pointer::Scroll {
                         x: 1,
                         y: 2,
-                        delta: -4,
-                    },
-                },
-                ScreenCommand::Pointer {
-                    pointer: Pointer::Scroll {
-                        x: 1,
-                        y: 2,
-                        delta: 2,
+                        delta: 4,
                     },
                 },
             ]
@@ -3171,7 +3439,8 @@ mod tests {
             serde_json::json!({"kind": "key", "keys": "  "}),
             serde_json::json!({"kind": "key", "keys": "a".repeat(65)}),
             serde_json::json!({"kind": "scroll", "x": 1, "y": 2, "direction": "down", "amount": 0}),
-            serde_json::json!({"kind": "scroll", "x": 1, "y": 2, "direction": "down", "amount": 21}),
+            serde_json::json!({"kind": "scroll", "x": 1, "y": 2, "direction": "down", "amount": 11}),
+            serde_json::json!({"kind": "scroll", "x": 1, "y": 2, "direction": "left", "amount": 1}),
             serde_json::json!({"kind": "wait", "ms": 0}),
             serde_json::json!({"kind": "wait", "ms": MAX_WAIT_MS + 1}),
             serde_json::json!({"kind": "left_click", "x": -1, "y": 2}),
@@ -3189,7 +3458,7 @@ mod tests {
         // The bound itself is accepted.
         let batch = screen_batch(serde_json::json!({"actions": [
             {"kind": "wait", "ms": MAX_WAIT_MS},
-            {"kind": "scroll", "x": 1, "y": 2, "direction": "down", "amount": 20},
+            {"kind": "scroll", "x": 1, "y": 2, "direction": "down", "amount": 10},
             {"kind": "type", "text": "x".repeat(2000)},
         ]}));
         assert_eq!(batch.commands.len(), 3);

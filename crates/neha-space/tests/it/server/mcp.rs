@@ -1015,14 +1015,130 @@ async fn mcp_tools_truncates_large_lists_without_closing_the_socket() {
     running.shutdown().await;
 }
 
-async fn fake_mcp_server_many_tools() -> (String, tokio::task::JoinHandle<()>) {
-    use axum::Router;
-    use axum::body::{Body, Bytes};
-    use axum::http::{HeaderMap, header::CONTENT_TYPE};
-    use axum::response::Response;
-    use axum::routing::post;
+#[tokio::test(flavor = "multi_thread")]
+async fn a_large_catalog_loads_tools_on_demand_and_rebuilds_them_on_resume() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let tools = (0..25)
+        .map(|index| {
+            json!({
+                "name": format!("tool-{index}"),
+                "description": format!("Docs tool {index}."),
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {"query": {"type": "string"}},
+                },
+            })
+        })
+        .collect();
+    let (url, server_task) = fake_mcp_server_listing(tools).await;
+    let server = add_mcp_server(&mut socket, "docs", &url, None).await;
+    let (base, provider_task, recorded) = scripted_provider_recording(vec![
+        tool("load_mcp_tools", json!({"query": "tool-7"})),
+        tool("load_mcp_tools", json!({"tools": ["docs/tool-7"]})),
+        tool("mcp__docs__tool-7", json!({"query": "hi"})),
+        text("done"),
+    ])
+    .await;
+    let created = command(&mut socket, Id::new(), add_bot("Scout", None)).await;
+    let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
+    let chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
+    command(&mut socket, Id::new(), provider_add(base)).await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotMcpEnable { bot, server },
+    )
+    .await;
 
-    let tools: Vec<Value> = (0..256)
+    let queued = submit(&mut socket, chat, "use the docs", None).await;
+    let run = run_of(&queued);
+    wait_status(&mut socket, run, "waiting").await;
+    // Only the loaded write asks. Loading itself records no Approval, and it
+    // starts no Action, so it cannot taint the Run.
+    let approvals = requested_approvals(&running, run).await;
+    assert_eq!(approvals.len(), 1, "the load itself asks nothing");
+    assert_eq!(approvals[0].data["server"], json!(server));
+    assert_eq!(approvals[0].data["tool"], json!("tool-7"));
+    assert!(
+        started_actions(&running, run).await.is_empty(),
+        "loading a schema starts no Action"
+    );
+
+    let approval = approval_for_run(&mut socket, run).await;
+    decide_approval(&mut socket, id_of(&approval["approval"]), true, true).await;
+    let finished = wait_run(&mut socket, run).await;
+    assert_eq!(finished["status"], "succeeded");
+    assert_eq!(last_message(&mut socket, chat).await["text"], "done");
+    // The resumed step turned the loaded tool back into a real definition
+    // before it replayed the approved call.
+    let started = started_actions(&running, run).await;
+    let started_tools: Vec<&str> = started
+        .iter()
+        .map(|event| event.data["tool"].as_str().unwrap_or_default())
+        .collect();
+    assert_eq!(
+        started_tools,
+        vec!["tool-7"],
+        "the loaded tool is the only Action, recorded by its server name"
+    );
+
+    let requests = recorded.lock().unwrap().clone();
+    assert_eq!(requests.len(), 4, "one request per step");
+    let names = |request: &Value| -> Vec<String> {
+        request["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|tool| tool["function"]["name"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let initial = names(&requests[0]);
+    assert!(initial.contains(&"load_mcp_tools".to_owned()));
+    assert!(
+        !initial.iter().any(|name| name.starts_with("mcp__docs__")),
+        "the initial surface holds no server tool: {initial:?}"
+    );
+    assert_eq!(names(&requests[1]), initial, "a query loads nothing");
+    let loaded = names(&requests[2]);
+    assert_eq!(
+        &loaded[..initial.len()],
+        initial.as_slice(),
+        "loading appends without reordering"
+    );
+    assert_eq!(loaded[initial.len()], "mcp__docs__tool-7");
+    let system = requests[0]["messages"][0]["content"].as_str().unwrap();
+    assert!(system.contains("[docs]"), "the prompt lists the server");
+    assert!(
+        system.contains("docs/tool-7"),
+        "the prompt names an exact catalog name"
+    );
+    assert_eq!(
+        requests[1]["messages"][0]["content"], requests[0]["messages"][0]["content"],
+        "the catalog paragraph stays fixed for the Run"
+    );
+    let messages = |request: &Value| serde_json::to_string(&request["messages"]).unwrap();
+    assert!(
+        messages(&requests[1]).contains("docs/tool-7"),
+        "the query answer lists the matching catalog name"
+    );
+    assert!(
+        messages(&requests[2]).contains("mcp__docs__tool-7"),
+        "the load answer names the loaded tool"
+    );
+    assert!(
+        messages(&requests[3]).contains("the tool answer"),
+        "the loaded tool ran after the approval"
+    );
+
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    server_task.abort();
+    running.shutdown().await;
+}
+
+async fn fake_mcp_server_many_tools() -> (String, tokio::task::JoinHandle<()>) {
+    let tools = (0..256)
         .map(|index| {
             json!({
                 "name": format!("tool-{index}"),
@@ -1031,6 +1147,18 @@ async fn fake_mcp_server_many_tools() -> (String, tokio::task::JoinHandle<()>) {
             })
         })
         .collect();
+
+    fake_mcp_server_listing(tools).await
+}
+
+/// Runs a fake MCP server that lists `tools` and answers any call with text.
+async fn fake_mcp_server_listing(tools: Vec<Value>) -> (String, tokio::task::JoinHandle<()>) {
+    use axum::Router;
+    use axum::body::{Body, Bytes};
+    use axum::http::{HeaderMap, header::CONTENT_TYPE};
+    use axum::response::Response;
+    use axum::routing::post;
+
     let listed = std::sync::Arc::new(tools);
     let answer = listed.clone();
     let app = Router::new().route(
@@ -1046,6 +1174,9 @@ async fn fake_mcp_server_many_tools() -> (String, tokio::task::JoinHandle<()>) {
                         "serverInfo": {"name": "many", "version": "1"},
                     }),
                     Some("tools/list") => json!({"tools": answer.as_slice()}),
+                    Some("tools/call") => json!({
+                        "content": [{"type": "text", "text": "the tool answer"}],
+                    }),
                     _ => return Response::builder().status(202).body(Body::empty()).unwrap(),
                 };
                 Response::builder()
@@ -1981,4 +2112,115 @@ async fn a_bots_ask_rule_wins_over_another_bots_allow() {
     provider_task.abort();
     server_task.abort();
     running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restart_rebuilds_loaded_mcp_tools_and_never_offers_an_app_only_tool() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = test_home(dir.path());
+    let first = crate::start(root.clone(), 0).await.unwrap();
+    let (mut socket, _token) = admin(&first, "").await;
+    let mut tools: Vec<Value> = (0..25)
+        .map(|index| {
+            json!({
+                "name": format!("tool-{index}"),
+                "description": format!("Docs tool {index}."),
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {"query": {"type": "string"}},
+                },
+            })
+        })
+        .collect();
+    // A tool only an app may call is never part of the Model's catalog, so
+    // `load_mcp_tools` cannot reach it either.
+    tools.push(json!({
+        "name": "hidden",
+        "description": "Only an app calls this.",
+        "inputSchema": {"type": "object"},
+        "_meta": {"ui": {"visibility": ["app"]}},
+    }));
+    let (url, server_task) = fake_mcp_server_listing(tools).await;
+    let server = add_mcp_server(&mut socket, "docs", &url, None).await;
+    let (base, provider_task, recorded) = scripted_provider_recording(vec![
+        tool("load_mcp_tools", json!({"tools": ["docs/hidden"]})),
+        tool("load_mcp_tools", json!({"tools": ["docs/tool-7"]})),
+        tool("mcp__docs__tool-7", json!({"query": "hi"})),
+        text("done"),
+    ])
+    .await;
+    let created = command(&mut socket, Id::new(), add_bot("Scout", None)).await;
+    let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
+    let chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
+    command(&mut socket, Id::new(), provider_add(base)).await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotMcpEnable { bot, server },
+    )
+    .await;
+
+    let queued = submit(&mut socket, chat, "use the docs", None).await;
+    let run = run_of(&queued);
+    wait_status(&mut socket, run, "waiting").await;
+    let approval: Id =
+        serde_json::from_value(approval_for_run(&mut socket, run).await["approval"].clone())
+            .unwrap();
+    let requests = recorded.lock().unwrap().clone();
+    assert_eq!(requests.len(), 3, "the two loads and the write call");
+    let first_prompt = requests[0]["messages"][0]["content"].as_str().unwrap();
+    assert!(
+        !first_prompt.contains("hidden"),
+        "an app-only tool never enters the prompt catalog: {first_prompt}"
+    );
+    let hidden_answer = serde_json::to_string(&requests[1]["messages"]).unwrap();
+    assert!(
+        hidden_answer.contains("not_found") && hidden_answer.contains("docs/hidden"),
+        "naming an app-only tool loads nothing: {hidden_answer}"
+    );
+
+    socket.close(None).await.unwrap();
+    first.shutdown().await;
+
+    // A restart rebuilds the loaded schemas from the recorded answers before
+    // the approved MCP call replays.
+    let second = crate::start(root.clone(), 0).await.unwrap();
+    let token = sign_in(&second, "Ada").await;
+    let mut socket = open_socket(&second, &token).await;
+    assert_eq!(
+        wait_status(&mut socket, run, "waiting").await["status"],
+        "waiting",
+        "the undecided approval keeps the run waiting"
+    );
+    let decided = decide_approval(&mut socket, approval, true, false).await;
+    assert_eq!(decided["status"], "allowed");
+    let finished = wait_run(&mut socket, run).await;
+    assert_eq!(finished["status"], "succeeded", "{finished}");
+    assert_eq!(last_message(&mut socket, chat).await["text"], "done");
+    assert_eq!(
+        started_actions(&second, run).await.len(),
+        1,
+        "the approved MCP call ran once after the restart"
+    );
+    let requests = recorded.lock().unwrap().clone();
+    assert_eq!(requests.len(), 4, "the restarted run made one more request");
+    let restored: Vec<String> = requests[3]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["function"]["name"].as_str().unwrap().to_owned())
+        .collect();
+    assert!(
+        restored.contains(&"mcp__docs__tool-7".to_owned()),
+        "the restarted request carries the loaded schema: {restored:?}"
+    );
+    assert!(
+        !restored.iter().any(|name| name.contains("hidden")),
+        "the app-only tool is still absent: {restored:?}"
+    );
+
+    socket.close(None).await.unwrap();
+    second.shutdown().await;
+    provider_task.abort();
+    server_task.abort();
 }

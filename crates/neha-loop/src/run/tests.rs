@@ -3288,6 +3288,90 @@ async fn the_loop_marks_which_computer_actions_change_the_screen() {
 }
 
 #[tokio::test]
+async fn a_handoff_resume_refuses_a_read_only_batch_until_a_screenshot_runs() {
+    // A cursor_position batch sends no input, but it is still a screen_act:
+    // only the built-in screenshot satisfies the look the resumed run owes.
+    let calls = vec![recorded(
+        "call-2",
+        "screen_act",
+        act(json!({"kind": "left_click", "x": 1, "y": 2})),
+    )];
+    let model = FakeModel::with(vec![
+        calls_reply(vec![call(
+            "call-9",
+            "screen_act",
+            act(json!({"kind": "cursor_position"})),
+        )]),
+        call_reply("screenshot", json!({})),
+        calls_reply(vec![call(
+            "call-10",
+            "screen_act",
+            act(json!({"kind": "type", "text": "hi"})),
+        )]),
+        reply("done"),
+    ]);
+    let runtime = FakeRuntime {
+        picture: Some(screenshot_picture()),
+        ..FakeRuntime::default()
+    };
+    let mut recorder = TestRecorder::default();
+    let resume = Resume {
+        step: 1,
+        content: None,
+        calls,
+        from: 0,
+        approved_action: None,
+        usage: Usage::default(),
+        recovered: false,
+        handoff: true,
+        skipped: Vec::new(),
+        observation_recorded: false,
+        continuation: None,
+    };
+
+    let (text, _, succeeded) = reply_outcome(
+        run(
+            &runtime,
+            &model,
+            &mut recorder,
+            RunRequest::new("system", Vec::new(), 100)
+                .with_tools(tools::screen_specs())
+                .with_observe_before_input(true)
+                .with_resume(resume),
+        )
+        .await,
+    );
+
+    assert_eq!(text, "done");
+    assert!(succeeded);
+    assert_eq!(
+        *runtime.actions.lock().unwrap(),
+        [
+            Action::Screen {
+                command: neha_computer::screen_driver::ScreenCommand::Screenshot
+            },
+            Action::Screen {
+                command: neha_computer::screen_driver::ScreenCommand::Type {
+                    text: "hi".to_owned()
+                }
+            },
+        ],
+        "the batch is refused and only the screenshot unlocks the guard"
+    );
+    let skipped: Vec<&neha::record::SkippedCall> = recorder
+        .skipped
+        .iter()
+        .flat_map(|(_, calls)| calls.iter())
+        .collect();
+    assert_eq!(skipped.len(), 2, "{skipped:?}");
+    assert!(
+        skipped[1].text.contains("Take a screenshot first"),
+        "the refusal tells the Model what to do: {:?}",
+        skipped[1]
+    );
+}
+
+#[tokio::test]
 async fn a_handoff_resume_records_the_actions_it_no_longer_runs_as_not_run() {
     // The User took the screen after the reply's screenshot ran: the
     // click and the typing it asked for were never made, and the screen

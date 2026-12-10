@@ -560,3 +560,73 @@ async fn a_failed_screen_act_stops_without_a_trailing_picture() {
 
     finish_worker(&mut socket, device, provider_task, supervisor_task, running).await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_screen_act_batch_stops_when_a_user_takes_the_screen_between_commands() {
+    let (_dir, running, invite, tokens, supervisor_task) = worker_running().await;
+    let (mut socket, owner) = admin(&running, &invite).await;
+    let (base, provider_task) = scripted_provider(vec![
+        tool(
+            "screen_act",
+            json!({"actions": [
+                {"kind": "left_click", "x": 10, "y": 20},
+                {"kind": "type", "text": "hi"}
+            ]}),
+        ),
+        tool("screenshot", json!({})),
+        text("done"),
+    ])
+    .await;
+    let (bot, chat, mut device) = worker_bot(&mut socket, &running, &tokens, base, true).await;
+    let mut viewer = open_viewer(&running, bot, &owner).await;
+
+    let run = run_of(&submit(&mut socket, chat, "click and type", None).await);
+    // The batch's first command is in flight when the User claims the screen:
+    // the Space answers that command, then stops before the next one.
+    let (id, action) = loop {
+        match next_host_frame(&mut device).await {
+            HostFrame::Action { id, action, .. } => break (id, action),
+            _ => continue,
+        }
+    };
+    assert!(matches!(action, WireAction::Screen { .. }), "{action:?}");
+    claim(&mut viewer).await;
+    expect_control_state(&mut viewer, true).await;
+    match next_control_mode(&mut device).await {
+        HostFrame::ControlMode { controlled, .. } => assert!(controlled),
+        other => panic!("expected the control to begin, got {other:?}"),
+    }
+    reply_action(&mut device, id, ActionStatus::Succeeded, "done").await;
+
+    wait_status(&mut socket, run, "waiting").await;
+    let shown = command(&mut socket, Id::new(), CommandCall::RunShow { run }).await;
+    assert_eq!(
+        shown["waiting"]["reason"], "control",
+        "the batch stands aside for the User: {shown}"
+    );
+    let actions = started_actions(&running, run).await;
+    assert_eq!(actions.len(), 1, "the batch is one Action: {actions:?}");
+    assert_eq!(actions[0].data["tool"], json!("screen_act"));
+    assert!(
+        actions[0].data.get("image").is_none(),
+        "a stopped batch returns no picture: {:?}",
+        actions[0].data
+    );
+
+    // The User releases the screen: the same run resumes, observes afresh,
+    // and finishes.
+    release(&mut viewer).await;
+    expect_control_state(&mut viewer, false).await;
+    match next_control_mode(&mut device).await {
+        HostFrame::ControlMode { controlled, .. } => assert!(!controlled),
+        other => panic!("expected the control to end, got {other:?}"),
+    }
+    let resumed = answer_screen_picture(&mut device).await;
+    assert!(
+        matches!(resumed, WireAction::Screen { .. }),
+        "the resumed run takes the observation it owes"
+    );
+    assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
+
+    finish_worker(&mut socket, device, provider_task, supervisor_task, running).await;
+}

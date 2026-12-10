@@ -724,26 +724,10 @@ impl RedactingRuntime<'_> {
             return ActionResult::failed("take a screenshot before acting on the screen");
         }
         let total = batch.commands.len();
+        let mut details: Vec<String> = Vec::new();
         for (index, command) in batch.commands.iter().enumerate() {
-            if self.is_closed() {
-                return ActionResult::failed("the Space is closed");
-            }
-            let active = self.state.read().is_ok_and(|state| {
-                state
-                    .runs
-                    .get(&self.run)
-                    .is_some_and(|run| run.status.is_active())
-            });
-            if !active {
-                return ActionResult::failed("the run was stopped");
-            }
-            // The control guard is read again for each command: a User who
-            // takes the screen between two of them stops the rest.
-            if let Some(reason) = self.yield_point(Some(command.is_input())).await {
-                if let Ok(mut aside) = self.standing_aside.lock() {
-                    *aside = Some(reason);
-                }
-                return ActionResult::failed("the screen changed hands before the action ran");
+            if let Some(refusal) = self.batch_step_refusal(Some(command.is_input())).await {
+                return refusal;
             }
             let result = self
                 .execute(Action::Screen {
@@ -751,35 +735,82 @@ impl RedactingRuntime<'_> {
                 })
                 .await;
             if result.status != neha_computer::ActionStatus::Succeeded {
-                let reason = result
-                    .error
-                    .clone()
-                    .unwrap_or_else(|| result.output.text.clone());
-                return ActionResult::failed(format!(
-                    "Completed {index}/{total} actions; action {} ({}) failed: {reason}",
-                    index + 1,
-                    screen_command_kind(command)
-                ));
+                return screen_act_failure(
+                    result,
+                    format!(
+                        "Completed {index}/{total} actions; action {} ({}) failed",
+                        index + 1,
+                        screen_command_kind(command)
+                    ),
+                );
+            }
+            let text = result.output.text.trim();
+            if !text.is_empty() && text != "done" {
+                details.push(format!("{}: {text}", screen_command_kind(command)));
             }
         }
         if batch.observe {
+            // A User who takes the screen after the last command keeps the
+            // batch from returning pixels: the picture is a fresh look, and a
+            // look the run did not get leaves the batch with no image.
+            if let Some(refusal) = self.batch_step_refusal(None).await {
+                return refusal;
+            }
             let result = self
                 .execute(Action::Screen {
                     command: ScreenCommand::Screenshot,
                 })
                 .await;
             if result.status != neha_computer::ActionStatus::Succeeded {
-                let reason = result
-                    .error
-                    .clone()
-                    .unwrap_or_else(|| result.output.text.clone());
-                return ActionResult::failed(format!(
-                    "Completed {total}/{total} actions; the final screenshot failed: {reason}"
-                ));
+                return screen_act_failure(
+                    result,
+                    format!("Completed {total}/{total} actions; the final screenshot failed"),
+                );
+            }
+            let text = result.output.text.trim();
+            if !text.is_empty() {
+                details.push(format!("screenshot: {text}"));
             }
         }
 
-        ActionResult::succeeded(ToolOutput::full(format!("{total} actions completed")))
+        let mut output = match total {
+            1 => "1 action completed".to_owned(),
+            count => format!("{count} actions completed"),
+        };
+        for detail in details {
+            output.push('\n');
+            output.push_str(&detail);
+        }
+
+        ActionResult::succeeded(ToolOutput::full(output))
+    }
+
+    /// Refuses the next step of a batch when the Space, the run, or the screen
+    /// no longer allows it, recording the reason a resumed run stands aside
+    /// for. `screen_input` names whether the step sends input.
+    async fn batch_step_refusal(&self, screen_input: Option<bool>) -> Option<ActionResult> {
+        if self.is_closed() {
+            return Some(ActionResult::failed("the Space is closed"));
+        }
+        let active = self.state.read().is_ok_and(|state| {
+            state
+                .runs
+                .get(&self.run)
+                .is_some_and(|run| run.status.is_active())
+        });
+        if !active {
+            return Some(ActionResult::failed("the run was stopped"));
+        }
+        if let Some(reason) = self.yield_point(screen_input).await {
+            if let Ok(mut aside) = self.standing_aside.lock() {
+                *aside = Some(reason);
+            }
+            return Some(ActionResult::failed(
+                "the screen changed hands before the action ran",
+            ));
+        }
+
+        None
     }
 }
 
@@ -903,6 +934,12 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                     Ok(self.mcp_call(action, &name, &arguments).await)
                 }
                 SpaceCall::ScreenAct(batch) => Ok(self.screen_act(batch).await),
+                // The loop answers a load from the recorder before it asks
+                // the runtime to serve anything: the catalog is Space state,
+                // not a Computer action.
+                SpaceCall::LoadMcpTools(_) => Ok(ActionResult::failed(
+                    "load_mcp_tools is answered by the Space's record, not by a Computer action",
+                )),
                 SpaceCall::ThreadReply { to, text } => {
                     let Some(log) = self.log.as_ref() else {
                         return Ok(ActionResult::failed("the Group run is gone".to_owned()));
@@ -1175,6 +1212,25 @@ impl RunActionRuntime for RedactingRuntime<'_> {
 
     fn scrubbed<'a>(&'a self, values: &'a [String]) -> impl ActionScrubber + Send + 'a {
         RedactingRuntime::scrubbed(self, values)
+    }
+}
+
+/// Returns one stopped `screen_act` step, keeping the status the Computer
+/// reported.
+///
+/// A step whose result never returned stays `Unknown` or `TimedOut`: the Run
+/// must stop on that status rather than read the batch as a plain failure it
+/// may continue from. The message names how far the batch got.
+fn screen_act_failure(result: ActionResult, context: String) -> ActionResult {
+    let reason = result
+        .error
+        .clone()
+        .unwrap_or_else(|| result.output.text.clone());
+    let message = format!("{context}: {reason}");
+    ActionResult {
+        status: result.status,
+        output: ToolOutput::full(message.clone()),
+        error: Some(message),
     }
 }
 

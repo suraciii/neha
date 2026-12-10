@@ -125,6 +125,18 @@ pub fn call_id(id: &str, step: u32, index: usize) -> String {
     }
 }
 
+/// Whether a handoff resume must refuse this call before it observes.
+///
+/// Every input action is refused, and so is every `screen_act` batch: only the
+/// built-in `screenshot` may satisfy the look the resumed run owes.
+pub(super) fn refuses_before_observation(parsed: &Result<tools::Call, String>) -> bool {
+    match parsed {
+        Ok(tools::Call::Computer(neha_computer::Action::Screen { command })) => command.is_input(),
+        Ok(tools::Call::Space(tools::SpaceCall::ScreenAct(_))) => true,
+        _ => false,
+    }
+}
+
 /// Whether a parsed call is a screen action that sends input.
 ///
 /// The Computer's own `ScreenCommand` decides: a screenshot, the pointer's

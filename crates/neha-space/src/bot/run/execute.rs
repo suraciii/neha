@@ -1347,9 +1347,79 @@ pub(crate) async fn discover_tools(
         }
     }
     let mcp = McpCatalog::build(found);
-    tools.extend(mcp.specs());
+    // A large catalog is loaded on demand: the Run gets the loader and a
+    // compact prompt catalog instead of every schema up front.
+    if mcp.is_on_demand() {
+        tools.push(neha_loop::tools::load_mcp_tools_spec());
+    } else {
+        tools.extend(mcp.specs());
+    }
 
     OfferedTools { tools, skills, mcp }
+}
+
+/// Appends the MCP tools a Run loaded before a wait or a restart.
+///
+/// Each `load_mcp_tools` answer records the model-facing names it loaded, so a
+/// resumed Run rebuilds those schemas from the catalog before it continues.
+/// Answers replay in the order the Model asked for them, a tool the catalog
+/// no longer offers is skipped instead of failing the Run, and the tool list
+/// grows only at its end.
+pub(crate) fn restore_loaded_mcp_tools(
+    state: crate::state::StateRef<'_>,
+    run: Id,
+    mcp: &McpCatalog,
+    tools: &mut Vec<neha_loop::ToolSpec>,
+) {
+    let Ok(state) = state.read() else {
+        return;
+    };
+    // The record keeps each reply's calls in the order the Model wrote them,
+    // and a call identifier is the Model's own string: only the reply order
+    // reproduces the order the loads appended their schemas in.
+    let mut order: std::collections::HashMap<(u32, &str), (usize, usize)> =
+        std::collections::HashMap::new();
+    for (reply_index, reply) in state.run_replies(run).iter().enumerate() {
+        for (call_index, call) in reply.calls.iter().enumerate() {
+            order
+                .entry((reply.step, call.call.as_str()))
+                .or_insert((reply_index, call_index));
+        }
+    }
+    let mut answers: Vec<((usize, usize), u32, &str, &str)> = state
+        .memory_answers
+        .iter()
+        .filter(|((answer_run, _, _), _)| *answer_run == run)
+        .map(|((_, step, call), answer)| {
+            let position = order
+                .get(&(*step, call.as_str()))
+                .copied()
+                .unwrap_or((usize::MAX, 0));
+            (position, *step, call.as_str(), answer.as_str())
+        })
+        .collect();
+    answers.sort_by(|left, right| (left.0, left.1, left.2).cmp(&(right.0, right.1, right.2)));
+    for (_, _, _, answer) in answers {
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(answer) else {
+            continue;
+        };
+        let Some(loaded) = value.get("loaded").and_then(|loaded| loaded.as_array()) else {
+            continue;
+        };
+        for name in loaded.iter().filter_map(|name| name.as_str()) {
+            let Some(tool) = mcp.resolve(name) else {
+                continue;
+            };
+            if tools.iter().any(|known| known.name == tool.model_name) {
+                continue;
+            }
+            tools.push(neha_loop::ToolSpec {
+                name: tool.model_name.clone(),
+                description: tool.description.clone(),
+                parameters: tool.input_schema.clone(),
+            });
+        }
+    }
 }
 
 /// The runtime a run works on.
@@ -1812,6 +1882,7 @@ pub(crate) async fn execute_run<R: RunActionRuntime>(
         tainted,
     };
     let (tools, skills) = (offered.tools, offered.skills);
+    let mcp = &offered.mcp;
     // A run that resumes after a User held its screen observes the screen
     // before it acts: the coordinates of the reply it stood in changed while
     // the User held the keyboard and mouse.
@@ -1824,6 +1895,11 @@ pub(crate) async fn execute_run<R: RunActionRuntime>(
     // Message. The loop repeats until a finish writes the Run's end or the
     // Run stops waiting.
     loop {
+        // A continuation after a steer replans from the Run's original offer,
+        // so it re-adds the schemas the Run already loaded. Appending them in
+        // recorded order keeps the tool prefix stable across the restart.
+        let mut request_tools = tools.clone();
+        restore_loaded_mcp_tools(state, pending.run, mcp, &mut request_tools);
         // The prompt is rebuilt for every request: the entries that apply now
         // are the ones this request reads.
         let mut request = RunRequest::new(
@@ -1841,7 +1917,7 @@ pub(crate) async fn execute_run<R: RunActionRuntime>(
             pending.model.max_output,
         )
         .with_context_window(pending.model.context_limit)
-        .with_tools(tools.clone())
+        .with_tools(request_tools)
         .with_thinking(pending.thinking)
         .with_observe_before_input(observe_before_input)
         .with_allow_silent(allow_silent)
