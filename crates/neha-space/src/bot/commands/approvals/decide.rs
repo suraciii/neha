@@ -568,6 +568,23 @@ fn check_lasting_grant(
         ));
     }
     if let Some(folder) = grant
+        && context
+            .links
+            .read_isolation(view.computer)
+            .is_some_and(|isolation| {
+                isolation
+                    .denied
+                    .iter()
+                    .any(|denied| neha::folder::path_is_within(denied, folder, path_style))
+            })
+    {
+        // A lasting answer cannot widen over a store the machine protects;
+        // the card may only allow one action.
+        return Err(ApiError::invalid_argument(
+            "this folder holds a protected path, so it can only be allowed once",
+        ));
+    }
+    if let Some(folder) = grant
         && !persistable_grant_for(folder, path_style)
     {
         // A card written before the folder rule was checked can name a folder

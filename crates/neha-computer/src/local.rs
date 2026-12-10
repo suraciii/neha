@@ -555,7 +555,14 @@ impl LocalRuntime {
             .with_read_isolation(ReadIsolation::for_home(&home));
         let home_text = home.to_string_lossy().into_owned();
         let refused = runtime
-            .with_request_access(false, &[home_text], &[], None, &[], &[])
+            .with_request_access(
+                false,
+                std::slice::from_ref(&home_text),
+                &[],
+                None,
+                std::slice::from_ref(&home_text),
+                &[],
+            )
             .err()
             .is_some_and(|error| error.to_string().contains("user-sensitive"));
         if !refused {
@@ -565,7 +572,14 @@ impl LocalRuntime {
         }
         let project = home.join("project").to_string_lossy().into_owned();
         runtime
-            .with_request_access(false, &[project], &[], None, &[], &[])
+            .with_request_access(
+                false,
+                std::slice::from_ref(&project),
+                &[],
+                None,
+                std::slice::from_ref(&project),
+                &[],
+            )
             .map_err(|error| {
                 RuntimeError::NoSandbox(format!("the Windows fence refused a clean grant: {error}"))
             })?;
@@ -1028,19 +1042,25 @@ impl LocalRuntime {
                     root.display()
                 )));
             }
-            // A grant that contains a hidden root would re-expose it after the
-            // hidden tmpfs is mounted.
-            if self
-                .system_hidden
+            let standing = _current_grants
                 .iter()
-                .any(|hidden| path_within(hidden, &root))
+                .any(|current| current.eq_ignore_ascii_case(grant));
+            // A standing grant that contains a hidden root would re-expose it
+            // after the hidden tmpfs is mounted. A one-off root is not a shell
+            // mount and each hidden or protected child stays refused by the
+            // file tools, so it may name a folder that holds one.
+            if standing
+                && self
+                    .system_hidden
+                    .iter()
+                    .any(|hidden| path_within(hidden, &root))
             {
                 return Err(RuntimeError::Access(format!(
                     "the granted folder contains a hidden path: {}",
                     root.display()
                 )));
             }
-            if let Some(protected) = self.protected_below(&root) {
+            if standing && let Some(protected) = self.protected_below(&root) {
                 return Err(RuntimeError::Access(format!(
                     "the granted folder contains a user-sensitive path ({}): {}",
                     protected.display(),
@@ -1048,11 +1068,7 @@ impl LocalRuntime {
                 )));
             }
             #[cfg(windows)]
-            if _current_grants
-                .iter()
-                .any(|current| current.eq_ignore_ascii_case(grant))
-                || canonical_grants.contains(&root)
-            {
+            if standing || canonical_grants.contains(&root) {
                 self.standing_roots.push(root.clone());
             }
             roots.push((root, file));
@@ -1086,13 +1102,6 @@ impl LocalRuntime {
                     root.display()
                 )));
             }
-            if let Some(protected) = self.protected_below(&root) {
-                return Err(RuntimeError::Access(format!(
-                    "the granted read-only folder contains a user-sensitive path ({}): {}",
-                    protected.display(),
-                    root.display()
-                )));
-            }
             // A read-only grant the owner keeps is a standing capability: the
             // shell mounts it on Linux, and on Windows the read-restricted
             // token needs one read ACE for the Workspace's SID. A one-off read
@@ -1101,6 +1110,24 @@ impl LocalRuntime {
             let standing = _current_read_grants
                 .iter()
                 .any(|current| current.eq_ignore_ascii_case(grant));
+            if standing
+                && self
+                    .system_hidden
+                    .iter()
+                    .any(|hidden| path_within(hidden, &root))
+            {
+                return Err(RuntimeError::Access(format!(
+                    "the granted read-only folder contains a hidden path: {}",
+                    root.display()
+                )));
+            }
+            if standing && let Some(protected) = self.protected_below(&root) {
+                return Err(RuntimeError::Access(format!(
+                    "the granted read-only folder contains a user-sensitive path ({}): {}",
+                    protected.display(),
+                    root.display()
+                )));
+            }
             if standing {
                 self.standing_read_roots.push(root.clone());
             }
@@ -1516,6 +1543,19 @@ pub mod test_support {
         cwd: Option<&str>,
     ) -> Result<LocalRuntime, RuntimeError> {
         runtime.with_request_access(full_access, write, read, cwd, write, read)
+    }
+
+    /// Applies one request's roots when none of them is a standing grant.
+    ///
+    /// This is a one-off read or write answer: the root serves this action's
+    /// file tools and is never a shell mount or a lasting capability.
+    pub fn request_access_once(
+        runtime: &LocalRuntime,
+        write: &[String],
+        read: &[String],
+        cwd: Option<&str>,
+    ) -> Result<LocalRuntime, RuntimeError> {
+        runtime.with_request_access(false, write, read, cwd, &[], &[])
     }
 
     /// Opens a folder a write may reach.

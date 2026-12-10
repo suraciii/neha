@@ -118,7 +118,9 @@ An allowed-once read reaches its action as a read root and never as a write root
 
 A reported hidden, denied, or protected path is refused with the file tools' own sentence, `the path is hidden from this Computer`. A read the Space refuses then fails the same way the daemon would refuse it, and no card can allow it.
 
-A grant, the run's directory, or the run's working directory that contains a protected path is refused when the access decision opens it. An inherited platform capability would otherwise reach `~/.ssh`, a cloud credential, or a browser profile through the parent, and no card MAY offer it.
+A standing grant, the run's directory, or the run's working directory that contains a protected path is refused when the access decision opens it. An inherited platform capability would otherwise reach `~/.ssh`, a cloud credential, or a browser profile through the parent, and no card MAY offer it.
+
+A one-off read or write root MAY name such a folder: it is never a shell mount or a lasting capability, and the file tools still refuse the protected child. The Space offers only one action for such a folder, never a lasting answer.
 
 On Linux the shell starts in a minimal root file system. The system directories are mounted read-only, and `/dev`, `/proc`, a fresh `/tmp`, and `/dev/shm` are the sandbox's own.
 

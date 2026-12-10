@@ -275,8 +275,23 @@ impl WindowsSandbox {
                 }
             }
         }
+        // An inheritable ACE reaches only objects created after it is
+        // written. The Bot folder and every grant can already hold files from
+        // an earlier run or from the owner, and the read-restricted token must
+        // read and change those too, so each existing entry gets the same
+        // capability grant and Low label within the scan's budget.
+        if let Err(error) = fence_existing_children(&root, &root_sid, &low, &world, &mut rollback) {
+            restore_all(&mut rollback);
+            return Err(error);
+        }
         let mut command_edits = Vec::new();
         for extra in &extras {
+            if let Err(error) =
+                fence_existing_children(&extra.opened, &extra.sid, &low, &world, &mut rollback)
+            {
+                restore_all(&mut rollback);
+                return Err(error);
+            }
             let applied =
                 apply_write_root_checked(&extra.opened, &extra.sid, &low, &world, ambient.as_ref());
             match applied {
@@ -685,6 +700,73 @@ fn read_probe_script(path: &Path) -> String {
 
 /// Refuses workspace objects whose inherited write grant could reach outside
 /// the Bot folder or whose type the managed file tools do not accept.
+/// Applies the fence to every entry a write root already holds.
+///
+/// The root's inheritable ACE covers children created after it; these existed
+/// before it and need the explicit grant and Low label. The walk shares the
+/// write-root scan's entry and depth limits and fails closed when a tree
+/// exceeds them.
+fn fence_existing_children(
+    root: &OpenedPath,
+    sid: &OwnedSid,
+    low: &SidBuffer,
+    world: &SidBuffer,
+    rollback: &mut Vec<SecuritySnapshot>,
+) -> Result<(), Win32Error> {
+    let mut budget = super::fs::MAX_SCAN_ENTRIES;
+    fence_directory(&root.path, 0, &mut budget, sid, low, world, rollback)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn fence_directory(
+    path: &Path,
+    depth: usize,
+    budget: &mut usize,
+    sid: &OwnedSid,
+    low: &SidBuffer,
+    world: &SidBuffer,
+    rollback: &mut Vec<SecuritySnapshot>,
+) -> Result<(), Win32Error> {
+    if depth > super::fs::MAX_SCAN_DEPTH {
+        return Err(Win32Error::new(
+            "fence_write_root",
+            0,
+            format!("{} exceeds the workspace depth limit", path.display()),
+        ));
+    }
+    let entries = std::fs::read_dir(path)
+        .map_err(|error| Win32Error::new("read_dir", 0, error.to_string()))?;
+    for entry in entries {
+        if *budget == 0 {
+            return Err(Win32Error::new(
+                "fence_write_root",
+                0,
+                format!("{} exceeds the workspace entry limit", path.display()),
+            ));
+        }
+        *budget -= 1;
+        let entry = entry.map_err(|error| Win32Error::new("read_dir", 0, error.to_string()))?;
+        let opened = OpenedPath::open(&entry.path())?;
+        let directory = opened
+            .file
+            .metadata()
+            .map_err(|error| Win32Error::new("GetFileInformationByHandle", 0, error.to_string()))?
+            .is_dir();
+        let applied = if directory {
+            apply_write_root(&opened, sid, low, world)?
+        } else {
+            apply_write_file(&opened, sid, low, world)?
+        };
+        if let Some(snapshot) = applied {
+            rollback.push(snapshot);
+        }
+        if directory {
+            fence_directory(&opened.path, depth + 1, budget, sid, low, world, rollback)?;
+        }
+    }
+    Ok(())
+}
+
 fn scan_write_root(root: &OpenedPath) -> Result<(), Win32Error> {
     let mut budget = super::fs::MAX_SCAN_ENTRIES;
     scan_write_directory(&root.path, 0, &mut budget)
@@ -1399,31 +1481,65 @@ fn apply_write_root_checked(
     world: &SidBuffer,
     ambient: Option<&grants::Ambient>,
 ) -> Result<Option<SecuritySnapshot>, Win32Error> {
+    apply_object(
+        opened,
+        sid,
+        low,
+        world,
+        ambient,
+        SUB_CONTAINERS_AND_OBJECTS_INHERIT,
+    )
+}
+
+/// Applies the fence to one file a write root already held.
+///
+/// A file is not a container: its ACE and label carry no inheritance bits and
+/// it has no children whose deletion a deny ACE would guard.
+fn apply_write_file(
+    opened: &OpenedPath,
+    sid: &OwnedSid,
+    low: &SidBuffer,
+    world: &SidBuffer,
+) -> Result<Option<SecuritySnapshot>, Win32Error> {
+    apply_object(opened, sid, low, world, None, 0)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_object(
+    opened: &OpenedPath,
+    sid: &OwnedSid,
+    low: &SidBuffer,
+    world: &SidBuffer,
+    ambient: Option<&grants::Ambient>,
+    inherit: u32,
+) -> Result<Option<SecuritySnapshot>, Win32Error> {
     let path = &opened.path;
     let snapshot = read_security(opened)?;
     if let Some(ambient) = ambient {
         ambient.check(&snapshot)?;
     }
+    let container = inherit != 0;
     let has_allow = has_exact_entry(
         snapshot.dacl,
         ACCESS_ALLOWED_ACE_TYPE,
-        SUB_CONTAINERS_AND_OBJECTS_INHERIT,
+        inherit,
         READ_WRITE_GRANT,
         sid.as_ptr(),
     );
-    let has_deny = has_exact_entry(
-        snapshot.dacl,
-        ACCESS_DENIED_ACE_TYPE,
-        CONTAINER_INHERIT_ACE,
-        FILE_DELETE_CHILD,
-        world.as_ptr(),
-    );
+    let has_deny = container
+        && has_exact_entry(
+            snapshot.dacl,
+            ACCESS_DENIED_ACE_TYPE,
+            CONTAINER_INHERIT_ACE,
+            FILE_DELETE_CHILD,
+            world.as_ptr(),
+        );
     if has_allow
-        && has_deny
+        && (!container || has_deny)
         && has_exact_entry(
             snapshot.sacl,
             SYSTEM_MANDATORY_LABEL_ACE_TYPE,
-            SUB_CONTAINERS_AND_OBJECTS_INHERIT,
+            inherit,
             SYSTEM_MANDATORY_LABEL_NO_WRITE_UP,
             low.as_ptr(),
         )
@@ -1431,7 +1547,7 @@ fn apply_write_root_checked(
         return Ok(None);
     }
     let mut entries = Vec::new();
-    if !has_deny {
+    if !has_deny && container {
         entries.push(explicit_access(
             world.as_ptr(),
             DENY_ACCESS,
@@ -1446,7 +1562,7 @@ fn apply_write_root_checked(
             sid.as_ptr(),
             GRANT_ACCESS,
             READ_WRITE_GRANT,
-            SUB_CONTAINERS_AND_OBJECTS_INHERIT,
+            inherit,
         ));
     }
     let mut merged = std::ptr::null_mut();
@@ -1471,11 +1587,7 @@ fn apply_write_root_checked(
             path.display().to_string(),
         ));
     }
-    let label = match build_label_acl(
-        low,
-        SYSTEM_MANDATORY_LABEL_NO_WRITE_UP,
-        SUB_CONTAINERS_AND_OBJECTS_INHERIT,
-    ) {
+    let label = match build_label_acl(low, SYSTEM_MANDATORY_LABEL_NO_WRITE_UP, inherit) {
         Ok(label) => label,
         Err(error) => {
             // SAFETY: `merged` is the LocalAlloc ACL returned above and no

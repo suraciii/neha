@@ -798,7 +798,7 @@ async fn timing_out_a_windows_shell_kills_its_grandchild() {
             runtime
                 .execute(Action::Shell {
                     command: format!(
-                        "Start-Process -FilePath pwsh.exe -Wait -ArgumentList '-NoLogo','-NoProfile','-File',{helper}"
+                        "Start-Process -NoNewWindow -FilePath pwsh.exe -Wait -ArgumentList '-NoLogo','-NoProfile','-File',{helper}"
                     ),
                 })
                 .await
@@ -822,14 +822,21 @@ async fn a_windows_shell_that_exits_normally_kills_the_grandchild_it_started() {
     let folder = tempfile::tempdir().unwrap();
     let runtime = Arc::new(LocalRuntime::machine_with_hidden(folder.path(), Vec::new()).unwrap());
     write_grandchild_helper(folder.path(), &folder.path().join("grandchild.pid"));
-    let helper = ps_quote(&folder.path().join("grandchild.ps1"));
+    let helper = folder.path().join("grandchild.ps1");
+    let pid_file = ps_quote(&folder.path().join("grandchild.pid"));
+    let release = ps_quote(&folder.path().join("grandchild.release"));
     let running = {
         let runtime = Arc::clone(&runtime);
         tokio::spawn(async move {
             runtime
                 .execute(Action::Shell {
+                    // `start` detaches the child, so it is alive when the
+                    // shell exits and only the daemon's job can end it. The
+                    // handshake files are absolute: the test must not depend
+                    // on the shell's working directory.
                     command: format!(
-                        "Start-Process -FilePath pwsh.exe -ArgumentList '-NoLogo','-NoProfile','-File',{helper}; while (-not (Test-Path -LiteralPath 'grandchild.pid')) {{ Start-Sleep -Milliseconds 20 }}; while (-not (Test-Path -LiteralPath 'grandchild.release')) {{ Start-Sleep -Milliseconds 20 }}"
+                        "cmd.exe /d /c start \"\" /b pwsh.exe -NoLogo -NoProfile -File \"{}\"; while (-not (Test-Path -LiteralPath {pid_file})) {{ Start-Sleep -Milliseconds 20 }}; while (-not (Test-Path -LiteralPath {release})) {{ Start-Sleep -Milliseconds 20 }}",
+                        helper.display()
                     ),
                 })
                 .await
@@ -861,7 +868,7 @@ async fn cancelling_a_windows_shell_kills_its_grandchild() {
             runtime
                 .execute(Action::Shell {
                     command: format!(
-                        "Start-Process -FilePath pwsh.exe -Wait -ArgumentList '-NoLogo','-NoProfile','-File',{helper}"
+                        "Start-Process -NoNewWindow -FilePath pwsh.exe -Wait -ArgumentList '-NoLogo','-NoProfile','-File',{helper}"
                     ),
                 })
                 .await
@@ -901,7 +908,7 @@ async fn dropping_a_windows_shell_future_kills_its_grandchild() {
             runtime
                 .execute(Action::Shell {
                     command: format!(
-                        "Start-Process -FilePath pwsh.exe -Wait -ArgumentList '-NoLogo','-NoProfile','-File',{helper}"
+                        "Start-Process -NoNewWindow -FilePath pwsh.exe -Wait -ArgumentList '-NoLogo','-NoProfile','-File',{helper}"
                     ),
                 })
                 .await

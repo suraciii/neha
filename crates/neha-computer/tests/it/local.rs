@@ -3869,7 +3869,9 @@ async fn a_skill_script_runs_under_the_sandbox() {
 /// user's home.
 #[cfg(unix)]
 mod read_isolation {
-    use neha_computer::test_support::{ReadIsolation, file_runtime, request_access};
+    use neha_computer::test_support::{
+        ReadIsolation, file_runtime, request_access, request_access_once,
+    };
 
     use super::{machine_runtime_with_hidden, outside_tempdir};
     use neha_computer::test_support::hides_listed_child;
@@ -4297,6 +4299,61 @@ mod read_isolation {
             .await;
         assert_eq!(write.status, ActionStatus::Failed, "{write:?}");
         assert!(!shared.join("written.txt").exists());
+    }
+
+    #[tokio::test]
+    async fn a_one_off_answer_over_the_home_reads_its_file_and_refuses_the_store() {
+        let fixture = Fixture::new();
+        let runtime = fixture.runtime();
+        let home = path(&fixture.home);
+
+        // The Space names the file's folder for one read only: the daemon
+        // accepts it even though the home holds a protected store, and each
+        // file is still judged on its own.
+        let read = request_access_once(&runtime, &[], std::slice::from_ref(&home), None).unwrap();
+        let notes = read
+            .execute(Action::ReadFile {
+                path: path(&fixture.home.join("notes.txt")),
+            })
+            .await;
+        assert_eq!(notes.status, ActionStatus::Succeeded, "{notes:?}");
+        assert_eq!(notes.output.text, "home notes");
+        let secret = read
+            .execute(Action::ReadFile {
+                path: path(&fixture.home.join(".ssh/id_ed25519")),
+            })
+            .await;
+        assert_eq!(secret.status, ActionStatus::Failed, "{secret:?}");
+        assert!(!secret.output.text.contains("private key"), "{secret:?}");
+        assert!(
+            secret
+                .output
+                .text
+                .contains("the path is hidden from this Computer"),
+            "{secret:?}"
+        );
+
+        // A one-off write answer behaves the same way.
+        let write = request_access_once(&runtime, &[home], &[], None).unwrap();
+        let written = write
+            .execute(Action::WriteFile {
+                path: path(&fixture.home.join("one-off.txt")),
+                content: "once".to_owned(),
+            })
+            .await;
+        assert_eq!(written.status, ActionStatus::Succeeded, "{written:?}");
+        assert_eq!(
+            std::fs::read_to_string(fixture.home.join("one-off.txt")).unwrap(),
+            "once"
+        );
+        let refused = write
+            .execute(Action::WriteFile {
+                path: path(&fixture.home.join(".ssh/authorized_keys")),
+                content: "ssh-ed25519 AAAA".to_owned(),
+            })
+            .await;
+        assert_eq!(refused.status, ActionStatus::Failed, "{refused:?}");
+        assert!(!fixture.home.join(".ssh/authorized_keys").exists());
     }
 
     #[tokio::test]

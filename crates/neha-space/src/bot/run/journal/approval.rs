@@ -180,6 +180,9 @@ pub(super) fn plan_approval(
     // which paths the machine already allows and which it refuses outright; a
     // daemon that reports none keeps its whole-machine reach and asks nothing.
     let read_isolation = log.links().read_isolation(computer);
+    let grant_holds_denied = grant.as_ref().is_some_and(|(folder, _)| {
+        crate::bot::approval::folder_holds_denied(folder, read_isolation.as_ref(), style)
+    });
     let read = read_grant_for(ReadTarget {
         access: &log.access,
         cwd: log.cwd.as_deref(),
@@ -303,7 +306,9 @@ pub(super) fn plan_approval(
             } else {
                 grant
                     .as_ref()
-                    .filter(|(folder, _)| persistable_grant_for(folder, style))
+                    .filter(|(folder, _)| {
+                        persistable_grant_for(folder, style) && !grant_holds_denied
+                    })
                     .map(|(folder, _)| ApprovalScope::Grant {
                         folder: folder.clone(),
                     })

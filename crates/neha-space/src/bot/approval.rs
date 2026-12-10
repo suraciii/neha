@@ -1023,6 +1023,24 @@ pub(crate) fn grant_folder_for(
     Some((folder, scope.to_owned()))
 }
 
+/// Whether a folder the card would grant holds a denied or protected store.
+///
+/// A lasting answer widens the folder. When the folder holds a store the
+/// machine protects, a lasting grant cannot name it without reading it, and
+/// the daemon refuses such a root; the card then offers one action only.
+pub(super) fn folder_holds_denied(
+    folder: &str,
+    isolation: Option<&neha_computer::channel::ReadIsolationReport>,
+    style: PathStyle,
+) -> bool {
+    isolation.is_some_and(|isolation| {
+        isolation
+            .denied
+            .iter()
+            .any(|denied| path_is_within(denied, folder, style))
+    })
+}
+
 /// What the Space should do about a file-tool read on a granted machine.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum ReadDecision {
@@ -1212,10 +1230,12 @@ pub(crate) fn read_grant_for(target: ReadTarget<'_>) -> ReadDecision {
     } else {
         parent_for(&resolved, style)
     };
-    let lasting = (persistable_grant_for(&folder, style) && !style.is_drive_root(&folder))
-        .then_some(ApprovalScope::ReadGrant {
-            folder: folder.clone(),
-        });
+    let lasting = (persistable_grant_for(&folder, style)
+        && !style.is_drive_root(&folder)
+        && !folder_holds_denied(&folder, Some(isolation), style))
+    .then_some(ApprovalScope::ReadGrant {
+        folder: folder.clone(),
+    });
 
     ReadDecision::Ask { folder, lasting }
 }
@@ -1746,6 +1766,8 @@ mod read_tests {
     #[test]
     fn a_read_outside_the_allowlist_asks_for_the_folder() {
         let access = access();
+        // The home holds `~/.ssh`, so the card may allow this read once but
+        // cannot widen over the protected store.
         assert_eq!(
             decide(
                 &access,
@@ -1755,8 +1777,22 @@ mod read_tests {
             ),
             ReadDecision::Ask {
                 folder: "/home/ada".to_owned(),
+                lasting: None,
+            }
+        );
+        // A folder without a protected store offers the lasting read-only
+        // grant.
+        assert_eq!(
+            decide(
+                &access,
+                None,
+                &call("read_file", "/srv/notes.txt"),
+                &report()
+            ),
+            ReadDecision::Ask {
+                folder: "/srv".to_owned(),
                 lasting: Some(ApprovalScope::ReadGrant {
-                    folder: "/home/ada".to_owned()
+                    folder: "/srv".to_owned()
                 }),
             }
         );
@@ -1906,8 +1942,15 @@ mod read_tests {
             decide(r"C:\Users\Ada\notes.txt"),
             ReadDecision::Ask {
                 folder: r"C:\Users\Ada".to_owned(),
+                lasting: None,
+            }
+        );
+        assert_eq!(
+            decide(r"C:\Work\notes.txt"),
+            ReadDecision::Ask {
+                folder: r"C:\Work".to_owned(),
                 lasting: Some(ApprovalScope::ReadGrant {
-                    folder: r"C:\Users\Ada".to_owned()
+                    folder: r"C:\Work".to_owned()
                 }),
             }
         );
