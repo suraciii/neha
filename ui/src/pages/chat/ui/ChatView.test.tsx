@@ -1593,7 +1593,7 @@ describe("ChatView", () => {
     });
     await waitFor(() =>
       expect(screen.container.querySelector(".chat__quota-banner")?.textContent).toContain(
-        "owner reached their monthly Space limit",
+        "draining and will stop soon",
       ),
     );
     const banner = screen.container.querySelector(".chat__quota-banner")?.textContent ?? "";

@@ -114,6 +114,10 @@ pub struct ComputeMeter {
     /// once the Control Plane answers, so an outage never silently drops a long
     /// session.
     pending_final: Mutex<Vec<PendingFinalSlice>>,
+    /// False once the Space starts shutting down: a handler that resumes
+    /// after `wait_for_accepted_sockets` timed out must not open a new billable
+    /// session after the final flush.
+    accepting: AtomicBool,
     /// Settled slices whose local ledger write failed while their session was
     /// being closed. They are replayed by the next tick so a store outage never
     /// drops billed time.
@@ -205,6 +209,7 @@ impl ComputeMeter {
             sessions: Mutex::new(HashMap::new()),
             connections: Mutex::new(HashMap::new()),
             pending_final: Mutex::new(Vec::new()),
+            accepting: AtomicBool::new(true),
             pending_local: Mutex::new(Vec::new()),
             unsynced_dirty: AtomicBool::new(true),
             settlement: tokio::sync::Mutex::new(()),
@@ -328,6 +333,16 @@ impl ComputeMeter {
         .await
     }
 
+    /// Stops admitting new Compute sessions before a graceful shutdown.
+    ///
+    /// The Space closes its links and waits for accepted handlers, but that
+    /// wait is bounded. This fence makes a late handshake a no-op even when
+    /// its socket handler outlives the wait, so the final flush cannot miss a
+    /// session opened after it.
+    pub fn stop_accepting(&self) {
+        self.accepting.store(false, Ordering::SeqCst);
+    }
+
     /// Opens a billing session for one connected worker-backed Hosted Computer
     /// and admits it at once.
     ///
@@ -355,10 +370,13 @@ impl ComputeMeter {
         // connection time before any policy await so a slow Control Plane
         // never leaves the first seconds unbilled.
         let connected_at = Timestamp::now().as_microseconds();
+        if !self.accepting.load(Ordering::SeqCst) {
+            return None;
+        }
         // One reconnect owns one Computer at a time: a second connection must
         // wait, not race the first one's replacement.
         let _connection = self.lock_connection(computer).await;
-        if !still_current() {
+        if !self.accepting.load(Ordering::SeqCst) || !still_current() {
             // The channel that reached here was replaced while it waited for
             // the connection lock. Settling or replacing the session now would
             // close the live channel's billing, so this handshake is a no-op.
@@ -2021,5 +2039,48 @@ mod tests {
         assert_eq!(rows.len(), 2);
         assert!(rows.iter().all(|row| row.duration_seconds == 30));
         assert!(rows.iter().all(|row| row.cost_micro_usd == 500));
+    }
+
+    #[tokio::test]
+    async fn a_shutdown_fence_refuses_a_late_handshake() {
+        let (_dir, store, state, delegated) = fixture().await;
+        let space_id = delegated.space_id;
+        let meter = ComputeMeter::new_with_settle_interval(
+            store,
+            state,
+            Some(space_id),
+            Some(delegated as Arc<dyn DelegatedModels>),
+            None,
+            ComputePolicy::free(),
+            Duration::from_secs(3_600),
+        );
+        let computer = Id::new();
+        meter
+            .on_connected(
+                computer,
+                Id::new(),
+                "Default Computer".to_owned(),
+                true,
+                || true,
+            )
+            .await
+            .expect("the first channel is current");
+        meter.stop_accepting();
+        assert!(
+            meter
+                .on_connected(
+                    Id::new(),
+                    Id::new(),
+                    "Late Computer".to_owned(),
+                    true,
+                    || true,
+                )
+                .await
+                .is_none(),
+            "a handler that outlives the shutdown wait must not open a new session"
+        );
+        // The existing session remains for the final flush; only new sessions
+        // are refused.
+        assert!(meter.awake_since(computer).is_some());
     }
 }

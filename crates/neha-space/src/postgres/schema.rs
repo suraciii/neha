@@ -602,18 +602,24 @@ pub(super) async fn ensure_host_schema(connection: &mut PgConnection) -> Result<
         "hosted_compute_rate_configured",
     )
     .await?;
+    let rate_present_before = column_exists(
+        connection,
+        "host_deployment_config",
+        "hosted_compute_rate_micro_usd_per_hour",
+    )
+    .await?;
     sqlx::raw_sql(sqlx::AssertSqlSafe(HOST_SCHEMA_UPGRADE_SQL.as_str()))
         .execute(&mut *connection)
         .await?;
     if !rate_marker_present {
-        // Every row that predates the explicit-setting marker stored its rate
-        // as the operator's choice, and an explicit $0 means Free. Mark all of
-        // them so the environment default cannot override an old Free
-        // deployment. Rows written after this migration default to false and
-        // still follow the environment default.
-        sqlx::query("UPDATE host_deployment_config SET hosted_compute_rate_configured = 1")
-            .execute(&mut *connection)
-            .await?;
+        // A pre-#731 row had no rate column at all: the added column's
+        // default 0 is not an Operator choice. A #731 row did have the column,
+        // so every stored value (including an explicit 0) is authoritative.
+        if rate_present_before {
+            sqlx::query("UPDATE host_deployment_config SET hosted_compute_rate_configured = 1")
+                .execute(&mut *connection)
+                .await?;
+        }
     }
     Ok(())
 }
@@ -4284,6 +4290,52 @@ mod tests {
             "a fresh row keeps following the deployment default"
         );
 
+        drop(connection);
+        admin.close().await;
+    }
+
+    #[tokio::test]
+    async fn a_pre_hosted_compute_pg_config_keeps_the_environment_default() {
+        let Some(url) = crate::postgres::test_database_url() else {
+            return;
+        };
+        let (_pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
+        let admin = crate::postgres::test_admin_pool(&url, &schema)
+            .await
+            .unwrap();
+        crate::postgres::initialize(&admin).await.unwrap();
+        sqlx::query(
+            "INSERT INTO host_deployment_config \
+             (config_key, managed_models_paused, hosted_compute_rate_micro_usd_per_hour, \
+              hosted_compute_paused, default_initial_credit_micro_usd, updated_at) \
+             VALUES ('default', 0, 0, 0, 0, 1)",
+        )
+        .execute(&admin)
+        .await
+        .unwrap();
+        // A pre-#731 configuration had neither the rate nor its marker. The
+        // added columns must not turn their defaults into an explicit Free
+        // choice that overrides the deployment default.
+        sqlx::query(
+            "ALTER TABLE host_deployment_config \
+             DROP COLUMN hosted_compute_rate_configured, \
+             DROP COLUMN hosted_compute_rate_micro_usd_per_hour",
+        )
+        .execute(&admin)
+        .await
+        .unwrap();
+        let mut connection = admin.acquire().await.unwrap();
+        super::ensure_host_schema(&mut connection).await.unwrap();
+        let (rate, configured): (i64, i64) = sqlx::query_as(
+            "SELECT hosted_compute_rate_micro_usd_per_hour, \
+                    hosted_compute_rate_configured \
+             FROM host_deployment_config WHERE config_key = 'default'",
+        )
+        .fetch_one(&mut *connection)
+        .await
+        .unwrap();
+        assert_eq!(rate, 0);
+        assert_eq!(configured, 0);
         drop(connection);
         admin.close().await;
     }

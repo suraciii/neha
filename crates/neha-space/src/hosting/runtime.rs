@@ -666,6 +666,9 @@ impl Hosting {
             // meter is flushed afterwards, while the store is still open.
             // `begin_drain` is intentionally skipped here: it also marks the
             // shared Pod draining, which stopping one Space must not do.
+            if let Some(meter) = runtime.server.compute_meter() {
+                meter.stop_accepting();
+            }
             runtime.server.close();
             runtime.server.runs.shutdown().await;
             runtime.tasks.shutdown().await;
@@ -680,6 +683,9 @@ impl Hosting {
         if let Some(runtime) = runtime {
             // Same graceful settlement as the opening path: a stop or delete
             // must not drop the final slices of its live Worker sessions.
+            if let Some(meter) = runtime.server.compute_meter() {
+                meter.stop_accepting();
+            }
             runtime.server.close();
             runtime.server.runs.shutdown().await;
             runtime.tasks.shutdown().await;
@@ -1403,6 +1409,9 @@ impl Hosting {
         // Refuse new work and let the accepted computer-socket handlers end
         // before settling, so a handshake still in `on_connected` cannot open a
         // session after the flush and leave it unbilled.
+        if let Some(meter) = runtime.server.compute_meter() {
+            meter.stop_accepting();
+        }
         runtime.server.close();
         runtime.server.runs.shutdown().await;
         runtime.tasks.shutdown().await;

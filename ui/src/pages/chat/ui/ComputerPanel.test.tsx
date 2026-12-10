@@ -519,8 +519,8 @@ describe("ComputerPanel Subagents", () => {
   });
 });
 
-// A worker-backed Hosted Computer bills its running time. The owner keeps the
-// Stop control at any moment, but only on a Computer this Space actually bills.
+// A worker-backed Hosted Computer bills its running time. The owner can stop
+// it while the Chat is idle, and only on a Computer this Space actually bills.
 describe("ComputerPanel Hosted Compute controls", () => {
   function hostedCommands(options: {
     alwaysOn?: boolean;
@@ -607,7 +607,7 @@ describe("ComputerPanel Hosted Compute controls", () => {
     // A Space without worker-backed Hosted Computers has no charge to stop,
     // even when the capability answer omits `always_on`.
     const noCompute = view({ kind: "hosted", online: true }, null, bot, {
-      commands: hostedCommands({ computeSupported: false, alwaysOn: true }),
+      commands: hostedCommands({ computeSupported: false }),
     });
     expect(noCompute.container.querySelector(".computer__stop")).toBeNull();
 
