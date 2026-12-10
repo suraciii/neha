@@ -113,7 +113,7 @@ pub struct LocalRuntime {
     /// so an opened file's real path can be compared against them. They only
     /// take part in the granted mode's sandbox mounts; a full-access runtime
     /// ignores them, because the owner gave the Bot the machine user's rights.
-    hidden: Vec<PathBuf>,
+    system_hidden: Vec<PathBuf>,
     /// Paths the file tools must refuse even when they do not exist yet: a
     /// credential or ticket file the daemon created after the runtime started.
     /// An entry matches itself and anything below it.
@@ -295,7 +295,7 @@ impl LocalRuntime {
             mode: Mode::Managed,
             hosted: None,
             container: false,
-            hidden: Vec::new(),
+            system_hidden: Vec::new(),
             denied: Vec::new(),
             isolation: ReadIsolation::none(),
             read_roots: Vec::new(),
@@ -401,7 +401,7 @@ impl LocalRuntime {
             },
             hosted: None,
             container: false,
-            hidden: Vec::new(),
+            system_hidden: Vec::new(),
             denied: Vec::new(),
             isolation: ReadIsolation::none(),
             read_roots: Vec::new(),
@@ -441,7 +441,7 @@ impl LocalRuntime {
             },
             hosted: None,
             container: false,
-            hidden: Vec::new(),
+            system_hidden: Vec::new(),
             denied: Vec::new(),
             isolation: ReadIsolation::none(),
             read_roots: Vec::new(),
@@ -495,15 +495,19 @@ impl LocalRuntime {
     /// A daemon calls this before it serves, so a machine that cannot start its
     /// platform's fence never accepts a Computer.
     pub fn probe_sandbox() -> Result<(), RuntimeError> {
-        #[cfg(any(target_os = "macos", windows))]
-        {
-            Self::probe_sandbox_with_hidden(&[])
-        }
-        #[cfg(not(any(target_os = "macos", windows)))]
-        {
-            let bwrap = find_bwrap().ok_or_else(no_sandbox)?;
-            probe_bwrap(&bwrap, Path::new("/"), &[]).map_err(RuntimeError::NoSandbox)
-        }
+        Self::probe_sandbox_with_hidden(&[])
+    }
+
+    /// Proves the Linux bubblewrap fence can mount the minimal rootfs.
+    ///
+    /// The probe uses a temporary folder as the Bot's folder, so it never
+    /// mounts the host's root writable, and the configuration roots take part
+    /// in the resolver check exactly as they will for a real shell.
+    #[cfg(not(any(target_os = "macos", windows)))]
+    pub fn probe_sandbox_with_hidden(system_hidden: &[PathBuf]) -> Result<(), RuntimeError> {
+        let bwrap = find_bwrap().ok_or_else(no_sandbox)?;
+        let folder = tempfile::tempdir().map_err(RuntimeError::Io)?;
+        probe_bwrap(&bwrap, folder.path(), system_hidden).map_err(RuntimeError::NoSandbox)
     }
 
     /// Checks the Seatbelt policy and the actual configuration roots before serving.
@@ -659,7 +663,7 @@ impl LocalRuntime {
             mode: Mode::Machine { bwrap, folder },
             hosted: None,
             container: false,
-            hidden,
+            system_hidden: hidden,
             denied: Vec::new(),
             isolation: ReadIsolation::none(),
             read_roots: Vec::new(),
@@ -734,7 +738,7 @@ impl LocalRuntime {
             },
             hosted: None,
             container: false,
-            hidden,
+            system_hidden: hidden,
             denied: Vec::new(),
             isolation: ReadIsolation::none(),
             read_roots: Vec::new(),
@@ -898,7 +902,7 @@ impl LocalRuntime {
             mode,
             hosted: self.hosted.clone(),
             container: self.container,
-            hidden: self.hidden.clone(),
+            system_hidden: self.system_hidden.clone(),
             denied: self.denied.clone(),
             isolation: self.isolation.clone(),
             read_roots: Vec::new(),
@@ -977,7 +981,11 @@ impl LocalRuntime {
             }
             // A grant that contains a hidden root would re-expose it after the
             // hidden tmpfs is mounted.
-            if self.hidden.iter().any(|hidden| path_within(hidden, &root)) {
+            if self
+                .system_hidden
+                .iter()
+                .any(|hidden| path_within(hidden, &root))
+            {
                 return Err(RuntimeError::Access(format!(
                     "the granted folder contains a hidden path: {}",
                     root.display()
@@ -1090,7 +1098,11 @@ impl LocalRuntime {
                 path.display()
             )));
         }
-        if self.hidden.iter().any(|hidden| path_within(hidden, &path)) {
+        if self
+            .system_hidden
+            .iter()
+            .any(|hidden| path_within(hidden, &path))
+        {
             return Err(RuntimeError::Access(format!(
                 "the working directory contains a hidden path: {}",
                 path.display()
@@ -1318,7 +1330,7 @@ pub mod test_support {
             },
             hosted: None,
             container: false,
-            hidden: vec![std::fs::canonicalize(hidden).unwrap()],
+            system_hidden: vec![std::fs::canonicalize(hidden).unwrap()],
             denied: Vec::new(),
             isolation: ReadIsolation::none(),
             read_roots: Vec::new(),
@@ -1341,7 +1353,7 @@ pub mod test_support {
     /// Builds a real-machine runtime for the file tools that hides nothing.
     pub fn file_runtime_without_hidden(root: &Path) -> LocalRuntime {
         let mut runtime = file_runtime(root, root);
-        runtime.hidden.clear();
+        runtime.system_hidden.clear();
         runtime
     }
 
@@ -1362,9 +1374,9 @@ pub mod test_support {
         &runtime.write_roots
     }
 
-    /// The directories a granted runtime must not read or write.
-    pub fn hidden(runtime: &LocalRuntime) -> &[PathBuf] {
-        &runtime.hidden
+    /// The Computer's own configuration roots a granted runtime hides.
+    pub fn system_hidden(runtime: &LocalRuntime) -> &[PathBuf] {
+        &runtime.system_hidden
     }
 
     /// Whether the owner gave this Bot the machine user's rights.
@@ -1378,14 +1390,35 @@ pub mod test_support {
     }
 
     /// The arguments that start a fenced shell.
+    ///
+    /// A test names the overlays, the toolchain roots, the read-only grants,
+    /// and the write roots it wants mounted; the host's real system folders
+    /// are discovered by the builder itself.
+    #[allow(clippy::too_many_arguments)]
     pub fn sandbox_args(
         source: &OsStr,
         folder: &Path,
         cwd: &Path,
-        hidden: &[PathBuf],
+        system_hidden: &[PathBuf],
+        denied: &[PathBuf],
+        protected: &[PathBuf],
+        toolchain: &[PathBuf],
+        read_roots: &[(OsString, PathBuf)],
         write_roots: &[(OsString, PathBuf)],
     ) -> Vec<OsString> {
-        super::shell::sandbox_args(source, folder, cwd, hidden, write_roots)
+        super::shell::sandbox_args(&super::shell::GrantedSandbox {
+            source,
+            folder,
+            cwd,
+            system_hidden,
+            denied,
+            protected,
+            toolchain,
+            write_roots,
+            read_roots,
+            cli_dir: None,
+        })
+        .expect("the test's resolver layout is mountable")
     }
 
     /// Applies one request's write and read-only grants to a file runtime.

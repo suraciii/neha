@@ -261,7 +261,9 @@ impl LocalRuntime {
 
     /// Returns whether a path lies under one of this runtime's hidden roots.
     pub(super) fn is_hidden(&self, path: &Path) -> bool {
-        self.hidden.iter().any(|root| path_within(path, root))
+        self.system_hidden
+            .iter()
+            .any(|root| path_within(path, root))
     }
 
     /// Returns whether a path is denied for the file tools.

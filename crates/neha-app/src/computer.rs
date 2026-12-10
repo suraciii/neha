@@ -691,8 +691,9 @@ fn fence(hidden: &[PathBuf]) -> Result<()> {
 
 /// Refuses a machine whose commands bubblewrap cannot fence.
 #[cfg(not(any(windows, target_os = "macos")))]
-fn fence(_hidden: &[PathBuf]) -> Result<()> {
-    LocalRuntime::probe_sandbox().context("this machine cannot fence Bot commands")?;
+fn fence(hidden: &[PathBuf]) -> Result<()> {
+    LocalRuntime::probe_sandbox_with_hidden(hidden)
+        .context("this machine cannot fence Bot commands")?;
 
     Ok(())
 }

@@ -459,7 +459,7 @@ impl LocalRuntime {
                 &self.root,
                 self.cwd.as_deref(),
                 self.cli_dir.as_deref(),
-                &self.hidden,
+                &self.system_hidden,
             )
             .map_err(ActionResult::failed)?;
             mount_script(&mut arguments, script);
@@ -555,10 +555,13 @@ impl LocalRuntime {
                     #[cfg(not(unix))]
                     let source = self.root.as_os_str().to_owned();
                     #[cfg(unix)]
-                    let (write_roots, grant_fds): (
+                    let (write_roots, read_roots, grant_fds): (
+                        Vec<(OsString, PathBuf)>,
                         Vec<(OsString, PathBuf)>,
                         Vec<libc::c_int>,
                     ) = {
+                        use std::os::fd::AsRawFd as _;
+
                         // A write root the scan refuses is not mounted writable
                         // for the shell: a hard link or symlink in it could
                         // otherwise change a file outside the root. The accepted
@@ -572,32 +575,50 @@ impl LocalRuntime {
                             .collect();
                         mounted.sort_by(|(left, _), (right, _)| left.cmp(right));
                         mounted.dedup_by(|inner, outer| inner.0.starts_with(&outer.0));
-                        mounted
-                            .into_iter()
-                            .map(|(root, file)| {
-                                use std::os::fd::AsRawFd as _;
-                                (
-                                    (
-                                        OsString::from(format!(
-                                            "/proc/self/fd/{}",
-                                            file.as_raw_fd()
-                                        )),
-                                        root.clone(),
-                                    ),
-                                    file.as_raw_fd(),
-                                )
-                            })
-                            .unzip()
+                        let mut write_roots = Vec::new();
+                        let mut read_roots = Vec::new();
+                        let mut grant_fds = Vec::new();
+                        for (root, file) in mounted {
+                            let fd = file.as_raw_fd();
+                            grant_fds.push(fd);
+                            write_roots.push((
+                                OsString::from(format!("/proc/self/fd/{fd}")),
+                                root.clone(),
+                            ));
+                        }
+                        // A read-only grant is mounted read-only: the shell can
+                        // list and read the folder, and cannot change it.
+                        for (root, file) in &self.read_roots {
+                            let fd = file.as_raw_fd();
+                            grant_fds.push(fd);
+                            read_roots.push((
+                                OsString::from(format!("/proc/self/fd/{fd}")),
+                                root.clone(),
+                            ));
+                        }
+                        (write_roots, read_roots, grant_fds)
                     };
                     #[cfg(not(unix))]
-                    let (write_roots, grant_fds): (
+                    let (write_roots, read_roots, grant_fds): (
+                        Vec<(OsString, PathBuf)>,
                         Vec<(OsString, PathBuf)>,
                         Vec<i32>,
-                    ) = (Vec::new(), Vec::new());
+                    ) = (Vec::new(), Vec::new(), Vec::new());
                     #[cfg(windows)]
-                    let _ = &grant_fds;
-                    let mut arguments =
-                        sandbox_args(&source, &self.root, self.base(), &self.hidden, &write_roots);
+                    let _ = (&grant_fds, &read_roots);
+                    let mut arguments = sandbox_args(&GrantedSandbox {
+                        source: &source,
+                        folder: &self.root,
+                        cwd: self.base(),
+                        system_hidden: &self.system_hidden,
+                        denied: &self.denied,
+                        protected: self.isolation.protected(),
+                        toolchain: self.isolation.toolchain(),
+                        write_roots: &write_roots,
+                        read_roots: &read_roots,
+                        cli_dir: self.cli_dir.as_deref(),
+                    })
+                    .map_err(ActionResult::failed)?;
                     mount_script(&mut arguments, script);
                     let mut process = Command::new(bwrap);
                     process.args(arguments);
@@ -921,7 +942,7 @@ impl LocalRuntime {
         let temporary = _temporary.path().to_path_buf();
         process.env("TMP", &temporary).env("TEMP", &temporary);
         let root = self.root.clone();
-        let hidden = self.hidden.clone();
+        let system_hidden = self.system_hidden.clone();
         let mut extra = Vec::new();
         for (path, file) in &self.write_roots {
             if self
@@ -959,7 +980,7 @@ impl LocalRuntime {
         // Tuple fields drop in order, including when the future is cancelled
         // during initialization: restore the descriptor before releasing the lease.
         let fenced = match tokio::task::spawn_blocking(move || {
-            super::windows_sandbox::WindowsSandbox::new(&root, &temporary, extra, &hidden)
+            super::windows_sandbox::WindowsSandbox::new(&root, &temporary, extra, &system_hidden)
                 .map(|sandbox| (sandbox, lease))
         })
         .await
@@ -1034,14 +1055,20 @@ fn check_bwrap_version(bwrap: &Path) -> Result<(), String> {
 #[cfg(not(any(windows, target_os = "macos")))]
 pub(super) fn probe_bwrap(bwrap: &Path, folder: &Path, hidden: &[PathBuf]) -> Result<(), String> {
     check_bwrap_version(bwrap)?;
+    let arguments = sandbox_args(&GrantedSandbox {
+        source: folder.as_os_str(),
+        folder,
+        cwd: folder,
+        system_hidden: hidden,
+        denied: &[],
+        protected: &[],
+        toolchain: &[],
+        write_roots: &[],
+        read_roots: &[],
+        cli_dir: None,
+    })?;
     let output = std::process::Command::new(bwrap)
-        .args(sandbox_args(
-            folder.as_os_str(),
-            folder,
-            folder,
-            hidden,
-            &[],
-        ))
+        .args(arguments)
         .arg("/bin/sh")
         .arg("-c")
         .arg("true")
@@ -1097,75 +1124,154 @@ pub fn probe_hosted(bwrap: &Path, workspace: &Path) -> Result<(), RuntimeError> 
     )))
 }
 
-/// The bubblewrap arguments that fence one real shell.
+/// The host directories a granted shell's sandbox mounts read-only.
 ///
-/// The machine is read-only, `/dev` is a minimal device set of the sandbox's
-/// own (with its own `/dev/shm`), `/tmp` is fresh, the PID namespace is
-/// private, the sandbox dies with its daemon, and the Bot's folder is a
-/// writable root. Each hidden root gets a fresh empty tmpfs, so the Computer's
-/// own directory and its credential are absent from the sandbox. The network is
-/// not unshared: a real Computer uses its machine's network as before.
+/// These are the roots a granted machine's file tools already read, so a shell
+/// and a file tool see the same system. `/run` is never mounted: it carries the
+/// session bus, the Docker socket, and the user's runtime sockets.
+const SYSTEM_READ_ROOTS: [&str; 8] = [
+    "/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc", "/opt", "/nix",
+];
+
+/// The pieces a granted shell's minimal root file system mounts.
+pub(super) struct GrantedSandbox<'a> {
+    /// The runtime's opened Bot folder, bound read-write at `folder`.
+    pub source: &'a OsStr,
+    /// The Bot's own folder, writable.
+    pub folder: &'a Path,
+    /// The run's working directory, which must exist in the sandbox.
+    pub cwd: &'a Path,
+    /// The Computer's own configuration roots.
+    pub system_hidden: &'a [PathBuf],
+    /// Credential files the daemon keeps out of the sandbox.
+    pub denied: &'a [PathBuf],
+    /// User-sensitive stores the machine refuses even inside a grant.
+    pub protected: &'a [PathBuf],
+    /// Pure toolchain roots, mounted read-only.
+    pub toolchain: &'a [PathBuf],
+    /// Owner grants and the run's directory, bound read-write by descriptor.
+    pub write_roots: &'a [(OsString, PathBuf)],
+    /// Read-only grants, bound read-only by descriptor.
+    pub read_roots: &'a [(OsString, PathBuf)],
+    /// The directory holding this build's CLI, mounted read-only.
+    pub cli_dir: Option<&'a Path>,
+}
+
+/// Builds bubblewrap arguments from string literals.
+fn os_arguments<const N: usize>(arguments: [&'static str; N]) -> Vec<OsString> {
+    arguments.into_iter().map(OsString::from).collect()
+}
+
+/// The bubblewrap arguments that fence one granted shell.
 ///
-/// `write_roots` are the owner's grants and the run's own directory; each is
-/// bound read-write after the machine. The writable mount's source is `source`
-/// — the runtime's opened folder by descriptor — while its target, and the
-/// working directory, stay the folder's path.
-pub(super) fn sandbox_args(
-    source: &OsStr,
-    folder: &Path,
-    cwd: &Path,
-    hidden: &[PathBuf],
-    write_roots: &[(OsString, PathBuf)],
-) -> Vec<OsString> {
-    let folder = folder.as_os_str();
-    let mut arguments: Vec<OsString> = ["--ro-bind", "/", "/"]
-        .into_iter()
-        .map(OsString::from)
-        .collect();
-    // Hidden roots are mounted before /tmp's: a root inside /tmp must be
-    // mounted while the host's /tmp is still what the sandbox sees. A
-    // directory root is replaced by an empty tmpfs; a single hidden file (a
-    // credential file) is replaced by `/dev/null`, so reading it yields
-    // nothing and writing it still reaches nothing on the machine.
-    for root in hidden {
-        if hidden_is_file(root) {
-            arguments.push(OsString::from("--ro-bind"));
-            arguments.push(OsString::from("/dev/null"));
-            arguments.push(root.as_os_str().to_owned());
-        } else {
-            arguments.push(OsString::from("--tmpfs"));
-            arguments.push(root.as_os_str().to_owned());
+/// The sandbox starts from an empty root rather than the machine: only the
+/// host's system directories are mounted, read-only, and only what the action
+/// needs is added — the Bot's folder, the owner's grants, the run's directory,
+/// and the pure toolchain roots. The machine's home, its runtime sockets, and
+/// its `/run` never enter the sandbox, so a command cannot read `~/.ssh`, talk
+/// to the session bus or the Docker socket, or see another Workspace. The
+/// sandbox's `/dev` is its own, `/tmp` is fresh, the PID namespace is private,
+/// and the sandbox dies with its daemon.
+///
+/// The hidden roots are replaced after the writable mounts — an empty tmpfs
+/// for a directory, `/dev/null` for a single credential file — so a protected
+/// path inside a grant stays covered. The resolver configuration is the one
+/// host file bound by itself, and `/run` is never mounted. The network is not
+/// unshared: a real Computer uses its machine's network as before.
+///
+/// # Errors
+///
+/// Returns a sentence when the resolver layout cannot be shown to the sandbox,
+/// which refuses the shell instead of running it half-fenced.
+pub(super) fn sandbox_args(policy: &GrantedSandbox<'_>) -> Result<Vec<OsString>, String> {
+    let mut arguments: Vec<OsString> = Vec::new();
+    let mut system_mounts = Vec::new();
+    for directory in SYSTEM_READ_ROOTS {
+        let path = Path::new(directory);
+        if !path.is_dir() {
+            continue;
         }
+        arguments.extend(os_arguments(["--ro-bind", directory, directory]));
+        system_mounts.push(path.to_path_buf());
     }
+    // A resolver configuration that names a file outside those mounts — the
+    // systemd-resolved, NetworkManager, or NixOS layout — is bound as that one
+    // file. The whole `/run` is never mounted.
     arguments.extend(
-        [
-            "--dev",
-            "/dev",
-            "--proc",
-            "/proc",
-            "--tmpfs",
-            "/tmp",
-            "--tmpfs",
-            "/dev/shm",
-            "--unshare-pid",
-            "--die-with-parent",
-        ]
-        .into_iter()
-        .map(OsString::from),
+        resolver_mount_args(policy.system_hidden, &system_mounts)
+            .map_err(|error| format!("the sandbox cannot see the host's resolver: {error}"))?,
     );
+    // The CLI and the toolchain are mounted by their host paths, before the
+    // fresh `/tmp` replaces the host's: a host under `/tmp` (a test, or a
+    // development build) would otherwise bind from a path the sandbox has
+    // already replaced.
+    if let Some(cli_dir) = policy.cli_dir
+        && cli_dir.is_dir()
+    {
+        arguments.push(OsString::from("--ro-bind"));
+        arguments.push(cli_dir.as_os_str().to_owned());
+        arguments.push(cli_dir.as_os_str().to_owned());
+    }
+    for root in policy.toolchain {
+        if !root.is_dir() {
+            continue;
+        }
+        arguments.push(OsString::from("--ro-bind"));
+        arguments.push(root.as_os_str().to_owned());
+        arguments.push(root.as_os_str().to_owned());
+    }
+    arguments.extend(os_arguments([
+        "--dev",
+        "/dev",
+        "--proc",
+        "/proc",
+        "--tmpfs",
+        "/tmp",
+        "--tmpfs",
+        "/dev/shm",
+        "--unshare-pid",
+        "--die-with-parent",
+    ]));
+    for (source, target) in policy.read_roots {
+        arguments.push(OsString::from("--ro-bind"));
+        arguments.push(source.clone());
+        arguments.push(target.as_os_str().to_owned());
+    }
     arguments.push(OsString::from("--bind"));
-    arguments.push(source.to_owned());
-    arguments.push(folder.to_owned());
-    for (source, target) in write_roots {
+    arguments.push(policy.source.to_owned());
+    arguments.push(policy.folder.as_os_str().to_owned());
+    for (source, target) in policy.write_roots {
         arguments.push(OsString::from("--bind"));
         arguments.push(source.clone());
         arguments.push(target.as_os_str().to_owned());
     }
+    // The overlays go last, after every grant: a protected path inside a
+    // granted folder is still covered.
+    let mut overlays: Vec<&Path> = Vec::new();
+    for root in policy
+        .system_hidden
+        .iter()
+        .chain(policy.denied)
+        .chain(policy.protected)
+    {
+        if !overlays.contains(&root.as_path()) {
+            overlays.push(root.as_path());
+        }
+    }
+    for root in overlays {
+        if hidden_is_file(root) {
+            arguments.push(OsString::from("--ro-bind"));
+            arguments.push(OsString::from("/dev/null"));
+        } else {
+            arguments.push(OsString::from("--tmpfs"));
+        }
+        arguments.push(root.as_os_str().to_owned());
+    }
     arguments.push(OsString::from("--chdir"));
-    arguments.push(cwd.as_os_str().to_owned());
+    arguments.push(policy.cwd.as_os_str().to_owned());
     arguments.push(OsString::from("--"));
 
-    arguments
+    Ok(arguments)
 }
 
 /// Refuses a Hosted layout whose read-only mounts would expose a protected

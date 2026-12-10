@@ -162,7 +162,7 @@ pub(super) fn shell(
         home: isolation.home(),
         writable,
         readable,
-        system_hidden: &runtime.hidden,
+        system_hidden: &runtime.system_hidden,
         protected: isolation.protected(),
     };
     let (mut process, fence) = Fence::command(&policy)?;
