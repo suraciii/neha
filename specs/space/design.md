@@ -598,6 +598,10 @@ Contract that advances an expanded dimension MUST refuse while an active N-1 Spa
 
 After the gate passes, contract MUST revoke the runtime role's direct `UPDATE` and `DELETE` on `events`, leaving the guard as the only event-deletion path.
 
+An N-1 binary shares schema 39, so expand, startup, and a repeated expand MUST NOT treat the physical version or the guard's existence as proof that the event ACL was finalized. Finalization MUST be recorded by a durable marker that only a fresh baseline or contract sets.
+
+Contract MUST refuse when `NEHA_PG_RUNTIME_ROLE` is missing rather than advance a rollout that still lets the runtime role mutate `events`.
+
 After the checks pass, contract MUST drop the 7 retired Space-local identity tables (`tokens`, `sessions`, `device_logins`, `invitations`, `invitation_notices`, `authenticators`, `passkeys`) and any lingering transitional `space_snapshots` table, then advance each expanded dimension and minimum reader version to its target. If both dimensions are already at their targets, contract MUST drop any remaining retired tables and succeed idempotently.
 
 A real N-1 binary started after contract MUST be refused as too new. Expand and contract MUST remain separate transactions. Schema 39 expand MUST NOT remove an old column or table.

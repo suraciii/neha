@@ -343,7 +343,9 @@ tables and any lingering `space_snapshots` table, and advances `neha_schema` to
 39/39, `host_schema` to 12/12, and every Space's `meta.min_reader_version` to
 39. It also revokes the runtime role's direct `UPDATE` and `DELETE` on `events`;
 from then on the guard is the only event-deletion path. Both Jobs need
-`NEHA_PG_RUNTIME_ROLE` set to the runtime role whose grants they adjust.
+`NEHA_PG_RUNTIME_ROLE` set to the runtime role whose grants they adjust; the
+contract Job refuses to run without it instead of reporting a finalized rollout
+whose runtime role can still mutate `events`.
 
 An N Pod also refuses an unexpanded Host schema 11 database and a Host schema
 10 database without its schema 11 objects. After expand, the Host 11/min11 or

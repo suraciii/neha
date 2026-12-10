@@ -377,6 +377,7 @@ static FRESH_BASELINE_SQL: LazyLock<String> = LazyLock::new(|| {
         "CREATE INDEX IF NOT EXISTS cluster_nodes_app_version ON cluster_nodes(app_version)",
         "ALTER TABLE neha_schema ADD COLUMN IF NOT EXISTS min_reader_version BIGINT",
         "ALTER TABLE host_schema ADD COLUMN IF NOT EXISTS min_reader_version BIGINT",
+        "ALTER TABLE neha_schema ADD COLUMN IF NOT EXISTS event_guard_finalized BOOLEAN NOT NULL DEFAULT false",
     ] {
         push(statement);
     }
@@ -702,7 +703,7 @@ pub(super) async fn initialize_connection(
         grant_runtime_role(&mut transaction).await?;
         // A fresh baseline has no N-1 Pod to keep compatible; make its event
         // log append-only immediately.
-        finalize_event_delete_guard(&mut transaction).await?;
+        finalize_event_delete_guard(&mut transaction, false).await?;
         transaction.commit().await?;
         return Ok(());
     }
@@ -768,12 +769,9 @@ pub(super) async fn initialize_connection(
                 ensure_migrate_reader(&mut transaction).await?;
                 enable_space_security(&mut transaction).await?;
                 grant_runtime_role(&mut transaction).await?;
-                if space == SCHEMA_VERSION {
-                    // The Space dimension is already contracted; only the Host
-                    // dimension is still expanded, so keep event deletion
-                    // restricted while restoring the Host grants.
-                    finalize_event_delete_guard(&mut transaction).await?;
-                }
+                // A shared schema 39 is not proof that contract finalized the
+                // event ACL; only the durable marker is.
+                preserve_finalized_event_delete_guard(&mut transaction).await?;
                 transaction.commit().await?;
                 return Ok(());
             }
@@ -809,7 +807,7 @@ async fn initialize_convergence(connection: &mut PgConnection) -> Result<(), Sch
     ensure_migrate_reader(connection).await?;
     enable_space_security(connection).await?;
     grant_runtime_role(connection).await?;
-    finalize_event_delete_guard(connection).await?;
+    preserve_finalized_event_delete_guard(connection).await?;
     Ok(())
 }
 
@@ -1135,6 +1133,7 @@ pub(super) async fn ensure_cluster_schema(
          CREATE TABLE IF NOT EXISTS space_worker_cleanups (space_id UUID PRIMARY KEY, epoch BIGINT NOT NULL, keep_data BOOLEAN NOT NULL, created_at BIGINT NOT NULL);\n\
          ALTER TABLE neha_schema ADD COLUMN IF NOT EXISTS min_reader_version BIGINT;\n\
          UPDATE neha_schema SET min_reader_version = version WHERE min_reader_version IS NULL;\n\
+         ALTER TABLE neha_schema ADD COLUMN IF NOT EXISTS event_guard_finalized BOOLEAN NOT NULL DEFAULT false;\n\
          ALTER TABLE host_schema ADD COLUMN IF NOT EXISTS min_reader_version BIGINT;\n\
          UPDATE host_schema SET min_reader_version = version WHERE min_reader_version IS NULL;\n\
          CREATE TABLE IF NOT EXISTS auth_state (kind TEXT NOT NULL, key TEXT NOT NULL, value BYTEA NOT NULL, expires_at BIGINT NOT NULL, PRIMARY KEY(kind, key));\n\
@@ -1215,7 +1214,7 @@ pub(super) fn quote_pg_identifier(identifier: &str) -> String {
 }
 
 /// The runtime role named by `NEHA_PG_RUNTIME_ROLE`, when one is configured.
-fn configured_runtime_role() -> Result<Option<String>, SchemaError> {
+pub(super) fn configured_runtime_role() -> Result<Option<String>, SchemaError> {
     let Some(role) = std::env::var("NEHA_PG_RUNTIME_ROLE").ok() else {
         return Ok(None);
     };
@@ -1248,14 +1247,59 @@ pub(super) async fn grant_runtime_role(connection: &mut PgConnection) -> Result<
     Ok(())
 }
 
-/// Revokes the runtime role's direct event mutation privileges at contract.
+/// Whether the event ACL finalization ran for this record.
+///
+/// Schema version 39 predates the guard, so an old 39 binary and this build
+/// share it: the physical version cannot mean finalized. This durable marker is
+/// set only by the fresh-baseline finalize and by contract.
+async fn ensure_event_guard_marker_column(
+    connection: &mut PgConnection,
+) -> Result<(), SchemaError> {
+    if !column_exists(connection, "neha_schema", "event_guard_finalized").await? {
+        sqlx::query(
+            "ALTER TABLE neha_schema \
+             ADD COLUMN IF NOT EXISTS event_guard_finalized BOOLEAN NOT NULL DEFAULT false",
+        )
+        .execute(&mut *connection)
+        .await?;
+    }
+    Ok(())
+}
+
+pub(super) async fn event_guard_finalized(
+    connection: &mut PgConnection,
+) -> Result<bool, SchemaError> {
+    ensure_event_guard_marker_column(connection).await?;
+    let finalized: Option<bool> =
+        sqlx::query_scalar("SELECT event_guard_finalized FROM neha_schema")
+            .fetch_optional(&mut *connection)
+            .await?;
+    Ok(finalized.unwrap_or(false))
+}
+
+async fn mark_event_guard_finalized(connection: &mut PgConnection) -> Result<(), SchemaError> {
+    ensure_event_guard_marker_column(connection).await?;
+    sqlx::query("UPDATE neha_schema SET event_guard_finalized = true")
+        .execute(&mut *connection)
+        .await?;
+    Ok(())
+}
+
+/// Revokes the runtime role's direct event mutation privileges and records the
+/// finalization.
 ///
 /// `events` becomes append-only only after every N-1 Pod has exited. Expand
 /// keeps the previous binary's `UPDATE`/`DELETE` grant so that binary can still
 /// purge an expired Space by direct `DELETE`; contract tightens the grant after
 /// the rollout gate passes.
+///
+/// `require_runtime_role` is set by explicit contract: a missing role cannot
+/// remove the runtime grants and must refuse rather than report a finalized
+/// rollout. A fresh baseline has no prior runtime grant, so it may finalize
+/// without one.
 pub(super) async fn finalize_event_delete_guard(
     connection: &mut PgConnection,
+    require_runtime_role: bool,
 ) -> Result<(), SchemaError> {
     let current_schema: String = sqlx::query_scalar("SELECT current_schema()")
         .fetch_one(&mut *connection)
@@ -1268,9 +1312,49 @@ pub(super) async fn finalize_event_delete_guard(
     )))
     .execute(&mut *connection)
     .await?;
-    let Some(role) = configured_runtime_role()? else {
+    let role = configured_runtime_role()?;
+    if require_runtime_role && role.is_none() {
+        return Err(SchemaError::Database(sqlx::Error::Configuration(
+            "finalizing the event-delete guard requires NEHA_PG_RUNTIME_ROLE; the runtime role's direct UPDATE/DELETE on events cannot be revoked without it"
+                .into(),
+        )));
+    }
+    if let Some(role) = role {
+        revoke_runtime_event_mutation(connection, &current_schema, &role).await?;
+    }
+    mark_event_guard_finalized(connection).await?;
+    Ok(())
+}
+
+/// Re-applies the finalized ACL after a code path restores broad runtime
+/// grants. Nothing changes until the durable marker says finalization ran, so a
+/// shared schema 39 remains compatible with an N-1 binary.
+pub(super) async fn preserve_finalized_event_delete_guard(
+    connection: &mut PgConnection,
+) -> Result<(), SchemaError> {
+    if !event_guard_finalized(connection).await? {
         return Ok(());
-    };
+    }
+    let current_schema: String = sqlx::query_scalar("SELECT current_schema()")
+        .fetch_one(&mut *connection)
+        .await?;
+    let current_schema = quote_pg_identifier(&current_schema);
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "REVOKE UPDATE, DELETE ON {current_schema}.events FROM PUBLIC;"
+    )))
+    .execute(&mut *connection)
+    .await?;
+    if let Some(role) = configured_runtime_role()? {
+        revoke_runtime_event_mutation(connection, &current_schema, &role).await?;
+    }
+    Ok(())
+}
+
+async fn revoke_runtime_event_mutation(
+    connection: &mut PgConnection,
+    current_schema: &str,
+    role: &str,
+) -> Result<(), SchemaError> {
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         "REVOKE UPDATE, DELETE ON {current_schema}.events FROM {role};\n\
          GRANT EXECUTE ON FUNCTION {current_schema}.neha_purge_space_events(UUID) TO {role};\n"

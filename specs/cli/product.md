@@ -757,6 +757,10 @@ Contract that advances an expanded dimension MUST refuse while an active N-1 Spa
 
 Once its N-1 Pod gate passes, contract MUST revoke the runtime role's direct `UPDATE` and `DELETE` on `events`, leaving the guard as the only event-deletion path. `migrate-db --resume` clears a target Space's events through that guard under its explicit migration-resume scope.
 
+Contract MUST refuse when `NEHA_PG_RUNTIME_ROLE` is missing: it cannot revoke that role's direct event privileges and MUST NOT report a finalized rollout.
+
+Because an N-1 binary shares schema 39, expand, startup, and a repeated expand MUST NOT infer finalization from the physical version or the guard alone. Finalization MUST be recorded durably and set only by a fresh baseline or contract.
+
 After the checks pass, contract MUST drop the 7 retired Space-local identity tables (`tokens`, `sessions`, `device_logins`, `invitations`, `invitation_notices`, `authenticators`, `passkeys`) and any lingering transitional `space_snapshots` table, then advance each expanded dimension and minimum reader version to its target. It MUST align each Space's `meta.min_reader_version`. When already at target versions, contract MUST drop any remaining retired tables and succeed idempotently.
 
 `neha migrate-db --data <root> [--dry-run] [--resume]` migrates a stopped SQLite Deployment with `host/` and `spaces/<space_id>/` to PostgreSQL. It MUST refuse an old flat single-Space home and MUST NOT adopt that layout.
