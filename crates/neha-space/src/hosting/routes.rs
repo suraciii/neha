@@ -837,7 +837,6 @@ pub struct DeploymentConfig {
     pub initialized: bool,
     pub ux_mode: String,
     pub address_mode: String,
-    /// `local` or `hosted`; absent on an older Control Plane.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub mode: Option<String>,
