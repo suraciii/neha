@@ -15,6 +15,10 @@ use crate::store::{
 };
 
 mod plan;
+#[cfg(test)]
+pub(crate) use plan::{
+    ApprovalRoutingMeta, QuestionRoutingMeta, RunRoutingMeta, VaultRequestRoutingMeta,
+};
 #[allow(unused_imports)]
 pub(crate) use plan::{CommitPlan, CommitPlanError, CommitRoutingMeta};
 

@@ -7,6 +7,7 @@
 //! cursor a reader resumes from.
 
 mod approvals;
+mod audience;
 pub mod auth_state;
 pub mod authenticator;
 pub mod billing;

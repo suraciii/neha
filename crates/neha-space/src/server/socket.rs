@@ -24,11 +24,13 @@ use super::{AcceptedSocket, Authed, SpaceServer};
 
 mod subscription;
 
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) use crate::audience::Visibility;
+#[cfg(test)]
+pub(crate) use crate::audience::project_event;
 use subscription::{HEARTBEAT, SubscriptionRequest, send_heartbeat, spawn_forwarder};
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) use subscription::{StreamError, Visibility, catch_up};
-#[cfg(test)]
-pub(crate) use subscription::{event_for_account, project_event, visible_to};
+pub(crate) use subscription::{StreamError, catch_up};
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use subscription::{pause_live_for_test, pause_recovery_for_test};
 
