@@ -342,4 +342,55 @@ describe("BotModelPicker", () => {
     expect(row.querySelector("input")?.disabled).toBe(true);
     expect(row.textContent).toContain("Private Bots only");
   });
+
+  it("steps from search into the first and last available radio", async () => {
+    renderPicker({ model: "claude" });
+    const surface = open();
+    const search = surface.querySelector<HTMLInputElement>('input[type="search"]');
+    if (!search) throw new Error("no search field");
+    await waitFor(() => expect(document.activeElement).toBe(search));
+
+    fireEvent.keyDown(search, { key: "ArrowDown" });
+    const radios = [...surface.querySelectorAll<HTMLInputElement>('input[type="radio"]')];
+    const available = radios.filter((radio) => !radio.disabled);
+    expect(document.activeElement).toBe(available[0]);
+
+    search.focus();
+    fireEvent.keyDown(search, { key: "ArrowUp" });
+    expect(document.activeElement).toBe(available.at(-1));
+  });
+
+  it("says the Bot's Model is disabled in the capsule and the chooser", () => {
+    const [first] = models;
+    if (!first) throw new Error("no Model fixture");
+    const paused = { ...first, overrides: { enabled: false } };
+    renderPicker({ variant: "pill", model: "claude", models: [paused, ...models.slice(1)] });
+    expect(trigger().textContent).toContain("disabled");
+    const surface = open();
+    expect(surface.querySelector(".bot-model__warn")?.textContent).toContain(
+      "This Model is disabled",
+    );
+  });
+
+  it("says the Bot's Provider is paused in the capsule and the chooser", () => {
+    const off = providers.map((provider) =>
+      provider.id === "p1" ? { ...provider, enabled: false } : provider,
+    );
+    renderPicker({ variant: "pill", model: "claude", providers: off });
+    expect(trigger().textContent).toContain("Paused");
+    const surface = open();
+    expect(surface.querySelector(".bot-model__warn")?.textContent).toContain("Provider is paused");
+  });
+
+  it("counts no scope header for a scope whose only Model is paused", () => {
+    const personal = model("personal-off", "personal-off", "p2", {
+      scope: "personal",
+      enabled: false,
+    });
+    const [first] = models;
+    if (!first) throw new Error("no Model fixture");
+    renderPicker({ models: [first, personal] });
+    const surface = open();
+    expect(surface.querySelector(".bot-model__scope")).toBeNull();
+  });
 });

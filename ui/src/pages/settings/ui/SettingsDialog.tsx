@@ -63,6 +63,7 @@ const SECTION_ICON: Record<SettingsSection, IconName> = {
   preferences: "contrast",
   usage: "chart",
   models: "cpu",
+  "personal-models": "key",
   "space-usage": "chart",
   computers: "monitor",
   "space-computers": "monitor",
@@ -132,6 +133,8 @@ export interface SettingsDialogState {
   allowPersonalProviders?: boolean;
   /** From SettingsState.defaultThinking. */
   defaultThinking?: ThinkingLevel | null;
+  /** From SettingsState.lastProviderDefault. */
+  lastProviderDefault?: string | null;
   /** Usage and quota slices. */
   usagePeriod?: UsagePeriod;
   myUsage?: UsageSummaryResult | null;
@@ -395,6 +398,9 @@ export default function SettingsDialog(props: SettingsDialogProps) {
   const allowPersonal = () => props.state.allowPersonalProviders ?? true;
 
   const reads = (section: SettingsSection) => {
+    // The legacy Personal Models entry is the same workbench, opened on its
+    // Personal scope.
+    if (section === "personal-models") return true;
     if (!SETTINGS_GROUPS.some(({ sections }) => sections.includes(section))) return false;
     if ((section === "space-computers" || section === "invitations") && !administers()) {
       return false;
@@ -431,9 +437,16 @@ export default function SettingsDialog(props: SettingsDialogProps) {
     () => disarmSettingsConfirmations(sections),
   );
   // The section the list marks as the one open. A narrow viewport starts on the
-  // list, where no section is open yet.
+  // list, where no section is open yet. The legacy Personal Models anchor is
+  // the Models row, opened on its Personal scope.
   const active = (): SettingsSection | null =>
-    props.section === null ? (props.mobile ? null : "preferences") : shown();
+    props.section === null
+      ? props.mobile
+        ? null
+        : "preferences"
+      : shown() === "personal-models"
+        ? "models"
+        : shown();
 
   // The note above the panes belongs to the section that wrote it. Changing
   // sections drops it, so a save from one section never reads as another's.
@@ -463,7 +476,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
   }
 
   function backToSections() {
-    const section = shown();
+    const section = active();
     disarmSettingsConfirmations(sections);
     props.onSection(null);
     queueMicrotask(() =>
@@ -498,7 +511,9 @@ export default function SettingsDialog(props: SettingsDialogProps) {
             </button>
           </Show>
           <h2 class="dialog__title" id="settings-title">
-            {props.mobile && props.section !== null ? titleOf(shown()) : t("settings.title")}
+            {props.mobile && props.section !== null
+              ? titleOf(active() ?? shown())
+              : t("settings.title")}
           </h2>
           <button
             class="dialog__close"
@@ -604,10 +619,13 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                   }}
                 />
 
-                <Show when={shown() === "models"}>
+                <Show when={shown() === "models" || shown() === "personal-models"}>
                   <ModelWorkbench
                     allowPersonalProviders={allowPersonal()}
                     memberCount={memberCount()}
+                    initialScope={shown() === "personal-models" ? "personal" : undefined}
+                    lastProviderDefault={props.state.lastProviderDefault}
+                    failure={props.state.error}
                     model={{
                       state: sections.models,
                       providers: props.state.providers,

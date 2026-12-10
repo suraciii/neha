@@ -8,7 +8,7 @@ import type {
   ProviderProtocol,
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import { providerDisplayName, providerEnabled } from "@/shared/lib/modelPresentation";
+import { modelEnabled, providerDisplayName, providerEnabled } from "@/shared/lib/modelPresentation";
 import ActionMenu from "@/shared/ui/ActionMenu";
 import Icon from "@/shared/ui/Icon";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
@@ -47,6 +47,13 @@ export default function ProviderCard(props: {
   onSet: (model: string, overrides: ModelOverrides) => Promise<boolean>;
   onReset: (model: string, fields: ModelOverrideField[]) => Promise<boolean>;
   onDefault?: (model: string) => Promise<boolean>;
+  // How many of the Provider's Models are enabled, before the reader's filter.
+  enabledCount?: number;
+  // Whether this Provider holds the Space's default Model, which cannot be
+  // paused out from under the Space.
+  holdsDefault?: boolean;
+  // Whether the caller is showing only enabled Models.
+  onlyEnabled?: boolean;
   // The surface that lists the cards owns which one is open: a Provider write
   // replaces the record object, and the card must keep the state the reader
   // left it in rather than collapsing under them.
@@ -61,6 +68,7 @@ export default function ProviderCard(props: {
   const [query, setQuery] = createSignal("");
   const [replacing, setReplacing] = createSignal(false);
   const [replacement, setReplacement] = createSignal("");
+  const [showReplacement, setShowReplacement] = createSignal(false);
   const [renaming, setRenaming] = createSignal(false);
   const [rename, setRename] = createSignal("");
   // A key draft belongs to the permission that opened it. When the Space stops
@@ -79,6 +87,8 @@ export default function ProviderCard(props: {
   const name = () => providerDisplayName(props.provider, props.vendors);
   const enabled = () => providerEnabled(props.provider);
   const total = () => props.total ?? props.models.length;
+  const enabledCount = () =>
+    props.enabledCount ?? props.models.filter((model) => modelEnabled(model)).length;
   const models = () => props.models;
   const shown = () => {
     const needle = query().trim().toLowerCase();
@@ -92,7 +102,9 @@ export default function ProviderCard(props: {
 
   async function renameProvider() {
     const next = rename().trim();
-    if (props.busy || next === "") return;
+    if (props.busy) return;
+    // An empty name clears the custom one and returns the catalog or endpoint
+    // name the reader already knows.
     if (await props.onEdit(props.provider.id, { name: next })) {
       setRenaming(false);
       setRename("");
@@ -104,6 +116,7 @@ export default function ProviderCard(props: {
     if (await props.onReplaceKey(props.provider.id, replacement().trim())) {
       setReplacing(false);
       setReplacement("");
+      setShowReplacement(false);
     }
   }
 
@@ -120,7 +133,14 @@ export default function ProviderCard(props: {
           <p class="provider-card__meta">
             <ProviderStatus enabled={enabled()} />
             <span aria-hidden="true">·</span>
-            <span>{t("settings.models.providerModels", { count: total() })}</span>
+            <span>
+              {enabledCount() === total()
+                ? t("settings.models.providerModels", { count: total() })
+                : t("settings.models.providerEnabledCount", {
+                    enabled: enabledCount(),
+                    total: total(),
+                  })}
+            </span>
           </p>
         </div>
         <div class="provider-card__actions">
@@ -166,6 +186,9 @@ export default function ProviderCard(props: {
                               onSelect: () => {
                                 props.onToggle(true);
                                 setRename(props.provider.name ?? "");
+                                setReplacing(false);
+                                setReplacement("");
+                                setShowReplacement(false);
                                 setRenaming(true);
                               },
                             },
@@ -175,15 +198,21 @@ export default function ProviderCard(props: {
                               disabled: props.busy,
                               onSelect: () => {
                                 props.onToggle(true);
+                                setRenaming(false);
+                                setRename("");
+                                setShowReplacement(false);
                                 setReplacing(true);
                               },
                             },
                             {
-                              label: enabled()
-                                ? t("settings.providers.pause")
-                                : t("settings.providers.enable"),
+                              label:
+                                enabled() && props.holdsDefault
+                                  ? t("settings.providers.pause.default")
+                                  : enabled()
+                                    ? t("settings.providers.pause")
+                                    : t("settings.providers.enable"),
                               icon: enabled() ? ("pause" as const) : ("play" as const),
-                              disabled: props.busy,
+                              disabled: props.busy || (enabled() && props.holdsDefault === true),
                               onSelect: () =>
                                 void props.onEdit(props.provider.id, { enabled: !enabled() }),
                             },
@@ -248,13 +277,12 @@ export default function ProviderCard(props: {
               >
                 {t("common.cancel")}
               </button>
-              <button
-                class="btn btn--primary"
-                type="submit"
-                disabled={props.busy || rename().trim() === ""}
-              >
+              <button class="btn btn--primary" type="submit" disabled={props.busy}>
                 {props.busy ? t("common.working") : t("common.save")}
               </button>
+              <span class="field__hint provider-replace__hint">
+                {t("settings.providers.rename.clearHint")}
+              </span>
             </form>
           </Show>
 
@@ -269,18 +297,29 @@ export default function ProviderCard(props: {
               <input
                 class="input"
                 name="replace_api_key"
-                type="password"
+                type={showReplacement() ? "text" : "password"}
                 autocomplete="off"
                 aria-label={t("settings.providers.replace.label")}
                 value={replacement()}
                 onInput={(event) => setReplacement(event.currentTarget.value)}
               />
               <button
+                class="icon-btn"
+                type="button"
+                aria-label={showReplacement() ? t("setup.apiKey.hide") : t("setup.apiKey.show")}
+                title={showReplacement() ? t("setup.apiKey.hide") : t("setup.apiKey.show")}
+                aria-pressed={showReplacement() ? "true" : "false"}
+                onClick={() => setShowReplacement((shown) => !shown)}
+              >
+                <Icon name={showReplacement() ? "eye-off" : "eye"} size="sm" />
+              </button>
+              <button
                 class="btn btn--quiet"
                 type="button"
                 onClick={() => {
                   setReplacing(false);
                   setReplacement("");
+                  setShowReplacement(false);
                 }}
               >
                 {t("common.cancel")}
@@ -313,7 +352,13 @@ export default function ProviderCard(props: {
 
           <Show
             when={models().length > 0}
-            fallback={<p class="rows__empty">{t("settings.models.empty.provider")}</p>}
+            fallback={
+              <p class="rows__empty">
+                {props.onlyEnabled === true && total() > 0
+                  ? t("settings.models.filter.empty")
+                  : t("settings.models.empty.provider")}
+              </p>
+            }
           >
             <div class="model-list">
               <For each={shown()}>
@@ -325,6 +370,7 @@ export default function ProviderCard(props: {
                     admin={props.admin}
                     busy={props.busy}
                     configurable={props.maintain !== false}
+                    providerEnabled={enabled()}
                     onSet={props.onSet}
                     onReset={props.onReset}
                     onDefault={enabled() ? props.onDefault : undefined}

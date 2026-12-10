@@ -3,28 +3,6 @@
     padding-inline: 0;
   }
 
-  .model-thinking {
-    display: grid;
-    gap: 10px;
-    flex-basis: 100%;
-    padding-top: 10px;
-    border-top: 1px solid var(--line-soft);
-  }
-
-  /* One offered level: the enable control beside the value it sends. */
-
-  .model-thinking__rows {
-    display: grid;
-    gap: var(--sp-2);
-  }
-
-  .model-thinking__row {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-    gap: var(--sp-3);
-    align-items: center;
-  }
-
   .settings-models__usage {
     margin: 0;
     line-height: 1.5;
@@ -199,6 +177,29 @@
     flex-direction: column;
     gap: 6px;
     min-width: 0;
+  }
+
+  /* A Space with no default Model is the one state that stops every new Chat
+     from working: its card carries the warning surface, not a quiet line. */
+
+  .model-default-card--empty {
+    border-color: var(--attention-line);
+    background: var(--attention-soft);
+  }
+
+  .model-default-card__label {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .model-default-card__mark {
+    color: var(--ink-2);
+  }
+
+  .model-default-card__vendor {
+    color: var(--ink-4);
+    font-weight: 400;
   }
 
   .model-default-card__label {
@@ -493,6 +494,15 @@
     grid-template-columns: minmax(0, 1fr);
   }
 
+  /* The workbench owns the section frame; the Space or Personal pane it swaps
+     in keeps the section's own rhythm without nesting a second section. */
+
+  .settings-models__scope {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--sp-4);
+  }
+
   .model-filter {
     display: flex;
     gap: 6px;
@@ -505,27 +515,64 @@
     opacity: 0.55;
   }
 
-  .model-row__enable {
+  /* One monochrome switch replaces the old checkbox-and-word pair: the row
+     keeps its accessible name and the switch states its own value. */
+
+  .model-row__switch {
     display: inline-flex;
-    min-height: 32px;
     align-items: center;
-    gap: 6px;
-    padding: 0 6px;
-    color: var(--ink-4);
-    font-size: var(--text-sm);
+    justify-content: center;
+    min-width: 32px;
+    min-height: 32px;
+    padding: 0 4px;
+    border: 0;
+    background: transparent;
     cursor: pointer;
   }
 
-  .model-row__enable input {
-    width: 16px;
-    height: 16px;
-    margin: 0;
-    accent-color: var(--accent);
-    cursor: inherit;
+  .model-row__switch-track {
+    position: relative;
+    display: block;
+    width: 34px;
+    height: 20px;
+    border: 1px solid var(--control-line);
+    border-radius: var(--r-pill);
+    background: var(--sunken);
+    transition:
+      background-color 140ms var(--ease-soft),
+      border-color 140ms var(--ease-soft);
   }
 
-  .model-row__enable input:disabled {
+  .model-row__switch-thumb {
+    position: absolute;
+    top: 1px;
+    left: 1px;
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    background: var(--ink-4);
+    transition:
+      background-color 140ms var(--ease-soft),
+      transform 140ms var(--ease-soft);
+  }
+
+  .model-row__switch[aria-checked="true"] .model-row__switch-track {
+    border-color: var(--ink);
+    background: var(--ink);
+  }
+
+  .model-row__switch[aria-checked="true"] .model-row__switch-thumb {
+    background: var(--bg);
+    transform: translateX(14px);
+  }
+
+  .model-row__switch:hover:not(:disabled) .model-row__switch-track {
+    border-color: var(--ink-3);
+  }
+
+  .model-row__switch:disabled {
     cursor: not-allowed;
+    opacity: 0.5;
   }
 
   .provider-card__actions {
@@ -777,34 +824,6 @@
     padding: var(--sp-2) 0 var(--sp-3);
   }
 
-  /* A provider row, closed and open, keeps one line for its name and actions. */
-
-  .provider-line {
-    display: flex;
-    align-items: center;
-    gap: var(--sp-3);
-    padding: 12px 0;
-  }
-
-  .provider-line__name {
-    display: flex;
-    align-items: baseline;
-    gap: 8px;
-    flex: 1;
-    min-width: 0;
-    font-size: var(--text-md);
-    font-weight: 500;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-
-  .provider-line__state {
-    color: var(--ink-4);
-    font-size: var(--text-sm);
-    font-weight: 400;
-  }
-
   /* A text action keeps a pointer target a thumb can find, and reads as words
    until it is hovered or focused. */
 
@@ -854,6 +873,7 @@
 
   .provider-replace {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: var(--sp-2);
     padding: 2px 0 var(--sp-2);
@@ -862,151 +882,6 @@
   .provider-replace .input {
     flex: 1;
     min-width: 0;
-  }
-
-  .provider-open {
-    padding-bottom: var(--sp-3);
-    border-bottom: 1px solid var(--line);
-  }
-
-  .provider-group {
-    display: grid;
-    gap: var(--sp-2);
-  }
-
-  .provider-key {
-    display: flex;
-    align-items: center;
-    gap: var(--sp-3);
-    min-height: 32px;
-  }
-
-  .provider-key__label,
-  .provider-group__title {
-    min-width: 72px;
-    color: var(--ink-3);
-    font-size: var(--text-sm);
-    font-weight: 500;
-    letter-spacing: 0.02em;
-  }
-
-  .key-state {
-    display: inline-flex;
-    align-items: center;
-    gap: 7px;
-    font-size: var(--text-sm);
-  }
-
-  .key-state .dot {
-    background: var(--success);
-  }
-
-  .provider-models__head {
-    display: flex;
-    align-items: center;
-    gap: var(--sp-3);
-  }
-
-  .provider-models__head .row-action {
-    margin-left: auto;
-  }
-
-  /* One Model: its name, and the way into its own thinking values. The whole
-   line answers the pointer. */
-
-  .model-line {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: baseline;
-    gap: var(--sp-2);
-    padding: 7px 0;
-  }
-
-  .model-line + .model-line {
-    border-top: 1px solid var(--line-soft);
-  }
-
-  .model-line__text {
-    display: flex;
-    align-items: center;
-    gap: var(--sp-3);
-    flex: 1;
-    min-width: 0;
-    font-size: var(--text-md);
-    overflow-wrap: anywhere;
-    flex-wrap: wrap;
-  }
-
-  .model-line__id {
-    color: var(--ink-4);
-    font-size: var(--text-sm);
-  }
-
-  .model-line__text .row-action {
-    margin-left: auto;
-  }
-
-  /* Resolved Model fields stay as quiet hairline rows. Opening a field is the
-   only state that adds an editor; the Model row itself writes nothing. */
-
-  .model-metadata {
-    display: grid;
-    gap: var(--sp-3);
-    flex-basis: 100%;
-    padding-top: var(--sp-3);
-    border-top: 1px solid var(--line-soft);
-  }
-
-  .model-metadata__rows {
-    display: grid;
-  }
-
-  .model-metadata__row {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: var(--sp-2) var(--sp-3);
-    padding: 10px 0;
-  }
-
-  .model-metadata__row + .model-metadata__row {
-    border-top: 1px solid var(--line-soft);
-  }
-
-  .model-metadata__value {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: var(--sp-2);
-    flex: 1;
-    min-width: 0;
-    font-size: var(--text-md);
-  }
-
-  .model-metadata__label {
-    min-width: 104px;
-    color: var(--ink-3);
-    font-weight: 500;
-  }
-
-  .model-metadata__actions {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--sp-2);
-  }
-
-  .model-metadata__editor {
-    display: grid;
-    gap: var(--sp-3);
-    flex-basis: 100%;
-    padding-top: var(--sp-3);
-    border-top: 1px solid var(--line);
-  }
-
-  .model-metadata__editor > .input,
-  .model-metadata__editor > .field {
-    width: 100%;
-    max-width: 320px;
   }
 
   .provider-model-entry {
@@ -1361,19 +1236,14 @@
     width: 120px;
   }
 
-  .model-pricing-editor {
-    display: grid;
-    gap: var(--sp-3);
-  }
-
-  .model-pricing-editor__grid {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: var(--sp-3);
-  }
-
   @media (max-width: 900px) {
     .row-action {
+      min-height: 40px;
+    }
+    /* A thumb-sized target: the visible switch stays 34px wide, but the
+       control itself takes the 40px a finger needs. */
+    .model-row__switch {
+      min-width: 40px;
       min-height: 40px;
     }
     .provider-mode {
@@ -1444,12 +1314,6 @@
   }
 
   @media (max-width: 560px) {
-    /* The row keeps the switch's name for assistive technology only; the
-       visible label would crowd the actions on a phone. */
-    .model-row__enable span {
-      display: none;
-    }
-
     /* Model actions move to their own line so the default action and the
        gear stay inside the card. The Provider's wordy expand action becomes
        its chevron alone, with the same accessible name. */
@@ -1482,21 +1346,6 @@
     }
     .provider-card__actions .row-action {
       padding: 0 4px;
-    }
-
-    .model-thinking__row {
-      grid-template-columns: minmax(0, 1fr);
-      gap: 6px;
-    }
-    .model-metadata__label {
-      min-width: 0;
-      flex-basis: 100%;
-    }
-    .model-metadata__actions {
-      flex-basis: 100%;
-    }
-    .model-pricing-editor__grid {
-      grid-template-columns: 1fr;
     }
   }
 }

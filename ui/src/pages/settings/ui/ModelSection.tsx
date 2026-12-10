@@ -2,6 +2,7 @@
 // Providers the Space connected as cards that open in place, the Providers a
 // reader can add as a quick grid, and the catalog as one quiet line. Every
 // decision a reader makes here is a Model they can use, not a protocol field.
+import type { JSX } from "@solidjs/web";
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import type {
   CatalogPreview,
@@ -49,6 +50,18 @@ const POPULAR_VENDORS = [
   "mistral",
 ];
 
+// The section's own frame: a full section when it stands alone, a plain block
+// inside the Models workbench so the page never nests two "Models" sections.
+function SectionShell(props: { embedded?: boolean; children: JSX.Element }) {
+  return props.embedded ? (
+    <div class="settings-models__scope">{props.children}</div>
+  ) : (
+    <section class="settings-section settings-models" aria-label={t("settings.section.models")}>
+      {props.children}
+    </section>
+  );
+}
+
 export interface ModelSectionProps {
   state: ReturnType<typeof createModelSectionState>;
   providers: Provider[];
@@ -60,8 +73,13 @@ export interface ModelSectionProps {
   deploymentCredit?: SpaceCreditSummary | null;
   // The level a Bot that follows the Space default runs at.
   defaultThinking?: ThinkingLevel | null;
+  // The default Model the last Provider connect recorded, when it recorded
+  // one. Null means the connect kept the existing default.
+  lastProviderDefault?: string | null;
   admin: boolean;
   busy: boolean;
+  // The Space's words for a failed Provider write, shown by the add form.
+  failure?: string | null;
   // The unified Models workbench owns the section heading and scope switch.
   embedded?: boolean;
   onCatalog: () => Promise<boolean>;
@@ -140,6 +158,27 @@ export default function ModelSection(props: ModelSectionProps) {
   const defaultModel = createMemo(() =>
     spaceAndDeploymentModels().find((model) => model.is_default),
   );
+  // A Model whose Provider the record no longer lists is not usable, and a
+  // paused one cannot serve. Neither may keep the chooser open.
+  const providerActive = (provider: string) => {
+    const known = props.providers.find((entry) => entry.id === provider);
+    return known !== undefined && providerEnabled(known);
+  };
+  const availableDefaultModels = createMemo(() =>
+    spaceAndDeploymentModels().filter(
+      (model) => model.tools && modelEnabled(model) && providerActive(model.provider),
+    ),
+  );
+  const defaultProvider = createMemo(() => {
+    const model = defaultModel();
+    return model === undefined
+      ? undefined
+      : props.providers.find((provider) => provider.id === model.provider);
+  });
+  const defaultVendor = () => {
+    const provider = defaultProvider();
+    return provider === undefined ? "" : providerDisplayName(provider, props.vendors);
+  };
   const modelsOf = (provider: string) =>
     props.models.filter((model) => model.provider === provider);
 
@@ -289,7 +328,7 @@ export default function ModelSection(props: ModelSectionProps) {
     if (done) {
       setAdding(null);
       setInitialVendor("");
-      setNote(t("settings.providers.added"));
+      setNote(addedNote(input.vendor, input.baseUrl));
     }
     return done;
   }
@@ -300,46 +339,63 @@ export default function ModelSection(props: ModelSectionProps) {
     if (done) {
       setAdding(null);
       setInitialVendor("");
-      setNote(t("settings.providers.added"));
+      setNote(addedNote(null, input.baseUrl));
     }
     return done;
   }
 
+  // A connect that makes its Model the Space default says both names, so the
+  // note answers the question the reader is about to ask. The Space's answer,
+  // not a best-fit Provider guess, decides whether a default moved.
+  function addedNote(vendorId: string | null, baseUrl: string | null): string {
+    const model = props.lastProviderDefault ?? null;
+    if (model === null) return t("settings.providers.added");
+    const known = vendorId === null ? undefined : props.vendors.find((v) => v.id === vendorId);
+    let address = "";
+    if (baseUrl !== null) {
+      try {
+        address = new URL(baseUrl).host;
+      } catch {
+        address = baseUrl;
+      }
+    }
+    const vendor =
+      known?.name ?? (address !== "" ? address : vendorId) ?? t("setup.provider.custom");
+    return t("settings.providers.added.default", { vendor, model });
+  }
+
   return (
-    <section class="settings-section settings-models" aria-label={t("settings.section.models")}>
-      <div class="model-head">
-        <Show when={!props.embedded}>
+    <SectionShell embedded={props.embedded}>
+      <Show when={!props.embedded}>
+        <div class="model-head">
           <h2 class="settings-section__title">{t("settings.section.models")}</h2>
-        </Show>
-        <Show when={props.admin}>
-          <Button
-            variant="quiet"
-            disabled={props.busy || props.providersStatus === "loading"}
-            onClick={() => {
-              setNote(null);
-              setAdding("catalog");
-              setInitialVendor("");
-            }}
-          >
-            <Icon name="plus" size="sm" />
-            {t("settings.providers.add")}
-          </Button>
-        </Show>
-      </div>
+        </div>
+      </Show>
 
       {/* The Space's default Model: the one value this page states at the top,
           with the hosted credit beside it when a Deployment funds the Space. */}
 
-      <section class="model-default-card" aria-label={t("settings.models.default.title")}>
+      <section
+        class={`model-default-card${defaultModel() ? "" : " model-default-card--empty"}`}
+        aria-label={t("settings.models.default.title")}
+      >
         <div class="model-default-card__text">
-          <span class="model-default-card__label">{t("settings.models.default")}</span>
+          <span class="model-default-card__label">
+            <Show when={!defaultModel()}>
+              <Icon name="alert" size="sm" class="model-default-card__mark" />
+            </Show>
+            {t("settings.models.default")}
+            <Show when={defaultVendor()}>
+              {(vendor) => <span class="model-default-card__vendor"> · {vendor()}</span>}
+            </Show>
+          </span>
           <button
             ref={trigger}
             class="model-default"
             type="button"
             aria-haspopup="dialog"
             aria-expanded={picking() ? "true" : "false"}
-            disabled={!props.admin || props.models.length === 0 || props.busy}
+            disabled={!props.admin || availableDefaultModels().length === 0 || props.busy}
             onClick={() => showPicker(!picking(), true)}
           >
             <span class="model-default__value">
@@ -530,6 +586,8 @@ export default function ModelSection(props: ModelSectionProps) {
                     admin={props.admin}
                     configurable={false}
                     busy={props.busy}
+                    providerEnabled={providerEnabled(provider)}
+                    showPausedMark
                     onSet={props.onSet}
                     onReset={props.onReset}
                     onDefault={props.admin ? props.onDefault : undefined}
@@ -547,6 +605,20 @@ export default function ModelSection(props: ModelSectionProps) {
             ? t("settings.models.connected.count", { count: spaceProviders().length })
             : t("settings.models.connected")}
         </h3>
+        <Show when={props.admin}>
+          <Button
+            variant="quiet"
+            disabled={props.busy || props.providersStatus === "loading"}
+            onClick={() => {
+              setNote(null);
+              setAdding("catalog");
+              setInitialVendor("");
+            }}
+          >
+            <Icon name="plus" size="sm" />
+            {t("settings.providers.add")}
+          </Button>
+        </Show>
       </div>
 
       <Show when={spaceProviders().length > 0}>
@@ -579,6 +651,9 @@ export default function ModelSection(props: ModelSectionProps) {
             onlyEnabled() ? modelsOf(id).filter((model) => modelEnabled(model)) : modelsOf(id)
           }
           totalFor={(id) => modelsOf(id).length}
+          enabledFor={(id) => modelsOf(id).filter((model) => modelEnabled(model)).length}
+          defaultFor={(id) => modelsOf(id).some((model) => model.is_default)}
+          onlyEnabled={onlyEnabled()}
         />
       </Show>
 
@@ -664,6 +739,7 @@ export default function ModelSection(props: ModelSectionProps) {
               vendors={props.vendors}
               busy={props.busy}
               cancelInCustom
+              failure={props.failure}
               initialVendor={initialVendor() === "" ? undefined : initialVendor()}
               initialMode={adding() ?? undefined}
               onConnect={connect}
@@ -696,7 +772,7 @@ export default function ModelSection(props: ModelSectionProps) {
           props.onNote(note);
         }}
       />
-    </section>
+    </SectionShell>
   );
 
   function pickVendor(vendor: CatalogVendor) {

@@ -21,7 +21,11 @@ export function sourceOf(
 }
 
 export function hasOverrides(overrides: ModelOverrides | null | undefined): boolean {
-  return Object.values(overrides ?? {}).some((value) => value !== null && value !== undefined);
+  // The pause switch belongs to the row, not to the Model's metadata: the
+  // backend's `is_empty_except_enabled` keeps it out of "customized" too.
+  return Object.entries(overrides ?? {}).some(
+    ([field, value]) => field !== "enabled" && value !== null && value !== undefined,
+  );
 }
 
 // Endpoint discovery only supplies the two limits. Capabilities it does not

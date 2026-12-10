@@ -34,7 +34,6 @@ import {
   writeGroupView,
 } from "../model/groupView";
 import { createNotificationMuteToggle } from "../model/notifications";
-import ChatModelValue from "./ChatModelValue";
 import { COMPUTER_PANEL_MEDIA } from "./ComputerPanel";
 import ChatHeader from "./chat/ChatHeader";
 import ChatOverlays from "./chat/ChatOverlays";
@@ -954,34 +953,8 @@ export default function ChatView(props: ChatViewProps) {
                 identity={identity}
                 status={status}
                 composer={composer}
-                modelControl={
-                  !props.group &&
-                  props.bot &&
-                  props.models &&
-                  props.models.length > 0 &&
-                  props.onBotModel ? (
-                    <ChatModelValue
-                      account={props.account}
-                      bot={props.bot}
-                      models={props.models}
-                      providers={props.providers ?? []}
-                      vendors={props.vendors ?? []}
-                      privateBot={
-                        props.bot.access.kind === "owner_only" &&
-                        !(props.groups ?? []).some((group) =>
-                          group.members.some(
-                            (member) =>
-                              member.member.kind === "bot" && member.member.id === props.bot?.id,
-                          ),
-                        )
-                      }
-                      defaultThinking={spaceDefault().thinking}
-                      defaultThinkingPreference={spaceDefault().preference}
-                      busy={props.submitting}
-                      onModel={props.onBotModel}
-                    />
-                  ) : undefined
-                }
+                defaultThinking={spaceDefault().thinking}
+                defaultThinkingPreference={spaceDefault().preference}
               />
             }
           >

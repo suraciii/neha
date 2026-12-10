@@ -13,8 +13,8 @@ use neha::surface::{
 
 use super::super::providers::try_load_deployment_catalog;
 use super::super::{
-    effective_space_default_model_id, model_default, model_list, model_set, provider_add,
-    provider_edit, provider_list, provider_refresh,
+    CommandContext, effective_space_default_model_id, model_default, model_list, model_set,
+    provider_add, provider_edit, provider_list, provider_refresh,
 };
 use super::test_support::*;
 use crate::billing::StoredQuotaPolicy;
@@ -100,6 +100,44 @@ async fn add_provider(
     (provider, models)
 }
 
+/// Adds one manually declared Personal Provider owned by `admin`.
+async fn add_personal_provider(space: &TestSpace, admin: &Account) -> (Id, Vec<Id>) {
+    let outcome = provider_add(
+        &space.context(),
+        admin,
+        Id::new(),
+        "provider-add:personal".to_owned(),
+        ProviderAdd {
+            declarations: vec![ModelDeclaration {
+                name: "mine".to_owned(),
+                overrides: ModelOverrides::default(),
+            }],
+            metadata_vendor: None,
+            protocol: ProviderProtocol::ChatCompletions,
+            base_url: "http://127.0.0.1:11/v1".to_owned(),
+            api_key: "sk-test".to_owned(),
+            models: Vec::new(),
+            default_model: None,
+            thinking: None,
+            vendor: None,
+            discover: false,
+            selected_models: Vec::new(),
+            personal: true,
+        },
+    )
+    .await
+    .expect("the Personal Provider is recorded");
+
+    let provider: Id = serde_json::from_value(outcome.result["provider"].clone()).unwrap();
+    let models = outcome.result["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|model| serde_json::from_value(model["id"].clone()).unwrap())
+        .collect();
+    (provider, models)
+}
+
 fn provider_of(space: &TestSpace, provider: Id) -> ProviderView {
     space
         .state
@@ -138,6 +176,17 @@ fn event_of(outcome: &crate::commands::Outcome, kind: EventKind) -> neha::record
         .find(|event| event.kind == kind)
         .cloned()
         .unwrap_or_else(|| panic!("the command recorded a {kind:?}"))
+}
+
+/// Returns one Model entry of the recorded `ProviderModelsUpdated` event.
+fn recorded_model_entry(outcome: &crate::commands::Outcome, model: Id) -> Value {
+    event_of(outcome, EventKind::ProviderModelsUpdated).data["models"]
+        .as_array()
+        .expect("the event lists Models")
+        .iter()
+        .find(|entry| entry["id"] == json!(model))
+        .cloned()
+        .unwrap_or_else(|| panic!("the event records the Model {model}"))
 }
 
 /// Replays the whole record into a fresh projection.
@@ -502,6 +551,335 @@ async fn a_provider_edit_rejects_an_unknown_provider_a_member_and_an_empty_edit(
         "no refused edit writes an event"
     );
     assert_eq!(provider_of(&space, provider).name, None);
+}
+
+/// An Admin may keep a Model's other overrides while pausing and resuming it.
+#[tokio::test]
+async fn enabling_a_model_leaves_no_enabled_override_behind() {
+    let space = TestSpace::open().await;
+    let (admin, _member) = seed_accounts(&space).await;
+    let (_provider, models) = add_provider(
+        &space,
+        &admin,
+        "provider-add:pause-cycle",
+        "http://127.0.0.1:9/v1",
+        &["fast", "slow"],
+    )
+    .await;
+    let model = models[1];
+    let overrides = |enabled: Option<bool>| ModelOverrides {
+        context_limit: Some(4_321),
+        enabled,
+        ..ModelOverrides::default()
+    };
+    async fn set(
+        space: &TestSpace,
+        admin: &Account,
+        model: Id,
+        fingerprint: &str,
+        overrides: ModelOverrides,
+    ) -> crate::commands::Outcome {
+        model_set(
+            &space.context(),
+            admin,
+            Id::new(),
+            fingerprint.to_owned(),
+            ModelSet { model, overrides },
+        )
+        .await
+        .unwrap()
+    }
+
+    set(&space, &admin, model, "model-set:edit", overrides(None)).await;
+    let paused = set(
+        &space,
+        &admin,
+        model,
+        "model-set:pause",
+        overrides(Some(false)),
+    )
+    .await;
+    assert_eq!(
+        recorded_model_entry(&paused, model)["overrides"],
+        json!({"context_limit": 4_321, "enabled": false}),
+        "a stated pause is kept"
+    );
+    assert_eq!(
+        model_of(&space, model).overrides,
+        Some(overrides(Some(false)))
+    );
+
+    let resumed = set(
+        &space,
+        &admin,
+        model,
+        "model-set:resume",
+        overrides(Some(true)),
+    )
+    .await;
+    assert_eq!(
+        recorded_model_entry(&resumed, model)["overrides"],
+        json!({"context_limit": 4_321}),
+        "enabling is the default, so the record keeps no enabled override"
+    );
+    assert_eq!(model_of(&space, model).overrides, Some(overrides(None)));
+    assert_eq!(
+        replay(&space).await.models[&model].overrides,
+        Some(overrides(None)),
+        "the record replays into the same overrides"
+    );
+}
+
+#[tokio::test]
+async fn a_provider_edit_validates_its_address_and_metadata_vendor() {
+    let space = TestSpace::open().await;
+    let (admin, _member) = seed_accounts(&space).await;
+    let (provider, _models) = add_provider(
+        &space,
+        &admin,
+        "provider-add:edit-validation",
+        "http://127.0.0.1:9/v1",
+        &["fast"],
+    )
+    .await;
+    let before = space.store.last_seq().await.unwrap();
+    let edit = |base_url: Option<String>, metadata_vendor: Option<String>| ProviderEdit {
+        provider,
+        name: None,
+        enabled: None,
+        base_url,
+        protocol: None,
+        metadata_vendor,
+    };
+
+    for invalid in [
+        "http://",
+        "https://",
+        "ftp://example.com/v1",
+        "not a url",
+        "",
+    ] {
+        let error = error_of(
+            provider_edit(
+                &space.context(),
+                &admin,
+                Id::new(),
+                format!("provider-edit:url:{invalid}"),
+                edit(Some(invalid.to_owned()), None),
+            )
+            .await,
+        );
+        assert_eq!(error.code(), ErrorCode::InvalidArgument, "{invalid:?}");
+    }
+    assert_eq!(
+        provider_of(&space, provider).base_url,
+        "http://127.0.0.1:9/v1",
+        "no refused address is recorded"
+    );
+    assert_eq!(
+        space.store.last_seq().await.unwrap(),
+        before,
+        "no refused edit writes an event"
+    );
+
+    // A valid address is recorded trimmed.
+    provider_edit(
+        &space.context(),
+        &admin,
+        Id::new(),
+        "provider-edit:url".to_owned(),
+        edit(Some("  http://127.0.0.1:9/v2  ".to_owned()), None),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        provider_of(&space, provider).base_url,
+        "http://127.0.0.1:9/v2"
+    );
+
+    // A custom Provider may inherit a catalog vendor's metadata.
+    let edited = provider_edit(
+        &space.context(),
+        &admin,
+        Id::new(),
+        "provider-edit:metadata".to_owned(),
+        edit(None, Some(" openai ".to_owned())),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        event_of(&edited, EventKind::ProviderUpdated).data,
+        json!({"provider": provider, "metadata_vendor": "openai"})
+    );
+    assert_eq!(
+        provider_of(&space, provider).metadata_vendor.as_deref(),
+        Some("openai")
+    );
+
+    // An empty value clears it.
+    provider_edit(
+        &space.context(),
+        &admin,
+        Id::new(),
+        "provider-edit:metadata-clear".to_owned(),
+        edit(None, Some(String::new())),
+    )
+    .await
+    .unwrap();
+    assert_eq!(provider_of(&space, provider).metadata_vendor, None);
+
+    // The catalog does not name this vendor, so the edit is refused.
+    let error = error_of(
+        provider_edit(
+            &space.context(),
+            &admin,
+            Id::new(),
+            "provider-edit:metadata-unknown".to_owned(),
+            edit(None, Some("no-such-vendor".to_owned())),
+        )
+        .await,
+    );
+    assert_eq!(error.code(), ErrorCode::InvalidArgument);
+    assert!(
+        error.message().contains("no vendor"),
+        "the refusal names the unknown vendor: {error}"
+    );
+}
+
+#[tokio::test]
+async fn a_catalog_provider_cannot_take_a_metadata_vendor() {
+    let space = TestSpace::open().await;
+    let (admin, _member) = seed_accounts(&space).await;
+    let provider = Id::new();
+    let model = Id::new();
+    space
+        .record(
+            Id::new(),
+            "catalog-provider",
+            vec![EventDraft::new(
+                EventKind::ProviderAdded,
+                Author::User(admin.id),
+                json!({
+                    "provider": provider,
+                    "protocol": "chat_completions",
+                    "base_url": "https://api.openai.com/v1",
+                    "models": [{
+                        "id": model,
+                        "name": "gpt-4o",
+                        "context_limit": 1000,
+                        "max_output": 100,
+                        "reads_images": false,
+                        "thinks": false,
+                        "thinking_levels": [],
+                    }],
+                    "default_model": model,
+                    "vendor": "openai",
+                }),
+            )],
+            json!({}),
+        )
+        .await;
+
+    let error = error_of(
+        provider_edit(
+            &space.context(),
+            &admin,
+            Id::new(),
+            "provider-edit:catalog-metadata".to_owned(),
+            ProviderEdit {
+                provider,
+                name: None,
+                enabled: None,
+                base_url: None,
+                protocol: None,
+                metadata_vendor: Some("openai".to_owned()),
+            },
+        )
+        .await,
+    );
+    assert_eq!(error.code(), ErrorCode::InvalidArgument);
+    assert!(
+        error.message().contains("catalog Provider"),
+        "the refusal names the catalog Provider: {error}"
+    );
+    assert_eq!(provider_of(&space, provider).metadata_vendor, None);
+}
+
+#[tokio::test]
+async fn a_personal_provider_edit_needs_no_deployment_catalog() {
+    let space = TestSpace::open().await;
+    let (admin, _member) = seed_accounts(&space).await;
+    let (space_provider, _models) = add_provider(
+        &space,
+        &admin,
+        "provider-add:space-default",
+        "http://127.0.0.1:9/v1",
+        &["fast"],
+    )
+    .await;
+    let (personal, _models) = add_personal_provider(&space, &admin).await;
+    let deployment: std::sync::Arc<dyn crate::server::DelegatedModels> =
+        std::sync::Arc::new(UnreadableCatalog);
+    let context = CommandContext {
+        models: Some(&deployment),
+        ..space.context()
+    };
+    let edit = |provider: Id, name: Option<String>, enabled: Option<bool>| ProviderEdit {
+        provider,
+        name,
+        enabled,
+        base_url: None,
+        protocol: None,
+        metadata_vendor: None,
+    };
+
+    // A Personal Provider never holds the Space's default Model, so none of
+    // these edits may wait on the hosting directory.
+    provider_edit(
+        &context,
+        &admin,
+        Id::new(),
+        "provider-edit:personal-name".to_owned(),
+        edit(personal, Some("Mine".to_owned()), None),
+    )
+    .await
+    .unwrap();
+    assert_eq!(provider_of(&space, personal).name.as_deref(), Some("Mine"));
+    provider_edit(
+        &context,
+        &admin,
+        Id::new(),
+        "provider-edit:personal-pause".to_owned(),
+        edit(personal, None, Some(false)),
+    )
+    .await
+    .unwrap();
+    assert_eq!(provider_of(&space, personal).enabled, Some(false));
+    provider_edit(
+        &context,
+        &admin,
+        Id::new(),
+        "provider-edit:personal-resume".to_owned(),
+        edit(personal, None, Some(true)),
+    )
+    .await
+    .unwrap();
+    assert_eq!(provider_of(&space, personal).enabled, None);
+
+    // Pausing the Space Provider may move the Space default, so the unreadable
+    // hosting directory surfaces instead of being guessed around.
+    let error = error_of(
+        provider_edit(
+            &context,
+            &admin,
+            Id::new(),
+            "provider-edit:space-pause".to_owned(),
+            edit(space_provider, None, Some(false)),
+        )
+        .await,
+    );
+    assert_eq!(error.code(), ErrorCode::Unavailable);
+    assert_eq!(provider_of(&space, space_provider).enabled, None);
 }
 
 #[tokio::test]

@@ -8,13 +8,10 @@
 import { ApiError, ProtocolError } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
 
-function isInvalidArgument(reason: unknown): boolean {
-  return (
-    reason !== null &&
-    typeof reason === "object" &&
-    "code" in reason &&
-    (reason as { code?: unknown }).code === "invalid_argument"
-  );
+function providerFailureCode(reason: unknown): string | null {
+  if (reason === null || typeof reason !== "object" || !("code" in reason)) return null;
+  const code = (reason as { code?: unknown }).code;
+  return typeof code === "string" ? code : null;
 }
 
 /**
@@ -23,7 +20,14 @@ function isInvalidArgument(reason: unknown): boolean {
  * Settings use this sentence for the values their Provider forms hold.
  */
 export function providerWriteError(reason: unknown): unknown {
-  return isInvalidArgument(reason) ? t("settings.providers.connect.invalid") : reason;
+  const code = providerFailureCode(reason);
+  // A Provider write only fails for a field to fix or a temporary Space-side
+  // read (catalog, discovery, hosted Models). Those sentences are written for
+  // the reader; client network, session, and internal failures stay generic.
+  if (code !== "invalid_argument" && code !== "unavailable") return reason;
+  const message = (reason as { message?: unknown }).message;
+  if (typeof message === "string" && message.trim() !== "") return message;
+  return code === "invalid_argument" ? t("settings.providers.connect.invalid") : t("error.generic");
 }
 
 /** Names one failure in the User's words. */

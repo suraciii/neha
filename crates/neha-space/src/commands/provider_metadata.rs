@@ -1347,6 +1347,9 @@ async fn catalog_for(
 }
 
 fn merge_overrides(base: &ModelOverrides, patch: &ModelOverrides) -> ModelOverrides {
+    // Enabled is the default a Model already has, so stating `true` leaves no
+    // override behind; only a pause (`false`) is a choice the record keeps.
+    let enabled = patch.enabled.or(base.enabled).filter(|enabled| !enabled);
     ModelOverrides {
         context_limit: patch.context_limit.or(base.context_limit),
         max_output: patch.max_output.or(base.max_output),
@@ -1354,7 +1357,7 @@ fn merge_overrides(base: &ModelOverrides, patch: &ModelOverrides) -> ModelOverri
         tools: patch.tools.or(base.tools),
         thinking: patch.thinking.clone().or_else(|| base.thinking.clone()),
         pricing: patch.pricing.clone().or_else(|| base.pricing.clone()),
-        enabled: patch.enabled.or(base.enabled),
+        enabled,
     }
 }
 

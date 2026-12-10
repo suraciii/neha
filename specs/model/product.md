@@ -176,7 +176,9 @@ A Message is accepted and answered that way, never refused at send. A Run alread
 
 Removing a Provider removes its Models and saved key. A Bot that used one of them fails as above. The Space can then have no default Model.
 
-A default Model MUST call tools. A Provider connection, refresh, or default change that would leave a default unable to call tools is refused and records nothing.
+A default Model MUST be enabled and call tools. A Provider connection, refresh, or default change that would leave the default paused or unable to call tools is refused and records nothing.
+
+A paused Provider or Model MUST NOT be chosen for a Bot or for the Space default. Creating or changing a Bot to one is refused, and a Run already using one fails before a Model call. Enabling it again makes the same choice usable without another write.
 
 A Run starts only while its Bot's Model is connected, can call tools, and accepts the Bot's thinking level. Otherwise the Run fails before a Model call and the Bot says why. A Run that waits for an answer checks its Model again when it continues; a Provider removed meanwhile fails it.
 

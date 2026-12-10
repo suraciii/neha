@@ -96,7 +96,13 @@ export default function BotModelPicker(props: BotModelPickerProps) {
   // name or identifier holds the typed words; the follow-default row is not a
   // Model and stays above the list.
   const multiScope = createMemo(() => {
-    const scopes = new Set(props.models.map((model) => model.scope ?? "space"));
+    const scopes = new Set<ProviderScope>();
+    for (const model of props.models) {
+      if (!modelEnabled(model)) continue;
+      const provider = props.providers.find((known) => known.id === model.provider);
+      if (provider !== undefined && !providerEnabled(provider)) continue;
+      scopes.add(model.scope ?? "space");
+    }
     return scopes.size > 1;
   });
 
@@ -156,6 +162,25 @@ export default function BotModelPicker(props: BotModelPickerProps) {
   const chosen = () =>
     props.model === "" ? defaultModel() : props.models.find((known) => known.id === props.model);
 
+  // What is wrong with the pair the Bot holds now. A paused Provider hides its
+  // Models from the list above but the value still names one, so the capsule
+  // and the chooser's head must say why it cannot work.
+  const currentMarks = createMemo(() => {
+    const model = chosen();
+    const marks: ("paused" | "disabled")[] = [];
+    if (model === undefined) return marks;
+    const provider = props.providers.find((known) => known.id === model.provider);
+    if (provider !== undefined && !providerEnabled(provider)) marks.push("paused");
+    if (!modelEnabled(model)) marks.push("disabled");
+    return marks;
+  });
+
+  const markLabel = (mark: "paused" | "disabled") =>
+    mark === "paused" ? t("settings.providers.paused") : t("model.disabled");
+
+  const markHint = (mark: "paused" | "disabled") =>
+    mark === "paused" ? t("bot.model.paused.hint") : t("bot.model.disabled.hint");
+
   const levelName = (level: string) => t(`level.${level as ThinkingLevel}`);
 
   // The row's value says what the Bot uses. A Bot that follows a Space default
@@ -196,7 +221,10 @@ export default function BotModelPicker(props: BotModelPickerProps) {
           props.models.find((known) => known.id === props.model)?.name ??
           props.model);
     const level = props.thinking !== "" ? props.thinking : (props.defaultThinking ?? "");
-    return level === "" ? model : `${model} · ${levelName(level)}`;
+    const named = level === "" ? model : `${model} · ${levelName(level)}`;
+    return currentMarks().length === 0
+      ? named
+      : `${named} · ${currentMarks().map(markLabel).join(" · ")}`;
   }
 
   function chooseModel(model: string) {
@@ -248,7 +276,18 @@ export default function BotModelPicker(props: BotModelPickerProps) {
   // Enter on the search field commits the only remaining Model, the way a
   // chooser with one answer behaves everywhere else.
   function onSearchKeyDown(event: KeyboardEvent) {
-    if (event.isComposing || event.key !== "Enter") return;
+    if (event.isComposing) return;
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      const radios = Array.from(
+        picker?.querySelectorAll<HTMLInputElement>('input[type="radio"]:not(:disabled)') ?? [],
+      );
+      const next = event.key === "ArrowDown" ? radios[0] : radios.at(-1);
+      if (!next) return;
+      event.preventDefault();
+      next.focus();
+      return;
+    }
+    if (event.key !== "Enter") return;
     const matches = groups()
       .flatMap((group) => group.models)
       .filter((model) => selectable(model));
@@ -287,6 +326,12 @@ export default function BotModelPicker(props: BotModelPickerProps) {
         class="bot-model__picker"
       >
         <div ref={picker} class="bot-model__body">
+          <Show when={currentMarks().length > 0}>
+            <p class="bot-model__warn" role="status">
+              <Icon name="alert" size="sm" />
+              <span>{currentMarks().map(markHint).join(" ")}</span>
+            </p>
+          </Show>
           <div class="bot-model__search-row">
             <Icon name="search" size="sm" />
             <input

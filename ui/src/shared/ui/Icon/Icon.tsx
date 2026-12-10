@@ -26,6 +26,7 @@ export type IconName =
   | "key"
   | "lock"
   | "eye"
+  | "eye-off"
   | "clock"
   | "calendar"
   | "repeat"

@@ -321,9 +321,12 @@ describe("the phone composer", () => {
     expect(declaration(pill, "border-radius")).toBe("999px");
     expect(declaration(pill, "background")).toBe("var(--raised)");
     // The pill is the field's one edge, so focus moves to the pill.
-    expect(
-      declaration(media(chat, SMALL, ".composer:focus-within .composer__pill"), "border-color"),
-    ).toBe("var(--accent-2)");
+    expect(declaration(media(chat, SMALL, ".composer__pill:focus-within"), "border-color")).toBe(
+      "var(--accent-2)",
+    );
+    // The Model capsule beside the pill must not paint the field's focus ring:
+    // only a press inside the pill's own subtree lights it.
+    expect(() => media(chat, SMALL, ".composer:focus-within .composer__pill")).toThrow();
 
     const field = media(chat, SMALL, ".composer__field");
     expect(declaration(field, "display")).toBe("flex");
@@ -392,6 +395,10 @@ describe("the phone conversation geometry", () => {
     expect(declaration(field, "min-height")).toBe("44px");
     expect(declaration(field, "border")).toBe("1px solid var(--control-line)");
     expect(declaration(field, "background")).toBe("var(--raised)");
+    expect(declaration(media(chat, PHONE, ".composer__field:focus-within"), "outline")).toBe(
+      "2px solid var(--ink)",
+    );
+    expect(() => media(chat, PHONE, ".composer:focus-within .composer__field")).toThrow();
 
     const attach = media(chat, PHONE, ".composer__attach");
     expect(declaration(attach, "width")).toBe("44px");

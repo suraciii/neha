@@ -460,13 +460,23 @@ pub(super) async fn provider(command: ProviderCommand) -> Result<()> {
             let result = client::command(&credential, CommandCall::ProviderList).await?;
             for provider in result.as_array().context("no Providers in the answer")? {
                 let scope = provider["scope"].as_str().unwrap_or("space");
+                let name = provider["name"]
+                    .as_str()
+                    .map(visible_text)
+                    .unwrap_or_else(|| "-".to_owned());
                 println!(
-                    "{}  {}  {}  {}  {}",
+                    "{}  {}  {}  {}  {}  {}{}",
                     id_of(provider, "id")?,
                     scope,
+                    name,
                     provider["vendor"].as_str().unwrap_or("-"),
                     text_of(provider, "protocol")?,
-                    text_of(provider, "base_url")?
+                    text_of(provider, "base_url")?,
+                    if provider["enabled"].as_bool() == Some(false) {
+                        "  paused"
+                    } else {
+                        ""
+                    }
                 );
             }
         }
@@ -925,12 +935,17 @@ fn model_markers(model: &Value) -> String {
             ));
         }
     }
-    if model.get("overrides").is_some_and(|value| {
-        value
-            .as_object()
-            .is_some_and(|overrides| !overrides.is_empty())
-    }) {
-        markers.push("custom".to_owned());
+    if let Some(overrides) = model
+        .get("overrides")
+        .filter(|value| !value.is_null())
+        .and_then(|value| serde_json::from_value::<ModelOverrides>(value.clone()).ok())
+    {
+        if !overrides.is_empty_except_enabled() {
+            markers.push("custom".to_owned());
+        }
+        if overrides.enabled == Some(false) {
+            markers.push("disabled".to_owned());
+        }
     }
     if model["status"].as_str() == Some("deprecated") {
         markers.push("deprecated".to_owned());
@@ -1235,12 +1250,13 @@ fn provider_key_optional() -> Option<String> {
 mod tests {
     use super::parse_override_field;
     use super::provider_add_overrides;
-    use super::{model_state_set, provider_edit, provider_state_edit};
+    use super::{model_markers, model_state_set, provider_edit, provider_state_edit};
     use neha::id::Id;
     use neha::surface::{
         CommandCall, ModelOverrideField, ModelOverrides, ModelSet, ProviderProtocol,
         ThinkingOverride,
     };
+    use serde_json::json;
 
     #[test]
     fn a_provider_declaration_without_capability_flags_inherits_everything() {
@@ -1344,5 +1360,29 @@ mod tests {
                 }
             );
         }
+    }
+
+    #[test]
+    fn a_paused_model_is_marked_disabled_without_claiming_a_custom_override() {
+        assert_eq!(model_markers(&json!({"name": "alpha"})), "");
+        assert_eq!(
+            model_markers(&json!({"name": "alpha", "overrides": {"enabled": false}})),
+            "  disabled"
+        );
+        assert_eq!(
+            model_markers(&json!({"name": "alpha", "overrides": {"enabled": true}})),
+            "",
+            "enabled is the default and never marks a Model custom"
+        );
+        assert_eq!(
+            model_markers(&json!({"name": "alpha", "overrides": {"context_limit": 4_321}})),
+            "  custom"
+        );
+        assert_eq!(
+            model_markers(
+                &json!({"name": "alpha", "overrides": {"context_limit": 4_321, "enabled": false}})
+            ),
+            "  custom  disabled"
+        );
     }
 }

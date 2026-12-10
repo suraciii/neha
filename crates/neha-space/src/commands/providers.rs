@@ -394,6 +394,22 @@ pub(super) async fn provider_update(
     })
 }
 
+/// Checks one Admin-entered Provider address as a URL the Space can call.
+///
+/// Parsing rather than prefix matching rejects a bare `http://` (no host), a
+/// non-http scheme, and any text a URL cannot hold.
+fn checked_provider_base_url(base_url: &str) -> Result<&str, ApiError> {
+    let base_url = base_url.trim();
+    let valid = reqwest::Url::parse(base_url)
+        .is_ok_and(|url| matches!(url.scheme(), "http" | "https") && url.host_str().is_some());
+    if !valid {
+        return Err(ApiError::invalid_argument(
+            "a Provider address must be a valid http or https URL",
+        ));
+    }
+    Ok(base_url)
+}
+
 /// Changes a Provider's own fields. The key has its own command, so an edit
 /// never spends or rewrites it.
 pub(super) async fn provider_edit(
@@ -423,8 +439,7 @@ pub(super) async fn provider_edit(
         ));
     }
     let policy = context.store.quota_policy().await.map_err(store_error)?;
-    let deployment = try_load_deployment_catalog(context.delegated_models()).await?;
-    let owner = {
+    let (owner, vendor) = {
         let state = context
             .state
             .read()
@@ -434,19 +449,6 @@ pub(super) async fn provider_edit(
             .get(&arguments.provider)
             .ok_or_else(|| ApiError::not_found("no such Provider"))?;
         require_provider_write_access(&state, provider, account, "changes a Provider", false)?;
-        if arguments.enabled == Some(false) {
-            let effective = effective_space_default_model_id(&state, &policy, deployment.as_ref());
-            if let Some(default) = effective
-                && state
-                    .models
-                    .get(&default)
-                    .is_some_and(|model| model.provider == arguments.provider)
-            {
-                return Err(ApiError::invalid_argument(
-                    "the Provider that holds the Space's default Model cannot be disabled; choose another default first",
-                ));
-            }
-        }
         if let Some(protocol) = arguments.protocol {
             for model in state
                 .models
@@ -463,7 +465,7 @@ pub(super) async fn provider_edit(
                 }
             }
         }
-        provider.owner
+        (provider.owner, provider.vendor.clone())
     };
     if let Some(name) = &arguments.name
         && name.len() > MAX_PROVIDER_NAME_BYTES
@@ -471,13 +473,43 @@ pub(super) async fn provider_edit(
         return Err(ApiError::invalid_argument("a Provider name is too long"));
     }
     if let Some(base_url) = &arguments.base_url {
-        let base_url = base_url.trim();
-        if base_url.is_empty()
-            || base_url.split_whitespace().count() != 1
-            || !(base_url.starts_with("http://") || base_url.starts_with("https://"))
+        checked_provider_base_url(base_url)?;
+    }
+    if let Some(metadata_vendor) = &arguments.metadata_vendor {
+        let metadata_vendor = metadata_vendor.trim();
+        if !metadata_vendor.is_empty() {
+            if vendor.is_some() {
+                return Err(ApiError::invalid_argument(
+                    "a catalog Provider takes its metadata from the vendor it was connected from",
+                ));
+            }
+            let catalog = context.catalog.catalog().await.map_err(catalog_error)?;
+            if catalog.provider(metadata_vendor).is_none() {
+                return Err(ApiError::invalid_argument(format!(
+                    "the catalog has no vendor {metadata_vendor:?}"
+                )));
+            }
+        }
+    }
+    // Only pausing a Space Provider can move the Space's default Model, and a
+    // Deployment default can mean the local default is not the effective one.
+    // A Personal Provider never holds it, so its edits must not depend on the
+    // hosting directory being reachable.
+    if arguments.enabled == Some(false) && owner.is_none() {
+        let deployment = try_load_deployment_catalog(context.delegated_models()).await?;
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        if let Some(default) =
+            effective_space_default_model_id(&state, &policy, deployment.as_ref())
+            && state
+                .models
+                .get(&default)
+                .is_some_and(|model| model.provider == arguments.provider)
         {
             return Err(ApiError::invalid_argument(
-                "a Provider address must be one http or https URL",
+                "the Provider that holds the Space's default Model cannot be disabled; choose another default first",
             ));
         }
     }

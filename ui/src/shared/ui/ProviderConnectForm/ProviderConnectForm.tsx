@@ -94,6 +94,9 @@ export interface ProviderConnectFormProps {
   busy: boolean;
   onConnect: (input: ProviderConnectInput) => Promise<boolean>;
   onProvider: (input: CustomProviderInput) => Promise<boolean>;
+  // The Space's own words for a failed write, when the surface above the form
+  // already knows them. The form shows them instead of a generic sentence.
+  failure?: string | null;
   // Previews are read-only. First run omits them; Settings supplies both.
   onPreviewCatalog?: (
     vendor: string,
@@ -194,7 +197,9 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
   );
   const [vendor, setVendor] = createSignal(startsCustom ? "" : initialVendorId);
   const [vendorQuery, setVendorQuery] = createSignal("");
+  const [browseAll, setBrowseAll] = createSignal(false);
   const [apiKey, setApiKey] = createSignal("");
+  const [showKey, setShowKey] = createSignal(false);
   const [catalogAdvanced, setCatalogAdvanced] = createSignal(false);
   const [catalogBaseUrl, setCatalogBaseUrl] = createSignal("");
   const [catalogProtocol, setCatalogProtocol] = createSignal("");
@@ -206,8 +211,8 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
   const [metadataVendor, setMetadataVendor] = createSignal("");
   const [manualOpen, setManualOpen] = createSignal(props.onPreviewProvider === undefined);
   const [model, setModel] = createSignal("");
-  const [contextLimit, setContextLimit] = createSignal(128_000);
-  const [maxOutput, setMaxOutput] = createSignal(8_192);
+  const [contextLimit, setContextLimit] = createSignal<number | "">(128_000);
+  const [maxOutput, setMaxOutput] = createSignal<number | "">(8_192);
   const [manualOverrides, setManualOverrides] = createSignal<ModelOverrides>({});
   const [error, setError] = createSignal<string | null>(null);
   const [failed, setFailed] = createSignal(false);
@@ -257,22 +262,27 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
     for (const id of POPULAR_VENDOR_ORDER) {
       const entry = byId.get(id);
       if (entry) popular.push(entry);
+      if (popular.length === 6) break;
+    }
+    // A directory that no longer lists enough of the familiar six fills the
+    // grid from its own order, so the shortlist never collapses to one card.
+    if (popular.length < 6) {
+      for (const entry of entries) {
+        if (popular.length === 6) break;
+        if (!popular.some((known) => known.id === entry.id)) popular.push(entry);
+      }
     }
     return popular;
   });
+  const allVendors = createMemo(() =>
+    [...connectable()].sort((left, right) => left.name.localeCompare(right.name)),
+  );
   const filteredVendors = createMemo(() => {
     const needle = vendorQuery().trim().toLowerCase();
-    const popularIds = new Set(popularVendors().map((entry) => entry.id));
-    return (
-      connectable()
-        .filter(
-          (entry) =>
-            needle === "" ||
-            entry.name.toLowerCase().includes(needle) ||
-            entry.id.toLowerCase().includes(needle),
-        )
-        // The full grid only repeats the popular six when a search narrows it.
-        .filter((entry) => needle !== "" || !popularIds.has(entry.id))
+    if (needle === "") return [];
+    return connectable().filter(
+      (entry) =>
+        entry.name.toLowerCase().includes(needle) || entry.id.toLowerCase().includes(needle),
     );
   });
   const officialVendor = createMemo(() => {
@@ -298,6 +308,11 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
     discoveryRequest += 1;
   });
 
+  // A parent that moves the form to a new starting choice owns that one
+  // transition. The draft-clearing effect below must not undo the vendor it
+  // just selected.
+  let applyingInitial = false;
+
   // A refreshed directory can remove the chosen vendor or the last catalog
   // entry. Neither a key nor an override may cross that change into a custom
   // endpoint. A custom form the User already chose keeps its own draft.
@@ -312,13 +327,79 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
       const modeChanged = state.mode !== previous.mode;
       const vendorRemoved =
         state.mode === "catalog" && previous.mode === "catalog" && previous.listed && !state.listed;
-      if (!modeChanged && !vendorRemoved) return;
+      if (applyingInitial || (!modeChanged && !vendorRemoved)) return;
       setApiKey("");
       setVendor("");
       setError(null);
       setFailed(false);
       if (modeChanged) clearCatalog();
       else clearCatalogOverrides();
+    },
+  );
+
+  // A surface may hand the form a different starting choice without
+  // remounting it. Follow that request, but never let it replace a draft the
+  // reader has not saved: only a prop change of its own can move the form.
+  createEffect(
+    () => ({
+      initialVendor: props.initialVendor ?? "",
+      initialMode: props.initialMode,
+      busy: props.busy,
+      mode: mode(),
+      listed: connectable(),
+    }),
+    (state, previous) => {
+      if (previous === undefined || state.busy) return;
+      if (
+        state.initialVendor === previous.initialVendor &&
+        state.initialMode === previous.initialMode
+      ) {
+        return;
+      }
+      applyingInitial = true;
+      queueMicrotask(() => {
+        applyingInitial = false;
+      });
+      if (state.initialMode !== previous.initialMode) {
+        if (state.initialMode === "custom" && state.mode !== "custom") {
+          setChosenMode("custom");
+          setApiKey("");
+          setError(null);
+          setFailed(false);
+        } else if (state.initialMode === "catalog" && state.mode !== "catalog") {
+          setChosenMode("catalog");
+          setApiKey("");
+          setError(null);
+          setFailed(false);
+          clearCatalog();
+        }
+      }
+      if (state.initialVendor !== previous.initialVendor) {
+        if (state.initialVendor === "") {
+          // The parent cleared its request: return to a fresh Provider choice
+          // with no vendor, key, or custom address carried over.
+          setChosenMode(state.initialMode ?? "catalog");
+          setVendor("");
+          setVendorQuery("");
+          setApiKey("");
+          setPreviewOpen(false);
+          clearCatalogOverrides();
+          setError(null);
+          setFailed(false);
+        } else {
+          const entry = state.listed.find((known) => known.id === state.initialVendor);
+          if (entry !== undefined) {
+            setChosenMode("catalog");
+            setVendor(entry.id);
+            setVendorQuery("");
+            setApiKey("");
+            setPreviewOpen(false);
+            clearCatalogOverrides();
+            setError(null);
+            setFailed(false);
+          }
+        }
+      }
     },
   );
 
@@ -533,9 +614,11 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
           });
     if (!done) {
       // The key is never shown again, so a failed attempt keeps what the
-      // reader typed to correct; success is what spends it.
+      // reader typed to correct; success is what spends it. When the surface
+      // above already knows the Space's refusal, its words beat the generic
+      // sentence the form would otherwise repeat.
       setFailed(true);
-      setError(t("settings.providers.connect.invalid"));
+      setError(props.failure ?? t("settings.providers.connect.invalid"));
       return;
     }
     setApiKey("");
@@ -624,6 +707,61 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
                 </select>
               </label>
             </div>
+            {/* An address that belongs to a catalog vendor gets its offer
+                where the address is typed, not behind Advanced. Once taken,
+                the same line names the choice and offers to change it. */}
+            <Show when={officialVendor()}>
+              {(entry) => (
+                <div class="provider-preview-hint">
+                  <Show
+                    when={officialHint()}
+                    fallback={
+                      <>
+                        <p class="caption">
+                          {t("settings.providers.metadataVendor.adopted", {
+                            vendor: entry().name,
+                          })}
+                        </p>
+                        <button
+                          class="link-btn"
+                          type="button"
+                          onClick={() => {
+                            touchCustom();
+                            setMetadataVendor("");
+                            invalidateCustomPreview();
+                          }}
+                        >
+                          {t("settings.models.quick.change")}
+                        </button>
+                      </>
+                    }
+                  >
+                    {(hint) => (
+                      <>
+                        <p class="caption">
+                          {t("settings.providers.metadataVendor.official", {
+                            vendor: hint().name,
+                          })}
+                        </p>
+                        <button
+                          class="link-btn"
+                          type="button"
+                          onClick={() => {
+                            touchCustom();
+                            setMetadataVendor(hint().id);
+                            invalidateCustomPreview();
+                          }}
+                        >
+                          {t("settings.providers.metadataVendor.use", {
+                            vendor: hint().name,
+                          })}
+                        </button>
+                      </>
+                    )}
+                  </Show>
+                </div>
+              )}
+            </Show>
           </>
         }
       >
@@ -639,21 +777,52 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
                 placeholder={t("settings.models.quick.search")}
                 autocomplete="off"
                 value={vendorQuery()}
-                onInput={(event) => setVendorQuery(event.currentTarget.value)}
+                onInput={(event) => {
+                  setVendorQuery(event.currentTarget.value);
+                  setBrowseAll(false);
+                }}
               />
               <Show when={vendorQuery().trim() === ""}>
-                <p class="provider-catalog__label">{t("settings.models.quick.popular")}</p>
-                <div class="provider-catalog__grid">
-                  <For each={popularVendors()}>
-                    {(entry) => (
-                      <VendorCard
-                        vendor={entry}
-                        selected={vendor() === entry.id}
-                        onPick={pickVendor}
-                      />
-                    )}
-                  </For>
-                </div>
+                <Show
+                  when={!browseAll()}
+                  fallback={
+                    <>
+                      <p class="provider-catalog__label">{t("settings.models.quick.all")}</p>
+                      <div class="provider-catalog__grid">
+                        <For each={allVendors()}>
+                          {(entry) => (
+                            <VendorCard
+                              vendor={entry}
+                              selected={vendor() === entry.id}
+                              onPick={pickVendor}
+                            />
+                          )}
+                        </For>
+                      </div>
+                      <button class="link-btn" type="button" onClick={() => setBrowseAll(false)}>
+                        {t("settings.models.quick.browsePopular")}
+                      </button>
+                    </>
+                  }
+                >
+                  <p class="provider-catalog__label">{t("settings.models.quick.popular")}</p>
+                  <div class="provider-catalog__grid">
+                    <For each={popularVendors()}>
+                      {(entry) => (
+                        <VendorCard
+                          vendor={entry}
+                          selected={vendor() === entry.id}
+                          onPick={pickVendor}
+                        />
+                      )}
+                    </For>
+                  </div>
+                  <Show when={connectable().length > popularVendors().length}>
+                    <button class="link-btn" type="button" onClick={() => setBrowseAll(true)}>
+                      {t("settings.models.quick.browseAll")}
+                    </button>
+                  </Show>
+                </Show>
               </Show>
               <Show when={vendorQuery().trim() !== "" && filteredVendors().length > 0}>
                 <p class="provider-catalog__label">{t("settings.models.quick.all")}</p>
@@ -693,24 +862,37 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
       </Show>
 
       <Show when={mode() !== "catalog" || known() !== undefined}>
-        <label class="field">
+        <div class="field">
           <span class="field__label">{t("setup.apiKey")}</span>
-          <input
-            class="input"
-            name="api_key"
-            type="password"
-            autocomplete="off"
-            required={mode() === "custom"}
-            aria-invalid={error() !== null ? "true" : "false"}
-            value={apiKey()}
-            onInput={(event) => {
-              if (mode() === "custom") touchCustom();
-              setApiKey(event.currentTarget.value);
-              if (mode() === "custom") invalidateCustomPreview();
-            }}
-          />
+          <div class="provider-key-field">
+            <input
+              class="input"
+              name="api_key"
+              aria-label={t("setup.apiKey")}
+              type={showKey() ? "text" : "password"}
+              autocomplete="off"
+              required={mode() === "custom"}
+              aria-invalid={error() !== null ? "true" : "false"}
+              value={apiKey()}
+              onInput={(event) => {
+                if (mode() === "custom") touchCustom();
+                setApiKey(event.currentTarget.value);
+                if (mode() === "custom") invalidateCustomPreview();
+              }}
+            />
+            <button
+              class="icon-btn provider-key-field__toggle"
+              type="button"
+              aria-label={showKey() ? t("setup.apiKey.hide") : t("setup.apiKey.show")}
+              title={showKey() ? t("setup.apiKey.hide") : t("setup.apiKey.show")}
+              aria-pressed={showKey() ? "true" : "false"}
+              onClick={() => setShowKey((shown) => !shown)}
+            >
+              <Icon name={showKey() ? "eye-off" : "eye"} size="sm" />
+            </button>
+          </div>
           <span class="field__hint">{t("setup.apiKey.hint")}</span>
-        </label>
+        </div>
       </Show>
 
       <Show when={mode() === "catalog" && props.onPreviewCatalog && known() !== undefined}>
@@ -945,26 +1127,6 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
             </select>
             <span class="field__hint">{t("settings.providers.metadataVendor.hint")}</span>
           </label>
-          <Show when={officialHint()}>
-            {(entry) => (
-              <div class="provider-preview-hint">
-                <p class="caption">
-                  {t("settings.providers.metadataVendor.official", { vendor: entry().name })}
-                </p>
-                <button
-                  class="link-btn"
-                  type="button"
-                  onClick={() => {
-                    touchCustom();
-                    setMetadataVendor(entry().id);
-                    invalidateCustomPreview();
-                  }}
-                >
-                  {t("settings.providers.metadataVendor.use", { vendor: entry().name })}
-                </button>
-              </div>
-            )}
-          </Show>
           <div class="field-row">
             <label class="field">
               <span class="field__label">{t("setup.contextLimit")}</span>
@@ -976,9 +1138,16 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
                 value={contextLimit()}
                 onInput={(event) => {
                   touchCustom();
-                  const value = Number(event.currentTarget.value);
-                  setContextLimit(value);
-                  setManualOverrides((current) => ({ ...current, context_limit: value }));
+                  const text = event.currentTarget.value;
+                  // An empty field inherits again; it must never become an
+                  // explicit zero-token override.
+                  setContextLimit(text === "" ? "" : Number(text));
+                  setManualOverrides((current) => {
+                    const next = { ...current };
+                    if (text === "") delete next.context_limit;
+                    else next.context_limit = Number(text);
+                    return next;
+                  });
                 }}
               />
             </label>
@@ -992,9 +1161,14 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
                 value={maxOutput()}
                 onInput={(event) => {
                   touchCustom();
-                  const value = Number(event.currentTarget.value);
-                  setMaxOutput(value);
-                  setManualOverrides((current) => ({ ...current, max_output: value }));
+                  const text = event.currentTarget.value;
+                  setMaxOutput(text === "" ? "" : Number(text));
+                  setManualOverrides((current) => {
+                    const next = { ...current };
+                    if (text === "") delete next.max_output;
+                    else next.max_output = Number(text);
+                    return next;
+                  });
                 }}
               />
             </label>

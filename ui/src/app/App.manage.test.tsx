@@ -1184,15 +1184,21 @@ describe("App management", () => {
       expect(element(view, ".provider-card__name").textContent).toContain("OpenAI"),
     );
     await waitFor(() => expect(view.container.querySelector('[name="api_key"]')).toBeNull());
+    const connectedDefault = space.models.find((model) => model.is_default)?.name;
     await waitFor(() =>
-      expect(element(view, ".settings-models__note").textContent).toBe("Provider added."),
+      expect(element(view, ".settings-models__note").textContent).toBe(
+        `Provider added. Default Model: OpenAI · ${connectedDefault}`,
+      ),
     );
   });
 
   it("names a Provider value Settings refused", async () => {
     space.providers = [];
     space.vendors = [openaiVendor];
-    space.refuse.provider_connect = new ProtocolError("invalid_argument", "invalid");
+    space.refuse.provider_connect = new ProtocolError(
+      "invalid_argument",
+      "the API key was rejected",
+    );
     const view = await openSettings();
 
     press(view, "Add Provider");
@@ -1204,9 +1210,7 @@ describe("App management", () => {
     press(view, "Connect Provider");
 
     await waitFor(() =>
-      expect(element(view, ".dialog__error").textContent).toContain(
-        "The connection did not complete. Check the address, protocol, and key, then try again.",
-      ),
+      expect(element(view, ".dialog__error").textContent).toContain("the API key was rejected"),
     );
     expect(space.asked).toContain("provider_connect");
     expect(field<HTMLInputElement>(view, "api_key")).toBeTruthy();
@@ -1492,7 +1496,9 @@ describe("App management", () => {
     expect(space.models.find((model) => model.name === "Atlas")?.is_default).toBe(false);
     expect(space.models.find((model) => model.name === "manual-model")?.is_default).toBe(true);
     await waitFor(() =>
-      expect(element(view, ".settings-models__note").textContent).toBe("Provider added."),
+      expect(element(view, ".settings-models__note").textContent).toBe(
+        "Provider added. Default Model: models.example · manual-model",
+      ),
     );
     openProvider(view, "models.example");
     await waitFor(() => expect(element(view, ".model-row__name").textContent).toBe("manual-model"));
@@ -2540,12 +2546,38 @@ describe("App management", () => {
     expect(field<HTMLInputElement>(view, "api_key").value).toBe("sk-typed");
   });
 
+  it("keeps a retryable Space-side Provider failure", async () => {
+    space.providers = [];
+    space.vendors = [openaiVendor];
+    space.refuse.provider_connect = new ProtocolError(
+      "unavailable",
+      "the Deployment's hosted Models could not be read; try again",
+    );
+    const view = await openSettings();
+    press(view, "Add Provider");
+    await waitFor(() =>
+      expect(view.container.querySelector(".provider-catalog__card")).toBeTruthy(),
+    );
+    flush(() => fireEvent.click(vendorCard(view, "OpenAI")));
+    type(view, "api_key", "sk-keep");
+    press(view, "Connect Provider");
+    await waitFor(() =>
+      expect(element(view, ".dialog__error").textContent).toContain(
+        "the Deployment's hosted Models could not be read; try again",
+      ),
+    );
+    expect(field<HTMLInputElement>(view, "api_key").value).toBe("sk-keep");
+  });
+
   it("names a Provider value the Space refused", async () => {
     space.providers = [];
     space.models = [];
     space.chats = [];
     space.vendors = [openaiVendor];
-    space.refuse.provider_connect = new ProtocolError("invalid_argument", "invalid");
+    space.refuse.provider_connect = new ProtocolError(
+      "invalid_argument",
+      "the Space refused this Provider",
+    );
     const view = renderApp();
 
     await waitFor(() => expect(vendorCard(view, "OpenAI")).toBeTruthy());
@@ -2555,7 +2587,7 @@ describe("App management", () => {
 
     await waitFor(() =>
       expect(element(view, '.banner[role="alert"]').textContent).toContain(
-        "The connection did not complete. Check the address, protocol, and key, then try again.",
+        "the Space refused this Provider",
       ),
     );
     expect(view.container.querySelector(".setup")).toBeTruthy();

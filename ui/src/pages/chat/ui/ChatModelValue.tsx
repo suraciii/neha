@@ -51,13 +51,19 @@ export default function ChatModelValue(props: {
   // record agrees; a refused write puts the Bot's own value back.
   const [pending, setPending] = createSignal<{ model: string; thinking: string } | null>(null);
   const [refused, setRefused] = createSignal(false);
+  // The pair the record holds. One memo reads the Bot's compiled prop once per
+  // change: the tracked effect below must not be the first reader of a lazy
+  // prop getter, which Solid's dev runtime refuses inside a tracked effect.
+  const live = createMemo(() => ({
+    model: props.bot.model ?? "",
+    thinking: props.bot.thinking ?? "",
+  }));
 
   createTrackedEffect(() => {
     const held = pending();
     const accepted = acknowledged();
     if (!held) return;
-    const live = { model: props.bot.model ?? "", thinking: props.bot.thinking ?? "" };
-    const key = pairKey(live);
+    const key = pairKey(live());
     if (key === pairKey(held)) {
       // An unacknowledged write may still be looking at the value it began
       // from; only the Space's answer confirms it.
@@ -77,14 +83,27 @@ export default function ChatModelValue(props: {
     }
   });
 
-  const current = () =>
-    pending() ?? { model: props.bot.model ?? "", thinking: props.bot.thinking ?? "" };
+  const current = () => pending() ?? live();
 
   const chosen = createMemo(() => inUse(props.models, current().model));
   const levels = createMemo(() => accepted(chosen()));
 
   const gone = () =>
     current().model !== "" && !props.models.some((known) => known.id === current().model);
+
+  // A read-only reader still needs the reason the value cannot run. The Space
+  // may withhold its Model list from them, in which case there is nothing to
+  // name; when the list is there, state the pause.
+  const currentAvailability = (): "paused" | "disabled" | null => {
+    const model =
+      current().model === ""
+        ? props.models.find((known) => known.is_default)
+        : props.models.find((known) => known.id === current().model);
+    if (model === undefined) return null;
+    const provider = props.providers.find((known) => known.id === model.provider);
+    if (provider !== undefined && provider.enabled === false) return "paused";
+    return model.overrides?.enabled === false ? "disabled" : null;
+  };
 
   // A Bot that follows the default Model runs at the Space's resolved level. A
   // Bot fixed to a thinking Model and stating no level runs at the nearest
@@ -172,9 +191,23 @@ export default function ChatModelValue(props: {
         fallback={
           <span
             class="chat-model__value chat-model__value--readonly"
-            title={t("bot.model.ownerOnly")}
+            title={
+              currentAvailability() === "paused"
+                ? t("bot.model.paused.hint")
+                : currentAvailability() === "disabled"
+                  ? t("bot.model.disabled.hint")
+                  : t("bot.model.ownerOnly")
+            }
           >
             {value()}
+            <Show when={currentAvailability()}>
+              {(mark) => (
+                <span class="chat-model__mark">
+                  {" · "}
+                  {mark() === "paused" ? t("settings.providers.paused") : t("model.disabled")}
+                </span>
+              )}
+            </Show>
           </span>
         }
       >

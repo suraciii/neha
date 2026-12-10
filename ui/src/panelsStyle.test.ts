@@ -499,8 +499,8 @@ describe("management contract details", () => {
   it("keeps labels sentence-case and Settings blocks flat", () => {
     expect(body(rule(styles, ".page-card__kind"))).not.toMatch(/text-transform:\s*uppercase/);
     expect(body(rule(styles, ".fact__label"))).not.toMatch(/text-transform:\s*uppercase/);
-    expect(body(rule(styles, ".model-metadata__editor"))).not.toMatch(/border-radius|background/);
-    expect(declaration(rule(styles, ".model-metadata__editor"), "border-top")).toBe(
+    expect(body(rule(styles, ".provider-card__body"))).not.toMatch(/border-radius|background/);
+    expect(declaration(rule(styles, ".provider-card__body"), "border-top")).toBe(
       "1px solid var(--line)",
     );
   });

@@ -1394,13 +1394,6 @@
     color: var(--danger);
   }
 
-  /* The open Provider: its body sits under its name, on the same left edge. It
-   carries the hairlines its closed row would have drawn. */
-
-  .row + .provider-open {
-    border-top: 1px solid var(--line);
-  }
-
   /* One line of plain words under a field or a control. */
 
   .caption {

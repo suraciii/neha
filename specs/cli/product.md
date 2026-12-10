@@ -185,7 +185,7 @@ A Model whose name is unchanged keeps its identity and overrides. A removed Mode
 
 Changing the protocol is refused while a Model keeps thinking values the new protocol cannot read; reset those thinking overrides first. A changed metadata vendor applies to the Models on their next refresh.
 
-`neha provider list` prints each Provider's identifier, vendor, protocol, and address.
+`neha provider list` prints each Provider's identifier, friendly name (`-` when absent), vendor, protocol, and address. A paused Provider adds the stable marker `paused`.
 
 `neha provider remove <provider>` removes the Provider, its Models, and its saved key. A Bot that chose one of its Models keeps that choice and fails on its next Run with the reason.
 
@@ -199,7 +199,8 @@ A row adds these stable markers when they apply:
 
 | Marker | Meaning |
 | --- | --- |
-| `custom` | The Model has at least one explicit override |
+| `custom` | The Model has a resolved override other than the pause switch |
+| `disabled` | The Model is paused; a Bot cannot choose it and a Run refuses it |
 | `deprecated` | The catalog marks the Model deprecated |
 | `metadata unavailable` | The Model uses fallback metadata |
 | `display_name <name>` | The display name differs from the request name |
@@ -310,6 +311,8 @@ Without the option, a new Bot starts on its owner's Default Computer. A machine 
 `neha bot show` prints the same lines for the owner and `file access: the owner's` for another User. It also prints the Bot's [sharing](#sharing-a-bot), its own Model and thinking level when set, its instructions when set, and `manage Bots and Groups: on` or `off`.
 
 A Bot on a Hosted Computer has no file access to change: it starts in its own directory inside its Computer's Workspace, and that Workspace is the place where its shell writes persistent files.
+
+A Bot cannot be created on, or changed to, a paused Model or a Model from a paused Provider.
 
 `neha bot create --model <model>` chooses the Bot's Model, `--thinking off|minimal|low|medium|high|max` its level, and `--instructions <text>` its lasting instructions. Without them the Bot follows the Space's default and starts without instructions. `neha model list` shows the Models and their levels.
 

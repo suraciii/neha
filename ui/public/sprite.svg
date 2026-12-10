@@ -26,6 +26,7 @@
   <symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="8" r="3.6"/><path d="m10.6 10.6 8.6 8.6M16.9 16.9l2.3-2.3M13.8 13.8l2.3-2.3"/></symbol>
   <symbol id="i-lock" viewBox="0 0 24 24"><rect x="4.8" y="10" width="14.4" height="9.8" rx="2"/><path d="M8.2 10V7.4a3.8 3.8 0 0 1 7.6 0V10"/></symbol>
   <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2.6 12s3.5-6.4 9.4-6.4S21.4 12 21.4 12s-3.5 6.4-9.4 6.4S2.6 12 2.6 12Z"/><circle cx="12" cy="12" r="2.7"/></symbol>
+  <symbol id="i-eye-off" viewBox="0 0 24 24"><path d="M2.6 12s3.5-6.4 9.4-6.4S21.4 12 21.4 12s-3.5 6.4-9.4 6.4S2.6 12 2.6 12Z"/><circle cx="12" cy="12" r="2.7"/><path d="m3.2 3.2 17.6 17.6"/></symbol>
   <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.4"/><path d="M12 7.2v5.1l3.4 2"/></symbol>
   <symbol id="i-calendar" viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="15" rx="2"/><path d="M3.5 10h17M8 3v4M16 3v4"/></symbol>
   <symbol id="i-repeat" viewBox="0 0 24 24"><path d="M4 11.8a6 6 0 0 1 6-6h9.2M16.8 3.4l2.8 2.4-2.8 2.4"/><path d="M20 12.2a6 6 0 0 1-6 6H4.8M7.2 20.6 4.4 18.2l2.8-2.4"/></symbol>
