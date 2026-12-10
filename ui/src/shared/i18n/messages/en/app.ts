@@ -1310,6 +1310,8 @@ const app = {
   "settings.approvals.auto": "Auto review",
   "settings.approvals.auto.hint":
     "The Space's review model judges a routine external write; without one, the default rules.",
+  "settings.approvals.unavailable":
+    "This Space has no active review model configured yet; standard rules apply for now.",
   "settings.approvals.choices": "Approvals",
   "settings.approvals.error": "The approval mode was not saved.",
   "settings.approvals.neverAsk": "Minimal prompts",
