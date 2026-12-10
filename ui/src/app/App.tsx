@@ -10,6 +10,7 @@ import {
   untrack,
 } from "solid-js";
 import { createChatShell } from "@/app/chat/shell";
+import { createRecordFeed } from "@/app/model/record";
 import { createRoute } from "@/app/model/route";
 import { createRunDetailsOverlay } from "@/app/model/runDetailsOverlay";
 import { createSession } from "@/app/model/session";
@@ -268,6 +269,7 @@ export default function App() {
   }
 
   let chatRuntime!: ReturnType<typeof createChatRuntime>;
+  let recordFeed!: ReturnType<typeof createRecordFeed>;
   let session!: ReturnType<typeof createSession>;
   // The one-step device link belongs to the page until a decision. Keeping it
   // outside the settings store lets a signed-out browser sign in without losing
@@ -414,12 +416,17 @@ export default function App() {
     setTaskEvents: route.setTaskEvents,
     account: () => shellState.account,
     providers: () => shellState.providers,
+    // The record feed is created just below, once this runtime exists: it owns
+    // the subscription and workspace load and calls back into this runtime's fold.
+    record: () => recordFeed,
     adoptVaultEntries: (entries) => {
       setSettingsState((draft) => {
         draft.vault = mergeEntries(entries, draft.vault);
       });
     },
   });
+  recordFeed = createRecordFeed(chatRuntime.recordHooks);
+
   const {
     activity,
     addRule,
