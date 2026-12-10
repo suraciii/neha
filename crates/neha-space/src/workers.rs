@@ -1272,7 +1272,11 @@ impl WorkerRuntime {
     /// Clears a Worker's Workspace and waits until the Supervisor reports it
     /// complete. The Docker Supervisor answers synchronously; Kubernetes
     /// accepts the request and completes a cleanup Job in the background.
-    pub async fn reset(&self, computer: Id) -> Result<(), ResetError> {
+    pub async fn reset(
+        &self,
+        computer: Id,
+        tracker_registered: Arc<std::sync::atomic::AtomicBool>,
+    ) -> Result<(), ResetError> {
         let before = match self.client.reset_status(computer).await {
             Ok(status) => status.generation,
             Err(_) => {
@@ -1296,6 +1300,9 @@ impl WorkerRuntime {
         if let Ok(mut resets) = self.resets.lock() {
             resets.insert(op_id, tracking.clone());
         }
+        // From here a cancelled caller owns recovery, not cleanup: the outer
+        // guard must not release a mark whose Supervisor request may still run.
+        tracker_registered.store(true, std::sync::atomic::Ordering::SeqCst);
         // A cancelled caller must not leave a foreground operation the manager
         // filters out: hand it to recovery when this future is dropped before
         // the result is known.
@@ -4210,6 +4217,63 @@ mod tests {
             ResetPoll::Failed(ResetError::Definitive(message))
                 if message.contains("lost the reset")
         ));
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_supervisor_reset_hands_tracking_to_recovery() {
+        let computer = Id::new();
+        let hold = Arc::new(tokio::sync::Notify::new());
+        let held = Arc::clone(&hold);
+        let app = Router::new().route(
+            "/v1/workers/{computer}/reset",
+            get(|| async { Json(json!({"state": "none", "generation": 1})) }).post(move || {
+                let held = Arc::clone(&held);
+                async move {
+                    held.notified().await;
+                    (
+                        axum::http::StatusCode::ACCEPTED,
+                        Json(json!({"generation": 2})),
+                    )
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(axum::serve(listener, app).into_future());
+        let config = WorkerConfig::for_test(
+            format!("http://{address}"),
+            "secret",
+            false,
+            Duration::from_secs(1),
+        );
+        let runtime = Arc::new(WorkerRuntime::new(config).unwrap());
+        let registered = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let task = {
+            let runtime = Arc::clone(&runtime);
+            let registered = Arc::clone(&registered);
+            tokio::spawn(async move { runtime.reset(computer, registered).await })
+        };
+        for _ in 0..500 {
+            if registered.load(std::sync::atomic::Ordering::SeqCst) {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert!(
+            registered.load(std::sync::atomic::Ordering::SeqCst),
+            "the Supervisor tracker is registered before the posted request"
+        );
+
+        task.abort();
+        let _ = task.await;
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let resets = runtime.resets.lock().unwrap();
+        assert!(
+            resets
+                .values()
+                .any(|tracking| tracking.computer == computer && !tracking.foreground),
+            "a cancelled Supervisor reset is handed to the worker manager"
+        );
     }
 
     #[tokio::test]

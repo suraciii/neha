@@ -888,17 +888,17 @@ pub(super) async fn computer_reset(
     // failed. Every exit below, success or error, must clear it and wake the
     // pumps a Message queued during the reset, because no `Outcome` reaches
     // the caller on an error path.
-    let mut wake = ResetWake::new(context, computer);
+    let mut reset = ResetRun::new(context, computer);
     let claimed = context.store.claim_command(command_id, &fingerprint).await;
     let claimed = match claimed {
         Ok(claimed) => claimed,
         Err(error) => {
-            wake.release();
+            reset.settle();
             return Err(store_error(error));
         }
     };
     if let Some(record) = claimed {
-        wake.release();
+        reset.settle();
         return reset_replayed(record, account, computer);
     }
 
@@ -906,21 +906,25 @@ pub(super) async fn computer_reset(
         // A manager reconcile for this Computer may be in flight; a reset must
         // not interleave with its create/start/stop on the Supervisor.
         let _lifecycle = worker.lock_lifecycle(computer).await;
-        if let Err(error) = worker.reset(computer).await {
+        // Until the Supervisor registers its tracker, a cancelled caller owns
+        // cleanup; afterwards recovery owns the mark.
+        let registered = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        reset.track(Arc::clone(&registered));
+        if let Err(error) = worker.reset(computer, Arc::clone(&registered)).await {
             if error.is_unknown() {
                 // The Supervisor may still be clearing the Workspace, so the
-                // mark stays until its result is known. The pumps are woken
-                // anyway: they wait on the mark, and the manager wakes them
-                // again when it recovers the result.
-                wake.defuse();
+                // mark stays until its result is known, and the manager wakes
+                // the pumps when it recovers the result.
+                reset.handoff();
             } else {
-                wake.release();
+                reset.settle();
             }
             return Err(ApiError::unavailable(format!(
                 "cannot reset the Computer workspace: {}",
                 error.message()
             )));
         }
+        reset.settle();
     } else {
         let root = context
             .local_hosted
@@ -929,11 +933,9 @@ pub(super) async fn computer_reset(
             .to_path_buf();
         let expected = Path::new("workspaces").join(computer.to_string());
         let requested = workspace.clone();
-        // The blocking clear owns the mark: a cancelled awaiter cannot release
-        // the Computer while this task is still writing the Workspace.
-        let clear_runtime = context.runtime.clone();
-        let clear_computer = computer;
-        wake.defuse();
+        // The blocking clear owns both the clear and the wake: a cancelled
+        // awaiter cannot release the Computer while this task still writes.
+        let clear = reset.into_local();
         let cleared = tokio::task::spawn_blocking(move || {
             // One owner runs the clear and ends the mark on every result: a
             // validation refusal must not strand the Computer, and a cancel of
@@ -959,9 +961,7 @@ pub(super) async fn computer_reset(
                 }
                 Ok::<_, std::io::Error>(workspace)
             })();
-            if let Ok(mut runtime) = clear_runtime.lock() {
-                runtime.end_reset(clear_computer);
-            }
+            clear.complete();
             result
         })
         .await;
@@ -975,11 +975,6 @@ pub(super) async fn computer_reset(
                 "cannot reset the Computer workspace: {error}"
             )));
         }
-    }
-    // The Supervisor path still owns its mark here; the local clear already
-    // ended its mark inside the blocking task (once, on success or failure).
-    if context.worker.is_some() {
-        wake.release();
     }
     let result = json!({
         "computer": computer,
@@ -1503,86 +1498,114 @@ fn remove_computer_workspace(path: &Path) -> std::io::Result<()> {
     }
 }
 
-/// Owns a Computer's reset mark through the operation's completion.
-///
-/// The mark is kept unless the caller explicitly releases it. Dropping a
-/// cancelled reset future must not release a Computer whose workspace the
-/// Supervisor or the blocking clear may still be writing: the worker manager
-/// and the next start recover an unresolved mark instead.
-struct ResetMark {
-    runtime: crate::state::SharedRuntime,
-    computer: Id,
-    release: bool,
+/// Why a reset operation still holds its Computer's mark.
+enum ResetOwner {
+    /// The caller owns cleanup; dropping before any side effect releases the
+    /// mark and wakes the pumps.
+    Caller,
+    /// The local blocking clear owns both the clear and the wake.
+    Local,
+    /// The Supervisor tracker owns the mark; `true` once it is registered.
+    Tracker(Arc<std::sync::atomic::AtomicBool>),
+    /// The worker manager owns recovery: the mark stays until it settles.
+    Handoff,
+    /// The operation is settled: the mark was cleared and the pumps woken.
+    Settled,
 }
 
-impl ResetMark {
-    fn new(runtime: crate::state::SharedRuntime, computer: Id) -> Self {
+/// Owns a Computer's reset mark and the wake that follows its clear.
+///
+/// Cleanup follows ownership: a caller cancelled before any side effect
+/// releases the mark; a dispatched local clear owns both steps and finishes
+/// them even if the waiter is gone; a registered Supervisor tracker hands the
+/// mark to the worker manager. A clear always happens before the wake so a
+/// woken pump cannot observe the old mark.
+struct ResetRun {
+    runtime: crate::state::SharedRuntime,
+    computer: Id,
+    wake: Option<Arc<crate::runs::RunDeps>>,
+    owner: ResetOwner,
+}
+
+impl ResetRun {
+    fn new(context: &CommandContext<'_>, computer: Id) -> Self {
         Self {
-            runtime,
+            runtime: context.runtime.clone(),
             computer,
-            release: false,
+            wake: context.run_wake.clone(),
+            owner: ResetOwner::Caller,
         }
     }
 
-    /// Releases the mark: the operation is definitively finished.
-    fn release(&mut self) {
-        self.release = true;
+    /// Clears the mark and then wakes the pumps.
+    fn settle(&mut self) {
+        if let Ok(mut runtime) = self.runtime.lock() {
+            runtime.end_reset(self.computer);
+        }
+        if let Some(deps) = &self.wake {
+            deps.runs.wake_all_deps(deps);
+        }
+        self.owner = ResetOwner::Settled;
+    }
+
+    /// Leaves the mark for the worker manager, which clears and wakes it.
+    fn handoff(&mut self) {
+        self.owner = ResetOwner::Handoff;
+    }
+
+    /// Transfers clear and wake to a non-cancellable blocking task.
+    fn into_local(mut self) -> LocalReset {
+        self.owner = ResetOwner::Local;
+        LocalReset {
+            runtime: self.runtime.clone(),
+            computer: self.computer,
+            wake: self.wake.clone(),
+        }
+    }
+
+    /// Marks the Supervisor tracker as registered, so cancellation hands the
+    /// mark to recovery instead of releasing it.
+    fn track(&mut self, registered: Arc<std::sync::atomic::AtomicBool>) {
+        self.owner = ResetOwner::Tracker(registered);
     }
 }
 
-impl Drop for ResetMark {
+impl Drop for ResetRun {
     fn drop(&mut self) {
-        if self.release {
-            // Best effort: a poisoned runtime lock already leaves the Space
-            // unhealthy, and the worker manager recovers an unresolved mark.
+        let release = match &self.owner {
+            ResetOwner::Caller => true,
+            ResetOwner::Tracker(registered) => {
+                !registered.load(std::sync::atomic::Ordering::SeqCst)
+            }
+            ResetOwner::Local | ResetOwner::Handoff | ResetOwner::Settled => false,
+        };
+        if release {
             if let Ok(mut runtime) = self.runtime.lock() {
                 runtime.end_reset(self.computer);
+            }
+            if let Some(deps) = &self.wake {
+                deps.runs.wake_all_deps(deps);
             }
         }
     }
 }
 
-/// Releases a Computer's reset mark and wakes the pumps when dropped.
-///
-/// A reset command returns `Err(ApiError)` on failure and produces no
-/// `Outcome`, so the wake cannot ride on the command surface. The mark is kept
-/// on cancellation (see [`ResetMark`]); an explicit
-/// [`release`](ResetWake::release) settles a completed operation, and
-/// [`defuse`](ResetWake::defuse) hands the mark to the operation that still
-/// owns it.
-struct ResetWake<'a> {
-    context: &'a CommandContext<'a>,
-    mark: Option<ResetMark>,
+/// The local blocking clear's ownership of its Computer's reset mark.
+struct LocalReset {
+    runtime: crate::state::SharedRuntime,
+    computer: Id,
+    wake: Option<Arc<crate::runs::RunDeps>>,
 }
 
-impl<'a> ResetWake<'a> {
-    fn new(context: &'a CommandContext<'a>, computer: Id) -> Self {
-        Self {
-            context,
-            mark: Some(ResetMark::new(context.runtime.clone(), computer)),
+impl LocalReset {
+    /// Clears the mark and then wakes the pumps. The blocking task calls this
+    /// itself, so a cancelled waiter cannot strand work.
+    fn complete(self) {
+        if let Ok(mut runtime) = self.runtime.lock() {
+            runtime.end_reset(self.computer);
         }
-    }
-
-    /// Releases the mark for a definitively finished operation.
-    fn release(&mut self) {
-        if let Some(mark) = &mut self.mark {
-            mark.release();
-        }
-    }
-
-    /// Keeps the mark for a result another owner will settle.
-    fn defuse(&mut self) {
-        // The default keeps the mark; named so the call sites state intent.
-    }
-}
-
-impl Drop for ResetWake<'_> {
-    fn drop(&mut self) {
-        // Release (or keep) the mark before waking: a pump woken while the
-        // mark is still present would park and miss the clear.
-        drop(self.mark.take());
-        if let Some(deps) = &self.context.run_wake {
-            self.context.runs.wake_all_deps(deps);
+        if let Some(deps) = &self.wake {
+            deps.runs.wake_all_deps(deps);
         }
     }
 }
@@ -1764,31 +1787,59 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    fn reset_run(runtime: &crate::state::SharedRuntime, computer: Id) -> ResetRun {
+        ResetRun {
+            runtime: Arc::clone(runtime),
+            computer,
+            wake: None,
+            owner: ResetOwner::Caller,
+        }
+    }
+
     #[test]
-    fn a_cancelled_reset_keeps_the_workspace_mark_for_recovery() {
+    fn reset_ownership_releases_or_hands_off_the_mark() {
+        use std::sync::atomic::AtomicBool;
+
         let runtime: crate::state::SharedRuntime = Default::default();
         let computer = Id::new();
-        runtime.lock().expect("runtime").begin_reset(computer);
+        let is_marked = |runtime: &crate::state::SharedRuntime| {
+            runtime.lock().expect("runtime").is_resetting(computer)
+        };
 
-        {
-            let mut completed = ResetMark::new(Arc::clone(&runtime), computer);
-            completed.release();
-        }
-        assert!(
-            !runtime.lock().expect("runtime").is_resetting(computer),
-            "a completed reset releases the mark"
-        );
+        // A caller cancelled before any side effect releases the mark.
+        runtime.lock().expect("runtime").begin_reset(computer);
+        drop(reset_run(&runtime, computer));
+        assert!(!is_marked(&runtime));
 
+        // A registered tracker keeps the mark for recovery.
+        let registered = Arc::new(AtomicBool::new(true));
         runtime.lock().expect("runtime").begin_reset(computer);
         {
-            // Dropping without release is a cancelled future: the clear may
-            // still be running, so the Computer must stay marked.
-            let _cancelled = ResetMark::new(Arc::clone(&runtime), computer);
+            let mut run = reset_run(&runtime, computer);
+            run.track(Arc::clone(&registered));
         }
-        assert!(
-            runtime.lock().expect("runtime").is_resetting(computer),
-            "a cancelled reset keeps the mark for the manager and next start"
-        );
+        assert!(is_marked(&runtime), "a tracked operation hands off");
+        runtime.lock().expect("runtime").end_reset(computer);
+
+        // An unregistered tracker is still the caller's to release.
+        runtime.lock().expect("runtime").begin_reset(computer);
+        {
+            let mut run = reset_run(&runtime, computer);
+            run.track(Arc::new(AtomicBool::new(false)));
+        }
+        assert!(!is_marked(&runtime));
+
+        // A local clear owns the mark until it completes.
+        runtime.lock().expect("runtime").begin_reset(computer);
+        reset_run(&runtime, computer).into_local();
+        assert!(is_marked(&runtime), "the blocking task owns the mark");
+        reset_run(&runtime, computer).into_local().complete();
+        assert!(!is_marked(&runtime));
+
+        // A settled operation is already clear.
+        runtime.lock().expect("runtime").begin_reset(computer);
+        reset_run(&runtime, computer).settle();
+        assert!(!is_marked(&runtime));
     }
 
     async fn computer_space() -> (TestSpace, Account) {
