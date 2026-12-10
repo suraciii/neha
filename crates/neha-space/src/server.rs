@@ -202,11 +202,6 @@ impl Deref for SpaceServer {
     }
 }
 
-/// Publishes recorded events to internal consumers and live WebSocket queues.
-pub(crate) fn publish(server: &SpaceServer, events: &[neha::record::Event]) {
-    server.plane.publish(events);
-}
-
 /// Counts one accepted upgrade from its response until its task ends.
 ///
 /// The stop waits for these tasks themselves: each one holds a server handle,
@@ -884,11 +879,7 @@ pub mod test_support {
         subject: String,
     ) -> serde_json::Value {
         let server = &running.server;
-        if let Ok(Some(outcome)) =
-            crate::commands::ensure_primary_bot(&server.command_context(), &account).await
-        {
-            crate::server::publish(server, &outcome.events);
-        }
+        let _ = crate::commands::ensure_primary_bot(&server.command_context(), &account).await;
         let token = format!("test-session-{}", neha::id::Id::new());
         TestSessionAuthority::add(
             server.space_id.clone(),
@@ -1886,7 +1877,7 @@ pub mod test_support {
 
     /// Sends recorded events on the Space's live stream, as an append would.
     pub fn broadcast(running: &Running, events: &[neha::record::Event]) {
-        super::publish(&running.server, events);
+        running.server.store.publish_recorded(events);
     }
 
     /// Shortens the grace one running Space keeps a screen's control through.

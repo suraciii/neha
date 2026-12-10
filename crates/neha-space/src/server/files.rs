@@ -21,7 +21,7 @@ use crate::blobs::{BlobStream, Blobs};
 use crate::commands::{self, hot_is_newer};
 use crate::state::{RunStatus, RunView};
 
-use super::{ApiError, Authed, SpaceServer, bearer, publish};
+use super::{ApiError, Authed, SpaceServer, bearer};
 
 #[cfg(any(test, feature = "test-support"))]
 mod image_read_pause {
@@ -152,7 +152,6 @@ pub(super) async fn file_upload(
         )
         .await?
     };
-    publish(&server, &outcome.events);
 
     Ok(Json(outcome.result).into_response())
 }
@@ -564,7 +563,6 @@ pub(super) async fn bot_message(
         )
         .await?
     };
-    publish(&server, &outcome.events);
     for bot in outcome.queued {
         server.runs.enqueue_deps(&server.run_deps(), bot);
     }
@@ -636,7 +634,6 @@ pub(super) async fn bot_file_upload(
         )
         .await?
     };
-    publish(&server, &outcome.events);
 
     Ok(Json(outcome.result))
 }
@@ -752,7 +749,6 @@ pub(super) async fn bot_page_create(
         },
     )
     .await?;
-    publish(&server, &outcome.events);
 
     Ok(Json(outcome.result))
 }
@@ -797,7 +793,6 @@ pub(super) async fn bot_page_save(
         },
     )
     .await?;
-    publish(&server, &outcome.events);
 
     Ok(Json(outcome.result))
 }

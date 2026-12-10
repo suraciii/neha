@@ -455,7 +455,6 @@ async fn finish_quiet_terminal(
     .acting(pending.acting);
     let appended = append(
         store,
-        state,
         Id::new(),
         format!("quiet.finish:{}", pending.run),
         vec![draft],
@@ -491,7 +490,6 @@ async fn finish_quiet_cancelled(
     .acting(pending.acting);
     let appended = append(
         store,
-        state,
         Id::new(),
         format!("quiet.cancel:{}", pending.run),
         vec![draft],

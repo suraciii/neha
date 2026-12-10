@@ -248,18 +248,15 @@ impl Hosting {
                 )],
             ))
             .await;
-        match appended {
-            Ok(appended) => runtime.server.publish(&appended.events),
-            Err(error) => {
-                self.mark_invitation_refresh(space_id);
-                tracing::warn!(
-                    target: "neha::hosting",
-                    event = "hosting.space.invitation_event_pending",
-                    space = %space_id,
-                    error = %error,
-                    "the invitation committed; its Record notification will converge"
-                )
-            }
+        if let Err(error) = appended {
+            self.mark_invitation_refresh(space_id);
+            tracing::warn!(
+                target: "neha::hosting",
+                event = "hosting.space.invitation_event_pending",
+                space = %space_id,
+                error = %error,
+                "the invitation committed; its Record notification will converge"
+            )
         }
     }
 
@@ -290,18 +287,15 @@ impl Hosting {
                 )],
             ))
             .await;
-        match appended {
-            Ok(appended) => server.publish(&appended.events),
-            Err(error) => {
-                self.mark_invitation_refresh(space_id);
-                tracing::warn!(
-                    target: "neha::hosting",
-                    event = "hosting.space.invitation_refresh_pending",
-                    space = %space_id,
-                    error = %error,
-                    "the runtime opened; its invitation refresh will retry on the next open"
-                );
-            }
+        if let Err(error) = appended {
+            self.mark_invitation_refresh(space_id);
+            tracing::warn!(
+                target: "neha::hosting",
+                event = "hosting.space.invitation_refresh_pending",
+                space = %space_id,
+                error = %error,
+                "the runtime opened; its invitation refresh will retry on the next open"
+            );
         }
     }
 }

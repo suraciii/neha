@@ -127,7 +127,6 @@ pub(super) async fn group_create(
     });
     let appended = append(
         context.store,
-        context.state,
         command_id,
         fingerprint,
         drafts,
@@ -225,7 +224,6 @@ pub(super) async fn group_member_add(
     let result = json!({"group": group, "user": account.id});
     let appended = append(
         context.store,
-        context.state,
         command_id,
         fingerprint,
         vec![draft],
@@ -504,7 +502,6 @@ async fn remove_group_member(
     let result = json!({"group": group, "user": account.id});
     let appended = append_confirming(
         context.store,
-        context.state,
         command_id,
         fingerprint,
         drafts,
@@ -616,7 +613,6 @@ pub(super) async fn group_delete(
     let result = json!({"group": group, "deleted": true, "user": account.id});
     let appended = append_confirming(
         context.store,
-        context.state,
         command_id,
         fingerprint,
         drafts,
@@ -709,7 +705,6 @@ pub(super) async fn chat_open(
     );
     let appended = append(
         context.store,
-        context.state,
         command_id,
         fingerprint,
         vec![draft],
@@ -861,7 +856,6 @@ pub(crate) async fn record_prepared_file(
     );
     let appended = append(
         store,
-        state,
         Id::new(),
         format!("file.add:{}", data.sha256),
         vec![draft],
@@ -1279,7 +1273,6 @@ pub(super) async fn group_grant_set(
     drafts.push(draft);
     let appended = append_confirming(
         context.store,
-        context.state,
         command_id,
         fingerprint,
         drafts,
@@ -1427,7 +1420,6 @@ async fn revoke_everyone(
     drafts.push(draft);
     let appended = append_confirming(
         context.store,
-        context.state,
         command_id,
         fingerprint,
         drafts,
@@ -1499,7 +1491,6 @@ pub(super) async fn group_bot_subscribe(
     });
     let appended = append(
         context.store,
-        context.state,
         command_id,
         fingerprint,
         vec![draft],

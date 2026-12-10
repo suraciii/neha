@@ -139,7 +139,6 @@ pub(super) async fn computer_add(
     ));
     let appended = match append(
         context.store,
-        context.state,
         command_id,
         fingerprint.clone(),
         vec![draft],
@@ -582,7 +581,6 @@ pub(super) async fn computer_create(
     pause_hosted_create_before_append(command_id).await;
     let appended = match append(
         context.store,
-        context.state,
         command_id,
         fingerprint.clone(),
         vec![draft],
@@ -686,7 +684,6 @@ pub(super) async fn computer_update(
     );
     let appended = append(
         context.store,
-        context.state,
         command_id,
         fingerprint,
         vec![draft],
@@ -769,7 +766,6 @@ pub(super) async fn computer_rename(
     );
     let appended = append(
         context.store,
-        context.state,
         command_id,
         fingerprint,
         vec![draft],
@@ -1442,7 +1438,6 @@ async fn computer_delete_with_space(
     let result = json!({"computer": computer, "owner": account.id});
     let appended = append_with_secrets(
         context.store,
-        context.state,
         command_id,
         fingerprint,
         vec![draft],

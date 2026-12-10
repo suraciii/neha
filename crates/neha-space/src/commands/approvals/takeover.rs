@@ -269,7 +269,6 @@ pub(crate) async fn takeover_decide(
     };
     let appended = append(
         context.store,
-        context.state,
         command_id,
         fingerprint,
         drafts,
@@ -459,7 +458,6 @@ pub(crate) async fn control_release(
     // the control held, so a retry records one release and wakes the run.
     let appended = append(
         context.store,
-        context.state,
         command_id,
         fingerprint,
         drafts,
@@ -591,7 +589,6 @@ async fn release_unclaimed_takeover(
     ));
     let appended = append(
         context.store,
-        context.state,
         command_id,
         fingerprint,
         drafts,

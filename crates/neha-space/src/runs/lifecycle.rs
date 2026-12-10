@@ -214,7 +214,6 @@ pub(crate) async fn start_run(
     let command = Id::new();
     match append_request(
         store,
-        state,
         AppendRequest::new(command, format!("run.start:{}", pending.run), drafts).with_at(now),
     )
     .await
@@ -612,7 +611,6 @@ pub async fn fail_queued_run(
     });
     append(
         store,
-        state,
         Id::new(),
         format!("run.fail:{}", run.id),
         drafts,
@@ -669,7 +667,6 @@ pub async fn fail_denied_run(
         );
         let appended = append(
             store,
-            state,
             Id::new(),
             format!("quiet.denied:{}", run.id),
             drafts,
@@ -792,7 +789,6 @@ pub(crate) async fn fail_run_locked(
     );
     let appended = append(
         store,
-        state,
         Id::new(),
         format!("run.fail:{}", run.id),
         drafts,
@@ -1069,7 +1065,7 @@ mod tests {
         let mut state = crate::state::State::default();
         state.providers.insert(provider, provider_view);
         state.models.insert(model, model_view);
-        let state = std::sync::RwLock::new(state);
+        let state = crate::state::SharedState::from_state(state);
         let bot = bot_on_model(owner, model);
 
         // The fixture resolves while both are enabled.

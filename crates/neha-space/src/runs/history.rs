@@ -1690,7 +1690,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let home = crate::home::Home::open(directory.path()).unwrap();
         let store = crate::store::Store::open(&home).await.unwrap();
-        let state = std::sync::RwLock::new(State::default());
+        let state = crate::state::SharedState::from_state(State::default());
         let mut scope = scope();
         scope.group = true;
         let request = MemoryCall::ReadHistory(ReadHistoryCall::Result {
@@ -1806,7 +1806,7 @@ mod tests {
         // must still fail closed rather than falling into the 1:1 Chat branch.
         let scope = HistoryScope::for_run(&rebuilt, run).unwrap();
         assert!(!scope.group);
-        let state = std::sync::RwLock::new(rebuilt);
+        let state = crate::state::SharedState::from_state(rebuilt);
         let request = MemoryCall::SearchHistory(SearchHistoryCall {
             terms: vec!["harbor".to_owned()],
             thread: None,

@@ -308,7 +308,6 @@ pub(super) async fn task_create(
     }
     let appended = append(
         context.store,
-        context.state,
         command_id,
         fingerprint,
         drafts,
@@ -470,7 +469,6 @@ pub(super) async fn task_promote(
     }
     let appended = append(
         context.store,
-        context.state,
         command_id,
         fingerprint,
         drafts,
@@ -658,7 +656,6 @@ pub(super) async fn task_update(
     }
     let appended = append(
         context.store,
-        context.state,
         command_id,
         fingerprint,
         drafts,
@@ -803,7 +800,6 @@ async fn task_state(
     let result = json!({"task": task_id, "state": state});
     let appended = append(
         context.store,
-        context.state,
         command_id,
         fingerprint,
         vec![EventDraft::new(
@@ -957,7 +953,6 @@ pub(super) async fn task_cancel(
         );
         let appended = append(
             context.store,
-            context.state,
             command_id,
             fingerprint,
             drafts,
@@ -1035,7 +1030,6 @@ pub(super) async fn board_create(
     let result = json!({"board": board});
     let appended = append(
         context.store,
-        context.state,
         command_id,
         fingerprint,
         vec![EventDraft::new(
@@ -1097,7 +1091,6 @@ pub(super) async fn board_update(
     let result = json!({"board": board});
     let appended = append(
         context.store,
-        context.state,
         command_id,
         fingerprint,
         vec![EventDraft::new(
@@ -1196,7 +1189,6 @@ pub(super) async fn board_delete(
     ));
     let appended = append(
         context.store,
-        context.state,
         command_id,
         fingerprint,
         drafts,
@@ -1297,7 +1289,6 @@ pub(super) async fn group_board_set(
     let result = json!({"group": group, "board": board});
     let appended = append(
         context.store,
-        context.state,
         command_id,
         fingerprint,
         vec![EventDraft::new(
@@ -1470,7 +1461,6 @@ async fn schedule_group_locked(
         });
         let appended = append(
             store,
-            state,
             command,
             format!("board.claim:{command}"),
             vec![
@@ -1580,7 +1570,6 @@ pub(crate) async fn create_from_bot(
     let command = Id::new();
     append(
         store,
-        state,
         command,
         format!("board.tool.create:{command}"),
         vec![
@@ -1671,7 +1660,6 @@ pub(crate) async fn settle_from_bot(
     let command = Id::new();
     append(
         store,
-        state,
         command,
         format!("board.tool.settle:{command}"),
         vec![

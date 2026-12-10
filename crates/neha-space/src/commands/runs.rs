@@ -237,7 +237,6 @@ pub(super) async fn run_stop(
             let (drafts, confirmation) = stop_end_events(context, active).await?;
             let appended = append(
                 context.store,
-                context.state,
                 command_id,
                 fingerprint,
                 drafts,

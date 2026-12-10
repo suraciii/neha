@@ -18,15 +18,18 @@ use tokio::task::JoinHandle;
 
 use crate::commit::CommitPlan;
 use crate::projection::HydratedProjectionTrust;
-use crate::server::FanoutRouter;
-use crate::state::{State, WakeupState};
+use crate::state::{FatalHandlers, SharedState, State, WakeupState};
 
 use super::{AppendRequest, AppendResult, PlannedAppend, Store, StoreError};
 
-#[derive(Clone)]
-struct CommitPublisher {
-    internal: tokio::sync::broadcast::Sender<Event>,
-    fanout: Arc<FanoutRouter>,
+/// The one seam a committed event crosses to reach live connections.
+///
+/// The store owns ordering and de-duplication; the server owns the internal
+/// bus and the per-connection fanout. Injecting this trait keeps `store/` from
+/// naming a `server` type in the reverse direction.
+pub(crate) trait EventPublisher: Send + Sync {
+    /// Publishes one newly committed batch in sequence order.
+    fn publish(&self, events: &[Event], routing: Option<&Arc<crate::commit::CommitRoutingMeta>>);
 }
 
 type CommitObserver = Arc<dyn Fn(&[Event]) + Send + Sync>;
@@ -47,11 +50,11 @@ struct BeforeStateWrite {
 struct ProjectedStoreInner {
     record: Arc<Store>,
     write_lock: tokio::sync::Mutex<()>,
-    state: crate::state::SharedState,
+    state: SharedState,
     cache: Arc<Mutex<ProjectionCache>>,
-    publisher: RwLock<Option<CommitPublisher>>,
+    publisher: RwLock<Option<Arc<dyn EventPublisher>>>,
     commit_observers: Mutex<Vec<CommitObserver>>,
-    fatal_handlers: Mutex<Vec<Arc<dyn Fn() + Send + Sync>>>,
+    fatal: Arc<FatalHandlers>,
     in_flight: Mutex<Vec<JoinHandle<()>>>,
     published_seq: Mutex<Seq>,
     closed: AtomicBool,
@@ -116,6 +119,7 @@ impl ProjectedStore {
     ) -> Result<Arc<Self>, StoreError> {
         #[cfg(any(test, feature = "test-support"))]
         let attached = Arc::clone(&record);
+        let fatal = Arc::new(FatalHandlers::default());
         let projected = Arc::new(Self {
             inner: Arc::new(ProjectedStoreInner {
                 record,
@@ -126,10 +130,10 @@ impl ProjectedStore {
                     wakeup_dirty: false,
                     valid: true,
                 })),
-                state: Arc::new(std::sync::RwLock::new(state)),
+                state: SharedState::new(state, Arc::clone(&fatal)),
                 publisher: RwLock::new(None),
                 commit_observers: Mutex::new(Vec::new()),
-                fatal_handlers: Mutex::new(Vec::new()),
+                fatal,
                 in_flight: Mutex::new(Vec::new()),
                 published_seq: Mutex::new(seq),
                 closed: AtomicBool::new(false),
@@ -150,8 +154,8 @@ impl ProjectedStore {
     }
 
     /// Returns the one State handle shared with commands, runs, and screens.
-    pub fn shared_state(&self) -> crate::state::SharedState {
-        Arc::clone(&self.inner.state)
+    pub fn shared_state(&self) -> SharedState {
+        self.inner.state.clone()
     }
 
     /// Pauses one test append immediately before it takes the Hot State write lock.
@@ -185,13 +189,9 @@ impl ProjectedStore {
     }
 
     /// Installs the internal bus and live fanout used after a successful commit.
-    pub(crate) fn set_publisher(
-        &self,
-        internal: tokio::sync::broadcast::Sender<Event>,
-        fanout: Arc<FanoutRouter>,
-    ) {
-        let mut publisher = self.inner.publisher.write().expect("projection publisher");
-        *publisher = Some(CommitPublisher { internal, fanout });
+    pub(crate) fn set_publisher(&self, publisher: Arc<dyn EventPublisher>) {
+        let mut slot = self.inner.publisher.write().expect("projection publisher");
+        *slot = Some(publisher);
     }
 
     /// Adds a best-effort process-local observer for newly committed events.
@@ -205,8 +205,7 @@ impl ProjectedStore {
 
     /// Installs the synchronous fatal-close hook for this Space.
     pub(crate) fn set_fatal_handler(&self, handler: Arc<dyn Fn() + Send + Sync>) {
-        let mut fatal = self.inner.fatal_handlers.lock().expect("fatal handlers");
-        *fatal = vec![handler];
+        self.inner.fatal.set(handler);
     }
 
     /// Injects a post-COMMIT projection failure after the State was applied.
@@ -217,11 +216,7 @@ impl ProjectedStore {
 
     /// Adds a synchronous fatal-close hook without replacing the server signal.
     pub(crate) fn add_fatal_handler(&self, handler: Arc<dyn Fn() + Send + Sync>) {
-        self.inner
-            .fatal_handlers
-            .lock()
-            .expect("fatal handlers")
-            .push(handler);
+        self.inner.fatal.add(handler);
     }
 
     /// Starts one owned commit task and returns its result to the caller.
@@ -487,13 +482,7 @@ impl ProjectedStoreInner {
                 continue;
             }
             if let Some(publisher) = &publisher {
-                crate::server::fanout::publish_with_routing(
-                    &publisher.internal,
-                    &self.state,
-                    &publisher.fanout,
-                    std::slice::from_ref(event),
-                    routing,
-                );
+                publisher.publish(std::slice::from_ref(event), routing);
             }
             *published = event.seq;
         }
@@ -534,7 +523,7 @@ impl ProjectedStoreInner {
                 preload_request,
             ))
         };
-        let state = Arc::clone(&self.state);
+        let state = self.state.clone();
         let cache = Arc::clone(&self.cache);
         let appended = self
             .record
@@ -658,10 +647,7 @@ impl ProjectedStoreInner {
             reason,
             "the committed projection is unavailable; this Space must restart"
         );
-        let handlers = self.fatal_handlers.lock().expect("fatal handlers").clone();
-        for handler in handlers {
-            handler();
-        }
+        self.fatal.trigger();
     }
 }
 
@@ -710,10 +696,62 @@ mod tests {
         )
     }
 
+    struct TestPublisher {
+        internal: tokio::sync::broadcast::Sender<Event>,
+        state: crate::state::SharedState,
+        fanout: Arc<FanoutRouter>,
+    }
+
+    impl EventPublisher for TestPublisher {
+        fn publish(
+            &self,
+            events: &[Event],
+            routing: Option<&Arc<crate::commit::CommitRoutingMeta>>,
+        ) {
+            crate::server::fanout::publish_with_routing(
+                &self.internal,
+                &self.state,
+                &self.fanout,
+                events,
+                routing,
+            );
+        }
+    }
+
     fn publisher(projected: &ProjectedStore) -> tokio::sync::broadcast::Receiver<Event> {
         let (events, receiver) = tokio::sync::broadcast::channel(64);
-        projected.set_publisher(events, Arc::new(FanoutRouter::default()));
+        projected.set_publisher(Arc::new(TestPublisher {
+            internal: events,
+            state: projected.shared_state(),
+            fanout: Arc::new(FanoutRouter::default()),
+        }));
         receiver
+    }
+
+    #[tokio::test]
+    async fn a_poisoned_hot_state_closes_the_space_through_the_store_handler() {
+        let (_directory, _record, projected) = sqlite_store().await;
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = Arc::clone(&calls);
+        projected.set_fatal_handler(Arc::new(move || {
+            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }));
+        let shared = projected.shared_state();
+        let poisoner = shared.clone();
+        std::thread::spawn(move || {
+            let _guard = poisoner.write().expect("an unpoisoned state");
+            panic!("poison the Hot state");
+        })
+        .join()
+        .expect_err("the writer panicked while holding the lock");
+
+        assert!(shared.read().is_err());
+        assert!(projected.shared_state().read().is_err());
+        assert_eq!(
+            calls.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "the store and the Hot state share one fatal-close path"
+        );
     }
 
     #[tokio::test]
@@ -2141,7 +2179,16 @@ mod tests {
             .map(|offset| start + offset)
             .expect("fatal boundary");
         let commit = &projected[start..end];
-        assert_eq!(commit.matches("state.clone()").count(), 0, "{commit}");
+        // The only allowed clone is the cheap SharedState handle moved into the
+        // commit closure; HotControlState itself must never be cloned here.
+        assert_eq!(
+            commit
+                .replace("self.state.clone()", "")
+                .matches("state.clone()")
+                .count(),
+            0,
+            "{commit}"
+        );
         assert!(!commit.contains("State::clone"), "{commit}");
 
         let checkpoint_start = projected
@@ -2231,7 +2278,7 @@ mod tests {
         let release = Arc::new(std::sync::Barrier::new(reader_count + 1));
         let mut readers = Vec::new();
         for _ in 0..reader_count {
-            let shared = Arc::clone(&shared);
+            let shared = shared.clone();
             let ready_tx = ready_tx.clone();
             let release = Arc::clone(&release);
             readers.push(std::thread::spawn(move || {
@@ -2445,7 +2492,11 @@ mod tests {
         fanout.register(outsider_conn, outsider, Id::new(), Arc::default());
         let mut member_queue = fanout.subscribe(member_conn, Arc::default()).unwrap();
         let mut outsider_queue = fanout.subscribe(outsider_conn, Arc::default()).unwrap();
-        projected.set_publisher(internal_tx, Arc::clone(&fanout));
+        projected.set_publisher(Arc::new(TestPublisher {
+            internal: internal_tx,
+            state: projected.shared_state(),
+            fanout: Arc::clone(&fanout),
+        }));
 
         // 1. Seed users, bot, group, root message, and a Run that finishes.
         let t1 = Timestamp::from_microseconds(1_000_000).unwrap();

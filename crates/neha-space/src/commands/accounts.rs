@@ -139,7 +139,6 @@ pub(super) async fn user_set_role(
     };
     let appended = append(
         context.store,
-        context.state,
         command_id,
         fingerprint,
         vec![draft],
@@ -230,7 +229,6 @@ pub(super) async fn user_transfer(
     };
     let appended = append(
         context.store,
-        context.state,
         command_id,
         fingerprint,
         vec![draft],
@@ -384,7 +382,6 @@ pub(super) async fn space_quotas_update(
     });
     let appended = append(
         context.store,
-        context.state,
         command_id,
         fingerprint,
         vec![draft],

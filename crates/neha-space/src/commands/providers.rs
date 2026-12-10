@@ -375,7 +375,6 @@ pub(super) async fn provider_update(
     let _commit = context.provider_commit.lock().await;
     let appended = append_with_secrets(
         context.store,
-        context.state,
         command_id,
         fingerprint,
         vec![draft],
@@ -507,7 +506,6 @@ pub(super) async fn provider_edit(
     let _commit = context.provider_commit.lock().await;
     let appended = append(
         context.store,
-        context.state,
         command_id,
         fingerprint,
         vec![EventDraft::new(
@@ -574,7 +572,6 @@ pub(super) async fn provider_remove(
     let _commit = context.provider_commit.lock().await;
     let appended = append_with_secrets(
         context.store,
-        context.state,
         command_id,
         fingerprint,
         vec![EventDraft::new(
@@ -688,7 +685,7 @@ pub(super) async fn model_default(
                 updated_by: Some(account.id),
             });
             let _commit = context.provider_commit.lock().await;
-            let appended = append_request(context.store, context.state, request).await?;
+            let appended = append_request(context.store, request).await?;
             if appended.existing {
                 return recorded_outcome(context.store, command_id).await;
             }

@@ -14,7 +14,7 @@ use crate::commands::{
     SIGN_IN_CANCELLED, SIGN_IN_EXPIRED, SIGN_IN_INCOMPLETE, SIGN_IN_TTL, SignInStatus,
 };
 
-use super::{SpaceServer, browser_session, cookie_token, publish};
+use super::{SpaceServer, browser_session, cookie_token};
 
 /// The prefix of the cookie that binds a browser flow to its browser.
 ///
@@ -382,15 +382,12 @@ pub(super) async fn mcp_sign_in_callback(
     match commands::exchange_and_commit(&server.oauth, &server.signins, &pending, code, writes)
         .await
     {
-        Ok(commands::SignInCommit::Committed { events }) => {
-            publish(&server, &events);
-            sign_in_response(
-                &server,
-                pending.sign_in,
-                StatusCode::OK,
-                SIGN_IN_FINISHED_PAGE,
-            )
-        }
+        Ok(commands::SignInCommit::Committed { .. }) => sign_in_response(
+            &server,
+            pending.sign_in,
+            StatusCode::OK,
+            SIGN_IN_FINISHED_PAGE,
+        ),
         // The record did not change, so the client reads a fixed sentence.
         Ok(commands::SignInCommit::Failed { .. }) => sign_in_response(
             &server,

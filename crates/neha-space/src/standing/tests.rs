@@ -37,7 +37,7 @@ fn work(trigger: StandingTrigger, next_due: Option<Timestamp>) -> StandingWorkVi
     }
 }
 
-fn base_state() -> (std::sync::RwLock<crate::state::HotControlState>, Id, Id, Id) {
+fn base_state() -> (crate::state::SharedState, Id, Id, Id) {
     let user = Id::new();
     let bot = Id::new();
     let chat = Id::new();
@@ -89,7 +89,12 @@ fn base_state() -> (std::sync::RwLock<crate::state::HotControlState>, Id, Id, Id
             background: None,
         },
     );
-    (std::sync::RwLock::new(state), user, bot, chat)
+    (
+        crate::state::SharedState::from_state(state),
+        user,
+        bot,
+        chat,
+    )
 }
 
 fn run_view(work: Id, bot: Id, chat: Id, user: Id, status: RunStatus) -> crate::state::RunView {

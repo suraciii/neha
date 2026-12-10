@@ -59,7 +59,6 @@ pub(super) async fn notification_mute(
     let result = json!({"scope": scope, "muted": muted});
     let appended = append(
         context.store,
-        context.state,
         command_id,
         fingerprint,
         vec![EventDraft::new(

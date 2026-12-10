@@ -201,7 +201,6 @@ pub(super) async fn stop(
     let stopped_runs = stopped.runs;
     let appended = append(
         context.store,
-        context.state,
         command_id,
         fingerprint,
         stopped.drafts,

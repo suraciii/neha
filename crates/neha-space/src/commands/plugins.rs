@@ -1435,7 +1435,6 @@ pub(super) async fn install_read(
     let (drafts, result) = install_record(&prepared, &plan, &components, rule_drafts, account.id);
     let appended = append_with_secrets(
         context.store,
-        context.state,
         command_id,
         fingerprint,
         drafts,
@@ -2200,7 +2199,6 @@ pub(super) async fn plugin_remove(
     ));
     let appended = append_with_secrets(
         context.store,
-        context.state,
         command_id,
         fingerprint,
         drafts,
@@ -2290,7 +2288,6 @@ pub(super) async fn plugin_set_enabled(
     let draft = EventDraft::new(kind, Author::User(account.id), json!({"plugin": plugin}));
     let appended = append(
         context.store,
-        context.state,
         command_id,
         fingerprint,
         vec![draft],

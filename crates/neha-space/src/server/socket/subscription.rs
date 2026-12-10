@@ -3593,7 +3593,7 @@ mod tests {
             app_context: Vec::new(),
         });
         let routing = fixture_routing(&fixture);
-        let state = Arc::new(std::sync::RwLock::new(fixture.state.clone()));
+        let state = crate::state::SharedState::from_state(fixture.state.clone());
         let accounts = [
             fixture.owner,
             fixture.admin,
@@ -3742,7 +3742,7 @@ mod tests {
         .collect::<Vec<_>>();
         let last = events.last().unwrap().seq;
         let (reader, backend) = routed_reader(events, Routing::default(), false);
-        let state = Arc::new(std::sync::RwLock::new(fixture.state));
+        let state = crate::state::SharedState::from_state(fixture.state);
         let (cursor, actual) =
             captured_events(&state, &reader, fixture.member, &all_capabilities()).await;
         assert_eq!(cursor, last);
@@ -3826,7 +3826,7 @@ mod tests {
         hot.tasks.clear();
         hot.pages.clear();
         hot.page_acls.clear();
-        let state = Arc::new(std::sync::RwLock::new(hot));
+        let state = crate::state::SharedState::from_state(hot);
         let (reader, backend) = routed_reader(events, fixture_routing(&fixture), false);
         let (cursor, actual) =
             captured_events(&state, &reader, fixture.admin, &all_capabilities()).await;
@@ -3884,8 +3884,8 @@ mod tests {
         .collect::<Vec<_>>();
         let last = events.last().unwrap().seq;
         let routing = fixture_routing(&fixture);
-        let state = Arc::new(std::sync::RwLock::new(fixture.state));
-        let hook_state = Arc::clone(&state);
+        let state = crate::state::SharedState::from_state(fixture.state);
+        let hook_state = state.clone();
         let after_routing = Box::new(move || {
             let mut state = hook_state.write().unwrap();
             state.runs.remove(&run);
@@ -3983,7 +3983,7 @@ mod tests {
             .retain(|member| member.member != neha::record::GroupMemberRef::User { id: admin });
         fixture.state.pages.remove(&page);
         fixture.state.page_acls.remove(&page);
-        let state = Arc::new(std::sync::RwLock::new(fixture.state));
+        let state = crate::state::SharedState::from_state(fixture.state);
         let (reader, _) = routed_reader(events, routing, false);
         let (cursor, actual) = captured_events(&state, &reader, admin, &all_capabilities()).await;
         assert_eq!(cursor, last);
@@ -4008,7 +4008,7 @@ mod tests {
         event.seq = Seq::from_i64(1).unwrap();
         event.acting = Some(fixture.stranger);
         let (reader, backend) = routed_reader(vec![event], Routing::default(), true);
-        let state = Arc::new(std::sync::RwLock::new(fixture.state));
+        let state = crate::state::SharedState::from_state(fixture.state);
         let (out, mut frames) = mpsc::channel(8);
         let result = catch_up_with_state(
             &reader,
@@ -4068,7 +4068,7 @@ mod tests {
                         member.member != neha::record::GroupMemberRef::User { id: fixture.admin }
                     });
             }
-            let state = Arc::new(std::sync::RwLock::new(state));
+            let state = crate::state::SharedState::from_state(state);
             let (reader, _) = routed_reader(group_events.clone(), Routing::default(), false);
             let (_, actual) =
                 captured_events(&state, &reader, fixture.admin, &all_capabilities()).await;
@@ -4115,7 +4115,7 @@ mod tests {
                 state.pages.get_mut(&fixture.page).unwrap().view.access = PageAccess::OwnerOnly;
                 state.page_acls.get_mut(&fixture.page).unwrap().access = PageAccess::OwnerOnly;
             }
-            let state = Arc::new(std::sync::RwLock::new(state));
+            let state = crate::state::SharedState::from_state(state);
             let (reader, backend) =
                 routed_reader(page_events.clone(), stale_routing.clone(), false);
             let (_, actual) =

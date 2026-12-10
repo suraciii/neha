@@ -143,7 +143,6 @@ pub(super) async fn question_decide(
         });
         let appended = append(
             context.store,
-            context.state,
             command_id,
             fingerprint,
             vec![crate::expiry::expiry_draft(due)],
@@ -212,7 +211,6 @@ pub(super) async fn question_decide(
     });
     let appended = append(
         context.store,
-        context.state,
         command_id,
         fingerprint,
         drafts,

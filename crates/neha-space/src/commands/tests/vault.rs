@@ -2521,7 +2521,7 @@ fn vault_resume_state(
 fn a_resume_after_a_saved_credential_request_starts_at_the_vault_call() {
     let (state, run, _request) = vault_resume_state("call-2", 1, true);
     let (messages, _history_cursors, resume, usage) = prepare_resume(
-        &std::sync::RwLock::new(state),
+        &crate::state::SharedState::from_state(state),
         &run,
         &McpCatalog::default(),
         &std::collections::HashMap::new(),
@@ -2551,7 +2551,7 @@ fn a_credential_request_that_names_another_call_cannot_resume() {
     for (call, index) in [("call-2", 0), ("call-1", 1)] {
         let (state, run, _request) = vault_resume_state(call, index, true);
         let error = prepare_resume(
-            &std::sync::RwLock::new(state),
+            &crate::state::SharedState::from_state(state),
             &run,
             &McpCatalog::default(),
             &std::collections::HashMap::new(),
@@ -2578,7 +2578,7 @@ fn a_recovery_after_a_vault_answer_continues_past_it() {
         Some((calls.clone(), Vec::new())),
     );
     let RecoveryPlan::Continue(plan) = prepare_recovery(
-        &std::sync::RwLock::new(state),
+        &crate::state::SharedState::from_state(state),
         &run,
         &McpCatalog::default(),
         &std::collections::HashMap::new(),
@@ -2606,7 +2606,7 @@ fn a_recovery_after_a_vault_answer_continues_past_it() {
         ))
         .expect("the fabricated answer applies");
     let RecoveryPlan::Continue(plan) = prepare_recovery(
-        &std::sync::RwLock::new(state),
+        &crate::state::SharedState::from_state(state),
         &run,
         &McpCatalog::default(),
         &std::collections::HashMap::new(),
@@ -2649,7 +2649,7 @@ fn an_old_refused_vault_call_replays_its_failed_action() {
     );
 
     let RecoveryPlan::Continue(plan) = prepare_recovery(
-        &std::sync::RwLock::new(state),
+        &crate::state::SharedState::from_state(state),
         &run,
         &McpCatalog::default(),
         &std::collections::HashMap::new(),

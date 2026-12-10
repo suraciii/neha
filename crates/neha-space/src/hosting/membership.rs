@@ -219,7 +219,10 @@ impl Hosting {
         else {
             return Ok(crate::commands::plane::DepartureImpact::default());
         };
-        Ok(runtime.server.departure_impact(local.id))
+        runtime
+            .server
+            .departure_impact(local.id)
+            .map_err(|_| HostingError::Unavailable("the Space is unavailable".to_owned()))
     }
 
     /// Returns the active Members of a Space, but only to its Owner or Admin.

@@ -21,7 +21,7 @@ use crate::commands;
 use crate::identity::Account;
 
 use super::fanout::ConnectionId;
-use super::{AcceptedSocket, ApiError, Authed, SpaceServer, publish};
+use super::{AcceptedSocket, ApiError, Authed, SpaceServer};
 
 mod subscription;
 
@@ -290,7 +290,7 @@ async fn handle_socket(
     // first connection after the upgrade is enough. The offer is recorded
     // once per account, so a reconnect or a second device changes nothing.
     match commands::ensure_primary_bot(&server.command_context(), &account).await {
-        Ok(Some(outcome)) => publish(&server, &outcome.events),
+        Ok(Some(_)) => {}
         Ok(None) => {}
         Err(error) => {
             tracing::warn!(
@@ -346,7 +346,7 @@ async fn handle_socket(
                 // A lagged connection reconnects and reloads all its views.
                 let Ok(computer) = changed else { break; };
                 let readable = {
-                    let state = server.state.read().expect("state lock");
+                    let Ok(state) = server.state.read() else { break; };
                     state.computers.get(&computer).is_some_and(|c| c.owner == account.id)
                         || state.bots.values().any(|bot| bot.computer == computer && state.can_use_bot(bot.id, account.id).is_some())
                 };
@@ -598,7 +598,6 @@ async fn handle_socket(
                         }
                         let result = match outcome {
                             Ok(outcome) => {
-                                publish(&server, &outcome.events);
                                 // The pump is woken before any frame whose failure
                                 // ends this loop: a lost answer must not lose the run.
                                 for bot in outcome.queued {

@@ -10,7 +10,7 @@ use crate::server::{ApiError, SpaceServer, identity_error};
 use crate::state::RunStatus;
 
 use super::{
-    CommandContext, Outcome, append, append_confirming, append_with_secrets,
+    CommandContext, append, append_confirming, append_with_secrets,
     bots::bot_delete_inner,
     computers::{computer_delete_for_member_leave, computer_revoke},
     mcp::mcp_remove,
@@ -187,9 +187,9 @@ pub(crate) async fn remove_account(
     #[cfg(feature = "test-support")]
     pause_member_leave(account.id).await;
 
-    let standing = owned_work(&context, account.id);
+    let standing = owned_work(&context, account.id)?;
     for work in standing {
-        let outcome = standing_remove(
+        standing_remove(
             &context,
             account,
             command("standing", account.id, work, generation),
@@ -197,13 +197,12 @@ pub(crate) async fn remove_account(
             work,
         )
         .await?;
-        broadcast(&context, &outcome);
     }
 
     // Pages move before their author Bot is deleted: Bot deletion removes its
     // editable Pages, while a transferred read-only archive survives.
-    for page in private_pages(&context, account.id) {
-        let outcome = page_delete(
+    for page in private_pages(&context, account.id)? {
+        page_delete(
             &context,
             account,
             command("page", account.id, page, generation),
@@ -211,7 +210,6 @@ pub(crate) async fn remove_account(
             page,
         )
         .await?;
-        broadcast(&context, &outcome);
     }
     {
         // Page sharing takes this same lock. The access is re-read under it
@@ -220,7 +218,7 @@ pub(crate) async fn remove_account(
         #[cfg(feature = "test-support")]
         pause_page_transfer(account.id).await;
         let _library = context.library.lock().await;
-        for page in shared_pages(&context, account.id) {
+        for page in shared_pages(&context, account.id)? {
             let access = context
                 .state
                 .read()
@@ -242,9 +240,8 @@ pub(crate) async fn remove_account(
                 })
                 .map_err(super::json_error)?,
             );
-            let appended = append(
+            append(
                 context.store,
-                context.state,
                 command("page-transfer", account.id, page, generation),
                 fingerprint("page-transfer", account.id, page, generation),
                 vec![draft],
@@ -252,22 +249,11 @@ pub(crate) async fn remove_account(
                 None,
             )
             .await?;
-            if !appended.existing {
-                broadcast(
-                    &context,
-                    &Outcome {
-                        committed: appended.events.last().map(|event| event.seq),
-                        result: json!({"page": page, "from": account.id, "to": owner}),
-                        queued: Vec::new(),
-                        events: appended.events,
-                    },
-                );
-            }
         }
     }
 
     notify_affected_creators(&context, account.id, generation).await?;
-    let bots = owned_bots(&context, account.id);
+    let bots = owned_bots(&context, account.id)?;
     for bot in bots {
         let outcome = bot_delete_inner(
             &context,
@@ -278,7 +264,6 @@ pub(crate) async fn remove_account(
             None,
         )
         .await?;
-        broadcast(&context, &outcome);
         for bot in outcome.queued {
             server.runs.enqueue_deps(&server.run_deps(), bot);
         }
@@ -287,7 +272,7 @@ pub(crate) async fn remove_account(
     #[cfg(feature = "test-support")]
     pause_member_leave_computers(account.id).await;
 
-    for computer in owned_computers(&context, account.id) {
+    for computer in owned_computers(&context, account.id)? {
         let kind = context
             .state
             .read()
@@ -296,8 +281,8 @@ pub(crate) async fn remove_account(
             .get(&computer)
             .map(|view| view.kind.clone())
             .ok_or_else(|| ApiError::internal("a Computer vanished during leave"))?;
-        let outcome = if kind == "local" {
-            computer_revoke(&context, account, computer).await?
+        if kind == "local" {
+            computer_revoke(&context, account, computer).await?;
         } else {
             computer_delete_for_member_leave(
                 &context,
@@ -306,13 +291,12 @@ pub(crate) async fn remove_account(
                 fingerprint("computer", account.id, computer, generation),
                 computer,
             )
-            .await?
-        };
-        broadcast(&context, &outcome);
+            .await?;
+        }
     }
 
-    for entry in owned_vault_entries(&context, account.id) {
-        let outcome = vault_remove(
+    for entry in owned_vault_entries(&context, account.id)? {
+        vault_remove(
             &context,
             account,
             command("vault", account.id, entry, generation),
@@ -320,11 +304,10 @@ pub(crate) async fn remove_account(
             entry,
         )
         .await?;
-        broadcast(&context, &outcome);
     }
 
-    for server_id in personal_mcp_servers(&context, account.id) {
-        let outcome = mcp_remove(
+    for server_id in personal_mcp_servers(&context, account.id)? {
+        mcp_remove(
             &context,
             account,
             command("mcp", account.id, server_id, generation),
@@ -332,13 +315,12 @@ pub(crate) async fn remove_account(
             server_id,
         )
         .await?;
-        broadcast(&context, &outcome);
     }
 
     // Personal Providers belong solely to the departing Member. Removing each
     // Provider deletes its API key atomically; historical usage_records stay.
-    for provider_id in personal_providers(&context, account.id) {
-        let outcome = provider_remove(
+    for provider_id in personal_providers(&context, account.id)? {
+        provider_remove(
             &context,
             account,
             command("personal-provider", account.id, provider_id, generation),
@@ -346,7 +328,6 @@ pub(crate) async fn remove_account(
             provider_id,
         )
         .await?;
-        broadcast(&context, &outcome);
     }
 
     // A Space MCP server survives, but the departing Member's personal
@@ -394,7 +375,6 @@ pub(crate) async fn remove_account(
     let had_secret_writes = !secret_writes.is_empty();
     let appended = append_with_secrets(
         context.store,
-        context.state,
         command("membership", account.id, account.id, generation),
         fingerprint("membership", account.id, account.id, generation),
         vec![draft],
@@ -402,19 +382,8 @@ pub(crate) async fn remove_account(
         secret_writes,
     )
     .await?;
-    if !appended.existing {
-        if had_secret_writes {
-            context.mcp_tools.invalidate();
-        }
-        broadcast(
-            &context,
-            &Outcome {
-                committed: appended.events.last().map(|event| event.seq),
-                result: json!({"user": account.id, "left": true}),
-                queued: Vec::new(),
-                events: appended.events,
-            },
-        );
+    if !appended.existing && had_secret_writes {
+        context.mcp_tools.invalidate();
     }
     Ok(())
 }
@@ -436,113 +405,119 @@ fn fingerprint(kind: &str, account: Id, resource: Id, generation: i64) -> String
     format!("member-leave:{kind}:{account}:{resource}:{generation}")
 }
 
-fn broadcast(context: &CommandContext<'_>, outcome: &Outcome) {
-    context.publish(&outcome.events);
-}
-
-fn owned_work(context: &CommandContext<'_>, account: Id) -> Vec<Id> {
+fn owned_work(context: &CommandContext<'_>, account: Id) -> Result<Vec<Id>, ApiError> {
     let mut work = context
         .state
         .read()
-        .expect("leave state lock")
+        .map_err(|_| ApiError::internal("state lock"))?
         .standing_work
         .values()
         .filter(|work| work.creator == account)
         .map(|work| work.work)
         .collect::<Vec<_>>();
     work.sort_unstable();
-    work
+    Ok(work)
 }
 
-fn owned_bots(context: &CommandContext<'_>, account: Id) -> Vec<Id> {
+fn owned_bots(context: &CommandContext<'_>, account: Id) -> Result<Vec<Id>, ApiError> {
     let mut bots = context
         .state
         .read()
-        .expect("leave state lock")
+        .map_err(|_| ApiError::internal("state lock"))?
         .bots
         .values()
         .filter(|bot| bot.owner == account)
         .map(|bot| bot.id)
         .collect::<Vec<_>>();
     bots.sort_unstable();
-    bots
+    Ok(bots)
 }
 
-fn owned_computers(context: &CommandContext<'_>, account: Id) -> Vec<Id> {
+fn owned_computers(context: &CommandContext<'_>, account: Id) -> Result<Vec<Id>, ApiError> {
     let mut computers = context
         .state
         .read()
-        .expect("leave state lock")
+        .map_err(|_| ApiError::internal("state lock"))?
         .computers
         .values()
         .filter(|computer| computer.owner == account)
         .map(|computer| computer.id)
         .collect::<Vec<_>>();
     computers.sort_unstable();
-    computers
+    Ok(computers)
 }
 
-fn owned_vault_entries(context: &CommandContext<'_>, account: Id) -> Vec<Id> {
-    context
+fn owned_vault_entries(context: &CommandContext<'_>, account: Id) -> Result<Vec<Id>, ApiError> {
+    let entries = context
         .state
         .read()
-        .expect("leave state lock")
+        .map_err(|_| ApiError::internal("state lock"))?
         .vault
         .iter()
         .filter(|entry| entry.owner == account)
         .map(|entry| entry.entry)
-        .collect()
+        .collect::<Vec<_>>();
+    Ok(entries)
 }
 
-fn personal_mcp_servers(context: &CommandContext<'_>, account: Id) -> Vec<Id> {
-    context
+fn personal_mcp_servers(context: &CommandContext<'_>, account: Id) -> Result<Vec<Id>, ApiError> {
+    let servers = context
         .state
         .read()
-        .expect("leave state lock")
+        .map_err(|_| ApiError::internal("state lock"))?
         .mcps
         .iter()
         .filter(|server| {
             server.scope == neha::record::McpScope::User && server.user == Some(account)
         })
         .map(|server| server.server)
-        .collect()
+        .collect::<Vec<_>>();
+    Ok(servers)
 }
 
-fn personal_providers(context: &CommandContext<'_>, account: Id) -> Vec<Id> {
+fn personal_providers(context: &CommandContext<'_>, account: Id) -> Result<Vec<Id>, ApiError> {
     let mut providers: Vec<Id> = context
         .state
         .read()
-        .expect("leave state lock")
+        .map_err(|_| ApiError::internal("state lock"))?
         .providers
         .values()
         .filter(|provider| provider.owner == Some(account))
         .map(|provider| provider.id)
         .collect();
     providers.sort_unstable();
-    providers
+    Ok(providers)
 }
 
-fn private_pages(context: &CommandContext<'_>, account: Id) -> Vec<Id> {
-    let state = context.state.read().expect("leave state lock");
-    state
+fn private_pages(context: &CommandContext<'_>, account: Id) -> Result<Vec<Id>, ApiError> {
+    let state = context
+        .state
+        .read()
+        .map_err(|_| ApiError::internal("state lock"))?;
+    let pages: Vec<Id> = state
         .page_acls
         .iter()
         .filter_map(|(id, acl)| {
             (acl.owner == account && acl.access == PageAccess::OwnerOnly).then_some(*id)
         })
-        .collect()
+        .collect::<Vec<_>>();
+    Ok(pages)
 }
 
-fn shared_pages(context: &CommandContext<'_>, account: Id) -> Vec<Id> {
-    let state = context.state.read().expect("leave state lock");
-    state
+fn shared_pages(context: &CommandContext<'_>, account: Id) -> Result<Vec<Id>, ApiError> {
+    let state = context
+        .state
+        .read()
+        .map_err(|_| ApiError::internal("state lock"))?;
+    let pages: Vec<Id> = state
         .page_acls
         .iter()
         .filter_map(|(id, acl)| {
             (acl.owner == account && acl.access != PageAccess::OwnerOnly && !acl.read_only)
                 .then_some(*id)
         })
-        .collect()
+        .collect::<Vec<_>>();
+    Ok(pages)
 }
 
 /// Tells each other Member whose Standing Work ran on a deleted Bot that it
@@ -552,7 +527,7 @@ pub(crate) async fn notify_affected_creators(
     account: Id,
     generation: i64,
 ) -> Result<(), ApiError> {
-    let notices = affected_work_by_others(context, account);
+    let notices = affected_work_by_others(context, account)?;
     // A Bot owner may also own a Group that was already deleted. Its Standing
     // Work is already invisible and no Message may be appended to that dead
     // Conversation: a committed event that cannot replay corrupts the Space.
@@ -563,13 +538,12 @@ pub(crate) async fn notify_affected_creators(
     // Group deletion takes the same Group lock, so the existence check and the
     // append below cannot interleave with it.
     let _groups = context.groups.lock_many(&conversations).await;
-    let notices = affected_work_by_others(context, account);
+    let notices = affected_work_by_others(context, account)?;
     let draft_groups =
         affected_work_drafts(context, &notices, "its Bot's owner left this Space", false)?;
     for (notice, drafts) in notices.into_iter().zip(draft_groups) {
-        let appended = append(
+        append(
             context.store,
-            context.state,
             command("notice", account, notice.work, generation),
             fingerprint("notice", account, notice.work, generation),
             drafts,
@@ -577,17 +551,6 @@ pub(crate) async fn notify_affected_creators(
             None,
         )
         .await?;
-        if !appended.existing {
-            broadcast(
-                context,
-                &Outcome {
-                    committed: appended.events.last().map(|event| event.seq),
-                    result: json!({"work": notice.work, "creator": notice.creator}),
-                    queued: Vec::new(),
-                    events: appended.events,
-                },
-            );
-        }
     }
     Ok(())
 }
@@ -603,8 +566,11 @@ pub(crate) fn affected_work_by_others_for_bot(
     context: &CommandContext<'_>,
     account: Id,
     bot: Id,
-) -> Vec<AffectedWork> {
-    let state = context.state.read().expect("leave state lock");
+) -> Result<Vec<AffectedWork>, ApiError> {
+    let state = context
+        .state
+        .read()
+        .map_err(|_| ApiError::internal("state lock"))?;
     let mut work = state
         .standing_work
         .values()
@@ -617,15 +583,18 @@ pub(crate) fn affected_work_by_others_for_bot(
         })
         .collect::<Vec<_>>();
     work.sort_by_key(|work| work.work);
-    work
+    Ok(work)
 }
 
 pub(crate) fn affected_work_by_others(
     context: &CommandContext<'_>,
     account: Id,
-) -> Vec<AffectedWork> {
+) -> Result<Vec<AffectedWork>, ApiError> {
     let owned = {
-        let state = context.state.read().expect("leave state lock");
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
         state
             .bots
             .values()
@@ -635,11 +604,14 @@ pub(crate) fn affected_work_by_others(
     };
     let mut work = owned
         .into_iter()
-        .flat_map(|bot| affected_work_by_others_for_bot(context, account, bot))
+        .map(|bot| affected_work_by_others_for_bot(context, account, bot))
+        .collect::<Result<Vec<_>, _>>()?
+        .into_iter()
+        .flatten()
         .collect::<Vec<_>>();
     work.sort_by_key(|work| work.work);
     work.dedup_by_key(|work| work.work);
-    work
+    Ok(work)
 }
 
 /// Builds each creator's notice while the caller holds the Conversation locks.
@@ -832,9 +804,8 @@ async fn stop_runs(
             &generation.to_be_bytes(),
         ],
     );
-    let appended = append_confirming(
+    append_confirming(
         context.store,
-        context.state,
         command,
         format!("{fingerprint_prefix}:{account}:{generation}"),
         drafts,
@@ -842,16 +813,5 @@ async fn stop_runs(
         confirmations,
     )
     .await?;
-    if !appended.existing {
-        broadcast(
-            context,
-            &Outcome {
-                committed: appended.events.last().map(|event| event.seq),
-                result: json!({"user": account, "stopped": true}),
-                queued: bots,
-                events: appended.events,
-            },
-        );
-    }
     Ok(())
 }

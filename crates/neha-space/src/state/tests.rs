@@ -2877,3 +2877,35 @@ fn a_user_asks_until_their_own_event_says_never_ask() {
             .is_err()
     );
 }
+
+#[test]
+fn a_poisoned_state_lock_closes_the_space_once() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::{FatalHandlers, SharedState};
+
+    let fatal = Arc::new(FatalHandlers::default());
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&calls);
+    fatal.add(Arc::new(move || {
+        counted.fetch_add(1, Ordering::SeqCst);
+    }));
+    let state = SharedState::new(State::default(), fatal);
+
+    let poisoner = state.clone();
+    std::thread::spawn(move || {
+        let _guard = poisoner.write().expect("an unpoisoned state");
+        panic!("poison the state lock");
+    })
+    .join()
+    .expect_err("the writer panicked while holding the lock");
+
+    assert!(state.read().is_err());
+    assert!(state.write().is_err());
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        1,
+        "every observer sees the poison, but the fatal close runs once"
+    );
+}

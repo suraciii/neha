@@ -1766,7 +1766,6 @@ pub(crate) async fn bot_page_save(
     ensure_bot_token_live(state, runtime, token)?;
     let appended = append(
         store,
-        state,
         save.command,
         fingerprint,
         drafts,
@@ -1844,7 +1843,6 @@ pub(crate) async fn bot_message(
     let message = Id::new();
     let appended = append(
         store,
-        state,
         Id::new(),
         format!("bot.message:{message}"),
         vec![
@@ -2773,8 +2771,12 @@ mod prompt_tests {
         assert!(!texts.contains(&"private"));
         assert!(!texts.contains(&"extra owner rule"));
         assert!(!texts.contains(&"owner note"));
-        let prompt =
-            crate::runs::memory_prompt_for(&std::sync::RwLock::new(state), bot, group, member);
+        let prompt = crate::runs::memory_prompt_for(
+            &crate::state::SharedState::from_state(state),
+            bot,
+            group,
+            member,
+        );
         assert!(prompt.notes.iter().any(|note| note.text == "shared note"));
         assert!(!prompt.rules.iter().any(|rule| rule.text == "be careful"));
         assert!(!prompt.rules.iter().any(|rule| rule.text == "private"));

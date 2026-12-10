@@ -238,13 +238,11 @@ pub(crate) fn sweep_sign_ins(signins: &mut HashMap<Id, PendingSignIn>) {
 /// returned events to the open clients.
 pub(crate) async fn record_sign_in(
     store: &ProjectedStore,
-    state: crate::state::StateRef<'_>,
     drafts: Vec<EventDraft>,
     secret_writes: Vec<SecretWrite>,
 ) -> Result<Vec<Event>, super::ApiError> {
     let appended = super::append_with_secrets(
         store,
-        state,
         Id::new(),
         "mcp-sign-in".to_owned(),
         drafts,
@@ -430,7 +428,7 @@ pub(crate) async fn complete_sign_in(
     }) else {
         return Err("the sign-in named no MCP server".to_owned());
     };
-    match record_sign_in(writes.store, writes.state, vec![draft], vec![secret_write]).await {
+    match record_sign_in(writes.store, vec![draft], vec![secret_write]).await {
         Ok(events) => {
             writes.mcp_tools.invalidate();
             Ok((server_id, events))
