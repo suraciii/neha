@@ -274,7 +274,7 @@ and `default_space_quota` (`1` by default in multi-Space mode).
 - Set startup defaults with `NEHA_REGISTRATION_MODE=open` (or `invite_only`) and
   `NEHA_DEFAULT_SPACE_QUOTA=<n>`.
 - Change the live policy without restarting from `/admin` → Invitations (or
-  Settings → Invitations in a single-Space Deployment), or run
+  Settings → Space → Invitations in a single-Space Deployment), or run
   `neha operator admission --mode open --default-space-quota 1`.
 - In `invite_only` mode, new people join through an Account invitation or a
   Space invitation; open registration returns `403 registration_closed` and
@@ -312,11 +312,11 @@ Account invitation does not make its holder an Operator.
 ## Space invitations
 
 A Space Owner or Admin may invite another Account to a Space from the Space's
-Settings → Invitations, or runs `neha invitation create` for the selected Space.
+Settings → Space → Invitations, or with `neha invitation create` for the selected Space.
 The deployment prints a one-time link at
 `/space-invite#<token>`; it lasts seven days and is shown once.
 
-The Space's Settings → Invitations lists each invitation's identifier, label,
+That view lists each invitation's identifier, label,
 creation and expiry times, and whether it is pending, used, expired, or revoked.
 The list never shows the token. An Admin can revoke a pending invitation; the
 link stops working immediately. The CLI reads the same metadata with

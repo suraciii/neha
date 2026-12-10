@@ -101,6 +101,8 @@ The answer is `ok`.
 
 Open the setup link on the phone. The first User supplies an email, display name, and password, and becomes the Space Owner and Operator while setup creates the default Space.
 
+A published build needs no toolchain; [Install Neha](install.md) compares the release paths.
+
 Then install the client from the same URL:
 
 Neha for Android installs from a signed APK rather than the browser;
@@ -121,7 +123,7 @@ The CLI signs in to the same origin, and its commands use `wss://`:
 neha login --url https://neha.example.com --name ada@example.com
 ```
 
-Notifications are available in an installed browser client on the public HTTPS origin. On iPhone and iPad, install the client first: Web Push works only in a Home Screen app. The Space needs outbound HTTPS to reach the browser vendor's push service; it connects directly and does not use HTTP proxy environment variables. [Notifications](notifications.md) covers enabling, muting, desktop activity, and what the push service can see.
+Notifications are available in an installed browser client on the public HTTPS origin. On iPhone and iPad, install the client first: Web Push works only in a Home Screen app. The Space needs outbound HTTPS to reach the browser vendor's push service. [Notifications](notifications.md) covers enabling, muting, desktop activity, the outbound proxy variables, and what the push service can see.
 
 ## Other ways to terminate TLS
 
@@ -134,8 +136,8 @@ Notifications are available in an installed browser client on the public HTTPS o
 - **Address.** The default is one unified single-Space Deployment on one public origin. `--domain` takes the host only, such as `neha.example.com` or `neha.example.com:8443`; `NEHA_PUBLIC_URL` takes the full `https://` origin. A scheme or path passed to `--domain` is refused. Use `--multi-space` only when the Deployment needs Space subdomains.
 - **Health.** `GET /healthz` answers `ok` on the public origin.
 - **Upgrade.** Replace the binary and the built client, then restart the Space. [Upgrade a Space](upgrading.md) covers the backup, the schema migration, and the version check. Open clients load the new build on their next open.
-- **Backup.** Back up `host/` and every `spaces/<space_id>/` together, and keep each Space's master key or the deployment KEK with them; [Storage](storage.md) covers the File store. A KEK-enabled Standalone or Cluster restore needs the same KEK. The same homes hold sealed notification keys and device subscriptions, so a backup restores notifications too.
-- **Notifications.** The Space reaches each browser's push service directly over outbound HTTPS; it does not use HTTP proxy environment variables. A phone must install the browser client from the public origin; on iOS and iPadOS, Web Push works only from the Home Screen. See [Notifications](notifications.md).
+- **Backup.** Stop the Deployment and run `neha deployment backup` before an upgrade; [Upgrade a Space](upgrading.md#back-up-the-deployment) covers the snapshot, `verify`, and `restore`. Keep each Space's master key or the deployment KEK with the home, and copy the objects in an S3-compatible File store separately; [Storage](storage.md#backup) covers the File store. A KEK-enabled Standalone or Cluster restore needs the same KEK. The same homes hold sealed notification keys and device subscriptions, so a backup restores notifications too.
+- **Notifications.** The Space reaches each browser's push service over outbound HTTPS, directly or through a configured outbound proxy. A phone must install the browser client from the public origin; on iOS and iPadOS, Web Push works only from the Home Screen. See [Notifications](notifications.md).
 - **Logs.** The Space writes JSON diagnostics to stderr; read them from the service manager, for example `journalctl -u neha -o cat | jq .`. [Diagnostics](diagnostics.md) covers `NEHA_LOG`, the fields, and the report a failed start leaves.
 
 ## Old flat data
@@ -177,7 +179,7 @@ Durations are strings such as `90m`, `1h30m`, or `2 days`. Each duration must to
 
 An unknown key or invalid value refuses startup. The error names the key and, when the key is known, the allowed value or range. Restart the Space after changing the file.
 
-This file is an Operator control, not a product Settings surface. The Admin-wide Automation pause is in Settings.
+This file is an Operator control, not a product Settings surface. The Admin-wide Automation pause is in Settings → Space → General.
 
 ### Auto review
 

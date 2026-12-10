@@ -22,11 +22,15 @@ A Page runs sandboxed. Its inline styles and scripts work, but it cannot load th
 
 ## Share a Page
 
-A new Page is private to you. Choose **Share** in the Page viewer and pick one:
+A new Page in a Chat is private to its owner. A new Page in a Group starts with Group access: every member of that Group can read it.
+
+Choose **Share** in the Page viewer and pick one:
 
 - **Private** — only you.
 - **People** — you and the Space members you name.
 - **Space** — everyone in the Space.
+
+The viewer and `neha page share` offer these three choices, not Group. A Group Page starts on Group access, and choosing Private, People, or Space moves it off Group access; the owner cannot choose Group access from the client.
 
 There is no public link. A person who can read the source Chat does not get the Page automatically, and neither does everyone who can use the Bot. Someone without access sees a private Card with no title.
 

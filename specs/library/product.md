@@ -96,14 +96,15 @@ A title is metadata, not content: renaming a Page appends no version and changes
 
 ### Reading and sharing
 
-A new Chat Page is private to its owner. A new Group Page defaults to Group access. The owner shares it in one of four ways:
+A new Chat Page is private to its owner. A new Group Page defaults to Group access. The owner shares it in one of three ways:
 
 | Access | Who reads it |
 | --- | --- |
 | Private | Only the owner |
 | People | The owner and the named Users of the Space |
 | Space | Every member of the Space |
-| Group (`PageAccess::Group`) | Users with `Read` or higher in the named Group |
+
+The record also carries Group access (`PageAccess::Group`), which follows the named Group's Grants. The viewer and CLI offer Private, People, and Space, not Group; an owner cannot select or restore Group access from the client. Saving a Page unchanged preserves Group access, and choosing another audience moves it off Group.
 
 A Page has no public link. Readers of the source Chat or Group do not inherit access except through Group access, and a Bot's Users do not inherit access. Only the Page's owner changes its access; a Space Admin has no special Page right.
 
@@ -143,6 +144,8 @@ A Page follows its Bot and its Space membership:
 ## Gaps
 
 Public links, old-version browsing, Page search, pin synchronization, sort controls, pagination, and File previews are not planned for the current product line.
+
+The viewer and CLI cannot select or restore Group access for a Group Page.
 
 Pins are per viewer and do not follow the caller to another browser profile. A caller can open a Page from the Library only when the caller can use the Bot.
 

@@ -165,9 +165,11 @@ def test_entry_files_are_governed() -> None:
         root = Path(directory)
         clean_fixture(root)
         write(root, "README.md", "# Neha\n\nA crate MUST own one capability.\n")
+        write(root, "SECURITY.md", "# Security\n\nA report MUST arrive privately.\n")
         result = run(root)
         assert result.returncode == 1, result.stdout
         assert "README.md:3: use lowercase must/may/should outside specs" in result.stdout
+        assert "SECURITY.md:3: use lowercase must/may/should outside specs" in result.stdout
 
 
 def test_only_filter() -> None:

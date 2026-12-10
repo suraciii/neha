@@ -681,7 +681,7 @@ describe("App management", () => {
     const memory = () => memoryPanel(view).textContent ?? "";
     // The two kinds sit in one list, rules first, each with the room it has
     // left: what its entries use, against the kind's limit.
-    expect(memory().indexOf("Memory rules")).toBeLessThan(memory().indexOf("Notes"));
+    expect(memory().indexOf("Guidelines")).toBeLessThan(memory().indexOf("Notes"));
     expect(memory()).toContain("Always answer briefly.");
     expect(memory()).toContain("The project runs on Node 22.");
     expect(memory()).toContain(
@@ -766,27 +766,27 @@ describe("App management", () => {
         ?.querySelector(".memory__capacity")?.textContent ?? "";
     // Inside a kind, the owner's entries come before the ones that apply in one
     // Chat.
-    expect(memory().indexOf("Memory rules · Owner")).toBeGreaterThanOrEqual(0);
-    expect(memory().indexOf("Memory rules · User")).toBeGreaterThanOrEqual(0);
-    expect(memory().indexOf("Memory rules · Owner")).toBeLessThan(
-      memory().indexOf("Memory rules · User"),
+    expect(memory().indexOf("Guidelines · Owner")).toBeGreaterThanOrEqual(0);
+    expect(memory().indexOf("Guidelines · User")).toBeGreaterThanOrEqual(0);
+    expect(memory().indexOf("Guidelines · Owner")).toBeLessThan(
+      memory().indexOf("Guidelines · User"),
     );
-    // The Notes kind follows the Memory rules kind, and names its own scope.
-    expect(memory().indexOf("Memory rules · User")).toBeLessThan(memory().indexOf("Notes · Owner"));
+    // The Notes kind follows the Guidelines kind, and names its own scope.
+    expect(memory().indexOf("Guidelines · User")).toBeLessThan(memory().indexOf("Notes · Owner"));
     // Two Chats are two independent budgets, not one sum against the limit.
-    expect(memory()).toContain("Memory rules · User (h9)");
-    expect(memory()).toContain("Memory rules · User (h10)");
+    expect(memory()).toContain("Guidelines · User (h9)");
+    expect(memory()).toContain("Guidelines · User (h10)");
     // A scope the kind holds no entry in shows no group.
-    expect(memory()).not.toContain("Memory rules · Group");
+    expect(memory()).not.toContain("Guidelines · Group");
     expect(memory()).not.toContain("Notes · User");
     // Each scope counts the entries it groups against its kind's limit.
-    expect(scopeCapacity("Memory rules · Owner")).toBe(
+    expect(scopeCapacity("Guidelines · Owner")).toBe(
       `${formatBytes(ownerRule.size + secondOwnerRule.size)} / ${formatBytes(space.memoryLimits.rule)}`,
     );
-    expect(scopeCapacity("Memory rules · User")).toBe(
+    expect(scopeCapacity("Guidelines · User")).toBe(
       `${formatBytes(userRule.size)} / ${formatBytes(space.memoryLimits.rule)}`,
     );
-    expect(scopeCapacity("Memory rules · User (h10)")).toBe(
+    expect(scopeCapacity("Guidelines · User (h10)")).toBe(
       `${formatBytes(secondUserRule.size)} / ${formatBytes(space.memoryLimits.rule)}`,
     );
     expect(scopeCapacity("Notes · Owner")).toBe(
@@ -861,7 +861,7 @@ describe("App management", () => {
     // what each kind may hold.
     const memory = memoryPanel(view).textContent ?? "";
     expect(memory).toContain("Ask the Bot in a Chat to remember something.");
-    expect(memory).toContain("Memory rules");
+    expect(memory).toContain("Guidelines");
     expect(memory).toContain("Notes");
     // An empty memory still names the room each kind has left.
     expect(memory).toContain(`${formatBytes(0)} / ${formatBytes(space.memoryLimits.rule)}`);
@@ -2168,7 +2168,7 @@ describe("App management", () => {
     // even when the signed-in User is an Admin.
     expect(space.asked).not.toContain("computer_admin_inventory");
     expect(view.container.querySelector(".admin-computers")).toBeNull();
-    expect(view.container.textContent).not.toContain("Desktop quotas");
+    expect(view.container.textContent).not.toContain("Hosted Computer quotas");
   });
 
   it("says when one Provider offers no Models", async () => {

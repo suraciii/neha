@@ -236,7 +236,7 @@ const core: Record<CoreKey, string> = {
   "error.invalid": "这个值不符合要求。",
   "error.password": "密码过短。请使用至少 8 个字符。",
   "error.permission": "这个 Space 不允许这个修改。",
-  "error.quota": "这个 Space 的桌面数量已达上限。",
+  "error.quota": "这个 Space 的托管计算机数量已达上限。",
   "error.rate": "登录尝试过多。请等待几分钟。",
   "error.record": "这条记录已不存在。",
   "error.session": "会话已结束。请刷新页面并重新登录。",

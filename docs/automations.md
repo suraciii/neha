@@ -25,7 +25,7 @@ The default Watcher interval is 15 minutes.
 
 ## Manage Automations
 
-The roster's **Automations** entry lists every Automation you can read across your Bots, grouped by Bot. A row names the Automation, when it runs, its next run, and its state. Its creator and the Bot's owner also get Pause or Resume and Run now; another reader sees a read-only row. Open Bot is on every row.
+The roster's **Automations** entry lists every Automation you can read across the Bots you can use, grouped by Bot. A row names the Automation, when it runs, its next run, and its state. Its creator and the Bot's owner also get Pause or Resume and Run now; another reader sees a read-only row. Open Bot is on every row. The view follows the record, so a paused Automation, a one-time Automation that has run, and a Space whose Automations are paused each say so.
 
 Open the Bot's details panel and choose **Automations** for the full controls and history. Each row shows:
 
@@ -52,6 +52,8 @@ A Firing is `skipped` when an earlier Run is still active, the Automation is pau
 ## Where results go
 
 Every started Firing runs as the User who created the Automation. Its result returns to the Chat or Group where you created it, and its Notification goes to you.
+
+A Bot Message that reports an Automation's result carries one quiet line above its bubble, `Automation · <name>`. Every reader of the Chat or Group sees the line. It names the Automation as the Message recorded it, so renaming or deleting the Automation changes no Message already written.
 
 These Runs are Unattended Runs. An Approval, Question, or Credential request expires after 30 minutes by default; the Space's Operator can change that period. See [Approvals](approvals.md#if-nobody-answers).
 
@@ -83,7 +85,7 @@ An Automation never starts a second Run while its earlier Run is active. The lat
 
 At the Space's concurrency or hourly limit, the Firing is `skipped` with the reason and starts no Run. Its next run time does not change.
 
-An Admin can pause all Automations in Settings. Due Firings are `skipped` with the reason while that pause applies. Resuming schedules future Firings from the resume time and does not replay missed Firings in a burst.
+An Admin can pause all Automations in Settings → Space → General. Due Firings are `skipped` with the reason while that pause applies. Resuming schedules future Firings from the resume time and does not replay missed Firings in a burst.
 
 ## Use the CLI
 

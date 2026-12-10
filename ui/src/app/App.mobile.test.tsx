@@ -199,13 +199,15 @@ describe("the mobile client", () => {
     flush(() => fireEvent.click(settingsSection(view, "Personal Computers", "computers")));
     await waitFor(() => expect(panelText(view, "Personal Computers")).toBeTruthy());
     await waitFor(() =>
-      expect(view.container.querySelector('button[aria-label="Open Scout desktop"]')).toBeTruthy(),
+      expect(
+        view.container.querySelector('button[aria-label="Open Hosted Computer Scout"]'),
+      ).toBeTruthy(),
     );
     await waitFor(() => expect(element(view, ".settings").getAttribute("aria-busy")).toBe("false"));
     const chip = view.container.querySelector<HTMLButtonElement>(
-      'button[aria-label="Open Scout desktop"]',
+      'button[aria-label="Open Hosted Computer Scout"]',
     );
-    if (chip === null) throw new Error("no Open Scout desktop button");
+    if (chip === null) throw new Error("no Open Hosted Computer Scout button");
     fireEvent.click(chip);
 
     // The Settings entry became the Chat entry, so the system Back leaves the
@@ -502,7 +504,7 @@ describe("the mobile client", () => {
     await waitFor(() => expect(view.container.querySelector(".admin-computers")).toBeTruthy());
     expect(element(view, ".dialog__title").textContent).toBe("Space Computers");
     expect(history.state?.section).toBe("space-computers");
-    expect(panelText(view, "Space Computers")).toContain("Desktop quotas");
+    expect(panelText(view, "Space Computers")).toContain("Hosted Computer quotas");
     expect(view.container.querySelector('[name="computer_name"]')).toBeNull();
     expect(space.asked).toContain("computer_admin_inventory");
     expect(history.length).toBe(before);

@@ -759,7 +759,9 @@ The HTML runs in a sandbox with no same-origin access, network, forms, popups, o
 
 The owner sees Rename, Share, and Delete in the viewer; a reader who is not the owner sees none. Rename changes the title without adding a version.
 
-Share offers Private, People, Space, and Group. Group access follows the named Group's Grants. Delete asks once and then closes the viewer.
+Share offers Private, People, and Space. A new Group Page defaults to Group access; the viewer and CLI cannot select or restore it. Saving a Page unchanged preserves Group access, and choosing another audience moves it off Group.
+
+Group access follows the named Group's Grants. Delete asks once and then closes the viewer.
 
 A Page viewer that loads, has no Page, or cannot read one states loading, unavailable, or the failure in place of the HTML. Losing access closes the viewer or replaces it with the unavailable state; no title or content stays on screen.
 

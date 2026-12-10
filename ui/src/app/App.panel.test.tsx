@@ -525,7 +525,7 @@ describe("the Bot details panel", () => {
     expect(panelText(view, "Approval rules")).toContain("Ask");
     expect(panelText(view, "Approval rules")).toContain("git");
     await waitFor(() => expect(panelText(view, "Memory")).toContain("Remember the release train."));
-    expect(panelText(view, "Memory")).toContain("Memory rules");
+    expect(panelText(view, "Memory")).toContain("Guidelines");
     expect(panelText(view, "Memory")).toContain("Owner");
     expect(element(view, ".memory__scope .memory__capacity").textContent).toBe(
       `${formatBytes(memory.size)} / ${formatBytes(space.memoryLimits.rule)}`,

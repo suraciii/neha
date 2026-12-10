@@ -304,7 +304,7 @@ describe("the screen panel's starting note", () => {
     flush(() => current().callbacks.onPhase?.("waking"));
     expect(note(view)).toBe("Waking up the computer…");
     flush(() => current().callbacks.onPhase?.("starting_desktop"));
-    expect(note(view)).toBe("Starting the desktop and browser…");
+    expect(note(view)).toBe("Starting the Hosted Computer and browser…");
     flush(() => current().callbacks.onPhase?.("pulling_image"));
     expect(note(view)).toBe("Downloading the computer runtime image for the first time…");
 
@@ -319,7 +319,7 @@ describe("the screen panel's starting note", () => {
     sleeping.unmount();
 
     const running = render(() => <ScreenPanel bot="b1" onClose={() => {}} computer={awake} />);
-    expect(note(running)).toBe("Starting the desktop and browser…");
+    expect(note(running)).toBe("Starting the Hosted Computer and browser…");
     running.unmount();
   });
 
@@ -332,7 +332,7 @@ describe("the screen panel's starting note", () => {
     // A Space that does report a stage still updates the note, whatever kind of
     // Computer the panel watches.
     flush(() => current().callbacks.onPhase?.("starting_desktop"));
-    expect(note(view)).toBe("Starting the desktop and browser…");
+    expect(note(view)).toBe("Starting the Hosted Computer and browser…");
 
     live();
     expect(view.container.querySelector(".screen__overlay")).toBeNull();
@@ -342,7 +342,7 @@ describe("the screen panel's starting note", () => {
   it("returns to the Computer's state when the panel reconnects", async () => {
     const view = render(() => <ScreenPanel bot="b1" onClose={() => {}} computer={asleep} />);
     flush(() => current().callbacks.onPhase?.("starting_desktop"));
-    expect(note(view)).toBe("Starting the desktop and browser…");
+    expect(note(view)).toBe("Starting the Hosted Computer and browser…");
 
     flush(() => current().callbacks.onState("failed", "the screen did not start"));
     fireEvent.click(button(view, "screen__retry"));

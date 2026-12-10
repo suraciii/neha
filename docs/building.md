@@ -43,7 +43,9 @@ packaging belongs to the nightly workflow or a local release build.
 
 ## Release artifacts
 
-`release.yml` builds and publishes every platform from one tag. A `vYYYY.M.N`
+To install a published release instead of building one, use [Install Neha](install.md); it lists the released assets and the container channel tags. This section produces the same layout locally.
+
+`release.yml` builds and publishes every release asset from one tag. A `vYYYY.M.N`
 or `vYYYY.M.N-beta.K` tag must equal `[workspace.package].version`, and the
 workflow refuses a draft whose prerelease flag disagrees with the tag.
 

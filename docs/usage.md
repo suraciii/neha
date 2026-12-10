@@ -22,6 +22,16 @@ Models without a Catalog price or manual override are marked unpriced: their tok
 
 A total that only covers unpriced calls shows Unknown. A total that mixes priced and unpriced calls shows the recorded amount with a plus suffix and keeps the unpriced call count beside it.
 
+## Run activity
+
+While a Run works, the Chat shows one live activity row. A finished Run that made at least one external call keeps one folded activity line under its reply, or under its last Bot Message when the page does not hold the reply, `3 actions · Shell command ×2, report.md` for example. The folded line is the resting view of the finished Run and is always visible, even while **Run details** is off.
+
+The line's count covers every external call the Run made. It names up to three kinds of call, with file paths where the call names one, and adds `+K more` when the Run made more kinds. Choosing the line opens the list of calls the Message carries; that list is a bounded sample, and its last line says how many calls it left out, such as `+76 calls`.
+
+The live activity row and the **Run details** reader keep their own states. Reasoning text and each call's input and output stay behind the **Run details** preference, so the folded line never turns them on by itself.
+
+The folded line counts actions, not tokens; the token counters and cost stay in the Activity expansion and Run details.
+
 ## Space Member quotas
 
 In multi-Member Spaces, the Space Owner and Admins manage team spend in **Settings → Space → Usage & Limits** (or with `neha quota`).
@@ -66,4 +76,4 @@ Every Run stops before its next Action when it reaches its wall-clock or Action 
 
 Automations use tighter defaults. The Operator sets all values in the [limits configuration](deploying.md#work-limits).
 
-An Admin can pause all Automations in Settings. Due Firings are skipped while paused, and resuming schedules from the resume time without replaying missed Firings.
+An Admin can pause all Automations in Settings → Space → General. Due Firings are skipped while paused, and resuming schedules from the resume time without replaying missed Firings.

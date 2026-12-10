@@ -1,33 +1,44 @@
 # Notifications
 
-An installed browser client can tell you when a Bot finishes or fails work or waits on a Question, Approval, or Credential request Card. It can also tell you when someone addresses you in a Group. Notifications are opt-in on each device, carry no work content, and open the source Chat or Group.
+Neha can tell you when a Bot finishes or fails work, when it waits on a Question, Approval, or Credential request Card, and when someone addresses you in a Group. An installed browser client receives them through Web Push; the Electron desktop app draws its own system notification while its window is not focused. Notifications carry no work content and open the source Chat or Group.
 
 ## What sends one
 
-| Event | Who gets notified |
+| Event | Web Push, installed browser | Desktop app |
+| --- | --- | --- |
+| A Bot completes or fails work in a Chat | The User the Bot acts for | The User the Bot acts for, while the window is not focused |
+| A User explicitly addresses a Bot in a Group with `@Bot` or a reply, and it completes or fails that request | That User | That User, while the window is not focused |
+| An [Automation](automations.md) produces a result | The User who created the Automation | The User who created the Automation, while the window is not focused |
+| A Bot posts a Question, Approval, or Credential request Card | The User the Bot acts for | The User the Bot acts for, while the window is not focused |
+| Someone addresses you with `@` | You | No notice |
+| Someone uses `@all` | Every User member, including the sender when the sender is a User | No notice |
+| A Bot posts ordinarily in a Group without addressing anyone | Nobody | The User the Run acts for, while the window is not focused (see below) |
+
+Progress, steps, stopped runs, and ordinary Group posts send no notification. Through Web Push, a Group Run that addresses nobody notifies nobody when it completes; the desktop app's own notice follows the Run's acting User instead, as described below. A waiting request also shows on the roster row and in the Chat header; its notification opens the request Card, including a Question Card in a Group.
+
+The desktop app's native path sends only the completion and waiting events. It never sends an `@` or `@all` notice, and it never reports progress, a stopped run, or an ordinary Group post.
+
+The native completion notice follows the Run's acting User rather than the Group address rule: an unaddressed Group reply your own Message started can still appear as a native notice, while Web Push sends none. The Group, Bot, and Space mutes still apply.
+
+## When a client cannot receive notifications
+
+A client that cannot subscribe through Web Push says why and offers no enable control:
+
+| State | What the client says |
 | --- | --- |
-| A Bot completes or fails work in a Chat | The User the Bot acts for |
-| You address a Bot in a Group, and it completes or fails that request | You |
-| An [Automation](automations.md) produces a result | The User who created the Automation |
-| A Bot posts a Question, Approval, or Credential request Card | The User the Bot acts for |
-| Someone addresses you with `@` | You |
-| Someone uses `@all` | Every User member, including the sender when the sender is a User |
-| A Bot posts ordinarily in a Group without addressing anyone | Nobody |
+| Insecure origin, including a `*.localhost` development address | Notifications need the Space's public HTTPS address |
+| The Electron desktop shell | The desktop app shows native notifications; the operating system controls them |
+| iPhone or iPad outside an installed Home Screen app | Add Neha to the Home Screen first |
+| The Android app's system WebView | The app cannot receive them; add the Space to the browser's Home Screen |
+| A browser without Web Push | This browser cannot receive notifications |
 
-Progress, steps, stopped runs, and ordinary Group posts send no notification. A waiting request also shows on the roster row and in the Chat header; its notification opens the request Card, including a Question Card in a Group.
+The Android app from [Use Neha on Android](android.md) runs the client in the system WebView, which has no Web Push. Install the browser client from the Space's public HTTPS origin instead.
 
-## Enable
+## Enable Web Push
 
-Notifications need the public HTTPS origin from [Serve a Space on a domain](deploying.md). A local Space uses a `*.localhost` browser host, so Settings → Notifications says that notifications need the Space's public HTTPS address. Web Push is not available from an insecure origin.
-
-The Electron desktop app does not use Web Push. It shows its own system notification when a Bot finishes or waits while the window is not focused; your operating system's notification settings control them, and the Bot, Group, and Space mutes still apply. Open the Chat by choosing the notification.
+Notifications need the public HTTPS origin from [Serve a Space on a domain](deploying.md). A local Space uses a `*.localhost` browser host, so Settings → Personal → Notifications says that notifications need the Space's public HTTPS address.
 
 ### Android and desktop browsers
-
-The Android app from [Use Neha on Android](android.md) cannot enable
-notifications: Android's system WebView has no Web Push, so Settings → Notifications
-says so and suggests adding the Space to your browser's Home Screen. Install the
-browser client instead.
 
 1. Install Neha from its public origin, or open it in a supported browser.
 2. Open **Settings → Personal → Notifications**.
@@ -45,6 +56,46 @@ Web Push on iOS and iPadOS works only in an app added to the Home Screen (iOS 16
 If you open the Space in Safari instead, Neha shows the Add to Home Screen hint and does not ask for permission.
 
 A Space that is not running cannot send a notification. By default the Space connects to the push service directly. An Operator can configure an outbound proxy as described below.
+
+## The desktop app
+
+The Electron desktop app does not use Web Push and asks for no browser push permission. While its window is not focused, it draws one native notification for a Bot result or a waiting request that this client receives.
+
+- The title names the Bot and the body says what happened, never work content.
+- The User's Bot, Group, and Space mutes apply before the notice is drawn.
+- Choosing the notice focuses the app. A completion opens the reply Message; a waiting request opens its Chat, where the Card waits.
+- The notice names the Run's own Bot, including a Run in a background Chat or Group.
+- A native notice appears only while the app runs. Closing the app ends this path.
+
+This path sends no `@` address notice, and it is not a Web Push subscription. It appears only while this window is not focused; another client's Active lease does not drive it.
+
+## Desktop activity
+
+A browser client on a desktop can report an **Active lease**: a time-limited report that you are actively using it for one Chat or Group. The report names no Message or work content and expires when renewals stop.
+
+| Notification | Push suppressed from your other devices |
+| --- | --- |
+| A Bot completes or fails work | While a fresh lease exists |
+| An `@` address or `@all` | While a fresh lease names that Group |
+| A Question, Approval, or Credential request | While a fresh lease names that request's Chat or Group |
+
+The desktop app's native notice is a separate local path. A suppressed push is skipped, not sent later. The [Notification contract](../specs/messaging/notification/product.md#desktop-activity) defines the lease's full boundaries.
+
+## Mute and turn off
+
+A User can mute Notifications within one scope.
+
+| Scope | Where to change it |
+| --- | --- |
+| One Bot | The Bot's details panel or roster row menu |
+| One Group | The Group header |
+| The whole Space | Settings → Personal → Notifications |
+
+Each mute belongs to you and applies across all your devices, including the desktop app's native notices. It does not change unread or waiting state. Unmute to receive later notifications for that scope.
+
+- **Turn off on this device** removes this browser's subscription. Other devices keep theirs.
+- The browser's own site settings can also block notifications; Neha reports when that is the case.
+- The desktop app's native notices follow the operating system's notification settings, not the browser's.
 
 ## Self-hosting proxies
 
@@ -81,36 +132,11 @@ or `410` removes the subscription instead. Cooldowns are not persisted and are
 forgotten on restart; a notification skipped during a cooldown is not queued or
 sent later.
 
-## Mute and turn off
-
-A User can mute Notifications within one scope.
-
-| Scope | Where to change it |
-| --- | --- |
-| One Bot | The Bot's details panel or roster row menu |
-| One Group | The Group header |
-| The whole Space | Settings → Notifications |
-
-Each mute belongs to you and applies across all your devices. It does not change unread or waiting state. Unmute to receive later notifications for that scope.
-
-- **Turn off on this device** removes this browser's subscription. Other devices keep theirs.
-- The browser's own site settings can also block notifications; Neha reports when that is the case.
-
-## Desktop activity
-
-While you actively use a desktop client, it reports which Chat or Group you have open. The report names no Message or work content and expires when you stop using that client.
-
-| Notification | While your desktop lease is fresh |
-| --- | --- |
-| A Bot completes or fails work | No device gets a push notification |
-| An `@` address or `@all` | Your devices stay quiet only when the lease names that Group |
-| A Question, Approval, or Credential request | Your devices stay quiet only when the lease names that request's Chat or Group |
-
-If you have another Chat or Group open, your phone still notifies you about a waiting request or an `@` address. A suppressed push is skipped, not sent later. The [Notification contract](../specs/messaging/notification/product.md#desktop-activity) defines the lease's full boundaries.
-
 ## Privacy
 
-The Space encrypts each payload for the browser that subscribed. Your browser vendor's push service delivers the encrypted bytes and sees the endpoint, timing, and payload size, not the Bot's name or the Chat. The notification names what happened and who caused it, not the Message or work content; open it to read the Chat.
+The Space encrypts each Web Push payload for the browser that subscribed. Your browser vendor's push service delivers the encrypted bytes and sees the endpoint, timing, and payload size, not the Bot's name or the Chat. The notification names what happened and who caused it, not the Message or work content; open it to read the Chat.
+
+The desktop app draws its native notice locally. Its title and body name the Bot and what happened, never work content, and the operating system's notification center may keep them according to its own settings.
 
 Subscriptions and the VAPID signing key stay in the Space's database. The key is sealed with the Space's secrets; keep the master key with your backup. Replacing that key silently would invalidate every subscription, so Neha never rotates it on its own.
 
@@ -121,12 +147,14 @@ Subscriptions and the VAPID signing key stay in the Space's database. The key is
 | Notifications says the Space needs its public HTTPS address | Open the Space at its public HTTPS origin; a `*.localhost` or loopback address cannot subscribe. |
 | Notifications says the browser cannot receive them | The browser does not support Web Push; try a current Chrome, Edge, Firefox, or Safari. |
 | Notifications says the Android app cannot receive them | Android's WebView has no Web Push; add the Space to your browser's Home Screen. |
-| The desktop app shows system notifications | Expected: the Electron shell shows its own native notification while the window is not focused. |
+| Notifications says the desktop app shows native notices | Expected: the Electron shell does not subscribe to Web Push. |
+| The desktop app shows no native notice | The window is focused, a Bot, Group, or Space mute applies, the app is not running, or the operating system blocks its notifications. |
+| A native notice opens the Chat but not a Card | A waiting notice opens the Chat; the request Card waits there. A completion notice opens its reply Message. |
 | Add to Home Screen hint on iPhone | Install from Safari's Share menu and open the installed app. |
 | Notifications are blocked | Allow notifications for this site in the browser's settings. |
 | Nothing arrives | Check the Bot, Group, and Space mutes, this device's notification setting, and whether the Space is running. |
 | `push.fail` reports `dns_non_public` | Configure `NEHA_PUSH_PROXY`/`HTTPS_PROXY`/`ALL_PROXY`, or set `NEHA_PUSH_ALLOW_BENCHMARK_IP=1` only when the network uses the `198.18.0.0/15` Fake-IP range. |
 | `push.fail` reports `timeout`, `connect`, or `tls` | Check outbound firewall, proxy, DNS, and TLS reachability to the browser vendor's push service. |
 | One device stops trying after repeated failures | Its in-memory cooldown is active. Wait for the cooldown or restart the Space; a successful delivery clears it immediately. |
-| Your phone stays quiet while you work at a desktop | A completion's push is skipped, not deferred, while your desktop lease is fresh; a waiting request or an `@` address still arrives unless you have that Chat or Group open. |
+| Your phone stays quiet while you work at a desktop | A completion's push is skipped, not deferred, while a browser client's desktop lease is fresh; a waiting request or an `@` address still arrives unless you have that Chat or Group open. |
 | The control says notifications are unavailable | The Space could not create its VAPID key or read its push state; check its logs and the Space database. |

@@ -6,7 +6,9 @@ Everything runs on the local machine. The Space listens on loopback and stores i
 
 File bytes stay in `NEHA_HOME` by default too. [Storage](storage.md) shows how to keep them in an S3-compatible bucket instead.
 
-## Requirements
+To run a published build instead of building here, follow [Install Neha](install.md); the rest of this guide assumes a checkout and the commands below.
+
+## Build from source
 
 - Rust, pinned by [`rust-toolchain.toml`](../rust-toolchain.toml); the MSRV is 1.94.
 - `just` for the verification recipes.
@@ -201,15 +203,17 @@ The command prints `Plan for run <id>: 1 of 3 done`, then one line per entry wit
 
 ## Put a Bot on a Local Computer
 
-A Local Computer is the machine where Neha runs: a Neha process that connects out to the Space and runs each Bot's actions in the Bot's own directory inside that Computer's Workspace on the machine. This milestone pairs the machine that runs the Space, because the Space listens on loopback only.
+A Local Computer is the machine where Neha runs: a Neha process that connects out to the Space and runs each Bot's actions in the Bot's own directory inside that Computer's Workspace on the machine.
 
-The Space runs in one terminal. Open another terminal and pair this machine. There is no pairing code: the command gets a Local ticket from the Space and asks you to confirm.
+The Space runs in one terminal. Open another terminal and pair this machine. A Space on this machine shares direct loopback with the command, so the Space offers a Local ticket and the command asks you to confirm; no code is typed:
 
 ```bash
 target/debug/neha computer pair
 ```
 
-Answer `y`. It prints `Paired Computer <id> with <url>.`; the Computer belongs to you. Then start the daemon and keep this terminal open:
+Answer `y`. It prints `Paired Computer <id> with <url>.`; the Computer belongs to you. A machine on another network, or a Space behind a proxy or in a container, pairs differently: pass `--space <url>` and the command prints an eight-letter Pairing code, shown as `XXXX-XXXX`, that expires after fifteen minutes. Sign in to the Space and enter it in Settings → Personal → Personal Computers, or run `neha computer add <code>`. [Computers](computer.md#pair-another-machine) covers both paths.
+
+Then start the daemon and keep this terminal open:
 
 ```bash
 target/debug/neha computer run
@@ -233,7 +237,7 @@ target/debug/neha chat send --bot "$RUNNER_ID" "pwd; echo hi > a.txt"
 
 The first action on this Local Computer asks for approval. At the card, type `a` to allow it once; [Approvals](approvals.md) covers the other answers.
 
-The Bot works in its own directory on the machine, `~/.neha/workspaces/<bot-id>` by default, and `pwd` prints that folder. The machine needs `bubblewrap`: each shell command runs in a sandbox that allows persistent writes only in the Bot's own directory, the folders its owner granted, and the directory a run names with `--cwd`, unless the Bot has full access, and the file tools check their own write paths. Files move through the Bot's shell with `neha file get` and `neha chat send --file`. [Computers](computer.md) covers the fence, pairing, offline behavior, and [moving a Bot](computer.md#moving-a-bot).
+The Bot works in its own directory on the machine, `~/.neha/computer-workspaces/<slug>/<bot-id>` by default, and `pwd` prints that folder. Windows uses `~/Neha/computer-workspaces/<slug>/<bot-id>`. A version 1 pairing keeps the older `~/.neha/workspaces/<bot-id>` path; [Computers](computer.md#the-local-computers-workspace-and-the-write-fence) covers both. The machine needs `bubblewrap`: each shell command runs in a sandbox that allows persistent writes only in the Bot's own directory, the folders its owner granted, and the directory a run names with `--cwd`, unless the Bot has full access, and the file tools check their own write paths. Files move through the Bot's shell with `neha file get` and `neha chat send --file`. [Computers](computer.md) covers the fence, pairing, offline behavior, and [moving a Bot](computer.md#moving-a-bot).
 
 ## Manage a Bot in the browser
 
@@ -423,7 +427,7 @@ Signing in saves the Deployment credential on this machine, so a second terminal
 - A Hosted Computer has no Vault credential. In a Local Space it runs in the Space process and has no Screen, while a worker-backed Hosted Computer has a Screen its User can watch and take control of. [Approvals](approvals.md) covers the gate.
 - Boards are outside this guide. Groups support shared history, member management, mentions, replies, parallel Bots, and Approvals; [Chat in a Group](groups.md) covers their limits.
 - Removing a User or leaving a Space, resetting a forgotten password, and managing devices and sessions are outside this guide.
-- The browser client covers joining, first-run setup, one-to-one and Group Chat with its live state, tool activity, and the Approvals, Questions, and Credential requests that wait, plus search, the Bot details panel, the Settings dialog, and the Personal and Space Computers sections. It does not show Tasks. Notifications are available in an installed browser client on a public HTTPS origin; see [Notifications](notifications.md).
+- The browser client covers joining, first-run setup, one-to-one and Group Chat with its live state, tool activity, and the Approvals, Questions, and Credential requests that wait, plus Tasks, search, the Bot details panel, the Settings dialog, and the Personal and Space Computers sections. Notifications are available in an installed browser client on a public HTTPS origin; see [Notifications](notifications.md).
 - The browser client previews PNG, JPEG, WebP, and GIF Files in the Message and in the image viewer; every other file type, and every download control, downloads the File.
 - The Bot's details panel shows a Bot's picture and who can use it. The owner can choose another picture color and roll a new result in the Info tab. Other Users read the picture.
 - A Bot on a worker-backed Hosted Computer does not ask before screen actions; an Ask rule it has for a screen tool still asks, and its details panel lists and removes its Approval rules for a Skill's script or an MCP server's tool.

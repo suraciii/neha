@@ -2,13 +2,14 @@
 
 These pages explain how to build, run, and evaluate Neha. They describe the product as it is used; they do not define product contracts.
 
-Contracts live in [../specs/](../specs/). Domain terms live in [../CONTEXT.md](../CONTEXT.md). Engineering practices live in [../eng/](../eng/).
+Contracts live in [../specs/](../specs/). Domain terms live in [../CONTEXT.md](../CONTEXT.md). Engineering practices live in [../eng/](../eng/). The security policy is [../SECURITY.md](../SECURITY.md).
 
 ## Guides
 
+- [Install Neha](install.md) — pick a Docker Compose stack, the Linux archive, the Android APK, the Windows installer, or a source build.
 - [Building and verification](building.md) — requirements, commands, and gates.
-- [Quick start: chat with a Bot](quickstart.md) — run a Space, connect a Provider, and talk to a Bot.
-- [Usage and Run limits](usage.md) — read token Usage for a Run or Bot, find Provider costs and limits, and understand Run and Automation bounds.
+- [Quick start: chat with a Bot](quickstart.md) — run a Space from a source build, connect a Provider, and talk to a Bot.
+- [Usage and Run limits](usage.md) — read token Usage for a Run or Bot, read a finished Run's folded call summary, find Provider costs and limits, and understand Run and Automation bounds.
 - [Diagnostics](diagnostics.md) — read the structured logs, raise the level, and find the report a failed start leaves.
 - [Share a Space with other people](users.md) — the Space Owner, Admin, and Member roles, Space invitations, and who administers the Space.
 - [Chat in a Group](groups.md) — shared history, member management, mentions, replies, parallel Bots, and Group Approvals.
@@ -18,12 +19,12 @@ Contracts live in [../specs/](../specs/). Domain terms live in [../CONTEXT.md](.
 - [Use Neha on Android](android.md) — install the APK, connect a Space, and know what the shell does.
 - [Run a Space in containers](container.md) — build and run a Hosted Space with Docker Compose, Caddy, and one Worker per Hosted Computer.
 - [Operate a Neha Cluster](cluster.md) — run the Kubernetes Gateway, Host, Space, and Supervisor roles; roll out schema changes; drain nodes; monitor leases; and back up PostgreSQL and S3.
-- [Notifications](notifications.md) — enable Web Push on a phone or desktop, mute a Bot, Group, or Space, and understand desktop activity.
+- [Notifications](notifications.md) — enable Web Push on a phone or desktop, read why a client cannot subscribe, use the desktop app's native notices, and mute a Bot, Group, or Space.
 - [Computers](computer.md) — the Default Computer a new Bot starts on, extra Hosted Computers and their sharing, pairing the machine that runs the Space, and each write fence.
 - [Let a Bot work on its Computer](tools.md) — the shell and file tools, the Bot's directory inside its Workspace, and their limits.
 - [Watch and control a Bot's Screen](screen.md) — watch the Screen of a Bot on a Hosted Computer, take control, and answer its Control requests.
 - [Approvals](approvals.md) — when a Bot asks before an action, how to answer, and lasting Ask and Allow rules.
-- [Automations](automations.md) — give a Bot one-time or repeating work, watch a command for changes, and manage its Firings.
+- [Automations](automations.md) — give a Bot one-time or repeating work, watch a command for changes, read the Automation badge in a Chat, and manage Firings from the top-level view.
 - [Skills](skills.md) — give a Bot a Skill, load its instructions, and run the scripts it carries.
 - [MCP servers](mcp.md) — connect an MCP server, give its tools to a Bot, and answer their first call.
 - [Plugins](plugins.md) — install a Plugin from an allowed source, and manage what it brought.
@@ -32,6 +33,6 @@ Contracts live in [../specs/](../specs/). Domain terms live in [../CONTEXT.md](.
 - [Send and receive Files](files.md) — send a file in a Chat, download a File, and let a Bot take and deliver Files.
 - [Pages](pages.md) — ask a Bot for a report, share it, rename it, and delete it.
 - [Storage](storage.md) — where a Space keeps the bytes of its Files, and how to use an S3-compatible bucket.
-- [Upgrade a Space](upgrading.md) — back up the Space's home, replace the binary and the client, and read what the schema migration and the version check do.
+- [Upgrade a Space](upgrading.md) — back up the deployment, replace the binary and the client, read the version and data policy, roll back, and return from Beta to Stable.
 
 New guides are added with the capability they document.
