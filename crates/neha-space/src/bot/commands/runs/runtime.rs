@@ -913,7 +913,7 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
     fn may_finish_silently(&self) -> bool {
         self.state
             .read()
-            .is_ok_and(|state| state.run_may_finish_silently(self.run))
+            .is_ok_and(|state| state.run_handed_off_without_later_steer(self.run))
     }
 
     #[allow(clippy::manual_async_fn)]
@@ -940,14 +940,14 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                 SpaceCall::LoadMcpTools(_) => Ok(ActionResult::failed(
                     "load_mcp_tools is answered by the Space's record, not by a Computer action",
                 )),
-                SpaceCall::ThreadReply { to, text } => {
+                SpaceCall::HandoffToBot { to, text } => {
                     let Some(log) = self.log.as_ref() else {
                         return Ok(ActionResult::failed("the Group run is gone".to_owned()));
                     };
-                    match log.thread_reply(self.groups, to, text).await {
-                        Ok(value) => {
+                    match log.handoff_to_bot(self.groups, &to, text).await {
+                        Ok((target, value)) => {
                             if let Some(deps) = self.deps {
-                                deps.plane.runs.enqueue_deps(deps, to);
+                                deps.plane.runs.enqueue_deps(deps, target);
                             }
                             Ok(ActionResult::succeeded(ToolOutput::full(
                                 serde_json::to_string(&value).unwrap_or_else(|_| "{}".to_owned()),

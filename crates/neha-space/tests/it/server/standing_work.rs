@@ -25,6 +25,8 @@ struct Fixture {
     gates: Vec<Gate>,
     clock: Arc<ManualClock>,
     events: Socket,
+    /// The Provider's reply script, so a case can fill in an id it learned.
+    script: Arc<std::sync::Mutex<Vec<ScriptedReply>>>,
 }
 
 async fn fixture(script: Vec<ScriptedReply>) -> Fixture {
@@ -39,7 +41,8 @@ async fn fixture_with_config(config: &str, script: Vec<ScriptedReply>) -> Fixtur
         .await
         .unwrap();
     let invite = String::new();
-    let (local, recorded, gates) = local_bot_recording_gated(&running, &invite, script).await;
+    let (local, recorded, gates, script) =
+        local_bot_recording_gated_script(&running, &invite, script).await;
     let mut events = open_socket_with(&running, &local.token, &[STANDING_WORK_CAPABILITY]).await;
     subscribe(&mut events).await;
     Fixture {
@@ -50,6 +53,7 @@ async fn fixture_with_config(config: &str, script: Vec<ScriptedReply>) -> Fixtur
         gates,
         clock,
         events,
+        script,
     }
 }
 
@@ -106,6 +110,7 @@ impl Fixture {
             gates,
             clock,
             events,
+            script: self.script,
         }
     }
 
@@ -242,7 +247,7 @@ fn schedule_every(seconds: u64) -> Value {
 async fn a_list_without_a_bot_returns_every_usable_bots_automation() {
     let mut fixture = fixture(vec![
         tool(
-            "standing_work_create",
+            "automation_create",
             json!({
                 "name": "every morning",
                 "when": schedule_every(300),
@@ -447,7 +452,7 @@ async fn messages(fixture: &Fixture) -> Vec<Value> {
 async fn a_run_now_retry_replays_its_atomic_owned_result() {
     let mut fixture = fixture(vec![
         tool(
-            "standing_work_create",
+            "automation_create",
             json!({
                 "name": "retry",
                 "when": schedule_every(300),
@@ -499,7 +504,7 @@ async fn a_run_now_retry_replays_its_atomic_owned_result() {
 async fn update_retries_return_the_saved_result_after_later_updates_and_delete() {
     let mut fixture = fixture(vec![
         tool(
-            "standing_work_create",
+            "automation_create",
             json!({
                 "name": "retry result",
                 "when": schedule_every(300),
@@ -572,7 +577,7 @@ async fn update_retries_return_the_saved_result_after_later_updates_and_delete()
 async fn an_admin_global_pause_records_skipped_and_resumes_from_now() {
     let mut fixture = fixture(vec![
         tool(
-            "standing_work_create",
+            "automation_create",
             json!({
                 "name": "global pause",
                 "when": schedule_every(300),
@@ -658,7 +663,7 @@ async fn an_admin_global_pause_records_skipped_and_resumes_from_now() {
 async fn a_schedule_fires_once_and_returns_its_result_to_the_original_chat() {
     let mut fixture = fixture(vec![
         tool(
-            "standing_work_create",
+            "automation_create",
             json!({
                 "name": "daily check",
                 "when": schedule_every(300),
@@ -707,7 +712,7 @@ async fn a_schedule_fires_once_and_returns_its_result_to_the_original_chat() {
 async fn a_watcher_is_quiet_until_its_output_changes() {
     let mut fixture = fixture(vec![
         tool(
-            "standing_work_create",
+            "automation_create",
             json!({
                 "name": "watch value",
                 "when": {"kind": "watch", "command": "cat value.txt", "every_seconds": 300},
@@ -881,7 +886,7 @@ async fn a_watcher_is_quiet_until_its_output_changes() {
 async fn watcher_fingerprints_use_exit_code_and_stdout_not_stderr() {
     let mut fixture = fixture(vec![
         tool(
-            "standing_work_create",
+            "automation_create",
             json!({
                 "name": "structured watch",
                 "when": {"kind": "watch", "command": "check", "every_seconds": 300},
@@ -942,7 +947,7 @@ async fn watcher_fingerprints_use_exit_code_and_stdout_not_stderr() {
 async fn a_timed_out_watch_is_a_failed_check_and_keeps_the_baseline() {
     let mut fixture = fixture(vec![
         tool(
-            "standing_work_create",
+            "automation_create",
             json!({
                 "name": "timeout watch",
                 "when": {"kind": "watch", "command": "slow", "every_seconds": 300},
@@ -1018,7 +1023,7 @@ async fn a_timed_out_watch_is_a_failed_check_and_keeps_the_baseline() {
 async fn an_interrupted_quiet_check_recovers_without_a_message() {
     let mut fixture = fixture(vec![
         tool(
-            "standing_work_create",
+            "automation_create",
             json!({
                 "name": "interrupted check",
                 "when": {"kind": "watch", "command": "never-finish", "every_seconds": 300},
@@ -1094,7 +1099,7 @@ async fn an_interrupted_quiet_check_recovers_without_a_message() {
 async fn a_denied_quiet_check_publishes_one_terminal_event() {
     let mut fixture = fixture(vec![
         tool(
-            "standing_work_create",
+            "automation_create",
             json!({
                 "name": "denied check",
                 "when": {"kind": "watch", "command": "deny-me", "every_seconds": 300},
@@ -1247,7 +1252,7 @@ async fn a_denied_quiet_check_publishes_one_terminal_event() {
 async fn a_finished_quiet_action_settles_before_recovery_checks_the_budget() {
     let mut fixture = fixture(vec![
         tool(
-            "standing_work_create",
+            "automation_create",
             json!({
                 "name": "finished action",
                 "when": {"kind": "watch", "command": "finish-before-stop", "every_seconds": 300},
@@ -1329,7 +1334,7 @@ async fn a_quiet_action_rechecks_the_deadline_after_approval() {
         "[limits]\nrun_wall_clock = \"1m\"\n",
         vec![
             tool(
-                "standing_work_create",
+                "automation_create",
                 json!({
                     "name": "approval deadline",
                     "when": {"kind": "watch", "command": "never-start", "every_seconds": 300},
@@ -1406,7 +1411,7 @@ async fn a_quiet_action_rechecks_the_deadline_after_approval() {
 async fn startup_backfill_records_a_cancelled_check_whose_firing_was_lost() {
     let mut fixture = fixture(vec![
         tool(
-            "standing_work_create",
+            "automation_create",
             json!({
                 "name": "cancel gap",
                 "when": {"kind": "watch", "command": "slow", "every_seconds": 300},
@@ -1461,7 +1466,7 @@ async fn startup_backfill_records_a_cancelled_check_whose_firing_was_lost() {
 async fn pausing_during_a_changed_check_skips_the_handoff_and_keeps_the_baseline() {
     let mut fixture = fixture(vec![
         tool(
-            "standing_work_create",
+            "automation_create",
             json!({
                 "name": "pause in flight",
                 "when": {"kind": "watch", "command": "check", "every_seconds": 300},
@@ -1602,7 +1607,7 @@ async fn pausing_during_a_changed_check_skips_the_handoff_and_keeps_the_baseline
 async fn watcher_handoff_and_member_removal_share_one_replayable_boundary() {
     let mut fixture = fixture(vec![
         tool(
-            "standing_work_create",
+            "automation_create",
             json!({
                 "name": "membership race",
                 "when": {"kind": "watch", "command": "check", "every_seconds": 300},
@@ -1824,7 +1829,7 @@ async fn watcher_handoff_and_member_removal_share_one_replayable_boundary() {
 async fn changing_the_watch_command_never_reuses_an_older_generation_baseline() {
     let mut fixture = fixture(vec![
         tool(
-            "standing_work_create",
+            "automation_create",
             json!({
                 "name": "command change",
                 "when": {"kind": "watch", "command": "old-command", "every_seconds": 300},
@@ -1933,7 +1938,7 @@ async fn changing_the_watch_command_never_reuses_an_older_generation_baseline() 
 async fn a_quiet_check_resume_uses_the_command_recorded_at_dispatch() {
     let mut fixture = fixture(vec![
         tool(
-            "standing_work_create",
+            "automation_create",
             json!({
                 "name": "pinned command",
                 "when": {"kind": "watch", "command": "printf original", "every_seconds": 300},
@@ -2017,7 +2022,7 @@ async fn a_quiet_check_resume_uses_the_command_recorded_at_dispatch() {
 async fn an_expired_quiet_check_approval_cancels_without_executing() {
     let mut fixture = fixture(vec![
         tool(
-            "standing_work_create",
+            "automation_create",
             json!({
                 "name": "expired check",
                 "when": {"kind": "watch", "command": "printf never", "every_seconds": 300},
@@ -2084,7 +2089,7 @@ async fn an_expired_quiet_check_approval_cancels_without_executing() {
 async fn a_non_creator_cannot_change_or_remove_standing_work() {
     let mut fixture = fixture(vec![
         tool(
-            "standing_work_create",
+            "automation_create",
             json!({
                 "name": "owned",
                 "when": schedule_every(300),
@@ -2142,7 +2147,7 @@ async fn a_non_creator_cannot_change_or_remove_standing_work() {
 async fn history_returns_run_details_only_to_creator_or_bot_owner() {
     let mut fixture = fixture(vec![
         tool(
-            "standing_work_create",
+            "automation_create",
             json!({
                 "name": "visibility",
                 "when": schedule_every(300),
@@ -2298,7 +2303,7 @@ async fn history_returns_run_details_only_to_creator_or_bot_owner() {
 async fn a_creator_leaving_a_group_pauses_their_standing_work() {
     let mut fixture = fixture(vec![
         tool(
-            "standing_work_create",
+            "automation_create",
             json!({
                 "name": "group work",
                 "when": schedule_every(300),
@@ -2422,7 +2427,7 @@ async fn a_creator_leaving_a_group_pauses_their_standing_work() {
 async fn only_the_creator_and_the_bot_owner_manage_a_group_automation() {
     let mut fixture = fixture(vec![
         tool(
-            "standing_work_create",
+            "automation_create",
             json!({
                 "name": "group work",
                 "when": schedule_every(300),
@@ -2548,7 +2553,7 @@ async fn only_the_creator_and_the_bot_owner_manage_a_group_automation() {
 async fn a_restart_catches_up_only_the_latest_missed_occurrence() {
     let mut fixture = fixture(vec![
         tool(
-            "standing_work_create",
+            "automation_create",
             json!({
                 "name": "catch up",
                 "when": schedule_every(300),
@@ -2591,7 +2596,7 @@ async fn a_restart_catches_up_only_the_latest_missed_occurrence() {
 async fn an_online_busy_bot_keeps_its_queued_standing_work_run() {
     let mut fixture = fixture(vec![
         tool(
-            "standing_work_create",
+            "automation_create",
             json!({
                 "name": "busy bot",
                 "when": schedule_every(300),
@@ -2659,7 +2664,7 @@ async fn an_online_busy_bot_keeps_its_queued_standing_work_run() {
 async fn a_busy_in_process_hosted_bot_keeps_its_queued_standing_work_run() {
     let mut fixture = fixture(vec![
         tool(
-            "standing_work_create",
+            "automation_create",
             json!({
                 "name": "hosted busy bot",
                 "when": schedule_every(300),
@@ -2772,7 +2777,7 @@ async fn a_busy_in_process_hosted_bot_keeps_its_queued_standing_work_run() {
 async fn a_reconnected_computer_runs_the_latest_queued_occurrence() {
     let mut fixture = fixture(vec![
         tool(
-            "standing_work_create",
+            "automation_create",
             json!({
                 "name": "latest offline",
                 "when": schedule_every(300),
@@ -2889,7 +2894,7 @@ async fn a_reconnected_computer_runs_the_latest_queued_occurrence() {
 async fn removing_queued_work_cancels_it_and_releases_its_slot() {
     let mut fixture = fixture(vec![
         tool(
-            "standing_work_create",
+            "automation_create",
             json!({
                 "name": "remove queued",
                 "when": schedule_every(300),
@@ -2987,7 +2992,7 @@ async fn a_queued_run_that_stays_offline_for_a_day_is_cancelled_once() {
     .unwrap();
     let mut fixture = fixture(vec![
         tool(
-            "standing_work_create",
+            "automation_create",
             json!({
                 "name": "offline",
                 "when": {"kind": "schedule", "at": once.to_string()},
@@ -3110,7 +3115,7 @@ async fn a_queued_run_that_stays_offline_for_a_day_is_cancelled_once() {
 async fn a_denied_quiet_check_cancels_silently() {
     let mut fixture = fixture(vec![
         tool(
-            "standing_work_create",
+            "automation_create",
             json!({
                 "name": "denied check",
                 "when": {"kind": "watch", "command": "printf never", "every_seconds": 300},
@@ -3226,7 +3231,7 @@ async fn enable_management(local: &mut LocalBot) {
 async fn an_unattended_management_write_asks() {
     let mut fixture = fixture(vec![
         tool(
-            "standing_work_create",
+            "automation_create",
             json!({
                 "name": "management check",
                 "when": {"kind": "watch", "command": "printf never", "every_seconds": 300},
@@ -3378,7 +3383,7 @@ async fn a_model_or_thinking_change_is_never_covered_by_a_management_allow_rule(
     let other = Id::new();
     let mut fixture = fixture(vec![
         tool(
-            "standing_work_create",
+            "automation_create",
             json!({
                 "name": "model check",
                 "when": {"kind": "watch", "command": "printf never", "every_seconds": 300},
@@ -3458,7 +3463,7 @@ async fn a_model_or_thinking_change_is_never_covered_by_a_management_allow_rule(
 async fn never_ask_keeps_an_automations_first_local_use() {
     let mut fixture = fixture(vec![
         tool(
-            "standing_work_create",
+            "automation_create",
             json!({
                 "name": "pwd",
                 "when": schedule_every(300),
@@ -3521,7 +3526,7 @@ async fn never_ask_keeps_an_automations_first_local_use() {
 async fn never_ask_keeps_an_automations_first_mcp_call() {
     let mut fixture = fixture(vec![
         tool(
-            "standing_work_create",
+            "automation_create",
             json!({
                 "name": "issue",
                 "when": schedule_every(300),
@@ -3594,5 +3599,95 @@ async fn never_ask_keeps_an_automations_first_mcp_call() {
 
     worker.close(None).await.unwrap();
     server_task.abort();
+    fixture.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn every_automation_tool_runs_end_to_end_under_its_new_name() {
+    let mut fixture = fixture(vec![
+        tool(
+            "automation_create",
+            json!({
+                "name": "every morning",
+                "when": schedule_every(300),
+                "prompt": "check in"
+            }),
+        ),
+        tool("automation_list", json!({})),
+        hold_tool("automation_run", json!({})),
+        hold_tool("automation_pause", json!({})),
+        hold_tool("automation_delete", json!({})),
+        text("done"),
+    ])
+    .await;
+    let run = send(
+        &mut fixture.local.socket,
+        fixture.local.chat,
+        "manage standing work",
+    )
+    .await;
+
+    // The create call records the Automation; the next requests are held
+    // until the test fills in the identifier it learned from the record.
+    fixture
+        .wait_for_full("the Automation", |state| state.standing_work.len() == 1)
+        .await;
+    let work = *fixture
+        .state()
+        .standing_work
+        .keys()
+        .next()
+        .expect("the created Automation");
+    {
+        let mut script = fixture.script.lock().unwrap();
+        script[2] = tool("automation_run", json!({"work": work}));
+        script[3] = tool("automation_pause", json!({"work": work}));
+        script[4] = tool("automation_delete", json!({"work": work}));
+    }
+    for gate in &fixture.gates {
+        gate.open();
+    }
+
+    fixture
+        .wait_for_full("the Automation to be deleted", |state| {
+            state.standing_work.is_empty()
+        })
+        .await;
+    fixture
+        .wait_for_full("the run", |state| {
+            state
+                .runs
+                .get(&run)
+                .is_some_and(|run| run.status == RunStatus::Succeeded)
+        })
+        .await;
+
+    let state = fixture.full_state().await;
+    let actions: Vec<String> = state
+        .runs
+        .get(&run)
+        .expect("the run")
+        .actions
+        .iter()
+        .map(|action| action.tool.clone())
+        .collect();
+    assert_eq!(
+        actions,
+        [
+            "automation_create",
+            "automation_list",
+            "automation_run",
+            "automation_pause",
+            "automation_delete",
+        ],
+        "every Automation tool runs under its new name"
+    );
+    assert!(
+        actions
+            .iter()
+            .all(|name| !name.starts_with("standing_work_")),
+        "no old tool name reached the Model: {actions:?}"
+    );
+
     fixture.shutdown().await;
 }

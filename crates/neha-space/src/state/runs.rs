@@ -860,6 +860,143 @@ impl State {
                 .any(|message| message.run == Some(run) && message.handoff.is_some())
     }
 
+    /// Whether a Run handed work off and read no newer User steer after it.
+    ///
+    /// Completion suppresses a trailing final reply only when this is true:
+    /// the Handoff Message already posted the next stage, so any later text
+    /// would be a duplicate bubble. A steer that arrived after the last
+    /// Handoff reopens the reply, and a Run with no recorded Handoff never
+    /// suppresses its answer.
+    #[must_use]
+    pub fn run_handed_off_without_later_steer(&self, run: Id) -> bool {
+        if !self.run_may_finish_silently(run) {
+            return false;
+        }
+        let Some(view) = self.runs.get(&run) else {
+            return false;
+        };
+        let last_handoff = self
+            .messages
+            .iter()
+            .filter(|message| {
+                message.chat == view.chat && message.run == Some(run) && message.handoff.is_some()
+            })
+            .map(|message| message.seq)
+            .max();
+        let Some(last_handoff) = last_handoff else {
+            // A compacted record may no longer hold the Handoff Message. A Run
+            // with no recorded steer is still treated as handed off, and one
+            // with any steer record is not: suppression must never hide the
+            // answer to a newer User Message.
+            return self.run_steers.get(&run).is_none_or(Vec::is_empty);
+        };
+        let steers = self
+            .run_steers
+            .get(&run)
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        !steers.iter().any(|steer| {
+            self.message(*steer, view.chat)
+                .is_none_or(|steer| steer.seq > last_handoff)
+        })
+    }
+
+    /// Whether a Message that steered this Run addressed its Bot explicitly.
+    ///
+    /// A silent-eligible Run stops being silent once a User asks it something
+    /// directly, whether by `@name`, `@all`, or a Reply to one of its Messages.
+    #[must_use]
+    pub fn run_addressed_by_steer(&self, run: Id) -> bool {
+        let Some(view) = self.runs.get(&run) else {
+            return false;
+        };
+        let Some(steers) = self.run_steers.get(&run) else {
+            return false;
+        };
+        steers.iter().any(|steer| {
+            let Some(message) = self.message(*steer, view.chat) else {
+                return false;
+            };
+            // A Reply is an explicit form of address, matching admission:
+            // a Run whose Message replies to anything is not unaddressed.
+            message.all_bots || message.mentions.contains(&view.bot) || message.reply_to.is_some()
+        })
+    }
+
+    /// Whether the Run took an Action whose effect a User can see outside the
+    /// record.
+    ///
+    /// The list is deliberately conservative: a server's tool, a skill's
+    /// script, a write, a screen input, and every unknown name count as a
+    /// visible effect, so a new tool stays audible until it is named here.
+    #[must_use]
+    pub fn run_has_visible_side_effect(&self, run: Id) -> bool {
+        self.runs.get(&run).is_some_and(|view| {
+            view.actions.iter().any(|action| {
+                action.server.is_some() || !Self::action_has_no_visible_effect(&action.tool)
+            })
+        })
+    }
+
+    /// Whether the Run may end without a Message at this step.
+    ///
+    /// A Run with a recorded Handoff and no newer steer ends silently; an
+    /// unaddressed Run admitted with `allow_silent` ends silently only while
+    /// no explicit address reached it and no Action changed something a User
+    /// would notice.
+    #[must_use]
+    pub fn run_may_end_silently(&self, run: Id) -> bool {
+        self.runs
+            .get(&run)
+            .is_some_and(|view| self.view_may_end_silently(view))
+    }
+
+    /// Whether one Run view may end without a Message.
+    ///
+    /// Recovery reads a Run view it may not have projected yet, so the rule
+    /// takes the view itself and reads the indexes by id.
+    #[must_use]
+    pub fn view_may_end_silently(&self, view: &crate::state::RunView) -> bool {
+        if self.run_handed_off_without_later_steer(view.id) {
+            return true;
+        }
+        view.allow_silent
+            && !self.run_addressed_by_steer(view.id)
+            && !self.run_has_visible_side_effect(view.id)
+    }
+
+    /// Whether one Action leaves nothing for a silent reply to hide.
+    ///
+    /// Reads, record writes, and requests the User already saw have no effect
+    /// the Bot could be reporting. Everything else may have changed state a
+    /// User can observe.
+    fn action_has_no_visible_effect(tool: &str) -> bool {
+        matches!(
+            tool,
+            neha_loop::tools::READ_FILE
+                | neha_loop::tools::LIST_FILES
+                | neha_loop::tools::SKILL
+                | neha_loop::tools::SCREENSHOT
+                | neha_loop::tools::LIST_MEMORIES
+                | neha_loop::tools::SEARCH_HISTORY
+                | neha_loop::tools::READ_HISTORY
+                | neha_loop::tools::GROUP_READ
+                | neha_loop::tools::GROUP_SEARCH
+                | neha_loop::tools::CANVAS_READ
+                | neha_loop::tools::PLAN
+                | neha_loop::tools::TASK_LIST
+                | neha_loop::tools::SUBAGENT_LIST
+                | neha_loop::tools::REMEMBER
+                | neha_loop::tools::FORGET
+                | neha_loop::tools::REQUEST_CREDENTIAL
+                | neha_loop::tools::LIST_CREDENTIALS
+                | neha_loop::tools::ASK_USER
+                | neha_loop::tools::REQUEST_TAKEOVER
+                // A meta tool that only loads tool schemas from the Space.
+                | neha_loop::tools::LOAD_MCP_TOOLS
+        )
+    }
+
     /// Records one billed Model reply. Retries are distinct calls even when
     /// they share a step number.
     #[cfg(test)]

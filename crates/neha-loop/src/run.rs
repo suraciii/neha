@@ -662,6 +662,15 @@ pub trait Recorder {
         )))
     }
 
+    /// Whether this Run may end without a Message at this step.
+    ///
+    /// The Space answers from the record: a Run that already handed work off,
+    /// or an unaddressed Run that admitted a silent answer, may finish with no
+    /// text. A Run that must answer cannot.
+    fn may_end_silently(&mut self) -> impl Future<Output = bool> + Send {
+        std::future::ready(false)
+    }
+
     /// Returns the instruction the next ordinary request reads, rebuilt from
     /// the record, or `None` when the request keeps the one it carries.
     ///
@@ -1006,7 +1015,7 @@ where
                 // the run here; a recorded answer continues the step. The
                 // recorder is asked even for a call whose arguments failed to
                 // parse: the Space answers the refusal.
-                if call.recorded.server.is_none() && tools::is_vault(&call.recorded.tool) {
+                if call.recorded.server.is_none() && tools::is_credential(&call.recorded.tool) {
                     match recorder.vault(step, &call.recorded).await? {
                         VaultAnswer::Answered(text) => {
                             messages.push(Message::tool_result(call.recorded.call, text));

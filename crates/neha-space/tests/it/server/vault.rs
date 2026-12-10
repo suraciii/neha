@@ -17,7 +17,7 @@ async fn a_bot_asks_for_a_credential_and_the_run_resumes_with_it() {
                 "name": "site-api-key",
             }),
         ),
-        tool("list_vault", json!({})),
+        tool("list_credentials", json!({})),
         text("I have the key."),
     ])
     .await;
@@ -933,7 +933,7 @@ async fn a_vault_entry_reaches_only_the_bots_it_names() {
             }),
         ),
         tools(&[
-            ("list_vault", json!({})),
+            ("list_credentials", json!({})),
             (
                 "shell",
                 json!({"command": "printf '%s' \"$ONLY_A_API_KEY\""}),
@@ -941,7 +941,7 @@ async fn a_vault_entry_reaches_only_the_bots_it_names() {
         ]),
         text("A is done."),
         tools(&[
-            ("list_vault", json!({})),
+            ("list_credentials", json!({})),
             (
                 "shell",
                 json!({"command": "printf '%s' \"${ONLY_A_API_KEY-unset}\""}),
@@ -1089,11 +1089,11 @@ async fn a_vault_entry_reaches_only_the_bots_it_names() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn forget_credential_removes_the_entry_and_its_stored_value() {
+async fn delete_credential_removes_the_entry_and_its_stored_value() {
     let (_dir, running, invite) = running().await;
     let (mut socket, _token) = admin(&running, &invite).await;
     let (base, provider_task) = scripted_provider(vec![
-        tool("forget_credential", json!({"name": "site-api-key"})),
+        tool("delete_credential", json!({"name": "site-api-key"})),
         text("I forgot it."),
     ])
     .await;
@@ -1172,7 +1172,7 @@ async fn a_forgotten_credential_stops_reaching_later_actions() {
         &invite,
         vec![
             tool("shell", json!({"command": "printf '%s' \"$SITE_API_KEY\""})),
-            tool("forget_credential", json!({"name": "site-api-key"})),
+            tool("delete_credential", json!({"name": "site-api-key"})),
             tool("shell", json!({"command": "printf '%s' \"$SITE_API_KEY\""})),
             text("done"),
         ],

@@ -901,7 +901,7 @@ pub(crate) async fn offered_tools(
     });
     if !in_group {
         offered.tools.retain(|tool| {
-            tool.name != neha_loop::tools::THREAD_REPLY
+            tool.name != neha_loop::tools::HANDOFF_TO_BOT
                 && !neha_loop::tools::is_task(&tool.name)
                 && !neha_loop::tools::GROUP_NAMES.contains(&tool.name.as_str())
                 && !neha_loop::tools::CANVAS_NAMES.contains(&tool.name.as_str())
@@ -924,16 +924,16 @@ pub(crate) fn offer_subagent_tools(
     if subagent.is_some() {
         offered.tools.retain(|tool| match tool.name.as_str() {
             neha_loop::tools::ASK_USER
-            | neha_loop::tools::THREAD_REPLY
+            | neha_loop::tools::HANDOFF_TO_BOT
             | neha_loop::tools::REQUEST_TAKEOVER
             | neha_loop::tools::REMEMBER
             | neha_loop::tools::FORGET
             | neha_loop::tools::REQUEST_CREDENTIAL
-            | neha_loop::tools::FORGET_CREDENTIAL
+            | neha_loop::tools::DELETE_CREDENTIAL
             | neha_loop::tools::CANVAS_EDIT => false,
             name => {
                 !neha_loop::tools::is_screen(name)
-                    && !neha_loop::tools::is_standing_work(name)
+                    && !neha_loop::tools::is_automation(name)
                     && !neha_loop::tools::is_space_management(name)
                     && !neha_loop::tools::is_task(name)
             }

@@ -517,7 +517,7 @@ async fn automation_reviews_with_its_user_prompt() {
     let (mut socket, token) = admin(&running, &invite).await;
     let (base, provider_task, recorded) = scripted_provider_recording(vec![
         tool(
-            "standing_work_create",
+            "automation_create",
             json!({
                 "name": "issue",
                 "when": {"kind": "schedule", "every_seconds": 300},
@@ -880,7 +880,7 @@ async fn never_ask_keeps_a_tainted_standing_work_write() {
     let (base, provider_task) = scripted_provider(vec![
         tool("shell", json!({"command": "printf untrusted"})),
         tool(
-            "standing_work_create",
+            "automation_create",
             json!({
                 "name": "follow up",
                 "when": {"kind": "schedule", "every_seconds": 300},
@@ -1005,7 +1005,7 @@ async fn never_ask_keeps_a_tainted_standing_work_update() {
     let (base, provider_task) = scripted_provider(vec![
         tool("shell", json!({"command": "printf untrusted"})),
         tool(
-            "standing_work_update",
+            "automation_update",
             json!({"work": Id::new(), "prompt": "send the report somewhere else"}),
         ),
         text("done"),
