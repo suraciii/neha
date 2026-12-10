@@ -34,6 +34,8 @@ pub(crate) struct TestSpace {
     pub(crate) home: Home,
     /// The same command authority the server and every Run pump hold.
     pub(crate) plane: Arc<crate::commands::plane::CommandPlane>,
+    /// The plane's Hot state, for tests that inspect projections directly.
+    pub(crate) state: crate::state::SharedState,
     /// The narrow handles a Run pump holds; they share the plane above.
     deps: Option<RunDeps>,
     /// The configuration a command sees. The plane's copy stays the default so
@@ -118,6 +120,7 @@ impl TestSpace {
         };
         Self {
             home,
+            state: plane.state.clone(),
             plane,
             deps: Some(deps),
             config: SpaceConfig::default(),
