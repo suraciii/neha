@@ -441,7 +441,7 @@ Minimal prompts skips the first use of a Local Computer and of a skill's script 
 
 It never skips the first use of an app or app control, a folder grant, or an Ask rule the User wrote. It keeps the other boundaries and every management write in a Run no User started.
 
-A Group or unattended Run keeps its first use and first MCP write, and a tainted Run keeps its Standing Work write and first MCP write.
+A Group or unattended Run keeps its first use and first MCP write, and a tainted Run keeps its Standing Work write and an MCP write no lasting Allow covers.
 
 ## Credentials
 

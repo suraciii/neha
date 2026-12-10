@@ -735,17 +735,7 @@ async fn approve_mcp(
         script: None,
         mcp: Some(identity),
     };
-    let (
-        bot,
-        chat,
-        server_name,
-        matching,
-        cross_allow,
-        read_only,
-        approval_mode,
-        attended,
-        private_chat,
-    ) = {
+    let (bot, chat, server_name, matching, cross_allow, read_only, approval_mode, may_skip) = {
         let state = recorder
             .log
             .state
@@ -817,9 +807,7 @@ async fn approve_mcp(
         let read_only =
             mcp_tool_is_read_only(&tool.tool, tool.read_only_hint, tool.destructive_hint);
         let approval_mode = state.approval_mode(recorder.log.acting);
-        let attended = state.attended_for_management(run);
-        let private_chat =
-            state.chats.contains_key(&run.chat) && !state.groups.contains_key(&run.chat);
+        let may_skip = approval::minimal_prompts_may_skip(&state, run);
         (
             run.bot,
             run.chat,
@@ -828,8 +816,7 @@ async fn approve_mcp(
             cross_allow,
             read_only,
             approval_mode,
-            attended,
-            private_chat,
+            may_skip,
         )
     };
     let never_ask = approval_mode == neha::record::ApprovalMode::NeverAsk;
@@ -853,7 +840,7 @@ async fn approve_mcp(
     // call card. A tainted Run keeps every first write that no lasting answer
     // covers, whatever the mode: injected text must not reach a new Server
     // silently.
-    let mode_skips = never_ask && ask_rule.is_none() && attended && private_chat;
+    let mode_skips = never_ask && ask_rule.is_none() && may_skip;
     let tainted_write = recorder.tainted && !read_only && !trusted && ask_rule.is_none();
     let mut allowed = if mode_skips && !tainted_write {
         true
@@ -930,8 +917,13 @@ async fn approve_mcp(
                     review_reason = decision.reason().map(str::to_owned);
                 }
             } else if would_ask {
-                // The card still asks; the reviewer's sentence says why.
+                // The card still asks; the reviewer's sentence says why. A
+                // Minimal prompts tainted write asks because of the taint, so
+                // the card names review rather than a first call.
                 review_reason = decision.reason().map(str::to_owned);
+                if never_ask && tainted_write {
+                    review_card = true;
+                }
             } else {
                 // A tainted Run's call that Standard would run needs the
                 // User's answer: the card names Auto review as why.
@@ -939,6 +931,10 @@ async fn approve_mcp(
                 review_card = true;
                 review_reason = decision.reason().map(str::to_owned);
             }
+        } else if never_ask && tainted_write {
+            // No usable reviewer: the User answers the tainted write, and the
+            // card names the taint rather than a first call as why.
+            review_card = true;
         }
     }
     if allowed {

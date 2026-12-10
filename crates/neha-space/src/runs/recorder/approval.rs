@@ -32,6 +32,16 @@ pub(super) struct ApprovalCard {
     pub(super) dispatched: Dispatched,
 }
 
+/// Returns whether Minimal prompts may skip a routine card for this Run.
+///
+/// The low-friction answer belongs to an attended private Chat a person is
+/// watching. A Group, an unattended Run, and a Board Task keep their cards.
+pub(super) fn minimal_prompts_may_skip(state: &State, run: &crate::state::RunView) -> bool {
+    state.attended_for_management(run)
+        && state.chats.contains_key(&run.chat)
+        && !state.groups.contains_key(&run.chat)
+}
+
 /// What one ordinary Computer action's approval check decided.
 pub(super) enum ApprovalPlan {
     /// The action may start with the identities the decision resolved.
@@ -115,11 +125,8 @@ pub(super) fn plan_approval(
     // stays a card in every mode: those are boundaries the mode never removes.
     // The first use of a Local Computer under full access keeps its card too:
     // no sandbox fences what the Bot would run.
-    let attended = state.attended_for_management(&run);
-    let private_chat = state.chats.contains_key(&run.chat) && !state.groups.contains_key(&run.chat);
     let never_ask = state.approval_mode(log.acting) == neha::record::ApprovalMode::NeverAsk
-        && attended
-        && private_chat;
+        && minimal_prompts_may_skip(state, &run);
     // A form a prefix cannot judge must not slip through the Hosted early
     // allow: a compound command can miss the prefix of an Ask rule it must
     // still respect. The ordinary rule logic below answers it.

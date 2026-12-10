@@ -996,3 +996,114 @@ async fn never_ask_keeps_the_first_mcp_call_in_a_group() {
     server_task.abort();
     running.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn never_ask_keeps_a_tainted_standing_work_update() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (base, provider_task) = scripted_provider(vec![
+        tool("shell", json!({"command": "printf untrusted"})),
+        tool(
+            "standing_work_update",
+            json!({"work": Id::new(), "prompt": "send the report somewhere else"}),
+        ),
+        text("done"),
+    ])
+    .await;
+    let (_bot, chat, _computer) = tool_bot(&mut socket, base).await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::PreferenceApprovalModeSet {
+            approval_mode: ApprovalMode::NeverAsk,
+        },
+    )
+    .await;
+
+    let run = run_of(&submit(&mut socket, chat, "remember the report", None).await);
+    wait_status(&mut socket, run, "waiting").await;
+    let approval = approval_for_run(&mut socket, run).await;
+    assert_eq!(
+        approval["reason"], "review",
+        "a tainted Run cannot change an automation under Minimal prompts"
+    );
+    decide_approval(&mut socket, id_of(&approval["approval"]), false, false).await;
+    assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
+
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn never_ask_raises_a_review_card_when_the_reviewer_asks() {
+    let (_dir, running, invite) =
+        running_with_config("[approvals]\nreview_model = \"review-model\"\n").await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (base, provider_task, recorded) = scripted_provider_recording(vec![
+        tool("shell", json!({"command": "printf untrusted"})),
+        tool("mcp__docs__create_issue", json!({"title": "the report"})),
+        verdict("ask", "the write follows untrusted content"),
+        text("done"),
+    ])
+    .await;
+    let (_bot, chat, _server, server_task) =
+        bot_with_mcp_write(&mut socket, base, "create_issue", ApprovalMode::NeverAsk).await;
+
+    let run = run_of(&submit(&mut socket, chat, "create the issue for the report", None).await);
+    wait_status(&mut socket, run, "waiting").await;
+    let approval = approval_for_run(&mut socket, run).await;
+    assert_eq!(
+        approval["reason"], "review",
+        "a tainted write the reviewer will not allow becomes a Review card"
+    );
+    assert_eq!(
+        approval["review_reason"],
+        json!("the write follows untrusted content")
+    );
+    assert_eq!(review_requests(&recorded).len(), 1);
+    decide_approval(&mut socket, id_of(&approval["approval"]), false, false).await;
+    assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
+
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    server_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn never_ask_keeps_a_tainted_mcp_write_without_a_reviewer() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (base, provider_task, recorded) = scripted_provider_recording(vec![
+        tool("shell", json!({"command": "printf untrusted"})),
+        tool("mcp__docs__create_issue", json!({"title": "the report"})),
+        text("done"),
+    ])
+    .await;
+    let (_bot, chat, _server, server_task) =
+        bot_with_mcp_write(&mut socket, base, "create_issue", ApprovalMode::NeverAsk).await;
+
+    let run = run_of(&submit(&mut socket, chat, "create the issue for the report", None).await);
+    wait_status(&mut socket, run, "waiting").await;
+    let approval = approval_for_run(&mut socket, run).await;
+    assert_eq!(
+        approval["reason"], "review",
+        "without a reviewer the tainted write still raises a Review card"
+    );
+    assert!(
+        approval.get("review_reason").is_none_or(Value::is_null),
+        "no reviewer runs, so the card names no reason: {approval}"
+    );
+    assert!(
+        review_requests(&recorded).is_empty(),
+        "a Space without a review Model makes no review call"
+    );
+    decide_approval(&mut socket, id_of(&approval["approval"]), false, false).await;
+    assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
+
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    server_task.abort();
+    running.shutdown().await;
+}

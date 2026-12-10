@@ -3348,3 +3348,83 @@ async fn never_ask_keeps_an_automations_first_local_use() {
     worker.close(None).await.unwrap();
     fixture.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn never_ask_keeps_an_automations_first_mcp_call() {
+    let mut fixture = fixture(vec![
+        tool(
+            "standing_work_create",
+            json!({
+                "name": "issue",
+                "when": schedule_every(300),
+                "prompt": "create the issue for the report"
+            }),
+        ),
+        text("created"),
+        tool("mcp__docs__create_issue", json!({"title": "the report"})),
+        text("done"),
+    ])
+    .await;
+    let (url, _log, server_task) = fake_mcp_server_declaring_tool(
+        "create_issue",
+        json!({"readOnlyHint": false}),
+        |_| json!({"content": [{"type": "text", "text": "created"}]}),
+    )
+    .await;
+    let server = add_mcp_server(&mut fixture.local.socket, "docs", &url, Some("token-1")).await;
+    command(
+        &mut fixture.local.socket,
+        Id::new(),
+        CommandCall::BotMcpEnable {
+            bot: fixture.local.bot,
+            server,
+        },
+    )
+    .await;
+    // Minimal prompts belongs to the interactive Chat; an Automation Run has
+    // nobody watching it, so its first MCP write keeps its card.
+    command(
+        &mut fixture.local.socket,
+        Id::new(),
+        CommandCall::PreferenceApprovalModeSet {
+            approval_mode: ApprovalMode::NeverAsk,
+        },
+    )
+    .await;
+    let (_created, work, _) = create_work(&mut fixture).await;
+    let mut worker = open_socket_with(
+        &fixture.running,
+        &fixture.local.token,
+        &[STANDING_WORK_CAPABILITY],
+    )
+    .await;
+    let triggered = command(
+        &mut worker,
+        Id::new(),
+        CommandCall::StandingWorkRun { work },
+    )
+    .await;
+    let run: Id = serde_json::from_value(triggered["outcome"]["run"].clone())
+        .expect("the automation run names its Run");
+    wait_status(&mut fixture.local.socket, run, "waiting").await;
+    let approval = approval_for_run(&mut fixture.local.socket, run).await;
+    assert_eq!(
+        approval["reason"], "first_mcp_call",
+        "an unattended Run keeps the first MCP write's card under Minimal prompts"
+    );
+    decide_approval(
+        &mut fixture.local.socket,
+        id_of(&approval["approval"]),
+        false,
+        false,
+    )
+    .await;
+    assert_eq!(
+        wait_run(&mut fixture.local.socket, run).await["status"],
+        "succeeded"
+    );
+
+    worker.close(None).await.unwrap();
+    server_task.abort();
+    fixture.shutdown().await;
+}
