@@ -287,7 +287,7 @@ mod tests {
             assert_eq!(manifest["keywords"], json!(package.keywords));
             assert_eq!(
                 manifest["extensions"]["ai.neha"]["engines"]["neha"],
-                json!(">=2026.12.1")
+                json!(">=2026.12.0")
             );
         }
         assert_eq!(

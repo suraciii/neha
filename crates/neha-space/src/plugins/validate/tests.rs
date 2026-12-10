@@ -166,8 +166,36 @@ fn matches_the_declared_engine_range_with_the_semver_rule() {
 
     assert!(loaded.supports(&semver::Version::parse("0.1.4").unwrap()));
     assert!(!loaded.supports(&semver::Version::parse("0.2.0").unwrap()));
-    // A prerelease is outside a range that names no prerelease.
-    assert!(!loaded.supports(&semver::Version::parse("0.1.0-alpha.1").unwrap()));
+    // The range names no prerelease, so a prerelease matches its release.
+    assert!(loaded.supports(&semver::Version::parse("0.1.0-alpha.1").unwrap()));
+    assert!(!loaded.supports(&semver::Version::parse("0.2.0-alpha.1").unwrap()));
+}
+
+#[test]
+fn a_beta_matches_its_release_until_the_range_names_a_prerelease() {
+    for (range, version, supported) in [
+        // A Stable lower bound admits that release's Beta.
+        (">=2026.12.0", "2026.12.0-beta.1", true),
+        // The next release's lower bound rejects an earlier Beta.
+        (">=2026.12.1", "2026.12.0-beta.1", false),
+        // A newer cycle's Beta is above the current Stable lower bound.
+        (">=2026.12.0", "2027.1.0-beta.1", true),
+        // A prerelease the range itself names is compared strictly.
+        (">=2026.12.0-beta.2", "2026.12.0-beta.1", false),
+        (">=2026.12.0-beta.2", "2026.12.0-beta.3", true),
+    ] {
+        let json =
+            plugin_json_with_extension("weekly", &format!(r#"{{"engines":{{"neha":"{range}"}}}}"#));
+        let files = package(&[("plugin.json", json.as_str())]);
+        let loaded = validate(&files).expect("a package with engines reads");
+        let version = semver::Version::parse(version).unwrap();
+
+        assert_eq!(
+            loaded.supports(&version),
+            supported,
+            "{range} against {version}"
+        );
+    }
 }
 
 #[test]

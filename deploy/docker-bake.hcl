@@ -1,13 +1,31 @@
-# Build local container images in one BuildKit graph so the three target Rust
-# builds share one Cargo cache across Space, Standalone Supervisor, and Worker.
+# Build the Neha container images in one BuildKit graph so the Rust targets
+# share one Cargo cache. The release workflow pushes these tags to GHCR; a
+# local build uses the same definitions.
 #
 # Run from the repository root:
 #   docker buildx bake -f deploy/docker-bake.hcl
 #   docker buildx bake -f deploy/docker-bake.hcl k8s
-#   CARGO_PROFILE=release TAG=0.1.0 docker buildx bake -f deploy/docker-bake.hcl
+#   REGISTRY= TAG=dev CARGO_PROFILE=release docker buildx bake -f deploy/docker-bake.hcl
+#
+# REGISTRY defaults to the release registry. Set it empty for the local
+# `neha-space:dev` / `neha-worker:dev` names that deploy/compose.yml builds.
+# TAG is the immutable release version (or `dev`). EXTRA_TAGS adds channel
+# tags such as `beta` or `latest`, comma-separated.
+
+variable "REGISTRY" {
+  default = "ghcr.io/suraciii"
+}
 
 variable "TAG" {
   default = "dev"
+}
+
+variable "EXTRA_TAGS" {
+  default = ""
+}
+
+variable "PLATFORMS" {
+  default = "linux/amd64,linux/arm64"
 }
 
 variable "CARGO_PROFILE" {
@@ -22,6 +40,10 @@ group "k8s" {
   targets = ["space", "worker", "supervisor-k8s"]
 }
 
+group "release" {
+  targets = ["space", "supervisor", "worker", "supervisor-k8s"]
+}
+
 target "space" {
   context    = "."
   dockerfile = "deploy/space.Dockerfile"
@@ -29,7 +51,14 @@ target "space" {
   args = {
     CARGO_PROFILE = "${CARGO_PROFILE}"
   }
-  tags = ["neha-space:${TAG}"]
+  tags = concat(
+    [REGISTRY == "" ? "neha-space:${TAG}" : "${REGISTRY}/neha-space:${TAG}"],
+    EXTRA_TAGS == "" ? [] : [
+      for tag in split(",", EXTRA_TAGS) :
+      (REGISTRY == "" ? "neha-space:${tag}" : "${REGISTRY}/neha-space:${tag}")
+    ],
+  )
+  platforms = split(",", PLATFORMS)
 }
 
 target "supervisor" {
@@ -39,7 +68,14 @@ target "supervisor" {
   args = {
     CARGO_PROFILE = "${CARGO_PROFILE}"
   }
-  tags = ["neha-supervisor:${TAG}"]
+  tags = concat(
+    [REGISTRY == "" ? "neha-supervisor:${TAG}" : "${REGISTRY}/neha-supervisor:${TAG}"],
+    EXTRA_TAGS == "" ? [] : [
+      for tag in split(",", EXTRA_TAGS) :
+      (REGISTRY == "" ? "neha-supervisor:${tag}" : "${REGISTRY}/neha-supervisor:${tag}")
+    ],
+  )
+  platforms = split(",", PLATFORMS)
 }
 
 target "worker" {
@@ -49,7 +85,14 @@ target "worker" {
   args = {
     CARGO_PROFILE = "${CARGO_PROFILE}"
   }
-  tags = ["neha-worker:${TAG}"]
+  tags = concat(
+    [REGISTRY == "" ? "neha-worker:${TAG}" : "${REGISTRY}/neha-worker:${TAG}"],
+    EXTRA_TAGS == "" ? [] : [
+      for tag in split(",", EXTRA_TAGS) :
+      (REGISTRY == "" ? "neha-worker:${tag}" : "${REGISTRY}/neha-worker:${tag}")
+    ],
+  )
+  platforms = split(",", PLATFORMS)
 }
 
 target "supervisor-k8s" {
@@ -58,5 +101,12 @@ target "supervisor-k8s" {
   args = {
     CARGO_PROFILE = "${CARGO_PROFILE}"
   }
-  tags = ["neha-supervisor-k8s:${TAG}"]
+  tags = concat(
+    [REGISTRY == "" ? "neha-supervisor-k8s:${TAG}" : "${REGISTRY}/neha-supervisor-k8s:${TAG}"],
+    EXTRA_TAGS == "" ? [] : [
+      for tag in split(",", EXTRA_TAGS) :
+      (REGISTRY == "" ? "neha-supervisor-k8s:${tag}" : "${REGISTRY}/neha-supervisor-k8s:${tag}")
+    ],
+  )
+  platforms = split(",", PLATFORMS)
 }

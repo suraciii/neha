@@ -204,6 +204,11 @@ def classify_paths(paths: list[str]) -> dict[str, bool]:
             domains["deploy"] = True
             continue
 
+        # The release gate's browser smoke runs in the release workflow only.
+        if path.startswith("scripts/e2e/"):
+            domains["workflows"] = True
+            continue
+
         if path == "eng/s3.sh":
             domains["rust"] = True
             domains["chaos"] = True

@@ -9,7 +9,7 @@
   "extensions": {
     "ai.neha": {
       "icon": "assets/icon.svg",
-      "engines": { "neha": ">=2026.12.1" }
+      "engines": { "neha": ">=2026.12.0" }
     }
   }
 }

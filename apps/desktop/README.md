@@ -193,8 +193,16 @@ waits for them to exit. If they do not stop within 15 seconds, the update is
 cancelled. Before an update, Neha copies the unified `host/host.db` and every
 `spaces/<space_id>/db/neha.sqlite3`, including existing `-wal` and `-shm` files,
 to `<userData>/space-db-backup/`; File bytes are never copied. A failed backup
-cancels the update and leaves Neha running. The dismissed version
-is stored separately in `<userData>/desktop-update.json`.
+cancels the update and leaves Neha running. The dismissed version and the
+**Receive Beta previews** choice are stored in
+`<userData>/desktop-update.json`.
+
+A Beta package starts on the Beta track: `electron-updater` runs with
+`allowPrerelease` on, `allowDowngrade` off, and `autoDownload` off, so the footer
+offers **Download vX** and **Release notes** before anything is fetched. The
+switch in that footer turns the track off without writing
+`autoUpdater.channel`; the next Stable release is how the app returns to the
+Stable track, and no install ever downgrades.
 
 An installer that reports an error, or does not exit Neha within the watchdog
 period, also cancels the transaction and leaves the update ready to retry. A
@@ -203,11 +211,12 @@ computer**.
 
 ### Release checklist
 
-- Tag the release `vYYYY.M.N`, with `YYYY.M.N` equal to the workspace CalVer
-  version in `Cargo.toml`.
+- Tag the release `vYYYY.M.N` for Stable or `vYYYY.M.N-beta.K` for Beta, with
+  the version equal to the workspace CalVer version in `Cargo.toml`.
 - Build the Windows NSIS installer and publish `Neha-Setup-<version>.exe`,
   `Neha-Setup-<version>.exe.blockmap`, and `latest.yml` to the same GitHub
-  Release. The release must be published, not a draft or prerelease.
+  Release. A Stable release must be published and not a prerelease; a Beta
+  release must be published as a prerelease.
 - Install the previous release on Windows, publish the newer release, and open
   the older app. Check both the native menu and the launcher or Spaces footer.
 - Choose **Restart to Update**. Confirm that the new version starts, the Local
@@ -217,9 +226,10 @@ computer**.
 
 Nightly packaging sets `NEHA_DESKTOP_UPDATE_CHANNEL=nightly` from GitHub Actions;
 the packaged version is `0.0.<run>-ci.g<sha7>`, with `0.0.0-ci.local` when no run
-number is present. A prerelease version or the `0.0.0` packaging placeholder is
-also treated as a test build. Stable release packaging injects the workspace
-CalVer version (`2026.12.1`).
+number is present. A version the updater cannot parse, or the `0.0.0`
+placeholder, is treated as a test build. Release packaging sets
+`NEHA_DESKTOP_UPDATE_CHANNEL=stable` or `beta` and injects the workspace CalVer
+version (`2026.12.0` or `2026.12.0-beta.1`).
 
 ## Older alpha data
 

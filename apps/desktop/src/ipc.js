@@ -267,6 +267,16 @@ function registerIpc() {
     return ctx.desktopUpdater.check({ manual: true });
   });
 
+  ipcMain.handle(CHANNELS.updaterDownload, async (event) => {
+    if (!ctx.isUpdaterSender(event) || !ctx.desktopUpdater) return { ok: false };
+    return ctx.desktopUpdater.download();
+  });
+
+  ipcMain.handle(CHANNELS.updaterSetReceiveBeta, (event, enabled) => {
+    if (!ctx.isUpdaterSender(event) || !ctx.desktopUpdater) return { ok: false };
+    return ctx.desktopUpdater.setReceiveBeta(enabled === true);
+  });
+
   ipcMain.handle(CHANNELS.updaterInstall, async (event, options) => {
     if (!ctx.isUpdaterSender(event) || !ctx.desktopUpdater) return { ok: false };
     return ctx.desktopUpdater.install({ confirmed: options?.confirmed === true });

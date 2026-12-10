@@ -176,10 +176,15 @@ const core = {
   "desktop.unavailable": "Open Neha from the desktop app to choose a Space.",
   "desktop.update.check": "Check for updates",
   "desktop.update.checking": "Checking for updates…",
+  "desktop.update.available": "Neha v{version} is available",
+  "desktop.update.beta": "Receive Beta previews",
+  "desktop.update.betaHint":
+    "Beta builds download only when you choose. Turning this off returns to the Stable channel with the next Stable release; it never downgrades. Back up your data before updating:",
   "desktop.update.confirm":
     "Restart Neha to install v{version}? Local Space and Local Computer will stop temporarily.",
   "desktop.update.confirmRemote": "The current remote viewing or control session will disconnect.",
   "desktop.update.downloading": "Downloading v{version} ({progress}%)",
+  "desktop.update.download": "Download v{version}",
   "desktop.update.error.backupFailed":
     "The Local Space database could not be backed up. Neha will keep running; free disk space and try again.",
   "desktop.update.error.cleanupTimeout":

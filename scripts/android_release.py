@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Validate Neha release versions and Android update manifests.
 
-This file is the authority for CalVer release versions, the deterministic
-Android versionCode, the nightly version, and the android-latest.json wire
-contract. APK size and SHA-256 always come from the APK bytes; callers cannot
-supply them.
+This file is the authority for the dual-track CalVer release versions
+(`YYYY.M.N` and `YYYY.M.N-beta.K`), the deterministic Android versionCode, the
+nightly version, and the android-latest.json wire contract. APK size and
+SHA-256 always come from the APK bytes; callers cannot supply them.
 
 Run with: python3 scripts/android_release.py --help
 """
@@ -23,18 +23,19 @@ from pathlib import Path
 from typing import Any
 
 ROOT = Path(__file__).resolve().parent.parent
-VERSION_PATTERN = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
-TAG_PATTERN = re.compile(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
-APK_PATTERN = re.compile(
-    r"Neha-(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-release\.apk"
-)
+NUMBER = r"(0|[1-9][0-9]*)"
+VERSION_BODY = rf"{NUMBER}\.{NUMBER}\.{NUMBER}(?:-beta\.{NUMBER})?"
+VERSION_PATTERN = re.compile(VERSION_BODY)
+TAG_PATTERN = re.compile(rf"v({VERSION_BODY})")
+APK_PATTERN = re.compile(rf"Neha-({VERSION_BODY})-release\.apk")
 SHA256_PATTERN = re.compile(r"[0-9a-f]{64}")
 SHA_PATTERN = re.compile(r"[0-9A-Fa-f]{7,40}")
 PACKAGE_NAME = "ai.neha.android"
 MIN_YEAR = 2026
-MAX_YEAR = 21_474
+MAX_YEAR = 2_214
 MAX_MONTH = 12
 MAX_RELEASE = 999
+MAX_BETA = 98
 MAX_APK_BYTES = 128 * 1024 * 1024
 MAX_VERSION_CODE = 2_147_483_647
 MAX_RUN_NUMBER = 65_535
@@ -45,15 +46,22 @@ class ReleaseError(ValueError):
     """A release input violates the version or manifest contract."""
 
 
-def parse_version(value: str, *, label: str = "version") -> tuple[int, int, int]:
-    """Read one Stable CalVer version and reject anything outside its range."""
+def parse_version(
+    value: str, *, label: str = "version"
+) -> tuple[int, int, int, int | None]:
+    """Read one CalVer version and reject anything outside its range.
+
+    The fourth component is the Beta number, or `None` for a Stable version.
+    """
     match = VERSION_PATTERN.fullmatch(value) if isinstance(value, str) else None
     if match is None:
         raise ReleaseError(
-            f"{label} {value!r} is not canonical CalVer YYYY.M.N; "
-            "use three decimal components without leading zeros or a prefix"
+            f"{label} {value!r} is not canonical CalVer YYYY.M.N or "
+            "YYYY.M.N-beta.K; use decimal components without leading zeros or "
+            "a prefix"
         )
-    year, month, release = (int(part) for part in value.split("."))
+    year, month, release = (int(match.group(index)) for index in (1, 2, 3))
+    beta = int(match.group(4)) if match.group(4) is not None else None
     if not MIN_YEAR <= year <= MAX_YEAR:
         raise ReleaseError(
             f"{label} {value!r} is outside CalVer; "
@@ -61,17 +69,35 @@ def parse_version(value: str, *, label: str = "version") -> tuple[int, int, int]
         )
     if not 1 <= month <= MAX_MONTH:
         raise ReleaseError(f"{label} {value!r} is outside CalVer; M must be 1 to 12")
-    if not 1 <= release <= MAX_RELEASE:
+    if not 0 <= release <= MAX_RELEASE:
         raise ReleaseError(
-            f"{label} {value!r} is outside CalVer; N must be 1 to {MAX_RELEASE}"
+            f"{label} {value!r} is outside CalVer; N must be 0 to {MAX_RELEASE}"
         )
-    return year, month, release
+    if beta is not None and not 1 <= beta <= MAX_BETA:
+        raise ReleaseError(
+            f"{label} {value!r} is outside CalVer; K must be 1 to {MAX_BETA}"
+        )
+    return year, month, release, beta
 
 
 def version_code(version: str) -> int:
-    """Return YYYY * 100_000 + M * 1_000 + N."""
-    year, month, release = parse_version(version)
-    return year * 100_000 + month * 1_000 + release
+    """Return (YYYY - 2000) * 10_000_000 + M * 100_000 + N * 100 + P."""
+    year, month, release, beta = parse_version(version)
+    patch = 99 if beta is None else beta
+    return (year - 2000) * 10_000_000 + month * 100_000 + release * 100 + patch
+
+
+def is_prerelease(version: str) -> bool:
+    """Whether a CalVer version is a Beta."""
+    return parse_version(version)[3] is not None
+
+
+def version_key(version: str) -> tuple[int, int, int, int, int]:
+    """A total SemVer order for accepted versions: beta.1 < beta.2 < stable."""
+    year, month, release, beta = parse_version(version)
+    if beta is None:
+        return (year, month, release, 1, 0)
+    return (year, month, release, 0, beta)
 
 
 def validate_version_code(value: Any, *, version: str | None = None) -> int:
@@ -125,19 +151,26 @@ def nightly_version(
     return f"0.0.{number}-ci.g{sha[:7].lower()}", number
 
 
-def is_newest(version: str, released: list[str]) -> bool:
-    """Whether `version` is newer than every published Stable version.
+def is_newest(
+    version: str, released: list[str], *, include_prerelease: bool = False
+) -> bool:
+    """Whether `version` is newer than every published version.
 
-    Tags outside CalVer are ignored: prereleases and tags from an earlier
-    version scheme cannot unseat the current Stable release.
+    By default only Stable tags compete: a Beta never unseats the current
+    Stable release. With `include_prerelease`, every published Beta and Stable
+    tag competes, which decides whether the `:beta` container tag may follow a
+    Stable release. Tags outside CalVer are ignored.
     """
-    current = parse_version(version, label="version")
+    current = version_key(version)
     for value in released:
         if not isinstance(value, str) or TAG_PATTERN.fullmatch(value) is None:
             continue
         try:
-            candidate = parse_version(value[1:], label=f"released tag {value!r}")
+            candidate_version = TAG_PATTERN.fullmatch(value).group(1)
+            candidate = version_key(candidate_version)
         except ReleaseError:
+            continue
+        if not include_prerelease and is_prerelease(candidate_version):
             continue
         if candidate >= current:
             return False
@@ -223,9 +256,10 @@ def validate_release(tag: str, cargo: Path) -> tuple[str, int]:
     match = TAG_PATTERN.fullmatch(tag) if isinstance(tag, str) else None
     if match is None:
         raise ReleaseError(
-            f"tag {tag!r} is not a Stable release tag; use vYYYY.M.N"
+            f"tag {tag!r} is not a release tag; use vYYYY.M.N or "
+            "vYYYY.M.N-beta.K"
         )
-    version = tag[1:]
+    version = match.group(1)
     parse_version(version, label=f"tag {tag!r}")
     expected = workspace_version(cargo)
     if version != expected:
@@ -296,9 +330,9 @@ def validate_manifest(
     if match is None:
         raise ReleaseError(
             f"manifest apk {apk_name!r} is not an approved release filename; "
-            "use Neha-YYYY.M.N-release.apk without leading zeros"
+            "use Neha-<version>-release.apk without leading zeros"
         )
-    embedded_version = ".".join(match.groups())
+    embedded_version = match.group(1)
     if embedded_version != manifest["version"]:
         raise ReleaseError(
             f"manifest apk names {embedded_version}, but manifest version is "
@@ -366,17 +400,25 @@ def write_manifest(path: Path, manifest: dict[str, Any]) -> None:
 
 
 def self_check() -> None:
-    if version_code("2026.12.1") != 202_612_001:
+    if version_code("2026.12.0") != 261_200_099:
         raise ReleaseError("the Android versionCode formula changed")
+    if version_code("2026.12.0-beta.1") != 261_200_001:
+        raise ReleaseError("a Beta versionCode does not follow the formula")
+    if version_code("2026.12.0-beta.98") >= version_code("2026.12.0"):
+        raise ReleaseError("a Beta versionCode must stay below its Stable")
     if version_code("2026.12.999") >= version_code("2027.1.1"):
         raise ReleaseError("the Android versionCode is not strictly increasing")
+    if version_code("2214.12.999") > MAX_VERSION_CODE:
+        raise ReleaseError("the Android versionCode exceeds a signed 32-bit integer")
     if nightly_version("412", "fe3c569a1b2c3d4e5f") != ("0.0.412-ci.gfe3c569", 412):
         raise ReleaseError("the Nightly version format changed")
     with tempfile.TemporaryDirectory(prefix="neha-android-release-") as directory:
         apk = Path(directory) / "app-release.apk"
         apk.write_bytes(b"Neha Android release contract fixture\n")
-        manifest = build_manifest("2026.12.1", 24, apk)
-        validate_manifest(manifest, apk, version="2026.12.1", min_sdk=24)
+        manifest = build_manifest("2026.12.0", 24, apk)
+        validate_manifest(manifest, apk, version="2026.12.0", min_sdk=24)
+        beta = build_manifest("2026.12.0-beta.1", 24, apk)
+        validate_manifest(beta, apk, version="2026.12.0-beta.1", min_sdk=24)
         for field, value in (("url", "https://example.invalid/update.apk"), ("sha256", "0" * 64)):
             invalid = dict(manifest)
             invalid[field] = value
@@ -394,7 +436,11 @@ def main(argv: list[str] | None = None) -> int:
     commands = parser.add_subparsers(dest="command", required=True)
 
     version = commands.add_parser("version", help="validate a release tag against Cargo.toml")
-    version.add_argument("--tag", required=True, help="Stable tag, for example v2026.12.1")
+    version.add_argument(
+        "--tag",
+        required=True,
+        help="release tag, for example v2026.12.0 or v2026.12.0-beta.1",
+    )
     version.add_argument("--cargo", type=Path, default=ROOT / "Cargo.toml")
     version.add_argument("--github-output", type=Path, help="also append workflow outputs")
 
@@ -405,12 +451,17 @@ def main(argv: list[str] | None = None) -> int:
         "latest",
         help="say whether a Stable version is newer than every published one",
     )
+    latest.add_argument(
+        "--include-prerelease",
+        action="store_true",
+        help="let published Beta tags compete too (decides the :beta tag)",
+    )
     latest.add_argument("--version", required=True, help="version without the v prefix")
     latest.add_argument(
         "--released",
         nargs="*",
         default=None,
-        help="published Stable tags; read one per line from standard input when omitted",
+        help="published tags; read one per line from standard input when omitted",
     )
     latest.add_argument("--github-output", type=Path, help="append the latest flag")
 
@@ -452,12 +503,20 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if arguments.command == "version":
             release_version, code = validate_release(arguments.tag, arguments.cargo)
-            result = {"version": release_version, "versionCode": code}
+            prerelease = is_prerelease(release_version)
+            result = {
+                "version": release_version,
+                "versionCode": code,
+                "prerelease": prerelease,
+            }
             if arguments.github_output:
                 with arguments.github_output.open("a", encoding="utf-8") as output:
                     output.write(f"tag={arguments.tag}\n")
                     output.write(f"version={release_version}\n")
                     output.write(f"version_code={code}\n")
+                    output.write(
+                        f"prerelease={'true' if prerelease else 'false'}\n"
+                    )
             print(json.dumps(result))
         elif arguments.command == "nightly":
             nightly_name, code = nightly_version()
@@ -470,7 +529,11 @@ def main(argv: list[str] | None = None) -> int:
             released = arguments.released
             if released is None:
                 released = [line.strip() for line in sys.stdin if line.strip()]
-            newest = is_newest(arguments.version, released)
+            newest = is_newest(
+                arguments.version,
+                released,
+                include_prerelease=arguments.include_prerelease,
+            )
             if arguments.github_output:
                 with arguments.github_output.open("a", encoding="utf-8") as output:
                     output.write(f"latest={'true' if newest else 'false'}\n")

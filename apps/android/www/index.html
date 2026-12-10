@@ -49,8 +49,17 @@
       </form>
       <p class="note" id="note" hidden></p>
       <footer class="update-footer" id="update-footer" hidden>
-        <span class="update-version" id="update-version">Neha</span>
-        <button class="quiet update-action" id="update-action" type="button">Check for updates</button>
+        <div class="update-row">
+          <span class="update-version" id="update-version">Neha</span>
+          <button class="quiet update-action" id="update-action" type="button">Check for updates</button>
+        </div>
+        <div class="update-channel" id="update-channel" hidden>
+          <label class="update-toggle">
+            <input type="checkbox" id="update-beta" />
+            <span id="update-beta-label">Receive Beta previews</span>
+          </label>
+          <p class="update-hint" id="update-beta-hint"></p>
+        </div>
       </footer>
     </main>
   </body>

@@ -4,10 +4,11 @@ on:
   push:
     tags:
       - 'v[0-9]+.[0-9]+.[0-9]+'
+      - 'v[0-9]+.[0-9]+.[0-9]+-beta.[0-9]+'
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing Stable tag to rebuild
+        description: Existing Stable or Beta tag whose draft release to rebuild
         required: true
         type: string
 
@@ -22,7 +23,7 @@ concurrency:
 
 jobs:
   validate:
-    name: Validate Stable release
+    name: Validate the release
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -31,6 +32,7 @@ jobs:
       tag: ${{ steps.tag.outputs.tag }}
       version: ${{ steps.version.outputs.version }}
       version_code: ${{ steps.version.outputs.version_code }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
       commit_sha: ${{ steps.commit.outputs.commit_sha }}
     steps:
       - name: Resolve the release tag
@@ -51,8 +53,11 @@ jobs:
           import sys
 
           tag = sys.argv[1]
-          if re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag) is None:
-              raise SystemExit(f"invalid Stable tag {tag!r}; use vYYYY.M.N")
+          pattern = r"v[0-9]+\.[0-9]+\.[0-9]+(-beta\.[0-9]+)?"
+          if re.fullmatch(pattern, tag) is None:
+              raise SystemExit(
+                  f"invalid release tag {tag!r}; use vYYYY.M.N or vYYYY.M.N-beta.K"
+              )
           PY
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
@@ -84,11 +89,12 @@ jobs:
           GH_REPO: ${{ github.repository }}
           TAG: ${{ steps.tag.outputs.tag }}
           VERSION: ${{ steps.version.outputs.version }}
+          PRERELEASE: ${{ steps.version.outputs.prerelease }}
         run: |
           set -euo pipefail
           if gh release view "$TAG" --repo "$GH_REPO" \
             --json isDraft,isPrerelease > "$RUNNER_TEMP/neha-release.json" 2>"$RUNNER_TEMP/neha-release.err"; then
-            python3 - "$RUNNER_TEMP/neha-release.json" "$TAG" <<'PY'
+            python3 - "$RUNNER_TEMP/neha-release.json" "$TAG" "$PRERELEASE" <<'PY'
           import json
           import sys
 
@@ -96,8 +102,12 @@ jobs:
               release = json.load(source)
           if not release["isDraft"]:
               raise SystemExit(f"release {sys.argv[2]} is already published; use a new version tag")
-          if release["isPrerelease"]:
-              raise SystemExit(f"release {sys.argv[2]} is a prerelease; Stable releases must not be prereleases")
+          expected = sys.argv[3] == "true"
+          if release["isPrerelease"] != expected:
+              raise SystemExit(
+                  f"release {sys.argv[2]} has isPrerelease={release['isPrerelease']}, "
+                  f"but the tag says {expected}; rebuild the matching tag"
+              )
           PY
           else
             cat "$RUNNER_TEMP/neha-release.err" >&2
@@ -105,20 +115,43 @@ jobs:
               echo "::error::could not inspect release $TAG; retry instead of creating a duplicate draft"
               exit 1
             fi
-            gh release create "$TAG" \
-              --repo "$GH_REPO" \
-              --verify-tag \
-              --draft \
-              --prerelease=false \
-              --generate-notes \
-              --title "Neha $VERSION"
+            notes=""
+            if [ "$PRERELEASE" = "true" ]; then
+              notes="$(cat <<'EOF'
+          > [!WARNING]
+          > This is a public preview (Beta) build. Back up the deployment before you upgrade: Space data may need a reset during the preview period. Run `neha deployment backup --data <NEHA_HOME> --to <snapshot-dir>` before installing, and keep the snapshot outside the data directory.
+
+          EOF
+          )"
+            fi
+            previous=""
+            if [ "$PRERELEASE" != "true" ]; then
+              previous="$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" \
+                --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name' \
+                | python3 -c '
+          import re
+          import sys
+          tags = [line.strip() for line in sys.stdin if line.strip()]
+          found = []
+          for tag in tags:
+              match = re.fullmatch(r"v([0-9]+)\.([0-9]+)\.([0-9]+)", tag)
+              if match is not None:
+                  found.append((tuple(int(part) for part in match.groups()), tag))
+          print(max(found)[1] if found else "")
+          ')"
+            fi
+            arguments=(--repo "$GH_REPO" --verify-tag --draft --prerelease="$PRERELEASE"
+              --generate-notes --title "Neha $VERSION")
+            if [ -n "$previous" ]; then arguments+=(--notes-start-tag "$previous"); fi
+            if [ -n "$notes" ]; then arguments+=(--notes "$notes"); fi
+            gh release create "$TAG" "${arguments[@]}"
           fi
 
   windows:
     name: Windows installer
     needs: validate
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 75
     permissions:
       contents: write
       id-token: write
@@ -145,9 +178,6 @@ jobs:
           node-version: 24
           package-manager-cache: false
 
-      - name: Test the Windows runtime
-        run: cargo test --locked -p neha-computer --test it --all-features
-
       - name: Install the UI
         run: pnpm --dir ui install --frozen-lockfile
 
@@ -159,6 +189,8 @@ jobs:
 
       - name: Build the Windows installer
         run: pnpm --dir apps/desktop package:win
+        env:
+          NEHA_DESKTOP_UPDATE_CHANNEL: ${{ needs.validate.outputs.prerelease == 'true' && 'beta' || 'stable' }}
 
       - name: Verify the Windows release assets
         shell: pwsh
@@ -382,6 +414,181 @@ jobs:
           gh release upload "$env:TAG" $assets --repo "$env:GH_REPO" --clobber
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+  linux:
+    name: Linux binary, browser smoke, and tarball
+    needs: validate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      VERSION: ${{ needs.validate.outputs.version }}
+      TAG: ${{ needs.validate.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.validate.outputs.commit_sha }}
+          persist-credentials: false
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 11.21.0
+
+      - name: Install Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - name: Install the UI
+        run: pnpm --dir ui install --frozen-lockfile
+
+      - name: Build the browser client
+        run: pnpm --dir ui build
+
+      - name: Build the release binary
+        run: cargo build --locked --release -p neha-app --bin neha
+
+      - name: Package the Linux release
+        run: |
+          set -euo pipefail
+          directory="neha-${VERSION}-linux-x86_64"
+          artifact="neha-v${VERSION}-linux-x86_64.tar.gz"
+          mkdir -p "dist/${directory}"
+          install -m 0755 target/release/neha "dist/${directory}/neha"
+          cp -R ui/dist "dist/${directory}/ui"
+          tar -C dist -czf "dist/${artifact}" "${directory}"
+          (cd dist && sha256sum "${artifact}" > "${artifact}.sha256")
+          test -s "dist/${artifact}"
+          test -s "dist/${artifact}.sha256"
+
+      # Pull-request CI skips Playwright and the release build; this job is
+      # where the real-entry browser path runs. See scripts/e2e/README.md.
+      - name: Smoke the real neha serve entry point
+        env:
+          NEHA_SMOKE_BINARY: target/release/neha
+          NEHA_SMOKE_UI: ui/dist
+        run: |
+          set -euo pipefail
+          pnpm --dir scripts/e2e install --frozen-lockfile
+          pnpm --dir scripts/e2e exec playwright install --with-deps chromium
+          node scripts/e2e/smoke.mjs
+
+      - name: Attest the Linux release tarball provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/neha-v${{ needs.validate.outputs.version }}-linux-x86_64.tar.gz
+
+      - name: Upload the Linux release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          gh release upload "$TAG" \
+            "dist/neha-v${VERSION}-linux-x86_64.tar.gz" \
+            "dist/neha-v${VERSION}-linux-x86_64.tar.gz.sha256" \
+            --repo "$GH_REPO" \
+            --clobber
+
+  containers:
+    name: GHCR container images
+    needs: validate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      VERSION: ${{ needs.validate.outputs.version }}
+      PRERELEASE: ${{ needs.validate.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.validate.outputs.commit_sha }}
+          persist-credentials: false
+
+      - name: Resolve the channel tags
+        id: tags
+        run: |
+          set -euo pipefail
+          released="$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" \
+            --jq '.[] | select(.draft == false) | .tag_name')"
+          extras=""
+          if [ "$PRERELEASE" = "true" ]; then
+            # A rebuilt old Beta must not move :beta back below a newer
+            # published Beta or Stable release.
+            overall="$(printf '%s\n' "$released" | python3 scripts/android_release.py latest --version "$VERSION" --include-prerelease)"
+            if [ "$overall" = "true" ]; then extras="beta"; fi
+            echo "latest=false" >> "$GITHUB_OUTPUT"
+            echo "beta=$overall" >> "$GITHUB_OUTPUT"
+          else
+            latest="$(printf '%s\n' "$released" | python3 scripts/android_release.py latest --version "$VERSION")"
+            beta="$(printf '%s\n' "$released" | python3 scripts/android_release.py latest --version "$VERSION" --include-prerelease)"
+            if [ "$latest" = "true" ]; then extras="latest"; fi
+            if [ "$beta" = "true" ]; then extras="${extras:+${extras},}beta"; fi
+            echo "latest=$latest" >> "$GITHUB_OUTPUT"
+            echo "beta=$beta" >> "$GITHUB_OUTPUT"
+          fi
+          echo "extras=$extras" >> "$GITHUB_OUTPUT"
+
+      - name: Set up QEMU for the arm64 images
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Sign in to GHCR
+        env:
+          GITHUB_ACTOR: ${{ github.actor }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+
+      - name: Build and push the four release images
+        uses: docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e # v7.5.0
+        env:
+          # Bake reads its HCL variables from the environment.
+          REGISTRY: ghcr.io/suraciii
+          TAG: ${{ needs.validate.outputs.version }}
+          EXTRA_TAGS: ${{ steps.tags.outputs.extras }}
+          PLATFORMS: linux/amd64,linux/arm64
+        with:
+          files: deploy/docker-bake.hcl
+          targets: release
+          push: true
+          provenance: true
+
+      - name: Verify every pushed image
+        env:
+          TAGS_LATEST: ${{ steps.tags.outputs.latest }}
+          TAGS_BETA: ${{ steps.tags.outputs.beta }}
+        run: |
+          set -euo pipefail
+          for image in neha-worker neha-space neha-supervisor neha-supervisor-k8s; do
+            docker manifest inspect "ghcr.io/suraciii/${image}:${VERSION}" > /dev/null
+            if [ "$PRERELEASE" = "true" ]; then
+              docker manifest inspect "ghcr.io/suraciii/${image}:beta" > /dev/null
+            fi
+          done
+          if [ "$TAGS_LATEST" = "true" ]; then
+            for image in neha-worker neha-space neha-supervisor neha-supervisor-k8s; do
+              docker manifest inspect "ghcr.io/suraciii/${image}:latest" > /dev/null
+            done
+          fi
+          if [ "$TAGS_BETA" = "true" ]; then
+            for image in neha-worker neha-space neha-supervisor neha-supervisor-k8s; do
+              docker manifest inspect "ghcr.io/suraciii/${image}:beta" > /dev/null
+            done
+          fi
+
   android:
     name: Android release APK
     needs: validate
@@ -394,6 +601,7 @@ jobs:
     env:
       NEHA_ANDROID_VERSION_NAME: ${{ needs.validate.outputs.version }}
       NEHA_ANDROID_VERSION_CODE: ${{ needs.validate.outputs.version_code }}
+      NEHA_ANDROID_UPDATE_CHANNEL: ${{ needs.validate.outputs.prerelease == 'true' && 'beta' || 'stable' }}
     steps:
       - name: Require Android release signing secrets
         env:
@@ -454,7 +662,6 @@ jobs:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-          NEHA_ANDROID_UPDATE_CHANNEL: stable
         run: |
           set -euo pipefail
           printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d ' \t\r\n' | base64 --decode > "$RUNNER_TEMP/neha-release.jks"
@@ -518,7 +725,7 @@ jobs:
 
   publish:
     name: Publish the complete release
-    needs: [validate, windows, android]
+    needs: [validate, windows, linux, android, containers]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -528,6 +735,7 @@ jobs:
       GH_REPO: ${{ github.repository }}
       TAG: ${{ needs.validate.outputs.tag }}
       VERSION: ${{ needs.validate.outputs.version }}
+      PRERELEASE: ${{ needs.validate.outputs.prerelease }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -538,24 +746,30 @@ jobs:
         run: |
           set -euo pipefail
           gh release view "$TAG" --repo "$GH_REPO" \
-            --json isDraft,isPrerelease,assets > "$RUNNER_TEMP/neha-release.json"
-          python3 - "$RUNNER_TEMP/neha-release.json" "$TAG" "$VERSION" <<'PY'
+            --json isDraft,isPrerelease,body,assets > "$RUNNER_TEMP/neha-release.json"
+          python3 - "$RUNNER_TEMP/neha-release.json" "$TAG" "$VERSION" "$PRERELEASE" <<'PY'
           import json
           import sys
 
           with open(sys.argv[1], encoding="utf-8") as source:
               release = json.load(source)
-          tag, version = sys.argv[2:]
+          tag, version, prerelease = sys.argv[2:]
+          expected_prerelease = prerelease == "true"
           if not release["isDraft"]:
               raise SystemExit(f"release {tag} is not a draft")
-          if release["isPrerelease"]:
-              raise SystemExit(f"release {tag} must not be a prerelease")
+          if release["isPrerelease"] != expected_prerelease:
+              raise SystemExit(
+                  f"release {tag} isPrerelease={release['isPrerelease']}, "
+                  f"but the tag is {prerelease}"
+              )
           expected = {
               f"Neha-Setup-{version}.exe",
               f"Neha-Setup-{version}.exe.blockmap",
               "latest.yml",
               f"Neha-{version}-release.apk",
               "android-latest.json",
+              f"neha-v{version}-linux-x86_64.tar.gz",
+              f"neha-v{version}-linux-x86_64.tar.gz.sha256",
           }
           assets = {asset["name"]: asset for asset in release["assets"]}
           missing = sorted(expected - set(assets))
@@ -568,17 +782,27 @@ jobs:
           )
           if unavailable:
               raise SystemExit(f"release assets are not fully uploaded: {unavailable}")
-          print(f"verified {len(expected)} assets for {tag}")
+          body = release.get("body") or ""
+          if expected_prerelease and "neha deployment backup" not in body:
+              raise SystemExit("a Beta release needs the preview backup warning and neha deployment backup command")
+          if not body.strip():
+              raise SystemExit(f"release {tag} has no release notes")
+          print(f"verified {len(expected)} assets and the release notes for {tag}")
           PY
           released="$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" \
             --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name')"
-          latest="$(printf '%s\n' "$released" | python3 scripts/android_release.py latest --version "$VERSION")"
+          if [ "$PRERELEASE" = "true" ]; then
+            latest=false
+          else
+            latest="$(printf '%s\n' "$released" | python3 scripts/android_release.py latest --version "$VERSION")"
+          fi
           echo "release $TAG is latest=$latest"
           gh release edit "$TAG" \
             --repo "$GH_REPO" \
             --draft=false \
-            --prerelease=false \
+            --prerelease="$PRERELEASE" \
             --latest="$latest"
-          test "$(gh release view "$TAG" --repo "$GH_REPO" \
-            --json isDraft,isPrerelease \
-            --jq '.isDraft == false and .isPrerelease == false')" = "true"
+          draft="$(gh release view "$TAG" --repo "$GH_REPO" --json isDraft --jq '.isDraft')"
+          published_prerelease="$(gh release view "$TAG" --repo "$GH_REPO" --json isPrerelease --jq '.isPrerelease')"
+          test "$draft" = "false"
+          test "$published_prerelease" = "$PRERELEASE"

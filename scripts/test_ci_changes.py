@@ -89,6 +89,7 @@ def test_shells_deploy_and_auxiliary_workflows_stay_scoped() -> None:
     assert active(classify_paths(["scripts/android_release.py"])) == {"docs", "android"}
     assert active(classify_paths(["deploy/k8s/tests/audit.py"])) == {"docs", "deploy"}
     assert active(classify_paths([".github/workflows/nightly.yml"])) == {"docs", "workflows"}
+    assert active(classify_paths(["scripts/e2e/smoke.mjs"])) == {"docs", "workflows"}
     assert active(classify_paths(["eng/test_headless_watch.py"])) == {"docs", "platform"}
 
 

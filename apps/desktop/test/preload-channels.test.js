@@ -59,6 +59,8 @@ test("the trusted bridges map each method to its own channel", async () => {
   await page.exposed.nehaSpaces.close();
   await page.exposed.nehaUpdater.state();
   await page.exposed.nehaUpdater.check();
+  await page.exposed.nehaUpdater.download();
+  await page.exposed.nehaUpdater.setReceiveBeta(true);
   await page.exposed.nehaUpdater.install(true);
   await page.exposed.nehaUpdater.dismiss();
   await page.exposed.nehaUpdater.openReleaseNotes();
@@ -80,6 +82,8 @@ test("the trusted bridges map each method to its own channel", async () => {
       CHANNELS.spacesClose,
       CHANNELS.updaterState,
       CHANNELS.updaterCheck,
+      CHANNELS.updaterDownload,
+      CHANNELS.updaterSetReceiveBeta,
       CHANNELS.updaterInstall,
       CHANNELS.updaterDismiss,
       CHANNELS.updaterReleaseNotes,
@@ -88,7 +92,11 @@ test("the trusted bridges map each method to its own channel", async () => {
   // Both choices stay strict booleans, and the install flag travels as one.
   assert.deepEqual(Array.from(page.calls[0]), [CHANNELS.chooseLocal, false, true]);
   assert.deepEqual(
-    JSON.parse(JSON.stringify(page.calls[15])),
+    JSON.parse(JSON.stringify(page.calls[16])),
+    [CHANNELS.updaterSetReceiveBeta, true],
+  );
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(page.calls[17])),
     [CHANNELS.updaterInstall, { confirmed: true }],
   );
   page.exposed.nehaSpaces.onChanged(() => {});

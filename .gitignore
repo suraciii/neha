@@ -31,6 +31,9 @@ apps/android/node_modules/
 apps/android/android/.gradle/
 apps/android/android/app/build/
 
+# The release gate's browser dependencies are local state.
+scripts/e2e/node_modules/
+
 # Generated desktop packaging resources.
 apps/desktop/resources/
 

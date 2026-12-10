@@ -14,6 +14,8 @@ const UPDATE_FILE = "desktop-update.json";
 const STATUS = Object.freeze({
   IDLE: "idle",
   CHECKING: "checking",
+  // A Beta update the shell will not download without the User's action.
+  AVAILABLE: "available",
   DOWNLOADING: "downloading",
   READY: "ready",
   INSTALLING: "installing",
@@ -22,10 +24,24 @@ const STATUS = Object.freeze({
 });
 
 function parseVersion(value) {
-  const match = /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.exec(String(value ?? ""));
+  const match = /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-beta\.(0|[1-9]\d*))?$/.exec(
+    String(value ?? ""),
+  );
   if (!match) return null;
-  const parts = match.slice(1).map(Number);
+  const parts = match.slice(1, 4).map(Number);
+  if (match[4] !== undefined) parts.push(Number(match[4]));
   return parts.every(Number.isSafeInteger) ? parts : null;
+}
+
+/** The canonical text of a parsed version, with a leading `v` dropped. */
+function formatVersion(parts) {
+  const base = parts.slice(0, 3).join(".");
+  return parts.length === 4 ? `${base}-beta.${parts[3]}` : base;
+}
+
+function isPrereleaseVersion(value) {
+  const parsed = parseVersion(value);
+  return parsed !== null && parsed.length === 4;
 }
 
 /** A strict SemVer comparison: -1, 0, 1, or null for an invalid version. */
@@ -33,10 +49,16 @@ function compareVersions(left, right) {
   const a = parseVersion(left);
   const b = parseVersion(right);
   if (a === null || b === null) return null;
-  for (let index = 0; index < a.length; index += 1) {
+  for (let index = 0; index < 3; index += 1) {
     if (a[index] < b[index]) return -1;
     if (a[index] > b[index]) return 1;
   }
+  const aBeta = a.length === 4;
+  const bBeta = b.length === 4;
+  if (aBeta !== bBeta) return aBeta ? -1 : 1;
+  if (!aBeta) return 0;
+  if (a[3] < b[3]) return -1;
+  if (a[3] > b[3]) return 1;
   return 0;
 }
 
@@ -53,23 +75,43 @@ function errorMessage(error) {
   return error?.message ? String(error.message) : String(error);
 }
 
+/**
+ * A Stable app before its first Stable release, or any app before its first
+ * release, sees a missing latest feed. That is "no update", not a failure.
+ */
+function isNoPublishedRelease(error) {
+  if (error === null || typeof error !== "object") return false;
+  if (error.statusCode === 404) return true;
+  const code = String(error.code ?? "");
+  if (
+    code === "ERR_UPDATER_LATEST_VERSION_NOT_FOUND" ||
+    code === "ERR_UPDATER_NO_PUBLISHED_VERSIONS"
+  ) {
+    return true;
+  }
+  const text = `${code} ${errorMessage(error)}`;
+  return /latest version not found|no published versions|http[^ ]* ?404|status(?:code)?[ =:]+404/i.test(
+    text,
+  );
+}
+
 function buildSupport(app, env) {
   if (app.isPackaged !== true) return { supported: false, reason: "development" };
   const version = String(app.getVersion?.() ?? "0.0.0");
   const channel = String(env.NEHA_DESKTOP_UPDATE_CHANNEL ?? env.UPDATE_CHANNEL ?? "").toLowerCase();
   // The prefixed channel wins; the old name stays a compatibility fallback.
   // A channel nobody serves is not a test build and needs its own explanation.
-  if (channel !== "" && channel !== "stable" && channel !== "nightly") {
+  if (channel !== "" && channel !== "stable" && channel !== "beta" && channel !== "nightly") {
     return { supported: false, reason: "unsupported", channel };
   }
   // Nightly builds carry 0.0.<run>-ci.g<sha7>; release packaging injects the
-  // workspace CalVer version. A prerelease or the 0.0.0 placeholder is a test
-  // build too.
+  // workspace CalVer version (Stable or Beta). The 0.0.0 placeholder and any
+  // version the parser does not know are test builds.
+  const parsed = parseVersion(version);
   if (
     channel === "nightly" ||
     version === "0.0.0" ||
-    version.includes("-") ||
-    parseVersion(version) === null
+    parsed === null
   ) {
     return { supported: false, reason: "nightly" };
   }
@@ -134,13 +176,14 @@ function createUpdater(options) {
   let libraryQuitPending = false;
   let failedLibraryQuit = false;
 
-  /** @type {{ status: string, currentVersion: string, availableVersion: string | null, progress: number, dismissedVersion: string | null, manual: boolean, error: unknown, releaseUrl: string, supported: boolean, reason: string | null }} */
+  /** @type {{ status: string, currentVersion: string, availableVersion: string | null, progress: number, dismissedVersion: string | null, receiveBeta: boolean, manual: boolean, error: unknown, releaseUrl: string, supported: boolean, reason: string | null }} */
   const state = {
     status: STATUS.IDLE,
     currentVersion,
     availableVersion: null,
     progress: 0,
     dismissedVersion: readDismissedVersion(),
+    receiveBeta: readReceiveBeta(),
     manual: false,
     error: null,
     releaseUrl: RELEASES_URL,
@@ -173,25 +216,48 @@ function createUpdater(options) {
       if (!fs.existsSync(updateFile)) return null;
       const body = JSON.parse(fs.readFileSync(updateFile, "utf8"));
       const parsed = parseVersion(body?.dismissedVersion);
-      return parsed === null ? null : parsed.join(".");
+      return parsed === null ? null : formatVersion(parsed);
     } catch {
       return null;
     }
   }
 
-  function persistDismissedVersion(version) {
+  /** A Beta installer starts on the Beta track; a Stable installer does not. */
+  function defaultReceiveBeta() {
+    return isPrereleaseVersion(currentVersion);
+  }
+
+  function readReceiveBeta() {
+    try {
+      if (!fs.existsSync(updateFile)) return defaultReceiveBeta();
+      const body = JSON.parse(fs.readFileSync(updateFile, "utf8"));
+      return typeof body?.receiveBeta === "boolean" ? body.receiveBeta : defaultReceiveBeta();
+    } catch {
+      return defaultReceiveBeta();
+    }
+  }
+
+  function persistUpdatePreference() {
     try {
       fs.mkdirSync(userDataDir(), { recursive: true });
       fs.writeFileSync(
         updateFile,
-        JSON.stringify({ version: 1, dismissedVersion: version }, null, 2),
+        JSON.stringify(
+          {
+            version: 1,
+            dismissedVersion: state.dismissedVersion,
+            receiveBeta: state.receiveBeta,
+          },
+          null,
+          2,
+        ),
         { mode: 0o600 },
       );
       try { fs.chmodSync(updateFile, 0o600); } catch {}
     } catch (error) {
-      // Dismissal still works for this session when the small state file cannot
-      // be written. The update itself remains usable.
-      log("could not save the update dismissal:", errorMessage(error));
+      // The choice still works for this session when the small state file
+      // cannot be written. The update itself remains usable.
+      log("could not save the update preference:", errorMessage(error));
     }
   }
 
@@ -309,7 +375,7 @@ function createUpdater(options) {
   function markReady(version) {
     if (state.dismissedVersion !== version) {
       state.dismissedVersion = null;
-      persistDismissedVersion(null);
+      persistUpdatePreference();
     }
     update({
       status: STATUS.READY,
@@ -350,7 +416,7 @@ function createUpdater(options) {
       // strict SemVer and forward-only ordering, then restore autoDownload and
       // start the normal background download ourselves.
       autoUpdater.autoDownload = false;
-      autoUpdater.allowPrerelease = false;
+      autoUpdater.allowPrerelease = state.receiveBeta;
       autoUpdater.allowDowngrade = false;
       const result = await autoUpdater.checkForUpdates();
       // A check that finishes after the User starts an install must not take
@@ -372,10 +438,25 @@ function createUpdater(options) {
       if (
         parseVersion(version) === null ||
         !isNewerVersion(version, currentVersion) ||
+        (!state.receiveBeta && isPrereleaseVersion(version)) ||
         (stagedVersion !== null && !isNewerVersion(version, stagedVersion))
       ) {
         finishWithoutUpdate(task);
         return { ok: true, status: state.status };
+      }
+
+      // A Beta is offered, never downloaded behind the User's back: the footer
+      // changes to Update to vX and the User chooses when to fetch it.
+      if (isPrereleaseVersion(version)) {
+        update({
+          status: STATUS.AVAILABLE,
+          availableVersion: version,
+          progress: 0,
+          error: null,
+          reason: null,
+          releaseUrl: releaseUrlFor(version),
+        });
+        return { ok: true, status: state.status, version };
       }
 
       update({
@@ -398,6 +479,13 @@ function createUpdater(options) {
       if (task.superseded || installTookOver()) {
         log("the desktop update check ended during an install:", message);
         return { ok: false, status: state.status, message };
+      }
+      // A 404 from /releases/latest is the expected state before the first
+      // Stable release; a manual check says "up to date" and no dialog appears.
+      if (state.status !== STATUS.DOWNLOADING && isNoPublishedRelease(error)) {
+        log("the release feed has no published version yet:", message);
+        finishWithoutUpdate(task);
+        return { ok: true, status: state.status };
       }
       const visible = task.manual;
       const failureReason = state.status === STATUS.DOWNLOADING
@@ -424,7 +512,7 @@ function createUpdater(options) {
       log("the desktop update failed:", message);
       return { ok: false, error: message, reason: state.reason };
     } finally {
-      if (autoUpdater) autoUpdater.autoDownload = true;
+      if (autoUpdater) autoUpdater.autoDownload = !state.receiveBeta;
       if (activeTask === task) activeTask = null;
     }
   }
@@ -759,12 +847,73 @@ function createUpdater(options) {
     return task.promise;
   }
 
+  /** Downloads the Beta the User accepted; a Stable update never waits here. */
+  function download() {
+    if (state.status !== STATUS.AVAILABLE || !state.availableVersion) {
+      return Promise.resolve({ ok: false, message: "No update is waiting to download." });
+    }
+    const version = state.availableVersion;
+    update({ status: STATUS.DOWNLOADING, progress: 0, error: null, reason: null });
+    return (async () => {
+      try {
+        if (!autoUpdater?.downloadUpdate) throw new Error("The update service is unavailable.");
+        await autoUpdater.downloadUpdate();
+        if (state.status === STATUS.DOWNLOADING) markReady(version);
+        return { ok: true, status: state.status, version: state.availableVersion };
+      } catch (error) {
+        const message = errorMessage(error);
+        log("the desktop update download failed:", message);
+        update({
+          status: STATUS.AVAILABLE,
+          availableVersion: version,
+          progress: 0,
+          error: message,
+          reason: "download-failed",
+          releaseUrl: releaseUrlFor(version),
+        });
+        return { ok: false, error: message, reason: "download-failed" };
+      }
+    })();
+  }
+
+  /**
+   * Persists the Beta choice. Turning it off never downgrades and never
+   * touches `channel`, so electron-updater keeps `allowDowngrade` false; the
+   * next Stable release is how a Beta install returns to the Stable track.
+   */
+  function setReceiveBeta(enabled) {
+    const next = enabled === true;
+    if (state.receiveBeta === next) return { ok: true, receiveBeta: next };
+    state.receiveBeta = next;
+    if (autoUpdater) {
+      autoUpdater.allowPrerelease = next;
+      autoUpdater.allowDowngrade = false;
+      autoUpdater.autoDownload = !next;
+    }
+    if (!next && state.availableVersion && isPrereleaseVersion(state.availableVersion)) {
+      update({
+        status: STATUS.IDLE,
+        availableVersion: null,
+        progress: 0,
+        error: null,
+        reason: null,
+        releaseUrl: RELEASES_URL,
+      });
+    }
+    persistUpdatePreference();
+    emit();
+    return { ok: true, receiveBeta: next };
+  }
+
   function dismiss() {
-    if (state.status !== STATUS.READY || !state.availableVersion) {
+    if (
+      (state.status !== STATUS.READY && state.status !== STATUS.AVAILABLE) ||
+      !state.availableVersion
+    ) {
       return { ok: false, message: "No update is ready to dismiss." };
     }
     state.dismissedVersion = state.availableVersion;
-    persistDismissedVersion(state.dismissedVersion);
+    persistUpdatePreference();
     emit();
     return { ok: true };
   }
@@ -807,9 +956,9 @@ function createUpdater(options) {
   });
 
   if (autoUpdater) {
-    autoUpdater.autoDownload = true;
+    autoUpdater.autoDownload = !state.receiveBeta;
     autoUpdater.autoInstallOnAppQuit = false;
-    autoUpdater.allowPrerelease = false;
+    autoUpdater.allowPrerelease = state.receiveBeta;
     autoUpdater.allowDowngrade = false;
   }
 
@@ -819,6 +968,8 @@ function createUpdater(options) {
     start,
     stop,
     check,
+    download,
+    setReceiveBeta,
     install,
     dismiss,
     openReleaseNotes,
@@ -908,6 +1059,8 @@ module.exports = {
   compareVersions,
   createDesktopUpdater,
   createUpdater,
+  formatVersion,
+  isPrereleaseVersion,
   isNewerVersion,
   parseVersion,
   releaseUrlFor,
