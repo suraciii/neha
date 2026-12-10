@@ -223,7 +223,7 @@ export default function ChatPage(props: ChatPageProps) {
         return;
       }
       void props.commands
-        .command<{ subagents: SubagentListItem[] }>("subagent_list", { chat: group })
+        .command("subagent_list", { chat: group })
         .then((answer) => {
           if (current === groupGeneration) setGroupRecent(answer.subagents.slice(0, 20));
         })

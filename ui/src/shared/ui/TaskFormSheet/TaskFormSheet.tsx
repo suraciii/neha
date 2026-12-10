@@ -85,7 +85,7 @@ export default function TaskFormSheet(props: TaskFormSheetProps) {
       let taskId: string | null = null;
       let messageId = props.task?.root_message ?? props.rootMessage?.id ?? "";
       if (props.mode === "create") {
-        const result = await props.commands.command<unknown>("task_create", {
+        const result = await props.commands.command("task_create", {
           group: props.group.id,
           text: text().trim(),
           assignee: chosenAssignee,
@@ -95,7 +95,7 @@ export default function TaskFormSheet(props: TaskFormSheetProps) {
         taskId = taskResultId(result, "task");
         messageId = taskResultId(result, "message") ?? messageId;
       } else if (props.mode === "promote" && props.rootMessage) {
-        const result = await props.commands.command<unknown>("task_promote", {
+        const result = await props.commands.command("task_promote", {
           message: props.rootMessage.id,
           assignee: chosenAssignee,
           tags: chosenTags,

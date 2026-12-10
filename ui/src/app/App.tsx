@@ -156,7 +156,7 @@ export default function App() {
     const generation = ++computersGeneration;
     updateSettings({ computersStatus: "loading" });
     try {
-      const computers = await commands.command<Computer[]>("computer_list");
+      const computers = await commands.command("computer_list");
       if (generation !== computersGeneration) return null;
       updateChat({ computers });
       updateSettings({ computersStatus: "ready" });
@@ -193,14 +193,14 @@ export default function App() {
   // answer from either cannot restore a preference a streamed change replaced.
   async function readInFlightMode(): Promise<void> {
     const token = beginInFlightMode();
-    const answer = await commands.command<{ in_flight_mode: InFlightMode }>("preference_list");
+    const answer = await commands.command("preference_list");
     settleInFlightMode(token, answer.in_flight_mode);
   }
   // A write's answer is arbitrated the same way: a change recorded elsewhere
   // after the write was sent is newer than the write's own snapshot.
   async function writeInFlightMode(mode: InFlightMode): Promise<void> {
     const token = beginInFlightMode();
-    const answer = await commands.command<{ in_flight_mode: InFlightMode }>("preference_set", {
+    const answer = await commands.command("preference_set", {
       in_flight_mode: mode,
     });
     settleInFlightMode(token, answer.in_flight_mode);
@@ -228,10 +228,7 @@ export default function App() {
   // version so one preference's change cannot restore the other's older value.
   async function readApprovalMode(): Promise<void> {
     const token = beginApprovalMode();
-    const answer = await commands.command<{
-      approval_mode: ApprovalMode;
-      auto_review_available?: boolean;
-    }>("preference_list");
+    const answer = await commands.command("preference_list");
     settleApprovalMode(
       token,
       answer.approval_mode ?? "standard",
@@ -240,10 +237,7 @@ export default function App() {
   }
   async function writeApprovalMode(mode: ApprovalMode): Promise<void> {
     const token = beginApprovalMode();
-    const answer = await commands.command<{ approval_mode: ApprovalMode }>(
-      "preference_approval_mode_set",
-      { approval_mode: mode },
-    );
+    const answer = await commands.command("preference_approval_mode_set", { approval_mode: mode });
     settleApprovalMode(
       token,
       answer.approval_mode ?? mode,
@@ -270,7 +264,7 @@ export default function App() {
       return;
     }
     try {
-      const space = await commands.command<SpaceSettings>("space_settings");
+      const space = await commands.command("space_settings");
       if (read !== hostedSpaceRead) return;
       setHostedSpace({
         name: space.space_name ?? null,
@@ -606,7 +600,7 @@ export default function App() {
           const probe = new Commands();
           let discovered = false;
           try {
-            const spaceSettings = await probe.command<SpaceSettings>("space_settings");
+            const spaceSettings = await probe.command("space_settings");
             const derived = deploymentFromSpaceSettings(spaceSettings, location.origin);
             discovered = true;
             if (derived.address_mode === "subdomain") {
@@ -633,7 +627,7 @@ export default function App() {
         // signals belong to that connection.
         await bootSpace();
         try {
-          const spaceSettings = await commands.command<SpaceSettings>("space_settings");
+          const spaceSettings = await commands.command("space_settings");
           const derived = deploymentFromSpaceSettings(spaceSettings, location.origin);
           setDeployment(derived);
           setHostFallback(false);
@@ -830,7 +824,7 @@ export default function App() {
     return bridge.onLocalComputerCode(({ code }) => {
       if (typeof code !== "string" || code === "") return;
       void commands
-        .command<Computer>("computer_add", { code })
+        .command("computer_add", { code })
         .then(() => {
           // An open Settings section reads the list again; it owns the
           // permission wording for the Computer that just appeared.
@@ -913,7 +907,7 @@ export default function App() {
     vendor: string,
     protocol: ProviderProtocol | null,
   ): Promise<CatalogPreview> {
-    return await commands.command<CatalogPreview>("catalog_show", {
+    return await commands.command("catalog_show", {
       vendor,
       ...(protocol === null ? {} : { protocol }),
     });
@@ -925,7 +919,7 @@ export default function App() {
     protocol: ProviderProtocol;
     metadataVendor: string | null;
   }): Promise<ProviderPreviewResult> {
-    return await commands.command<ProviderPreviewResult>("provider_preview", {
+    return await commands.command("provider_preview", {
       base_url: input.baseUrl,
       api_key: input.apiKey,
       protocol: input.protocol,
@@ -941,7 +935,7 @@ export default function App() {
     protocol: ProviderProtocol;
     model?: string;
   }): Promise<ProviderTestResult> {
-    return await commands.command<ProviderTestResult>(
+    return await commands.command(
       "provider_test",
       {
         base_url: input.baseUrl,

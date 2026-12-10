@@ -506,7 +506,7 @@ export default function AppCard(props: AppCardProps) {
     const generation = documentGeneration;
     let result: McpAppCallResult;
     try {
-      result = await props.commands.command<McpAppCallResult>(
+      result = await props.commands.command(
         "mcp_app_call",
         {
           message: props.message,
@@ -580,7 +580,7 @@ export default function AppCard(props: AppCardProps) {
     const generation = documentGeneration;
     let result: McpAppResourceResult;
     try {
-      result = await props.commands.command<McpAppResourceResult>(
+      result = await props.commands.command(
         "mcp_app_resource",
         { message: props.message, uri },
         MCP_APP_TIMEOUT_MS,

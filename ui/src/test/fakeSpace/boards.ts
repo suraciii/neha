@@ -1,6 +1,14 @@
 //! Boards, Tasks and their command surface in the fake Space.
 
-import type { BoardView, Bot, EventKind, Group, Message, TaskView } from "@/shared/api";
+import type {
+  BoardView,
+  Bot,
+  CommandResultMap,
+  EventKind,
+  Group,
+  Message,
+  TaskView,
+} from "@/shared/api";
 
 export interface BoardTaskState {
   groups: Group[];
@@ -80,7 +88,7 @@ type BoardTaskName =
   | "task_cancel"
   | "task_reopen";
 
-export function boardTaskCommand<T>(
+export function boardTaskCommand(
   state: BoardTaskState,
   account: { id: string; is_admin: boolean },
   emit: (kind: EventKind, data: Record<string, unknown>) => void,
@@ -88,7 +96,7 @@ export function boardTaskCommand<T>(
   helpers: Helpers,
   name: BoardTaskName,
   args: unknown,
-): T {
+): CommandResultMap[BoardTaskName] {
   const {
     readsGroup,
     requireGroupPost,
@@ -122,7 +130,7 @@ export function boardTaskCommand<T>(
         claimants: board.claimants,
         tags: board.tags,
       });
-      return { board: board.board } as T;
+      return { board: board.board } satisfies CommandResultMap["board_create"];
     }
     case "board_update": {
       const asked = args as {
@@ -154,7 +162,7 @@ export function boardTaskCommand<T>(
           : {}),
         ...(asked.tags !== undefined && asked.tags !== null ? { tags: next.tags } : {}),
       });
-      return { board: next.board } as T;
+      return { board: next.board } satisfies CommandResultMap["board_update"];
     }
     case "board_delete": {
       const asked = args as { board: string };
@@ -169,7 +177,7 @@ export function boardTaskCommand<T>(
         if (group.board_id === asked.board) delete group.board_id;
       }
       emit("neha.board.deleted", { board: asked.board });
-      return { board: asked.board } as T;
+      return { board: asked.board } satisfies CommandResultMap["board_delete"];
     }
     case "board_list":
       return JSON.parse(
@@ -181,7 +189,7 @@ export function boardTaskCommand<T>(
               state.groups.some((group) => group.board_id === board.board && readsGroup(group)),
           ),
         ),
-      ) as T;
+      ) satisfies CommandResultMap["board_list"];
     case "board_show": {
       const asked = args as { board: string };
       const known = state.boards.find((board) => board.board === asked.board);
@@ -191,7 +199,7 @@ export function boardTaskCommand<T>(
           account.is_admin ||
           state.groups.some((group) => group.board_id === known.board && readsGroup(group)));
       if (!readable) throw refuse("not_found", "no such Board");
-      return JSON.parse(JSON.stringify(known)) as T;
+      return JSON.parse(JSON.stringify(known)) satisfies CommandResultMap["board_show"];
     }
     case "task_create": {
       const asked = args as {
@@ -256,7 +264,11 @@ export function boardTaskCommand<T>(
       if (task.assignee) {
         addTaskMessage(group, "Assigned to the Bot.", root.id);
       }
-      return { task: task.task, message: root.id, state: task.state } as T;
+      return {
+        task: task.task,
+        message: root.id,
+        state: task.state,
+      } satisfies CommandResultMap["task_create"];
     }
     case "task_promote": {
       const asked = args as {
@@ -290,7 +302,10 @@ export function boardTaskCommand<T>(
       }
       state.taskPromotes.push(asked);
       const existing = state.tasks.find((task) => task.root_message === root.id);
-      if (existing) return JSON.parse(JSON.stringify(requireTask(existing))) as T;
+      if (existing)
+        return JSON.parse(
+          JSON.stringify(requireTask(existing)),
+        ) satisfies CommandResultMap["task_promote"];
       const task: TaskView = {
         task: nextTaskId(),
         group: group.id,
@@ -324,7 +339,11 @@ export function boardTaskCommand<T>(
       if (task.assignee) {
         addTaskMessage(group, "Assigned to the Bot.", root.id);
       }
-      return { task: task.task, message: root.id, state: task.state } as T;
+      return {
+        task: task.task,
+        message: root.id,
+        state: task.state,
+      } satisfies CommandResultMap["task_promote"];
     }
     case "task_update": {
       const asked = args as {
@@ -387,7 +406,7 @@ export function boardTaskCommand<T>(
         });
       }
       if (asked.assignee) addTaskMessage(group, "Assigned to the Bot.", next.root_message);
-      return { task: next.task } as T;
+      return { task: next.task } satisfies CommandResultMap["task_update"];
     }
     case "task_list": {
       const asked = (args ?? {}) as { group?: string | null; board?: string | null };
@@ -414,13 +433,13 @@ export function boardTaskCommand<T>(
       tasks = [...tasks].sort((left, right) =>
         `${left.created}:${left.task}`.localeCompare(`${right.created}:${right.task}`),
       );
-      return JSON.parse(JSON.stringify(tasks)) as T;
+      return JSON.parse(JSON.stringify(tasks)) satisfies CommandResultMap["task_list"];
     }
     case "task_show": {
       const asked = args as { task: string };
       const known = state.tasks.find((task) => task.task === asked.task);
       if (!known) throw refuse("not_found", "no such Task");
-      return JSON.parse(JSON.stringify(requireTask(known))) as T;
+      return JSON.parse(JSON.stringify(requireTask(known))) satisfies CommandResultMap["task_show"];
     }
     case "task_cancel": {
       const asked = args as { task: string };
@@ -444,7 +463,7 @@ export function boardTaskCommand<T>(
         state: next.state,
         by: account.id,
       });
-      return { task: next.task, state: next.state } as T;
+      return { task: next.task, state: next.state } satisfies CommandResultMap["task_cancel"];
     }
     case "task_reopen": {
       const asked = args as { task: string };
@@ -471,7 +490,7 @@ export function boardTaskCommand<T>(
         state: next.state,
         by: account.id,
       });
-      return { task: next.task, state: next.state } as T;
+      return { task: next.task, state: next.state } satisfies CommandResultMap["task_reopen"];
     }
   }
 }

@@ -107,7 +107,6 @@ export function previewModel(overrides: Partial<PreviewModel> = {}): PreviewMode
     thinking: sends("low", "high"),
     thinking_levels: ["low", "high"],
     source: { kind: "catalog", vendor: "openai", model: "Atlas" },
-    status: null,
     release_date: "2026-01-01",
     ...overrides,
   };

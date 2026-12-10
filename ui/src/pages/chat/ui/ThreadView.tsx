@@ -69,7 +69,7 @@ export default function ThreadView(props: ThreadViewProps) {
     setLoading(true);
     setError(null);
     try {
-      const answer = await commands.command<Message[]>("conversation_read", {
+      const answer = await commands.command("conversation_read", {
         conversation,
         thread,
       });

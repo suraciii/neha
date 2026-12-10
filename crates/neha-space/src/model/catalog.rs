@@ -750,7 +750,7 @@ impl CatalogModel {
 }
 
 /// The cache state of one Space's catalog.
-#[derive(Clone, Debug, Serialize, TS)]
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
 #[ts(export_to = "catalog.ts")]
 pub struct CatalogStatus {
     /// `"builtin"` when the seed is in use, otherwise the cache's source URL.
@@ -776,7 +776,7 @@ pub struct CatalogStatus {
 }
 
 /// The result of one refresh.
-#[derive(Clone, Debug, Serialize, TS)]
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
 #[ts(export_to = "catalog.ts")]
 pub struct CatalogRefresh {
     /// The cache state after the refresh.

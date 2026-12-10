@@ -2,6 +2,7 @@
 //! writes, reset, and command answers.
 
 import type {
+  CommandResultMap,
   EventKind,
   StandingWorkFireView,
   StandingWorkUpdate,
@@ -45,28 +46,34 @@ export function resetStandingWork(state: StandingWorkState): void {
   Object.assign(state, standingWorkState());
 }
 
-export function standingWorkList<T>(state: StandingWorkState, args: unknown): T {
+export function standingWorkList(
+  state: StandingWorkState,
+  args: unknown,
+): CommandResultMap["standing_work_list"] {
   const asked = args as { bot: string };
   return JSON.parse(
     JSON.stringify(state.standingWork.filter((work) => work.bot === asked.bot)),
-  ) as T;
+  ) satisfies CommandResultMap["standing_work_list"];
 }
 
-export function standingWorkHistory<T>(state: StandingWorkState, args: unknown): T {
+export function standingWorkHistory(
+  state: StandingWorkState,
+  args: unknown,
+): CommandResultMap["standing_work_history"] {
   const asked = args as { work: string; limit?: number | null };
   state.standingHistoryReads.push(asked);
   return JSON.parse(
     JSON.stringify((state.standingHistory[asked.work] ?? []).slice(0, asked.limit ?? 20)),
-  ) as T;
+  ) satisfies CommandResultMap["standing_work_history"];
 }
 
-export function standingWorkUpdate<T>(
+export function standingWorkUpdate(
   state: StandingWorkState,
   accountId: string,
   emit: (kind: EventKind, data: Record<string, unknown>) => void,
   refuse: (code: string, message: string) => Error,
   args: unknown,
-): T {
+): CommandResultMap["standing_work_update"] {
   const asked = args as StandingWorkUpdate;
   state.standingUpdates.push(asked);
   const current = state.standingWork.find((work) => work.work === asked.work);
@@ -82,27 +89,32 @@ export function standingWorkUpdate<T>(
   };
   state.standingWork = state.standingWork.map((work) => (work.work === asked.work ? next : work));
   emit("neha.standing_work.updated", { ...asked });
-  return { user: accountId, work: next } as T;
+  return { user: accountId, work: next } satisfies CommandResultMap["standing_work_update"];
 }
 
-export function standingWorkRemove<T>(
+export function standingWorkRemove(
   state: StandingWorkState,
   accountId: string,
   emit: (kind: EventKind, data: Record<string, unknown>) => void,
   args: unknown,
-): T {
+): CommandResultMap["standing_work_remove"] {
   const asked = args as { work: string };
   state.standingRemoves.push(asked.work);
   state.standingWork = state.standingWork.filter((work) => work.work !== asked.work);
   emit("neha.standing_work.removed", { work: asked.work });
-  return { user: accountId, work: asked.work, removed: true } as T;
+  return {
+    user: accountId,
+    work: asked.work,
+    removed: true,
+  } satisfies CommandResultMap["standing_work_remove"];
 }
 
-export function standingWorkRun<T>(
+export function standingWorkRun(
   state: StandingWorkState,
+  accountId: string,
   emit: (kind: EventKind, data: Record<string, unknown>) => void,
   args: unknown,
-): T {
+): CommandResultMap["standing_work_run"] {
   const asked = args as { work: string };
   state.standingRuns.push(asked.work);
   const result = state.standingRunResult ?? {
@@ -116,6 +128,7 @@ export function standingWorkRun<T>(
       manual: true,
       outcome: result.outcome,
     });
+    return { user: accountId, work: asked.work, outcome: result.outcome };
   }
-  return result as T;
+  return { user: accountId, work: asked.work, run: result.run ?? "", status: "checking" };
 }

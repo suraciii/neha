@@ -405,6 +405,18 @@ fn main() {
         neha_space::passkey::PasskeyView,
         neha_space::server::SpaceDirectoryInvitation,
         neha_space::server::SpaceDirectoryInvitationCreated,
+        // Response helpers named only through a list result in the map.
+        neha_space::commands::responses::ApprovalCard,
+        neha_space::commands::responses::ApprovalCardFull,
+        neha_space::commands::responses::ApprovalScopeDisplay,
+        neha_space::commands::responses::CatalogVendor,
+        neha_space::commands::responses::InstalledPackage,
+        neha_space::commands::responses::InstalledPackageServer,
+        neha_space::commands::responses::InstalledPackageSkill,
+        neha_space::commands::responses::McpServer,
+        neha_space::commands::responses::Rule,
+        neha_space::commands::responses::Skill,
+        neha_space::state::StandingWorkFireView,
         neha_space::server::SpaceDirectoryMember,
     );
     // The browser client states this version in its hello frame and the Space
@@ -436,4 +448,187 @@ fn main() {
         "\n/** One recorded event, with the payload its kind decides. */\nexport type RecordEvent = Omit<Event, \"kind\" | \"data\"> & EventData;"
     )
     .unwrap_or_else(|error| panic!("cannot write {}: {error}", record.display()));
+
+    // The command answers: every response type is exported beside the map that
+    // names it, so the client reads one typed answer per command.
+    let command_results = std::path::Path::new(&export_dir).join("commands.ts");
+    macro_rules! export_command_results {
+        ([$($args:tt)*] $($name:literal => $ty:ty),* $(,)?) => {
+            export_command_results_inner! { $($args)*; $($name => $ty),* }
+        };
+    }
+    macro_rules! export_command_results_inner {
+        ($config:expr, $dir:expr; $($name:literal => $ty:ty),* $(,)?) => {{
+            let mut pairs: Vec<(&'static str, String)> = Vec::new();
+            $(
+                match <$ty as TS>::export_all($config) {
+                    // A list result is an `Array<T>` in the map; `T` is
+                    // exported by the response helper list below.
+                    Ok(()) | Err(ts_rs::ExportError::CannotBeExported(_)) => {}
+                    Err(error) => {
+                        panic!("cannot export the {} result {}: {error}", $name, stringify!($ty))
+                    }
+                }
+                pairs.push(($name, <$ty as TS>::name($config)));
+            )*
+            write_command_result_map($dir, &command_results, &pairs);
+        }};
+    }
+    neha_space::with_command_results!(export_command_results, &config, &export_dir);
+}
+
+/// Writes the `CommandResultMap` type into `commands.ts` and imports the
+/// generated types the map names but the file does not declare.
+fn write_command_result_map(dir: &str, path: &std::path::Path, pairs: &[(&str, String)]) {
+    use std::io::Write as _;
+
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .open(path)
+        .unwrap_or_else(|error| panic!("cannot open {}: {error}", path.display()));
+    writeln!(
+        file,
+        "\n/** The answer type of every command, keyed by the command's `name`. */\nexport type CommandResultMap = {{"
+    )
+    .unwrap_or_else(|error| panic!("cannot write {}: {error}", path.display()));
+    for (name, result) in pairs {
+        writeln!(file, "  {name}: {result};")
+            .unwrap_or_else(|error| panic!("cannot write {}: {error}", path.display()));
+    }
+    writeln!(file, "}};")
+        .unwrap_or_else(|error| panic!("cannot write {}: {error}", path.display()));
+    drop(file);
+
+    let contents = std::fs::read_to_string(path)
+        .unwrap_or_else(|error| panic!("cannot read {}: {error}", path.display()));
+    let mut declared = std::collections::BTreeSet::new();
+    let mut exports: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
+    for entry in std::fs::read_dir(dir)
+        .unwrap_or_else(|error| panic!("cannot read {dir}: {error}"))
+        .flatten()
+    {
+        let file_path = entry.path();
+        if file_path
+            .extension()
+            .and_then(|extension| extension.to_str())
+            != Some("ts")
+        {
+            continue;
+        }
+        let name = file_path
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .unwrap();
+        let text = std::fs::read_to_string(&file_path)
+            .unwrap_or_else(|error| panic!("cannot read {}: {error}", file_path.display()));
+        for exported in exported_names(&text) {
+            if name == "commands" {
+                declared.insert(exported);
+            } else {
+                exports.insert(exported, name.to_owned());
+            }
+        }
+    }
+    let used = type_names(&contents);
+    let mut imported: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    for line in contents.lines() {
+        let line = line.trim_start();
+        let Some(rest) = line.strip_prefix("import type { ") else {
+            continue;
+        };
+        let Some((names, _)) = rest.split_once(" } from") else {
+            continue;
+        };
+        imported.extend(names.split(',').map(|name| name.trim().to_owned()));
+    }
+    let mut missing: std::collections::BTreeMap<&str, Vec<String>> =
+        std::collections::BTreeMap::new();
+    for name in used {
+        if declared.contains(&name) || imported.contains(&name) {
+            continue;
+        }
+        if let Some(file) = exports.get(&name) {
+            missing.entry(file.as_str()).or_default().push(name);
+        }
+    }
+    if missing.is_empty() {
+        return;
+    }
+    let mut imports = String::new();
+    for (file, mut names) in missing {
+        names.sort_unstable();
+        names.dedup();
+        imports.push_str(&format!(
+            "import type {{ {} }} from \"./{file}\";\n",
+            names.join(", ")
+        ));
+    }
+    // Add the imports after the generator's header line, before the map.
+    let header = "// This file was generated by [ts-rs](https://github.com/Aleph-Alpha/ts-rs). Do not edit this file manually.\n";
+    let updated = contents.replacen(header, &format!("{header}{imports}"), 1);
+    std::fs::write(path, updated)
+        .unwrap_or_else(|error| panic!("cannot write {}: {error}", path.display()));
+}
+
+/// The names a generated TypeScript file exports as types.
+fn exported_names(source: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    for line in source.lines() {
+        let line = line.trim_start();
+        let rest = line
+            .strip_prefix("export type ")
+            .or_else(|| line.strip_prefix("export interface "))
+            .or_else(|| line.strip_prefix("export enum "));
+        let Some(rest) = rest else { continue };
+        let name: String = rest
+            .chars()
+            .take_while(|character| character.is_alphanumeric() || *character == '_')
+            .collect();
+        if !name.is_empty() {
+            names.push(name);
+        }
+    }
+    names
+}
+
+/// The type names one `CommandResultMap` uses, without primitives.
+fn type_names(source: &str) -> Vec<String> {
+    let start = source
+        .find("export type CommandResultMap")
+        .unwrap_or(source.len());
+    let mut names = Vec::new();
+    let mut current = String::new();
+    for character in source[start..].chars() {
+        if character.is_alphanumeric() || character == '_' {
+            current.push(character);
+        } else if !current.is_empty() {
+            names.push(std::mem::take(&mut current));
+        }
+    }
+    if !current.is_empty() {
+        names.push(current);
+    }
+    names
+        .into_iter()
+        .filter(|name| {
+            !matches!(
+                name.as_str(),
+                "export"
+                    | "type"
+                    | "CommandResultMap"
+                    | "string"
+                    | "number"
+                    | "boolean"
+                    | "unknown"
+                    | "null"
+                    | "undefined"
+                    | "never"
+                    | "any"
+                    | "Array"
+                    | "Record"
+                    | "ReadonlyArray"
+                    | "bigint"
+            )
+        })
+        .collect()
 }

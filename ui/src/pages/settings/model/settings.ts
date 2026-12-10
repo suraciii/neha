@@ -179,7 +179,7 @@ export function createSettings(deps: SettingsDeps) {
     const events = untrack(deps.computerEvents);
     patch({ computersStatus: "loading" });
     try {
-      const computers = read ? await read() : await commands.command<Computer[]>("computer_list");
+      const computers = read ? await read() : await commands.command("computer_list");
       if (request !== computersRequest) return;
       if (computers === null) {
         void refreshComputers();
@@ -207,8 +207,8 @@ export function createSettings(deps: SettingsDeps) {
     patch({ catalogLoadStatus: "loading" });
     try {
       const [vendors, catalog] = await Promise.all([
-        commands.command<CatalogVendor[]>("catalog_list"),
-        commands.command<CatalogStatus>("catalog_status"),
+        commands.command("catalog_list"),
+        commands.command("catalog_status"),
       ]);
       if (request !== catalogReadRequest) return false;
       patch({ vendors, catalog, catalogLoadStatus: "ready" });
@@ -225,7 +225,7 @@ export function createSettings(deps: SettingsDeps) {
     const request = ++policiesRequest;
     patch({ policiesStatus: "loading" });
     try {
-      const space = await commands.command<SpaceSettings>("space_settings");
+      const space = await commands.command("space_settings");
       // A Subdomain Space cannot reach the deployment root's Host API; its own
       // settings answer the root origin, so derive the deployment from them.
       const derived = deploymentFromSpaceSettings(space, location.origin);
@@ -435,8 +435,8 @@ export function createSettings(deps: SettingsDeps) {
     patch({ providersStatus: "loading" });
     try {
       const [providers, models] = await Promise.all([
-        commands.command<Provider[]>("provider_list"),
-        commands.command<Model[]>("model_list"),
+        commands.command("provider_list"),
+        commands.command("model_list"),
       ]);
       if (request !== providersRequest) return;
       setProvidersModels(providers, models);
@@ -458,7 +458,7 @@ export function createSettings(deps: SettingsDeps) {
   async function refreshDefaultThinking(): Promise<void> {
     const request = ++defaultThinkingRequest;
     try {
-      const space = await commands.command<SpaceSettings>("space_settings");
+      const space = await commands.command("space_settings");
       if (request !== defaultThinkingRequest) return;
       patch({ defaultThinking: space.default_thinking ?? null });
     } catch {
@@ -489,10 +489,7 @@ export function createSettings(deps: SettingsDeps) {
       if (input.thinking) args.thinking = input.thinking;
       if (input.name) args.name = input.name;
       if (input.personal) args.personal = true;
-      const added = await commands.command<{ default_model?: string | null }>(
-        "provider_connect",
-        args,
-      );
+      const added = await commands.command("provider_connect", args);
       await refreshProviders();
       patch({ managing: false, lastProviderDefault: added?.default_model ?? null });
       return true;
@@ -505,10 +502,7 @@ export function createSettings(deps: SettingsDeps) {
   async function connectProvider(input: CustomProviderInput): Promise<boolean> {
     patch({ managing: true, manageError: null });
     try {
-      const added = await commands.command<{ default_model?: string | null }>(
-        "provider_add",
-        customProviderArguments(input),
-      );
+      const added = await commands.command("provider_add", customProviderArguments(input));
       await refreshProviders();
       patch({ managing: false, lastProviderDefault: added?.default_model ?? null });
       return true;
@@ -544,7 +538,7 @@ export function createSettings(deps: SettingsDeps) {
   // Tests one saved Provider's endpoint. The probe is a read: an unreachable
   // or unauthorized answer is its result, not a thrown command error.
   async function testProvider(provider: string, model?: string): Promise<ProviderTestResult> {
-    return await commands.command<ProviderTestResult>(
+    return await commands.command(
       "provider_test",
       { provider, ...(model ? { model } : {}) },
       60_000,
@@ -558,7 +552,7 @@ export function createSettings(deps: SettingsDeps) {
     protocol: ProviderProtocol;
     model?: string;
   }): Promise<ProviderTestResult> {
-    return await commands.command<ProviderTestResult>(
+    return await commands.command(
       "provider_test",
       {
         base_url: input.baseUrl,
@@ -638,7 +632,7 @@ export function createSettings(deps: SettingsDeps) {
   async function refreshProviderModels(provider: string): Promise<"endpoint" | "metadata" | false> {
     patch({ managing: true, manageError: null });
     try {
-      const answer = await commands.command<{ refreshed_from?: string }>("provider_refresh", {
+      const answer = await commands.command("provider_refresh", {
         provider,
       });
       await refreshProviders();
@@ -696,7 +690,7 @@ export function createSettings(deps: SettingsDeps) {
     vendor: string,
     protocol: ProviderProtocol | null,
   ): Promise<CatalogPreview> {
-    return await commands.command<CatalogPreview>("catalog_show", {
+    return await commands.command("catalog_show", {
       vendor,
       ...(protocol === null ? {} : { protocol }),
     });
@@ -708,7 +702,7 @@ export function createSettings(deps: SettingsDeps) {
     protocol: ProviderProtocol;
     metadataVendor: string | null;
   }): Promise<ProviderPreviewResult> {
-    return await commands.command<ProviderPreviewResult>("provider_preview", {
+    return await commands.command("provider_preview", {
       base_url: input.baseUrl,
       api_key: input.apiKey,
       protocol: input.protocol,
@@ -721,7 +715,7 @@ export function createSettings(deps: SettingsDeps) {
     const current = ++catalogRefreshRequest;
     patch({ managing: true, manageError: null });
     try {
-      await commands.command<CatalogRefreshResult>("catalog_refresh");
+      await commands.command("catalog_refresh");
       if (current !== catalogRefreshRequest) return false;
       const read = await refreshCatalogRead();
       if (current !== catalogRefreshRequest) return false;
@@ -831,7 +825,7 @@ export function createSettings(deps: SettingsDeps) {
   async function setUserRole(user: string, role: "admin" | "member"): Promise<boolean> {
     patch({ managing: true, manageError: null });
     try {
-      const answer = await commands.command<{ user: string; users: User[] }>("user_set_role", {
+      const answer = await commands.command("user_set_role", {
         user,
         role,
       });
@@ -848,7 +842,7 @@ export function createSettings(deps: SettingsDeps) {
   async function transferSpace(user: string): Promise<boolean> {
     patch({ managing: true, manageError: null });
     try {
-      const answer = await commands.command<{ user: string; users: User[] }>("user_transfer", {
+      const answer = await commands.command("user_transfer", {
         user,
       });
       adoptUserAnswer(answer.users);
@@ -943,7 +937,7 @@ export function createSettings(deps: SettingsDeps) {
   async function setWelcomeBot(value: boolean): Promise<boolean> {
     patch({ managing: true, manageError: null });
     try {
-      const answer = await commands.command<SpaceSettings>("space_update", {
+      const answer = await commands.command("space_update", {
         welcome_bot: value,
         standing_work_paused: state.standingWorkPaused,
       });
@@ -962,7 +956,7 @@ export function createSettings(deps: SettingsDeps) {
 
   async function refreshQuotaStatus(): Promise<void> {
     try {
-      const status = await commands.command<QuotaStatusResult>("quota_status");
+      const status = await commands.command("quota_status");
       patch({ quotaStatus: status });
     } catch {
       // Optional lightweight read; older Spaces or offline sockets skip silently.
@@ -975,7 +969,7 @@ export function createSettings(deps: SettingsDeps) {
     const activeKind = kind ?? state.myUsageKind;
     patch({ usagePeriod: activePeriod, myUsageKind: activeKind, myUsageStatus: "loading" });
     try {
-      const summary = await commands.command<UsageSummaryResult>("usage_summary", {
+      const summary = await commands.command("usage_summary", {
         scope: "me",
         period: activePeriod,
         // An `all` read stays off the wire: an older Space rejects the unknown
@@ -998,7 +992,7 @@ export function createSettings(deps: SettingsDeps) {
     const activePeriod = period ?? state.spaceUsagePeriod;
     patch({ spaceUsagePeriod: activePeriod, spaceUsageStatus: "loading" });
     try {
-      const summary = await commands.command<UsageSummaryResult>("usage_summary", {
+      const summary = await commands.command("usage_summary", {
         scope: "space",
         period: activePeriod,
         kind: "all",
@@ -1018,7 +1012,7 @@ export function createSettings(deps: SettingsDeps) {
     }
     patch({ spaceQuotaStatus: "loading" });
     try {
-      const quota = await commands.command<SpaceQuotaGetResult>("space_quota_get");
+      const quota = await commands.command("space_quota_get");
       if (request !== spaceQuotaRequest) return;
       patch({ spaceQuota: quota, spaceQuotaStatus: "ready" });
     } catch {
@@ -1029,7 +1023,7 @@ export function createSettings(deps: SettingsDeps) {
   async function setSpaceQuotaDefault(limitMicroUsd: number | null): Promise<boolean> {
     patch({ managing: true, manageError: null });
     try {
-      const quota = await commands.command<SpaceQuotaGetResult>("space_quota_default_set", {
+      const quota = await commands.command("space_quota_default_set", {
         monthly_limit_micro_usd: limitMicroUsd ?? undefined,
       });
       patch({ spaceQuota: quota, spaceQuotaStatus: "ready", managing: false });
@@ -1048,7 +1042,7 @@ export function createSettings(deps: SettingsDeps) {
   ): Promise<boolean> {
     patch({ managing: true, manageError: null });
     try {
-      const quota = await commands.command<SpaceQuotaGetResult>("space_quota_member_set", {
+      const quota = await commands.command("space_quota_member_set", {
         user,
         mode,
         ...(mode === "custom" ? { monthly_limit_micro_usd: limitMicroUsd ?? 0 } : {}),
@@ -1066,7 +1060,7 @@ export function createSettings(deps: SettingsDeps) {
   // because the command itself already succeeded.
   async function refreshDesktopCapability(): Promise<void> {
     try {
-      const capabilities = await commands.command<DesktopCapability>("computer_capabilities");
+      const capabilities = await commands.command("computer_capabilities");
       patch({ computersCapability: capabilities });
     } catch {
       // The list still shows; the next settings read tries again.
@@ -1091,9 +1085,7 @@ export function createSettings(deps: SettingsDeps) {
     }
     patch({ adminComputersStatus: "loading" });
     try {
-      const answer = await commands.command<{ computers: AdminComputer[] }>(
-        "computer_admin_inventory",
-      );
+      const answer = await commands.command("computer_admin_inventory");
       if (request !== adminComputersRequest || !untrack(canReadAdminComputers)) return;
       patch({ adminComputers: answer.computers, adminComputersStatus: "ready" });
     } catch {
@@ -1126,7 +1118,7 @@ export function createSettings(deps: SettingsDeps) {
   }): Promise<boolean> {
     patch({ managing: true, manageError: null });
     try {
-      await commands.command<Computer>("computer_create", input);
+      await commands.command("computer_create", input);
       await refreshComputerLists();
       await refreshDesktopCapability();
       patch({ managing: false });
@@ -1140,7 +1132,7 @@ export function createSettings(deps: SettingsDeps) {
   async function wakeComputer(computer: string): Promise<boolean> {
     patch({ managing: true, manageError: null });
     try {
-      await commands.command<{ computer: Computer }>("computer_wake", { computer });
+      await commands.command("computer_wake", { computer });
       await refreshComputerLists();
       patch({ managing: false });
       return true;
@@ -1153,7 +1145,7 @@ export function createSettings(deps: SettingsDeps) {
   async function renameComputer(computer: string, name: string): Promise<boolean> {
     patch({ managing: true, manageError: null });
     try {
-      await commands.command<Computer>("computer_rename", { computer, name });
+      await commands.command("computer_rename", { computer, name });
       await refreshComputerLists();
       patch({ managing: false });
       return true;
@@ -1182,7 +1174,7 @@ export function createSettings(deps: SettingsDeps) {
   async function stopComputer(computer: string): Promise<boolean> {
     patch({ managing: true, manageError: null });
     try {
-      await commands.command<{ computer: Computer }>("computer_stop", { computer });
+      await commands.command("computer_stop", { computer });
       await refreshComputerLists();
       patch({ managing: false });
       return true;
@@ -1222,7 +1214,7 @@ export function createSettings(deps: SettingsDeps) {
   async function shareComputer(computer: string): Promise<boolean> {
     patch({ managing: true, manageError: null });
     try {
-      await commands.command<Computer>("computer_update", {
+      await commands.command("computer_update", {
         computer,
         sharing: "shared",
       });
@@ -1238,7 +1230,7 @@ export function createSettings(deps: SettingsDeps) {
   async function addComputer(code: string): Promise<boolean> {
     patch({ managing: true, manageError: null });
     try {
-      await commands.command<Computer>("computer_add", { code });
+      await commands.command("computer_add", { code });
       await refreshComputerLists();
       patch({ managing: false });
       return true;

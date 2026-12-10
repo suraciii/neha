@@ -657,7 +657,7 @@ fn cached_document(
 }
 
 /// One configured package index, as a browse page states it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export_to = "surface.ts")]
 pub struct PackageIndexView {
     /// The configured base URL, or the built-in official directory's URI.
@@ -671,7 +671,7 @@ pub struct PackageIndexView {
 }
 
 /// One package an index offers, as a browse page states it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export_to = "surface.ts")]
 pub struct IndexEntryView {
     /// The position of the index in [`PackageBrowseView::indexes`].
@@ -715,7 +715,7 @@ pub struct InstalledPackage {
 ///
 /// When enabled, the built-in directory comes first, followed by the configured
 /// indexes in their configured order.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export_to = "surface.ts")]
 pub struct PackageBrowseView {
     /// One entry per available directory or configured index, built-in first.

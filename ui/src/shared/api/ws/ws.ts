@@ -1,6 +1,6 @@
 import { pageRelease } from "@/shared/lib/pwa";
 import { uuidv7 } from "@/shared/lib/uuid";
-import type { ClientFrame, CommandCall, RecordEvent } from "../wire";
+import type { ClientFrame, CommandCall, CommandResultMap, RecordEvent } from "../wire";
 import { PROTOCOL_VERSION } from "../wire";
 
 export class ProtocolError extends Error {
@@ -265,22 +265,12 @@ export type CommandArgs<K extends CommandName> = {
 /**
  * One command call as the generated surface spells it. A tuple keeps the tag
  * and its payload correlated, so a wrong argument object cannot pass by
- * matching another command's payload: `command<T>(...call: CommandCallTuple)`
- * checks the name and arguments together even when the response type is
- * stated explicitly.
+ * matching another command's payload, and the command's name decides its
+ * result type through `CommandResultMap`.
  */
-type CommandCallTuple =
-  | {
-      [K in UnitCommandName]: [name: K];
-    }[UnitCommandName]
-  | {
-      [K in ArgumentCommandName]: [
-        name: K,
-        args: CommandArgs<K>,
-        timeoutMs?: number,
-        commandId?: string,
-      ];
-    }[ArgumentCommandName];
+export type CommandCallTuple<K extends CommandName> = K extends UnitCommandName
+  ? [name: K]
+  : [name: K, args: CommandArgs<K>, timeoutMs?: number, commandId?: string];
 
 // A new Rust command must be classified in one of the two lists above. The
 // empty record has a required property for every missing command, so the
@@ -420,13 +410,13 @@ export class Commands {
    * outcome against that id, so a retry after an uncertain timeout answers with
    * the original result instead of running the command a second time.
    */
-  async command<T>(...call: CommandCallTuple): Promise<T>;
-  async command<T>(
+  async command<K extends CommandName>(...call: CommandCallTuple<K>): Promise<CommandResultMap[K]>;
+  async command(
     name: CommandName,
     args?: unknown,
     timeoutMs = 20_000,
     commandId?: string,
-  ): Promise<T> {
+  ): Promise<unknown> {
     if (this.outdated) throw this.outdated;
     if (this.authLost) {
       throw new ProtocolError("unauthorized", "The Space ended this session.");
@@ -438,18 +428,23 @@ export class Commands {
     }
     await this.hello;
     const id = commandId ?? uuidv7();
-    return new Promise<T>((resolve, reject) => {
+    return new Promise<unknown>((resolve, reject) => {
       const timer = window.setTimeout(() => {
         this.pending.delete(id);
         reject(new ProtocolError("timeout", "The Space did not answer in time.", false));
       }, timeoutMs);
-      this.pending.set(id, {
-        resolve: (value) => resolve(value as T),
-        reject,
-        timer,
-      });
+      this.pending.set(id, { resolve, reject, timer });
       socket.send(JSON.stringify(commandFrame(id, name, args)));
     });
+  }
+
+  /**
+   * Sends one command whose name and arguments the caller narrowed as a pair.
+   * The tuple overload cannot prove a generic pair, so an adapter that already
+   * narrowed both halves re-enters the checked surface here.
+   */
+  commandWith<K extends CommandName>(name: K, args: CommandArgs<K>): Promise<CommandResultMap[K]> {
+    return this.command(...([name, args] as unknown as CommandCallTuple<K>));
   }
 
   private sendSubscribe(tail = false): void {

@@ -89,6 +89,7 @@ pub(crate) mod member_leave;
 mod notifications;
 mod oauth_sign_in;
 pub mod plane;
+pub mod responses;
 #[cfg(test)]
 use crate::bot::commands::runs::offered_tools;
 pub(crate) use admission::{admit_write_gate, spec};
@@ -487,23 +488,35 @@ pub async fn execute(
     command_id: Id,
     command: CommandCall,
 ) -> Result<Outcome, ApiError> {
-    #[cfg(debug_assertions)]
-    {
-        // The one command entry: a task that reaches a handler outside an
-        // already-seeded socket, HTTP request, or pump enters its own root
-        // here. The handler's future is large, so it is boxed to keep the
-        // debug lock-order scope out of the test runner's stack budget.
-        command_root(Box::pin(execute_inner(
-            context, account, session, command_id, command,
-        )))
-        .await
+    // A test build checks the handler's answer against the command's declared
+    // result type, so a shape that drifted from the client's map fails the test
+    // that exercised it instead of reaching a browser.
+    #[cfg(any(test, feature = "test-support"))]
+    let command_name = responses::command_name(&command);
+    let outcome = {
+        #[cfg(debug_assertions)]
+        {
+            // The one command entry: a task that reaches a handler outside an
+            // already-seeded socket, HTTP request, or pump enters its own root
+            // here. The handler's future is large, so it is boxed to keep the
+            // debug lock-order scope out of the test runner's stack budget.
+            command_root(Box::pin(execute_inner(
+                context, account, session, command_id, command,
+            )))
+            .await
+        }
+        #[cfg(not(debug_assertions))]
+        {
+            // A release build compiles the lock-order guard out, so the command
+            // takes the direct path with no extra allocation.
+            execute_inner(context, account, session, command_id, command).await
+        }
+    };
+    #[cfg(any(test, feature = "test-support"))]
+    if let (Some(name), Ok(outcome)) = (command_name.as_deref(), &outcome) {
+        responses::validate(name, &outcome.result);
     }
-    #[cfg(not(debug_assertions))]
-    {
-        // A release build compiles the lock-order guard out, so the command
-        // takes the direct path with no extra allocation.
-        execute_inner(context, account, session, command_id, command).await
-    }
+    outcome
 }
 
 async fn execute_inner(

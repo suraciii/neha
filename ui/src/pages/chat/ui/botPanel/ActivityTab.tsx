@@ -84,7 +84,7 @@ export default function ActivityTab(props: ActivityTabProps) {
     const generation = ++recentGeneration;
     setRecentState("loading");
     try {
-      const answer = await props.commands.command<RunListResult>("run_list", {
+      const answer = await props.commands.command("run_list", {
         bot,
         limit: 20,
         ...(before === null ? {} : { before_seq: before }),

@@ -122,7 +122,7 @@ export default function ComputerPanel(props: ComputerPanelProps) {
       }
       let live = true;
       void props.commands
-        .command<ComputerCapability>("computer_capabilities")
+        .command("computer_capabilities")
         .then((answer) => {
           if (live) setCapability(answer);
         })

@@ -226,7 +226,7 @@ export default function BotPanel(props: BotPanelProps) {
     (_id) => {
       const request = ++thinkingRequest;
       void props.commands
-        .command<SpaceSettings>("space_settings")
+        .command("space_settings")
         .then((answer) => {
           if (request === thinkingRequest) {
             setDefaultThinking(answer.default_thinking ?? null);

@@ -1,4 +1,10 @@
-import type { EventKind, VaultEntry, VaultRequest, VaultUpdate } from "@/shared/api";
+import type {
+  CommandResultMap,
+  EventKind,
+  VaultEntry,
+  VaultRequest,
+  VaultUpdate,
+} from "@/shared/api";
 
 // The Vault slice of the fake Space's shared mutable state. It stays on `space`
 // so tests can set and read it directly; this module owns its initialization,
@@ -67,7 +73,10 @@ interface VaultDependencies {
 export interface VaultDomain {
   // Ungated commands stay synchronous inside FakeCommands' async method. An
   // extra async wrapper here would add a microtask the tests can observe.
-  command<T>(name: VaultCommandName, args: unknown): T | Promise<T>;
+  command(
+    name: VaultCommandName,
+    args: unknown,
+  ): CommandResultMap[VaultCommandName] | Promise<CommandResultMap[VaultCommandName]>;
   reset(): void;
   holdVaultList(): void;
   releaseVaultList(): void;
@@ -103,7 +112,7 @@ export function createVaultDomain({
     vaultListGate = null;
   }
 
-  function list<T>(asked: { chat?: string }): T {
+  function list(asked: { chat?: string }): CommandResultMap["vault_list"] {
     // A read that names a Chat answers with that Chat's requests, answered ones
     // included; one that names none answers with what still waits. No answer
     // carries a value.
@@ -114,14 +123,19 @@ export function createVaultDomain({
     return {
       entries: space.vaultEntries.map((entry) => ({ ...entry })),
       requests: requests.map((request) => ({ ...request })),
-    } as T;
+    } satisfies CommandResultMap["vault_list"];
   }
 
-  function submit<T>(asked: { request: string; value: string }): T {
+  function submit(asked: { request: string; value: string }): CommandResultMap["vault_submit"] {
     const waiting = space.vaultRequests.find((request) => request.request === asked.request);
     if (!waiting) throw refuseCommand("not_found", "no such credential request");
     if (space.expiredCommands.includes("vault_submit"))
-      return { request: waiting.request, run: waiting.run, status: "expired" } as T;
+      return {
+        request: waiting.request,
+        run: waiting.run,
+        user: space.account.id,
+        status: "expired",
+      } satisfies CommandResultMap["vault_submit"];
     // The request stays in the Chat's record with its answer, so opening the Chat
     // again still shows the saved Card.
     waiting.saved = true;
@@ -155,21 +169,35 @@ export function createVaultDomain({
       request: waiting.request,
       replaced: waiting.replace ?? null,
     });
-    return { request: waiting.request, entry: saved.entry, run: waiting.run } as T;
+    return {
+      request: waiting.request,
+      entry: saved.entry,
+      run: waiting.run,
+      user: space.account.id,
+    } satisfies CommandResultMap["vault_submit"];
   }
 
-  function decline<T>(asked: { request: string }): T {
+  function decline(asked: { request: string }): CommandResultMap["vault_decline"] {
     const waiting = space.vaultRequests.find((request) => request.request === asked.request);
     if (!waiting) throw refuseCommand("not_found", "no such credential request");
     if (space.expiredCommands.includes("vault_decline"))
-      return { request: waiting.request, run: waiting.run, status: "expired" } as T;
+      return {
+        request: waiting.request,
+        run: waiting.run,
+        user: space.account.id,
+        status: "expired",
+      } satisfies CommandResultMap["vault_submit"];
     waiting.declined = true;
     emit("neha.vault.declined", {
       request: waiting.request,
       run: waiting.run,
       user: space.account.id,
     });
-    return { request: waiting.request, run: waiting.run } as T;
+    return {
+      request: waiting.request,
+      run: waiting.run,
+      user: space.account.id,
+    } satisfies CommandResultMap["vault_decline"];
   }
 
   return {
@@ -196,15 +224,18 @@ export function createVaultDomain({
       });
     },
     releaseVault,
-    command<T>(name: VaultCommandName, args: unknown): T | Promise<T> {
+    command(
+      name: VaultCommandName,
+      args: unknown,
+    ): CommandResultMap[VaultCommandName] | Promise<CommandResultMap[VaultCommandName]> {
       switch (name) {
         case "vault_list": {
           const asked = args as { chat?: string };
           // A Chat's Cards can be held open, so a test can see the Chat before
           // its Cards answer.
           if (asked.chat !== undefined && vaultListGate)
-            return vaultListGate.then(() => list<T>(asked));
-          return list<T>(asked);
+            return vaultListGate.then(() => list(asked));
+          return list(asked);
         }
         case "vault_remove": {
           const asked = args as { entry: string };
@@ -213,7 +244,10 @@ export function createVaultDomain({
           // The Space writes the removal to the record, so the page hears about
           // its own answer the way it hears about another client's.
           emit("neha.vault.removed", { entry: asked.entry });
-          return { entry: asked.entry } as T;
+          return {
+            entry: asked.entry,
+            user: space.account.id,
+          } satisfies CommandResultMap["vault_remove"];
         }
         case "vault_update": {
           const asked = args as VaultUpdate;
@@ -239,7 +273,10 @@ export function createVaultDomain({
             bots: entry.bots,
             value_replaced: false,
           });
-          return { entry: entry.entry, user: space.account.id } as T;
+          return {
+            entry: entry.entry,
+            user: space.account.id,
+          } satisfies CommandResultMap["vault_update"];
         }
         case "vault_replace": {
           const asked = args as { entry: string; value: string };
@@ -259,19 +296,22 @@ export function createVaultDomain({
             bots: entry.bots,
             value_replaced: true,
           });
-          return { entry: entry.entry, user: space.account.id } as T;
+          return {
+            entry: entry.entry,
+            user: space.account.id,
+          } satisfies CommandResultMap["vault_replace"];
         }
         case "vault_submit": {
           const asked = args as { request: string; value: string };
           space.vaultSubmits.push(asked);
-          if (vaultGate) return vaultGate.then(() => submit<T>(asked));
-          return submit<T>(asked);
+          if (vaultGate) return vaultGate.then(() => submit(asked));
+          return submit(asked);
         }
         case "vault_decline": {
           const asked = args as { request: string };
           space.vaultDeclines.push(asked.request);
-          if (vaultGate) return vaultGate.then(() => decline<T>(asked));
-          return decline<T>(asked);
+          if (vaultGate) return vaultGate.then(() => decline(asked));
+          return decline(asked);
         }
         default: {
           const unsupported: never = name;

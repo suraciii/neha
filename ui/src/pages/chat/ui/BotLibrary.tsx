@@ -88,7 +88,7 @@ export default function BotLibrary(props: BotLibraryProps) {
     if (first) setStatus("loading");
     setError(null);
     try {
-      const next = await commands.command<PageLibraryView>("page_library", { bot });
+      const next = await commands.command("page_library", { bot });
       if (gen !== generation || next.bot !== bot) return;
       setAnswer(next);
       setStatus("ready");

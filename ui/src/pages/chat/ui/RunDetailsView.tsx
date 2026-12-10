@@ -415,7 +415,7 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
     resetForRun();
     setLoading(true);
     try {
-      const next = await props.commands.command<RunTraceResult>("run_trace", {
+      const next = await props.commands.command("run_trace", {
         run,
         direction: "backward",
         limit: PAGE_SIZE,
@@ -452,7 +452,7 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
     setReasoningLoading((current) => ({ ...current, [step.step]: true }));
     setReasoningErrors((current) => ({ ...current, [step.step]: false }));
     try {
-      const result = await props.commands.command<RunItemDetailResult>("run_item_detail", {
+      const result = await props.commands.command("run_item_detail", {
         run,
         target: { kind: "step", step: step.step },
       });
@@ -486,7 +486,7 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
     setActionLoading((current) => ({ ...current, [action.action]: true }));
     setActionErrors((current) => ({ ...current, [action.action]: false }));
     try {
-      const result = await props.commands.command<RunItemDetailResult>("run_item_detail", {
+      const result = await props.commands.command("run_item_detail", {
         run,
         target: { kind: "action", action: action.action },
       });
@@ -600,7 +600,7 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
     setPaging(earlier ? "earlier" : "later");
     setPageError(false);
     try {
-      const next = await props.commands.command<RunTraceResult>("run_trace", {
+      const next = await props.commands.command("run_trace", {
         run: props.run,
         step_cursor: stepCursor,
         ...(actionCursor === undefined ? {} : { action_cursor: actionCursor }),

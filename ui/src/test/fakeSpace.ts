@@ -4,15 +4,23 @@
 import { vi } from "vitest";
 import type {
   Account,
+  ActionStatus,
   Approval,
   ApprovalMode,
   BoardView,
   Bot,
   BotAccess,
+  BotListEntry,
+  BotView,
   Card,
   Chat,
+  ChatListEntry,
   ChatStatus,
+  CommandArgs,
   CommandCall,
+  CommandCallTuple,
+  CommandName,
+  CommandResultMap,
   Computer,
   EventKind,
   FileSummary,
@@ -23,6 +31,8 @@ import type {
   IndexEntryView,
   InFlightMode,
   InstalledPackage,
+  McpAppCallResult,
+  McpAppResourceResult,
   McpServer,
   McpTool,
   MemoryEntry,
@@ -30,6 +40,8 @@ import type {
   MemoryList,
   MemoryScope,
   Message,
+  Model,
+  ModelView,
   NotificationList,
   NotificationScope,
   PackageBrowseView,
@@ -41,6 +53,8 @@ import type {
   PageSummary,
   PageView,
   PlanEntry,
+  Provider,
+  ProviderView,
   QuestionDecision,
   QuestionView,
   RecordEvent,
@@ -49,6 +63,7 @@ import type {
   RunItemDetailResult,
   RunListItem,
   RunListResult,
+  RunStatus,
   RunTraceResult,
   RunView,
   RunWait,
@@ -65,6 +80,7 @@ import type {
   ThinkingLevel,
   ThreadSummary,
   Usage,
+  UsagePeriod,
   User,
 } from "@/shared/api";
 import { compareBotIds } from "@/shared/lib/domain/botOrder";
@@ -906,15 +922,28 @@ function primaryBotId(): string | null {
 // One Bot as the caller sees it: a Bot the caller does not own keeps its name,
 // access, Model, and Computer kind, but not the owner's machine configuration.
 // `viewer_chat` is the caller's own Chat with it, or null.
-function viewerBot(known: Bot): Bot {
+function botView(known: Bot): BotListEntry {
+  return {
+    ...known,
+    response_mode: known.response_mode ?? "mentions",
+    usage: {
+      cache_savings_micro_usd: 0,
+      last_7_days_cost_micro_usd: 0,
+      last_30_days_cost_micro_usd: 0,
+      total_cost_micro_usd: 0,
+      ...known.usage,
+    },
+  };
+}
+
+function viewerBot(known: Bot): BotListEntry {
   const own = space.chats.find(
     (entry) => entry.bot === known.id && entry.owner === space.account.id,
   );
   return {
-    ...known,
+    ...botView(known),
     viewer_chat: known.owner === space.account.id ? known.chat : (own?.id ?? null),
     primary: known.owner === space.account.id && known.id === primaryBotId(),
-    ...(known.owner === space.account.id ? {} : { grants: [], full_access: false }),
   };
 }
 
@@ -974,7 +1003,7 @@ function ensureInitialBot() {
 }
 
 // One Chat as the Space projects it: its own state, and the Run it follows.
-function project(known: Chat): Chat {
+function project(known: Chat): ChatListEntry {
   const status = space.statuses[known.id];
   const active = space.activeRuns[known.id];
   const plan = active == null ? undefined : space.runs[active]?.plan;
@@ -997,6 +1026,14 @@ function project(known: Chat): Chat {
           },
         }),
   };
+}
+
+function providerEntry(known: Provider): ProviderView {
+  return { ...known, scope: known.scope ?? "space", enabled: known.enabled ?? true };
+}
+
+function modelEntry(known: Model): ModelView {
+  return { ...known, scope: known.scope ?? "space" };
 }
 
 // Keeps the Thread list answer in step with a Message the fake Space accepted.
@@ -1424,7 +1461,7 @@ export const space = {
   subagentRows: [] as Array<{
     subagent: string;
     title: string;
-    status: string;
+    status: RunStatus;
     runs: number;
     can_stop?: boolean;
   }>,
@@ -1508,8 +1545,8 @@ export const space = {
   // What `mcp_app_call` and `mcp_app_resource` answer, and the calls the client
   // relayed. An app never sends a credential: the Space reads it from the
   // reader's own Vault, so these arguments are all the client said.
-  mcpAppCallReply: null as unknown,
-  mcpAppResourceReply: null as unknown,
+  mcpAppCallReply: null as McpAppCallResult | null,
+  mcpAppResourceReply: null as McpAppResourceResult | null,
   mcpAppCalls: [] as {
     message: string;
     tool: string;
@@ -2486,6 +2523,14 @@ export class FakeCommands {
     return space.standingWorkSupported;
   }
 
+  /**
+   * Sends one command whose name and arguments the caller narrowed as a pair.
+   * The fake answers through the same switch every tuple call uses.
+   */
+  commandWith<K extends CommandName>(name: K, args: CommandArgs<K>): Promise<CommandResultMap[K]> {
+    return this.command(...([name, args] as unknown as CommandCallTuple<K>));
+  }
+
   async subscribe(handlers: SubscriptionHandlers): Promise<void> {
     space.handlers = handlers;
     if (space.outdatedRelease !== null) this.onOutdated?.(space.outdatedRelease);
@@ -2502,7 +2547,11 @@ export class FakeCommands {
     this.onConnectionChange?.(false);
   }
 
-  async command<T>(name: CommandCall["name"], args?: unknown, timeoutMs?: number): Promise<T> {
+  async command<K extends CommandName>(...call: CommandCallTuple<K>): Promise<CommandResultMap[K]>;
+  async command(
+    ...call: [name: CommandName, args?: unknown, timeoutMs?: number, commandId?: string]
+  ): Promise<unknown> {
+    const [name, args, timeoutMs] = call;
     // A refused protocol fails every read the way the real connection does.
     if (space.outdatedRelease !== null) {
       throw refuseCommand("unsupported_version", "this page needs another build");
@@ -2522,24 +2571,30 @@ export class FakeCommands {
     switch (name) {
       case "preference_list":
         return {
-          user: account.id,
           in_flight_mode: space.inFlightMode,
           approval_mode: space.approvalMode,
-        } as T;
+          auto_review_available: false,
+        } satisfies CommandResultMap["preference_list"];
       case "preference_set": {
         const mode = (args as { in_flight_mode: InFlightMode }).in_flight_mode;
         space.inFlightMode = mode;
-        return { user: account.id, in_flight_mode: mode } as T;
+        return {
+          user: account.id,
+          in_flight_mode: mode,
+        } satisfies CommandResultMap["preference_set"];
       }
       case "preference_approval_mode_set": {
         const mode = (args as { approval_mode: ApprovalMode }).approval_mode;
         space.approvalMode = mode;
-        return { user: account.id, approval_mode: mode } as T;
+        return {
+          user: account.id,
+          approval_mode: mode,
+        } satisfies CommandResultMap["preference_approval_mode_set"];
       }
       case "provider_list":
-        return space.providers.map((known) => ({ ...known })) as T;
+        return space.providers.map(providerEntry) satisfies CommandResultMap["provider_list"];
       case "model_list":
-        return space.models.map((known) => ({ ...known })) as T;
+        return space.models.map(modelEntry) satisfies CommandResultMap["model_list"];
       case "bot_list": // Each Chat's Bot answers, like the Space lists them, and a Bot the test
         // listed without a Chat comes after them. Only the Bots the caller may
         // use are listed, and each carries `viewer_chat`: the caller's own Chat
@@ -2550,12 +2605,12 @@ export class FakeCommands {
             .filter(canUseBot)
             .map(viewerBot);
           if (listGate) await listGate;
-          return snapshot as T;
+          return snapshot satisfies CommandResultMap["bot_list"];
         }
       case "chat_list":
         // Like the Space's JSON, each answer carries its own copies, with what
         // the Space projects the Chat to be doing and the Run it follows.
-        return space.chats.map((known) => project(known)) as T;
+        return space.chats.map((known) => project(known)) satisfies CommandResultMap["chat_list"];
       case "group_list":
       case "group_show":
       case "group_grant_set":
@@ -2563,14 +2618,14 @@ export class FakeCommands {
       case "group_grant_revoke":
       case "group_board_set":
       case "group_threads_list":
-        return groupCommand<T>(space, account, emit, refuseCommand, groupRole, name, args);
+        return groupCommand(space, account, emit, refuseCommand, groupRole, name, args);
       case "notification_list":
         return {
           mutes: space.storedNotificationMutes.map((mute) => ({
             scope: { ...mute.scope },
             muted: mute.muted,
           })),
-        } as T;
+        } satisfies CommandResultMap["notification_list"];
       case "notification_mute": {
         const asked = args as { scope: NotificationScope; muted: boolean };
         space.notificationMutes.push(asked);
@@ -2580,23 +2635,23 @@ export class FakeCommands {
         if (stored) stored.muted = asked.muted;
         else space.storedNotificationMutes.push({ ...asked, scope: { ...asked.scope } });
         emit("neha.notification.muted", { user: account.id, ...asked });
-        return asked as T;
+        return asked satisfies CommandResultMap["notification_mute"];
       }
       case "presence_report": {
         const asked = args as { active: boolean; conversation: string | null };
         space.presenceReports.push(asked);
-        return {} as T;
+        return {} satisfies CommandResultMap["presence_report"];
       }
       case "standing_work_list":
-        return standingWorkList<T>(space, args);
+        return standingWorkList(space, args);
       case "standing_work_history":
-        return standingWorkHistory<T>(space, args);
+        return standingWorkHistory(space, args);
       case "standing_work_update":
-        return standingWorkUpdate<T>(space, account.id, emit, refuseCommand, args);
+        return standingWorkUpdate(space, account.id, emit, refuseCommand, args);
       case "standing_work_remove":
-        return standingWorkRemove<T>(space, account.id, emit, args);
+        return standingWorkRemove(space, account.id, emit, args);
       case "standing_work_run":
-        return standingWorkRun<T>(space, emit, args);
+        return standingWorkRun(space, account.id, emit, args);
       case "board_create":
       case "board_update":
       case "board_delete":
@@ -2609,7 +2664,7 @@ export class FakeCommands {
       case "task_show":
       case "task_cancel":
       case "task_reopen":
-        return boardTaskCommand<T>(
+        return boardTaskCommand(
           space,
           account,
           emit,
@@ -2664,7 +2719,12 @@ export class FakeCommands {
             added_by: account.id,
           });
         }
-        return { group: id, created: true } as T;
+        return {
+          group: id,
+          created: true,
+          user: account.id,
+          public: false,
+        } satisfies CommandResultMap["group_create"];
       }
       case "group_member_add":
       case "group_member_remove": {
@@ -2700,7 +2760,10 @@ export class FakeCommands {
             removed_by: account.id,
           });
         }
-        return { group: known.id } as T;
+        return {
+          group: known.id,
+          user: account.id,
+        } satisfies CommandResultMap["group_member_remove"];
       }
       case "group_leave": {
         const asked = args as { group: string };
@@ -2715,7 +2778,7 @@ export class FakeCommands {
           member: { kind: "user", id: account.id },
           removed_by: account.id,
         });
-        return { group: known.id, user: account.id } as T;
+        return { group: known.id, user: account.id } satisfies CommandResultMap["group_leave"];
       }
       case "group_delete": {
         const asked = args as { group: string };
@@ -2734,7 +2797,11 @@ export class FakeCommands {
             member.member.kind === "user" ? [member.member.id] : [],
           ),
         });
-        return { group: known.id, deleted: true, user: account.id } as T;
+        return {
+          group: known.id,
+          deleted: true,
+          user: account.id,
+        } satisfies CommandResultMap["group_delete"];
       }
       case "conversation_read": {
         const asked = args as { conversation: string; thread?: string };
@@ -2746,13 +2813,15 @@ export class FakeCommands {
               message.id === asked.thread),
         );
         if (asked.thread && space.threadReadDelay) await space.threadReadDelay();
-        return JSON.parse(JSON.stringify(snapshot)) as T;
+        return JSON.parse(JSON.stringify(snapshot)) satisfies CommandResultMap["conversation_read"];
       }
       case "search": {
         const asked = args as { query: string };
         space.searches.push(asked as unknown as Record<string, unknown>);
         if (space.searchDelay) await space.searchDelay();
-        return (space.searchAnswers[asked.query] ?? { groups: [] }) as T;
+        return (space.searchAnswers[asked.query] ?? {
+          groups: [],
+        }) satisfies CommandResultMap["search"];
       }
       case "chat_read": {
         const asked = args as { chat: string };
@@ -2764,10 +2833,10 @@ export class FakeCommands {
         const snapshot =
           asked.chat === space.chat.id ? [...space.messages] : [...space.otherMessages];
         await space.chatDelay?.(asked.chat);
-        return JSON.parse(JSON.stringify(snapshot)) as T;
+        return JSON.parse(JSON.stringify(snapshot)) satisfies CommandResultMap["chat_read"];
       }
       case "file_list":
-        return [...space.files] as T;
+        return [...space.files] satisfies CommandResultMap["file_list"];
       case "page_show": {
         const asked = args as { page: string };
         space.pageShows.push(asked.page);
@@ -2777,7 +2846,7 @@ export class FakeCommands {
         if (!known || space.pagePrivate[asked.page] === true) {
           throw refuseCommand("not_found", "no such Page");
         }
-        return copyPage(known) as T;
+        return copyPage(known) satisfies CommandResultMap["page_show"];
       }
       case "page_library": {
         const asked = args as { bot: string };
@@ -2801,7 +2870,7 @@ export class FakeCommands {
           (file) => file.author.kind === "bot" && file.author.id === asked.bot,
         );
         const answer: PageLibraryView = { bot: asked.bot, pages, files };
-        return answer as T;
+        return answer satisfies CommandResultMap["page_library"];
       }
       case "page_rename": {
         const asked = args as { page: string; title: string };
@@ -2818,7 +2887,7 @@ export class FakeCommands {
         emit("neha.page.renamed", { page: known.id, title });
         const next = space.pages.find((page) => page.id === known.id);
         if (!next) throw refuseCommand("not_found", "no such Page");
-        return copyPage(next) as T;
+        return { ...copyPage(next), user: account.id } satisfies CommandResultMap["page_rename"];
       }
       case "page_sharing": {
         const asked = args as { page: string; access: PageAccess };
@@ -2843,7 +2912,7 @@ export class FakeCommands {
         });
         const next = space.pages.find((page) => page.id === known.id);
         if (!next) throw refuseCommand("not_found", "no such Page");
-        return copyPage(next) as T;
+        return { ...copyPage(next), user: account.id } satisfies CommandResultMap["page_sharing"];
       }
       case "page_delete": {
         const asked = args as { page: string };
@@ -2854,7 +2923,7 @@ export class FakeCommands {
         }
         space.pages = space.pages.filter((page) => page.id !== known.id);
         emit("neha.page.deleted", { page: known.id, access: known.access });
-        return { page: known.id } as T;
+        return { page: known.id, user: account.id } satisfies CommandResultMap["page_delete"];
       }
       case "approval_list": {
         // Like the Space's JSON, each answer carries its own copies, and names
@@ -2874,7 +2943,7 @@ export class FakeCommands {
                 : approval.chat === asked.chat,
           )
           .map((approval) => ({ ...approval }));
-        return [...chatCards, ...groupCards] as T;
+        return [...chatCards, ...groupCards] satisfies CommandResultMap["approval_list"];
       }
       case "question_list": {
         const asked = args as { conversation: string };
@@ -2883,10 +2952,12 @@ export class FakeCommands {
           JSON.stringify(
             space.questions.filter((question) => question.chat === asked.conversation),
           ),
-        ) as T;
+        ) satisfies CommandResultMap["question_list"];
       }
       case "computer_list":
-        return space.computers.map((known) => ({ ...known })) as T;
+        return space.computers.map((known) => ({
+          ...known,
+        })) satisfies CommandResultMap["computer_list"];
       case "computer_capabilities": {
         const used = space.computers.filter(
           (known) => known.owner === space.account.id && known.kind === "hosted" && !known.space,
@@ -2894,7 +2965,11 @@ export class FakeCommands {
         const space_used = space.computers.filter(
           (known) => known.kind === "hosted" && !known.space,
         ).length;
-        return { ...space.computersCapability, used, space_used } as T;
+        return {
+          ...space.computersCapability,
+          used,
+          space_used,
+        } satisfies CommandResultMap["computer_capabilities"];
       }
       case "computer_admin_inventory": {
         if (!space.account.is_admin) {
@@ -2909,7 +2984,7 @@ export class FakeCommands {
               bots: known.bots.map((bot) => ({ ...bot })),
             }))
           : [];
-        return { computers } as T;
+        return { computers } satisfies CommandResultMap["computer_admin_inventory"];
       }
       case "computer_admin_stop": {
         if (!space.account.is_admin) {
@@ -2932,8 +3007,8 @@ export class FakeCommands {
         known.asleep = true;
         space.adminStops.push(asked.computer);
         return {
-          computer: { ...known, bots: known.bots.map((bot) => ({ ...bot })) },
-        } as T;
+          computer: { ...(space.computers.find((entry) => entry.id === known.id) ?? computer) },
+        } satisfies CommandResultMap["computer_admin_stop"];
       }
       case "computer_wake": {
         const asked = args as { computer: string };
@@ -2952,7 +3027,7 @@ export class FakeCommands {
           admin.starting = true;
           admin.online = false;
         }
-        return { computer: { ...known } } as T;
+        return { computer: { ...known } } satisfies CommandResultMap["computer_wake"];
       }
       case "computer_stop": {
         const asked = args as { computer: string };
@@ -2971,7 +3046,7 @@ export class FakeCommands {
           admin.starting = false;
           admin.online = false;
         }
-        return { computer: { ...known } } as T;
+        return { computer: { ...known } } satisfies CommandResultMap["computer_stop"];
       }
       case "computer_delete": {
         const asked = args as { computer: string };
@@ -2980,7 +3055,10 @@ export class FakeCommands {
         space.computerDeletes.push(asked.computer);
         space.computers = space.computers.filter((entry) => entry.id !== asked.computer);
         space.adminComputers = space.adminComputers.filter((entry) => entry.id !== asked.computer);
-        return { computer: asked.computer } as T;
+        return {
+          computer: asked.computer,
+          owner: known.owner,
+        } satisfies CommandResultMap["computer_delete"];
       }
       case "computer_create": {
         // A Space names the Hosted Computer it now holds and writes it to the
@@ -3034,7 +3112,7 @@ export class FakeCommands {
           sharing: created.sharing,
           space: created.space,
         });
-        return { ...created } as T;
+        return { ...created } satisfies CommandResultMap["computer_create"];
       }
       case "computer_update": {
         const asked = args as { computer: string; sharing: Computer["sharing"] };
@@ -3043,7 +3121,7 @@ export class FakeCommands {
         space.computerUpdates.push(asked);
         known.sharing = asked.sharing;
         emit("neha.computer.updated", { computer: known.id, sharing: known.sharing });
-        return { ...known } as T;
+        return { ...known } satisfies CommandResultMap["computer_update"];
       }
       case "computer_rename": {
         const asked = args as { computer: string; name: string };
@@ -3054,7 +3132,7 @@ export class FakeCommands {
         const admin = space.adminComputers.find((entry) => entry.id === known.id);
         if (admin) admin.name = asked.name;
         emit("neha.computer.renamed", { computer: known.id, name: known.name });
-        return { ...known } as T;
+        return { ...known } satisfies CommandResultMap["computer_rename"];
       }
       case "bot_show": {
         const asked = args as { bot: string };
@@ -3077,7 +3155,7 @@ export class FakeCommands {
             },
             // The caller's Chat, or null for an allowed User who has none yet.
             chat: own ? project(own) : null,
-          } as T;
+          } satisfies CommandResultMap["bot_show"];
         };
         if (botShowGate) {
           if (botShowSnapshot) {
@@ -3110,7 +3188,7 @@ export class FakeCommands {
         space.sharings.push({ bot: known.id, access });
         known.access = access;
         emit("neha.bot.access.changed", { bot: known.id, access });
-        return viewerBot(known) as T;
+        return { ...viewerBot(known), user: account.id } satisfies CommandResultMap["bot_sharing"];
       }
       case "chat_open": {
         // The caller's own Chat with the Bot: answered as it already is, or
@@ -3125,7 +3203,11 @@ export class FakeCommands {
           (entry) => entry.bot === known.id && entry.owner === space.account.id,
         );
         if (held) {
-          return { chat: project(held), user: space.account.id, created: false } as T;
+          return {
+            chat: project(held),
+            user: space.account.id,
+            created: false,
+          } satisfies CommandResultMap["chat_open"];
         }
         const opened: Chat = {
           id: known.owner === space.account.id ? known.chat : `h-${known.id}-${space.account.id}`,
@@ -3141,7 +3223,11 @@ export class FakeCommands {
           owner: space.account.id,
           bot: known.id,
         });
-        return { chat: project(opened), user: space.account.id, created: true } as T;
+        return {
+          chat: project(opened),
+          user: space.account.id,
+          created: true,
+        } satisfies CommandResultMap["chat_open"];
       }
       case "bot_create": {
         // A Bot answers with itself, its Computer, and its Chat, and the Space
@@ -3210,13 +3296,17 @@ export class FakeCommands {
         });
         emit("neha.chat.created", { chat: chatId, owner: "u1", bot: id });
         return {
-          bot: { ...created },
+          bot: {
+            ...botView(created),
+            picture: created.picture ?? { shape: "sparkle", colour: "green", value: 1 },
+          },
           computer: { ...target },
           // The answer names the Chat by identity, the way the Space does: it
           // had not projected the Chat when it wrote the answer, so the Bot's
           // own answer is what projects it.
           chat: { id: chatId, owner: "u1", bot: id },
-        } as T;
+          user: account.id,
+        } satisfies CommandResultMap["bot_create"];
       }
       case "bot_update": {
         // A Space answers with the Bot it now holds, and writes the change to
@@ -3288,7 +3378,7 @@ export class FakeCommands {
         if (Object.keys(changed).length > 0) {
           emit("neha.bot.updated", { bot: known.id, ...changed });
         }
-        return { ...known, user: "u1" } as T;
+        return { ...botView(known), user: "u1" } satisfies CommandResultMap["bot_update"];
       }
       case "bot_delete": {
         const asked = args as { bot: string };
@@ -3322,7 +3412,11 @@ export class FakeCommands {
           deleted_by: account.id,
           groups: groups.map((group) => group.id),
         });
-        return { bot: asked.bot, deleted: true, user: account.id } as T;
+        return {
+          bot: asked.bot,
+          deleted: true,
+          user: account.id,
+        } satisfies CommandResultMap["bot_delete"];
       }
       case "bot_move": {
         const asked = args as { bot: string; computer: string };
@@ -3333,17 +3427,28 @@ export class FakeCommands {
         const from = known.computer;
         known.computer = target.id;
         emit("neha.bot.moved", { bot: known.id, from, to: target.id });
-        return { bot: { ...known }, from: { ...computerFor(from) }, to: { ...target } } as T;
+        return {
+          bot: botView(known),
+          from: { ...computerFor(from) },
+          to: { ...target },
+        } satisfies CommandResultMap["bot_move"];
       }
       case "computer_reset": {
         const asked = args as { computer: string };
         space.resets.push(asked.computer);
-        return { computer: asked.computer } as T;
+        return {
+          computer: asked.computer,
+          bots: [],
+          kind: "hosted",
+          user: account.id,
+        } satisfies CommandResultMap["computer_reset"];
       }
       case "computer_revoke": {
         const asked = args as { computer: string };
         space.revoked.push(asked.computer);
-        return { id: asked.computer, kind: "local", online: false } as T;
+        return {
+          ...(space.computers.find((entry) => entry.id === asked.computer) ?? computer),
+        } satisfies CommandResultMap["computer_revoke"];
       }
       case "rule_list": {
         const asked = args as { bot?: string };
@@ -3367,7 +3472,7 @@ export class FakeCommands {
                     space.servers.find((server) => server.server === known.server)?.name ?? null,
                 }
               : {}),
-          })) as T;
+          })) satisfies CommandResultMap["rule_list"];
       }
       case "rule_add": {
         const asked = args as Record<string, unknown> & {
@@ -3390,14 +3495,27 @@ export class FakeCommands {
         };
         space.rules = [...space.rules, rule];
         emit("neha.rule.added", { rule: rule.rule, bot: rule.bot });
-        return rule as T;
+        return {
+          rule: rule.rule,
+          bot: rule.bot,
+          user: rule.user ?? account.id,
+          effect: rule.effect,
+          tool: rule.tool ?? null,
+          command_prefix: rule.command_prefix ?? null,
+          path_prefix: rule.path_prefix ?? null,
+          skill: rule.skill ?? null,
+          skill_name: rule.skill_name ?? null,
+          script: rule.script ?? null,
+          server: rule.server ?? null,
+          server_name: rule.server_name ?? null,
+        } satisfies CommandResultMap["rule_add"];
       }
       case "rule_remove": {
         const asked = args as { rule: string };
         space.ruleRemoves.push(asked.rule);
         space.rules = space.rules.filter((known) => known.rule !== asked.rule);
         emit("neha.rule.removed", { rule: asked.rule });
-        return { rule: asked.rule } as T;
+        return { rule: asked.rule, user: account.id } satisfies CommandResultMap["rule_remove"];
       }
       case "memory_list": {
         const asked = args as { bot: string };
@@ -3417,7 +3535,7 @@ export class FakeCommands {
           space.memoryHolds.push({ release });
           await gate;
         }
-        return answer as T;
+        return answer satisfies CommandResultMap["memory_list"];
       }
       case "memory_save": {
         const asked = args as {
@@ -3454,7 +3572,17 @@ export class FakeCommands {
         // The Space writes the entry to the record, so the page hears about its
         // own answer the way it hears about another client's.
         emit("neha.memory.added", { memory, bot: asked.bot });
-        return { memory, user: account.id } as T;
+        const remaining: Record<MemoryKind, number> = { ...space.memoryLimits };
+        for (const known of space.memories[asked.bot] ?? []) remaining[known.kind] -= known.size;
+        return {
+          memory,
+          kind: asked.kind,
+          scope: asked.scope,
+          scope_id: asked.scope_id ?? null,
+          replaced: [...replaced],
+          remaining,
+          user: account.id,
+        } satisfies CommandResultMap["memory_save"];
       }
       case "memory_remove": {
         const asked = args as { bot: string; memory: string };
@@ -3469,7 +3597,7 @@ export class FakeCommands {
         // The Space writes the removal to the record, so the page hears about
         // its own answer the way it hears about another client's.
         emit("neha.memory.removed", { memory: asked.memory });
-        return { memory: asked.memory, user: "u1" } as T;
+        return { memory: asked.memory, user: "u1" } satisfies CommandResultMap["memory_remove"];
       }
       case "vault_list":
       case "vault_remove":
@@ -3477,7 +3605,7 @@ export class FakeCommands {
       case "vault_replace":
       case "vault_submit":
       case "vault_decline":
-        return vault.command<T>(name, args);
+        return vault.command(name, args);
       case "catalog_list":
       case "catalog_status":
       case "catalog_refresh":
@@ -3494,7 +3622,7 @@ export class FakeCommands {
       case "model_thinking_set":
       case "model_set":
       case "model_reset":
-        return providerCommand<T>(space, emit, ensureInitialBot, name, args);
+        return providerCommand(space, emit, ensureInitialBot, name, args);
       case "message_send": {
         if (sendGate) await sendGate;
         try {
@@ -3582,7 +3710,7 @@ export class FakeCommands {
               message: message.id,
               sender: account.id,
               targets: runs.map((queued) => ({ kind: "queued", ...queued })),
-            } as T;
+            } satisfies CommandResultMap["message_send"];
           }
           const chatBot = space.chat.id === sent.chat ? space.bot.id : space.otherBot.id;
           // Steer mode joins the Chat's working Run: no new Run and no place.
@@ -3628,9 +3756,16 @@ export class FakeCommands {
             message: message.id,
             sender: account.id,
             targets: steered
-              ? [{ kind: "steered", bot: chatBot, run: workingRun }]
-              : [{ kind: "queued", bot: chatBot, run, position }],
-          } as T;
+              ? [{ kind: "steered" as const, bot: chatBot, run: workingRun ?? "" }]
+              : [
+                  {
+                    kind: "queued" as const,
+                    bot: chatBot,
+                    run: run ?? "",
+                    position: position ?? 0,
+                  },
+                ],
+          } satisfies CommandResultMap["message_send"];
         } finally {
           space.sendsDone += 1;
         }
@@ -3645,8 +3780,9 @@ export class FakeCommands {
             return {
               approval: decided.approval,
               run: waiting?.run ?? "r0",
+              user: account.id,
               status: "expired",
-            } as T;
+            } satisfies CommandResultMap["approval_decide"];
           if (waiting) space.approvals = space.approvals.filter((known) => known !== waiting);
           const groupCard = space.groupApprovals.find(
             (known) => known.approval === decided.approval,
@@ -3669,8 +3805,9 @@ export class FakeCommands {
           return {
             approval: decided.approval,
             run: waiting?.run ?? (groupCard && "run" in groupCard ? groupCard.run : "r0"),
+            user: account.id,
             status: decided.allow ? "allowed" : "denied",
-          } as T;
+          } satisfies CommandResultMap["approval_decide"];
         } finally {
           space.decidesDone += 1;
         }
@@ -3683,8 +3820,9 @@ export class FakeCommands {
           return {
             question: asked.question,
             run: question?.run ?? "r0",
+            user: account.id,
             status: "expired",
-          } as T;
+          } satisfies CommandResultMap["question_decide"];
         space.questions = space.questions.map((known) =>
           known.question === asked.question ? { ...known, decision: asked.decision } : known,
         );
@@ -3694,14 +3832,18 @@ export class FakeCommands {
           user: account.id,
           decision: asked.decision,
         });
-        return { question: asked.question, run: question?.run ?? "r0" } as T;
+        return {
+          question: asked.question,
+          run: question?.run ?? "r0",
+          user: account.id,
+        } satisfies CommandResultMap["question_decide"];
       }
       case "run_stop": {
         const stopped = args as { run: string };
         space.stoppedRuns.push(stopped.run);
         const known = space.runs[stopped.run] ?? { status: "succeeded" };
         if (known.status === "cancelled") {
-          return { run: stopped.run, status: "cancelled" } as T;
+          return { run: stopped.run, status: "cancelled" } satisfies CommandResultMap["run_stop"];
         }
         if (known.status === "succeeded" || known.status === "failed") {
           throw new Error("the run already finished; there is nothing to stop");
@@ -3746,7 +3888,7 @@ export class FakeCommands {
             // before the next, as it does for separate frames.
             await Promise.resolve();
           }
-        return { run: stopped.run, status: "cancelled" } as T;
+        return { run: stopped.run, status: "cancelled" } satisfies CommandResultMap["run_stop"];
       }
       case "takeover_decide": {
         const decided = args as { run: string; request: string; take_control: boolean };
@@ -3755,7 +3897,12 @@ export class FakeCommands {
         if (hold) await hold();
         const override = space.takeoverReply;
         if (override) {
-          return { run: decided.run, user: "u1", ...override } as T;
+          return {
+            run: decided.run,
+            user: "u1",
+            ...override,
+            run_status: override.run_status as RunStatus | undefined,
+          } satisfies CommandResultMap["takeover_decide"];
         }
         const current = space.waiting[decided.run];
         if (decided.take_control) {
@@ -3772,9 +3919,9 @@ export class FakeCommands {
             run: decided.run,
             user: "u1",
             status: "taking_control",
-            run_status: "waiting",
+            run_status: "waiting" as const,
             waiting,
-          } as T;
+          } satisfies CommandResultMap["takeover_decide"];
         }
         // Not now (or a withdrawal) ends the request and the Run continues.
         delete space.waiting[decided.run];
@@ -3782,9 +3929,9 @@ export class FakeCommands {
           run: decided.run,
           user: "u1",
           status: "declined",
-          run_status: "running",
+          run_status: "running" as const,
           waiting: null,
-        } as T;
+        } satisfies CommandResultMap["takeover_decide"];
       }
       case "run_show": {
         const requested = (args as { run: string }).run;
@@ -3806,17 +3953,30 @@ export class FakeCommands {
           status: known.status,
           quiet: known.quiet ?? false,
           seq: "4",
+          origin: "user",
+          delivered: false,
+          vault_request: null,
+          question: null,
+          cwd: null,
+          once_grant: null,
           position: known.position,
           approval: known.status === "waiting" ? (known.approval ?? null) : null,
           reply: null,
           error: known.error ?? null,
           usage: known.usage ?? null,
-          usage_seq: usageSeq,
-          steps: known.steps ?? [],
-          actions: known.actions ?? [],
+          usage_seq: usageSeq ?? "0",
+          steps: (known.steps ?? []).map((step) => ({ ...step, usage: step.usage ?? null })),
+          actions: (known.actions ?? []).map((action) => ({
+            ...action,
+            status: action.status as ActionStatus,
+            arguments: {},
+            truncated: false,
+            omitted_bytes: 0,
+            output: null,
+          })),
           plan: known.plan ?? [],
           waiting: space.waiting[requested] ?? null,
-        } as T;
+        } satisfies CommandResultMap["run_show"];
       }
       case "run_list": {
         const asked = args as {
@@ -3827,7 +3987,8 @@ export class FakeCommands {
           limit?: number;
         };
         const cursor = asked.before_seq ?? "";
-        if (space.runListPages[cursor]) return space.runListPages[cursor] as T;
+        if (space.runListPages[cursor])
+          return space.runListPages[cursor] satisfies CommandResultMap["run_list"];
         const runs = space.runList
           .filter((entry) => asked.bot === undefined || entry.bot === asked.bot)
           .filter((entry) => asked.chat === undefined || entry.chat === asked.chat)
@@ -3838,25 +3999,25 @@ export class FakeCommands {
           ...(cursor === "" && space.runListNextCursor !== null
             ? { next_cursor: space.runListNextCursor }
             : {}),
-        } as T;
+        } satisfies CommandResultMap["run_list"];
       }
       case "run_trace": {
         const asked = args as { run: string };
         const answer = space.runTraces[asked.run];
         if (!answer) throw refuseCommand("not_found", "no such Run");
-        return answer as T;
+        return answer satisfies CommandResultMap["run_trace"];
       }
       case "run_item_detail": {
         const asked = args as RunItemDetail;
         const id = asked.target.kind === "step" ? asked.target.step : asked.target.action;
         const answer = space.runItemDetails[`${asked.run}:${asked.target.kind}:${id}`];
         if (!answer) throw refuseCommand("not_found", "no such Run item");
-        return answer as T;
+        return answer satisfies CommandResultMap["run_item_detail"];
       }
       case "mcp_list": {
         const snapshot = space.servers.map((server) => ({ ...server }));
         if (listGate) await listGate;
-        return snapshot as T;
+        return snapshot satisfies CommandResultMap["mcp_list"];
       }
       case "mcp_tools": {
         const asked = args as { server: string };
@@ -3868,7 +4029,7 @@ export class FakeCommands {
             connected: false,
             tools: [],
             reason: known.reason ?? "failed",
-          } as T;
+          } satisfies CommandResultMap["mcp_tools"];
         }
         const tools =
           space.mcpTools[known.server] ??
@@ -3881,7 +4042,7 @@ export class FakeCommands {
           server: known.server,
           connected: true,
           tools: tools.map((tool) => ({ ...tool })),
-        } as T;
+        } satisfies CommandResultMap["mcp_tools"];
       }
       case "mcp_app_call": {
         const asked = args as {
@@ -3897,22 +4058,24 @@ export class FakeCommands {
           ...(asked.confirmed ? { confirmed: true } : {}),
         };
         space.mcpAppCalls.push(call);
-        if (space.mcpAppCallReply !== null) return space.mcpAppCallReply as T;
+        if (space.mcpAppCallReply !== null)
+          return space.mcpAppCallReply satisfies CommandResultMap["mcp_app_call"];
         return {
           status: "ok",
           result: { content: [{ type: "text", text: `${asked.tool} ran` }] },
-        } as T;
+        } satisfies CommandResultMap["mcp_app_call"];
       }
       case "mcp_app_resource": {
         const asked = args as { message: string; uri: string };
         space.mcpAppResources.push({ message: asked.message, uri: asked.uri });
-        if (space.mcpAppResourceReply !== null) return space.mcpAppResourceReply as T;
+        if (space.mcpAppResourceReply !== null)
+          return space.mcpAppResourceReply satisfies CommandResultMap["mcp_app_resource"];
         return {
           status: "ok",
           result: {
             contents: [{ uri: asked.uri, mimeType: "text/html", text: "<p>app</p>" }],
           },
-        } as T;
+        } satisfies CommandResultMap["mcp_app_resource"];
       }
       case "mcp_add": {
         const asked = args as {
@@ -3937,12 +4100,12 @@ export class FakeCommands {
           return {
             server: existing.server,
             name: existing.name,
-            url: existing.url,
+            url: existing.url ?? "",
             scope: existing.scope,
             user: account.id,
             by: account.id,
             connected: true,
-          } as T;
+          } satisfies CommandResultMap["mcp_add"];
         }
         const connected = asked.credential !== undefined;
         const added: McpServer = {
@@ -3963,12 +4126,12 @@ export class FakeCommands {
         return {
           server: added.server,
           name: added.name,
-          url: added.url,
+          url: added.url ?? "",
           scope: added.scope,
           user: account.id,
           by: account.id,
           connected,
-        } as T;
+        } satisfies CommandResultMap["mcp_add"];
       }
       case "mcp_connect": {
         const asked = args as { server: string; credential?: string };
@@ -3988,14 +4151,22 @@ export class FakeCommands {
               }
             : server,
         );
-        return { server: asked.server, connected: true } as T;
+        return {
+          server: asked.server,
+          connected: true,
+          user: account.id,
+        } satisfies CommandResultMap["mcp_connect"];
       }
       case "mcp_remove": {
         const asked = args as { server: string };
         space.sent.push(asked);
         const removed = space.servers.find((server) => server.server === asked.server);
         space.servers = space.servers.filter((server) => server.server !== asked.server);
-        return { server: asked.server, name: removed?.name ?? "server", user: account.id } as T;
+        return {
+          server: asked.server,
+          name: removed?.name ?? "server",
+          user: account.id,
+        } satisfies CommandResultMap["mcp_remove"];
       }
       case "mcp_sign_in_start": {
         const asked = args as {
@@ -4025,7 +4196,10 @@ export class FakeCommands {
         space.signInState = "pending";
         space.signIns = [...space.signIns, started];
         space.signInStates[started.id] = "pending";
-        return { sign_in: started.id, url: bindUrl(started.id) } as T;
+        return {
+          sign_in: started.id,
+          url: bindUrl(started.id),
+        } satisfies CommandResultMap["mcp_sign_in_start"];
       }
       case "mcp_sign_in_status": {
         const asked = args as { sign_in: string };
@@ -4076,7 +4250,7 @@ export class FakeCommands {
           connected: state === "finished",
           reason:
             state === "failed" ? (replaced ? signInReplacedReason : signInRefusedReason) : null,
-        } as T;
+        } satisfies CommandResultMap["mcp_sign_in_status"];
       }
       case "bot_mcp_enable":
       case "bot_mcp_disable": {
@@ -4092,12 +4266,16 @@ export class FakeCommands {
               : (known.mcps ?? []).filter((id) => id !== asked.server);
         }
         const serverName = space.servers.find((server) => server.server === asked.server)?.name;
-        return { bot: asked.bot, server: asked.server, name: serverName ?? "server" } as T;
+        return {
+          bot: asked.bot,
+          server: asked.server,
+          name: serverName ?? "server",
+        } satisfies CommandResultMap["bot_mcp_disable"];
       }
       case "skill_list": {
         const snapshot = space.skills.map((skill) => ({ ...skill }));
         if (listGate) await listGate;
-        return snapshot as T;
+        return snapshot satisfies CommandResultMap["skill_list"];
       }
       case "skill_detail": {
         const asked = args as { skill: string; script?: string | null };
@@ -4140,7 +4318,7 @@ export class FakeCommands {
               },
             ],
             truncated: false,
-          } as T;
+          } satisfies CommandResultMap["skill_detail"];
         }
         if (!held && detail.scripts.length > 10) {
           detail.truncated = true;
@@ -4148,7 +4326,7 @@ export class FakeCommands {
             index < 10 ? script : { name: script.name, sha256: script.sha256 },
           );
         }
-        return detail as T;
+        return detail satisfies CommandResultMap["skill_detail"];
       }
       case "skill_update": {
         const asked = args as SkillUpdateInput;
@@ -4201,7 +4379,8 @@ export class FakeCommands {
           name: updated.name,
           description: updated.description,
           scripts: updated.scripts.map((script) => script.name),
-        } as T;
+          user: account.id,
+        } satisfies CommandResultMap["skill_update"];
       }
       case "skill_add": {
         const asked = args as {
@@ -4231,14 +4410,17 @@ export class FakeCommands {
           name: added.name,
           description: added.description,
           scripts: added.scripts.map((script) => script.name),
-        } as T;
+        } satisfies CommandResultMap["skill_add"];
       }
       case "skill_remove": {
         const asked = args as { skill: string };
         space.sent.push(asked);
         const removed = space.skills.find((skill) => skill.id === asked.skill);
         space.skills = space.skills.filter((skill) => skill.id !== asked.skill);
-        return { skill: asked.skill, name: removed?.name ?? "skill" } as T;
+        return {
+          skill: asked.skill,
+          name: removed?.name ?? "skill",
+        } satisfies CommandResultMap["skill_remove"];
       }
       case "bot_skill_enable":
       case "bot_skill_disable": {
@@ -4259,12 +4441,12 @@ export class FakeCommands {
           skill: asked.skill,
           name: skillName ?? "skill",
           enabled: name === "bot_skill_enable",
-        } as T;
+        } satisfies CommandResultMap["bot_skill_disable"];
       }
       case "plugin_list": {
         const snapshot = space.packages.map((plugin) => ({ ...plugin }));
         if (listGate) await listGate;
-        return snapshot as T;
+        return snapshot satisfies CommandResultMap["plugin_list"];
       }
       case "plugin_detail": {
         const asked = args as { plugin: string };
@@ -4272,7 +4454,7 @@ export class FakeCommands {
         if (detailGate) await detailGate;
         const known = space.packages.find((plugin) => plugin.plugin === asked.plugin);
         if (!known) throw refuseCommand("not_found", "no such package");
-        return packageView(known) as T;
+        return packageView(known) satisfies CommandResultMap["plugin_detail"];
       }
       case "plugin_browse": {
         // Like the Space's answer, every row is its own copy, in the order the
@@ -4296,7 +4478,7 @@ export class FakeCommands {
           truncated: space.browse.truncated,
         };
         if (browseGate) await browseGate;
-        return snapshot as T;
+        return snapshot satisfies CommandResultMap["plugin_browse"];
       }
       case "plugin_preview_index": {
         const asked = args as { index: string; name: string };
@@ -4304,7 +4486,7 @@ export class FakeCommands {
         if (previewGate) await previewGate;
         const entry = browseEntry(asked.index, asked.name);
         if (!entry) throw refuseCommand("not_found", "no such package in the index");
-        return previewFor(entry, asked.index) as T;
+        return previewFor(entry, asked.index) satisfies CommandResultMap["plugin_preview_index"];
       }
       case "plugin_install_index": {
         const asked = args as {
@@ -4380,11 +4562,17 @@ export class FakeCommands {
           digest: installed.digest,
           commit: installed.commit,
           source: installed.source,
-          servers: installed.servers,
+          servers: installed.servers.map((server) => ({
+            server: server.server,
+            name: server.name,
+            url: server.url ?? undefined,
+            command: server.command ?? undefined,
+            transport: server.transport ?? undefined,
+          })),
           skills: installed.skills,
           skipped: [],
           user: account.id,
-        } as T;
+        } satisfies CommandResultMap["plugin_install_index"];
       }
       case "plugin_preview": {
         const asked = args as { source: string };
@@ -4394,7 +4582,7 @@ export class FakeCommands {
           indexPreview(indexEntry({ name: "custom", version: null }), {
             source: asked.source,
             digest: `sha256:${"4".repeat(64)}`,
-          })) as T;
+          })) satisfies CommandResultMap["plugin_preview"];
       }
       case "plugin_install_pinned": {
         const asked = args as { source: string; digest: string };
@@ -4424,11 +4612,17 @@ export class FakeCommands {
           digest: installed.digest,
           commit: installed.commit,
           source: installed.source,
-          servers: installed.servers,
+          servers: installed.servers.map((server) => ({
+            server: server.server,
+            name: server.name,
+            url: server.url ?? undefined,
+            command: server.command ?? undefined,
+            transport: server.transport ?? undefined,
+          })),
           skills: installed.skills,
           skipped: [],
           user: account.id,
-        } as T;
+        } satisfies CommandResultMap["plugin_install_pinned"];
       }
       case "plugin_install": {
         const asked = args as { source: string };
@@ -4456,7 +4650,7 @@ export class FakeCommands {
           skills: [],
           skipped: [],
           user: account.id,
-        } as T;
+        } satisfies CommandResultMap["plugin_install"];
       }
       case "plugin_enable":
       case "plugin_disable": {
@@ -4466,7 +4660,11 @@ export class FakeCommands {
         space.packages = space.packages.map((plugin) =>
           plugin.plugin === asked.plugin ? { ...plugin, enabled } : plugin,
         );
-        return { plugin: asked.plugin, enabled, user: account.id } as T;
+        return {
+          plugin: asked.plugin,
+          enabled,
+          user: account.id,
+        } satisfies CommandResultMap["plugin_disable"];
       }
       case "plugin_remove": {
         const asked = args as { plugin: string };
@@ -4488,12 +4686,12 @@ export class FakeCommands {
           plugin: asked.plugin,
           name: removed?.name ?? "package",
           user: account.id,
-          cleanup: space.removeCleanup,
-        } as T;
+          ...(space.removeCleanup === null ? {} : { cleanup: space.removeCleanup }),
+        } satisfies CommandResultMap["plugin_remove"];
       }
       case "user_list":
         // Like the Space's answer, each row is its own copy, in join order.
-        return space.users.map((known) => ({ ...known })) as T;
+        return space.users.map((known) => ({ ...known })) satisfies CommandResultMap["user_list"];
       case "space_settings":
         return {
           your_spaces_url: space.yourSpacesUrl,
@@ -4503,7 +4701,8 @@ export class FakeCommands {
           allow_personal_providers: space.allowPersonalProviders,
           default_thinking: space.defaultThinking,
           default_thinking_preference: space.defaultThinking,
-        } as T;
+          hosted: true,
+        } satisfies CommandResultMap["space_settings"];
       case "space_update": {
         if (!space.account.is_admin) {
           throw refuseCommand(
@@ -4530,9 +4729,8 @@ export class FakeCommands {
           welcome_bot: space.welcomeBot,
           standing_work_paused: space.standingWorkPaused,
           allow_personal_providers: space.allowPersonalProviders,
-          default_thinking: space.defaultThinking,
-          default_thinking_preference: space.defaultThinking,
-        } as T;
+          user: account.id,
+        } satisfies CommandResultMap["space_update"];
       }
       case "quota_status": {
         const override = space.memberQuotaOverrides[space.account.id];
@@ -4555,10 +4753,10 @@ export class FakeCommands {
           },
           deployment_credit: space.deploymentCredit ?? undefined,
           allow_personal_providers: space.allowPersonalProviders,
-        } as T;
+        } satisfies CommandResultMap["quota_status"];
       }
       case "usage_summary": {
-        const asked = (args ?? {}) as { scope?: "me" | "space"; period?: string };
+        const asked = (args ?? {}) as { scope?: "me" | "space"; period?: UsagePeriod };
         const scope = asked.scope ?? "me";
         if (scope === "space" && !space.account.is_admin) {
           throw refuseCommand("forbidden", "only the Space Owner or an Admin views Space usage");
@@ -4567,6 +4765,12 @@ export class FakeCommands {
           scope,
           period: asked.period ?? "month",
           total_cost_micro_usd: 0,
+          model_cost_micro_usd: 0,
+          compute_cost_micro_usd: 0,
+          compute_seconds: 0,
+          compute_sessions: 0,
+          compute_rate_micro_usd_per_hour: 0,
+          hosted_compute_paused: false,
           cache_savings_micro_usd: 0,
           usage: { uncached_input: 0, cache_read: 0, cache_write: 0, output: 0, reasoning: 0 },
           run_count: 0,
@@ -4607,6 +4811,10 @@ export class FakeCommands {
                       reasoning: 0,
                     },
                     calls: 0,
+                    compute_cost_micro_usd: 0,
+                    compute_seconds: 0,
+                    compute_sessions: 0,
+                    unpriced_calls: 0,
                     mode,
                     effective_limit_micro_usd: lim,
                     exhausted: lim === 0,
@@ -4627,7 +4835,7 @@ export class FakeCommands {
                 }
               : undefined,
           deployment_credit: space.deploymentCredit ?? undefined,
-        } as T;
+        } satisfies CommandResultMap["usage_summary"];
       }
       case "space_quota_get": {
         if (!space.account.is_admin) {
@@ -4656,6 +4864,10 @@ export class FakeCommands {
               deployment_cost_micro_usd: 0,
               usage: { uncached_input: 0, cache_read: 0, cache_write: 0, output: 0, reasoning: 0 },
               calls: 0,
+              compute_cost_micro_usd: 0,
+              compute_seconds: 0,
+              compute_sessions: 0,
+              unpriced_calls: 0,
               mode,
               effective_limit_micro_usd: lim,
               exhausted: lim === 0,
@@ -4663,7 +4875,7 @@ export class FakeCommands {
           }),
           unpriced_space_models: [],
           deployment_credit: space.deploymentCredit ?? undefined,
-        } as T;
+        } satisfies CommandResultMap["space_quota_get"];
       }
       case "space_quota_default_set": {
         if (space.account.role !== "owner") {
@@ -4671,7 +4883,7 @@ export class FakeCommands {
         }
         const asked = (args ?? {}) as { monthly_limit_micro_usd?: number | null };
         space.defaultMonthlyLimitMicroUsd = asked.monthly_limit_micro_usd ?? null;
-        return this.command<T>("space_quota_get");
+        return this.command("space_quota_get");
       }
       case "space_quota_member_set": {
         if (!space.account.is_admin) {
@@ -4690,7 +4902,7 @@ export class FakeCommands {
             limit: asked.monthly_limit_micro_usd ?? null,
           };
         }
-        return this.command<T>("space_quota_get");
+        return this.command("space_quota_get");
       }
       case "space_quotas_update": {
         if (!space.account.is_admin) {
@@ -4715,7 +4927,7 @@ export class FakeCommands {
         space.spaceQuotasUpdates.push(asked);
         space.computersCapability.limit = asked.desktops_per_user;
         space.computersCapability.space_limit = asked.desktops_per_space;
-        return { ...asked, user: account.id } as T;
+        return { ...asked, user: account.id } satisfies CommandResultMap["space_quotas_update"];
       }
       case "user_set_role": {
         if (space.account.role !== "owner") {
@@ -4730,7 +4942,7 @@ export class FakeCommands {
         return {
           user: space.account.id,
           users: space.users.map((known) => ({ ...known })),
-        } as T;
+        } satisfies CommandResultMap["user_set_role"];
       }
       case "user_transfer": {
         if (space.account.role !== "owner") {
@@ -4750,7 +4962,7 @@ export class FakeCommands {
         return {
           user: outgoing,
           users: space.users.map((known) => ({ ...known })),
-        } as T;
+        } satisfies CommandResultMap["user_transfer"];
       }
       case "user_primary_bot_set": {
         const asked = args as { bot: string | null };
@@ -4762,10 +4974,13 @@ export class FakeCommands {
         }
         space.primaryBot = asked.bot;
         emit("neha.user.primary_bot_set", { user: account.id, bot: asked.bot });
-        return { user: account.id, primary_bot: asked.bot } as T;
+        return {
+          user: account.id,
+          primary_bot: asked.bot,
+        } satisfies CommandResultMap["user_primary_bot_set"];
       }
       case "subagent_list": {
-        return { subagents: space.subagentRows } as T;
+        return { subagents: space.subagentRows } satisfies CommandResultMap["subagent_list"];
       }
       default: {
         // These commands exist in the wire contract but no browser scenario

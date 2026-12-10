@@ -64,7 +64,7 @@ export default function PageViewer(props: PageViewerProps) {
     ({ page, commands }) => {
       const gen = ++generation;
       commands
-        .command<PageView>("page_show", { page })
+        .command("page_show", { page })
         .then((next) => {
           if (gen !== generation) return;
           // Only the Page this viewer opened is shown; a mismatched answer is
@@ -207,7 +207,7 @@ export default function PageViewer(props: PageViewerProps) {
     setSavingRename(true);
     setRenameError(null);
     try {
-      const next = await props.commands.command<PageView>("page_rename", {
+      const next = await props.commands.command("page_rename", {
         page: current.id,
         title,
       });
@@ -256,7 +256,7 @@ export default function PageViewer(props: PageViewerProps) {
     setSavingShare(true);
     setShareError(null);
     try {
-      const next = await props.commands.command<PageView>("page_sharing", {
+      const next = await props.commands.command("page_sharing", {
         page: current.id,
         access: chosenAccess(),
       });
@@ -286,7 +286,7 @@ export default function PageViewer(props: PageViewerProps) {
     setDeleting(true);
     setDeleteError(null);
     try {
-      await props.commands.command<{ page: string }>("page_delete", { page: current.id });
+      await props.commands.command("page_delete", { page: current.id });
       props.onClose();
     } catch {
       setDeleteError(t("page.delete.failed"));

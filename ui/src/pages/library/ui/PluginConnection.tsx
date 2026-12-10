@@ -1,6 +1,7 @@
 import { createEffect, createSignal, For, Show } from "solid-js";
 import type { McpServer } from "@/shared/api";
 import { t } from "@/shared/i18n";
+import { serverConnection } from "../model/selectors";
 import ConnectionMark from "./ConnectionMark";
 
 export interface PluginConnectionProps {
@@ -89,7 +90,7 @@ export default function PluginConnection(props: PluginConnectionProps) {
               <div class="library__name">
                 <h3>{server.name}</h3>
                 <ConnectionMark
-                  state={() => (server.connected ? "connected" : (server.reason ?? "idle"))}
+                  state={() => (server.connected ? "connected" : serverConnection(server))}
                 />
               </div>
               <Show when={!server.connected}>

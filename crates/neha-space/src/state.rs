@@ -713,7 +713,7 @@ pub struct ChatView {
 }
 
 /// A Chat in the caller's roster, with the Bot identity needed to read it.
-#[derive(Clone, Debug, PartialEq, Serialize, TS)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "state.ts")]
 pub struct ChatListEntry {
     /// The Chat identifier.

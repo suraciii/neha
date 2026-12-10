@@ -36,7 +36,7 @@ export default function PageCard(props: PageCardProps) {
       if (named === null) return;
       const gen = ++generation;
       props.commands
-        .command<PageView>("page_show", { page: named.page })
+        .command("page_show", { page: named.page })
         .then((next) => {
           if (gen !== generation) return;
           // The answer must be the Page this Card asked about; another Page

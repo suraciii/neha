@@ -262,7 +262,7 @@ export default function ChatView(props: ChatViewProps) {
     setSummariesLoading(true);
     setSummariesError(null);
     try {
-      const answer = await props.commands.command<ThreadSummary[]>("group_threads_list", {
+      const answer = await props.commands.command("group_threads_list", {
         group,
       });
       if (current !== summaryGeneration) return;
@@ -279,7 +279,7 @@ export default function ChatView(props: ChatViewProps) {
     const current = ++taskGeneration;
     setTasksError(null);
     try {
-      const answer = await props.commands.command<TaskView[]>("task_list", { group });
+      const answer = await props.commands.command("task_list", { group });
       if (current !== taskGeneration) return;
       setTasks(Array.isArray(answer) ? answer : []);
     } catch (reason) {
@@ -294,10 +294,8 @@ export default function ChatView(props: ChatViewProps) {
     setBoardTasksError(null);
     try {
       const [answer, shown] = await Promise.all([
-        props.commands.command<TaskView[]>("task_list", { board }),
-        props.commands
-          .command<BoardView>("board_show", { board })
-          .catch(() => null as BoardView | null),
+        props.commands.command("task_list", { board }),
+        props.commands.command("board_show", { board }).catch(() => null as BoardView | null),
       ]);
       if (current !== boardTaskGeneration) return;
       setBoardName(shown?.name ?? null);
@@ -307,7 +305,7 @@ export default function ChatView(props: ChatViewProps) {
       const titles = await Promise.all(
         groups.map(async (group) => {
           try {
-            const summaries = await props.commands.command<ThreadSummary[]>("group_threads_list", {
+            const summaries = await props.commands.command("group_threads_list", {
               group,
             });
             return summaries.map((summary) => [summary.thread.id, summary.thread.preview] as const);
@@ -446,7 +444,7 @@ export default function ChatView(props: ChatViewProps) {
         return;
       }
       const generation = ++quotaGeneration;
-      void Promise.resolve(props.commands.command<QuotaStatusResult>("quota_status"))
+      void Promise.resolve(props.commands.command("quota_status"))
         .then((answer) => {
           if (generation === quotaGeneration && answer && typeof answer === "object") {
             setQuotaStatus(answer);
@@ -519,7 +517,7 @@ export default function ChatView(props: ChatViewProps) {
       // starts; leaving it in place would name the wrong level meanwhile.
       setSpaceDefault({ thinking: null, preference: null });
       if (typeof props.commands?.command !== "function") return;
-      void Promise.resolve(props.commands.command<SpaceSettings>("space_settings"))
+      void Promise.resolve(props.commands.command("space_settings"))
         .then((answer) => {
           if (request === thinkingRequest) {
             setSpaceDefault({

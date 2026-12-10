@@ -17,6 +17,7 @@ import {
   ownedBots,
   packageConnection,
   packageServerIds,
+  serverConnection,
 } from "../model/selectors";
 import { packageDescription } from "../model/text";
 import ConnectionMark from "./ConnectionMark";
@@ -210,7 +211,7 @@ export default function AddedView(props: AddedViewProps) {
             </div>
             <div class="plugin-row__meta">
               <ConnectionMark
-                state={() => (server.connected ? "connected" : (server.reason ?? "idle"))}
+                state={() => (server.connected ? "connected" : serverConnection(server))}
               />
               <span class="muted">{botCount(count())}</span>
             </div>
