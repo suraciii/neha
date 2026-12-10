@@ -2,12 +2,13 @@
 
 These pages explain how to build, run, and evaluate Neha. They describe the product as it is used; they do not define product contracts.
 
-Contracts live in [../specs/](../specs/). Domain terms live in [../CONTEXT.md](../CONTEXT.md). Engineering practices live in [../eng/](../eng/).
+Contracts live in [../specs/](../specs/). Domain terms live in [../CONTEXT.md](../CONTEXT.md). Engineering practices live in [../eng/](../eng/). The security policy is [../SECURITY.md](../SECURITY.md).
 
 ## Guides
 
+- [Install Neha](install.md) — pick a Docker Compose stack, the Linux archive, the Android APK, the Windows installer, or a source build.
 - [Building and verification](building.md) — requirements, commands, and gates.
-- [Quick start: chat with a Bot](quickstart.md) — run a Space, connect a Provider, and talk to a Bot.
+- [Quick start: chat with a Bot](quickstart.md) — run a Space from a source build, connect a Provider, and talk to a Bot.
 - [Usage and Run limits](usage.md) — read token Usage for a Run or Bot, find Provider costs and limits, and understand Run and Automation bounds.
 - [Diagnostics](diagnostics.md) — read the structured logs, raise the level, and find the report a failed start leaves.
 - [Share a Space with other people](users.md) — the Space Owner, Admin, and Member roles, Space invitations, and who administers the Space.
@@ -32,6 +33,6 @@ Contracts live in [../specs/](../specs/). Domain terms live in [../CONTEXT.md](.
 - [Send and receive Files](files.md) — send a file in a Chat, download a File, and let a Bot take and deliver Files.
 - [Pages](pages.md) — ask a Bot for a report, share it, rename it, and delete it.
 - [Storage](storage.md) — where a Space keeps the bytes of its Files, and how to use an S3-compatible bucket.
-- [Upgrade a Space](upgrading.md) — back up the Space's home, replace the binary and the client, and read what the schema migration and the version check do.
+- [Upgrade a Space](upgrading.md) — back up the deployment, replace the binary and the client, read the version and data policy, roll back, and return from Beta to Stable.
 
 New guides are added with the capability they document.

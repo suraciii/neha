@@ -1,34 +1,64 @@
 # Neha
 
-A Rust workspace. [specs/VISION.md](specs/VISION.md) defines the product vision, and [CONTEXT.md](CONTEXT.md) defines its language.
+Neha is a self-hosted workspace for working with Bots. You give a Bot work in a Chat or a Group the way you would give it to a teammate; it works on its own Computer and returns with a result. A Computer is either Hosted by the Deployment or Local to a machine you control. Bots remember how you work, keep running while you are away, and ask before the actions you fence.
 
-This repository holds the product contracts, the engineering practices, and the code that implements them: the core crates, the desktop and Android shells, and the browser client.
+The Deployment is yours: the complete product runs on infrastructure you control, every Provider is your choice, and there is no hosted service in the loop. A browser client and a CLI reach the same Space; the desktop and Android shells wrap the browser client.
 
-## Layout
+This is the first public preview. It is a Beta: features can change, and a preview update can migrate or reset data. Back up before every update; [Upgrade a Space](docs/upgrading.md) covers the procedure and the data policy.
 
-| Path | Contents |
-| --- | --- |
-| `crates/` | The core Rust workspace; [Architecture](eng/architecture.md#repository-layout) states what each crate owns |
-| `apps/` | The Electron desktop shell and the Capacitor Android shell; both are outside the core Rust workspace |
-| `ui/` | The Solid browser client the Space serves |
-| `deploy/` | The container and Cluster deployments: Compose files, Dockerfiles, and Kubernetes manifests |
-| `specs/` | Product contracts: observable behavior, boundaries, invariants |
-| `docs/` | User-facing guidance |
-| `eng/` | Engineering practices |
-| `scripts/` | Verification tools |
-| `.github/` | CI workflow and contribution templates |
+## Platforms
 
-## Build
+| Platform | Status | What you run |
+| --- | --- | --- |
+| Linux server | Tier 1 | A prebuilt `neha` binary from the release archive, or the Docker Compose stack |
+| Desktop and mobile browser | Tier 1 | The browser client, installable as a PWA; Web Push on a public HTTPS origin |
+| Android | Tier 1 | A signed APK, sideloaded and updated from GitHub Releases |
+| Windows | Experimental | The NSIS installer and the Windows Local Computer sandbox |
+| macOS | Experimental | The desktop app and the macOS Local Computer; build it from source |
 
-[Building and verification](docs/building.md) lists the requirements and commands. `just ci` is the gate, and `just verify <directory>` runs it and retains the evidence outside the repository.
+Tier 1 paths are exercised end to end for this preview. Experimental paths build in CI and are labeled honestly: expect gaps, and prefer a Tier 1 path for work you cannot lose.
 
-## Quick start
+Screenshots of a Chat, a Bot at work, and a Group are added once the preview interface is frozen; this page links only images that ship with the release.
 
-[Quick start: chat with a Bot](docs/quickstart.md) runs a Space, joins as the Space Owner, connects a Provider, and chats with a Bot. [Let a Bot work on its Computer](docs/tools.md) shows the shell and file tools in the Bot's directory inside its Workspace.
+## Download
+
+Releases are published on the [GitHub Releases page](https://github.com/suraciii/neha/releases). The first preview is a Beta. Two tracks share the same page:
+
+- **Stable** versions use `YYYY.M.N`, such as `2026.12.0`.
+- **Beta** versions use `YYYY.M.N-beta.K`, such as `2026.12.0-beta.1`.
+
+A Beta client never installs an update silently. It names the version, asks you to back up, and downloads only after you confirm. Turn beta updates off in the client to stay on the Stable track; that does not downgrade the installed version. [Upgrade a Space](docs/upgrading.md#return-to-the-stable-track) covers a safe return.
+
+[Install Neha](docs/install.md) compares the five paths: Docker Compose, a Linux archive, the Android APK, the Windows installer, and a source build. Each release note names the assets and container image tags for that version.
+
+## Security and privacy
+
+Neha has no telemetry, no usage statistics, and no crash reporting. OpenTelemetry feeds a local metrics registry only, and nothing is exported; the optional `/metrics` endpoint is closed by default and serves the process that exposes it.
+
+The Space reaches the network only for features you configure: your Providers, your MCP servers, your S3-compatible store, mail through `NEHA_MAIL_URL`, the `models.dev` catalog refresh, GitHub Releases update checks, the `agent-desktop` driver download, and opt-in Web Push. A Bot's own shell commands reach whatever its Computer's network allows. [Privacy](docs/install.md#privacy) lists each connection and its off switch.
+
+Security boundaries are stated, not implied. A Worker is a container, not a virtual machine. Bots on one Computer share its Workspace. The Vault keeps a secret out of a Bot's context; it does not protect the host. A Standalone master key sits beside the database. [SECURITY.md](SECURITY.md) covers these boundaries, the report process, and a checklist for a Deployment on the internet.
+
+## Known limitations
+
+- The preview is a Beta. Some updates may require a data reset, and no downgrade is supported.
+- A Worker-backed Hosted Computer is container-isolated, not a VM, and Bots on one Computer share its Workspace.
+- The Android shell has no native push notifications; install the browser PWA for those.
+- The browser client does not stream a reply.
+- A Group Page starts with Group access, but the viewer has no control to choose or restore Group access.
+- A single-Space Deployment cannot delete its default Space; a multi-Space Deployment can delete an owned Space.
+- Remote Screen control has no Chinese IME or clipboard bridge.
+- Only `secret` Vault entries reach a Bot's actions; a Hosted Computer has no Vault credential.
+
+[Install Neha](docs/install.md#known-limitations) keeps the complete list.
+
+## Build from source
+
+[Building and verification](docs/building.md) lists the toolchain and commands. `just ci` is the gate, and `just verify <directory>` runs it and retains the evidence outside the repository.
 
 ## Documentation
 
-[specs/](specs/) holds the product contracts. [CONTEXT.md](CONTEXT.md) defines the domain language. [docs/README.md](docs/README.md) lists the guides. [Architecture](eng/architecture.md), [testing](eng/testing.md), [documentation language](eng/documentation-language.md), and [coding standards](CODING_STANDARDS.md) cover engineering practices.
+[docs/README.md](docs/README.md) lists every guide. [specs/](specs/) holds the product contracts, [CONTEXT.md](CONTEXT.md) defines the domain language, and [CONTRIBUTING.md](CONTRIBUTING.md) covers contribution.
 
 ## License
 
