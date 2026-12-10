@@ -136,6 +136,7 @@ fn run(id: Id) -> RunView {
         cwd: Some("/tmp/work".to_owned()),
         cwd_writable: true,
         once_grant: None,
+        once_read_grant: None,
         computer: Some(Id::new()),
         access: Some(AccessView {
             read_grants: Vec::new(),
@@ -213,6 +214,7 @@ fn approval(id: Id, run: Id) -> ApprovalView {
         script: None,
         script_sha256: None,
         grant_folder: None,
+        read_grant_folder: None,
         cwd: None,
         path_style: None,
         cautions: Vec::new(),

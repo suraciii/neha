@@ -2271,6 +2271,7 @@ async fn a_left_members_existing_computer_channel_stops_on_its_next_frame() {
         supports_local_control: false,
         supports_app_control: false,
         permissions: vec![],
+        read_isolation: None,
         supports_grants: Some(crate::computer_link::AccessCapabilities::SUPPORTED.grants),
         supports_full_access: Some(crate::computer_link::AccessCapabilities::SUPPORTED.full_access),
         supports_cwd: Some(crate::computer_link::AccessCapabilities::SUPPORTED.supports_cwd),
@@ -2417,6 +2418,7 @@ async fn a_queued_run_ends_instead_of_spinning_after_its_member_leaves() {
             supports_local_control: false,
             supports_app_control: false,
             permissions: vec![],
+            read_isolation: None,
             supports_grants: Some(crate::computer_link::AccessCapabilities::SUPPORTED.grants),
             supports_full_access: Some(
                 crate::computer_link::AccessCapabilities::SUPPORTED.full_access,

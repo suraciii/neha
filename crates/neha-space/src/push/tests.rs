@@ -170,6 +170,7 @@ fn state() -> (State, Id, Id, Id, Id) {
             cwd: None,
             cwd_writable: false,
             once_grant: None,
+            once_read_grant: None,
             computer: None,
             access: None,
             steps: Vec::new(),

@@ -462,6 +462,9 @@ pub(crate) fn display_scope(scope: &ApprovalScope) -> ApprovalScope {
         ApprovalScope::Grant { folder } => ApprovalScope::Grant {
             folder: sanitize_text(folder),
         },
+        ApprovalScope::ReadGrant { folder } => ApprovalScope::ReadGrant {
+            folder: sanitize_text(folder),
+        },
         other => other.clone(),
     }
 }
@@ -1020,6 +1023,200 @@ pub(crate) fn grant_folder_for(
     Some((folder, scope.to_owned()))
 }
 
+/// What the Space should do about a file-tool read on a granted machine.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum ReadDecision {
+    /// The machine already lets the Bot read that path.
+    Allowed,
+    /// The path is the Computer's own configuration or a user-sensitive
+    /// store: it is refused here, with no card that could allow it.
+    Refused(String),
+    /// The User is asked. `folder` names the directory the card is about, and
+    /// `lasting` is the read-only grant an "Always allow" would record.
+    Ask {
+        folder: String,
+        lasting: Option<ApprovalScope>,
+    },
+}
+
+/// The inputs one read decision reads.
+pub(crate) struct ReadTarget<'a> {
+    pub(crate) access: &'a crate::state::AccessView,
+    pub(crate) cwd: Option<&'a str>,
+    pub(crate) call: &'a LoopCall,
+    pub(crate) style: PathStyle,
+    /// The Computer Workspace root the greeting reported.
+    pub(crate) workspace: Option<&'a str>,
+    /// The Bot whose folder sits under that root.
+    pub(crate) bot: &'a str,
+    /// The read allowlist the Computer reported; `None` means it reads the
+    /// whole machine and the Space asks nothing.
+    pub(crate) isolation: Option<&'a neha_computer::channel::ReadIsolationReport>,
+}
+
+/// Folds `..` in one normalized absolute path.
+///
+/// The daemon lets the operating system resolve a `..`, so the Space must do
+/// the same before it judges whether a read stays inside a folder. `None`
+/// means the path climbs above its root, which no allowlist can judge.
+fn fold_parent(path: &str, style: PathStyle) -> Option<String> {
+    let separator = style.separator();
+    let rest = if style == PathStyle::Windows {
+        let bytes = path.as_bytes();
+        if bytes.len() >= 2 && bytes[1] == b':' {
+            &path[2..]
+        } else if path.starts_with('\\') {
+            path
+        } else {
+            return None;
+        }
+    } else {
+        path
+    };
+    let prefix = if style == PathStyle::Windows && path.as_bytes().get(1) == Some(&b':') {
+        &path[..2]
+    } else {
+        ""
+    };
+    let mut components: Vec<&str> = Vec::new();
+    for component in rest.split(separator) {
+        match component {
+            "" | "." => {}
+            ".." => {
+                components.pop()?;
+            }
+            other => components.push(other),
+        }
+    }
+    Some(format!(
+        "{prefix}{separator}{}",
+        components.join(&separator.to_string())
+    ))
+}
+
+/// Decides whether one file-tool read needs the owner's answer.
+///
+/// The Space judges the path the daemon will actually resolve: an absolute
+/// path as written, a relative one against the run's directory or the Bot's
+/// own folder. A path inside what the machine already allows asks nothing. A
+/// protected path is refused here so no card can offer it. Everything else is
+/// the owner's decision: a one-time read, or a lasting read-only grant of the
+/// directory that holds the file.
+pub(crate) fn read_grant_for(target: ReadTarget<'_>) -> ReadDecision {
+    let ReadTarget {
+        access,
+        cwd,
+        call,
+        style,
+        workspace,
+        bot,
+        isolation,
+    } = target;
+    // A full-access Bot reads as the machine user; the daemon asks nothing.
+    if access.full_access {
+        return ReadDecision::Allowed;
+    }
+    // An older daemon reads the whole machine: it asks nothing either.
+    let Some(isolation) = isolation else {
+        return ReadDecision::Allowed;
+    };
+    // Only the two file reads ask. A write has its own grant card, and a
+    // shell names no path the Space could judge.
+    if call.tool != neha_loop::tools::READ_FILE && call.tool != neha_loop::tools::LIST_FILES {
+        return ReadDecision::Allowed;
+    }
+    let Some(path) = call.arguments.get("path").and_then(Value::as_str) else {
+        return ReadDecision::Allowed;
+    };
+    // A path this Computer cannot name is the daemon's refusal, not a card.
+    let Some(path) = action_path_for(path, style) else {
+        return ReadDecision::Allowed;
+    };
+    let recorded_cwd = cwd.and_then(|cwd| recorded_cwd_for(cwd, style));
+    let bot_folder = workspace.map(|workspace| {
+        lexical_for(
+            &format!(
+                "{}{}{bot}",
+                workspace.trim_end_matches(style.separator()),
+                style.separator()
+            ),
+            style,
+        )
+    });
+    let joined = if style.is_absolute(&path) {
+        path.clone()
+    } else {
+        // The daemon resolves a relative path against the run's directory when
+        // it named one, and against the Bot's own folder otherwise.
+        let base = match (&recorded_cwd, &bot_folder) {
+            (Some(cwd), _) => cwd.clone(),
+            (None, Some(folder)) => folder.clone(),
+            (None, None) => return ReadDecision::Allowed,
+        };
+        lexical_for(
+            &format!(
+                "{}{}{path}",
+                base.trim_end_matches(style.separator()),
+                style.separator()
+            ),
+            style,
+        )
+    };
+    // A `..` that climbs above the path's root cannot be judged here; the
+    // daemon's own fence decides it.
+    let Some(resolved) = fold_parent(&joined, style) else {
+        return ReadDecision::Allowed;
+    };
+
+    // Everything the machine already lets this Bot read asks nothing.
+    if under_grants(&resolved, &access.grants, style)
+        || under_grants(&resolved, &access.read_grants, style)
+        || bot_folder
+            .as_ref()
+            .is_some_and(|folder| path_is_within(&resolved, folder, style))
+        || recorded_cwd
+            .as_ref()
+            .is_some_and(|cwd| path_is_within(&resolved, cwd, style))
+        || isolation
+            .toolchain
+            .iter()
+            .any(|root| path_is_within(&resolved, root, style))
+        || isolation
+            .system
+            .iter()
+            .any(|root| path_is_within(&resolved, root, style))
+    {
+        return ReadDecision::Allowed;
+    }
+    // The Computer's own configuration and the user-sensitive stores are
+    // refused outright. A card that could allow one would be a lie: the
+    // daemon refuses the read whatever the answer.
+    if isolation
+        .denied
+        .iter()
+        .any(|root| path_is_within(&resolved, root, style))
+    {
+        return ReadDecision::Refused(
+            "this path is protected on the Computer and cannot be read; choose another file"
+                .to_owned(),
+        );
+    }
+
+    // The card names the directory the Bot wants to read: the listed folder
+    // itself, or the folder that holds the file it reads.
+    let folder = if call.tool == neha_loop::tools::LIST_FILES {
+        resolved
+    } else {
+        parent_for(&resolved, style)
+    };
+    let lasting = (persistable_grant_for(&folder, style) && !style.is_drive_root(&folder))
+        .then_some(ApprovalScope::ReadGrant {
+            folder: folder.clone(),
+        });
+
+    ReadDecision::Ask { folder, lasting }
+}
+
 #[cfg(test)]
 pub(crate) fn grant_folder(
     access: &crate::state::AccessView,
@@ -1444,5 +1641,285 @@ mod tests {
             None,
             neha::folder::PathStyle::Windows,
         ));
+    }
+}
+
+#[cfg(test)]
+mod read_tests {
+    use neha::record::ApprovalScope;
+    use neha_loop::RecordedCall as LoopCall;
+    use serde_json::json;
+
+    use crate::state::AccessView;
+
+    use super::{ReadDecision, ReadTarget, read_grant_for};
+
+    fn access() -> AccessView {
+        AccessView {
+            full_access: false,
+            grants: Vec::new(),
+            read_grants: Vec::new(),
+            cwd_writable: true,
+        }
+    }
+
+    fn report() -> neha_computer::channel::ReadIsolationReport {
+        neha_computer::channel::ReadIsolationReport {
+            workspace: Some("/home/ada/Neha".to_owned()),
+            home: Some("/home/ada".to_owned()),
+            toolchain: vec!["/home/ada/.rustup/toolchains".to_owned()],
+            system: vec!["/usr".to_owned(), "/etc".to_owned()],
+            denied: vec![
+                "/home/ada/.ssh".to_owned(),
+                "/home/ada/.config/neha".to_owned(),
+            ],
+        }
+    }
+
+    fn call(tool: &str, path: &str) -> LoopCall {
+        LoopCall {
+            tool: tool.to_owned(),
+            arguments: json!({"path": path}),
+            ..LoopCall::default()
+        }
+    }
+
+    fn decide<'a>(
+        access: &'a AccessView,
+        cwd: Option<&'a str>,
+        call: &'a LoopCall,
+        report: &'a neha_computer::channel::ReadIsolationReport,
+    ) -> ReadDecision {
+        read_grant_for(ReadTarget {
+            access,
+            cwd,
+            call,
+            style: neha::folder::PathStyle::Posix,
+            workspace: report.workspace.as_deref(),
+            bot: "bot-1",
+            isolation: Some(report),
+        })
+    }
+
+    #[test]
+    fn reads_the_machine_already_allows_ask_nothing() {
+        let mut access = access();
+        access.grants = vec!["/data/shared".to_owned()];
+        access.read_grants = vec!["/data/library".to_owned()];
+        for path in [
+            // The Bot's own folder, resolved from the Workspace report.
+            "/home/ada/Neha/bot-1/notes.txt",
+            "/data/shared/report.md",
+            "/data/library/book.txt",
+            "/home/ada/.rustup/toolchains/stable/bin/rustc",
+            "/etc/hostname",
+            "/usr/bin/env",
+        ] {
+            assert_eq!(
+                decide(&access, None, &call("read_file", path), &report()),
+                ReadDecision::Allowed,
+                "{path}"
+            );
+        }
+        // A relative path with no run directory sits in the Bot's folder.
+        assert_eq!(
+            decide(&access, None, &call("read_file", "notes.txt"), &report()),
+            ReadDecision::Allowed
+        );
+        // A full-access Bot reads as the machine user.
+        let mut full = access.clone();
+        full.full_access = true;
+        assert_eq!(
+            decide(
+                &full,
+                None,
+                &call("read_file", "/home/ada/notes.txt"),
+                &report()
+            ),
+            ReadDecision::Allowed
+        );
+    }
+
+    #[test]
+    fn a_read_outside_the_allowlist_asks_for_the_folder() {
+        let access = access();
+        assert_eq!(
+            decide(
+                &access,
+                None,
+                &call("read_file", "/home/ada/notes.txt"),
+                &report()
+            ),
+            ReadDecision::Ask {
+                folder: "/home/ada".to_owned(),
+                lasting: Some(ApprovalScope::ReadGrant {
+                    folder: "/home/ada".to_owned()
+                }),
+            }
+        );
+        // Listing a folder names that folder itself, so a lasting answer
+        // covers exactly what the Bot listed.
+        assert_eq!(
+            decide(
+                &access,
+                None,
+                &call("list_files", "/home/ada/projects"),
+                &report()
+            ),
+            ReadDecision::Ask {
+                folder: "/home/ada/projects".to_owned(),
+                lasting: Some(ApprovalScope::ReadGrant {
+                    folder: "/home/ada/projects".to_owned()
+                }),
+            }
+        );
+    }
+
+    #[test]
+    fn a_relative_climb_out_of_the_bot_folder_asks() {
+        // `..` from the Bot's folder reaches the Workspace, which the daemon
+        // does not allow; the Space must not wave it through as "inside the
+        // Bot's folder".
+        assert_eq!(
+            decide(
+                &access(),
+                None,
+                &call("read_file", "../other-bot/notes.txt"),
+                &report()
+            ),
+            ReadDecision::Ask {
+                folder: "/home/ada/Neha/other-bot".to_owned(),
+                lasting: Some(ApprovalScope::ReadGrant {
+                    folder: "/home/ada/Neha/other-bot".to_owned()
+                }),
+            }
+        );
+    }
+
+    #[test]
+    fn a_dot_dot_that_stays_inside_the_bot_folder_is_readable() {
+        assert_eq!(
+            decide(
+                &access(),
+                None,
+                &call("read_file", "sub/../notes.txt"),
+                &report()
+            ),
+            ReadDecision::Allowed
+        );
+    }
+
+    #[test]
+    fn a_run_directory_is_readable() {
+        let access = access();
+        assert_eq!(
+            decide(
+                &access,
+                Some("/data/project"),
+                &call("read_file", "notes.txt"),
+                &report()
+            ),
+            ReadDecision::Allowed
+        );
+        assert_eq!(
+            decide(
+                &access,
+                Some("/data/project"),
+                &call("read_file", "/data/other/notes.txt"),
+                &report()
+            ),
+            ReadDecision::Ask {
+                folder: "/data/other".to_owned(),
+                lasting: Some(ApprovalScope::ReadGrant {
+                    folder: "/data/other".to_owned()
+                }),
+            }
+        );
+    }
+
+    #[test]
+    fn a_protected_path_is_refused_without_a_card() {
+        for path in [
+            "/home/ada/.ssh/id_ed25519",
+            "/home/ada/.config/neha/credential.json",
+        ] {
+            match decide(&access(), None, &call("read_file", path), &report()) {
+                ReadDecision::Refused(reason) => {
+                    assert!(reason.contains("protected"), "{reason}");
+                }
+                other => panic!("{path} must be refused, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn a_daemon_without_a_report_asks_nothing() {
+        let access = access();
+        let call = call("read_file", "/home/ada/notes.txt");
+        assert_eq!(
+            read_grant_for(ReadTarget {
+                access: &access,
+                cwd: None,
+                call: &call,
+                style: neha::folder::PathStyle::Posix,
+                workspace: None,
+                bot: "bot-1",
+                isolation: None,
+            }),
+            ReadDecision::Allowed
+        );
+    }
+
+    #[test]
+    fn windows_paths_use_the_same_judgment() {
+        let access = access();
+        let mut report = report();
+        report.workspace = Some(r"C:\Users\Ada\Neha".to_owned());
+        report.home = Some(r"C:\Users\Ada".to_owned());
+        report.toolchain = vec![r"C:\Users\Ada\.rustup\toolchains".to_owned()];
+        report.system = vec![r"C:\Windows".to_owned()];
+        report.denied = vec![r"C:\Users\Ada\.ssh".to_owned()];
+        let decide = |path: &str| {
+            read_grant_for(ReadTarget {
+                access: &access,
+                cwd: None,
+                call: &call("read_file", path),
+                style: neha::folder::PathStyle::Windows,
+                workspace: report.workspace.as_deref(),
+                bot: "bot-1",
+                isolation: Some(&report),
+            })
+        };
+        assert_eq!(
+            decide(r"C:\Users\Ada\Neha\bot-1\notes.txt"),
+            ReadDecision::Allowed
+        );
+        assert_eq!(decide(r"C:\Windows\win.ini"), ReadDecision::Allowed);
+        assert_eq!(
+            decide(r"C:\Users\Ada\notes.txt"),
+            ReadDecision::Ask {
+                folder: r"C:\Users\Ada".to_owned(),
+                lasting: Some(ApprovalScope::ReadGrant {
+                    folder: r"C:\Users\Ada".to_owned()
+                }),
+            }
+        );
+        assert!(matches!(
+            decide(r"C:\Users\Ada\.ssh\id_ed25519"),
+            ReadDecision::Refused(_)
+        ));
+    }
+
+    #[test]
+    fn a_read_grant_scope_is_shown_with_its_folder() {
+        let scope = ApprovalScope::ReadGrant {
+            folder: "/home/ada/notes\n".to_owned(),
+        };
+        assert_eq!(
+            super::display_scope(&scope),
+            ApprovalScope::ReadGrant {
+                folder: "/home/ada/notes\\n".to_owned()
+            }
+        );
     }
 }

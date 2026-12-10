@@ -344,6 +344,38 @@ describe("ApprovalCard", () => {
     ]);
   });
 
+  it("offers a one-time read and a lasting read-only grant", () => {
+    // A read outside the machine's allowlist asks like a write grant, but its
+    // lasting answer grants reading only.
+    const read: Approval = {
+      ...byRule,
+      reason: "read_grant",
+      tool: "read_file",
+      summary: "read_file: /home/ada/notes.txt",
+      lasting_scope: { read_grant: { folder: "/home/ada" } },
+    };
+    const owner = card(read, false, true);
+    expect(texts(owner.container, ".approval__reason")[0]).toContain(
+      "reads a folder you have not granted",
+    );
+    expect(element(owner.container, ".approval__scope").textContent).toBe(
+      "Always allow covers: reads under /home/ada",
+    );
+    expect(buttons(owner.container).map((button) => button.textContent)).toEqual([
+      "Allow this read",
+      "Always allow reading",
+      "Deny",
+    ]);
+
+    // Only the owner makes a lasting answer; a shared User allows this read.
+    const shared = card(read, false, false);
+    expect(shared.container.querySelector(".approval__scope")).toBeNull();
+    expect(buttons(shared.container).map((button) => button.textContent)).toEqual([
+      "Allow this read",
+      "Deny",
+    ]);
+  });
+
   it("words every recorded range, and keeps one it cannot read as written", () => {
     const root = card({ ...byRule, lasting_scope: { root: {} } });
     expect(element(root.container, ".approval__scope").textContent).toBe(

@@ -167,6 +167,7 @@ fn approval_view(id: Id, run: Id) -> ApprovalView {
         script: None,
         script_sha256: None,
         grant_folder: None,
+        read_grant_folder: None,
         cwd: None,
         path_style: None,
         cautions: Vec::new(),

@@ -217,7 +217,7 @@ export type ApprovalMode = "standard" | "never_ask" | "auto";
 /**
  * Why a run asks its acting User for an approval.
  */
-export type ApprovalReason = "first_use_local" | "first_screen_use" | "first_app_control" | "rule" | "grant" | "first_script_run" | "first_mcp_call" | "space_management" | "review";
+export type ApprovalReason = "first_use_local" | "first_screen_use" | "first_app_control" | "rule" | "grant" | "read_grant" | "first_script_run" | "first_mcp_call" | "space_management" | "review";
 
 /**
  * The data of `neha.approval.requested`.
@@ -328,6 +328,11 @@ script_sha256?: string | null,
  */
 grant_folder?: string | null, 
 /**
+ * The folder a read-only grant answer covers, when the reason is a read
+ * grant. A record written before read cards existed carries none.
+ */
+read_grant_folder?: string | null, 
+/**
  * The cautions the User reads before allowing the action.
  *
  * A record written before the cautions list carries the caution its
@@ -405,6 +410,10 @@ server: string, } } | { "screen": Record<symbol, never> } | { "local_computer": 
  * The Local Computer.
  */
 computer: string, } } | { "app_control": { computer: string, } } | { "grant": { 
+/**
+ * The folder, as the Space recorded it.
+ */
+folder: string, } } | { "read_grant": { 
 /**
  * The folder, as the Space recorded it.
  */

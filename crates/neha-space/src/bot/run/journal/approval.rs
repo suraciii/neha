@@ -10,8 +10,9 @@ use neha::record::{ApprovalReason, ApprovalScope, RuleEffect};
 use neha_loop::{Decision, Dispatched, RecordedCall as LoopCall};
 
 use crate::bot::approval::{
-    ScriptCall, ambiguous_rule_at, decisive_rule, display_scope, grant_folder_for,
-    lasting_scope_at, persistable_grant_for, rule_matches_at_for, rule_specificity, script_call,
+    ReadDecision, ReadTarget, ScriptCall, ambiguous_rule_at, decisive_rule, display_scope,
+    grant_folder_for, lasting_scope_at, persistable_grant_for, read_grant_for, rule_matches_at_for,
+    rule_specificity, script_call,
 };
 use crate::state::{RuleView, State};
 
@@ -29,6 +30,7 @@ pub(super) struct ApprovalCard {
     pub(super) lasting_scope: Option<ApprovalScope>,
     pub(super) lasting_scope_display: Option<ApprovalScope>,
     pub(super) grant_folder: Option<String>,
+    pub(super) read_grant_folder: Option<String>,
     pub(super) dispatched: Dispatched,
 }
 
@@ -163,22 +165,57 @@ pub(super) fn plan_approval(
     // The Space cannot know a Managed Workspace's absolute path. Without grant
     // support it therefore offers no Grant card: first-use and ordinary rule
     // approval still apply, and the daemon's real write fence decides.
-    let grant = if grant.is_some()
-        && !log
-            .links()
-            .access_capabilities(computer)
-            .is_some_and(|access| access.grants)
-    {
+    let supports_grants = log
+        .links()
+        .access_capabilities(computer)
+        .is_some_and(|access| access.grants);
+    let grant = if grant.is_some() && !supports_grants {
         None
     } else {
         grant
+    };
+    // A read outside what the Computer lets this Bot read asks the owner the
+    // same way a write outside its grants does. The greeting's report says
+    // which paths the machine already allows and which it refuses outright; a
+    // daemon that reports none keeps its whole-machine reach and asks nothing.
+    let read_isolation = log.links().read_isolation(computer);
+    let read = read_grant_for(ReadTarget {
+        access: &log.access,
+        cwd: log.cwd.as_deref(),
+        call,
+        style,
+        workspace: read_isolation
+            .as_ref()
+            .and_then(|isolation| isolation.workspace.as_deref()),
+        bot: &bot.id.to_string(),
+        isolation: read_isolation.as_ref(),
+    });
+    if let ReadDecision::Refused(reason) = read {
+        // No card can allow a protected path: the daemon refuses it whatever
+        // the owner answers, so the Space says so and the Run continues.
+        return Ok(ApprovalPlan::Refuse(reason));
+    }
+    let read = match read {
+        ReadDecision::Ask { folder, lasting } => Some((
+            folder,
+            if supports_grants {
+                lasting
+            } else {
+                // A one-time read needs no grant support: the answer resumes
+                // the action with the folder as its one read root.
+                None
+            },
+        )),
+        ReadDecision::Allowed | ReadDecision::Refused(_) => None,
     };
     // An Ask rule for this skill's script asks for itself, so the answer can name
     // it and cover it; the first run asks by itself otherwise.
     let ask_rule_names_it = matching
         .iter()
         .any(|rule| rule.effect == RuleEffect::Ask && rule.skill.is_some());
-    let (reason, rule, ambiguous) = if grant.is_some() {
+    let (reason, rule, ambiguous) = if read.is_some() {
+        (ApprovalReason::ReadGrant, None, false)
+    } else if grant.is_some() {
         (ApprovalReason::Grant, None, false)
     } else if ambiguous_form && never_ask {
         // Minimal prompts would skip the first use, so the User's Ask rule
@@ -228,6 +265,7 @@ pub(super) fn plan_approval(
         && !explicit_ask
         && !ambiguous_form
         && grant.is_none()
+        && read.is_none()
         && match reason {
             // Routine inside the file sandbox, unless the Bot may write
             // anywhere: then nothing fences the first command or script.
@@ -246,6 +284,15 @@ pub(super) fn plan_approval(
     }
     let lasting_scope = match reason {
         ApprovalReason::Rule => lasting_scope_at(call, log.cwd.as_deref(), style),
+        ApprovalReason::ReadGrant => {
+            // Only the machine's owner widens what every later run may read;
+            // another User's first use allows this one read.
+            if first_use && log.acting != computer_view.owner {
+                None
+            } else {
+                read.as_ref().and_then(|(_, lasting)| lasting.clone())
+            }
+        }
         ApprovalReason::Grant => {
             if first_use && log.acting != computer_view.owner {
                 // Another User's first use of the owner's machine asks; that
@@ -286,6 +333,7 @@ pub(super) fn plan_approval(
         lasting_scope,
         lasting_scope_display,
         grant_folder: grant.map(|(folder, _)| folder),
+        read_grant_folder: read.map(|(folder, _)| folder),
         dispatched: Dispatched {
             script: identity,
             mcp: None,

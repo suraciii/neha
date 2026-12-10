@@ -74,6 +74,8 @@ pub struct PendingRun {
     pub access: crate::state::AccessView,
     /// A folder allowed for the next action after a one-time grant.
     pub once_grant: Option<String>,
+    /// A read-only folder allowed for the next action after a one-time read.
+    pub once_read_grant: Option<String>,
     /// The Model to call.
     pub model: ModelView,
     /// The Provider that offers the Model.
@@ -371,6 +373,7 @@ pub(crate) async fn resume_pending_with_billing(
         cwd: run.cwd.clone(),
         access,
         once_grant: run.once_grant.clone(),
+        once_read_grant: run.once_read_grant.clone(),
         model,
         provider,
         api_key,
@@ -976,6 +979,7 @@ mod tests {
                 cwd_writable: false,
             },
             once_grant: None,
+            once_read_grant: None,
             model: ModelView {
                 id: Id::new(),
                 provider: Id::new(),

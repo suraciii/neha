@@ -221,6 +221,8 @@ A folder the owner grants is read-write or read-only. A read-write grant lets th
 
 A user-sensitive path such as `~/.ssh`, a cloud credential store, a keychain, or a browser profile cannot be granted. The Computer refuses it both ways, and no approval card MAY allow it.
 
+A read outside what the Computer lets the Bot read waits for its owner when the Computer states that reach. The card offers one read, a lasting read-only grant of the folder, or Deny. A read of the Computer's configuration or a user-sensitive path is refused without a card.
+
 A Windows Local Computer's shell runs under a read-and-write restricted token at Low integrity. It reads the Bot folder, its grants, the selected toolchain, and the system directories, and it cannot read the rest of the machine user's profile.
 
 It can write and delete in the Bot folder, a private temporary directory, and granted or run directories that pass the Windows fence checks.

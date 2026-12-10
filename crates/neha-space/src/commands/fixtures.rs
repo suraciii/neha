@@ -730,6 +730,7 @@ pub(crate) fn run_view(access: Option<AccessView>) -> crate::state::RunView {
         cwd: None,
         cwd_writable: false,
         once_grant: None,
+        once_read_grant: None,
         computer: None,
         access,
         steps: Vec::new(),

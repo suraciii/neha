@@ -261,6 +261,11 @@ script_sha256: string | null,
  */
 grant_folder: string | null, 
 /**
+ * The folder a read-only grant answer covers, when the reason is a read
+ * grant. Absent in a record written before read cards existed.
+ */
+read_grant_folder?: string, 
+/**
  * The directory the run works in, when it named one.
  */
 cwd: string | null, 

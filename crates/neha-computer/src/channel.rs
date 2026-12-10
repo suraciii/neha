@@ -348,6 +348,46 @@ pub struct WirePicture {
     pub display_height: u32,
 }
 
+/// What a granted Local Computer lets a Bot read and refuses, as its greeting
+/// reports it.
+///
+/// The Space uses this to ask before a file tool reaches a folder the machine
+/// does not already allow, and to refuse a protected path without a card. A
+/// Computer that reads the whole machine, or a greeting written before the
+/// field existed, reports none, and then the daemon's own fence decides with
+/// no card.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReadIsolationReport {
+    /// The Computer Workspace root; the Bot's own folder sits directly under it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
+    /// The machine user's home, which is not readable without a grant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub home: Option<String>,
+    /// Pure toolchain roots readable without a grant.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub toolchain: Vec<String>,
+    /// System runtime roots readable without a grant.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub system: Vec<String>,
+    /// Paths no grant reaches: the Computer's own configuration and the
+    /// user-sensitive stores. A read of one is refused without a card.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub denied: Vec<String>,
+}
+
+impl ReadIsolationReport {
+    /// Whether this report states anything the Space can judge.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.workspace.is_none()
+            && self.home.is_none()
+            && self.toolchain.is_empty()
+            && self.system.is_empty()
+            && self.denied.is_empty()
+    }
+}
+
 /// A frame a Computer sends to the Space.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -399,6 +439,11 @@ pub enum DeviceFrame {
         /// Whether this channel accepts Local application-targeted actions.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         supports_app_control: bool,
+        /// What this granted machine lets a Bot read and refuses, when it
+        /// declares a read allowlist. An older daemon reads the whole machine
+        /// and reports none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        read_isolation: Option<ReadIsolationReport>,
         /// Desktop permissions observed at connection time.
         #[serde(default)]
         permissions: Vec<PlatformPermission>,
@@ -1011,6 +1056,7 @@ mod tests {
                     supports_local_control: false,
                     supports_app_control: false,
                     permissions: vec![],
+                    read_isolation: None,
                     origin: None,
                 },
                 json!({

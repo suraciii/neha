@@ -230,6 +230,7 @@ pub(super) fn pending(state: &State, bot: Id, chat: Id, acting: Id) -> PendingRu
             cwd_writable: false,
         },
         once_grant: None,
+        once_read_grant: None,
         model: ModelView {
             id: Id::new(),
             provider: Id::new(),

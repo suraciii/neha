@@ -3103,6 +3103,7 @@ impl RunRow {
             cwd: self.cwd,
             cwd_writable: boolean(self.cwd_writable)?,
             once_grant: None,
+            once_read_grant: None,
             computer: optional_id(self.computer_id)?,
             access: optional_json(self.access_json)?,
             steps: json::<Vec<StepDto>>(&self.steps_json)?

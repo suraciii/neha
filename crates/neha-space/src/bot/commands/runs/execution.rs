@@ -723,6 +723,9 @@ pub(crate) async fn finish_run_with(
                 if let Some(folder) = &pending.once_grant {
                     runtime = runtime.with_once_grant(folder);
                 }
+                if let Some(folder) = &pending.once_read_grant {
+                    runtime = runtime.with_once_read_grant(folder);
+                }
                 runtime.with_env(system_env.clone())
             })
         }

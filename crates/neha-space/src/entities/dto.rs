@@ -553,6 +553,8 @@ pub(crate) struct ActiveRunDto {
     #[serde(default)]
     pub(crate) once_grant: Option<String>,
     #[serde(default)]
+    pub(crate) once_read_grant: Option<String>,
+    #[serde(default)]
     pub(crate) computer: Option<Id>,
     #[serde(default)]
     pub(crate) access: Option<AccessDto>,
@@ -637,6 +639,7 @@ impl From<&RunView> for ActiveRunDto {
             cwd: source.cwd.clone(),
             cwd_writable: source.cwd_writable,
             once_grant: source.once_grant.clone(),
+            once_read_grant: source.once_read_grant.clone(),
             computer: source.computer,
             access: source.access.as_ref().map(AccessDto::from),
             plan: source.plan.clone(),
@@ -779,6 +782,7 @@ copy_dto!(ApprovalCardDto, ApprovalView {
     script: Option<String> = "Default::default",
     script_sha256: Option<String> = "Default::default",
     grant_folder: Option<String> = "Default::default",
+    read_grant_folder: Option<String> = "Default::default",
     cwd: Option<String> = "Default::default",
     path_style: Option<neha::folder::PathStyle> = "Default::default",
     cautions: Vec<Caution> = "Default::default",

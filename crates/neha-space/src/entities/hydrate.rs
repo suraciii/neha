@@ -318,6 +318,7 @@ pub(crate) fn hydrate_hot_state_checked(
                     cwd: dto.cwd,
                     cwd_writable: dto.cwd_writable,
                     once_grant: dto.once_grant,
+                    once_read_grant: dto.once_read_grant,
                     computer: dto.computer,
                     access: dto.access.map(|access| AccessView {
                         full_access: access.full_access,

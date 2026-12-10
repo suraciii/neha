@@ -2048,6 +2048,7 @@ async fn local_app_actions_require_the_computer_owner_at_approval_and_dispatch()
         tx,
         AccessCapabilities::UNSUPPORTED,
         None,
+        None,
         ScreenDeclaration {
             available: Some(false),
             local_viewing: false,

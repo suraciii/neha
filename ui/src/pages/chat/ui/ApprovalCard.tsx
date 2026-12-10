@@ -57,6 +57,7 @@ const CAUTIONS: Record<Caution, MessageKey> = {
 function headlineOf(approval: Approval): MessageKey {
   if (approval.server) return "approval.headline.callTool";
   if (approval.reason === "first_app_control") return "approval.headline.controlApps";
+  if (approval.reason === "read_grant") return "approval.headline.readFiles";
   if (COMMAND_TOOLS.has(approval.tool)) {
     return approval.reason === "first_use_local"
       ? "approval.headline.runCommandOnComputer"
@@ -94,6 +95,8 @@ function scopeText(scope: ApprovalScope | string): string {
   if ("screen" in scope) return t("approval.scope.screen");
   if ("app_control" in scope) return t("approval.scope.appControl");
   if ("local_computer" in scope) return t("approval.scope.localComputer");
+  if ("read_grant" in scope)
+    return t("approval.scope.readGrant", { folder: escapeControls(scope.read_grant.folder) });
   return t("approval.scope.grant", { folder: escapeControls(scope.grant.folder) });
 }
 
@@ -157,13 +160,15 @@ export default function ApprovalCard(props: ApprovalCardProps) {
               ? t("chat.approval.reason.firstMcp")
               : props.approval.reason === "grant"
                 ? t("chat.approval.reason.grant")
-                : props.approval.reason === "space_management"
-                  ? t("chat.approval.reason.spaceManagement")
-                  : props.approval.reason === "review"
-                    ? t("chat.approval.reason.reviewHeading")
-                    : props.approval.ambiguous
-                      ? t("chat.approval.reason.ambiguous")
-                      : t("chat.approval.reason.rule");
+                : props.approval.reason === "read_grant"
+                  ? t("chat.approval.reason.readGrant")
+                  : props.approval.reason === "space_management"
+                    ? t("chat.approval.reason.spaceManagement")
+                    : props.approval.reason === "review"
+                      ? t("chat.approval.reason.reviewHeading")
+                      : props.approval.ambiguous
+                        ? t("chat.approval.reason.ambiguous")
+                        : t("chat.approval.reason.rule");
 
   // What an Always allow would cover. A null scope is the Space saying that
   // no lasting rule can come from this action; a missing one is a Space that
@@ -177,6 +182,7 @@ export default function ApprovalCard(props: ApprovalCardProps) {
     if (
       (approval.reason !== "rule" &&
         approval.reason !== "grant" &&
+        approval.reason !== "read_grant" &&
         approval.reason !== "first_use_local" &&
         approval.reason !== "first_script_run" &&
         approval.reason !== "first_mcp_call" &&
@@ -213,7 +219,8 @@ export default function ApprovalCard(props: ApprovalCardProps) {
     props.approval.path_style !== undefined &&
     props.approval.path_style !== null &&
     scope() !== null &&
-    (props.approval.reason !== "grant" || props.canLasting !== false);
+    ((props.approval.reason !== "grant" && props.approval.reason !== "read_grant") ||
+      props.canLasting !== false);
 
   // The sentence an Always allow covers, shown only when the card offers one.
   const offeredScope = () => (lastingOffered() ? scope() : null);
@@ -342,7 +349,9 @@ export default function ApprovalCard(props: ApprovalCardProps) {
               disabled={props.pending || !isAnswerable(props.approval)}
               onClick={() => props.onDecide(props.approval, true, false)}
             >
-              {t("chat.approval.allowOnce")}
+              {props.approval.reason === "read_grant"
+                ? t("chat.approval.allowReadOnce")
+                : t("chat.approval.allowOnce")}
             </button>
             <Show when={lastingOffered()}>
               <button
@@ -351,7 +360,9 @@ export default function ApprovalCard(props: ApprovalCardProps) {
                 disabled={props.pending || !isAnswerable(props.approval)}
                 onClick={() => props.onDecide(props.approval, true, true)}
               >
-                {t("chat.approval.alwaysAllow")}
+                {props.approval.reason === "read_grant"
+                  ? t("chat.approval.alwaysAllowRead")
+                  : t("chat.approval.alwaysAllow")}
               </button>
             </Show>
             <button

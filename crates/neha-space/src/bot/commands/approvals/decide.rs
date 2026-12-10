@@ -141,12 +141,18 @@ pub(crate) async fn approval_decide(
     } else {
         None
     };
+    let lasting_read_grant = if lasting && view.reason == ApprovalReason::ReadGrant {
+        view.read_grant_folder.clone()
+    } else {
+        None
+    };
     let path_style = view.path_style.unwrap_or_default();
     check_lasting_grant(
         context,
         &view,
         lasting,
         lasting_grant.as_deref(),
+        lasting_read_grant.as_deref(),
         path_style,
     )?;
     // A lasting answer to the first screen use covers the whole screen
@@ -176,7 +182,7 @@ pub(crate) async fn approval_decide(
     let lasting_rule = if lasting
         && !matches!(
             view.reason,
-            ApprovalReason::Grant | ApprovalReason::FirstUseLocal
+            ApprovalReason::Grant | ApprovalReason::ReadGrant | ApprovalReason::FirstUseLocal
         )
         && screen_rules.is_none()
     {
@@ -201,6 +207,7 @@ pub(crate) async fn approval_decide(
         &screen_rules,
         lasting_rule,
         lasting_grant.as_deref(),
+        lasting_read_grant.as_deref(),
         &mut result,
     )?);
     let run = {
@@ -365,7 +372,11 @@ fn refuse_non_owner_grant(
     account: Id,
     lasting: bool,
 ) -> Result<(), ApiError> {
-    if view.reason != ApprovalReason::Grant || !lasting {
+    if !matches!(
+        view.reason,
+        ApprovalReason::Grant | ApprovalReason::ReadGrant
+    ) || !lasting
+    {
         return Ok(());
     }
     let state = context
@@ -504,6 +515,7 @@ fn check_lasting_grant(
     view: &ApprovalView,
     lasting: bool,
     lasting_grant: Option<&str>,
+    lasting_read_grant: Option<&str>,
     path_style: neha::folder::PathStyle,
 ) -> Result<(), ApiError> {
     if !lasting {
@@ -534,17 +546,26 @@ fn check_lasting_grant(
             ));
         }
     }
-    if view.reason == ApprovalReason::Grant && view.lasting_scope.is_none() {
+    if matches!(
+        view.reason,
+        ApprovalReason::Grant | ApprovalReason::ReadGrant
+    ) && view.lasting_scope.is_none()
+    {
         return Err(ApiError::invalid_argument(
             "this grant cannot become lasting",
         ));
     }
-    if view.reason == ApprovalReason::Grant && lasting_grant.is_none() {
+    let grant = lasting_grant.or(lasting_read_grant);
+    if matches!(
+        view.reason,
+        ApprovalReason::Grant | ApprovalReason::ReadGrant
+    ) && grant.is_none()
+    {
         return Err(ApiError::invalid_argument(
             "the action has no folder that can become a lasting grant",
         ));
     }
-    if let Some(folder) = lasting_grant
+    if let Some(folder) = grant
         && !persistable_grant_for(folder, path_style)
     {
         // A card written before the folder rule was checked can name a folder
@@ -553,7 +574,7 @@ fn check_lasting_grant(
             "this grant cannot become lasting",
         ));
     }
-    if lasting_grant.is_some() {
+    if grant.is_some() {
         // A lasting answer writes a permanent grant, so it needs what a Bot
         // update grant needs: the Bot's final Computer must serve granted
         // folders.
@@ -602,6 +623,7 @@ fn lasting_consequences(
     screen_rules: &Option<Vec<(Id, Option<&'static str>)>>,
     lasting_rule: Option<Id>,
     lasting_grant: Option<&str>,
+    lasting_read_grant: Option<&str>,
     result: &mut Value,
 ) -> Result<Vec<EventDraft>, ApiError> {
     let mut drafts = Vec::new();
@@ -722,6 +744,27 @@ fn lasting_consequences(
             EventKind::BotUpdated,
             Author::User(view.acting),
             json!({"bot": view.bot, "grants": grants}),
+        ));
+    }
+    if let Some(folder) = lasting_read_grant {
+        // A read-only grant is the write list's counterpart: it never joins
+        // the write list, so the Bot can read the folder and not change it.
+        let grants = {
+            let state = context
+                .state
+                .read()
+                .map_err(|_| ApiError::internal("state lock"))?;
+            let bot = state
+                .bots
+                .get(&view.bot)
+                .ok_or_else(|| ApiError::internal("the Bot is gone"))?;
+            grants_with_for(&bot.read_grants, folder, path_style)?
+        };
+        result["read_grant"] = json!(folder);
+        drafts.push(EventDraft::new(
+            EventKind::BotUpdated,
+            Author::User(view.acting),
+            json!({"bot": view.bot, "read_grants": grants}),
         ));
     }
     Ok(drafts)

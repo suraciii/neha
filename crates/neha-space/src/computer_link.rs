@@ -710,6 +710,10 @@ pub struct ComputerLinks {
     access: Mutex<HashMap<Id, AccessCapabilities>>,
     /// The origin each connected Local Computer reaches the Space through.
     origins: Mutex<HashMap<Id, String>>,
+    /// What each granted Local Computer last reported it may read and refuses.
+    /// Kept after the channel goes away, like its access capabilities, so a
+    /// resumed Run's read card can still judge a target.
+    read_isolation: Mutex<HashMap<Id, neha_computer::channel::ReadIsolationReport>>,
     /// Serializes channel registration with a Local Computer revocation.
     ///
     /// A handshake holds this from its final token check through publishing
@@ -759,6 +763,7 @@ impl ComputerLinks {
             public_host: Mutex::new(None),
             access: Mutex::new(HashMap::new()),
             origins: Mutex::new(HashMap::new()),
+            read_isolation: Mutex::new(HashMap::new()),
             revocations: tokio::sync::Mutex::new(()),
             stopping: Mutex::new(HashMap::new()),
             next_id: Arc::new(AtomicU64::new(1)),
@@ -919,6 +924,23 @@ impl ComputerLinks {
             .copied()
     }
 
+    /// Returns the read allowlist the Computer last reported.
+    ///
+    /// `None` means the Computer reads the whole machine (an older daemon, or
+    /// one that never declared an allowlist): the Space then asks no read card
+    /// and the daemon's own fence decides.
+    #[must_use]
+    pub fn read_isolation(
+        &self,
+        computer: Id,
+    ) -> Option<neha_computer::channel::ReadIsolationReport> {
+        self.read_isolation
+            .lock()
+            .expect("computer read isolation lock")
+            .get(&computer)
+            .cloned()
+    }
+
     /// Returns the path language the Computer last declared.
     #[must_use]
     pub fn path_style(&self, computer: Id) -> neha::folder::PathStyle {
@@ -951,7 +973,14 @@ impl ComputerLinks {
         frames: mpsc::Sender<HostFrame>,
         access: AccessCapabilities,
     ) -> Arc<ComputerLink> {
-        self.connect_with_origin(computer, frames, access, None, ScreenDeclaration::default())
+        self.connect_with_origin(
+            computer,
+            frames,
+            access,
+            None,
+            None,
+            ScreenDeclaration::default(),
+        )
     }
 
     /// Registers a Computer's new channel and the origin it reaches.
@@ -961,6 +990,7 @@ impl ComputerLinks {
         frames: mpsc::Sender<HostFrame>,
         access: AccessCapabilities,
         origin: Option<String>,
+        read_isolation: Option<neha_computer::channel::ReadIsolationReport>,
         screen: ScreenDeclaration,
     ) -> Arc<ComputerLink> {
         self.access
@@ -978,6 +1008,20 @@ impl ComputerLinks {
                 self.origins
                     .lock()
                     .expect("computer origins lock")
+                    .remove(&computer);
+            }
+        }
+        match read_isolation {
+            Some(report) => {
+                self.read_isolation
+                    .lock()
+                    .expect("computer read isolation lock")
+                    .insert(computer, report);
+            }
+            None => {
+                self.read_isolation
+                    .lock()
+                    .expect("computer read isolation lock")
                     .remove(&computer);
             }
         }

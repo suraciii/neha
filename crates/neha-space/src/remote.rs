@@ -39,6 +39,8 @@ pub struct RemoteRuntime {
     access: neha_computer::channel::AccessFrame,
     /// A folder allowed for the next action only.
     once_grant: std::sync::Mutex<Option<String>>,
+    /// A read-only folder allowed for the next action only.
+    once_read_grant: std::sync::Mutex<Option<String>>,
     /// Environment entries the next action adds to its shell.
     ///
     /// The run replaces them before each action, so a Vault entry the User
@@ -63,6 +65,7 @@ impl RemoteRuntime {
             working_dir: None,
             access: neha_computer::channel::AccessFrame::default(),
             once_grant: std::sync::Mutex::new(None),
+            once_read_grant: std::sync::Mutex::new(None),
             env: Arc::new(std::sync::Mutex::new(Vec::new())),
             picture: std::sync::Mutex::new(None),
         }
@@ -100,6 +103,15 @@ impl RemoteRuntime {
     #[must_use]
     pub fn with_once_grant(self, folder: impl Into<String>) -> Self {
         if let Ok(mut once) = self.once_grant.lock() {
+            *once = Some(folder.into());
+        }
+        self
+    }
+
+    /// Allows one extra read-only folder for the next action only.
+    #[must_use]
+    pub fn with_once_read_grant(self, folder: impl Into<String>) -> Self {
+        if let Ok(mut once) = self.once_read_grant.lock() {
             *once = Some(folder.into());
         }
         self
@@ -165,6 +177,11 @@ impl RemoteRuntime {
                 && let Some(folder) = once.take()
             {
                 access.write_roots.push(folder);
+            }
+            if let Ok(mut once) = self.once_read_grant.lock()
+                && let Some(folder) = once.take()
+            {
+                access.read_roots.push(folder);
             }
 
             let env = self.env.lock().map(|env| env.clone()).unwrap_or_default();

@@ -290,6 +290,11 @@ pub(super) async fn connect_and_serve(
         return Ok(());
     };
 
+    let read_isolation = if worker {
+        None
+    } else {
+        read_isolation_report(&config.workspace, hidden, denied, isolation)
+    };
     let hello_frame = DeviceFrame::Hello {
         version: CHANNEL_VERSION,
         computer: config.computer.clone(),
@@ -306,6 +311,7 @@ pub(super) async fn connect_and_serve(
         supports_local_viewing: !worker && supports_screen,
         supports_local_control: local_control,
         supports_app_control: apps,
+        read_isolation,
         permissions,
         path_style: Some(if cfg!(windows) {
             neha::folder::PathStyle::Windows
@@ -1184,6 +1190,45 @@ pub(super) async fn execute_frame(context: FrameContext<'_>, frame: HostFrame) -
             }
         }
     }
+}
+
+/// The read allowlist a granted Local Computer reports in its greeting.
+///
+/// The Space uses it to decide when a file tool reaches a folder the machine
+/// does not already allow, and to refuse a protected path without a card. A
+/// runtime with no read isolation (a worker, or a test that never adopted it)
+/// reports none, and the daemon's own fence alone decides.
+fn read_isolation_report(
+    workspace: &std::path::Path,
+    hidden: &[std::path::PathBuf],
+    denied: &[std::path::PathBuf],
+    isolation: &crate::local::ReadIsolation,
+) -> Option<crate::channel::ReadIsolationReport> {
+    if !isolation.is_enabled() {
+        return None;
+    }
+    let text = |path: &std::path::Path| path.to_string_lossy().into_owned();
+    let mut denied_roots: Vec<String> = isolation
+        .protected()
+        .iter()
+        .chain(hidden)
+        .chain(denied)
+        .map(|path| text(path))
+        .collect();
+    denied_roots.sort();
+    denied_roots.dedup();
+
+    Some(crate::channel::ReadIsolationReport {
+        workspace: Some(text(workspace)),
+        home: isolation.home().map(text),
+        toolchain: isolation
+            .toolchain()
+            .iter()
+            .map(|path| text(path))
+            .collect(),
+        system: isolation.system().iter().map(|path| text(path)).collect(),
+        denied: denied_roots,
+    })
 }
 
 /// A process boundary lets the daemon cancel a stalled native display probe.

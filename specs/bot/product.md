@@ -331,7 +331,13 @@ In a Chat, only the User the Bot acts for answers the approval. In a Group, any 
 
 A folder grant is the owner's: a User the Bot is shared with allows one action at a time, and only the owner makes the lasting grant it asks about.
 
-On a Computer, an Always allow covers the same tool and either a shell command that starts with the approved command's first word or a file path from the approved action's directory, including files below it. For a tool with no command or path, other than `run_skill_script`, it covers every action of that tool.
+On a Local Computer, a read that reaches outside what the Computer lets the Bot read asks when the Computer states that reach. Allow runs it once, Always allow records a read-only folder grant, and Deny rejects it. A read-only grant lets the Bot read and list the folder and never write there.
+
+A read of a user-sensitive path the Computer protects is refused without a card. A full-access Bot and a Computer that reads the whole machine ask nothing for a read.
+
+On a Computer, an Always allow covers the same tool and either a shell command that starts with the approved command's first word or a file path from the approved action's directory, including files below it.
+
+A read's Always allow covers reading that directory and its folders. For a tool with no command or path, other than `run_skill_script`, it covers every action of that tool.
 
 On a server's tool, an Always allow covers every call of that tool by every Bot the User owns with that server enabled; on a skill's script, that script alone.
 

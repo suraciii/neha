@@ -110,6 +110,12 @@ A protected path is refused by the file tools and by the sandbox even inside a g
 
 A folder grant records one level: read-write or read-only. A read-write grant is a write root and is readable; a read-only grant is readable and is never a write root. A run pins the levels it started with, like the grants themselves, and a lasting answer to a read request records a read-only grant.
 
+A granted Local Computer's greeting reports its read allowlist: the Workspace root, the machine user's home, the toolchain roots, the system roots, and the paths it refuses. The Space asks before a file tool reads outside that list, and refuses a reported protected path without a card.
+
+A Computer that reports no allowlist, or a full-access Bot, asks nothing for a read.
+
+An allowed-once read reaches its action as a read root and never as a write root. A lasting answer records a read-only grant for the action's directory, so a later run reads it without asking.
+
 On Linux the shell starts in a minimal root file system. The system directories are mounted read-only, and `/dev`, `/proc`, a fresh `/tmp`, and `/dev/shm` are the sandbox's own.
 
 Only the Bot's folder, read-write grants, and the run's directory are writable; read-only grants and the toolchain are mounted read-only.
