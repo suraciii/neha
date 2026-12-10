@@ -14,6 +14,17 @@ use super::{
     MemberCleanupLock, SpaceRuntime, control, store,
 };
 
+/// How long a Cluster invitation entry waits for a cold Owner Pod to finish
+/// activating the Space before answering `MemberProvisionPending`.
+#[cfg(feature = "postgres")]
+const CLUSTER_MEMBER_PROVISION_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+/// The pause between retried Cluster Member provisioning attempts.
+#[cfg(feature = "postgres")]
+const CLUSTER_MEMBER_PROVISION_RETRY: std::time::Duration = std::time::Duration::from_millis(200);
+/// The interval at which a still-cold Owner is woken again while entry waits.
+#[cfg(feature = "postgres")]
+const CLUSTER_MEMBER_PROVISION_REWAKE: std::time::Duration = std::time::Duration::from_secs(1);
+
 impl Hosting {
     /// Lets a non-Owner Member leave one Space and disposes of that Space's
     /// copy of the Member's resources. The root Account and its other Spaces
@@ -673,6 +684,84 @@ impl Hosting {
         Ok(())
     }
 
+    /// Provisions one invited Member in a Cluster Space.
+    ///
+    /// Without PostgreSQL a Deployment cannot run Cluster Spaces, so the first
+    /// attempt is the whole operation; with PostgreSQL a cold Owner is woken
+    /// and the idempotent provision is retried while it opens the Space.
+    async fn provision_cluster_member(
+        self: &Arc<Self>,
+        space_id: Id,
+        account_id: Id,
+        display_name: &str,
+    ) -> Result<control::ControlDelivery, HostingError> {
+        let provision = self
+            .deliver_member_provision_once(space_id, account_id, display_name)
+            .await;
+        #[cfg(feature = "postgres")]
+        {
+            self.retry_cluster_member_provision(provision, space_id, account_id, display_name)
+                .await
+        }
+        #[cfg(not(feature = "postgres"))]
+        {
+            let _ = (space_id, account_id, display_name);
+            provision
+        }
+    }
+
+    /// Retries one Cluster Member provision while a cold Owner opens.
+    ///
+    /// The Gateway wake can time out while the Owner Pod is still opening the
+    /// Space, so the idempotent provision is retried for a bounded while
+    /// instead of surfacing a transient pending state immediately. A still-cold
+    /// Owner is woken again when the first wake did not stick.
+    #[cfg(feature = "postgres")]
+    async fn retry_cluster_member_provision(
+        self: &Arc<Self>,
+        mut provision: Result<control::ControlDelivery, HostingError>,
+        space_id: Id,
+        account_id: Id,
+        display_name: &str,
+    ) -> Result<control::ControlDelivery, HostingError> {
+        if matches!(
+            provision,
+            Ok(control::ControlDelivery::Completed) | Err(HostingError::SpaceNameTaken)
+        ) {
+            return provision;
+        }
+        let deadline = tokio::time::Instant::now() + CLUSTER_MEMBER_PROVISION_WAIT;
+        let mut next_wake = tokio::time::Instant::now();
+        loop {
+            if !matches!(
+                provision,
+                Ok(control::ControlDelivery::Cold)
+                    | Err(HostingError::Unavailable(_))
+                    | Err(HostingError::OwnerMoved)
+            ) {
+                return provision;
+            }
+            let now = tokio::time::Instant::now();
+            if now >= deadline {
+                return provision;
+            }
+            if matches!(provision, Ok(control::ControlDelivery::Cold)) && now >= next_wake {
+                let _ = self.wake_space(space_id).await;
+                next_wake = tokio::time::Instant::now() + CLUSTER_MEMBER_PROVISION_REWAKE;
+            }
+            tokio::time::sleep(CLUSTER_MEMBER_PROVISION_RETRY).await;
+            provision = self
+                .deliver_member_provision_once(space_id, account_id, display_name)
+                .await;
+            if matches!(
+                provision,
+                Ok(control::ControlDelivery::Completed) | Err(HostingError::SpaceNameTaken)
+            ) {
+                return provision;
+            }
+        }
+    }
+
     /// Makes a one-time handoff URL for one Space.
     pub async fn enter_space(
         self: &Arc<Self>,
@@ -728,18 +817,9 @@ impl Hosting {
         if self.cp.proxy.deployment().is_cluster() && role != "owner" {
             let local_runtime = self.spaces.lock().await.get(&space.id).is_some();
             if !local_runtime {
-                #[cfg_attr(not(feature = "postgres"), allow(unused_mut))]
-                let mut provision = self
-                    .deliver_member_provision_once(space.id, account.id, display_name)
+                let provision = self
+                    .provision_cluster_member(space.id, account.id, display_name)
                     .await;
-                if matches!(provision, Ok(control::ControlDelivery::Cold)) {
-                    #[cfg(feature = "postgres")]
-                    if self.wake_space(space.id).await.is_ok() {
-                        provision = self
-                            .deliver_member_provision_once(space.id, account.id, display_name)
-                            .await;
-                    }
-                }
                 match provision {
                     Ok(control::ControlDelivery::Completed) => {}
                     Ok(control::ControlDelivery::Cold) => {

@@ -762,6 +762,14 @@ pub mod test_support {
 
     use neha::id::Id;
 
+    /// Pauses the next runtime open for one Space before it activates.
+    /// The first notification is reached; the second releases it.
+    pub fn pause_open_for_test(
+        space_id: Id,
+    ) -> (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>) {
+        super::pause_open_for_test(space_id)
+    }
+
     /// Pauses the next MemberProvision control before the Owner rechecks its
     /// lease. The first notification is reached; the second releases it.
     pub fn pause_member_provision_for_test(
