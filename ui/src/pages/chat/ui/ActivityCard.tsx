@@ -1,6 +1,7 @@
 import { createEffect, createSignal, For, Show } from "solid-js";
 import type { FileSummary, PlanState, RunActivity, ToolAction } from "@/shared/api";
 import { t } from "@/shared/i18n";
+import { failureLooksLikeModel } from "@/shared/lib/runFailure";
 import { hasUsage } from "@/shared/lib/usage";
 import BotAvatar, { type BotColour, type BotShape } from "@/shared/ui/BotAvatar";
 import Icon from "@/shared/ui/Icon";
@@ -86,12 +87,7 @@ export default function ActivityCard(props: ActivityCardProps) {
   const reason = () => runFailure(props.activity);
   // Only a failure that names the Model or Provider layer sends the reader to
   // Settings → Models; a failed tool has its own explanation here.
-  const needsModelsSettings = () => {
-    const text = (reason() ?? "").toLowerCase();
-    return ["provider", "model", "api key", "credential", "unauthorized", "base url", "/v1"].some(
-      (marker) => text.includes(marker),
-    );
-  };
+  const needsModelsSettings = () => failureLooksLikeModel(reason());
   const usage = () => (hasUsage(props.activity.usage) ? props.activity.usage : null);
 
   return (

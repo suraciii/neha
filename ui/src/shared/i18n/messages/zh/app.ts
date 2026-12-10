@@ -1599,7 +1599,7 @@ const app: Record<AppKey, string> = {
   "settings.providers.replace.label": "新的 API 密钥",
   "settings.providers.modelsEnabled": "模型已更新。",
   "settings.providers.test": "检查连接",
-  "settings.providers.test.auth": "API 密钥被拒绝（HTTP 401）",
+  "settings.providers.test.auth": "API 密钥被拒绝（HTTP {status}）",
   "settings.providers.test.failed": "连接检查失败",
   "settings.providers.test.missingV1": "该端点的地址少了一级版本路径 —— 请使用建议地址",
   "settings.providers.test.modelFound": "列表中有指定模型。",

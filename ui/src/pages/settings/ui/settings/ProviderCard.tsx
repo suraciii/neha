@@ -9,6 +9,7 @@ import type {
   ProviderTestResult,
 } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
+import { messageFor, providerWriteError } from "@/shared/lib/errors";
 import { modelEnabled, providerDisplayName, providerEnabled } from "@/shared/lib/modelPresentation";
 import { providerTestMessage } from "@/shared/lib/providerTest";
 import ActionMenu from "@/shared/ui/ActionMenu";
@@ -222,6 +223,9 @@ export default function ProviderCard(props: {
     setTesting(true);
     try {
       setTestResult(await props.onTest(props.provider.id));
+    } catch (reason) {
+      setTestResult(null);
+      showNote(messageFor(providerWriteError(reason)));
     } finally {
       setTesting(false);
     }

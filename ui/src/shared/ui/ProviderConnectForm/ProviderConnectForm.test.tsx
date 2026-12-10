@@ -5,6 +5,7 @@ import {
   ApiError,
   type CatalogVendor,
   type ProviderPreviewResult,
+  type ProviderProtocol,
   type ProviderTestResult,
 } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
@@ -47,6 +48,7 @@ function form(
   );
   const [failure, setFailure] = createSignal<string | null>(options.failure ?? null);
   let submitted: CustomProviderInput | null = null;
+  let tested: { baseUrl: string; apiKey: string; protocol: ProviderProtocol } | null = null;
   const onProvider = vi.fn(async (input: CustomProviderInput) => {
     submitted = input;
     return options.providerResult ?? true;
@@ -71,7 +73,10 @@ function form(
       onTestProvider={
         options.testResult === undefined
           ? undefined
-          : async () => options.testResult as ProviderTestResult
+          : async (input) => {
+              tested = input;
+              return options.testResult as ProviderTestResult;
+            }
       }
       submitLabel="Connect Provider"
       showCancel={false}
@@ -84,6 +89,7 @@ function form(
     setFailure,
     onProvider,
     submitted: () => submitted,
+    tested: () => tested,
   };
 }
 
@@ -196,6 +202,20 @@ describe("ProviderConnectForm", () => {
     expect(view.container.textContent).toContain("Beta");
     expect(view.getByRole("button", { name: "Change Provider" })).toBeTruthy();
     expect(view.container.querySelector('input[name="api_key"]')).not.toBeNull();
+  });
+
+  it("tests a catalog connection with the preset address", async () => {
+    const view = form({
+      initialVendor: "acme",
+      testResult: { ok: true, status: "ok", latency_ms: 5, model_count: 2 },
+    });
+    input(view.container, "api_key", "sk-test");
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Test connection" })));
+    await waitFor(() =>
+      expect(view.container.textContent).toContain("Connection OK · 5ms · 2 models"),
+    );
+    expect(view.tested()?.baseUrl).toBe("https://api.acme.test/v1");
+    expect(view.tested()?.protocol).toBe("chat_completions");
   });
 
   it("passes the optional Provider name to the connection", async () => {

@@ -26,6 +26,7 @@ import type {
 import { t } from "@/shared/i18n";
 import { holdFocusIn } from "@/shared/lib/focusTrap";
 import { dateTimeLabel, durationLabel, tokenCount } from "@/shared/lib/format";
+import { failureLooksLikeModel } from "@/shared/lib/runFailure";
 import { openShortcutLayer } from "@/shared/lib/shortcuts";
 import { formatRunCost } from "@/shared/lib/usage";
 import { createNarrowViewport } from "@/shared/lib/viewport";
@@ -41,14 +42,6 @@ interface RunDetailsViewProps {
   // Opens Settings → Models. A Run that failed on a Model or Provider uses it
   // to reach the place its Provider is repaired.
   onOpenSettingsModels?: () => void;
-}
-
-// Whether a Run error names the Model or Provider layer rather than a tool.
-function looksLikeModelFailure(error: string): boolean {
-  const text = error.toLowerCase();
-  return ["provider", "model", "api key", "credential", "unauthorized", "base url", "/v1"].some(
-    (marker) => text.includes(marker),
-  );
 }
 
 interface ReasoningRowProps {
@@ -905,7 +898,7 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
                         <Show
                           when={
                             props.onOpenSettingsModels !== undefined &&
-                            looksLikeModelFailure(error())
+                            failureLooksLikeModel(error())
                           }
                         >
                           <button

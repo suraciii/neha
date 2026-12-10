@@ -1544,8 +1544,8 @@ pub(super) async fn model_set_enabled(
         check_provider_replay_access(&record, account)?;
         return existing_outcome(context.store, command_id, record).await;
     }
-    let _provider_write = context.provider_writes.lock().await;
-    let _decisions = context.approvals.lock().await;
+    let _provider_write = context.locks.provider_writes().await;
+    let _decisions = context.locks.approvals().await;
     if let Some(record) = existing(context.store, command_id, &fingerprint).await? {
         check_provider_replay_access(&record, account)?;
         return existing_outcome(context.store, command_id, record).await;
@@ -1580,6 +1580,7 @@ pub(super) async fn model_set_enabled(
         (provider_view, models, default_name)
     };
     let mut skipped_default = Vec::new();
+    let mut updated = 0_u64;
     let mut models = Vec::with_capacity(provider_models.len());
     for model in &provider_models {
         let mut edited = model.clone();
@@ -1590,6 +1591,11 @@ pub(super) async fn model_set_enabled(
                 continue;
             }
             let base = model.overrides.clone().unwrap_or_default();
+            let changed = if set.enabled {
+                base.enabled == Some(false)
+            } else {
+                base.enabled != Some(false)
+            };
             let overrides = merge_overrides(
                 &base,
                 &ModelOverrides {
@@ -1597,6 +1603,9 @@ pub(super) async fn model_set_enabled(
                     ..ModelOverrides::default()
                 },
             );
+            if changed {
+                updated = updated.saturating_add(1);
+            }
             edited.overrides = (!overrides.is_empty()).then_some(overrides);
         }
         models.push(recorded_model_view(&edited));
@@ -1618,8 +1627,9 @@ pub(super) async fn model_set_enabled(
     ensure_event_fits(&data)?;
     let mut result = data.clone();
     result["enabled"] = json!(set.enabled);
+    result["updated"] = json!(updated);
     result["skipped_default"] = json!(skipped_default);
-    let _commit = context.provider_commit.lock().await;
+    let _commit = context.locks.provider_commit().await;
     let appended = append(
         context.store,
         command_id,
@@ -2454,44 +2464,53 @@ pub(super) async fn provider_test(
             protocol,
             ProviderProtocol::ChatCompletions | ProviderProtocol::OpenAiResponses
         )
-        && let Some(suggested) = suggested_v1_base(&base_url)
     {
-        let retry = discover_models(
-            &suggested,
-            &api_key,
-            protocol,
-            context.config.policy.security,
-        )
-        .await;
-        match retry {
-            Ok(models) => {
-                outcome = ProbeOutcome {
-                    ok: false,
-                    status: "missing_v1".to_owned(),
-                    http_status: Some(404),
-                    model_count: Some(models.len()),
-                    model_found: model_found(&models, model.as_deref()),
-                    suggested_base_url: Some(suggested),
-                    message: Some(
-                        "the endpoint lists its Models under /v1; adopt the suggested base URL"
-                            .to_owned(),
-                    ),
-                };
+        // An OpenAI base without `/v1` usually lacks one path level. Ask the
+        // sibling once and report the address to adopt. A base that already
+        // ends in `/v1`, or one whose sibling also answers 404, simply has no
+        // readable listing: that is a connected endpoint, not a dead one.
+        match suggested_v1_base(&base_url) {
+            Some(suggested) => {
+                let retry = discover_models(
+                    &suggested,
+                    &api_key,
+                    protocol,
+                    context.config.policy.security,
+                )
+                .await;
+                match retry {
+                    Ok(models) => {
+                        outcome = ProbeOutcome {
+                            ok: false,
+                            status: "missing_v1".to_owned(),
+                            http_status: Some(404),
+                            model_count: Some(models.len()),
+                            model_found: model_found(&models, model.as_deref()),
+                            suggested_base_url: Some(suggested),
+                            message: Some(
+                                "the endpoint lists its Models under /v1; adopt the suggested base URL"
+                                    .to_owned(),
+                            ),
+                        };
+                    }
+                    Err(DiscoveryError::HttpStatus(code @ (401 | 403))) => {
+                        outcome = ProbeOutcome {
+                            ok: false,
+                            status: "missing_v1".to_owned(),
+                            http_status: Some(code),
+                            model_count: None,
+                            model_found: None,
+                            suggested_base_url: Some(suggested),
+                            message: Some(
+                                "the endpoint answers under /v1; adopt the suggested base URL"
+                                    .to_owned(),
+                            ),
+                        };
+                    }
+                    Err(_) => outcome = unsupported_probe(Some(404)),
+                }
             }
-            Err(DiscoveryError::HttpStatus(code @ (401 | 403))) => {
-                outcome = ProbeOutcome {
-                    ok: false,
-                    status: "missing_v1".to_owned(),
-                    http_status: Some(code),
-                    model_count: None,
-                    model_found: None,
-                    suggested_base_url: Some(suggested),
-                    message: Some(
-                        "the endpoint answers under /v1; adopt the suggested base URL".to_owned(),
-                    ),
-                };
-            }
-            Err(_) => {}
+            None => outcome = unsupported_probe(Some(404)),
         }
     }
     let latency_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -2534,6 +2553,25 @@ struct ProbeOutcome {
     message: Option<String>,
 }
 
+/// A reachable endpoint without a readable Model listing.
+fn unsupported_probe(http_status: Option<u16>) -> ProbeOutcome {
+    ProbeOutcome {
+        // The endpoint answered: it just does not publish a readable Model
+        // list. That is not a failed connection, and a manual Model still
+        // connects.
+        ok: true,
+        status: "unsupported_listing".to_owned(),
+        http_status,
+        model_count: None,
+        model_found: None,
+        suggested_base_url: None,
+        message: Some(
+            "the endpoint answered, but its /models listing is not readable; connect it manually"
+                .to_owned(),
+        ),
+    }
+}
+
 /// Classifies one discovery answer into the probe vocabulary.
 fn probe_outcome(
     result: Result<Vec<DiscoveredModel>, DiscoveryError>,
@@ -2573,9 +2611,11 @@ fn probe_outcome(
             Some(code),
             Some("the Provider failed; retry later or check its status"),
         ),
-        Err(DiscoveryError::HttpStatus(code)) => {
-            status("not_found", Some(code), Some("the Provider refused the Model list"))
-        }
+        Err(DiscoveryError::HttpStatus(code)) => status(
+            "not_found",
+            Some(code),
+            Some("the Provider refused the Model list"),
+        ),
         Err(DiscoveryError::Transport | DiscoveryError::AddressNotAllowed) => status(
             "unreachable",
             None,
@@ -2590,21 +2630,7 @@ fn probe_outcome(
             DiscoveryError::InvalidJson
             | DiscoveryError::InvalidListing
             | DiscoveryError::ResponseTooLarge,
-        ) => ProbeOutcome {
-            // The endpoint answered: it just does not publish a readable
-            // Model list. That is not a failed connection, and a manual Model
-            // still connects.
-            ok: true,
-            status: "unsupported_listing".to_owned(),
-            http_status: None,
-            model_count: None,
-            model_found: None,
-            suggested_base_url: None,
-            message: Some(
-                "the endpoint answered, but its /models listing is not readable; connect it manually"
-                    .to_owned(),
-            ),
-        },
+        ) => unsupported_probe(None),
     }
 }
 

@@ -71,7 +71,9 @@ An Admin MAY enable or disable several Models of one Provider in one write. The 
 
 An Admin MAY test a saved Provider or an unsaved draft before saving it. A test reads one `/models` answer and stores nothing; a failed test MUST NOT clear an entered key. Testing a saved Provider requires the same permission as editing it, and testing a draft requires the permission to connect one.
 
-For an OpenAI protocol, a `404` on a base URL whose path does not end in `/v1` MAY retry the `/v1` sibling and report the address to adopt. An endpoint that answers without a readable listing is reported as an unsupported listing, not as an unreachable endpoint: a manual Model can still connect.
+For an OpenAI protocol, a `404` on a base URL whose path does not end in `/v1` MAY retry the `/v1` sibling and report the address to adopt. When both listings answer `404`, or the base already ends in `/v1`, the result is an unsupported listing rather than not found.
+
+An endpoint that answers without a readable listing is reported as an unsupported listing, not as an unreachable endpoint: a manual Model can still connect.
 
 ## Catalog
 

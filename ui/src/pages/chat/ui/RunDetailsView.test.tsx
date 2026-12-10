@@ -141,6 +141,23 @@ afterEach(() => {
 });
 
 describe("RunDetailsView", () => {
+  it("shows Unknown instead of $0.00 for an entirely unpriced Run", async () => {
+    const initial = trace({
+      run: runItem({ cost_micro_usd: 0, unpriced_calls: 1, provider_scope: "space" }),
+    });
+    const { view } = setup(initial);
+    await waitFor(() => expect(view.container.textContent).toContain("Unknown"));
+    expect(view.container.textContent).not.toContain("$0.00");
+  });
+
+  it("marks a partly unpriced Run with a plus suffix", async () => {
+    const initial = trace({
+      run: runItem({ cost_micro_usd: 2_500_000, unpriced_calls: 1, provider_scope: "space" }),
+    });
+    const { view } = setup(initial);
+    await waitFor(() => expect(view.container.textContent).toContain("$2.50+"));
+  });
+
   it("offers Models settings when a Run failed on its Provider", async () => {
     const onOpenSettingsModels = vi.fn();
     const initial = trace({

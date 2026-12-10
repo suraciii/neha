@@ -1663,7 +1663,7 @@ const app = {
   "settings.providers.replace.label": "New API key",
   "settings.providers.modelsEnabled": "Models updated.",
   "settings.providers.test": "Test connection",
-  "settings.providers.test.auth": "The API key was rejected (HTTP 401)",
+  "settings.providers.test.auth": "The API key was rejected (HTTP {status})",
   "settings.providers.test.failed": "The connection test failed",
   "settings.providers.test.missingV1": "The endpoint answers under /v1 — use the suggested address",
   "settings.providers.test.modelFound": "The requested Model is listed.",

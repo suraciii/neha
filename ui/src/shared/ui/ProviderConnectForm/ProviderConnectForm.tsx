@@ -599,7 +599,6 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
     }
     setError(null);
     setErrorField(null);
-    setErrorField(null);
     setFailed(false);
     setTestResult(null);
     setTesting(true);
@@ -615,6 +614,41 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
       setTestResult(null);
       setError(messageFor(providerWriteError(reason)));
       setErrorField("base_url");
+    } finally {
+      setTesting(false);
+    }
+  }
+
+  // A catalog vendor has a preset address, but the key still deserves one
+  // read-only probe before the connection is saved.
+  async function testCatalogConnection() {
+    if (props.busy || !props.onTestProvider) return;
+    const entry = known();
+    if (entry === undefined) return;
+    const base =
+      catalogAdvanced() && catalogBaseUrl().trim() !== ""
+        ? catalogBaseUrl().trim()
+        : (entry.api ?? "");
+    if (base === "") {
+      setFailed(false);
+      setError(t("settings.models.preview.required"));
+      return;
+    }
+    setError(null);
+    setErrorField(null);
+    setFailed(false);
+    setTestResult(null);
+    setTesting(true);
+    try {
+      const result = await props.onTestProvider({
+        baseUrl: base,
+        apiKey: apiKey(),
+        protocol: (catalogProtocol() || entry.protocol) as ProviderProtocol,
+      });
+      setTestResult(result);
+    } catch (reason) {
+      setTestResult(null);
+      setError(messageFor(providerWriteError(reason)));
     } finally {
       setTesting(false);
     }
@@ -1002,6 +1036,50 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
         </div>
       </Show>
 
+      <Show when={mode() === "catalog" && known() !== undefined && props.onTestProvider}>
+        <div class="provider-model-entry">
+          <button
+            class="btn btn--quiet"
+            type="button"
+            disabled={props.busy || testing()}
+            onClick={() => void testCatalogConnection()}
+          >
+            {testing() ? t("settings.providers.testing") : t("settings.providers.test")}
+          </button>
+        </div>
+      </Show>
+
+      <Show when={testResult()}>
+        {(result) => (
+          <div
+            class={
+              result().ok ? "provider-test provider-test--ok" : "provider-test provider-test--warn"
+            }
+            role="status"
+          >
+            <p class="provider-test__line">{providerTestMessage(result())}</p>
+            <Show when={result().suggested_base_url}>
+              {(suggested) => (
+                <button
+                  class="link-btn"
+                  type="button"
+                  onClick={() => {
+                    if (mode() === "catalog") {
+                      setCatalogAdvanced(true);
+                      setCatalogBaseUrl(suggested());
+                    } else {
+                      setCustomBaseUrl(suggested());
+                      invalidateCustomPreview();
+                    }
+                  }}
+                >
+                  {t("settings.providers.test.useSuggested", { url: suggested() })}
+                </button>
+              )}
+            </Show>
+          </div>
+        )}
+      </Show>
       <Show when={mode() === "catalog" && props.onPreviewCatalog && known() !== undefined}>
         <Show
           when={catalogPreviewLoading()}
@@ -1087,37 +1165,6 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
             </button>
           </Show>
         </div>
-        <Show when={testResult()}>
-          {(result) => (
-            <div
-              class={
-                result().ok
-                  ? "provider-test provider-test--ok"
-                  : "provider-test provider-test--warn"
-              }
-              role="status"
-            >
-              <p class="provider-test__line">{providerTestMessage(result())}</p>
-              <Show when={result().suggested_base_url}>
-                {(suggested) => (
-                  <button
-                    class="link-btn"
-                    type="button"
-                    onClick={() => {
-                      setCustomBaseUrl(suggested());
-                      invalidateCustomPreview();
-                    }}
-                  >
-                    {t("settings.providers.test.useSuggested", { url: suggested() })}
-                  </button>
-                )}
-              </Show>
-              <Show when={result().status === "unsupported_listing"}>
-                <p class="caption">{t("settings.providers.test.unsupported")}</p>
-              </Show>
-            </div>
-          )}
-        </Show>
         <Show when={discoveryLoading()}>
           <p class="caption" role="status">
             {t("settings.models.preview.fetching")}

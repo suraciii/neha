@@ -873,15 +873,20 @@ async fn set_models_enabled(
             }),
         )
         .await?;
-        let count = result["models"].as_array().map_or(0, Vec::len);
+        let updated = result["updated"].as_u64().unwrap_or(0);
         println!(
-            "{} {count} Models of Provider {provider}.",
+            "{} {updated} Models of Provider {provider}.",
             if enabled { "Enabled" } else { "Disabled" }
         );
         if let Some(skipped) = result["skipped_default"].as_array()
             && !skipped.is_empty()
         {
-            println!("  Kept the Space default Model {skipped:?} enabled.");
+            let ids = skipped
+                .iter()
+                .filter_map(|id| id.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            println!("  Kept the Space default Model {ids} enabled.");
         }
     }
     Ok(())
