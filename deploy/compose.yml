@@ -1,3 +1,13 @@
+# The Hosted Deployment stack.
+#
+# By default the Space, Supervisor, and Worker images are pulled from GHCR at
+# `NEHA_IMAGE_TAG`: `latest` for Stable, `beta` for the public preview, or an
+# exact release version. A source build lives in compose.dev.yml:
+#
+#   docker compose -f compose.yml -f compose.dev.yml up -d
+#
+# On Apple Silicon macOS add compose.macos.yml after the files above.
+
 name: neha
 
 services:
@@ -33,12 +43,7 @@ services:
         ipv4_address: 172.28.0.200
 
   space:
-    image: neha-space:dev
-    build:
-      context: ..
-      dockerfile: deploy/space.Dockerfile
-      args:
-        CARGO_PROFILE: ${CARGO_PROFILE:-release-fast}
+    image: ${NEHA_IMAGE_REGISTRY:-ghcr.io/suraciii}/neha-space:${NEHA_IMAGE_TAG:-latest}
     restart: unless-stopped
     depends_on:
       init:
@@ -68,7 +73,7 @@ services:
       NEHA_BOT_HOST: ${NEHA_DOMAIN:?set NEHA_DOMAIN in .env}
       NEHA_WORKER_SUPERVISOR_URL: http://supervisor:8787
       NEHA_WORKER_SUPERVISOR_TOKEN: ${NEHA_SUPERVISOR_TOKEN:?set NEHA_SUPERVISOR_TOKEN in .env}
-      NEHA_WORKER_IMAGE: ${NEHA_WORKER_IMAGE:-neha-worker:dev}
+      NEHA_WORKER_IMAGE: ${NEHA_WORKER_IMAGE:-${NEHA_IMAGE_REGISTRY:-ghcr.io/suraciii}/neha-worker:${NEHA_IMAGE_TAG:-latest}}
       NEHA_WORKER_ALWAYS_ON: ${NEHA_WORKER_ALWAYS_ON:-0}
       NEHA_WORKER_IDLE_SECONDS: ${NEHA_WORKER_IDLE_SECONDS:-600}
       NEHA_DESKTOPS_PER_USER: ${NEHA_DESKTOPS_PER_USER:-3}
@@ -85,20 +90,14 @@ services:
       - workers
 
   supervisor:
-    image: neha-supervisor:dev
-    build:
-      context: ..
-      dockerfile: deploy/space.Dockerfile
-      target: supervisor
-      args:
-        CARGO_PROFILE: ${CARGO_PROFILE:-release-fast}
+    image: ${NEHA_IMAGE_REGISTRY:-ghcr.io/suraciii}/neha-supervisor:${NEHA_IMAGE_TAG:-latest}
     restart: unless-stopped
     depends_on:
       init:
         condition: service_completed_successfully
     environment:
       NEHA_SUPERVISOR_TOKEN: ${NEHA_SUPERVISOR_TOKEN:?set NEHA_SUPERVISOR_TOKEN in .env}
-      NEHA_WORKER_IMAGE: ${NEHA_WORKER_IMAGE:-neha-worker:dev}
+      NEHA_WORKER_IMAGE: ${NEHA_WORKER_IMAGE:-${NEHA_IMAGE_REGISTRY:-ghcr.io/suraciii}/neha-worker:${NEHA_IMAGE_TAG:-latest}}
       NEHA_WORKER_INTERNAL_NETWORK: neha-internal
       NEHA_WORKER_PUBLIC_NETWORK: neha-workers
       # Required for host bind mounts. A named-volume deployment (macOS)
