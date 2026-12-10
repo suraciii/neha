@@ -92,9 +92,15 @@ impl BotSession {
     }
 
     /// Returns the Chat to act in, which must be the token's Chat.
-    fn chat(&self) -> Result<Id> {
-        self.chat
-            .context("pass --chat; a Bot's shell does not name its Chat")
+    fn chat(&self, requested: Option<Id>) -> Result<Id> {
+        match (requested, self.chat) {
+            (Some(chat), Some(bound)) if chat != bound => {
+                bail!("this Bot's token is bound to Chat {bound}; it cannot act in another Chat")
+            }
+            (Some(chat), _) => Ok(chat),
+            (None, Some(chat)) => Ok(chat),
+            (None, None) => bail!("pass --chat; a Bot's shell does not name its Chat"),
+        }
     }
 
     /// Builds one Bot request, naming the public Host when the deployment
@@ -135,13 +141,26 @@ impl BotSession {
             .map(std::path::PathBuf::from)
             .filter(|path| path.is_dir())
             .context("a Bot's shell has no HOME folder")?;
-        write_downloaded(name, bytes, out, Some(workspace))
+        let written = write_downloaded(name.as_deref(), bytes, out, Some(workspace))?;
+        let shown = written
+            .file_name()
+            .and_then(std::ffi::OsStr::to_str)
+            .or(name.as_deref())
+            .unwrap_or("File");
+        println!("  file {file} ({shown})");
+
+        Ok(())
     }
 
     /// Uploads one File into the token's Chat and sends it as the Bot.
-    pub async fn chat_send(&self, path: &Path, text: Option<&str>) -> Result<()> {
-        let chat = self.chat()?;
-        let uploaded = self.upload(path).await?;
+    pub async fn chat_send(
+        &self,
+        path: &Path,
+        requested: Option<Id>,
+        text: Option<&str>,
+    ) -> Result<()> {
+        let chat = self.chat(requested)?;
+        let (uploaded, name) = self.upload(path).await?;
         let mut body = serde_json::json!({"chat": chat, "text": text.unwrap_or_default()});
         body["file"] = serde_json::json!(uploaded);
         let response = accepted(
@@ -165,6 +184,7 @@ impl BotSession {
             .and_then(|text| text.parse().ok())
             .context("the Space's answer has no Message id")?;
         println!("Sent {message} in Chat {chat}.");
+        println!("  file {uploaded} ({name})");
 
         Ok(())
     }
@@ -218,8 +238,8 @@ impl BotSession {
         })
     }
 
-    /// Uploads one File into the token's Chat.
-    async fn upload(&self, path: &Path) -> Result<Id> {
+    /// Uploads one File into the token's Chat and returns its id and name.
+    async fn upload(&self, path: &Path) -> Result<(Id, String)> {
         let bytes = read_for_upload(path)?;
         let name = path
             .file_name()
@@ -246,10 +266,12 @@ impl BotSession {
             .json::<Value>()
             .await
             .context("the Space's answer does not describe a File")?;
-        value["id"]
+        let id = value["id"]
             .as_str()
             .and_then(|id| id.parse().ok())
-            .context("the Space's answer has no File id")
+            .context("the Space's answer has no File id")?;
+
+        Ok((id, name.to_owned()))
     }
 }
 
@@ -291,16 +313,16 @@ fn read_for_upload(path: &Path) -> Result<Vec<u8>> {
 
 /// Writes one downloaded File to the destination a `file get` named.
 fn write_downloaded(
-    name: Option<String>,
+    name: Option<&str>,
     bytes: Vec<u8>,
     out: Option<&Path>,
     implicit_dir: Option<std::path::PathBuf>,
-) -> Result<()> {
+) -> Result<std::path::PathBuf> {
     let path = match out {
         Some(path) if !path.is_dir() => path.to_path_buf(),
-        Some(directory) => directory.join(space_file_name(name.as_deref())?),
+        Some(directory) => directory.join(space_file_name(name)?),
         None => {
-            let name = space_file_name(name.as_deref())?;
+            let name = space_file_name(name)?;
             match implicit_dir {
                 Some(directory) => directory.join(name),
                 None => std::path::PathBuf::from(name),
@@ -320,10 +342,10 @@ fn write_downloaded(
         );
     }
     std::fs::write(&path, &bytes).with_context(|| format!("cannot write {}", path.display()))?;
-    let shown = std::fs::canonicalize(&path).unwrap_or(path);
+    let shown = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
     println!("Wrote {} ({} bytes).", shown.display(), bytes.len());
 
-    Ok(())
+    Ok(path)
 }
 
 /// Reads the name the Space gave a File, as one path component.

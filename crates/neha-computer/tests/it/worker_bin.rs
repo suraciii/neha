@@ -235,6 +235,8 @@ async fn the_worker_binary_runs_a_bots_three_file_and_page_commands() {
         "the file's bytes"
     );
     assert!(stdout(&output).contains("hello.txt"));
+    assert!(stdout(&output).contains("  file "));
+    assert!(stdout(&output).contains("(hello.txt)"));
     let requests = stub.requests();
     assert_eq!(requests[0].method, "GET");
     assert_eq!(requests[0].path, format!("/api/bot/files/{file}"));
@@ -260,6 +262,8 @@ async fn the_worker_binary_runs_a_bots_three_file_and_page_commands() {
     .await;
     assert!(output.status.success(), "{}", stderr(&output));
     assert!(stdout(&output).contains(&format!("Chat {chat}")));
+    assert!(stdout(&output).contains("  file "));
+    assert!(stdout(&output).contains("(notes.txt)"));
     let requests = stub.requests();
     let upload = requests
         .iter()
@@ -332,6 +336,35 @@ async fn the_worker_binary_runs_a_bots_three_file_and_page_commands() {
         })
         .expect("the Page update");
     assert!(!update.path.contains("title="), "{}", update.path);
+}
+
+#[tokio::test]
+async fn every_worker_command_has_its_own_help_without_starting_the_daemon() {
+    for arguments in [
+        &["--help"][..],
+        &["file", "--help"][..],
+        &["file", "get", "--help"][..],
+        &["chat", "send", "--help"][..],
+        &["page", "--help"][..],
+        &["page", "save", "--help"][..],
+    ] {
+        let mut command = tokio::process::Command::new(BIN);
+        command
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .args(arguments)
+            .kill_on_drop(true);
+        let output = tokio::time::timeout(std::time::Duration::from_secs(20), command.output())
+            .await
+            .expect("the Worker binary did not answer")
+            .expect("the Worker binary did not start");
+        assert!(
+            output.status.success(),
+            "{arguments:?}: {}",
+            stderr(&output)
+        );
+        assert!(!stdout(&output).contains("starting"), "{arguments:?}");
+    }
 }
 
 #[tokio::test]

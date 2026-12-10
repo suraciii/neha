@@ -50,10 +50,16 @@ fn main() -> ExitCode {
 enum Command {
     /// The Computer channel daemon: the container's default entry point.
     Worker,
+    /// Print the command list and exit without starting anything.
+    Help,
     /// `neha file get <id> [--out <path>]`.
     FileGet { file: Id, out: Option<PathBuf> },
-    /// `neha chat send --file <path> [text]`.
-    ChatSend { file: PathBuf, text: Option<String> },
+    /// `neha chat send --file <path> [--chat <id>] [text]`.
+    ChatSend {
+        file: PathBuf,
+        chat: Option<Id>,
+        text: Option<String>,
+    },
     /// `neha page save --file <path> --title <title> [--page <id>]`.
     PageSave {
         file: PathBuf,
@@ -63,6 +69,9 @@ enum Command {
 }
 
 fn run() -> Result<()> {
+    // The WebSocket channel and the Bot's HTTP client share one rustls
+    // provider; install it once before either can open a TLS connection.
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let command = parse(&args)?;
     match command {
@@ -70,15 +79,16 @@ fn run() -> Result<()> {
             diag::init(Mode::Computer)?;
             worker()
         }
+        Command::Help => Ok(()),
         Command::FileGet { file, out } => {
             diag::init(Mode::Cli)?;
             block_on(async { BotSession::from_env()?.file_get(file, out.as_deref()).await })
         }
-        Command::ChatSend { file, text } => {
+        Command::ChatSend { file, chat, text } => {
             diag::init(Mode::Cli)?;
             block_on(async {
                 BotSession::from_env()?
-                    .chat_send(&file, text.as_deref())
+                    .chat_send(&file, chat, text.as_deref())
                     .await
             })
         }
@@ -142,6 +152,10 @@ fn parse(args: &[String]) -> Result<Command> {
         },
         "file" => match args.get(1).map(String::as_str) {
             Some("get") => file_get(&args[2..]),
+            Some("--help" | "-h") => {
+                print_file_help();
+                Ok(Command::Help)
+            }
             Some(other) => {
                 bail!("unknown file command {other:?}; a Bot's shell runs `file get <id>`")
             }
@@ -149,6 +163,10 @@ fn parse(args: &[String]) -> Result<Command> {
         },
         "chat" => match args.get(1).map(String::as_str) {
             Some("send") => chat_send(&args[2..]),
+            Some("--help" | "-h") => {
+                print_chat_help();
+                Ok(Command::Help)
+            }
             Some(other) => bail!(
                 "unknown chat command {other:?}; a Bot's shell runs `chat send --file <path>`"
             ),
@@ -156,6 +174,10 @@ fn parse(args: &[String]) -> Result<Command> {
         },
         "page" => match args.get(1).map(String::as_str) {
             Some("save") => page_save(&args[2..]),
+            Some("--help" | "-h") => {
+                print_page_help();
+                Ok(Command::Help)
+            }
             Some(other) => bail!(
                 "unknown page command {other:?}; a Bot's shell runs `page save --file <path> --title <title>`"
             ),
@@ -165,7 +187,11 @@ fn parse(args: &[String]) -> Result<Command> {
         },
         "help" | "--help" | "-h" => {
             print_help();
-            Ok(Command::Worker)
+            Ok(Command::Help)
+        }
+        "version" | "--version" | "-V" => {
+            println!("neha-worker {}", env!("CARGO_PKG_VERSION"));
+            Ok(Command::Help)
         }
         other => bail!(
             "unknown command {other:?}; neha-worker runs the Worker daemon or a Bot's `file get`, `chat send --file`, and `page save`"
@@ -175,26 +201,25 @@ fn parse(args: &[String]) -> Result<Command> {
 
 /// Parses `file get <id> [--out <path>]`.
 fn file_get(args: &[String]) -> Result<Command> {
+    if wants_help(args) {
+        print_file_help();
+        return Ok(Command::Help);
+    }
     let mut file = None;
     let mut out = None;
     let mut index = 0;
     while let Some(arg) = args.get(index) {
-        match arg.as_str() {
-            "--out" => {
-                index += 1;
-                out = Some(PathBuf::from(
-                    args.get(index).context("--out needs a path")?,
-                ));
+        if let Some((name, inline)) = long_flag(arg) {
+            match name {
+                "out" => out = Some(PathBuf::from(take_value(args, &mut index, inline, "out")?)),
+                _ => bail!("unknown option --{name} for `file get`"),
             }
-            value if value.starts_with("--") => bail!("unknown option {value} for `file get`"),
-            value if file.is_none() => {
-                file = Some(
-                    value
-                        .parse::<Id>()
-                        .with_context(|| format!("{value:?} is not a File id"))?,
-                );
-            }
-            value => bail!("unknown argument {value} for `file get`"),
+        } else if arg.starts_with('-') {
+            bail!("unknown option {arg} for `file get`");
+        } else if file.is_none() {
+            file = Some(parse_id(arg, "File")?);
+        } else {
+            bail!("unknown argument {arg:?} for `file get`");
         }
         index += 1;
     }
@@ -204,27 +229,42 @@ fn file_get(args: &[String]) -> Result<Command> {
     })
 }
 
-/// Parses `chat send --file <path> [text]`.
+/// Parses `chat send --file <path> [--chat <id>] [text]`.
 fn chat_send(args: &[String]) -> Result<Command> {
+    if wants_help(args) {
+        print_chat_help();
+        return Ok(Command::Help);
+    }
     let mut file = None;
+    let mut chat = None;
     let mut text = None;
     let mut index = 0;
     while let Some(arg) = args.get(index) {
-        match arg.as_str() {
-            "--file" => {
-                index += 1;
-                file = Some(PathBuf::from(
-                    args.get(index).context("--file needs a path")?,
-                ));
+        if let Some((name, inline)) = long_flag(arg) {
+            match name {
+                "file" => {
+                    file = Some(PathBuf::from(take_value(args, &mut index, inline, "file")?));
+                }
+                "chat" => {
+                    chat = Some(parse_id(
+                        &take_value(args, &mut index, inline, "chat")?,
+                        "Chat",
+                    )?)
+                }
+                _ => bail!("unknown option --{name} for `chat send`"),
             }
-            value if value.starts_with("--") => bail!("unknown option {value} for `chat send`"),
-            value if text.is_none() => text = Some(value.to_owned()),
-            value => bail!("unknown argument {value} for `chat send`"),
+        } else if arg.starts_with('-') {
+            bail!("unknown option {arg} for `chat send`");
+        } else if text.is_none() {
+            text = Some(arg.clone());
+        } else {
+            bail!("unknown argument {arg:?} for `chat send`");
         }
         index += 1;
     }
     Ok(Command::ChatSend {
         file: file.context("a Bot's shell sends a File with `chat send --file <path>`")?,
+        chat,
         text,
     })
 }
@@ -235,34 +275,37 @@ fn chat_send(args: &[String]) -> Result<Command> {
 /// positional argument (the shape `neha page save` has always understood), so
 /// an existing Bot command line keeps working either way.
 fn page_save(args: &[String]) -> Result<Command> {
+    if wants_help(args) {
+        print_page_help();
+        return Ok(Command::Help);
+    }
     let mut file = None;
     let mut title = None;
     let mut page = None;
     let mut index = 0;
     while let Some(arg) = args.get(index) {
-        match arg.as_str() {
-            "--file" => {
-                index += 1;
-                file = Some(PathBuf::from(
-                    args.get(index).context("--file needs a path")?,
-                ));
+        if let Some((name, inline)) = long_flag(arg) {
+            match name {
+                "file" => {
+                    file = Some(PathBuf::from(take_value(args, &mut index, inline, "file")?));
+                }
+                "title" => {
+                    title = Some(take_value(args, &mut index, inline, "title")?);
+                }
+                "page" => {
+                    page = Some(parse_id(
+                        &take_value(args, &mut index, inline, "page")?,
+                        "Page",
+                    )?);
+                }
+                _ => bail!("unknown option --{name} for `page save`"),
             }
-            "--title" => {
-                index += 1;
-                title = Some(args.get(index).context("--title needs a title")?.to_owned());
-            }
-            "--page" => {
-                index += 1;
-                let value = args.get(index).context("--page needs a Page id")?;
-                page = Some(
-                    value
-                        .parse::<Id>()
-                        .with_context(|| format!("{value:?} is not a Page id"))?,
-                );
-            }
-            value if value.starts_with("--") => bail!("unknown option {value} for `page save`"),
-            value if file.is_none() => file = Some(PathBuf::from(value)),
-            value => bail!("unknown argument {value} for `page save`"),
+        } else if arg.starts_with('-') {
+            bail!("unknown option {arg} for `page save`");
+        } else if file.is_none() {
+            file = Some(PathBuf::from(arg));
+        } else {
+            bail!("unknown argument {arg:?} for `page save`");
         }
         index += 1;
     }
@@ -271,6 +314,78 @@ fn page_save(args: &[String]) -> Result<Command> {
         bail!("a new Page needs --title");
     }
     Ok(Command::PageSave { file, title, page })
+}
+
+/// Splits a `--name` or `--name=value` argument into its name and inline value.
+fn long_flag(arg: &str) -> Option<(&str, Option<&str>)> {
+    let rest = arg.strip_prefix("--")?;
+    if rest.is_empty() {
+        return None;
+    }
+    Some(match rest.split_once('=') {
+        Some((name, value)) => (name, Some(value)),
+        None => (rest, None),
+    })
+}
+
+/// Returns whether a subcommand was asked for its own help.
+fn wants_help(args: &[String]) -> bool {
+    args.iter().any(|arg| arg == "--help" || arg == "-h")
+}
+
+/// Reads one option's value, either inline (`--name=value`) or the next word.
+fn take_value(
+    args: &[String],
+    index: &mut usize,
+    inline: Option<&str>,
+    name: &str,
+) -> Result<String> {
+    let value = match inline {
+        Some(value) => value.to_owned(),
+        None => {
+            *index += 1;
+            args.get(*index)
+                .with_context(|| format!("--{name} needs a value"))?
+                .clone()
+        }
+    };
+    if value.is_empty() {
+        bail!("--{name} needs a value");
+    }
+    Ok(value)
+}
+
+/// Parses one identifier, naming the kind a person just typed.
+fn parse_id(value: &str, kind: &str) -> Result<Id> {
+    value
+        .parse::<Id>()
+        .with_context(|| format!("{value:?} is not a {kind} id"))
+}
+
+/// Prints the `file` command's syntax.
+fn print_file_help() {
+    println!("neha file get <id> [--out <path>]");
+    println!();
+    println!("  <id>        the File to download into the Bot's directory");
+    println!("  --out PATH  write here instead of $HOME/<name>");
+}
+
+/// Prints the `chat` command's syntax.
+fn print_chat_help() {
+    println!("neha chat send --file <path> [--chat <id>] [text]");
+    println!();
+    println!("  --file PATH  the File in the Bot's directory to send");
+    println!("  --chat ID    the Chat the token is bound to (optional)");
+    println!("  text         an optional Message body");
+}
+
+/// Prints the `page` command's syntax.
+fn print_page_help() {
+    println!("neha page save --file <path> --title <title> [--page <id>]");
+    println!();
+    println!("  --file PATH   the HTML file to save");
+    println!("  --title TITLE the title a new Page receives");
+    println!("  --page ID     append a version to this Page instead");
 }
 
 /// Refuses arguments after a command that takes none.
@@ -289,8 +404,10 @@ fn print_help() {
     println!("  neha-worker worker             run the Computer worker daemon");
     println!("  neha-worker computer worker    run the Computer worker daemon");
     println!("  neha file get <id> [--out <path>]");
-    println!("  neha chat send --file <path> [text]");
+    println!("  neha chat send --file <path> [--chat <id>] [text]");
     println!("  neha page save --file <path> --title <title> [--page <id>]");
+    println!();
+    println!("  Every command accepts `--help` for its own syntax.");
 }
 
 #[cfg(test)]
@@ -309,6 +426,58 @@ mod tests {
             parse(&args("computer worker")).unwrap(),
             Command::Worker
         ));
+    }
+
+    #[test]
+    fn help_and_version_exit_without_starting_the_daemon() {
+        for line in ["help", "--help", "-h", "--version"] {
+            assert!(
+                matches!(parse(&args(line)).unwrap(), Command::Help),
+                "{line}"
+            );
+        }
+        for line in [
+            "file --help",
+            "file get --help",
+            "chat --help",
+            "chat send --help",
+            "page --help",
+            "page save --help",
+        ] {
+            assert!(
+                matches!(parse(&args(line)).unwrap(), Command::Help),
+                "{line}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_bot_chat_send_accepts_long_options_with_and_without_equals() {
+        let file_id = neha::id::Id::new();
+        for line in [
+            format!("chat send --file notes.txt --chat {file_id} hello"),
+            format!("chat send --file=notes.txt --chat={file_id} hello"),
+        ] {
+            let Command::ChatSend { file, chat, text } = parse(&args(&line)).unwrap() else {
+                panic!("a chat send");
+            };
+            assert_eq!(file, std::path::PathBuf::from("notes.txt"));
+            assert_eq!(chat, Some(file_id));
+            assert_eq!(text.as_deref(), Some("hello"));
+        }
+        assert!(parse(&args("chat send --file=notes.txt --chat=not-an-id")).is_err());
+    }
+
+    #[test]
+    fn a_file_get_accepts_an_inline_out_path() {
+        let file_id = neha::id::Id::new();
+        let Command::FileGet { file, out } =
+            parse(&args(&format!("file get {file_id} --out=/tmp/out.md"))).unwrap()
+        else {
+            panic!("a file get");
+        };
+        assert_eq!(file, file_id);
+        assert_eq!(out, Some(std::path::PathBuf::from("/tmp/out.md")));
     }
 
     #[test]

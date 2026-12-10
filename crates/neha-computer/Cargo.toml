@@ -22,6 +22,7 @@ daemon = [
     "dep:opentelemetry_sdk",
     "dep:rand",
     "dep:reqwest",
+    "dep:rustls",
     "dep:tokio-tungstenite",
     "dep:tracing-opentelemetry",
     "dep:tracing-subscriber",
@@ -29,15 +30,16 @@ daemon = [
 ]
 
 [dependencies]
-anyhow = { version = "1", optional = true }
+anyhow = { workspace = true, optional = true }
 base64.workspace = true
 futures-util = { workspace = true, optional = true }
-json-subscriber = { version = "0.3.1", features = ["tracing-log", "tracing-opentelemetry-0-34"], optional = true }
+json-subscriber = { workspace = true, features = ["tracing-opentelemetry-0-34"], optional = true }
 neha = { path = "../neha" }
 opentelemetry = { workspace = true, optional = true }
 opentelemetry_sdk = { workspace = true, optional = true }
 rand = { workspace = true, optional = true }
 reqwest = { workspace = true, features = ["json", "query", "rustls"], optional = true }
+rustls = { workspace = true, features = ["aws-lc-rs"], optional = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 sha2.workspace = true

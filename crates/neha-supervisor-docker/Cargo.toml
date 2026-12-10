@@ -18,11 +18,11 @@ bin = [
 ]
 
 [dependencies]
-anyhow = { version = "1", optional = true }
+anyhow = { workspace = true, optional = true }
 axum = { workspace = true, features = ["http1", "json", "tokio", "ws"] }
-clap = { version = "4", features = ["derive", "env"], optional = true }
+clap = { workspace = true, optional = true }
 futures-util.workspace = true
-json-subscriber = { version = "0.3.1", features = ["tracing-log"], optional = true }
+json-subscriber = { workspace = true, optional = true }
 neha = { path = "../neha", features = ["cluster"] }
 reqwest = { workspace = true, features = ["json", "rustls", "stream"] }
 serde = { workspace = true, features = ["derive"] }
@@ -43,6 +43,12 @@ name = "neha-supervisor-docker"
 path = "src/bin/neha-supervisor-docker.rs"
 required-features = ["bin"]
 doc = false
+
+# The binary's process-level tests need the `bin` feature that builds it.
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+required-features = ["bin"]
 
 [dev-dependencies]
 http-body-util.workspace = true

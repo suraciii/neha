@@ -23,14 +23,17 @@ publish = false
 # and one edit updates every crate. Add an entry when a second crate needs the
 # same dependency, not in advance.
 [workspace.dependencies]
+anyhow = "1"
 axum = "0.8"
 base64 = "0.23"
 bytes = "1"
+clap = { version = "4", features = ["derive", "env"] }
 data-encoding = "2"
 futures-util = "0.3"
 hmac = "0.13"
 http-body-util = "0.1"
 jiff = { version = "1.0", default-features = false, features = ["std", "serde"] }
+json-subscriber = { version = "0.3.1", features = ["tracing-log"] }
 libc = "0.2"
 rand = "0.10"
 rustls = { version = "0.23", default-features = false }
