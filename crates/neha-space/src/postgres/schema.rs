@@ -13,6 +13,7 @@ use sqlx::{Connection, PgConnection};
 use crate::hosting::store::SCHEMA_VERSION as HOST_SCHEMA_VERSION;
 use crate::schema::{
     RETIRED_V39_TABLES, SCHEMA_VERSION, SchemaError, V37_TABLES, V38_PROJECTION_TABLES, V38_TABLES,
+    V40_TABLES,
 };
 
 pub(crate) const OLDEST_SUPPORTED_SPACE_VERSION: i64 = SCHEMA_VERSION - 2;
@@ -65,6 +66,7 @@ const SPACE_TABLE_COUNT: usize = BASELINE_V36_TABLE_NAMES.len()
     + V37_TABLES.len()
     + V38_TABLES.len()
     + V38_PROJECTION_TABLES.len()
+    + V40_TABLES.len()
     + 1;
 
 const fn all_space_tables() -> [&'static str; SPACE_TABLE_COUNT] {
@@ -86,6 +88,12 @@ const fn all_space_tables() -> [&'static str; SPACE_TABLE_COUNT] {
     let mut index = projection_base;
     while index < projection_base + V38_PROJECTION_TABLES.len() {
         tables[index] = V38_PROJECTION_TABLES[index - projection_base];
+        index += 1;
+    }
+    let version_base = projection_base + V38_PROJECTION_TABLES.len();
+    let mut index = version_base;
+    while index < version_base + V40_TABLES.len() {
+        tables[index] = V40_TABLES[index - version_base];
         index += 1;
     }
     tables[tables.len() - 1] = "space_worker_cleanups";
@@ -202,6 +210,20 @@ const V38_SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS space_member_quotas (space_id UUID NOT NULL, user_id TEXT NOT NULL, mode TEXT NOT NULL, monthly_limit_micro_usd BIGINT, updated_at BIGINT NOT NULL, updated_by TEXT NOT NULL, PRIMARY KEY(space_id, user_id))",
 ];
 
+/// The additive schema 40 Hosted Compute usage ledger, also used by `--expand`.
+///
+/// The ledger is not a projection. Every tenant column comes first, as in every
+/// other Space table, and the partial index serves the reconciliation scan over
+/// unsynced Deployment rows only.
+const V40_SCHEMA: &[&str] = &[
+    "CREATE TABLE IF NOT EXISTS compute_usage_records (space_id UUID NOT NULL, id TEXT NOT NULL, idempotency_key TEXT NOT NULL, created_at BIGINT NOT NULL, month_key TEXT NOT NULL, day_key TEXT NOT NULL, owner_user_id TEXT NOT NULL, computer_id TEXT NOT NULL, computer_name TEXT NOT NULL, is_default INTEGER NOT NULL DEFAULT 0, session_id TEXT NOT NULL, slice_index BIGINT NOT NULL, duration_seconds BIGINT NOT NULL, billing_scope TEXT NOT NULL, rate_micro_usd_per_hour BIGINT NOT NULL, cost_micro_usd BIGINT NOT NULL, deployment_synced INTEGER NOT NULL DEFAULT 1, PRIMARY KEY(space_id, id))",
+    "CREATE UNIQUE INDEX IF NOT EXISTS compute_usage_idempotency ON compute_usage_records(space_id, idempotency_key)",
+    "CREATE INDEX IF NOT EXISTS compute_usage_month_owner ON compute_usage_records(space_id, month_key, owner_user_id)",
+    "CREATE INDEX IF NOT EXISTS compute_usage_owner_created ON compute_usage_records(space_id, owner_user_id, created_at DESC)",
+    "CREATE INDEX IF NOT EXISTS compute_usage_created ON compute_usage_records(space_id, created_at DESC)",
+    "CREATE INDEX IF NOT EXISTS compute_usage_unsynced_deployment ON compute_usage_records(space_id, created_at ASC) WHERE billing_scope = 'deployment' AND deployment_synced = 0",
+];
+
 const V38_RUN_SEQ_INDEX: &str =
     "CREATE INDEX IF NOT EXISTS proj_runs_seq_desc ON proj_runs(space_id, seq DESC)";
 
@@ -278,17 +300,20 @@ const HOST_SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS host_authenticators (account_id TEXT PRIMARY KEY, sealed_seed BYTEA NOT NULL, confirmed BIGINT NOT NULL DEFAULT 0, last_step BIGINT, updated_at BIGINT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS host_device_logins (device_id TEXT PRIMARY KEY, code_hash BYTEA NOT NULL UNIQUE, poll_hash BYTEA NOT NULL, token_hash BYTEA NOT NULL, client_name TEXT NOT NULL, status TEXT NOT NULL, account_id TEXT, expires_at BIGINT NOT NULL, created_at BIGINT NOT NULL)",
     "CREATE INDEX IF NOT EXISTS host_device_logins_code_hash ON host_device_logins(code_hash)",
-    "CREATE TABLE IF NOT EXISTS host_deployment_config (config_key TEXT PRIMARY KEY, managed_models_paused BIGINT NOT NULL DEFAULT 0, default_initial_credit_micro_usd BIGINT NOT NULL DEFAULT 0, default_model_id TEXT, registration_mode TEXT, default_space_quota BIGINT, updated_at BIGINT NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS host_deployment_config (config_key TEXT PRIMARY KEY, managed_models_paused BIGINT NOT NULL DEFAULT 0, hosted_compute_rate_micro_usd_per_hour BIGINT NOT NULL DEFAULT 0, hosted_compute_paused BIGINT NOT NULL DEFAULT 0, default_initial_credit_micro_usd BIGINT NOT NULL DEFAULT 0, default_model_id TEXT, registration_mode TEXT, default_space_quota BIGINT, updated_at BIGINT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS host_providers (id TEXT PRIMARY KEY, name TEXT NOT NULL, protocol TEXT NOT NULL, base_url TEXT NOT NULL, vendor TEXT, sealed_api_key BYTEA NOT NULL, enabled BIGINT NOT NULL DEFAULT 1, created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS host_models (id TEXT PRIMARY KEY, provider_id TEXT NOT NULL, name TEXT NOT NULL, display_name TEXT, context_limit BIGINT NOT NULL, max_output BIGINT NOT NULL, reads_images BIGINT NOT NULL, tools BIGINT NOT NULL, thinking_json TEXT, pricing_json TEXT, published BIGINT NOT NULL DEFAULT 0, created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL)",
     "CREATE UNIQUE INDEX IF NOT EXISTS host_models_provider_name ON host_models(provider_id, name)",
-    "CREATE TABLE IF NOT EXISTS host_space_credits (space_id TEXT PRIMARY KEY, granted_micro_usd BIGINT NOT NULL DEFAULT 0, spent_micro_usd BIGINT NOT NULL DEFAULT 0, suspended BIGINT NOT NULL DEFAULT 0, updated_at BIGINT NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS host_space_credits (space_id TEXT PRIMARY KEY, granted_micro_usd BIGINT NOT NULL DEFAULT 0, spent_micro_usd BIGINT NOT NULL DEFAULT 0, compute_spent_micro_usd BIGINT NOT NULL DEFAULT 0, suspended BIGINT NOT NULL DEFAULT 0, updated_at BIGINT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS host_account_initial_credits (account_id TEXT PRIMARY KEY, first_space_id TEXT NOT NULL, granted_micro_usd BIGINT NOT NULL, granted_at BIGINT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS host_space_credit_grants (id TEXT PRIMARY KEY, space_id TEXT NOT NULL, kind TEXT NOT NULL, amount_micro_usd BIGINT NOT NULL, note TEXT, created_by TEXT, created_at BIGINT NOT NULL)",
     "CREATE INDEX IF NOT EXISTS host_space_credit_grants_space ON host_space_credit_grants(space_id, created_at DESC)",
     "CREATE TABLE IF NOT EXISTS host_deployment_usage (id TEXT PRIMARY KEY, idempotency_key TEXT NOT NULL UNIQUE, space_id TEXT NOT NULL, provider_id TEXT NOT NULL, model_id TEXT, model_name TEXT NOT NULL, uncached_input BIGINT NOT NULL, cache_read BIGINT NOT NULL, cache_write BIGINT NOT NULL, output BIGINT NOT NULL, reasoning BIGINT NOT NULL, cost_micro_usd BIGINT NOT NULL, cache_savings_micro_usd BIGINT NOT NULL, created_at BIGINT NOT NULL, month_key TEXT NOT NULL, day_key TEXT NOT NULL)",
     "CREATE INDEX IF NOT EXISTS host_deployment_usage_space_created ON host_deployment_usage(space_id, created_at DESC)",
     "CREATE INDEX IF NOT EXISTS host_deployment_usage_created ON host_deployment_usage(created_at DESC)",
+    "CREATE TABLE IF NOT EXISTS host_deployment_compute_usage (id TEXT PRIMARY KEY, idempotency_key TEXT NOT NULL UNIQUE, space_id TEXT NOT NULL, computer_id TEXT NOT NULL, session_id TEXT NOT NULL, slice_index BIGINT NOT NULL, duration_seconds BIGINT NOT NULL, rate_micro_usd_per_hour BIGINT NOT NULL, cost_micro_usd BIGINT NOT NULL, created_at BIGINT NOT NULL, month_key TEXT NOT NULL, day_key TEXT NOT NULL)",
+    "CREATE INDEX IF NOT EXISTS host_deployment_compute_usage_space_created ON host_deployment_compute_usage(space_id, created_at DESC)",
+    "CREATE INDEX IF NOT EXISTS host_deployment_compute_usage_created ON host_deployment_compute_usage(created_at DESC)",
 ];
 
 /// Additive Host schema 11 objects applied to an expanded v10 baseline.
@@ -315,7 +340,7 @@ const HOST_V12_DIRECTORY_INDEXES: [&str; 2] = [
 ];
 
 /// Additive Host schema 12 security and Deployment billing tables applied to an expanded v11 baseline.
-const HOST_V12_SCHEMA: [&str; 24] = [
+const HOST_V12_SCHEMA: [&str; 30] = [
     "CREATE TABLE IF NOT EXISTS host_passkeys (credential_id BYTEA PRIMARY KEY, account_id TEXT NOT NULL, passkey_json TEXT NOT NULL, name TEXT, created_at BIGINT NOT NULL)",
     "CREATE INDEX IF NOT EXISTS host_passkeys_account ON host_passkeys(account_id)",
     "CREATE TABLE IF NOT EXISTS host_authenticators (account_id TEXT PRIMARY KEY, sealed_seed BYTEA NOT NULL, confirmed BIGINT NOT NULL DEFAULT 0, last_step BIGINT, updated_at BIGINT NOT NULL)",
@@ -324,6 +349,8 @@ const HOST_V12_SCHEMA: [&str; 24] = [
     "CREATE TABLE IF NOT EXISTS host_deployment_config (config_key TEXT PRIMARY KEY, managed_models_paused BIGINT NOT NULL DEFAULT 0, default_initial_credit_micro_usd BIGINT NOT NULL DEFAULT 0, default_model_id TEXT, registration_mode TEXT, default_space_quota BIGINT, updated_at BIGINT NOT NULL)",
     "ALTER TABLE host_deployment_config ADD COLUMN IF NOT EXISTS registration_mode TEXT",
     "ALTER TABLE host_deployment_config ADD COLUMN IF NOT EXISTS default_space_quota BIGINT",
+    "ALTER TABLE host_deployment_config ADD COLUMN IF NOT EXISTS hosted_compute_rate_micro_usd_per_hour BIGINT NOT NULL DEFAULT 0",
+    "ALTER TABLE host_deployment_config ADD COLUMN IF NOT EXISTS hosted_compute_paused BIGINT NOT NULL DEFAULT 0",
     "ALTER TABLE space_invitations ADD COLUMN IF NOT EXISTS max_uses BIGINT NOT NULL DEFAULT 1",
     "ALTER TABLE space_invitations ADD COLUMN IF NOT EXISTS use_count BIGINT NOT NULL DEFAULT 0",
     "ALTER TABLE host_spaces ADD COLUMN IF NOT EXISTS directory_synced_seq BIGINT",
@@ -334,12 +361,16 @@ const HOST_V12_SCHEMA: [&str; 24] = [
     "CREATE TABLE IF NOT EXISTS host_models (id TEXT PRIMARY KEY, provider_id TEXT NOT NULL, name TEXT NOT NULL, display_name TEXT, context_limit BIGINT NOT NULL, max_output BIGINT NOT NULL, reads_images BIGINT NOT NULL, tools BIGINT NOT NULL, thinking_json TEXT, pricing_json TEXT, published BIGINT NOT NULL DEFAULT 0, created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL)",
     "CREATE UNIQUE INDEX IF NOT EXISTS host_models_provider_name ON host_models(provider_id, name)",
     "CREATE TABLE IF NOT EXISTS host_space_credits (space_id TEXT PRIMARY KEY, granted_micro_usd BIGINT NOT NULL DEFAULT 0, spent_micro_usd BIGINT NOT NULL DEFAULT 0, suspended BIGINT NOT NULL DEFAULT 0, updated_at BIGINT NOT NULL)",
+    "ALTER TABLE host_space_credits ADD COLUMN IF NOT EXISTS compute_spent_micro_usd BIGINT NOT NULL DEFAULT 0",
     "CREATE TABLE IF NOT EXISTS host_account_initial_credits (account_id TEXT PRIMARY KEY, first_space_id TEXT NOT NULL, granted_micro_usd BIGINT NOT NULL, granted_at BIGINT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS host_space_credit_grants (id TEXT PRIMARY KEY, space_id TEXT NOT NULL, kind TEXT NOT NULL, amount_micro_usd BIGINT NOT NULL, note TEXT, created_by TEXT, created_at BIGINT NOT NULL)",
     "CREATE INDEX IF NOT EXISTS host_space_credit_grants_space ON host_space_credit_grants(space_id, created_at DESC)",
     "CREATE TABLE IF NOT EXISTS host_deployment_usage (id TEXT PRIMARY KEY, idempotency_key TEXT NOT NULL UNIQUE, space_id TEXT NOT NULL, provider_id TEXT NOT NULL, model_id TEXT, model_name TEXT NOT NULL, uncached_input BIGINT NOT NULL, cache_read BIGINT NOT NULL, cache_write BIGINT NOT NULL, output BIGINT NOT NULL, reasoning BIGINT NOT NULL, cost_micro_usd BIGINT NOT NULL, cache_savings_micro_usd BIGINT NOT NULL, created_at BIGINT NOT NULL, month_key TEXT NOT NULL, day_key TEXT NOT NULL)",
     "CREATE INDEX IF NOT EXISTS host_deployment_usage_space_created ON host_deployment_usage(space_id, created_at DESC)",
     "CREATE INDEX IF NOT EXISTS host_deployment_usage_created ON host_deployment_usage(created_at DESC)",
+    "CREATE TABLE IF NOT EXISTS host_deployment_compute_usage (id TEXT PRIMARY KEY, idempotency_key TEXT NOT NULL UNIQUE, space_id TEXT NOT NULL, computer_id TEXT NOT NULL, session_id TEXT NOT NULL, slice_index BIGINT NOT NULL, duration_seconds BIGINT NOT NULL, rate_micro_usd_per_hour BIGINT NOT NULL, cost_micro_usd BIGINT NOT NULL, created_at BIGINT NOT NULL, month_key TEXT NOT NULL, day_key TEXT NOT NULL)",
+    "CREATE INDEX IF NOT EXISTS host_deployment_compute_usage_space_created ON host_deployment_compute_usage(space_id, created_at DESC)",
+    "CREATE INDEX IF NOT EXISTS host_deployment_compute_usage_created ON host_deployment_compute_usage(created_at DESC)",
 ];
 
 static FRESH_BASELINE_SQL: LazyLock<String> = LazyLock::new(|| {
@@ -348,7 +379,12 @@ static FRESH_BASELINE_SQL: LazyLock<String> = LazyLock::new(|| {
         sql.push_str(statement);
         sql.push_str(";\n");
     };
-    for statement in SPACE_SCHEMA.iter().chain(V37_SCHEMA).chain(V38_SCHEMA) {
+    for statement in SPACE_SCHEMA
+        .iter()
+        .chain(V37_SCHEMA)
+        .chain(V38_SCHEMA)
+        .chain(V40_SCHEMA)
+    {
         push(statement);
     }
     for statement in [
@@ -577,29 +613,35 @@ pub(crate) async fn host_v12_schema_present(
                    AND c.relname IN ('host_passkeys', 'host_authenticators', 'host_device_logins', \
                                      'host_deployment_config', 'host_providers', 'host_models', \
                                      'host_space_credits', 'host_account_initial_credits', \
-                                     'host_space_credit_grants', 'host_deployment_usage') \
+                                     'host_space_credit_grants', 'host_deployment_usage', \
+                                     'host_deployment_compute_usage') \
                    AND c.relkind IN ('r', 'p', 'v', 'f') \
                    AND (pg_catalog.pg_has_role(c.relowner, 'USAGE') \
                         OR pg_catalog.has_table_privilege(c.oid, 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER') \
-                        OR pg_catalog.has_any_column_privilege(c.oid, 'SELECT, INSERT, UPDATE, REFERENCES'))) = 10 \
+                        OR pg_catalog.has_any_column_privilege(c.oid, 'SELECT, INSERT, UPDATE, REFERENCES'))) = 11 \
           AND (SELECT COUNT(*) \
                FROM pg_catalog.pg_class c \
                JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
                WHERE n.nspname = current_schema() \
                  AND c.relname IN ('host_device_logins_code_hash', \
                                    'space_members_space_subject', \
-                                   'space_members_subject') \
-                 AND c.relkind IN ('i', 'I')) = 3 \
+                                   'space_members_subject', \
+                                   'host_deployment_compute_usage_space_created', \
+                                   'host_deployment_compute_usage_created') \
+                 AND c.relkind IN ('i', 'I')) = 5 \
           AND (SELECT COUNT(*) \
                FROM pg_catalog.pg_attribute a \
                JOIN pg_catalog.pg_class c ON c.oid = a.attrelid \
                JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
                WHERE n.nspname = current_schema() \
-                 AND ((c.relname = 'host_deployment_config' AND a.attname IN ('registration_mode', 'default_space_quota')) \
+                 AND ((c.relname = 'host_deployment_config' AND a.attname IN ('registration_mode', 'default_space_quota', \
+                                                                               'hosted_compute_rate_micro_usd_per_hour', \
+                                                                               'hosted_compute_paused')) \
+                      OR (c.relname = 'host_space_credits' AND a.attname = 'compute_spent_micro_usd') \
                       OR (c.relname = 'space_invitations' AND a.attname IN ('max_uses', 'use_count')) \
                       OR (c.relname = 'host_spaces' AND a.attname = 'directory_synced_seq') \
                       OR (c.relname = 'space_members' AND a.attname = 'subject')) \
-                 AND a.attnum > 0 AND NOT a.attisdropped) = 6",
+                 AND a.attnum > 0 AND NOT a.attisdropped) = 9",
     )
     .fetch_one(&mut *connection)
     .await?)
@@ -737,9 +779,10 @@ pub(super) async fn initialize_connection(
                 }
                 if !v37_tables_present(&mut transaction).await?
                     || !v38_tables_present(&mut transaction).await?
+                    || !v40_tables_present(&mut transaction).await?
                 {
                     return Err(SchemaError::Database(sqlx::Error::Configuration(
-                        "the PostgreSQL schema has no schema 37 or 38 objects; run migrate-schema --expand before startup"
+                        "the PostgreSQL schema has no schema 37, 38, or 40 objects; run migrate-schema --expand before startup"
                             .into(),
                     )));
                 }
@@ -765,6 +808,7 @@ pub(super) async fn initialize_connection(
                 // missing rollout tables or columns.
                 ensure_v37_schema(&mut transaction).await?;
                 ensure_v38_schema(&mut transaction).await?;
+                ensure_v40_schema(&mut transaction).await?;
                 ensure_event_delete_guard(&mut transaction).await?;
                 ensure_migrate_reader(&mut transaction).await?;
                 enable_space_security(&mut transaction).await?;
@@ -796,6 +840,7 @@ async fn initialize_convergence(connection: &mut PgConnection) -> Result<(), Sch
     ensure_v37_search_index(connection).await?;
     ensure_v37_entity_index(connection).await?;
     ensure_v38_schema(connection).await?;
+    ensure_v40_schema(connection).await?;
     for statement in HOST_SCHEMA {
         sqlx::query(*statement).execute(&mut *connection).await?;
     }
@@ -937,6 +982,33 @@ pub(super) async fn ensure_v38_schema(connection: &mut PgConnection) -> Result<(
             .await?;
     }
     ensure_v38_standing_history_column(connection).await?;
+    Ok(())
+}
+
+/// Creates the additive schema 40 Hosted Compute usage ledger without changing
+/// either baseline.
+///
+/// The ledger extends the schema 38 Model billing tables, so a database that
+/// has not reached schema 38 is left for the normal expand path instead of
+/// being given a half-installed billing schema.
+pub(super) async fn ensure_v40_schema(connection: &mut PgConnection) -> Result<(), SchemaError> {
+    if !table_exists(connection, "usage_records").await? {
+        return Ok(());
+    }
+    for statement in V40_SCHEMA {
+        sqlx::query(*statement).execute(&mut *connection).await?;
+    }
+    // An unshipped draft of schema 40 created these columns as `INTEGER`.
+    // Widening them is idempotent and keeps a database expanded by that draft
+    // from silently clamping the immutable amounts once this build writes i64.
+    for statement in [
+        "ALTER TABLE compute_usage_records ALTER COLUMN slice_index TYPE BIGINT",
+        "ALTER TABLE compute_usage_records ALTER COLUMN duration_seconds TYPE BIGINT",
+        "ALTER TABLE compute_usage_records ALTER COLUMN rate_micro_usd_per_hour TYPE BIGINT",
+        "ALTER TABLE compute_usage_records ALTER COLUMN cost_micro_usd TYPE BIGINT",
+    ] {
+        sqlx::query(statement).execute(&mut *connection).await?;
+    }
     Ok(())
 }
 
@@ -1536,6 +1608,25 @@ pub(crate) async fn v38_tables_present(connection: &mut PgConnection) -> Result<
     column_exists(connection, "proj_standing_firings", "seq").await
 }
 
+pub(crate) async fn v40_tables_present(connection: &mut PgConnection) -> Result<bool, SchemaError> {
+    if existing_table_count(connection, &V40_TABLES).await? != V40_TABLES.len() {
+        return Ok(false);
+    }
+    Ok(existing_column_count(
+        connection,
+        "compute_usage_records",
+        &[
+            "space_id",
+            "id",
+            "idempotency_key",
+            "billing_scope",
+            "deployment_synced",
+        ],
+    )
+    .await?
+        == 5)
+}
+
 async fn check_version(
     connection: &mut PgConnection,
     table: &str,
@@ -1606,9 +1697,11 @@ mod tests {
         V37_SEARCH_INDEX, V38_ACTIVE_BOT_INDEX, V38_ACTIVE_SUBAGENT_INDEX,
         V38_PENDING_DELIVERY_INDEX, V38_RUN_HISTORY_INDEX, V38_RUN_SEQ_INDEX, V38_SCHEMA,
         V38_STANDING_ACTIVE_INDEX, V38_STANDING_BASELINE_INDEX, V38_STANDING_QUIET_INDEX,
-        V38_SUBAGENT_HISTORY_INDEX, V38_SUBAGENT_THREAD_INDEX, V38_TASK_READY_INDEX,
+        V38_SUBAGENT_HISTORY_INDEX, V38_SUBAGENT_THREAD_INDEX, V38_TASK_READY_INDEX, V40_SCHEMA,
     };
-    use crate::schema::{SCHEMA_VERSION, V37_TABLES, V38_PROJECTION_TABLES, V38_TABLES};
+    use crate::schema::{
+        SCHEMA_VERSION, V37_TABLES, V38_PROJECTION_TABLES, V38_TABLES, V40_TABLES,
+    };
 
     async fn assert_search_indexes(connection: &mut sqlx::postgres::PgConnection) {
         let event_indexes: i64 = sqlx::query_scalar(
@@ -1657,10 +1750,12 @@ mod tests {
         let v38_proj_start = v38_start + V38_TABLES.len();
         assert_eq!(&SPACE_TABLES[v37_start..v38_start], V37_TABLES);
         assert_eq!(&SPACE_TABLES[v38_start..v38_proj_start], V38_TABLES);
+        let v40_start = v38_proj_start + V38_PROJECTION_TABLES.len();
         assert_eq!(
-            &SPACE_TABLES[v38_proj_start..SPACE_TABLES.len() - 1],
+            &SPACE_TABLES[v38_proj_start..v40_start],
             V38_PROJECTION_TABLES
         );
+        assert_eq!(&SPACE_TABLES[v40_start..SPACE_TABLES.len() - 1], V40_TABLES);
         assert!(
             SPACE_SCHEMA
                 .iter()
@@ -1671,6 +1766,7 @@ mod tests {
                 .iter()
                 .chain(V37_SCHEMA)
                 .chain(V38_SCHEMA)
+                .chain(V40_SCHEMA)
                 .find(|statement| {
                     let prefix = format!("CREATE TABLE IF NOT EXISTS {table} (");
                     statement.starts_with(&prefix)
@@ -2138,6 +2234,7 @@ mod tests {
             .iter()
             .chain(V37_SCHEMA)
             .chain(V38_SCHEMA)
+            .chain(V40_SCHEMA)
             .copied()
             .collect();
         let mut postgres_space_tables = postgres_tables(&pg_table_statements);
@@ -2752,7 +2849,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn postgres_v37_with_missing_expanded_objects_requires_expand() {
+    async fn postgres_v38_with_missing_expanded_objects_requires_expand() {
         let Some(url) = crate::postgres::test_database_url() else {
             return;
         };
@@ -2762,7 +2859,8 @@ mod tests {
             .unwrap();
         let mut connection = admin.acquire().await.unwrap();
         assert_search_indexes(&mut connection).await;
-        sqlx::query("UPDATE neha_schema SET version = 37, min_reader_version = 37")
+        sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
+            .bind(SCHEMA_VERSION - 2)
             .execute(&mut *connection)
             .await
             .unwrap();
@@ -2782,6 +2880,12 @@ mod tests {
             .unwrap();
         }
         for table in V38_TABLES {
+            sqlx::query(sqlx::AssertSqlSafe(format!("DROP TABLE {table}")))
+                .execute(&mut *connection)
+                .await
+                .unwrap();
+        }
+        for table in V40_TABLES {
             sqlx::query(sqlx::AssertSqlSafe(format!("DROP TABLE {table}")))
                 .execute(&mut *connection)
                 .await
@@ -2855,7 +2959,11 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(count, 6);
-        for table in V38_TABLES.into_iter().chain(V38_PROJECTION_TABLES) {
+        for table in V38_TABLES
+            .into_iter()
+            .chain(V38_PROJECTION_TABLES)
+            .chain(V40_TABLES)
+        {
             let present: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
                 .bind(table)
                 .fetch_one(&mut *connection)
@@ -4063,6 +4171,52 @@ mod tests {
             .unwrap();
         assert!(store.all_spaces().await.unwrap().is_empty());
 
+        admin.close().await;
+    }
+
+    #[tokio::test]
+    async fn v40_expand_widens_a_draft_integer_compute_ledger() {
+        let Some(url) = crate::postgres::test_database_url() else {
+            return;
+        };
+        let (_pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
+        let admin = crate::postgres::test_admin_pool(&url, &schema)
+            .await
+            .unwrap();
+        crate::postgres::initialize(&admin).await.unwrap();
+        let mut connection = admin.acquire().await.unwrap();
+        for column in [
+            "slice_index",
+            "duration_seconds",
+            "rate_micro_usd_per_hour",
+            "cost_micro_usd",
+        ] {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "ALTER TABLE compute_usage_records ALTER COLUMN {column} TYPE INTEGER"
+            )))
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+        }
+
+        super::ensure_v40_schema(&mut connection).await.unwrap();
+
+        let widened: Vec<String> = sqlx::query_scalar(
+            "SELECT data_type FROM information_schema.columns \
+             WHERE table_schema = current_schema() \
+               AND table_name = 'compute_usage_records' \
+               AND column_name IN ('slice_index', 'duration_seconds', \
+                                   'rate_micro_usd_per_hour', 'cost_micro_usd')",
+        )
+        .fetch_all(&mut *connection)
+        .await
+        .unwrap();
+        assert_eq!(widened.len(), 4);
+        assert!(
+            widened.iter().all(|data_type| data_type == "bigint"),
+            "the v40 expand widens the draft integer columns: {widened:?}"
+        );
+        drop(connection);
         admin.close().await;
     }
 }

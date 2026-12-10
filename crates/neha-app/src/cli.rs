@@ -43,7 +43,8 @@ mod vault;
 
 // Command modules keep using the CLI module's existing `super::` imports.
 pub(in crate::cli) use output::{
-    entity_id, escape_text, find_entity, id_of, text_of, visible_text,
+    compute_usage_text, entity_id, escape_text, find_entity, format_compute_price, format_duration,
+    id_of, text_of, visible_text,
 };
 
 use mcp::mcp_reach_label;

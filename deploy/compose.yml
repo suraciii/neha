@@ -76,6 +76,9 @@ services:
       NEHA_WORKER_IMAGE: ${NEHA_WORKER_IMAGE:-${NEHA_IMAGE_REGISTRY:-ghcr.io/suraciii}/neha-worker:${NEHA_IMAGE_TAG:-latest}}
       NEHA_WORKER_ALWAYS_ON: ${NEHA_WORKER_ALWAYS_ON:-0}
       NEHA_WORKER_IDLE_SECONDS: ${NEHA_WORKER_IDLE_SECONDS:-600}
+      # A single-Space Hosted deployment bills Worker runtime at this hourly
+      # rate. Multi-Space deployments configure the rate on the Control Plane.
+      NEHA_HOSTED_COMPUTE_RATE_USD_PER_HOUR: ${NEHA_HOSTED_COMPUTE_RATE_USD_PER_HOUR:-0}
       NEHA_DESKTOPS_PER_USER: ${NEHA_DESKTOPS_PER_USER:-3}
       NEHA_DESKTOPS_PER_SPACE: ${NEHA_DESKTOPS_PER_SPACE:-10}
       NEHA_SINGLE_ORIGIN: ${NEHA_SINGLE_ORIGIN:-0}

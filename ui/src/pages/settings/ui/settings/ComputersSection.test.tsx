@@ -268,6 +268,57 @@ describe("ComputersSection confirmations", () => {
     }
   });
 
+  it("shows the Default Computer first and offers only Wake and Stop in a worker-backed Space", () => {
+    const awakeSince = new Date(Date.now() - 14 * 60_000).toISOString();
+    const view = renderSection({
+      computers: [
+        makeComputer({ id: "c1", name: "Work" }),
+        makeComputer({
+          id: "space",
+          name: "Space Computer",
+          space: true,
+          workspace: "/workspace/default",
+          awake_since: awakeSince,
+        }),
+      ],
+      computersCapability: {
+        ...capability,
+        desktops: false,
+        compute_supported: true,
+        compute_rate_micro_usd_per_hour: 60_000,
+      },
+    });
+    const rows = [...view.container.querySelectorAll<HTMLElement>(".computer-rows .row")];
+    expect(rows).toHaveLength(2);
+    expect(rows[0]?.textContent).toContain("Default Computer");
+    expect(rows[0]?.textContent).toContain("Default");
+    expect(rows[0]?.textContent).toContain("Awake · 14m");
+    expect(rows[0]?.textContent).toContain("Hosted Compute: $0.06/hr");
+
+    rowMenu(view, "Default Computer");
+    const menu = document.querySelector<HTMLElement>(".action-menu");
+    if (!menu) throw new Error("no Default Computer actions menu");
+    expect(
+      within(menu)
+        .getAllByRole("menuitem")
+        .map((item) => item.textContent?.trim()),
+    ).toEqual(["Stop"]);
+  });
+
+  it("keeps the Default Computer hidden in a Space without a worker", () => {
+    const view = renderSection({
+      computers: [
+        makeComputer({ id: "space", name: "Space Computer", space: true }),
+        makeComputer({ id: "c1", name: "Work" }),
+      ],
+      computersCapability: { ...capability, desktops: false, compute_supported: false },
+    });
+    const rows = [...view.container.querySelectorAll<HTMLElement>(".computer-rows .row")];
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.textContent).toContain("Work");
+    expect(rows[0]?.querySelector(".row__name")?.textContent).toBe("Work");
+  });
+
   it("keeps a Local screen capability out of Desktop state and open controls", () => {
     const onOpenDesktop = vi.fn();
     const view = renderSection({

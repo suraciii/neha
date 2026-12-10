@@ -1,9 +1,9 @@
 //! Control Plane Deployment hosted Providers, published Models, Space credit
 //! balances, anti-abuse one-time Account initial credit, and delegated metering.
 
-use neha::usage::{ModelPricing, ProviderScope, Usage};
+use neha::usage::{ComputePolicy, ModelPricing, ProviderScope, Usage};
 
-use crate::server::{DelegatedModels, DeploymentUsageDebit};
+use crate::server::{ComputeUsageDebit, DelegatedModels, DeploymentUsageDebit};
 
 use super::*;
 
@@ -658,6 +658,288 @@ async fn deleted_space_model_in_automation_is_not_misclassified_as_quota_exceede
         ),
         "deleted Space Model must queue and fail with missing-model semantics, not QuotaExceeded: {fired:?}"
     );
+}
+
+#[tokio::test]
+async fn hosted_compute_policy_debits_and_admin_breakdown() {
+    let fixture = Fixture::start_multi().await;
+    let root_cookie = fixture.set_up().await;
+    let (_member, member_cookie) = fixture.account_cookie("compute@example.com", 4).await;
+
+    // A funded Space for the billing assertions.
+    let funded = fixture
+        .patch(
+            "/api/host/admin/billing/config",
+            DOMAIN,
+            Some(&root_cookie),
+            json!({ "default_initial_credit_micro_usd": 5_000_000 }),
+        )
+        .await;
+    assert_eq!(funded.status(), StatusCode::OK);
+    let space = fixture
+        .post(
+            "/api/host/spaces",
+            DOMAIN,
+            Some(&member_cookie),
+            json!({ "name": "Compute" }),
+        )
+        .await
+        .json::<Value>()
+        .await
+        .unwrap();
+    let space_id: Id = space["space"]["id"].as_str().unwrap().parse().unwrap();
+
+    // A second Space without a credit row proves Hosted Compute alone makes a
+    // credit summary available without changing the Model-only `None` branch.
+    let zeroed = fixture
+        .patch(
+            "/api/host/admin/billing/config",
+            DOMAIN,
+            Some(&root_cookie),
+            json!({ "default_initial_credit_micro_usd": 0 }),
+        )
+        .await;
+    assert_eq!(zeroed.status(), StatusCode::OK);
+    let (_unfunded, unfunded_cookie) = fixture.account_cookie("unfunded@example.com", 4).await;
+    let unfunded = fixture
+        .post(
+            "/api/host/spaces",
+            DOMAIN,
+            Some(&unfunded_cookie),
+            json!({ "name": "Unfunded" }),
+        )
+        .await
+        .json::<Value>()
+        .await
+        .unwrap();
+    let unfunded_id: Id = unfunded["space"]["id"].as_str().unwrap().parse().unwrap();
+
+    let hosting = Arc::clone(&fixture._running.hosting);
+
+    // 1. Hosted Compute is Free, and an unpriced Deployment still reports no
+    //    credit summary for a Space that has none.
+    assert_eq!(
+        hosting.compute_policy(space_id).await.unwrap(),
+        ComputePolicy::free()
+    );
+    assert!(hosting.space_credit(unfunded_id).await.unwrap().is_none());
+
+    // 2. Operator prices Hosted Compute and flips the deployment-wide pause.
+    let priced = fixture
+        .patch(
+            "/api/host/admin/billing/config",
+            DOMAIN,
+            Some(&root_cookie),
+            json!({
+                "hosted_compute_rate_micro_usd_per_hour": 60_000,
+                "hosted_compute_paused": true,
+            }),
+        )
+        .await;
+    assert_eq!(priced.status(), StatusCode::OK);
+    let priced: Value = priced.json().await.unwrap();
+    assert_eq!(
+        priced["config"]["hosted_compute_rate_micro_usd_per_hour"],
+        json!(60_000)
+    );
+    assert_eq!(priced["config"]["hosted_compute_paused"], json!(true));
+    assert_eq!(
+        hosting.compute_policy(space_id).await.unwrap(),
+        ComputePolicy {
+            rate_micro_usd_per_hour: 60_000,
+            paused: true,
+        }
+    );
+    assert!(
+        hosting.space_credit(unfunded_id).await.unwrap().is_some(),
+        "a priced Hosted Compute deployment must surface a zero-credit summary"
+    );
+
+    // 3. An absurd rate is refused without changing the stored rate.
+    let too_large = fixture
+        .patch(
+            "/api/host/admin/billing/config",
+            DOMAIN,
+            Some(&root_cookie),
+            json!({ "hosted_compute_rate_micro_usd_per_hour": 1_000_000_001u64 }),
+        )
+        .await;
+    assert_eq!(too_large.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        hosting
+            .compute_policy(space_id)
+            .await
+            .unwrap()
+            .rate_micro_usd_per_hour,
+        60_000
+    );
+
+    // 4. Debits are idempotent and keep compute and Model spend apart.
+    let now = neha::time::Timestamp::now();
+    let computer_id = Id::new();
+    let debit = |session: &str, slice_index: u64, duration_seconds: u64, cost_micro_usd: u64| {
+        ComputeUsageDebit {
+            idempotency_key: format!("compute:{space_id}:{session}:{slice_index}"),
+            space_id,
+            computer_id,
+            session_id: session.to_owned(),
+            slice_index,
+            duration_seconds,
+            rate_micro_usd_per_hour: 60_000,
+            cost_micro_usd,
+            created_at: now.as_microseconds(),
+            month_key: now.utc_month_key(),
+            day_key: now.date(),
+        }
+    };
+    let first = hosting
+        .record_compute_debit(debit("session-1", 0, 1800, 30_000))
+        .await
+        .expect("first compute debit");
+    assert_eq!(first.granted_micro_usd, 5_000_000);
+    assert_eq!(first.spent_micro_usd, 30_000);
+    assert_eq!(first.compute_spent_micro_usd, 30_000);
+    assert_eq!(first.model_spent_micro_usd, 0);
+    assert_eq!(first.remaining_micro_usd, 4_970_000);
+    assert!(
+        !first.global_paused,
+        "the Model pause flag must stay separate from the Hosted Compute pause"
+    );
+    assert!(!first.exhausted);
+
+    let replay = hosting
+        .record_compute_debit(debit("session-1", 0, 1800, 30_000))
+        .await
+        .expect("idempotent replay");
+    assert_eq!(replay.spent_micro_usd, 30_000);
+    assert_eq!(replay.compute_spent_micro_usd, 30_000);
+
+    // 5. A Model debit shares the same pool and the split stays exact.
+    hosting
+        .record_debit(DeploymentUsageDebit {
+            idempotency_key: format!("{space_id}:{}:chat:1", Id::new()),
+            space_id,
+            provider_id: Id::new(),
+            model_id: None,
+            model_name: "hosted-pro".to_owned(),
+            usage: Usage {
+                uncached_input: 500_000,
+                output: 250_000,
+                ..Usage::default()
+            },
+            cost_micro_usd: 3_000_000,
+            cache_savings_micro_usd: 0,
+            created_at: now.as_microseconds(),
+            month_key: now.utc_month_key(),
+            day_key: now.date(),
+        })
+        .await
+        .expect("model debit");
+    let credit = hosting.space_credit(space_id).await.unwrap().unwrap();
+    assert_eq!(credit.spent_micro_usd, 3_030_000);
+    assert_eq!(credit.compute_spent_micro_usd, 30_000);
+    assert_eq!(credit.model_spent_micro_usd, 3_000_000);
+    assert_eq!(credit.remaining_micro_usd, 1_970_000);
+
+    // A second live session adds one more slice.
+    hosting
+        .record_compute_debit(debit("session-2", 0, 1800, 30_000))
+        .await
+        .expect("second compute session");
+
+    // 6. Admin credits expose compute totals and per-Space runtime.
+    let overview = fixture
+        .get("/api/host/admin/credits", DOMAIN, Some(&root_cookie))
+        .await
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(overview["total_compute_spent_micro_usd"], json!(60_000));
+    assert_eq!(overview["total_compute_seconds"], json!(3600));
+    assert_eq!(
+        overview["compute_supported"],
+        json!(true),
+        "a multi-Space deployment configures Hosted Compute over HTTP"
+    );
+    let row = overview["spaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["space_id"] == json!(space_id))
+        .expect("Space credit row");
+    assert_eq!(row["compute_spent_micro_usd"], json!(60_000));
+    assert_eq!(row["compute_seconds"], json!(3600));
+    assert_eq!(row["spent_micro_usd"], json!(3_060_000));
+
+    // 7. Admin usage aggregates compute cost, sessions, days, and Computers.
+    let usage = fixture
+        .get(
+            "/api/host/admin/usage?period=month",
+            DOMAIN,
+            Some(&root_cookie),
+        )
+        .await
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(usage["model_cost_micro_usd"], json!(3_000_000));
+    assert_eq!(usage["compute_cost_micro_usd"], json!(60_000));
+    assert_eq!(usage["total_cost_micro_usd"], json!(3_060_000));
+    assert_eq!(usage["compute_seconds"], json!(3600));
+    assert_eq!(usage["compute_sessions"], json!(2));
+    let computer = usage["by_computer"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["computer_id"] == json!(computer_id))
+        .expect("Computer usage row");
+    assert_eq!(computer["space_id"], json!(space_id));
+    assert_eq!(computer["sessions"], json!(2));
+    assert_eq!(computer["seconds"], json!(3600));
+    assert_eq!(computer["cost_micro_usd"], json!(60_000));
+    let day = usage["daily"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|point| point["day"] == json!(now.date()))
+        .expect("today's daily point");
+    assert_eq!(day["compute_cost_micro_usd"], json!(60_000));
+    assert_eq!(day["compute_seconds"], json!(3600));
+    assert_eq!(day["cost_micro_usd"], json!(3_000_000));
+    let space_row = usage["by_space"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["space_id"] == json!(space_id))
+        .expect("Space usage row");
+    assert_eq!(space_row["compute_cost_micro_usd"], json!(60_000));
+    assert_eq!(space_row["compute_seconds"], json!(3600));
+
+    // 8. Overspending past the grant reports zero remaining and exhausted.
+    let overdraft = hosting
+        .record_compute_debit(debit("session-2", 1, 3600, 60_000_000))
+        .await
+        .expect("overdraft debit");
+    assert_eq!(overdraft.spent_micro_usd, 63_060_000);
+    assert_eq!(overdraft.compute_spent_micro_usd, 60_060_000);
+    assert_eq!(overdraft.remaining_micro_usd, 0);
+    assert!(overdraft.exhausted);
+    assert!(!overdraft.low_credit);
+
+    // Suspending the Space keeps the Model-side flags visible on the summary.
+    let suspended = fixture
+        .patch(
+            &format!("/api/host/admin/credits/{space_id}"),
+            DOMAIN,
+            Some(&root_cookie),
+            json!({ "suspended": true }),
+        )
+        .await;
+    assert_eq!(suspended.status(), StatusCode::OK);
+    let suspended = hosting.space_credit(space_id).await.unwrap().unwrap();
+    assert!(suspended.suspended);
+    assert!(suspended.exhausted);
+    assert_eq!(suspended.compute_spent_micro_usd, 60_060_000);
 }
 
 /// Serves one OpenAI-style Model listing so discovery runs against a local endpoint.

@@ -42,6 +42,7 @@ import {
   ProtocolError,
 } from "@/shared/api";
 import { providerWriteError } from "@/shared/lib/errors";
+import type { UsageKind } from "@/shared/lib/usage";
 import { uuidv7 } from "@/shared/lib/uuid";
 import { type CustomProviderInput, customProviderArguments } from "@/shared/ui/ProviderConnectForm";
 import { createPreferencesSection } from "./sections/preferences";
@@ -964,14 +965,16 @@ export function createSettings(deps: SettingsDeps) {
     }
   }
 
-  async function refreshMyUsage(period?: UsagePeriod): Promise<void> {
+  async function refreshMyUsage(period?: UsagePeriod, kind?: UsageKind): Promise<void> {
     const request = ++myUsageRequest;
     const activePeriod = period ?? state.usagePeriod;
-    patch({ usagePeriod: activePeriod, myUsageStatus: "loading" });
+    const activeKind = kind ?? state.myUsageKind;
+    patch({ usagePeriod: activePeriod, myUsageKind: activeKind, myUsageStatus: "loading" });
     try {
       const summary = await commands.command<UsageSummaryResult>("usage_summary", {
         scope: "me",
         period: activePeriod,
+        kind: activeKind,
       });
       if (request !== myUsageRequest) return;
       patch({ myUsage: summary, myUsageStatus: "ready" });

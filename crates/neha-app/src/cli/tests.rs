@@ -9,7 +9,7 @@ use clap::{CommandFactory as _, Parser as _};
 use super::{
     Cli, Top, bot::computer_kind_label, bot::parse_bot_computer, computer::ComputerCommand,
     computer::ControlCommand, computer::PairingOperation, computer::PairingsCommand,
-    parse_thinking,
+    parse_thinking, usage::UsageCommand, usage::UsageKind,
 };
 
 use super::{
@@ -645,6 +645,63 @@ fn computer_reset_takes_one_computer() {
         } => assert_eq!(computer.to_string(), id),
         _ => panic!("the reset command did not parse"),
     }
+}
+
+#[test]
+fn computer_wake_and_stop_take_one_computer() {
+    let id = Id::new();
+    let cli = Cli::try_parse_from(["neha", "computer", "wake", &id.to_string()]).unwrap();
+    match cli.command {
+        Top::Computer {
+            command: ComputerCommand::Wake { computer },
+        } => assert_eq!(computer, id),
+        _ => panic!("the wake command did not parse"),
+    }
+
+    let cli = Cli::try_parse_from(["neha", "computer", "stop", &id.to_string()]).unwrap();
+    match cli.command {
+        Top::Computer {
+            command: ComputerCommand::Stop { computer },
+        } => assert_eq!(computer, id),
+        _ => panic!("the stop command did not parse"),
+    }
+
+    assert!(
+        Cli::try_parse_from(["neha", "computer", "wake"]).is_err(),
+        "wake names the Computer it wakes"
+    );
+}
+
+#[test]
+fn usage_reports_take_a_kind() {
+    let cli = Cli::try_parse_from(["neha", "usage", "me", "--kind", "compute"]).unwrap();
+    match cli.command {
+        Top::Usage {
+            command: UsageCommand::Me { kind, .. },
+        } => assert_eq!(kind, UsageKind::Compute),
+        _ => panic!("the usage me command did not parse"),
+    }
+
+    let cli = Cli::try_parse_from(["neha", "usage", "space", "--kind", "model"]).unwrap();
+    match cli.command {
+        Top::Usage {
+            command: UsageCommand::Space { kind, .. },
+        } => assert_eq!(kind, UsageKind::Model),
+        _ => panic!("the usage space command did not parse"),
+    }
+
+    let cli = Cli::try_parse_from(["neha", "usage", "me"]).unwrap();
+    match cli.command {
+        Top::Usage {
+            command: UsageCommand::Me { kind, .. },
+        } => assert_eq!(kind, UsageKind::All),
+        _ => panic!("the default kind is all"),
+    }
+
+    assert!(
+        Cli::try_parse_from(["neha", "usage", "me", "--kind", "computers"]).is_err(),
+        "the kind names all, model, or compute"
+    );
 }
 
 #[test]

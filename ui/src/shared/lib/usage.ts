@@ -1,7 +1,13 @@
-import type { ModelPricing, Usage } from "@/shared/api";
-import { t } from "@/shared/i18n";
+import type { ModelPricing, Usage, UsageKindFilter } from "@/shared/api";
+import { type Locale, locale, t } from "@/shared/i18n";
 
 export const MICRO_USD_PER_USD = 1_000_000;
+
+// Which usage families a summary aggregates. The wire names them; this list
+// fixes their display order.
+export type UsageKind = UsageKindFilter;
+
+export const USAGE_KINDS = ["all", "model", "compute"] as const satisfies readonly UsageKind[];
 
 // The contract's order. Every Usage surface reads this list, so a counter cannot
 // move between the Run's card and the Bot's totals without changing both.
@@ -73,6 +79,62 @@ export function formatRunCost(microUsd: number, unpricedCalls: number): string {
 export function formatSignedMicroUsd(deltaMicroUsd: number): string {
   if (deltaMicroUsd < 0) return `-${formatMicroUsd(Math.abs(deltaMicroUsd))}`;
   return `+${formatMicroUsd(deltaMicroUsd)}`;
+}
+
+/**
+ * Formats a Hosted Compute hourly rate in micro-USD as `$X.XX/hr` (two to four
+ * decimals, e.g. `$0.06/hr` or `$0.005/hr`). Chinese names the same unit in the
+ * reader's language.
+ */
+export function formatHourlyRate(microUsdPerHour: number, language: Locale = locale()): string {
+  const unit = language === "zh-CN" ? "小时" : "hr";
+  const safe =
+    Number.isFinite(microUsdPerHour) && microUsdPerHour > 0 ? Math.round(microUsdPerHour) : 0;
+  if (safe === 0) return `$0.00/${unit}`;
+  const usd = safe / MICRO_USD_PER_USD;
+  // Below the precision this format shows, name the bound rather than rounding
+  // a chargeable rate down to $0.00.
+  if (usd < 0.0001) return `<$0.0001/${unit}`;
+  const [whole = "0", fraction = ""] = usd
+    .toFixed(4)
+    .replace(/0+$/, "")
+    .replace(/\.$/, "")
+    .split(".");
+  return `$${whole}.${fraction.padEnd(2, "0")}/${unit}`;
+}
+
+/**
+ * Formats billed Hosted Compute time compactly: `12h 35m`, `2h`, `35m`, or
+ * `<1m`. Both locales use the same compact clock units, as Run durations do.
+ */
+export function formatComputeDuration(seconds: number): string {
+  const safe = Number.isFinite(seconds) && seconds > 0 ? Math.floor(seconds) : 0;
+  if (safe < 60) return "<1m";
+  const minutes = Math.floor(safe / 60);
+  const hours = Math.floor(minutes / 60);
+  if (hours === 0) return `${minutes}m`;
+  const rest = minutes % 60;
+  return rest === 0 ? `${hours}h` : `${hours}h ${rest}m`;
+}
+
+/** The seconds a Computer has been awake, or null when it reports no start. */
+export function computeAwakeSeconds(computer: unknown, now = Date.now()): number | null {
+  if (typeof computer !== "object" || computer === null) return null;
+  const value = (computer as Record<string, unknown>).awake_since;
+  if (typeof value !== "string") return null;
+  const since = Date.parse(value);
+  if (Number.isNaN(since)) return null;
+  return Math.max(0, Math.floor((now - since) / 1_000));
+}
+
+/**
+ * The reason the runtime is draining this Computer, if any. The Space sends it
+ * only while a stopped Computer winds down; an older Space sends nothing.
+ */
+export function computeDrainingReason(computer: unknown): string | null {
+  if (typeof computer !== "object" || computer === null) return null;
+  const value = (computer as Record<string, unknown>).draining_reason;
+  return typeof value === "string" && value.trim() !== "" ? value : null;
 }
 
 /** Formats micro-USD as a clean decimal input value (e.g. `2.5` or `0.15`). */

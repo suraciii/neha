@@ -90,6 +90,7 @@ impl TestSpace {
             pairings: tokio::sync::Mutex::new(PairingAttempts::default()),
             locks: Arc::new(Locks::default()),
             worker_runtime: None,
+            compute_meter: None,
             mcp_tools: McpToolsCache::default(),
             runs: Arc::new(RunQueue::new()),
             expiry: Expiry::with_clock(

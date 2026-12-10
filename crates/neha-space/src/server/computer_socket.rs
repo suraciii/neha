@@ -466,6 +466,56 @@ async fn handle_computer_socket(
     // must stop: the Space already failed the old link's requests, and two
     // readers acting as one Computer would race each other.
     let mut closing = link.closed_signal();
+    // Hosted Compute opens one billing session per worker-backed Hosted
+    // Computer channel. A Computer this Space is already draining is stopped
+    // instead: a Worker that reconnects after its credit ran out must not keep
+    // running as an unbilled orphan.
+    let mut compute_session: Option<String> = None;
+    if server.links.hosted_workers() {
+        let hosted = server.state.read().is_ok_and(|state| {
+            state
+                .computers
+                .get(&computer)
+                .is_some_and(|view| view.kind == "hosted")
+        });
+        if hosted && let Some(runtime) = &server.worker_runtime {
+            if runtime.is_draining(computer) {
+                let _ = runtime.stop(computer).await;
+                runtime.notify_demand();
+            } else if let Some(meter) = server.compute_meter()
+                && let Some(owner) = recorded_computer_owner(&server, computer)
+            {
+                let (name, is_default) = server
+                    .state
+                    .read()
+                    .map(|state| {
+                        state.computers.get(&computer).map_or_else(
+                            || (String::new(), false),
+                            |view| (view.name.clone(), view.space),
+                        )
+                    })
+                    .unwrap_or_default();
+                let connected = meter.on_connected(computer, owner, name, is_default).await;
+                compute_session = Some(connected.session_id);
+                let current_link = server
+                    .links
+                    .link(computer)
+                    .is_some_and(|current| Arc::ptr_eq(&current, &link));
+                if current_link && let Some(refusal) = connected.refusal {
+                    // The first connection check after a crash or a policy
+                    // change stops the Worker now instead of letting it run
+                    // until its next slice. A store outage is not evidence
+                    // that the Space lost eligibility, so it keeps running
+                    // and the next settlement retries the check.
+                    if !matches!(refusal, crate::billing::ComputeRefusal::StoreUnavailable) {
+                        runtime.mark_draining(computer, &refusal.message());
+                        let _ = runtime.stop(computer).await;
+                        runtime.notify_demand();
+                    }
+                }
+            }
+        }
+    }
     server.runs.wake_all_deps(&server.run_deps());
     // The writer owns the sending half, so this reader never blocks on a
     // Computer that stopped reading. Every frame has a deadline; one that
@@ -667,6 +717,12 @@ async fn handle_computer_socket(
                     Ok(frame) => {
                         if let Some((id, answer)) = computer_link::answer(frame) {
                             link.deliver(id, answer);
+                            // A draining Computer's last Action just ended:
+                            // wake the manager so it stops the Worker now
+                            // instead of waiting out the reconcile interval.
+                            if let Some(runtime) = &server.worker_runtime {
+                                runtime.notify_demand();
+                            }
                         }
                     }
                     Err(_) => break,
@@ -687,7 +743,18 @@ async fn handle_computer_socket(
         }
     }
 
-    server.links.disconnect(&link);
+    let _ = server.links.disconnect(&link);
+    // A handler that opened a session always settles its own token. The meter
+    // ignores a token another connection already replaced, so a replaced link
+    // can neither lose its last slice nor close the new session.
+    if let Some(session_id) = &compute_session
+        && let Some(meter) = server.compute_meter()
+        && let Some(refusal) = meter.on_disconnected(computer, Some(session_id)).await
+        && let Some(runtime) = &server.worker_runtime
+    {
+        runtime.mark_draining(computer, &refusal.message());
+        runtime.notify_demand();
+    }
     server.runs.wake_all_deps(&server.run_deps());
     // The writer stops on the link's close signal; give it its deadline, then
     // abort it if the socket refuses to finish. A revoke may already have

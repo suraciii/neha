@@ -1006,6 +1006,12 @@ impl Hosting {
                 .await;
             });
         }
+        if let Some(meter) = server.compute_meter() {
+            let meter = Arc::clone(meter);
+            tasks.spawn(async move {
+                meter.reconcile_unsynced().await;
+            });
+        }
         let opened = async {
             let owner = self
                 .store

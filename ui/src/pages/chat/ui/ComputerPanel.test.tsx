@@ -461,4 +461,55 @@ describe("ComputerPanel Subagents", () => {
     );
     expect(panel.container.querySelector(".chat__agent-stop")).toBeNull();
   });
+
+  it("shows the Hosted Compute rate, the awake time, and an idle Stop", async () => {
+    const command = vi.fn(async (name: string) => {
+      if (name === "computer_capabilities") {
+        return {
+          desktops: true,
+          limit: 3,
+          used: 0,
+          space_limit: 5,
+          space_used: 0,
+          always_on: false,
+          compute_supported: true,
+          compute_rate_micro_usd_per_hour: 60_000,
+          compute_paused: false,
+        };
+      }
+      if (name === "computer_stop") return { computer: { id: "p1" } };
+      return { subagents: [] };
+    });
+    const panel = view(
+      {
+        ...computer,
+        kind: "hosted",
+        screen: true,
+        awake_since: new Date(Date.now() - 14 * 60_000).toISOString(),
+      },
+      null,
+      bot,
+      { commands: { command } as unknown as Commands },
+    );
+    await waitFor(() => expect(panel.container.textContent).toContain("Hosted Compute: $0.06/hr"));
+    expect(panel.container.textContent).toContain("Awake · 14m");
+
+    fireEvent.click(panel.getByRole("button", { name: "Stop" }));
+    flush();
+    await waitFor(() => expect(command).toHaveBeenCalledWith("computer_stop", { computer: "p1" }));
+  });
+
+  it("shows a soft notice while usage drains the Computer", async () => {
+    const panel = view({
+      ...computer,
+      kind: "hosted",
+      screen: true,
+      draining_reason: "Space credit exhausted",
+    });
+    await waitFor(() =>
+      expect(panel.container.querySelector(".computer__drain")?.textContent).toContain(
+        "sleeps within 60 seconds",
+      ),
+    );
+  });
 });

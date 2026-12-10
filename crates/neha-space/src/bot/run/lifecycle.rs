@@ -236,6 +236,7 @@ pub(crate) async fn resume_pending_with_billing(
     secrets: &Secrets,
     deployment: Option<(Id, &std::sync::Arc<dyn crate::server::DelegatedModels>)>,
     reservations: Option<&std::sync::Arc<crate::billing::QuotaReservations>>,
+    compute: Option<&std::sync::Arc<crate::compute_meter::ComputeMeter>>,
     now: neha::time::Timestamp,
     run: &RunView,
 ) -> Result<PendingRun, ApiError> {
@@ -323,6 +324,25 @@ pub(crate) async fn resume_pending_with_billing(
     }
 
     let computer = run.computer.unwrap_or(bot.computer);
+    // Hosted Compute is checked after the Model quota and before the Run may
+    // start. A Worker the Operator paused or an exhausted credit pays for
+    // nothing, so the Run ends here with the refusal instead of queueing for a
+    // start the manager will refuse too. A missing meter means this Space runs
+    // no Workers, so no Hosted Computer here is worker-backed.
+    if let Some(compute) = compute {
+        let owner = state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?
+            .computers
+            .get(&computer)
+            .filter(|view| view.kind == "hosted")
+            .map(|view| view.owner);
+        if let Some(owner) = owner
+            && let Err(refusal) = compute.check_allowed(computer, owner, run.acting).await
+        {
+            return Err(ApiError::invalid_argument(refusal.message()));
+        }
+    }
     let access = resumed_access(run, &bot)?;
 
     Ok(PendingRun {

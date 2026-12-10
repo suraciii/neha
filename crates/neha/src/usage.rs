@@ -7,8 +7,14 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+use crate::id::Id;
+
 /// Micro-USD in one US dollar (`$1.00 = 1_000_000`).
 pub const MICRO_USD_PER_USD: u64 = 1_000_000;
+
+/// The hourly rate a worker-backed Hosted Computer is billed at when the
+/// deployment does not configure one: free.
+pub const DEFAULT_HOSTED_COMPUTE_RATE_MICRO_USD_PER_HOUR: u64 = 0;
 
 /// Token threshold above which `context_over_200k` tier pricing applies.
 pub const LONG_CONTEXT_THRESHOLD_TOKENS: u64 = 200_000;
@@ -112,6 +118,118 @@ pub enum UsageCallKind {
     Compaction,
     /// An Auto review call that judges one pending action.
     Review,
+}
+
+/// Which usage families a summary or trend includes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[ts(export_to = "usage.ts")]
+#[serde(rename_all = "snake_case")]
+pub enum UsageKindFilter {
+    /// Model and Hosted Compute usage together.
+    #[default]
+    All,
+    /// Model usage only.
+    Model,
+    /// Hosted Compute usage only.
+    Compute,
+}
+
+impl UsageKindFilter {
+    /// Stable lowercase wire/database name.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::Model => "model",
+            Self::Compute => "compute",
+        }
+    }
+
+    /// Parses a stored filter string.
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "all" => Some(Self::All),
+            "model" => Some(Self::Model),
+            "compute" => Some(Self::Compute),
+            _ => None,
+        }
+    }
+
+    /// Whether Model usage counts under this filter.
+    #[must_use]
+    pub const fn includes_model(self) -> bool {
+        matches!(self, Self::All | Self::Model)
+    }
+
+    /// Whether Hosted Compute usage counts under this filter.
+    #[must_use]
+    pub const fn includes_compute(self) -> bool {
+        matches!(self, Self::All | Self::Compute)
+    }
+}
+
+/// The effective Hosted Compute billing policy for one Space.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "usage.ts")]
+pub struct ComputePolicy {
+    /// Hourly computed rate in integer micro-USD; `0` is explicit Free.
+    pub rate_micro_usd_per_hour: u64,
+    /// Whether the Operator paused Hosted Compute deployment-wide.
+    pub paused: bool,
+}
+
+impl ComputePolicy {
+    /// Explicit Free (`$0/hr`) policy.
+    #[must_use]
+    pub const fn free() -> Self {
+        Self {
+            rate_micro_usd_per_hour: 0,
+            paused: false,
+        }
+    }
+
+    /// Whether this policy charges nothing and never blocks on credit.
+    #[must_use]
+    pub const fn is_free(self) -> bool {
+        self.rate_micro_usd_per_hour == 0 && !self.paused
+    }
+}
+
+/// One Computer's Hosted Compute usage over a query window.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "usage.ts")]
+pub struct ComputerUsageRow {
+    /// Computer identifier, when it still exists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub computer_id: Option<Id>,
+    /// Current Computer name, or the name snapshotted with the session.
+    pub computer_name: String,
+    /// Whether the Computer is its owner's Default Computer.
+    pub is_default: bool,
+    /// Whether the Computer no longer exists in the Space.
+    pub deleted: bool,
+    /// Distinct billed sessions.
+    pub sessions: u64,
+    /// Billed running seconds.
+    pub seconds: u64,
+    /// Recorded cost in micro-USD.
+    pub cost_micro_usd: u64,
+}
+
+/// Computes the cost of a Hosted Compute duration at an hourly rate.
+///
+/// The result is half-up rounded to the micro-USD. Billing a session once per
+/// slice with this total and subtracting the previous total keeps a segment's
+/// charge free of rounding drift.
+#[must_use]
+pub fn calculate_compute_cost_micro_usd(seconds: u64, rate_micro_usd_per_hour: u64) -> u64 {
+    if seconds == 0 || rate_micro_usd_per_hour == 0 {
+        return 0;
+    }
+    let numerator = u128::from(seconds).saturating_mul(u128::from(rate_micro_usd_per_hour));
+    u64::try_from(numerator.saturating_add(1800) / 3600).unwrap_or(u64::MAX)
 }
 
 impl UsageCallKind {
@@ -551,5 +669,32 @@ mod tests {
         assert_eq!(format_micro_usd(4_200), "$0.0042");
         assert_eq!(format_micro_usd(12_350_000), "$12.35");
         assert_eq!(format_signed_micro_usd(-20_000_000), "-$20.00");
+    }
+
+    #[test]
+    fn compute_cost_rounds_half_up_and_slices_without_drift() {
+        // Free or empty durations never charge.
+        assert_eq!(calculate_compute_cost_micro_usd(0, 60_000), 0);
+        assert_eq!(calculate_compute_cost_micro_usd(3_600, 0), 0);
+        // $0.06/hr for one exact hour.
+        assert_eq!(calculate_compute_cost_micro_usd(3_600, 60_000), 60_000);
+        // 1 second at $0.06/hr is 16.67 micro-USD, rounded half-up to 17.
+        assert_eq!(calculate_compute_cost_micro_usd(1, 60_000), 17);
+
+        // Billing one segment through cumulative totals and subtracting the
+        // previous total charges exactly the whole-segment cost.
+        let rate = 60_000u64;
+        let whole = calculate_compute_cost_micro_usd(3_600, rate);
+        let mut billed_seconds = 0u64;
+        let mut billed_cost = 0u64;
+        let mut charged = 0u64;
+        for slice_seconds in [1u64, 59, 600, 360, 2_580] {
+            billed_seconds += slice_seconds;
+            let total = calculate_compute_cost_micro_usd(billed_seconds, rate);
+            charged += total - billed_cost;
+            billed_cost = total;
+        }
+        assert_eq!(billed_seconds, 3_600);
+        assert_eq!(charged, whole);
     }
 }

@@ -10,8 +10,9 @@ use neha::usage::{
 };
 use serde_json::{Value, json};
 
-use crate::cli::escape_text;
 use crate::cli::providers::{parse_protocol, provider_key};
+use crate::cli::usage::UsageKind;
+use crate::cli::{compute_usage_text, escape_text, format_compute_price, format_duration};
 use crate::host::{self, HostCredential, HostInvitation};
 
 #[derive(Subcommand)]
@@ -68,6 +69,11 @@ pub(super) enum OperatorCommand {
         #[command(subcommand)]
         command: OperatorCreditCommand,
     },
+    /// Show or price Hosted Compute, or pause it deployment-wide.
+    Compute {
+        #[command(subcommand)]
+        command: OperatorComputeCommand,
+    },
     /// Show or update the Deployment registration admission policy.
     Admission {
         /// Registration mode: invite-only (or invite_only) or open.
@@ -88,6 +94,9 @@ pub(super) enum OperatorCommand {
         /// Time window: today, 7d, month, 30d, or all.
         #[arg(long, default_value = "month")]
         period: String,
+        /// Which usage families to report: all, model, or compute.
+        #[arg(long, value_enum, default_value_t = UsageKind::All)]
+        kind: UsageKind,
         /// Print raw JSON instead of tables.
         #[arg(long)]
         json: bool,
@@ -246,6 +255,22 @@ pub(super) enum OperatorCreditCommand {
 }
 
 #[derive(Subcommand)]
+pub(super) enum OperatorComputeCommand {
+    /// Show the Hosted Compute hourly rate, pause state, and billed totals.
+    Show,
+    /// Set the Hosted Compute hourly rate in USD (0 = explicitly Free).
+    Price {
+        /// Hourly rate in USD per Computer (e.g. 0.06; 0 is Free).
+        #[arg(long, value_name = "USD")]
+        per_hour: String,
+    },
+    /// Pause every Hosted Computer in the Deployment.
+    Pause,
+    /// Resume Hosted Computers after a pause.
+    Unpause,
+}
+
+#[derive(Subcommand)]
 pub(super) enum AccountCommand {
     /// Remove another Account's Authenticator under Operator authority.
     ResetAuthenticator {
@@ -306,6 +331,7 @@ pub(super) async fn run(command: OperatorCommand) -> Result<()> {
         OperatorCommand::Provider { command } => operator_provider(command).await,
         OperatorCommand::Model { command } => operator_model(command).await,
         OperatorCommand::Credit { command } => operator_credit(command).await,
+        OperatorCommand::Compute { command } => operator_compute(command).await,
         OperatorCommand::Admission {
             mode,
             default_space_quota,
@@ -314,8 +340,9 @@ pub(super) async fn run(command: OperatorCommand) -> Result<()> {
         OperatorCommand::Usage {
             space,
             period,
+            kind,
             json,
-        } => operator_usage(space, &period, json).await,
+        } => operator_usage(space, &period, kind, json).await,
     }
 }
 
@@ -989,7 +1016,92 @@ async fn operator_credit(command: OperatorCreditCommand) -> Result<()> {
     Ok(())
 }
 
-async fn operator_usage(space: Option<String>, period: &str, json: bool) -> Result<()> {
+async fn operator_compute(command: OperatorComputeCommand) -> Result<()> {
+    let credential = load_operator().await?;
+    match command {
+        OperatorComputeCommand::Show => {
+            let overview = host::admin_credits(&credential).await?;
+            print!("{}", hosted_compute_text(&overview));
+        }
+        OperatorComputeCommand::Price { per_hour } => {
+            let rate = parse_usd_to_micro_usd(&per_hour)
+                .map_err(|error| anyhow::anyhow!("invalid --per-hour: {error}"))?;
+            host::admin_update_billing_config(
+                &credential,
+                &json!({"hosted_compute_rate_micro_usd_per_hour": rate}),
+            )
+            .await?;
+            if rate == 0 {
+                println!("Hosted Compute is Free ($0/hr).");
+            } else {
+                println!(
+                    "Hosted Compute hourly rate set to {}.",
+                    format_compute_price(rate)
+                );
+            }
+        }
+        OperatorComputeCommand::Pause => {
+            host::admin_update_billing_config(&credential, &json!({"hosted_compute_paused": true}))
+                .await?;
+            println!("Paused Hosted Compute deployment-wide.");
+        }
+        OperatorComputeCommand::Unpause => {
+            host::admin_update_billing_config(
+                &credential,
+                &json!({"hosted_compute_paused": false}),
+            )
+            .await?;
+            println!("Resumed Hosted Compute deployment-wide.");
+        }
+    }
+    Ok(())
+}
+
+/// Renders the Operator's Hosted Compute overview.
+fn hosted_compute_text(overview: &Value) -> String {
+    let config = &overview["config"];
+    let rate = config["hosted_compute_rate_micro_usd_per_hour"]
+        .as_u64()
+        .unwrap_or(0);
+    let paused = config["hosted_compute_paused"].as_bool().unwrap_or(false);
+    let mut out = format!(
+        "Hosted Compute: {}\n  Paused:        {}\n  Total spent:   {}\n  Total runtime: {}\n",
+        format_compute_price(rate),
+        if paused { "yes" } else { "no" },
+        format_micro_usd(
+            overview["total_compute_spent_micro_usd"]
+                .as_u64()
+                .unwrap_or(0)
+        ),
+        format_duration(overview["total_compute_seconds"].as_u64().unwrap_or(0)),
+    );
+    if let Some(spaces) = overview["spaces"].as_array()
+        && !spaces.is_empty()
+    {
+        out.push_str("\nBy Space:\n");
+        out.push_str(&format!(
+            "  {:<38} {:<20} {:<10} {:<12}\n",
+            "SPACE ID", "ADDRESS", "RUNTIME", "COMPUTE"
+        ));
+        for space in spaces {
+            out.push_str(&format!(
+                "  {:<38} {:<20} {:<10} {:<12}\n",
+                space["space_id"].as_str().unwrap_or_default(),
+                escape_text(space["space_address"].as_str().unwrap_or_default()),
+                format_duration(space["compute_seconds"].as_u64().unwrap_or(0)),
+                format_micro_usd(space["compute_spent_micro_usd"].as_u64().unwrap_or(0)),
+            ));
+        }
+    }
+    out
+}
+
+async fn operator_usage(
+    space: Option<String>,
+    period: &str,
+    kind: UsageKind,
+    json: bool,
+) -> Result<()> {
     let credential = load_operator().await?;
     let space_id = match space.as_deref() {
         Some(target) => Some(space_target(&credential, target).await?),
@@ -1000,65 +1112,174 @@ async fn operator_usage(space: Option<String>, period: &str, json: bool) -> Resu
         println!("{}", serde_json::to_string_pretty(&summary)?);
         return Ok(());
     }
-    println!("Deployment Hosted Usage ({period})");
-    println!(
-        "  Total cost:                {}",
-        format_micro_usd(summary["total_cost_micro_usd"].as_u64().unwrap_or(0))
+    print!("{}", operator_usage_text(&summary, period, kind));
+    Ok(())
+}
+
+/// Renders the Deployment's usage summary, showing the Model and Compute
+/// columns the Operator asked for.
+fn operator_usage_text(summary: &Value, period: &str, kind: UsageKind) -> String {
+    let show_models = kind != UsageKind::Compute;
+    let show_compute = kind != UsageKind::Model;
+    let model_cost = summary["model_cost_micro_usd"]
+        .as_u64()
+        .unwrap_or_else(|| summary["total_cost_micro_usd"].as_u64().unwrap_or(0));
+    let compute_cost = summary["compute_cost_micro_usd"].as_u64().unwrap_or(0);
+    let compute_seconds = summary["compute_seconds"].as_u64().unwrap_or(0);
+    let compute_sessions = summary["compute_sessions"].as_u64().unwrap_or(0);
+    let total_cost = match kind {
+        UsageKind::All => summary["total_cost_micro_usd"]
+            .as_u64()
+            .unwrap_or_else(|| model_cost.saturating_add(compute_cost)),
+        UsageKind::Model => model_cost,
+        UsageKind::Compute => compute_cost,
+    };
+    let mut out = format!(
+        "Deployment Hosted Usage ({period})\n  Total cost:                {}\n",
+        format_micro_usd(total_cost)
     );
-    println!(
-        "  Cache savings:             {}",
-        format_micro_usd(summary["cache_savings_micro_usd"].as_u64().unwrap_or(0))
-    );
-    println!(
-        "  Active remaining exposure: {}",
+    // The split only earns its line once Hosted Compute contributes, matching
+    // the Space and User reports.
+    if show_compute && (compute_cost > 0 || compute_sessions > 0) {
+        if show_models {
+            out.push_str(&format!(
+                "    Models {} · Computers {}\n",
+                format_micro_usd(model_cost),
+                format_micro_usd(compute_cost)
+            ));
+        } else {
+            out.push_str(&format!(
+                "    Computers {}\n",
+                format_micro_usd(compute_cost)
+            ));
+        }
+    }
+    if show_compute && (compute_seconds > 0 || compute_sessions > 0) {
+        out.push_str(&format!(
+            "  Hosted Compute:            {}\n",
+            compute_usage_text(
+                compute_seconds,
+                compute_sessions,
+                (compute_cost > 0).then_some(compute_cost),
+            )
+        ));
+    }
+    if show_models {
+        out.push_str(&format!(
+            "  Cache savings:             {}\n",
+            format_micro_usd(summary["cache_savings_micro_usd"].as_u64().unwrap_or(0))
+        ));
+        out.push_str(&format!(
+            "  Calls:                     {}\n",
+            summary["calls"].as_u64().unwrap_or(0)
+        ));
+    }
+    out.push_str(&format!(
+        "  Active remaining exposure: {}\n",
         format_micro_usd(
             summary["active_remaining_exposure_micro_usd"]
                 .as_u64()
                 .unwrap_or(0)
         )
-    );
-    println!(
-        "  Calls:                     {}",
-        summary["calls"].as_u64().unwrap_or(0)
-    );
+    ));
     if let Some(spaces) = summary["by_space"].as_array()
         && !spaces.is_empty()
     {
-        println!("\nBy Space:");
-        println!(
-            "  {:<22} {:<16} {:<8} {:<12} {:<12}",
-            "SPACE", "ADDRESS", "CALLS", "SPENT", "REMAINING"
-        );
-        for row in spaces {
-            println!(
-                "  {:<22} {:<16} {:<8} {:<12} {:<12}",
-                escape_text(row["space_name"].as_str().unwrap_or_default()),
-                escape_text(row["space_address"].as_str().unwrap_or_default()),
-                row["calls"].as_u64().unwrap_or(0),
-                format_micro_usd(row["cost_micro_usd"].as_u64().unwrap_or(0)),
-                format_micro_usd(row["remaining_micro_usd"].as_u64().unwrap_or(0)),
-            );
+        out.push_str("\nBy Space:\n");
+        match kind {
+            UsageKind::All => {
+                out.push_str(&format!(
+                    "  {:<22} {:<16} {:<12} {:<12} {:<12} {:<12}\n",
+                    "SPACE", "ADDRESS", "MODELS", "COMPUTERS", "TOTAL", "REMAINING"
+                ));
+                for row in spaces {
+                    let models = row["cost_micro_usd"].as_u64().unwrap_or(0);
+                    let computers = row["compute_cost_micro_usd"].as_u64().unwrap_or(0);
+                    out.push_str(&format!(
+                        "  {:<22} {:<16} {:<12} {:<12} {:<12} {:<12}\n",
+                        escape_text(row["space_name"].as_str().unwrap_or_default()),
+                        escape_text(row["space_address"].as_str().unwrap_or_default()),
+                        format_micro_usd(models),
+                        format_micro_usd(computers),
+                        format_micro_usd(models.saturating_add(computers)),
+                        format_micro_usd(row["remaining_micro_usd"].as_u64().unwrap_or(0)),
+                    ));
+                }
+            }
+            UsageKind::Model => {
+                out.push_str(&format!(
+                    "  {:<22} {:<16} {:<8} {:<12} {:<12}\n",
+                    "SPACE", "ADDRESS", "CALLS", "SPENT", "REMAINING"
+                ));
+                for row in spaces {
+                    out.push_str(&format!(
+                        "  {:<22} {:<16} {:<8} {:<12} {:<12}\n",
+                        escape_text(row["space_name"].as_str().unwrap_or_default()),
+                        escape_text(row["space_address"].as_str().unwrap_or_default()),
+                        row["calls"].as_u64().unwrap_or(0),
+                        format_micro_usd(row["cost_micro_usd"].as_u64().unwrap_or(0)),
+                        format_micro_usd(row["remaining_micro_usd"].as_u64().unwrap_or(0)),
+                    ));
+                }
+            }
+            UsageKind::Compute => {
+                out.push_str(&format!(
+                    "  {:<22} {:<16} {:<10} {:<12} {:<12}\n",
+                    "SPACE", "ADDRESS", "RUNTIME", "COMPUTE", "REMAINING"
+                ));
+                for row in spaces {
+                    out.push_str(&format!(
+                        "  {:<22} {:<16} {:<10} {:<12} {:<12}\n",
+                        escape_text(row["space_name"].as_str().unwrap_or_default()),
+                        escape_text(row["space_address"].as_str().unwrap_or_default()),
+                        format_duration(row["compute_seconds"].as_u64().unwrap_or(0)),
+                        format_micro_usd(row["compute_cost_micro_usd"].as_u64().unwrap_or(0)),
+                        format_micro_usd(row["remaining_micro_usd"].as_u64().unwrap_or(0)),
+                    ));
+                }
+            }
         }
     }
-    if let Some(models) = summary["by_model"].as_array()
+    if show_compute
+        && let Some(computers) = summary["by_computer"].as_array()
+        && !computers.is_empty()
+    {
+        out.push_str("\nBy Computer:\n");
+        out.push_str(&format!(
+            "  {:<38} {:<38} {:<8} {:<10} {:<12}\n",
+            "SPACE ID", "COMPUTER ID", "SESSIONS", "RUNTIME", "COST"
+        ));
+        for row in computers {
+            out.push_str(&format!(
+                "  {:<38} {:<38} {:<8} {:<10} {:<12}\n",
+                row["space_id"].as_str().unwrap_or_default(),
+                row["computer_id"].as_str().unwrap_or_default(),
+                row["sessions"].as_u64().unwrap_or(0),
+                format_duration(row["seconds"].as_u64().unwrap_or(0)),
+                format_micro_usd(row["cost_micro_usd"].as_u64().unwrap_or(0)),
+            ));
+        }
+    }
+    if show_models
+        && let Some(models) = summary["by_model"].as_array()
         && !models.is_empty()
     {
-        println!("\nBy Model:");
-        println!(
-            "  {:<18} {:<26} {:<8} {:<12}",
+        out.push_str("\nBy Model:\n");
+        out.push_str(&format!(
+            "  {:<18} {:<26} {:<8} {:<12}\n",
             "PROVIDER", "MODEL", "CALLS", "COST"
-        );
+        ));
         for row in models {
-            println!(
-                "  {:<18} {:<26} {:<8} {:<12}",
+            out.push_str(&format!(
+                "  {:<18} {:<26} {:<8} {:<12}\n",
                 escape_text(row["provider_name"].as_str().unwrap_or_default()),
                 escape_text(row["model_name"].as_str().unwrap_or_default()),
                 row["calls"].as_u64().unwrap_or(0),
                 format_micro_usd(row["cost_micro_usd"].as_u64().unwrap_or(0)),
-            );
+            ));
         }
     }
-    Ok(())
+    out
 }
 
 async fn operator_admission(
@@ -1147,10 +1368,13 @@ fn instant(microseconds: i64) -> String {
 mod tests {
     use clap::Parser as _;
 
+    use serde_json::json;
+
     use super::{
-        AccountCommand, AddressCommand, OperatorCommand, SpaceCommand, invitation_status,
-        invitation_token,
+        AccountCommand, AddressCommand, OperatorCommand, OperatorComputeCommand, SpaceCommand,
+        hosted_compute_text, invitation_status, invitation_token, operator_usage_text,
     };
+    use crate::cli::usage::UsageKind;
     use crate::cli::{Cli, Top};
     use crate::host::HostInvitation;
 
@@ -1367,5 +1591,135 @@ mod tests {
         assert_eq!(invitation_status(&invitation, 10), "expired");
         invitation.used_at = Some(11);
         assert_eq!(invitation_status(&invitation, 12), "used");
+    }
+
+    #[test]
+    fn compute_commands_parse() {
+        let command = Cli::try_parse_from(["neha", "operator", "compute", "show"])
+            .unwrap()
+            .command;
+        assert!(matches!(
+            command,
+            Top::Operator {
+                command: OperatorCommand::Compute {
+                    command: OperatorComputeCommand::Show
+                }
+            }
+        ));
+
+        let command =
+            Cli::try_parse_from(["neha", "operator", "compute", "price", "--per-hour", "0.06"])
+                .unwrap()
+                .command;
+        assert!(matches!(
+            command,
+            Top::Operator {
+                command: OperatorCommand::Compute {
+                    command: OperatorComputeCommand::Price { per_hour }
+                }
+            } if per_hour == "0.06"
+        ));
+
+        let command = Cli::try_parse_from(["neha", "operator", "usage", "--kind", "compute"])
+            .unwrap()
+            .command;
+        assert!(matches!(
+            command,
+            Top::Operator {
+                command: OperatorCommand::Usage {
+                    kind: UsageKind::Compute,
+                    ..
+                }
+            }
+        ));
+    }
+
+    #[test]
+    fn a_hosted_compute_overview_names_its_price_and_totals() {
+        let overview = json!({
+            "config": {
+                "hosted_compute_rate_micro_usd_per_hour": 60_000,
+                "hosted_compute_paused": false
+            },
+            "total_compute_spent_micro_usd": 4_200_000,
+            "total_compute_seconds": 45_300,
+            "spaces": [{
+                "space_id": "00000000-0000-0000-0000-000000000000",
+                "space_address": "work",
+                "compute_spent_micro_usd": 4_200_000,
+                "compute_seconds": 45_300
+            }]
+        });
+
+        let text = hosted_compute_text(&overview);
+        assert!(text.contains("Hosted Compute: $0.06/hr"), "{text}");
+        assert!(text.contains("Total spent:   $4.20"), "{text}");
+        assert!(text.contains("Total runtime: 12h 35m"), "{text}");
+        assert!(text.contains("work"), "{text}");
+        assert!(text.contains("12h 35m"), "{text}");
+    }
+
+    #[test]
+    fn operator_usage_shows_the_family_it_was_asked_for() {
+        let summary = json!({
+            "period": "month",
+            "total_cost_micro_usd": 5_200_000,
+            "model_cost_micro_usd": 1_000_000,
+            "compute_cost_micro_usd": 4_200_000,
+            "compute_seconds": 45_300,
+            "compute_sessions": 8,
+            "cache_savings_micro_usd": 0,
+            "calls": 2,
+            "active_remaining_exposure_micro_usd": 0,
+            "by_space": [{
+                "space_id": "00000000-0000-0000-0000-000000000000",
+                "space_name": "Work",
+                "space_address": "work",
+                "calls": 2,
+                "cost_micro_usd": 1_000_000,
+                "compute_cost_micro_usd": 4_200_000,
+                "compute_seconds": 45_300,
+                "remaining_micro_usd": 0
+            }],
+            "by_computer": [{
+                "space_id": "00000000-0000-0000-0000-000000000000",
+                "computer_id": "00000000-0000-0000-0000-000000000001",
+                "sessions": 8,
+                "seconds": 45_300,
+                "cost_micro_usd": 4_200_000
+            }],
+            "by_model": [{
+                "provider_name": "Deployment",
+                "model_name": "test-model",
+                "calls": 2,
+                "cost_micro_usd": 1_000_000
+            }]
+        });
+
+        let all = operator_usage_text(&summary, "month", UsageKind::All);
+        assert!(all.contains("Models $1.00 · Computers $4.20"), "{all}");
+        assert!(
+            all.contains("Hosted Compute:            12h 35m · 8 sessions · $4.20"),
+            "{all}"
+        );
+        assert!(all.contains("By Computer:"), "{all}");
+        assert!(all.contains("By Model:"), "{all}");
+
+        let compute = operator_usage_text(&summary, "month", UsageKind::Compute);
+        assert!(
+            compute.contains("Total cost:                $4.20"),
+            "{compute}"
+        );
+        assert!(compute.contains("By Computer:"), "{compute}");
+        assert!(!compute.contains("By Model:"), "{compute}");
+        assert!(!compute.contains("Calls:"), "{compute}");
+
+        let models = operator_usage_text(&summary, "month", UsageKind::Model);
+        assert!(
+            models.contains("Total cost:                $1.00"),
+            "{models}"
+        );
+        assert!(!models.contains("Hosted Compute:"), "{models}");
+        assert!(models.contains("By Model:"), "{models}");
     }
 }

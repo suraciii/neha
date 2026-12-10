@@ -155,6 +155,8 @@ pub(crate) fn hydrate_hot_state_checked(
                     permissions: Vec::new(),
                     asleep: false,
                     starting: false,
+                    awake_since: None,
+                    draining_reason: None,
                     supports_grants: local,
                     supports_full_access: local,
                     supports_cwd: local,

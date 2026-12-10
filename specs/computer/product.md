@@ -2,7 +2,7 @@
 
 ## Authority
 
-Owned by computer. A Computer depends on [Space](../space/product.md) to be reached and on [Bot](../bot/product.md) for who lives on it.
+Owned by computer. A Computer depends on [Space](../space/product.md) to be reached and on [Bot](../bot/product.md) for who lives on it; a worker-backed one depends on [Billing](../billing/product.md) for its rate and admission.
 
 ## Laws
 
@@ -11,6 +11,7 @@ Owned by computer. A Computer depends on [Space](../space/product.md) to be reac
 3. A Bot does what its Computer can do.
 4. Where Neha cannot set up an isolated environment, a Space has no Hosted Computer.
 5. A worker-backed Hosted Computer MAY be asleep, and work or its User wakes it.
+6. A worker-backed Hosted Computer runs only while [Billing](../billing/product.md#admission) admits its Hosted Compute, and a refused Computer stops within 60 seconds while its Workspace stays.
 
 ## Kinds
 
@@ -20,6 +21,8 @@ Owned by computer. A Computer depends on [Space](../space/product.md) to be reac
 | Hosted | Neha, on the deployment's infrastructure | An isolated environment Neha sets up, with files of its own, a terminal, and a browser |
 
 A User owns each Hosted Computer they create or receive. The Default Computer is the Hosted Computer every User receives by default: it needs no creation step, it is shared and cannot become exclusive, and the browser client offers no reset or sharing step for it.
+
+On a worker-backed Space, the owner sees the Default Computer in the Computers list and MAY wake or stop it there.
 
 On a worker-backed deployment, a Hosted Computer runs in a Worker: it has a Screen, and its Worker starts and stops. A Hosted Computer the Space runs in its own process has no Screen.
 
@@ -106,7 +109,13 @@ A Run in flight then fails or becomes unknown, as a lost channel does. Queued or
 
 A worker-backed Hosted Computer is asleep, starting, or awake. A Run wakes it, and its owner MAY wake or stop it from the Computers list. A Wake holds it awake without work for ten minutes; the idle period applies after the hold.
 
-A worker-backed Hosted Computer with a Run or a Watcher cannot sleep, and a Space that keeps worker-backed Hosted Computers awake refuses Stop and offers none.
+A worker-backed Hosted Computer with a Run or a watched Screen cannot sleep, and a Space that keeps worker-backed Hosted Computers awake refuses Stop and offers none.
+
+A Wake, a Watch that opens a Screen, and a Run pass [Billing admission](../billing/product.md#admission) before the Worker starts. A refusal states why and starts no Worker.
+
+An `always_on` Hosted Computer yields to Billing: a pause, a spent balance, or a reached Member limit stops it like any other Computer. A draining Computer refuses new Runs and Steps, and it stops at once with no Action in flight and otherwise within 60 seconds.
+
+A Computer view states when its Worker woke and, while draining, why it stops.
 
 A Hosted Computer's owner MAY rename it from the Computers list; the Default Computer is not renamed. Choosing a Bot on a worker-backed Hosted Computer opens that Bot's Chat and Screen; with more than one Bot, the chosen chip decides.
 

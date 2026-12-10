@@ -26,6 +26,7 @@ fn ops<'a>(context: &'a CommandContext<'a>) -> StandingOps<'a> {
             store: context.store,
             delegated_models: context.delegated_models(),
             reservations: context.quota_reservations,
+            compute_meter: context.compute_meter(),
         }),
     }
 }
@@ -264,6 +265,7 @@ pub(crate) async fn tool(
             store: &plane.store,
             delegated_models: plane.delegated_models(),
             reservations: &plane.quota_reservations,
+            compute_meter: plane.compute_meter.as_ref(),
         }),
     };
     let command = Id::from_deterministic(0, &[b"standing-tool", action.as_uuid().as_bytes()]);

@@ -287,6 +287,10 @@ pub enum HostError {
 pub struct HostDeploymentConfig {
     /// Global emergency pause for all Deployment hosted Models.
     pub managed_models_paused: bool,
+    /// Hourly rate for worker-backed Hosted Computers in micro-USD (`0` = Free).
+    pub hosted_compute_rate_micro_usd_per_hour: u64,
+    /// Global emergency pause for new Hosted Compute sessions.
+    pub hosted_compute_paused: bool,
     /// Automatic one-time initial credit per Account's first Space, in micro-USD.
     pub default_initial_credit_micro_usd: u64,
     /// Operator's recommended default Deployment Model, if set.
@@ -348,6 +352,8 @@ pub struct HostSpaceCreditRecord {
     pub space_id: Id,
     pub granted_micro_usd: u64,
     pub spent_micro_usd: u64,
+    /// Consumed Deployment spend attributable to Hosted Compute in micro-USD.
+    pub compute_spent_micro_usd: u64,
     pub suspended: bool,
     pub updated_at: i64,
 }
@@ -376,6 +382,24 @@ pub struct HostDeploymentUsageRow {
     pub usage: neha::usage::Usage,
     pub cost_micro_usd: u64,
     pub cache_savings_micro_usd: u64,
+    pub created_at: i64,
+    pub month_key: String,
+    pub day_key: String,
+}
+
+/// One idempotent Hosted Compute slice debit recorded in
+/// `host_deployment_compute_usage`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HostComputeUsageRow {
+    pub id: Id,
+    pub idempotency_key: String,
+    pub space_id: Id,
+    pub computer_id: Id,
+    pub session_id: String,
+    pub slice_index: u64,
+    pub duration_seconds: u64,
+    pub rate_micro_usd_per_hour: u64,
+    pub cost_micro_usd: u64,
     pub created_at: i64,
     pub month_key: String,
     pub day_key: String,
@@ -1421,6 +1445,15 @@ pub trait HostBackend: Send + Sync {
         since_micros: Option<i64>,
         space_id: Option<Id>,
     ) -> BoxFuture<'_, Result<Vec<HostDeploymentUsageRow>, HostError>>;
+    fn record_host_compute_usage<'a>(
+        &'a self,
+        debit: &'a crate::server::ComputeUsageDebit,
+    ) -> BoxFuture<'a, Result<HostSpaceCreditRecord, HostError>>;
+    fn list_host_compute_usage(
+        &self,
+        since_micros: Option<i64>,
+        space_id: Option<Id>,
+    ) -> BoxFuture<'_, Result<Vec<HostComputeUsageRow>, HostError>>;
 }
 
 pub(crate) trait HostBackendInternal: HostBackend + Send + Sync {

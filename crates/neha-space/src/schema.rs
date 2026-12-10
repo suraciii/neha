@@ -10,7 +10,7 @@ use thiserror::Error;
 use crate::search::normalize_search_character;
 
 /// The schema version this build writes.
-pub const SCHEMA_VERSION: i64 = 39;
+pub const SCHEMA_VERSION: i64 = 40;
 
 /// The dead Space-local identity tables retired by schema 39.
 ///
@@ -61,6 +61,14 @@ pub const V38_TABLES: [&str; 5] = [
     "space_quota_policy",
     "space_member_quotas",
 ];
+
+/// The auxiliary tables added by the additive schema 40 expansion.
+///
+/// `compute_usage_records` is not a projection: replay never rebuilds the
+/// immutable Hosted Compute billing ledger, and ending a Run or a Computer
+/// keeps its rows.
+#[doc(hidden)]
+pub const V40_TABLES: [&str; 1] = ["compute_usage_records"];
 
 /// The projection tables added by the additive schema 38 expansion.
 ///
@@ -642,6 +650,42 @@ const VERSION_THIRTY_NINE_STATEMENTS: [&str; 7] = [
     "DROP TABLE IF EXISTS passkeys",
 ];
 
+/// The partial index the reconciliation read uses for unsynced Deployment rows.
+///
+/// Kept as its own constant so the migration's idempotent repair path installs
+/// an index added after the table first shipped, the same way the schema 38
+/// Thread index is repaired.
+const V40_UNSYNCED_DEPLOYMENT_INDEX: &str = "CREATE INDEX IF NOT EXISTS \
+    compute_usage_unsynced_deployment \
+    ON compute_usage_records(created_at ASC) \
+    WHERE billing_scope = 'deployment' AND deployment_synced = 0";
+
+/// Version 40 adds the immutable Hosted Compute usage ledger.
+///
+/// Every column is TEXT, BIGINT, or INTEGER so the offline logical migration
+/// can copy the table to PostgreSQL unchanged. The partial index serves the
+/// reconciliation read that only ever looks at unsynced Deployment rows.
+const VERSION_FORTY_STATEMENTS: [&str; 6] = [
+    "CREATE TABLE IF NOT EXISTS compute_usage_records (\
+         id TEXT NOT NULL, idempotency_key TEXT NOT NULL, created_at BIGINT NOT NULL, \
+         month_key TEXT NOT NULL, day_key TEXT NOT NULL, owner_user_id TEXT NOT NULL, \
+         computer_id TEXT NOT NULL, computer_name TEXT NOT NULL, \
+         is_default INTEGER NOT NULL DEFAULT 0, session_id TEXT NOT NULL, \
+         slice_index INTEGER NOT NULL, duration_seconds INTEGER NOT NULL, \
+         billing_scope TEXT NOT NULL, rate_micro_usd_per_hour INTEGER NOT NULL, \
+         cost_micro_usd INTEGER NOT NULL, \
+         deployment_synced INTEGER NOT NULL DEFAULT 1, PRIMARY KEY (id))",
+    "CREATE UNIQUE INDEX IF NOT EXISTS compute_usage_idempotency \
+      ON compute_usage_records(idempotency_key)",
+    "CREATE INDEX IF NOT EXISTS compute_usage_month_owner \
+      ON compute_usage_records(month_key, owner_user_id)",
+    "CREATE INDEX IF NOT EXISTS compute_usage_owner_created \
+      ON compute_usage_records(owner_user_id, created_at DESC)",
+    "CREATE INDEX IF NOT EXISTS compute_usage_created \
+      ON compute_usage_records(created_at DESC)",
+    V40_UNSYNCED_DEPLOYMENT_INDEX,
+];
+
 /// The statements for each schema version, in upgrade order.
 ///
 /// The array's length is the supported schema version, so adding a version
@@ -689,6 +733,7 @@ const MIGRATIONS: [&[&str]; SCHEMA_VERSION as usize] = [
     VERSION_THIRTY_SEVEN_STATEMENTS,
     VERSION_THIRTY_EIGHT_STATEMENTS,
     &VERSION_THIRTY_NINE_STATEMENTS,
+    &VERSION_FORTY_STATEMENTS,
 ];
 /// Creates or upgrades the Space database.
 pub async fn migrate(connection: &mut SqliteConnection) -> Result<(), SchemaError> {
@@ -811,6 +856,7 @@ async fn ensure_v37_columns(connection: &mut SqliteConnection) -> Result<(), Sch
     ensure_v38_standing_history_column(connection).await?;
     ensure_message_automation_column(connection).await?;
     ensure_v38_billing_tables(connection).await?;
+    ensure_v40_billing_tables(connection).await?;
     // A restored or partially-created database may predate the projection
     // table; it has no Subagent columns to add yet.
     let present: i64 = sqlx::query_scalar(
@@ -1040,6 +1086,30 @@ async fn ensure_v38_billing_tables(connection: &mut SqliteConnection) -> Result<
     }
     Ok(())
 }
+
+/// Adds the schema 40 Hosted Compute usage ledger idempotently.
+///
+/// The ledger extends the schema 38 Model billing tables, so a database that
+/// does not carry them is not one this build may extend: a restored pre-billing
+/// backup is left for the normal migration path. Re-running the statements
+/// repairs a database whose table or index was dropped after it reached 40.
+async fn ensure_v40_billing_tables(connection: &mut SqliteConnection) -> Result<(), SchemaError> {
+    let has_billing: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'usage_records'",
+    )
+    .fetch_one(&mut *connection)
+    .await?;
+    if has_billing == 0 {
+        return Ok(());
+    }
+    for statement in VERSION_FORTY_STATEMENTS {
+        sqlx::query(sqlx::AssertSqlSafe(statement))
+            .execute(&mut *connection)
+            .await?;
+    }
+    Ok(())
+}
+
 /// Adds the Standing Work firing sequence once an expanded table exists.
 async fn ensure_v38_standing_history_column(
     connection: &mut SqliteConnection,

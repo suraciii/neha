@@ -56,8 +56,9 @@ use crate::space_backend::{SpaceBackend, SpaceBackendError, SqliteSpaceBackend};
 pub(crate) use transport::SharedTransport;
 
 pub use credits::{
-    AdminBillingConfigPatch, AdminCreditsOverview, AdminDailyUsage, AdminModelUsageRow,
-    AdminSpaceCreditDetail, AdminSpaceCreditRow, AdminSpaceUsageRow, AdminUsageSummary,
+    AdminBillingConfigPatch, AdminComputerUsageRow, AdminCreditsOverview, AdminDailyUsage,
+    AdminModelUsageRow, AdminSpaceCreditDetail, AdminSpaceCreditRow, AdminSpaceUsageRow,
+    AdminUsageSummary,
 };
 pub use providers::{
     AdminAddProviderRequest, AdminCatalogVendor, AdminModelDeclaration, AdminModelView,

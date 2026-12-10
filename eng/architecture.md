@@ -98,7 +98,7 @@ A Computer connects out and listens on no network port. Control and data share o
 
 ### Model access
 
-The built-in loop's Model calls leave from the Space, never from a Computer. One thin adapter serves each protocol, OpenAI Chat Completions, OpenAI Responses, or Anthropic Messages, and a provider-neutral vocabulary sits between the adapters and the Bot loop. On a multi-Space Deployment, the Space resolves published Deployment Models, credit balances, and idempotent credit debits in-process through the Control Plane's `DelegatedModels` seam, unsealing Deployment Provider API keys only in memory for the upstream call while keeping per-Space in-flight quota reservations inside the Space's single-writer runtime. [Model](../specs/model/design.md) states the Laws.
+The built-in loop's Model calls leave from the Space, never from a Computer. One thin adapter serves each protocol, OpenAI Chat Completions, OpenAI Responses, or Anthropic Messages, and a provider-neutral vocabulary sits between the adapters and the Bot loop. On a multi-Space Deployment, the Space resolves published Deployment Models, credit balances, Hosted Compute policy, and idempotent credit and compute debits in-process through the Control Plane's `DelegatedModels` seam, unsealing Deployment Provider API keys only in memory for the upstream call while keeping per-Space in-flight quota reservations inside the Space's single-writer runtime. [Model](../specs/model/design.md) states the Laws, and [Billing](../specs/billing/design.md#admission) states the shared balance and admission.
 
 ### Tool access
 
@@ -106,7 +106,9 @@ Calls to an MCP server leave from the Space too, with a credential from the Vaul
 
 ## Record and storage
 
-Each Space keeps its Record in one database behind a storage seam: SQLite by default for Local and Standalone, or PostgreSQL (optional for Standalone, mandatory for Cluster). The Record is an append-only log plus projections, alongside auxiliary billing tables (`usage_records`, `space_quota_policy`, and `space_member_quotas`) that record immutable per-attempt Model usage and Space Member spending limits. The Control Plane keeps every Account, Host Session, credential, invitation, Deployment Provider, Space credit balance, credit grant ledger, and Deployment usage ledger in its own database, sealing Deployment Provider API keys under the Control Plane's `host.key` so Operator credentials never enter any Space database or backup.
+Each Space keeps its Record in one database behind a storage seam: SQLite by default for Local and Standalone, or PostgreSQL (optional for Standalone, mandatory for Cluster). The Record is an append-only log plus projections, alongside auxiliary billing tables (`usage_records`, `compute_usage_records`, `space_quota_policy`, and `space_member_quotas`) that record immutable per-attempt Model usage, per-slice Hosted Compute usage, and Space Member spending limits. The Control Plane keeps every Account, Host Session, credential, invitation, Deployment Provider, Space credit balance, credit grant ledger, Deployment usage ledger, Hosted Compute rate, and Hosted Compute pause in its own database, sealing Deployment Provider API keys under the Control Plane's `host.key` so Operator credentials never enter any Space database or backup.
+
+Billing owns the Model and Hosted Compute ledgers, the Deployment credit balance, and the Space Member monthly limit. [Model](../specs/model/design.md), [Computer](../specs/computer/design.md), and [Bot](../specs/bot/design.md) depend on it, and it depends on [Space](../specs/space/design.md#storage) and the Control Plane for the ledgers it keeps. [CONTEXT](../CONTEXT.md#relationships) states the dependency.
 
 Space-local identity tables are dead objects at Space schema 38. Runtime code does not read or write them; SQLite contraction and the PostgreSQL contract rollout belong to a follow-up schema change.
 
@@ -126,7 +128,7 @@ The [Kernel](../CONTEXT.md) and Neha's built-in components stay fixed; internal 
 
 ## Where authority is enforced
 
-Multiple gates govern a Bot's Runs and Actions: the Computer's owner grants what the Bot can reach on that machine, and Approval stays with the work—in a Chat the Acting User answers Approvals and Questions, while in a Group any User with `Post` or `Manage` may answer them. Credential requests are always answered only by the Acting User, and Space management Approvals follow Space management authority (only the Acting User or the Bot's owner may answer). Before a Run calls a Model, the Space also enforces Model-scope and spend gates: Personal Models are restricted to private Bots owned by the Acting User, and Space or Deployment Models enforce Space Member monthly quotas and Deployment credit balances. [Bot](../specs/bot/design.md) states which text is an instruction and which is data, [Model](../specs/model/product.md) states Model-scope and quota rules, and [Space](../specs/space/design.md) states what the Space checks before it authenticates a request.
+Multiple gates govern a Bot's Runs and Actions: the Computer's owner grants what the Bot can reach on that machine, and Approval stays with the work—in a Chat the Acting User answers Approvals and Questions, while in a Group any User with `Post` or `Manage` may answer them. Credential requests are always answered only by the Acting User, and Space management Approvals follow Space management authority (only the Acting User or the Bot's owner may answer). Before a Run calls a Model, the Space also enforces Model-scope and spend gates: Personal Models are restricted to private Bots owned by the Acting User, and Space or Deployment Models enforce Space Member monthly quotas and Deployment credit balances. The same authority admits a worker-backed Hosted Computer's runtime before its Worker starts and drains it when the balance ends. [Bot](../specs/bot/design.md) states which text is an instruction and which is data, [Billing](../specs/billing/product.md) states admission and drain, [Model](../specs/model/product.md) states Model-scope and price rules, and [Space](../specs/space/design.md) states what the Space checks before it authenticates a request.
 
 ## Repository layout
 
@@ -199,6 +201,7 @@ A Cluster Hosted Deployment runs its Control Plane and partitioned single-writer
 | Vault | [product](../specs/vault/product.md) | [design](../specs/vault/design.md) |
 | Plugin | [product](../specs/plugin/product.md) | [design](../specs/plugin/design.md) |
 | Model | [product](../specs/model/product.md) | [design](../specs/model/design.md) |
+| Billing | [product](../specs/billing/product.md) | [design](../specs/billing/design.md) |
 | CLI | [product](../specs/cli/product.md) | [design](../specs/cli/design.md) |
 | Board | [product](../specs/board/product.md) | [design](../specs/board/design.md) |
 | Library | [product](../specs/library/product.md) | |
