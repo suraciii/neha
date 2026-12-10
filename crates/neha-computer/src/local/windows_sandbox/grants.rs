@@ -217,14 +217,28 @@ fn remove_entry(
     Ok(removed)
 }
 
-fn remove_capability(current: &SecuritySnapshot, sid: &OwnedSid) -> Result<bool, Win32Error> {
-    remove_entry(
+fn remove_capability(
+    current: &SecuritySnapshot,
+    sid: &OwnedSid,
+    inherit: u32,
+) -> Result<bool, Win32Error> {
+    // A fence written before the token restricted reads granted writes only;
+    // revoking a grant removes either spelling of the capability ACE.
+    let mut removed = remove_entry(
+        current.dacl,
+        ACCESS_ALLOWED_ACE_TYPE,
+        sid.as_ptr(),
+        READ_WRITE_GRANT,
+        inherit,
+    )?;
+    removed |= remove_entry(
         current.dacl,
         ACCESS_ALLOWED_ACE_TYPE,
         sid.as_ptr(),
         WRITE_GRANT,
-        SUB_CONTAINERS_AND_OBJECTS_INHERIT,
-    )
+        inherit,
+    )?;
+    Ok(removed)
 }
 
 fn write_security(current: &SecuritySnapshot, label: Option<*mut ACL>) -> Result<(), Win32Error> {
@@ -257,25 +271,53 @@ fn write_security(current: &SecuritySnapshot, label: Option<*mut ACL>) -> Result
 }
 
 pub(super) struct CommandAccess {
-    original: SecuritySnapshot,
+    /// The objects this command changed, in the order the fence applied them.
+    snapshots: Vec<SecuritySnapshot>,
     sid: String,
 }
 
 impl CommandAccess {
-    pub(super) fn new(original: SecuritySnapshot, sid: String) -> Self {
-        Self { original, sid }
+    pub(super) fn new(snapshots: Vec<SecuritySnapshot>, sid: String) -> Self {
+        Self { snapshots, sid }
     }
 
+    /// Restores every object this command changed, newest first.
+    ///
+    /// The set includes the entries a one-off root already held, not only the
+    /// root: their capability ACE and Low label are command-scoped too.
     pub(super) fn restore(self) -> Result<(), Win32Error> {
-        let opened = OpenedPath {
-            path: self.original.path.clone(),
-            file: self.original.file.try_clone().map_err(io_error)?,
-        };
-        let current = read_security(&opened)?;
-        remove_capability(&current, &parse_sid(&self.sid)?)?;
+        let mut outcome = Ok(());
+        for original in self.snapshots.into_iter().rev() {
+            if let Err(error) = restore_one(original, &self.sid) {
+                if outcome.is_ok() {
+                    outcome = Err(error);
+                }
+            }
+        }
+        outcome
+    }
+}
+
+fn restore_one(original: SecuritySnapshot, sid: &str) -> Result<(), Win32Error> {
+    let directory = original.directory;
+    let opened = OpenedPath {
+        path: original.path.clone(),
+        file: original.file.try_clone().map_err(io_error)?,
+    };
+    let current = read_security(&opened)?;
+    remove_capability(
+        &current,
+        &parse_sid(sid)?,
+        if directory {
+            SUB_CONTAINERS_AND_OBJECTS_INHERIT
+        } else {
+            0
+        },
+    )?;
+    if directory {
         let world = well_known_sid(WinWorldSid)?;
         if !has_exact_entry(
-            self.original.dacl,
+            original.dacl,
             ACCESS_DENIED_ACE_TYPE,
             CONTAINER_INHERIT_ACE,
             FILE_DELETE_CHILD,
@@ -289,8 +331,8 @@ impl CommandAccess {
                 CONTAINER_INHERIT_ACE,
             )?;
         }
-        write_security(&current, Some(self.original.sacl))
     }
+    write_security(&current, Some(original.sacl))
 }
 
 fn revoke_write_root(bot: &Path, recorded: &str, retained: &[PathBuf]) -> Result<(), Win32Error> {
@@ -306,10 +348,212 @@ fn revoke_write_root(bot: &Path, recorded: &str, retained: &[PathBuf]) -> Result
         file: windows_fs::reopen_security(&file).map_err(io_error)?,
     };
     let current = read_security(&opened)?;
-    if remove_capability(&current, &sid)? {
+    if remove_capability(&current, &sid, SUB_CONTAINERS_AND_OBJECTS_INHERIT)? {
         write_security(&current, None)?;
     }
     Ok(())
+}
+
+/// Grants one standing read-only folder to this Workspace's capability SID.
+///
+/// A read-only grant is a persistent owner answer, so the folder keeps one
+/// inheritable read ACE for the Workspace's capability SID. The token always
+/// carries that SID, which is why no command-specific token edit is needed.
+pub(in crate::local) fn grant_read_root(root: &Path, folder: &Path) -> Result<(), String> {
+    let sid = parse_sid(&super::workspace_write_sid(root)).map_err(|error| error.to_string())?;
+    let opened = super::OpenedPath::open(folder).map_err(|error| error.to_string())?;
+    let _guard = super::ACL_LOCK
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    super::apply_read_root(&opened, &sid).map_err(|error| error.to_string())?;
+    // An inheritable ACE reaches only future children; a grant can already
+    // hold files, and the read-restricted token must read those too.
+    super::fence_existing_read_children(&opened, &sid).map_err(|error| error.to_string())
+}
+
+/// Lets the fenced token read one private temporary file.
+///
+/// A script staged in the system temporary directory is created by the daemon,
+/// so its inherited ACL grants the machine user but no SID the read-restricted
+/// token carries. One read ACE for the Workspace's capability SID makes the
+/// staged script readable and nothing else.
+pub(in crate::local) fn grant_read_file(root: &Path, file: &Path) -> Result<(), String> {
+    let sid = parse_sid(&super::workspace_write_sid(root)).map_err(|error| error.to_string())?;
+    let opened = super::OpenedPath::open(file).map_err(|error| error.to_string())?;
+    let _guard = super::ACL_LOCK
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    super::apply_read_root(&opened, &sid).map_err(|error| error.to_string())
+}
+
+/// Removes the read capability of folders the owner revoked.
+///
+/// The table remembers the last authoritative read-only list, exactly as the
+/// write-grant table does; a reconnect sends the complete list, and a folder
+/// that left it loses its ACE.
+pub(in crate::local) fn reconcile_read_grants(bot: &Path, current: &[String]) {
+    static READS: LazyLock<Mutex<HashMap<PathBuf, Vec<String>>>> = LazyLock::new(Default::default);
+    let _guard = ACL_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let mut table = READS.lock().unwrap_or_else(|error| error.into_inner());
+    let Some(sid) = parse_sid(&super::workspace_write_sid(bot)).ok() else {
+        return;
+    };
+    if let Some(old) = table.get(bot) {
+        let retained = current
+            .iter()
+            .filter_map(|name| windows_fs::open_write_root(name).ok().map(|(path, _)| path))
+            .collect::<Vec<_>>();
+        for revoked in old
+            .iter()
+            .filter(|old| !current.iter().any(|new| new.eq_ignore_ascii_case(old)))
+        {
+            let Ok((path, file)) = windows_fs::open_write_root(revoked) else {
+                continue;
+            };
+            if retained.contains(&path) {
+                continue;
+            }
+            let opened = super::OpenedPath {
+                path,
+                file: match windows_fs::reopen_security(&file) {
+                    Ok(file) => file,
+                    Err(error) => {
+                        tracing::warn!(target: "neha::computer", event = "computer.fence.revoke_read", %error);
+                        continue;
+                    }
+                },
+            };
+            let current_security = match super::read_security(&opened) {
+                Ok(snapshot) => snapshot,
+                Err(error) => {
+                    tracing::warn!(target: "neha::computer", event = "computer.fence.revoke_read", %error);
+                    continue;
+                }
+            };
+            let removed =
+                remove_read_capability(&current_security, &sid, SUB_CONTAINERS_AND_OBJECTS_INHERIT)
+                    .and_then(|removed| {
+                        if removed {
+                            write_security(&current_security, None)?;
+                        }
+                        Ok(())
+                    });
+            if let Err(error) = removed {
+                tracing::warn!(target: "neha::computer", event = "computer.fence.revoke_read", %error);
+            }
+            // The grant fenced the entries that already existed, so revoking
+            // it must take the same ACEs away from them.
+            remove_read_tree(&opened, &sid);
+        }
+    }
+    if current.is_empty() {
+        table.remove(bot);
+    } else {
+        table.insert(bot.to_path_buf(), current.to_vec());
+    }
+}
+
+/// Removes one read capability ACE from a snapshot's DACL copy.
+fn remove_read_capability(
+    snapshot: &super::SecuritySnapshot,
+    sid: &OwnedSid,
+    inherit: u32,
+) -> Result<bool, Win32Error> {
+    let mut removed = remove_entry(
+        snapshot.dacl,
+        ACCESS_ALLOWED_ACE_TYPE,
+        sid.as_ptr(),
+        super::READ_GRANT,
+        inherit,
+    )?;
+    removed |= remove_entry(
+        snapshot.dacl,
+        ACCESS_ALLOWED_ACE_TYPE,
+        sid.as_ptr(),
+        super::READ_WRITE_GRANT,
+        inherit,
+    )?;
+    Ok(removed)
+}
+
+/// Removes the read capability from the entries a revoked grant fenced.
+///
+/// Revocation is best-effort and bounded: a tree beyond the scan budget stops
+/// the walk with a warning, because the owner cannot wait on an unbounded
+/// directory here. The capability ACE the grant added to the root is already
+/// gone, and a leftover child ACE only names a SID no new token carries.
+fn remove_read_tree(opened: &super::OpenedPath, sid: &OwnedSid) {
+    let mut budget = super::super::fs::MAX_SCAN_ENTRIES;
+    remove_read_directory(&opened.path, 0, &mut budget, sid);
+}
+
+fn remove_read_directory(path: &Path, depth: usize, budget: &mut usize, sid: &OwnedSid) {
+    if depth > super::super::fs::MAX_SCAN_DEPTH {
+        tracing::warn!(target: "neha::computer", event = "computer.fence.revoke_read",
+            path = %path.display(), "the revoked grant is deeper than the scan limit");
+        return;
+    }
+    let entries = match std::fs::read_dir(path) {
+        Ok(entries) => entries,
+        Err(error) => {
+            tracing::warn!(target: "neha::computer", event = "computer.fence.revoke_read", %error,
+                path = %path.display(), "cannot list a revoked grant");
+            return;
+        }
+    };
+    for entry in entries {
+        if *budget == 0 {
+            tracing::warn!(target: "neha::computer", event = "computer.fence.revoke_read",
+                path = %path.display(), "the revoked grant is larger than the scan limit");
+            return;
+        }
+        *budget -= 1;
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) => {
+                tracing::warn!(target: "neha::computer", event = "computer.fence.revoke_read", %error,
+                    path = %path.display(), "cannot list a revoked grant");
+                continue;
+            }
+        };
+        let opened = match super::OpenedPath::open(&entry.path()) {
+            Ok(opened) => opened,
+            Err(error) => {
+                tracing::warn!(target: "neha::computer", event = "computer.fence.revoke_read", %error,
+                    path = %entry.path().display(), "cannot open a revoked grant entry");
+                continue;
+            }
+        };
+        let directory = opened
+            .file
+            .metadata()
+            .map(|metadata| metadata.is_dir())
+            .unwrap_or(false);
+        if let Ok(current) = super::read_security(&opened) {
+            let removed = remove_read_capability(
+                &current,
+                sid,
+                if directory {
+                    SUB_CONTAINERS_AND_OBJECTS_INHERIT
+                } else {
+                    0
+                },
+            )
+            .and_then(|removed| {
+                if removed {
+                    write_security(&current, None)?;
+                }
+                Ok(())
+            });
+            if let Err(error) = removed {
+                tracing::warn!(target: "neha::computer", event = "computer.fence.revoke_read", %error,
+                    path = %opened.path.display(), "cannot remove a revoked read ACE");
+            }
+        }
+        if directory {
+            remove_read_directory(&opened.path, depth + 1, budget, sid);
+        }
+    }
 }
 
 /// Remembers only authoritative snapshots across channel reconnects.

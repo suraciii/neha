@@ -785,7 +785,9 @@ pub(crate) fn run_access(
     neha_computer::channel::AccessFrame {
         full_access: access.full_access,
         write_roots,
+        read_roots: access.read_grants.clone(),
         current_grants: None,
+        current_read_grants: None,
     }
 }
 

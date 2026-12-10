@@ -341,6 +341,7 @@ async fn handle_computer_socket(
                             supports_app_control,
                             supports_local_viewing,
                             supports_local_control,
+                            read_isolation,
                             permissions,
                             origin,
                         }) => Some((
@@ -355,6 +356,7 @@ async fn handle_computer_socket(
                                 path_style,
                             ),
                             origin,
+                            read_isolation,
                             screen_declaration(
                                 supports_screen,
                                 supports_local_viewing,
@@ -373,7 +375,7 @@ async fn handle_computer_socket(
     // A daemon that cannot fence its machine never runs unless the Space
     // operator explicitly opted in to unsandboxed Local Computers. A connection
     // that names another Computer would act as that Computer: both are refused.
-    let Some((version, named, sandbox, access, origin, screen)) = hello else {
+    let Some((version, named, sandbox, access, origin, read_isolation, screen)) = hello else {
         return;
     };
     if !supported_channel_version(version)
@@ -458,9 +460,14 @@ async fn handle_computer_socket(
         .await
         .expect("the fresh channel queue accepts its first frame");
     let refresh_permissions = !screen.permissions.is_empty();
-    let link = server
-        .links
-        .connect_with_origin(computer, frames.clone(), access, origin, screen);
+    let link = server.links.connect_with_origin(
+        computer,
+        frames.clone(),
+        access,
+        origin,
+        read_isolation.map(|report| *report),
+        screen,
+    );
     drop(revoking);
     // When a Computer reconnects, it replaces its old link and this handler
     // must stop: the Space already failed the old link's requests, and two
@@ -603,9 +610,13 @@ async fn handle_computer_socket(
                                 let Ok(bot) = bot.parse::<Id>() else { break; };
                                 // A run may have pinned grants before a revoke or a Bot move.
                                 // Only this Bot's current binding can grant folders here.
-                                access.current_grants = Some(state.bots.get(&bot)
-                                    .filter(|bot| bot.computer == computer)
+                                let binding = state.bots.get(&bot)
+                                    .filter(|bot| bot.computer == computer);
+                                access.current_grants = Some(binding
                                     .map(|bot| bot.grants.clone())
+                                    .unwrap_or_default());
+                                access.current_read_grants = Some(binding
+                                    .map(|bot| bot.read_grants.clone())
                                     .unwrap_or_default());
                             }
                         }

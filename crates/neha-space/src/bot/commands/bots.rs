@@ -1560,7 +1560,10 @@ fn check_update(update: &BotUpdate) -> Result<CheckedUpdate, ApiError> {
         picture: update.picture.is_some(),
         grant_changes: usize::from(update.grants.is_some())
             + usize::from(update.grant_add.is_some())
-            + usize::from(update.grant_remove.is_some()),
+            + usize::from(update.grant_remove.is_some())
+            + usize::from(update.read_grants.is_some())
+            + usize::from(update.read_grant_add.is_some())
+            + usize::from(update.read_grant_remove.is_some()),
         selection: update.model.is_some()
             || update.thinking.is_some()
             || update.reset_model
@@ -1595,7 +1598,10 @@ fn refuse_hosted_access_change(
     let access_change = update.full_access.is_some()
         || update.grants.is_some()
         || update.grant_add.is_some()
-        || update.grant_remove.is_some();
+        || update.grant_remove.is_some()
+        || update.read_grants.is_some()
+        || update.read_grant_add.is_some()
+        || update.read_grant_remove.is_some();
     let computer = state
         .computers
         .get(&bot.computer)
@@ -1754,6 +1760,90 @@ fn plan_update(
     } else {
         None
     };
+    // Read-only grants use the same path checks and normalization as write
+    // grants. A folder the Bot may write is already readable, so a read-only
+    // grant never names one, and the two lists never share a folder.
+    let read_replacement = update
+        .read_grants
+        .as_ref()
+        .map(|grants| {
+            grants
+                .iter()
+                .map(|grant| checked_grant(grant, path_style))
+                .collect::<Result<Vec<String>, ApiError>>()
+                .map(|grants| normalized_grants_for(&grants, path_style))
+        })
+        .transpose()?;
+    let read_add = update
+        .read_grant_add
+        .as_deref()
+        .map(|grant| checked_grant(grant, path_style))
+        .transpose()?;
+    let read_remove = update.read_grant_remove.clone();
+    let read_widening = read_replacement.as_ref().is_some_and(|wanted| {
+        let current = normalized_grants_for(&bot.read_grants, path_style);
+        wanted.iter().any(|grant| {
+            !current
+                .iter()
+                .any(|old| neha::folder::paths_equal(old, grant, path_style))
+        })
+    }) || read_add.is_some();
+    if read_widening && !access.grants {
+        return Err(ApiError::invalid_argument(
+            "this Local Computer does not support granted folders",
+        ));
+    }
+    let read_grants = if let Some(grants) = read_replacement {
+        Some(grants)
+    } else if let Some(add) = read_add {
+        let mut grants = normalized_grants_for(&bot.read_grants, path_style);
+        if grants
+            .iter()
+            .any(|grant| neha::folder::paths_equal(grant, &add, path_style))
+        {
+            return Err(ApiError::invalid_argument(format!(
+                "the Bot already has a read-only grant for {add}"
+            )));
+        }
+        grants.push(add);
+        grants.sort();
+        Some(grants)
+    } else if let Some(remove) = read_remove {
+        let position = bot
+            .read_grants
+            .iter()
+            .position(|grant| grant == &remove)
+            .or_else(|| {
+                let normalized = checked_grant(&remove, path_style).ok()?;
+                bot.read_grants.iter().position(|grant| {
+                    neha::folder::normalize_recorded_for(grant, path_style)
+                        .is_ok_and(|old| neha::folder::paths_equal(&old, &normalized, path_style))
+                })
+            })
+            .ok_or_else(|| {
+                ApiError::invalid_argument(format!("the Bot has no read-only grant for {remove}"))
+            })?;
+        let mut grants = bot.read_grants.clone();
+        grants.remove(position);
+        Some(grants)
+    } else {
+        None
+    };
+    if let Some(grants) = &grants {
+        bot.grants = grants.clone();
+    }
+    if let Some(read_grants) = &read_grants {
+        bot.read_grants = read_grants.clone();
+    }
+    if let Some(conflict) = bot.grants.iter().find(|grant| {
+        bot.read_grants
+            .iter()
+            .any(|read| neha::folder::paths_equal(read, grant, path_style))
+    }) {
+        return Err(ApiError::invalid_argument(format!(
+            "the Bot cannot both write and only read {conflict}"
+        )));
+    }
     let mut data = json!({"bot": update.bot});
     if let Some(full_access) = update.full_access {
         bot.full_access = full_access;
@@ -1766,8 +1856,10 @@ fn plan_update(
         }
     }
     if let Some(grants) = grants {
-        bot.grants = grants.clone();
         data["grants"] = json!(grants);
+    }
+    if let Some(read_grants) = read_grants {
+        data["read_grants"] = json!(read_grants);
     }
     if let Some(picture) = update.picture
         && Some(picture) != bot.picture
@@ -2158,6 +2250,9 @@ mod tests {
             full_access_consent: None,
             grants: None,
             grant_add: None,
+            read_grants: None,
+            read_grant_add: None,
+            read_grant_remove: None,
             grant_remove: None,
             model: Some(model),
             thinking: None,

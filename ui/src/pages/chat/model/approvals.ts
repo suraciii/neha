@@ -128,6 +128,7 @@ export function approvalRequested(event: RecordEvent): Approval | null {
     reason !== "first_mcp_call" &&
     reason !== "rule" &&
     reason !== "grant" &&
+    reason !== "read_grant" &&
     reason !== "space_management" &&
     reason !== "review"
   )

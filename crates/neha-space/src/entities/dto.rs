@@ -242,6 +242,7 @@ copy_dto!(BotDto, BotView {
     created: Timestamp = "unix_epoch",
     full_access: bool = "Default::default",
     grants: Vec<String> = "Default::default",
+    read_grants: Vec<String> = "Default::default",
     thinking: Option<neha::surface::ThinkingLevel> = "Default::default",
     model: Option<Id> = "Default::default",
     model_name: Option<String> = "Default::default",
@@ -453,6 +454,8 @@ pub(crate) struct AccessDto {
     #[serde(default)]
     pub(crate) grants: Vec<String>,
     #[serde(default)]
+    pub(crate) read_grants: Vec<String>,
+    #[serde(default)]
     pub(crate) cwd_writable: bool,
 }
 
@@ -461,6 +464,7 @@ impl From<&crate::state::AccessView> for AccessDto {
         Self {
             full_access: source.full_access,
             grants: source.grants.clone(),
+            read_grants: source.read_grants.clone(),
             cwd_writable: source.cwd_writable,
         }
     }
@@ -549,6 +553,8 @@ pub(crate) struct ActiveRunDto {
     #[serde(default)]
     pub(crate) once_grant: Option<String>,
     #[serde(default)]
+    pub(crate) once_read_grant: Option<String>,
+    #[serde(default)]
     pub(crate) computer: Option<Id>,
     #[serde(default)]
     pub(crate) access: Option<AccessDto>,
@@ -633,6 +639,7 @@ impl From<&RunView> for ActiveRunDto {
             cwd: source.cwd.clone(),
             cwd_writable: source.cwd_writable,
             once_grant: source.once_grant.clone(),
+            once_read_grant: source.once_read_grant.clone(),
             computer: source.computer,
             access: source.access.as_ref().map(AccessDto::from),
             plan: source.plan.clone(),
@@ -775,6 +782,7 @@ copy_dto!(ApprovalCardDto, ApprovalView {
     script: Option<String> = "Default::default",
     script_sha256: Option<String> = "Default::default",
     grant_folder: Option<String> = "Default::default",
+    read_grant_folder: Option<String> = "Default::default",
     cwd: Option<String> = "Default::default",
     path_style: Option<neha::folder::PathStyle> = "Default::default",
     cautions: Vec<Caution> = "Default::default",

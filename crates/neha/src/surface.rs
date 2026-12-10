@@ -2113,12 +2113,21 @@ pub struct BotUpdate {
     /// The complete list of extra folders it may write.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grants: Option<Vec<String>>,
+    /// The complete list of extra folders it may read but not write.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_grants: Option<Vec<String>>,
     /// One folder to add to the grants the Bot has.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grant_add: Option<String>,
     /// One folder to take away from the grants the Bot has.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grant_remove: Option<String>,
+    /// One folder to add to the read-only grants the Bot has.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_grant_add: Option<String>,
+    /// One folder to take away from the read-only grants the Bot has.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_grant_remove: Option<String>,
     /// The Model the Bot uses; absent leaves it unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<Id>,

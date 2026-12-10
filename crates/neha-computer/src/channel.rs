@@ -79,26 +79,48 @@ pub const SCREEN_CHANGED_WHILE_READY: &str = "the screen changed while this acti
 
 /// The file access a Bot has on its Computer.
 ///
-/// `write_roots` are extra folders the owner granted; the Bot's own folder is
-/// always writable. A full-access Bot runs without the write fence.
+/// `write_roots` are extra folders the owner granted for reading and writing,
+/// and `read_roots` are folders granted for reading alone; the Bot's own folder
+/// is always writable. A granted Bot reads only its Workspace, those folders,
+/// a selected toolchain, and the system's runtime environment. A full-access
+/// Bot runs without either fence.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccessFrame {
     /// Writes anything the machine user can write; the shell is not fenced.
     #[serde(default)]
     pub full_access: bool,
-    /// Extra folders the owner granted for writing, as absolute paths.
+    /// Extra folders the owner granted for reading and writing, as absolute
+    /// paths.
     #[serde(default)]
     pub write_roots: Vec<String>,
+    /// Extra folders the owner granted for reading only, as absolute paths.
+    ///
+    /// A read-only grant lets a Bot list and read a folder without letting it
+    /// write there. The Computer refuses one that names its own configuration
+    /// or a user-sensitive path. A Space that predates the field sends none.
+    #[serde(default)]
+    pub read_roots: Vec<String>,
     /// The Bot's current persistent folder grants on this Computer. A Windows
     /// Local Action carries the complete list, including an empty list after
     /// revocation. An absent list makes no statement about persistent grants.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub current_grants: Option<Vec<String>>,
+    /// The Bot's current persistent read-only grants on this Computer.
+    ///
+    /// A Windows Local Action carries the complete list so a revoked read-only
+    /// folder loses its access-control entry. An absent list makes no
+    /// statement about persistent read-only grants.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_read_grants: Option<Vec<String>>,
 }
 
 impl AccessFrame {
     fn is_default(&self) -> bool {
-        !self.full_access && self.write_roots.is_empty() && self.current_grants.is_none()
+        !self.full_access
+            && self.write_roots.is_empty()
+            && self.read_roots.is_empty()
+            && self.current_grants.is_none()
+            && self.current_read_grants.is_none()
     }
 }
 
@@ -326,6 +348,46 @@ pub struct WirePicture {
     pub display_height: u32,
 }
 
+/// What a granted Local Computer lets a Bot read and refuses, as its greeting
+/// reports it.
+///
+/// The Space uses this to ask before a file tool reaches a folder the machine
+/// does not already allow, and to refuse a protected path without a card. A
+/// Computer that reads the whole machine, or a greeting written before the
+/// field existed, reports none, and then the daemon's own fence decides with
+/// no card.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReadIsolationReport {
+    /// The Computer Workspace root; the Bot's own folder sits directly under it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
+    /// The machine user's home, which is not readable without a grant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub home: Option<String>,
+    /// Pure toolchain roots readable without a grant.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub toolchain: Vec<String>,
+    /// System runtime roots readable without a grant.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub system: Vec<String>,
+    /// Paths no grant reaches: the Computer's own configuration and the
+    /// user-sensitive stores. A read of one is refused without a card.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub denied: Vec<String>,
+}
+
+impl ReadIsolationReport {
+    /// Whether this report states anything the Space can judge.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.workspace.is_none()
+            && self.home.is_none()
+            && self.toolchain.is_empty()
+            && self.system.is_empty()
+            && self.denied.is_empty()
+    }
+}
+
 /// A frame a Computer sends to the Space.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -377,6 +439,12 @@ pub enum DeviceFrame {
         /// Whether this channel accepts Local application-targeted actions.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         supports_app_control: bool,
+        /// What this granted machine lets a Bot read and refuses, when it
+        /// declares a read allowlist. An older daemon reads the whole machine
+        /// and reports none. Boxed so the greeting does not enlarge every
+        /// channel event that carries it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        read_isolation: Option<Box<ReadIsolationReport>>,
         /// Desktop permissions observed at connection time.
         #[serde(default)]
         permissions: Vec<PlatformPermission>,
@@ -733,8 +801,10 @@ mod tests {
                     working_dir: None,
                     access: super::AccessFrame {
                         current_grants: None,
+                        current_read_grants: None,
                         full_access: true,
                         write_roots: Vec::new(),
+                        read_roots: Vec::new(),
                     },
                 },
                 json!({
@@ -742,7 +812,7 @@ mod tests {
                     "id": 13,
                     "bot": "bot-1",
                     "path": "/home/me/.config/neha/session",
-                    "access": { "full_access": true, "write_roots": [] },
+                    "access": { "full_access": true, "write_roots": [], "read_roots": [] },
                 }),
             ),
             (
@@ -769,8 +839,10 @@ mod tests {
                     bytes: "aGVsbG8".to_owned(),
                     access: super::AccessFrame {
                         current_grants: None,
+                        current_read_grants: None,
                         full_access: false,
                         write_roots: vec!["/data/shared".to_owned()],
+                        read_roots: Vec::new(),
                     },
                 },
                 json!({
@@ -779,7 +851,7 @@ mod tests {
                     "bot": "bot-1",
                     "path": "out/report.bin",
                     "bytes": "aGVsbG8",
-                    "access": { "full_access": false, "write_roots": ["/data/shared"] },
+                    "access": { "full_access": false, "write_roots": ["/data/shared"], "read_roots": [] },
                 }),
             ),
             (
@@ -985,6 +1057,7 @@ mod tests {
                     supports_local_control: false,
                     supports_app_control: false,
                     permissions: vec![],
+                    read_isolation: None,
                     origin: None,
                 },
                 json!({
@@ -1160,8 +1233,10 @@ mod tests {
             HostFrame::Read {
                 access: super::AccessFrame {
                     current_grants: None,
+                    current_read_grants: None,
                     full_access: false,
                     ref write_roots,
+                    read_roots: _,
                 },
                 ..
             } if write_roots.is_empty()
@@ -1179,8 +1254,10 @@ mod tests {
             HostFrame::Write {
                 access: super::AccessFrame {
                     current_grants: None,
+                    current_read_grants: None,
                     full_access: false,
                     ref write_roots,
+                    read_roots: _,
                 },
                 ..
             } if write_roots.is_empty()

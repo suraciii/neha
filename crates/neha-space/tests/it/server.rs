@@ -2764,6 +2764,19 @@ async fn send_hello_with_origin(
     access: AccessCapabilities,
     origin: Option<String>,
 ) {
+    send_hello_with_report(socket, version, computer, sandbox, access, origin, None).await;
+}
+
+/// Sends a Hello that also reports the machine's read allowlist.
+async fn send_hello_with_report(
+    socket: &mut Socket,
+    version: u32,
+    computer: &str,
+    sandbox: bool,
+    access: AccessCapabilities,
+    origin: Option<String>,
+    read_isolation: Option<neha_computer::channel::ReadIsolationReport>,
+) {
     let frame = DeviceFrame::Hello {
         version,
         computer: computer.to_owned(),
@@ -2777,6 +2790,7 @@ async fn send_hello_with_origin(
         supports_local_viewing: false,
         supports_local_control: false,
         supports_app_control: false,
+        read_isolation: read_isolation.map(Box::new),
         permissions: vec![],
         origin,
     };
@@ -2809,14 +2823,27 @@ async fn connect_computer_with_origin(
     access: AccessCapabilities,
     origin: Option<String>,
 ) -> Socket {
+    connect_computer_with_report(running, token, computer, access, origin, None).await
+}
+
+/// Connects a fake machine that reports a read allowlist.
+async fn connect_computer_with_report(
+    running: &Running,
+    token: &str,
+    computer: Id,
+    access: AccessCapabilities,
+    origin: Option<String>,
+    read_isolation: Option<neha_computer::channel::ReadIsolationReport>,
+) -> Socket {
     let mut socket = raw_computer(running, token).await;
-    send_hello_with_origin(
+    send_hello_with_report(
         &mut socket,
         CHANNEL_VERSION,
         &computer.to_string(),
         true,
         access,
         origin,
+        read_isolation,
     )
     .await;
 
@@ -3180,11 +3207,24 @@ async fn local_bot_with(
 
 async fn local_bot_with_access(
     running: &Running,
+    socket: Socket,
+    token: String,
+    machine: String,
+    script: Vec<ScriptedReply>,
+    access: AccessCapabilities,
+) -> LocalBot {
+    local_bot_with_access_report(running, socket, token, machine, script, access, None).await
+}
+
+/// Runs one local Bot whose machine reports a read allowlist.
+async fn local_bot_with_access_report(
+    running: &Running,
     mut socket: Socket,
     token: String,
     machine: String,
     script: Vec<ScriptedReply>,
     access: AccessCapabilities,
+    read_isolation: Option<neha_computer::channel::ReadIsolationReport>,
 ) -> LocalBot {
     let (base, provider_task) = scripted_provider(script).await;
     command(&mut socket, Id::new(), provider_add(base)).await;
@@ -3192,7 +3232,9 @@ async fn local_bot_with_access(
     let created = command(&mut socket, Id::new(), add_bot("Scout", Some(computer))).await;
     let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
     let chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
-    let device = connect_computer_with(running, &machine, computer, access).await;
+    let device =
+        connect_computer_with_report(running, &machine, computer, access, None, read_isolation)
+            .await;
     wait_online(&mut socket, computer).await;
 
     LocalBot {
@@ -3266,6 +3308,21 @@ async fn local_bot_recording_gated(
     std::sync::Arc<std::sync::Mutex<Vec<Value>>>,
     Vec<Gate>,
 ) {
+    local_bot_recording_gated_report(running, invite, script, None).await
+}
+
+/// Runs one local Bot whose Provider records every request it reads, on a
+/// machine that reports a read allowlist.
+async fn local_bot_recording_gated_report(
+    running: &Running,
+    invite: &str,
+    script: Vec<ScriptedReply>,
+    read_isolation: Option<neha_computer::channel::ReadIsolationReport>,
+) -> (
+    LocalBot,
+    std::sync::Arc<std::sync::Mutex<Vec<Value>>>,
+    Vec<Gate>,
+) {
     let (mut socket, token) = admin(running, invite).await;
     let (base, provider_task, gates, recorded) = gated_provider(script).await;
     command(&mut socket, Id::new(), provider_add(base)).await;
@@ -3274,7 +3331,15 @@ async fn local_bot_recording_gated(
     let created = command(&mut socket, Id::new(), add_bot("Scout", Some(computer))).await;
     let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
     let chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
-    let device = connect_computer(running, &machine, computer).await;
+    let device = connect_computer_with_report(
+        running,
+        &machine,
+        computer,
+        AccessCapabilities::SUPPORTED,
+        None,
+        read_isolation,
+    )
+    .await;
     wait_online(&mut socket, computer).await;
 
     (
@@ -3385,6 +3450,9 @@ fn bot_update(
             .then_some(neha::record::FULL_ACCESS_CONSENT_VERSION),
         grants,
         grant_add: grant_add.map(ToOwned::to_owned),
+        read_grants: None,
+        read_grant_add: None,
+        read_grant_remove: None,
         grant_remove: grant_remove.map(ToOwned::to_owned),
 
         model: None,
@@ -4150,6 +4218,7 @@ async fn connect_worker_with_screen(
             supports_local_control: false,
             supports_app_control: false,
             permissions: vec![],
+            read_isolation: None,
             origin: None,
         },
     )

@@ -1622,6 +1622,7 @@ impl Recorder for RunRecorder<'_> {
                     "lasting_scope": card.lasting_scope,
                     "lasting_scope_display": card.lasting_scope_display,
                     "grant_folder": card.grant_folder,
+                    "read_grant_folder": card.read_grant_folder,
                     "cwd": self.log.cwd.clone(),
                     "path_style": card.path_style,
                     "cautions": cautions(&call.tool),

@@ -2472,6 +2472,7 @@ mod tests {
                 created: Timestamp::UNIX_EPOCH,
                 full_access: false,
                 grants: Vec::new(),
+                read_grants: Vec::new(),
                 thinking: None,
                 model: None,
                 model_name: None,

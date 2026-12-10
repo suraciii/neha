@@ -1,5 +1,8 @@
 //! Native Windows behaviour that the Unix fence tests cannot cover.
 
+use neha_computer::test_support::{
+    reconcile_read_grants, request_access, request_access_once, toolchain_probe_file,
+};
 use neha_computer::{Action, ActionStatus, ComputerRuntime, LocalRuntime};
 use windows_sys::Win32::Foundation::{
     CloseHandle, GetLastError, HANDLE, WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT,
@@ -186,11 +189,24 @@ async fn owner_snapshot_revokes_only_one_bots_live_capability() {
     let granted = AccessFrame {
         full_access: false,
         write_roots: roots.clone(),
+        read_roots: Vec::new(),
         current_grants: Some(roots),
+        current_read_grants: None,
     };
     let open = |bot: &str, access: &AccessFrame| {
         neha_computer::resident::reconcile_action_grants(&bots, bot, access).unwrap();
-        bot_runtime(&bots, &[], &[], &runtimes, bot, access, None, false).unwrap()
+        bot_runtime(
+            &bots,
+            &[],
+            &[],
+            &neha_computer::ReadIsolation::none(),
+            &runtimes,
+            bot,
+            access,
+            None,
+            false,
+        )
+        .unwrap()
     };
     let bot_b = open(&b, &granted);
     let result = bot_b
@@ -218,7 +234,17 @@ async fn owner_snapshot_revokes_only_one_bots_live_capability() {
     wait_for_pid_file(&ready).await;
     let both = icacls(&shared, &[]);
     assert_ne!(both, only_b);
-    open_delivery(&bots, &[], &[], &runtimes, &a, false, false).unwrap();
+    open_delivery(
+        &bots,
+        &[],
+        &[],
+        &neha_computer::ReadIsolation::none(),
+        &runtimes,
+        &a,
+        false,
+        false,
+    )
+    .unwrap();
     open(&a, &AccessFrame::default());
     assert_eq!(icacls(&shared, &[]), both);
     if let Some(alias) = super::windows_machine::short_path(&shared) {
@@ -322,8 +348,18 @@ async fn cancelling_a_long_shell_ends_it() {
                 .await
         })
     };
-    tokio::time::sleep(Duration::from_secs(1)).await;
-    assert!(runtime.cancel_in_flight(), "the shell should be in flight");
+    // Setup wait, not the behavior under test: a cold runner can take a
+    // moment to start the fenced shell.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    let mut cancelled = false;
+    while tokio::time::Instant::now() < deadline {
+        if runtime.cancel_in_flight() {
+            cancelled = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(cancelled, "the shell should be in flight");
     let result = tokio::time::timeout(Duration::from_secs(5), running)
         .await
         .expect("the cancelled shell must settle")
@@ -762,18 +798,21 @@ async fn timing_out_a_windows_shell_kills_its_grandchild() {
     use std::sync::Arc;
 
     let folder = tempfile::tempdir().unwrap();
-    write_grandchild_helper(folder.path());
     let runtime = Arc::new(
         LocalRuntime::machine_with_hidden(folder.path(), Vec::new())
             .unwrap()
             .with_timeout(std::time::Duration::from_secs(5)),
     );
+    write_grandchild_helper(folder.path(), &folder.path().join("grandchild.pid"));
+    let helper = ps_quote(&folder.path().join("grandchild.ps1"));
     let running = {
         let runtime = Arc::clone(&runtime);
         tokio::spawn(async move {
             runtime
                 .execute(Action::Shell {
-                    command: "cmd.exe /d /c grandchild.cmd".to_owned(),
+                    command: format!(
+                        "Start-Process -NoNewWindow -FilePath pwsh.exe -Wait -ArgumentList '-NoLogo','-NoProfile','-File',{helper}"
+                    ),
                 })
                 .await
         })
@@ -794,14 +833,24 @@ async fn a_windows_shell_that_exits_normally_kills_the_grandchild_it_started() {
     use std::sync::Arc;
 
     let folder = tempfile::tempdir().unwrap();
-    write_grandchild_helper(folder.path());
     let runtime = Arc::new(LocalRuntime::machine_with_hidden(folder.path(), Vec::new()).unwrap());
+    write_grandchild_helper(folder.path(), &folder.path().join("grandchild.pid"));
+    let helper = folder.path().join("grandchild.ps1");
+    let pid_file = ps_quote(&folder.path().join("grandchild.pid"));
+    let release = ps_quote(&folder.path().join("grandchild.release"));
     let running = {
         let runtime = Arc::clone(&runtime);
         tokio::spawn(async move {
             runtime
                 .execute(Action::Shell {
-                    command: "cmd.exe /d /c start \"\" /b grandchild.cmd; while (-not (Test-Path -LiteralPath 'grandchild.pid')) { Start-Sleep -Milliseconds 20 }; while (-not (Test-Path -LiteralPath 'grandchild.release')) { Start-Sleep -Milliseconds 20 }".to_owned(),
+                    // `start` detaches the child, so it is alive when the
+                    // shell exits and only the daemon's job can end it. The
+                    // handshake files are absolute: the test must not depend
+                    // on the shell's working directory.
+                    command: format!(
+                        "cmd.exe /d /c start \"\" /b pwsh.exe -NoLogo -NoProfile -File \"{}\"; while (-not (Test-Path -LiteralPath {pid_file})) {{ Start-Sleep -Milliseconds 20 }}; while (-not (Test-Path -LiteralPath {release})) {{ Start-Sleep -Milliseconds 20 }}",
+                        helper.display()
+                    ),
                 })
                 .await
         })
@@ -823,14 +872,17 @@ async fn cancelling_a_windows_shell_kills_its_grandchild() {
     use std::sync::Arc;
 
     let folder = tempfile::tempdir().unwrap();
-    write_grandchild_helper(folder.path());
     let runtime = Arc::new(LocalRuntime::machine_with_hidden(folder.path(), Vec::new()).unwrap());
+    write_grandchild_helper(folder.path(), &folder.path().join("grandchild.pid"));
+    let helper = ps_quote(&folder.path().join("grandchild.ps1"));
     let running = {
         let runtime = Arc::clone(&runtime);
         tokio::spawn(async move {
             runtime
                 .execute(Action::Shell {
-                    command: "cmd.exe /d /c grandchild.cmd".to_owned(),
+                    command: format!(
+                        "Start-Process -NoNewWindow -FilePath pwsh.exe -Wait -ArgumentList '-NoLogo','-NoProfile','-File',{helper}"
+                    ),
                 })
                 .await
         })
@@ -853,7 +905,6 @@ async fn dropping_a_windows_shell_future_kills_its_grandchild() {
 
     let folder = tempfile::tempdir().unwrap();
     let cwd = private_dir(folder.path(), "cwd");
-    write_grandchild_helper(&cwd);
     let before = icacls(&cwd, &[]);
     let runtime = Arc::new(
         LocalRuntime::machine(folder.path().join("bot"))
@@ -861,12 +912,17 @@ async fn dropping_a_windows_shell_future_kills_its_grandchild() {
             .with_machine_access(false, &[], cwd.to_str())
             .unwrap(),
     );
+    let helper_dir = folder.path().join("bot");
+    write_grandchild_helper(&helper_dir, &cwd.join("grandchild.pid"));
+    let helper = ps_quote(&helper_dir.join("grandchild.ps1"));
     let running = tokio::spawn({
         let runtime = Arc::clone(&runtime);
         async move {
             runtime
                 .execute(Action::Shell {
-                    command: "cmd.exe /d /c grandchild.cmd".to_owned(),
+                    command: format!(
+                        "Start-Process -NoNewWindow -FilePath pwsh.exe -Wait -ArgumentList '-NoLogo','-NoProfile','-File',{helper}"
+                    ),
                 })
                 .await
         }
@@ -1036,12 +1092,115 @@ fn ps_quote(path: &std::path::Path) -> String {
     format!("'{}'", path.to_string_lossy().replace('\'', "''"))
 }
 
-fn write_grandchild_helper(folder: &std::path::Path) {
-    std::fs::write(
-        folder.join("grandchild.cmd"),
-        "@echo off\r\npowershell.exe -NoLogo -NoProfile -Command \"[IO.File]::WriteAllText('grandchild.pid', [string]$PID); Start-Sleep -Seconds 60\"\r\n",
+#[tokio::test]
+async fn two_bots_read_a_shared_preexisting_toolchain_file() {
+    let Some(file) = toolchain_probe_file() else {
+        eprintln!("skipping: this machine has no toolchain file to read");
+        return;
+    };
+    let length = std::fs::metadata(&file).unwrap().len();
+    let first = tempfile::tempdir().unwrap();
+    let second = tempfile::tempdir().unwrap();
+    let first_runtime = LocalRuntime::machine_with_hidden(first.path(), Vec::new()).unwrap();
+    let second_runtime = LocalRuntime::machine_with_hidden(second.path(), Vec::new()).unwrap();
+    // Each Bot folder has its own capability SID. The first Bot's toolchain
+    // ACE does not cover the second Bot, so both shells must read the entry.
+    for runtime in [&first_runtime, &second_runtime] {
+        let result = runtime
+            .execute(Action::Shell {
+                command: format!("([IO.File]::ReadAllBytes({})).Length", ps_quote(&file)),
+            })
+            .await;
+        assert_eq!(
+            result.status,
+            ActionStatus::Succeeded,
+            "{file:?}: {result:?}"
+        );
+        let stdout = result
+            .output
+            .shell
+            .as_ref()
+            .map(|shell| shell.stdout.trim())
+            .unwrap_or_default();
+        assert_eq!(stdout, length.to_string(), "{file:?}: {result:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_preexisting_read_grant_file_is_readable_and_revocation_takes_it_back() {
+    let bot = tempfile::tempdir().unwrap();
+    let grant = tempfile::tempdir().unwrap();
+    let file = grant.path().join("notes.txt");
+    std::fs::write(&file, "grant notes").unwrap();
+    let runtime = LocalRuntime::machine_with_hidden(bot.path(), Vec::new()).unwrap();
+    let grant_text = grant.path().to_string_lossy().into_owned();
+    // The daemon records the complete read-only list before it applies the
+    // folder's capability.
+    reconcile_read_grants(runtime.workspace(), std::slice::from_ref(&grant_text));
+    // A standing read grant names a folder that already held a file: the
+    // recursive read ACE must reach that file, not only future ones.
+    let granted = request_access(
+        &runtime,
+        false,
+        &[],
+        &[grant.path().to_string_lossy().into_owned()],
+        None,
     )
     .unwrap();
+    let read = granted
+        .execute(Action::Shell {
+            command: format!("Get-Content -LiteralPath {}", ps_quote(&file)),
+        })
+        .await;
+    assert_eq!(read.status, ActionStatus::Succeeded, "{read:?}");
+    assert!(read.output.text.contains("grant notes"), "{read:?}");
+
+    // Revocation removes the read ACE from the pre-existing entry too.
+    reconcile_read_grants(granted.workspace(), &[]);
+    let after = granted
+        .execute(Action::Shell {
+            command: format!("Get-Content -LiteralPath {}", ps_quote(&file)),
+        })
+        .await;
+    assert_eq!(after.status, ActionStatus::Failed, "{after:?}");
+    assert!(!after.output.text.contains("grant notes"), "{after:?}");
+}
+
+#[tokio::test]
+async fn a_one_off_run_directory_restores_its_existing_children() {
+    let folder = tempfile::tempdir().unwrap();
+    let cwd = private_dir(folder.path(), "cwd");
+    let existing = cwd.join("existing.txt");
+    std::fs::write(&existing, "existing").unwrap();
+    let before = icacls(&existing, &[]);
+    let runtime = LocalRuntime::machine(folder.path().join("bot")).unwrap();
+    let runtime = request_access_once(&runtime, &[], &[], Some(cwd.to_str().unwrap())).unwrap();
+    let result = runtime
+        .execute(Action::Shell {
+            command: format!("Get-Content -LiteralPath {}", ps_quote(&existing)),
+        })
+        .await;
+    assert_eq!(result.status, ActionStatus::Succeeded, "{result:?}");
+    assert!(result.output.text.contains("existing"), "{result:?}");
+    assert_eq!(
+        icacls(&existing, &[]),
+        before,
+        "a one-off root's existing child keeps its ACL"
+    );
+}
+
+/// Writes the grandchild script and names the pid file it records.
+///
+/// The helper is written **after** the runtime exists, inside a folder the
+/// fence grants, so the child inherits the capability ACE and the
+/// read-restricted token can read it. The pid path is absolute: a cwd-based
+/// test keeps the helper in the Bot folder and records into the cwd.
+fn write_grandchild_helper(helper_dir: &std::path::Path, pid_file: &std::path::Path) {
+    let script = format!(
+        "[IO.File]::WriteAllText({}, [string]$PID)\nStart-Sleep -Seconds 60\n",
+        ps_quote(pid_file)
+    );
+    std::fs::write(helper_dir.join("grandchild.ps1"), script).unwrap();
 }
 
 fn create_test_junction(link: &std::path::Path, target: &std::path::Path) {
@@ -1077,7 +1236,7 @@ async fn wait_for_script_path_matching(
     require_exists: bool,
 ) -> std::path::PathBuf {
     let path = folder.join("script-path.txt");
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(15);
     while tokio::time::Instant::now() < deadline {
         if let Ok(path) = std::fs::read_to_string(&path) {
             let path = std::path::PathBuf::from(path.trim());
@@ -1159,4 +1318,54 @@ impl Drop for ProcessHandle {
         // SAFETY: this value owns the handle and does not use it afterwards.
         unsafe { CloseHandle(self.0 as HANDLE) };
     }
+}
+
+/// A read-only patch for the shell's own test fixture: a directory whose
+/// access-control list names only the machine user, so the restricted token
+/// cannot read it without a capability.
+fn user_private_dir(parent: &std::path::Path, name: &str) -> std::path::PathBuf {
+    let path = parent.join(name);
+    std::fs::create_dir(&path).unwrap();
+    let user = std::process::Command::new("whoami.exe").output().unwrap();
+    assert!(user.status.success());
+    let grant = format!("{}:(OI)(CI)F", String::from_utf8_lossy(&user.stdout).trim());
+    icacls(&path, &["/grant:r", &grant]);
+    icacls(&path, &["/inheritance:r"]);
+    path
+}
+
+#[tokio::test]
+async fn a_granted_windows_shell_reads_its_folder_but_not_the_user_profile() {
+    let parent = tempfile::tempdir().unwrap();
+    let home = user_private_dir(parent.path(), "home");
+    let secret = home.join("secret.txt");
+    std::fs::write(&secret, "top-secret-value").unwrap();
+    let bot = home.join("bot");
+    std::fs::create_dir(&bot).unwrap();
+    let runtime = LocalRuntime::machine(&bot).unwrap();
+
+    let blocked = runtime
+        .execute(Action::Shell {
+            command: format!("Get-Content -LiteralPath {}", ps_quote(&secret)),
+        })
+        .await;
+    assert_eq!(blocked.status, ActionStatus::Failed, "{blocked:?}");
+    assert!(
+        !blocked.output.text.contains("top-secret-value"),
+        "{blocked:?}"
+    );
+
+    // The same token still writes and reads the folder it owns.
+    let inside = runtime
+        .execute(Action::Shell {
+            command:
+                "[IO.File]::WriteAllText('inside.txt', 'ok'); [IO.File]::ReadAllText('inside.txt')"
+                    .to_owned(),
+        })
+        .await;
+    assert_eq!(inside.status, ActionStatus::Succeeded, "{inside:?}");
+    assert_eq!(
+        std::fs::read_to_string(bot.join("inside.txt")).unwrap(),
+        "ok"
+    );
 }

@@ -99,8 +99,10 @@ async fn a_runs_write_roots_cross_the_channel_with_its_once_grant() {
             .with_working_dir("/data/work")
             .with_access(neha_computer::channel::AccessFrame {
                 current_grants: None,
+                current_read_grants: None,
                 full_access: false,
                 write_roots: vec!["/data/shared".to_owned(), "/data/work".to_owned()],
+                read_roots: Vec::new(),
             })
             .with_once_grant("/data/once"),
     );
@@ -131,12 +133,14 @@ async fn a_runs_write_roots_cross_the_channel_with_its_once_grant() {
         access,
         neha_computer::channel::AccessFrame {
             current_grants: None,
+            current_read_grants: None,
             full_access: false,
             write_roots: vec![
                 "/data/shared".to_owned(),
                 "/data/work".to_owned(),
                 "/data/once".to_owned(),
             ],
+            read_roots: Vec::new(),
         }
     );
     link.deliver(
@@ -166,8 +170,10 @@ async fn a_runs_write_roots_cross_the_channel_with_its_once_grant() {
         access,
         neha_computer::channel::AccessFrame {
             current_grants: None,
+            current_read_grants: None,
             full_access: false,
             write_roots: vec!["/data/shared".to_owned(), "/data/work".to_owned()],
+            read_roots: Vec::new(),
         },
         "the spent one-time grant opens nothing more"
     );
@@ -464,8 +470,10 @@ async fn read_bytes_and_write_bytes_cross_the_channel() {
     // that verifies an interrupted write sees what that write could reach.
     let access = neha_computer::channel::AccessFrame {
         current_grants: None,
+        current_read_grants: None,
         full_access: true,
         write_roots: vec!["/data/shared".to_owned()],
+        read_roots: Vec::new(),
     };
     let runtime = Arc::new(runtime.with_access(access.clone()));
 

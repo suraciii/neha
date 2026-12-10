@@ -213,15 +213,33 @@ On a ready Local Computer it can operate application windows through accessibili
 
 A Bot on a Hosted Computer starts in its own directory inside its Computer's Workspace, and its shell can reach the rest of that Workspace.
 
-On a Local Computer, a Bot starts in its own directory inside its Computer's Workspace, and its default write range is that directory. It reads what the machine's user can read. [Design](design.md#isolation) hides the Computer's own configuration directory from a Bot with granted folders.
+On a Local Computer, a Bot starts in its own directory inside its Computer's Workspace, and its default write range is that directory. With granted folders it reads its Workspace, its granted folders, a selected toolchain, and the system's runtime environment.
 
-A Windows Local Computer reads the machine with the machine user's rights. In granted mode its shell runs under a restricted token at Low integrity. It can write and delete in the Bot folder, a private temporary directory, and granted or run directories that pass the Windows fence checks.
+The machine user's home is not readable by default. The Computer's own configuration directory and a fixed list of user-sensitive paths stay unreadable even inside a granted folder; [Design](design.md#isolation) owns the lists and their enforcement.
 
-The file tools enforce hidden roots through the daemon's path checks; the Low integrity label is the shell's read-hiding boundary.
+A folder the owner grants is read-write or read-only. A read-write grant lets the Bot read and change the folder; a read-only grant lets it read and list the folder and leaves the folder unchanged.
 
-The Computer's configuration directory is hidden from that shell by a mandatory read label and from granted-mode file tools by daemon path checks. Grants, full access, and a run directory use the same access model as Linux.
+A user-sensitive path such as `~/.ssh`, a cloud credential store, a keychain, or a browser profile cannot be granted. The Computer refuses it both ways, and no approval card MAY allow it.
+
+A read outside what the Computer lets the Bot read waits for its owner when the Computer states that reach. The card offers one read, a lasting read-only grant of the folder, or Deny. A read of the Computer's configuration or a user-sensitive path is refused without a card.
+
+A standing grant, the run's directory, or the run's working directory MUST NOT contain a user-sensitive path. The Computer refuses such a root, so an inherited capability cannot reach the store through its parent.
+
+A one-off read or write answer MAY name a folder that contains one; it serves that action's file tools, and each file is still refused on its own.
+
+A Windows Local Computer's shell runs under a read-and-write restricted token at Low integrity. It reads the Bot folder, its grants, the selected toolchain, and the system directories, and it cannot read the rest of the machine user's profile.
+
+It can write and delete in the Bot folder, a private temporary directory, and granted or run directories that pass the Windows fence checks.
+
+The read-and-write restricted token requires PowerShell 7 (`pwsh`). A Computer that cannot start the fence with it MUST fail its startup probe instead of serving without read isolation.
+
+The Computer's configuration directory is hidden from that shell by a mandatory read label and from granted-mode file tools by daemon path checks; the restricted token is the shell's read boundary for everything else. Grants, full access, and a run directory use the same access model as Linux.
 
 A Windows Bot folder that contains a hard link, reparse point, or special file is refused until it is cleaned.
+
+The Computer applies its capability ACE and Low label to entries a write root already held, and its read ACE to entries a read-only root already held, within a bounded scan. A tree beyond that bound MUST fail the command or grant closed.
+
+A one-off answer's changes MUST be removed when the command ends. A standing write grant's existing entries keep the capability ACE and Low label after the command, and revoking the grant does not remove them from those entries; this is an **Experimental** deviation.
 
 On a Computer that several Bots share, one Bot at a time controls the keyboard and mouse.
 
@@ -243,7 +261,7 @@ A pending Approval keeps the scope it showed when it was written. After its Bot 
 
 A Local Computer also states whether it fences a Bot's run. A Computer that serves no fence runs a Bot's shell with the machine user's own rights, and one that has not answered yet is shown as waiting rather than named either way.
 
-With granted folders, a Bot writes and deletes files only in its Workspace, the granted folders, and the run's own working directory. With full access, Neha starts no sandbox, and the Bot writes, deletes, and reads with the machine user's own file rights, including the Computer's configuration directory.
+With granted folders, a Bot writes and deletes files only in its Workspace, the granted folders, and the run's own working directory, and it reads only those, its toolchain, and the system's runtime environment. With full access, Neha starts no sandbox, and the Bot writes, deletes, and reads with the machine user's own file rights, including the Computer's configuration directory.
 
 The approval gate applies to full access as it does to granted folders. [Bot](../bot/product.md#asking-before-an-action) covers when a Bot asks.
 

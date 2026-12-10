@@ -74,6 +74,8 @@ pub struct PendingRun {
     pub access: crate::state::AccessView,
     /// A folder allowed for the next action after a one-time grant.
     pub once_grant: Option<String>,
+    /// A read-only folder allowed for the next action after a one-time read.
+    pub once_read_grant: Option<String>,
     /// The Model to call.
     pub model: ModelView,
     /// The Provider that offers the Model.
@@ -206,6 +208,7 @@ pub(crate) async fn start_run(
                 "run": pending.run,
                 "full_access": pending.access.full_access,
                 "grants": pending.access.grants,
+                "read_grants": pending.access.read_grants,
                 "cwd_writable": pending.access.cwd_writable,
             }),
         )
@@ -374,6 +377,7 @@ pub(crate) async fn resume_pending_with_billing(
         cwd: run.cwd.clone(),
         access,
         once_grant: run.once_grant.clone(),
+        once_read_grant: run.once_read_grant.clone(),
         model,
         provider,
         api_key,
@@ -893,6 +897,7 @@ pub(crate) fn pinned_access(run: &RunView) -> crate::state::AccessView {
         .unwrap_or_else(|| crate::state::AccessView {
             full_access: false,
             grants: Vec::new(),
+            read_grants: Vec::new(),
             cwd_writable: false,
         })
 }
@@ -914,6 +919,7 @@ pub(crate) fn resumed_access(
         crate::state::AccessView {
             full_access: bot.full_access,
             grants: bot.grants.clone(),
+            read_grants: bot.read_grants.clone(),
             cwd_writable: run.cwd_writable,
         }
     } else {
@@ -971,6 +977,7 @@ mod tests {
                 created: neha::time::Timestamp::UNIX_EPOCH,
                 full_access: false,
                 grants: Vec::new(),
+                read_grants: Vec::new(),
                 thinking: None,
                 model: None,
                 model_name: None,
@@ -1002,9 +1009,11 @@ mod tests {
             access: AccessView {
                 full_access: false,
                 grants: Vec::new(),
+                read_grants: Vec::new(),
                 cwd_writable: false,
             },
             once_grant: None,
+            once_read_grant: None,
             model: ModelView {
                 id: Id::new(),
                 provider: Id::new(),

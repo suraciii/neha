@@ -282,6 +282,9 @@ pub struct BotView {
     /// Extra folders outside its Workspace it may write.
     #[serde(default)]
     pub grants: Vec<String>,
+    /// Extra folders outside its Workspace it may read but not write.
+    #[serde(default)]
+    pub read_grants: Vec<String>,
     /// Its thinking level; absent uses the Space's default.
     #[serde(default)]
     pub thinking: Option<neha::surface::ThinkingLevel>,
@@ -1206,8 +1209,12 @@ pub struct ActionView {
 pub struct AccessView {
     /// Whether full access was on when the run started.
     pub full_access: bool,
-    /// The folders the owner had granted when the run started.
+    /// The folders the owner had granted for writing when the run started.
     pub grants: Vec<String>,
+    /// The folders the owner had granted for reading only when the run
+    /// started.
+    #[serde(default)]
+    pub read_grants: Vec<String>,
     /// Whether the run's directory was recorded as a write root for it.
     ///
     /// A record written before the marker existed has it false: the directory
@@ -1377,6 +1384,10 @@ pub struct RunView {
     /// A write folder allowed for the next action: the action an answered
     /// grant approval resumed, whether or not the answer also lasts.
     pub once_grant: Option<String>,
+    /// A read-only folder allowed for the next action: the action an answered
+    /// read approval resumed. It never becomes a write root.
+    #[serde(skip)]
+    pub once_read_grant: Option<String>,
     /// The Computer the run started on, from the projection's replay.
     ///
     /// A move after the start does not change it: the run keeps the Computer
@@ -1469,6 +1480,11 @@ pub struct ApprovalView {
     pub script_sha256: Option<String>,
     /// The folder a grant answer covers, when the reason is a grant.
     pub grant_folder: Option<String>,
+    /// The folder a read-only grant answer covers, when the reason is a read
+    /// grant. Absent in a record written before read cards existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub read_grant_folder: Option<String>,
     /// The directory the run works in, when it named one.
     pub cwd: Option<String>,
     /// The target Computer's path style when the card was written.

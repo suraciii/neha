@@ -180,7 +180,11 @@ impl LocalRuntime {
                 #[cfg(windows)]
                 let target = super::windows_fs::final_target_path(&target)
                     .map_err(|error| ByteError::Failed(error.to_string()))?;
-                if !self.full_access && (self.is_hidden(&target) || self.is_denied(&target)) {
+                if !self.full_access
+                    && (self.is_hidden(&target)
+                        || self.is_denied(&target)
+                        || self.is_protected(&target))
+                {
                     return Err(ByteError::Failed(hidden_error(shown)));
                 }
                 if self.full_access {
@@ -203,7 +207,10 @@ impl LocalRuntime {
                 let written = if let Some(relative) = relative_to(&target, &self.root) {
                     let relative = relative.to_string_lossy();
                     let validate = |opened: &Path| {
-                        if self.is_hidden(opened) || self.is_denied(opened) {
+                        if self.is_hidden(opened)
+                            || self.is_denied(opened)
+                            || self.is_protected(opened)
+                        {
                             Err(ByteError::Failed(hidden_error(&shown)))
                         } else {
                             Ok(())
@@ -221,7 +228,10 @@ impl LocalRuntime {
                     })?;
                     let relative = relative.to_string_lossy();
                     let validate = |opened: &Path| {
-                        if self.is_hidden(opened) || self.is_denied(opened) {
+                        if self.is_hidden(opened)
+                            || self.is_denied(opened)
+                            || self.is_protected(opened)
+                        {
                             Err(ByteError::Failed(hidden_error(&shown)))
                         } else {
                             Ok(())
@@ -251,12 +261,45 @@ impl LocalRuntime {
 
     /// Returns whether a path lies under one of this runtime's hidden roots.
     pub(super) fn is_hidden(&self, path: &Path) -> bool {
-        self.hidden.iter().any(|root| path_within(path, root))
+        self.system_hidden
+            .iter()
+            .any(|root| path_within(path, root))
     }
 
     /// Returns whether a path is denied for the file tools.
     pub(super) fn is_denied(&self, path: &Path) -> bool {
         self.denied.iter().any(|denied| path_within(path, denied))
+    }
+
+    /// Returns whether a user-sensitive path is refused even inside a grant.
+    ///
+    /// This is the file-tool half of the read isolation: the directory is never
+    /// created or marked, so the rule holds whether it exists yet or not.
+    pub(super) fn is_protected(&self, path: &Path) -> bool {
+        self.isolation.refuses(path)
+    }
+
+    /// Returns the user-sensitive store a root would inherit over, if any.
+    ///
+    /// A grant, a run directory, or the run's working directory that holds one
+    /// of these paths would let a platform capability inherit across it — on
+    /// Windows the folder's read ACE would be inherited by `~/.ssh`, a cloud
+    /// credential, or a browser profile. Every platform refuses such a root.
+    pub(super) fn protected_below(&self, root: &Path) -> Option<&Path> {
+        self.isolation
+            .protected()
+            .iter()
+            .map(PathBuf::as_path)
+            .find(|protected| path_within(protected, root))
+    }
+
+    /// Whether a directory listing must hide one child.
+    ///
+    /// A full-access Bot sees the computer as its user does, the Computer's
+    /// own configuration included, so only a granted runtime hides anything.
+    pub(super) fn hides_listed_child(&self, child: &Path) -> bool {
+        !self.full_access
+            && (self.is_hidden(child) || self.is_denied(child) || self.is_protected(child))
     }
 
     /// Opens a file whose bytes this runtime may read.
@@ -381,7 +424,7 @@ impl LocalRuntime {
         if !metadata.is_file() {
             return Err(format!("{shown} is not a regular file"));
         }
-        self.refuse_hidden(&file, path)?;
+        self.refuse_read(&file, path)?;
 
         Ok((file, metadata))
     }
@@ -391,7 +434,7 @@ impl LocalRuntime {
     fn open_machine_read(&self, path: &Path) -> Result<(std::fs::File, std::fs::Metadata), String> {
         let (file, metadata) = win::open_machine_read(path)
             .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
-        self.refuse_hidden(&file, path)?;
+        self.refuse_read(&file, path)?;
         Ok((file, metadata))
     }
 
@@ -404,15 +447,21 @@ impl LocalRuntime {
         ))
     }
 
-    /// Refuses an opened file or directory that is hidden or denied.
+    /// Refuses an opened file or directory a granted Bot may not read.
     ///
     /// The opened descriptor's real path is what counts, not the path the
     /// caller typed: a symlink inside the Bot's folder cannot aim at a hidden
-    /// file and have the check miss. A full-access runtime skips the check:
-    /// the owner gave the Bot the machine user's own rights, including the
-    /// Computer's configuration directory.
-    fn refuse_hidden(&self, opened: &std::fs::File, path: &Path) -> Result<(), String> {
-        if self.full_access || (self.hidden.is_empty() && self.denied.is_empty()) {
+    /// or protected file and have the check miss, and the comparison uses the
+    /// resolved spelling so a case-insensitive file system cannot open one
+    /// spelling and pass a check on another.
+    ///
+    /// A granted Bot reads its Workspace, its grants, a selected toolchain, and
+    /// the system's runtime environment. Anything else is refused here, which
+    /// is what makes the machine user's home unreadable by default. A
+    /// full-access runtime skips the check: the owner gave the Bot the machine
+    /// user's own rights.
+    fn refuse_read(&self, opened: &std::fs::File, path: &Path) -> Result<(), String> {
+        if self.full_access {
             return Ok(());
         }
         let shown = path.display();
@@ -420,11 +469,37 @@ impl LocalRuntime {
             .map_err(|error| format!("cannot verify what {shown} names: {error}"))?;
         #[cfg(target_os = "linux")]
         let real = without_deleted_suffix(real);
-        if self.is_hidden(&real) || self.is_denied(&real) {
+        if self.is_hidden(&real) || self.is_denied(&real) || self.is_protected(&real) {
             return Err(hidden_error(shown));
         }
+        if self.is_read_allowed(&real) {
+            return Ok(());
+        }
 
-        Ok(())
+        Err(format!(
+            "the path is outside the Bot's workspace, its grants, and its toolchain: {shown}"
+        ))
+    }
+
+    /// Whether one resolved path is inside this runtime's read reach.
+    ///
+    /// A runtime built without read isolation (a test, or a daemon that has not
+    /// adopted it) keeps the machine-wide reach: only the hidden, denied, and
+    /// protected checks apply.
+    fn is_read_allowed(&self, real: &Path) -> bool {
+        if !self.isolation.is_enabled() {
+            return true;
+        }
+        if self.isolation.allows_ambient_read(real) {
+            return true;
+        }
+
+        path_within(real, &self.root)
+            || self
+                .write_roots
+                .iter()
+                .chain(&self.read_roots)
+                .any(|(root, _)| path_within(real, root))
     }
 
     /// The stable workspace-fence prefix plus the path the Bot asked for.
@@ -553,7 +628,7 @@ impl LocalRuntime {
             directory = open_directory_at(&directory, part)
                 .map_err(|error| format!("cannot list {}: {error}", self.relative(path)))?;
         }
-        list_opened_directory(&directory, &self.relative(path))
+        list_opened_directory(&directory, &self.relative(path), &|_| false)
     }
 
     /// Managed listings use the descriptor walk; another platform keeps the
@@ -561,7 +636,9 @@ impl LocalRuntime {
     #[cfg(not(unix))]
     fn list_managed_directory(&self, path: &Path) -> Result<Vec<String>, String> {
         match std::fs::read_dir(path) {
-            Ok(entries) => Ok(list_entries(entries)),
+            Ok(entries) => Ok(list_entries(entries, path, &|child| {
+                self.hides_listed_child(child)
+            })),
             Err(error) => Err(format!("cannot list {}: {error}", self.relative(path))),
         }
     }
@@ -594,8 +671,10 @@ impl LocalRuntime {
         }
         // SAFETY: `fd` is a fresh descriptor from `openat` and is owned here.
         let directory = unsafe { std::fs::File::from_raw_fd(fd) };
-        self.refuse_hidden(&directory, path)?;
-        list_opened_directory(&directory, &self.relative(path))
+        self.refuse_read(&directory, path)?;
+        list_opened_directory(&directory, &self.relative(path), &|child| {
+            self.hides_listed_child(child)
+        })
     }
 
     /// Lists a Windows machine directory through its verified handle.
@@ -603,8 +682,8 @@ impl LocalRuntime {
     fn list_machine_directory(&self, path: &Path) -> Result<Vec<String>, String> {
         let directory = win::open_directory_path(path)
             .map_err(|error| format!("cannot list {}: {error}", self.relative(path)))?;
-        self.refuse_hidden(&directory, path)?;
-        win::list_opened_directory(&directory)
+        self.refuse_read(&directory, path)?;
+        win::list_opened_directory(&directory, &|child| self.hides_listed_child(child))
     }
 
     /// Lists a directory on a system without real-drive descriptors.
@@ -891,9 +970,18 @@ fn without_deleted_suffix(path: PathBuf) -> PathBuf {
 
 /// Lists one open directory through its descriptor.
 #[cfg(unix)]
-fn list_opened_directory(directory: &std::fs::File, shown: &str) -> Result<Vec<String>, String> {
+fn list_opened_directory(
+    directory: &std::fs::File,
+    shown: &str,
+    hide: &dyn Fn(&Path) -> bool,
+) -> Result<Vec<String>, String> {
     use std::os::fd::AsRawFd as _;
 
+    // Children are judged by the directory's resolved spelling, so a
+    // case-insensitive file system cannot present one spelling of a protected
+    // entry to the check and another to the reader.
+    let parent = opened_path(directory)
+        .map_err(|error| format!("cannot verify what {shown} names: {error}"))?;
     let duplicate = unsafe { libc::dup(directory.as_raw_fd()) };
     if duplicate < 0 {
         return Err(format!(
@@ -913,6 +1001,9 @@ fn list_opened_directory(directory: &std::fs::File, shown: &str) -> Result<Vec<S
         while let Some(name) = next_directory_entry(stream)? {
             if lines.len() == MAX_LIST_ENTRIES {
                 break;
+            }
+            if hide(&parent.join(&name)) {
+                continue;
             }
             let kind = match fstatat(directory, &name) {
                 Ok(metadata) => match metadata.st_mode & libc::S_IFMT {
@@ -941,10 +1032,17 @@ fn list_opened_directory(directory: &std::fs::File, shown: &str) -> Result<Vec<S
 
 /// Renders the entries of a managed directory, one per line.
 #[cfg(not(unix))]
-fn list_entries(entries: std::fs::ReadDir) -> Vec<String> {
+fn list_entries(
+    entries: std::fs::ReadDir,
+    parent: &Path,
+    hide: &dyn Fn(&Path) -> bool,
+) -> Vec<String> {
     let mut lines = Vec::new();
     for entry in entries.take(MAX_LIST_ENTRIES) {
         let Ok(entry) = entry else { continue };
+        if hide(&parent.join(entry.file_name())) {
+            continue;
+        }
         let kind = match entry.file_type() {
             Ok(kind) if kind.is_dir() => "dir ",
             Ok(kind) if kind.is_symlink() => "link",
@@ -1386,7 +1484,7 @@ fn write_machine_file(
     input: &str,
     bytes: &[u8],
     mode: Option<u32>,
-    _validate: &dyn Fn(&Path) -> Result<(), ByteError>,
+    validate: &dyn Fn(&Path) -> Result<(), ByteError>,
 ) -> Result<(), ByteError> {
     use std::io::Write as _;
     use std::os::unix::fs::MetadataExt as _;
@@ -1400,22 +1498,27 @@ fn write_machine_file(
     let mut directory = folder
         .try_clone()
         .map_err(|error| ByteError::Failed(format!("cannot use the Bot's folder: {error}")))?;
-    #[cfg(target_os = "macos")]
+    // Judge every opened descriptor by its resolved path, on every Unix. A
+    // write through a grant must not reach a hidden, denied, or protected path,
+    // and a case-insensitive file system must not open one spelling and pass a
+    // check on another. The check runs after the open so a swap between the
+    // two cannot widen it.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     let verify = |file: &std::fs::File| {
-        _validate(
+        validate(
             &opened_path(file)
                 .map_err(|error| ByteError::Failed(format!("cannot verify {shown}: {error}")))?,
         )
     };
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     verify(&directory)?;
     for name in components {
         directory = open_or_create_directory(&directory, &name, &shown)?;
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         verify(&directory)?;
     }
     let mut file = open_target_file(&directory, &last, &shown, mode)?;
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     verify(&file)?;
     let metadata = file
         .metadata()

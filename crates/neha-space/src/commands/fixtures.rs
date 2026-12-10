@@ -659,6 +659,7 @@ pub(crate) fn access(full_access: bool, grants: &[&str]) -> crate::state::Access
     crate::state::AccessView {
         full_access,
         grants: grants.iter().map(|grant| (*grant).to_owned()).collect(),
+        read_grants: Vec::new(),
         cwd_writable: true,
     }
 }
@@ -676,6 +677,7 @@ pub(crate) fn bot_view() -> BotView {
         created: neha::time::Timestamp::UNIX_EPOCH,
         full_access: false,
         grants: Vec::new(),
+        read_grants: Vec::new(),
         thinking: None,
         model: None,
         model_name: None,
@@ -729,6 +731,7 @@ pub(crate) fn run_view(access: Option<AccessView>) -> crate::state::RunView {
         cwd: None,
         cwd_writable: false,
         once_grant: None,
+        once_read_grant: None,
         computer: None,
         access,
         steps: Vec::new(),

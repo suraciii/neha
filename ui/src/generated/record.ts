@@ -217,7 +217,7 @@ export type ApprovalMode = "standard" | "never_ask" | "auto";
 /**
  * Why a run asks its acting User for an approval.
  */
-export type ApprovalReason = "first_use_local" | "first_screen_use" | "first_app_control" | "rule" | "grant" | "first_script_run" | "first_mcp_call" | "space_management" | "review";
+export type ApprovalReason = "first_use_local" | "first_screen_use" | "first_app_control" | "rule" | "grant" | "read_grant" | "first_script_run" | "first_mcp_call" | "space_management" | "review";
 
 /**
  * The data of `neha.approval.requested`.
@@ -328,6 +328,11 @@ script_sha256?: string | null,
  */
 grant_folder?: string | null, 
 /**
+ * The folder a read-only grant answer covers, when the reason is a read
+ * grant. A record written before read cards existed carries none.
+ */
+read_grant_folder?: string | null, 
+/**
  * The cautions the User reads before allowing the action.
  *
  * A record written before the cautions list carries the caution its
@@ -405,6 +410,10 @@ server: string, } } | { "screen": Record<symbol, never> } | { "local_computer": 
  * The Local Computer.
  */
 computer: string, } } | { "app_control": { computer: string, } } | { "grant": { 
+/**
+ * The folder, as the Space recorded it.
+ */
+folder: string, } } | { "read_grant": { 
 /**
  * The folder, as the Space recorded it.
  */
@@ -699,6 +708,15 @@ full_access_version?: number | null,
  * `Some(empty)` removes every grant; `None` leaves them unchanged.
  */
 grants?: Array<string> | null, 
+/**
+ * The complete list of extra folders it may read but not write.
+ *
+ * A read-only grant is how an owner answers a Bot's request to read one
+ * directory without widening what it may change. `Some(empty)` removes
+ * every read-only grant; `None` leaves them unchanged, and a record
+ * written before the field existed replays with none.
+ */
+read_grants?: Array<string> | null, 
 /**
  * Its new picture; absent leaves it unchanged.
  */
@@ -2330,9 +2348,17 @@ run: string,
  */
 full_access: boolean, 
 /**
- * The folders the owner had granted when the run started.
+ * The folders the owner had granted for writing when the run started.
  */
 grants: Array<string>, 
+/**
+ * The folders the owner had granted for reading only when the run
+ * started.
+ *
+ * A record written before read-only grants existed replays with none, so
+ * an older run never claims a read reach it did not have.
+ */
+read_grants: Array<string>, 
 /**
  * Whether the run's directory was recorded as a write root for it.
  *

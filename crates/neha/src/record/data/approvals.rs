@@ -53,6 +53,14 @@ pub enum ApprovalReason {
     Rule,
     /// The action writes outside the folders the owner granted.
     Grant,
+    /// The action reads outside what the Computer lets this Bot read without a
+    /// grant: the Bot's own folder, its grants, a selected toolchain, and the
+    /// system's runtime environment.
+    ///
+    /// A one-time answer allows this read; a lasting answer records a read-only
+    /// grant for the folder, which lets the Bot read and list it without
+    /// writing there.
+    ReadGrant,
     /// The first run of a skill's script by this Bot for this User.
     FirstScriptRun,
     /// A call of an MCP server's tool that writes and no lasting Allow rule
@@ -131,6 +139,11 @@ pub enum ApprovalScope {
     AppControl { computer: Id },
     /// The folder a grant answer writes in.
     Grant {
+        /// The folder, as the Space recorded it.
+        folder: String,
+    },
+    /// The folder a read answer covers.
+    ReadGrant {
         /// The folder, as the Space recorded it.
         folder: String,
     },
@@ -301,6 +314,10 @@ pub struct ApprovalRequested {
     /// The folder a grant answer covers, when the reason is a grant.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grant_folder: Option<String>,
+    /// The folder a read-only grant answer covers, when the reason is a read
+    /// grant. A record written before read cards existed carries none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_grant_folder: Option<String>,
     /// The cautions the User reads before allowing the action.
     ///
     /// A record written before the cautions list carries the caution its
@@ -410,6 +427,8 @@ pub(crate) struct ApprovalRequestedWire {
     /// The folder a grant answer covers, when the reason is a grant.
     #[serde(default)]
     pub grant_folder: Option<String>,
+    #[serde(default)]
+    pub read_grant_folder: Option<String>,
     /// The calls of the step already recorded as skipped before this wait.
     #[serde(default)]
     pub skipped: Vec<SkippedCall>,
@@ -489,6 +508,7 @@ impl TryFrom<ApprovalRequestedWire> for ApprovalRequested {
             script: wire.script,
             script_sha256: wire.script_sha256,
             grant_folder: wire.grant_folder,
+            read_grant_folder: wire.read_grant_folder,
             skipped: wire.skipped,
             handoff: wire.handoff,
             decision: wire.decision,
@@ -856,5 +876,52 @@ mod tests {
         assert!(decided.lasting);
         assert_eq!(decided.user, user);
         assert_eq!(decided.rule, Some(rule));
+    }
+}
+
+#[cfg(test)]
+mod read_card_tests {
+    use crate::record::{EventData, EventKind};
+
+    #[test]
+    fn a_read_card_round_trips() {
+        let value = serde_json::json!({
+            "approval": "01890a5d-ac96-774b-bcce-b302099a8057",
+            "run": "01890a5d-ac96-774b-bcce-b302099a8058",
+            "bot": "01890a5d-ac96-774b-bcce-b302099a8059",
+            "computer": "01890a5d-ac96-774b-bcce-b302099a805a",
+            "chat": "01890a5d-ac96-774b-bcce-b302099a805b",
+            "acting": "01890a5d-ac96-774b-bcce-b302099a805c",
+            "action": "01890a5d-ac96-774b-bcce-b302099a805d",
+            "index": 0,
+            "step": 1,
+            "call": "call-1-0",
+            "tool": "read_file",
+            "arguments": {"path": "/home/ada/notes.txt"},
+            "summary": "read_file: /home/ada/notes.txt",
+            "reason": "read_grant",
+            "ambiguous": false,
+            "lasting_scope": {"read_grant": {"folder": "/home/ada"}},
+            "lasting_scope_display": {"read_grant": {"folder": "/home/ada"}},
+            "read_grant_folder": "/home/ada",
+            "path_style": "posix",
+            "cautions": [],
+        });
+
+        let EventData::ApprovalRequested(card) =
+            EventKind::ApprovalRequested.decode(&value).unwrap()
+        else {
+            panic!("an approval request decodes to its data");
+        };
+        assert_eq!(card.reason, super::ApprovalReason::ReadGrant);
+        assert_eq!(
+            card.lasting_scope,
+            Some(super::ApprovalScope::ReadGrant {
+                folder: "/home/ada".to_owned()
+            })
+        );
+        assert_eq!(card.read_grant_folder.as_deref(), Some("/home/ada"));
+        assert_eq!(card.grant_folder, None);
+        assert_eq!(card.cautions, Vec::new());
     }
 }

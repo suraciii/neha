@@ -134,6 +134,32 @@ pub async fn execute_frame(
         config,
         hidden,
         denied,
+        &crate::local::ReadIsolation::none(),
+        runtimes,
+        current,
+        &TestControls::default(),
+        false,
+        frame,
+    )
+    .await
+}
+
+/// Answers one frame with an explicit read isolation, for its tests.
+#[allow(clippy::too_many_arguments)]
+pub async fn execute_frame_with_isolation(
+    config: &Config,
+    hidden: &[PathBuf],
+    denied: &[PathBuf],
+    isolation: &crate::local::ReadIsolation,
+    runtimes: &TestRuntimes,
+    current: &Mutex<Option<Arc<LocalRuntime>>>,
+    frame: HostFrame,
+) -> DeviceFrame {
+    run_frame(
+        config,
+        hidden,
+        denied,
+        isolation,
         runtimes,
         current,
         &TestControls::default(),
@@ -154,6 +180,7 @@ pub async fn execute_worker_frame(
         config,
         &[],
         &[],
+        &crate::local::ReadIsolation::none(),
         runtimes,
         current,
         &TestControls::default(),
@@ -171,7 +198,18 @@ pub async fn execute_worker_frame_controlled(
     controls: &TestControls,
     frame: HostFrame,
 ) -> DeviceFrame {
-    run_frame(config, &[], &[], runtimes, current, controls, true, frame).await
+    run_frame(
+        config,
+        &[],
+        &[],
+        &crate::local::ReadIsolation::none(),
+        runtimes,
+        current,
+        controls,
+        true,
+        frame,
+    )
+    .await
 }
 
 /// Answers one frame against one screen and one control state.
@@ -180,6 +218,7 @@ async fn run_frame(
     config: &Config,
     hidden: &[PathBuf],
     denied: &[PathBuf],
+    isolation: &crate::local::ReadIsolation,
     runtimes: &TestRuntimes,
     current: &Mutex<Option<Arc<LocalRuntime>>>,
     controls: &TestControls,
@@ -198,6 +237,7 @@ async fn run_frame(
         config,
         hidden,
         denied,
+        isolation,
         runtimes: &runtimes.0,
         current,
         desktops: &desktops,
@@ -221,10 +261,12 @@ pub async fn serve_channel(
     socket: TestSocket,
     runtimes: TestRuntimes,
 ) -> anyhow::Result<()> {
+    let isolation = crate::local::ReadIsolation::none();
     channel::serve_channel(
         config,
         hidden,
         denied,
+        &isolation,
         false,
         socket,
         runtimes.0,

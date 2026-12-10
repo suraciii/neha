@@ -579,10 +579,12 @@ async fn a_waiting_run_keeps_the_access_it_started_with() {
         access,
         neha_computer::channel::AccessFrame {
             current_grants: None,
+            current_read_grants: None,
             full_access: false,
             // The pinned grant, then the one-time grant that answers the
             // card for the action the User allowed.
             write_roots: vec!["/data/shared".to_owned(), "/tmp".to_owned()],
+            read_roots: Vec::new(),
         },
         "a waiting run executes with the access it started with"
     );
@@ -598,8 +600,10 @@ async fn a_waiting_run_keeps_the_access_it_started_with() {
         access,
         neha_computer::channel::AccessFrame {
             current_grants: None,
+            current_read_grants: None,
             full_access: true,
             write_roots: Vec::new(),
+            read_roots: Vec::new(),
         },
         "the next run starts with the Bot's current access"
     );
@@ -690,8 +694,10 @@ async fn a_restored_run_replays_its_pinned_access() {
         access,
         neha_computer::channel::AccessFrame {
             current_grants: None,
+            current_read_grants: None,
             full_access: false,
             write_roots: vec!["/data/shared".to_owned(), "/tmp".to_owned()],
+            read_roots: Vec::new(),
         },
         "a restored run keeps the access it started with"
     );
@@ -1517,6 +1523,9 @@ async fn a_bot_update_sets_full_access_and_grants_for_its_owner() {
         full_access_consent: Some(neha::record::FULL_ACCESS_CONSENT_VERSION),
         grants: Some(vec!["/data/shared".to_owned(), "/data/team".to_owned()]),
         grant_add: None,
+        read_grants: None,
+        read_grant_add: None,
+        read_grant_remove: None,
         grant_remove: None,
 
         model: None,
@@ -1570,6 +1579,9 @@ async fn a_bot_update_sets_full_access_and_grants_for_its_owner() {
             full_access_consent: None,
             grants: Some(vec!["relative/folder".to_owned()]),
             grant_add: None,
+            read_grants: None,
+            read_grant_add: None,
+            read_grant_remove: None,
             grant_remove: None,
 
             model: None,
@@ -1635,6 +1647,9 @@ async fn turning_full_access_on_needs_the_current_answer() {
             full_access_consent: consent,
             grants: None,
             grant_add: None,
+            read_grants: None,
+            read_grant_add: None,
+            read_grant_remove: None,
             grant_remove: None,
 
             model: None,
@@ -1715,6 +1730,92 @@ async fn turning_full_access_on_needs_the_current_answer() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_read_only_grant_is_recorded_apart_from_write_grants() {
+    let (_dir, running, invite) = running().await;
+    let mut local = local_bot(&running, &invite, vec![text("hi")]).await;
+    let update = |read_grants: Option<Vec<String>>,
+                  read_add: Option<String>,
+                  read_remove: Option<String>| {
+        CommandCall::BotUpdate(BotUpdate {
+            picture: None,
+            bot: local.bot,
+            name: None,
+            reset_model: false,
+            reset_thinking: false,
+            full_access: None,
+            full_access_consent: None,
+            grants: None,
+            grant_add: None,
+            grant_remove: None,
+            read_grants,
+            read_grant_add: read_add,
+            read_grant_remove: read_remove,
+            model: None,
+            thinking: None,
+            response_mode: None,
+            manage_bots: None,
+            instructions: None,
+            clear_instructions: false,
+        })
+    };
+
+    // A read-only grant is its own list: the Bot may read the folder and the
+    // write list stays empty.
+    let added = command(
+        &mut local.socket,
+        Id::new(),
+        update(None, Some("/tmp/library".to_owned()), None),
+    )
+    .await;
+    assert_eq!(added["read_grants"], json!(["/tmp/library"]));
+    assert_eq!(added["grants"], json!([]));
+
+    // The same folder cannot be both writable and read-only, in either
+    // direction, so a client cannot silently widen a read grant.
+    let write_add = CommandCall::BotUpdate(BotUpdate {
+        picture: None,
+        bot: local.bot,
+        name: None,
+        reset_model: false,
+        reset_thinking: false,
+        full_access: None,
+        full_access_consent: None,
+        grants: None,
+        grant_add: Some("/tmp/library".to_owned()),
+        grant_remove: None,
+        read_grants: None,
+        read_grant_add: None,
+        read_grant_remove: None,
+        model: None,
+        thinking: None,
+        response_mode: None,
+        manage_bots: None,
+        instructions: None,
+        clear_instructions: false,
+    });
+    let refused = try_command(&mut local.socket, Id::new(), write_add).await;
+    assert!(
+        matches!(refused, Err((ErrorCode::InvalidArgument, ref message))
+                if message.contains("only read")),
+        "{refused:?}"
+    );
+
+    // Removing it leaves no read-only grant and keeps the rest.
+    let removed = command(
+        &mut local.socket,
+        Id::new(),
+        update(None, None, Some("/tmp/library".to_owned())),
+    )
+    .await;
+    assert_eq!(removed["read_grants"], json!([]));
+
+    local.device.close(None).await.unwrap();
+    local.provider_task.abort();
+    local.socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_bot_owner_renames_its_bot() {
     let (dir, running, invite) = running().await;
     let (mut socket, _token) = admin(&running, &invite).await;
@@ -1731,6 +1832,9 @@ async fn a_bot_owner_renames_its_bot() {
             full_access_consent: None,
             grants: None,
             grant_add: None,
+            read_grants: None,
+            read_grant_add: None,
+            read_grant_remove: None,
             grant_remove: None,
             model: None,
             thinking: None,
@@ -1813,6 +1917,9 @@ async fn a_bot_owner_renames_its_bot() {
             full_access_consent: None,
             grants: None,
             grant_add: None,
+            read_grants: None,
+            read_grant_add: None,
+            read_grant_remove: None,
             grant_remove: None,
             model: None,
             thinking: Some(ThinkingLevel::Low),
@@ -1895,6 +2002,9 @@ async fn only_a_bots_owner_renames_it() {
             full_access_consent: None,
             grants: None,
             grant_add: None,
+            read_grants: None,
+            read_grant_add: None,
+            read_grant_remove: None,
             grant_remove: None,
             model: None,
             thinking: None,
@@ -1933,6 +2043,9 @@ async fn only_a_bots_owner_renames_it() {
             full_access_consent: None,
             grants: None,
             grant_add: None,
+            read_grants: None,
+            read_grant_add: None,
+            read_grant_remove: None,
             grant_remove: None,
             model: None,
             thinking: None,

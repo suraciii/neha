@@ -261,6 +261,11 @@ script_sha256: string | null,
  */
 grant_folder: string | null, 
 /**
+ * The folder a read-only grant answer covers, when the reason is a read
+ * grant. Absent in a record written before read cards existed.
+ */
+read_grant_folder?: string, 
+/**
  * The directory the run works in, when it named one.
  */
 cwd: string | null, 
@@ -425,6 +430,10 @@ full_access: boolean,
  * Extra folders outside its Workspace it may write.
  */
 grants: Array<string>, 
+/**
+ * Extra folders outside its Workspace it may read but not write.
+ */
+read_grants: Array<string>, 
 /**
  * Its thinking level; absent uses the Space's default.
  */

@@ -15,6 +15,7 @@ use neha::id::Id;
 use crate::LocalRuntime;
 use crate::action::ComputerRuntime as _;
 use crate::channel::AccessFrame;
+use crate::local::ReadIsolation;
 
 /// What makes one cached runtime different from another: a base runtime holds
 /// the Bot's opened folder and, for a granted Bot, the sandboxed mode, and it
@@ -45,6 +46,9 @@ pub fn reconcile_action_grants(
     if let Some(current) = &access.current_grants {
         crate::local::reconcile_grants(&folder_for(workspace, bot)?, current);
     }
+    if let Some(current) = &access.current_read_grants {
+        crate::local::reconcile_read_grants(&folder_for(workspace, bot)?, current);
+    }
     Ok(())
 }
 
@@ -74,6 +78,7 @@ pub fn bot_runtime(
     workspace: &Path,
     hidden: &[PathBuf],
     denied: &[PathBuf],
+    isolation: &ReadIsolation,
     runtimes: &Runtimes,
     bot: &str,
     access: &AccessFrame,
@@ -87,6 +92,7 @@ pub fn bot_runtime(
         workspace,
         hidden,
         denied,
+        isolation,
         runtimes,
         bot,
         access,
@@ -100,22 +106,34 @@ pub fn bot_runtime(
 /// also that run's one-off write root, so the shell may write there and a
 /// relative file path resolves against it. The access-specific directories are
 /// opened here for this request only; the cached base holds none of them.
+#[allow(clippy::too_many_arguments)]
 fn machine(
     workspace: &Path,
     hidden: &[PathBuf],
     denied: &[PathBuf],
+    isolation: &ReadIsolation,
     runtimes: &Runtimes,
     bot: &str,
     access: &AccessFrame,
     working_dir: Option<&str>,
 ) -> Result<Arc<LocalRuntime>, String> {
-    let base = machine_base(workspace, hidden, denied, runtimes, bot, access.full_access)?;
+    let base = machine_base(
+        workspace,
+        hidden,
+        denied,
+        isolation,
+        runtimes,
+        bot,
+        access.full_access,
+    )?;
     let runtime = base
         .with_request_access(
             access.full_access,
             &access.write_roots,
+            &access.read_roots,
             working_dir,
             access.current_grants.as_deref().unwrap_or_default(),
+            access.current_read_grants.as_deref().unwrap_or_default(),
         )
         .map_err(|error| error.to_string())?;
 
@@ -132,6 +150,7 @@ pub fn machine_base(
     workspace: &Path,
     hidden: &[PathBuf],
     denied: &[PathBuf],
+    isolation: &ReadIsolation,
     runtimes: &Runtimes,
     bot: &str,
     full_access: bool,
@@ -162,6 +181,7 @@ pub fn machine_base(
                     LocalRuntime::machine_at(&root, bot, hidden.to_vec())
                         .map_err(|error| error.to_string())?
                         .with_denied(denied.to_vec())
+                        .with_read_isolation(isolation.clone())
                 }
             };
             // Open the workspace root without following a symlink, then walk
@@ -181,6 +201,7 @@ pub fn machine_base(
                     LocalRuntime::machine_at(&root, bot, hidden.to_vec())
                         .map_err(|error| error.to_string())?
                         .with_denied(denied.to_vec())
+                        .with_read_isolation(isolation.clone())
                 }
             };
             Ok(Arc::clone(entry.insert(Arc::new(runtime))))
@@ -206,6 +227,7 @@ pub async fn read_for_run(
     workspace: &Path,
     hidden: &[PathBuf],
     denied: &[PathBuf],
+    isolation: &ReadIsolation,
     runtimes: &Runtimes,
     bot: &str,
     access: &AccessFrame,
@@ -217,6 +239,7 @@ pub async fn read_for_run(
         workspace,
         hidden,
         denied,
+        isolation,
         runtimes,
         bot,
         access,
@@ -237,10 +260,12 @@ pub async fn read_for_run(
 /// write roots. The channel decodes the frame's bytes after this open succeeds,
 /// preserving its error order for a malformed frame that also names an unusable
 /// Bot.
+#[allow(clippy::too_many_arguments)]
 pub fn open_delivery(
     workspace: &Path,
     hidden: &[PathBuf],
     denied: &[PathBuf],
+    isolation: &ReadIsolation,
     runtimes: &Runtimes,
     bot: &str,
     full_access: bool,
@@ -253,7 +278,16 @@ pub fn open_delivery(
                 .map_err(|error| error.to_string())
         })
     } else {
-        machine_base(workspace, hidden, denied, runtimes, bot, full_access).and_then(|base| {
+        machine_base(
+            workspace,
+            hidden,
+            denied,
+            isolation,
+            runtimes,
+            bot,
+            full_access,
+        )
+        .and_then(|base| {
             base.with_machine_access(false, &[], None)
                 .map_err(|error| error.to_string())
         })

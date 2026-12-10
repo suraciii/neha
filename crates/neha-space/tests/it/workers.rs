@@ -698,6 +698,7 @@ async fn connect_worker_channel(
                 supports_local_control: false,
                 supports_app_control: false,
                 permissions: Vec::new(),
+                read_isolation: None,
                 origin: None,
             })
             .unwrap()

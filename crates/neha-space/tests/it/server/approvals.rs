@@ -1259,6 +1259,9 @@ async fn a_rule_only_asks_for_its_own_tool_and_path() {
             full_access_consent: None,
             grants: Some(vec!["/tmp".to_owned(), "/etc".to_owned()]),
             grant_add: None,
+            read_grants: None,
+            read_grant_add: None,
+            read_grant_remove: None,
             grant_remove: None,
 
             model: None,
@@ -2144,6 +2147,9 @@ async fn an_always_allow_of_a_bare_relative_file_covers_relative_paths() {
             full_access_consent: None,
             grants: Some(vec!["/tmp".to_owned()]),
             grant_add: None,
+            read_grants: None,
+            read_grant_add: None,
+            read_grant_remove: None,
             grant_remove: None,
 
             model: None,
@@ -3705,6 +3711,265 @@ async fn never_ask_keeps_a_first_local_use_with_full_access() {
     assert_eq!(
         wait_run(&mut local.socket, run).await["status"],
         "succeeded"
+    );
+
+    local.device.close(None).await.unwrap();
+    local.provider_task.abort();
+    local.socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+/// What a granted Local Computer reports it lets a Bot read.
+fn read_isolation() -> neha_computer::channel::ReadIsolationReport {
+    neha_computer::channel::ReadIsolationReport {
+        workspace: Some(MACHINE_WORKSPACE.to_owned()),
+        home: Some("/home/ada".to_owned()),
+        toolchain: vec!["/home/ada/.rustup/toolchains".to_owned()],
+        system: vec!["/usr".to_owned(), "/etc".to_owned()],
+        denied: vec![
+            "/home/ada/.ssh".to_owned(),
+            "/home/ada/.config/neha".to_owned(),
+        ],
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_read_outside_the_allowlist_asks_and_a_lasting_answer_grants_read_only() {
+    let (_dir, running, invite) = running().await;
+    let (mut local, _recorded, _gates) = local_bot_recording_gated_report(
+        &running,
+        &invite,
+        vec![
+            tool("read_file", json!({"path": "/srv/notes.txt"})),
+            text("I read the notes."),
+            tool("read_file", json!({"path": "/srv/notes.txt"})),
+            text("I read the notes again."),
+        ],
+        Some(read_isolation()),
+    )
+    .await;
+    let run = run_of(&submit(&mut local.socket, local.chat, "read the notes", None).await);
+    let approval = approval_for_run(&mut local.socket, run).await;
+    assert_eq!(approval["reason"], "read_grant");
+    assert_eq!(approval["read_grant_folder"], json!("/srv"));
+    assert_eq!(
+        approval["lasting_scope"],
+        json!({"read_grant": {"folder": "/srv"}}),
+        "the lasting answer is a read-only grant of the folder that holds the file"
+    );
+    let approval: Id = serde_json::from_value(approval["approval"].clone()).unwrap();
+    let decided = decide_approval(&mut local.socket, approval, true, true).await;
+    assert_eq!(decided["read_grant"], json!("/srv"));
+
+    // The resumed action reaches the Computer with the folder as a read root,
+    // never as a write root.
+    let (action, _, access) = answer_next_action_with_access(&mut local.device, "notes").await;
+    assert!(matches!(action, WireAction::ReadFile { .. }), "{action:?}");
+    assert!(access.read_roots.iter().any(|root| root == "/srv"));
+    assert!(!access.write_roots.iter().any(|root| root == "/srv"));
+    assert_eq!(
+        wait_run(&mut local.socket, run).await["status"],
+        "succeeded"
+    );
+
+    let shown = command(
+        &mut local.socket,
+        Id::new(),
+        CommandCall::BotShow { bot: local.bot },
+    )
+    .await;
+    assert_eq!(shown["bot"]["read_grants"], json!(["/srv"]));
+    assert_eq!(shown["bot"]["grants"], json!([]));
+
+    // The lasting grant covers the next run: the same read asks no card.
+    let second = run_of(&submit(&mut local.socket, local.chat, "read again", None).await);
+    let (action, _, access) = answer_next_action_with_access(&mut local.device, "notes").await;
+    assert!(matches!(action, WireAction::ReadFile { .. }), "{action:?}");
+    assert!(access.read_roots.iter().any(|root| root == "/srv"));
+    assert_eq!(
+        wait_run(&mut local.socket, second).await["status"],
+        "succeeded"
+    );
+
+    local.device.close(None).await.unwrap();
+    local.provider_task.abort();
+    local.socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_one_time_read_reaches_the_action_and_leaves_no_grant() {
+    let (_dir, running, invite) = running().await;
+    let (mut local, _recorded, _gates) = local_bot_recording_gated_report(
+        &running,
+        &invite,
+        vec![
+            tool("read_file", json!({"path": "/home/ada/notes.txt"})),
+            text("I read it once."),
+            tool("read_file", json!({"path": "/home/ada/notes.txt"})),
+            text("I asked again."),
+        ],
+        Some(read_isolation()),
+    )
+    .await;
+    let run = run_of(&submit(&mut local.socket, local.chat, "read the notes", None).await);
+    let approval: Id =
+        serde_json::from_value(approval_for_run(&mut local.socket, run).await["approval"].clone())
+            .unwrap();
+    let decided = decide_approval(&mut local.socket, approval, true, false).await;
+    assert!(
+        decided.get("read_grant").is_none(),
+        "a one-time answer writes no grant: {decided}"
+    );
+    let (action, _, access) = answer_next_action_with_access(&mut local.device, "notes").await;
+    assert!(matches!(action, WireAction::ReadFile { .. }), "{action:?}");
+    assert!(
+        access.read_roots.iter().any(|root| root == "/home/ada"),
+        "the answered read carries its folder for this action alone"
+    );
+    assert_eq!(
+        wait_run(&mut local.socket, run).await["status"],
+        "succeeded"
+    );
+
+    let shown = command(
+        &mut local.socket,
+        Id::new(),
+        CommandCall::BotShow { bot: local.bot },
+    )
+    .await;
+    assert_eq!(shown["bot"]["read_grants"], json!([]));
+
+    // The next run asks again: a one-time answer grants nothing later.
+    let second = run_of(&submit(&mut local.socket, local.chat, "read again", None).await);
+    let approval = approval_for_run(&mut local.socket, second).await;
+    assert_eq!(approval["reason"], "read_grant");
+
+    local.device.close(None).await.unwrap();
+    local.provider_task.abort();
+    local.socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_write_card_over_a_folder_holding_a_protected_store_never_offers_always() {
+    let (_dir, running, invite) = running().await;
+    let (mut local, _recorded, _gates) = local_bot_recording_gated_report(
+        &running,
+        &invite,
+        vec![
+            tool(
+                "write_file",
+                json!({"path": "inside.txt", "content": "one"}),
+            ),
+            text("first"),
+            tool(
+                "write_file",
+                json!({"path": "/home/ada/notes.txt", "content": "two"}),
+            ),
+            text("second"),
+        ],
+        Some(read_isolation()),
+    )
+    .await;
+    // The first use of the machine asks; allowing it once leaves the next
+    // action to the folder card.
+    let first = run_of(&submit(&mut local.socket, local.chat, "inside", None).await);
+    let approval: Id = serde_json::from_value(
+        approval_for_run(&mut local.socket, first).await["approval"].clone(),
+    )
+    .unwrap();
+    decide_approval(&mut local.socket, approval, true, false).await;
+    answer_next_action(&mut local.device, "o").await;
+    assert_eq!(
+        wait_run(&mut local.socket, first).await["status"],
+        "succeeded"
+    );
+
+    let second = run_of(&submit(&mut local.socket, local.chat, "outside", None).await);
+    let approval = approval_for_run(&mut local.socket, second).await;
+    assert_eq!(approval["reason"], "grant");
+    assert_eq!(approval["grant_folder"], json!("/home/ada"));
+    assert_eq!(
+        approval["lasting_scope"],
+        Value::Null,
+        "the folder holds ~/.ssh, so it can only be allowed once"
+    );
+    let approval: Id = serde_json::from_value(approval["approval"].clone()).unwrap();
+    let decided = decide_approval(&mut local.socket, approval, true, false).await;
+    assert!(
+        decided.get("grant").is_none(),
+        "a one-time answer writes no grant: {decided}"
+    );
+    let action = answer_next_action(&mut local.device, "w").await;
+    assert!(matches!(action, WireAction::WriteFile { .. }), "{action:?}");
+    assert_eq!(
+        wait_run(&mut local.socket, second).await["status"],
+        "succeeded"
+    );
+    let shown = command(
+        &mut local.socket,
+        Id::new(),
+        CommandCall::BotShow { bot: local.bot },
+    )
+    .await;
+    assert_eq!(shown["bot"]["grants"], json!([]));
+
+    local.device.close(None).await.unwrap();
+    local.provider_task.abort();
+    local.socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_protected_read_is_refused_without_a_card() {
+    let (_dir, running, invite) = running().await;
+    let (mut local, recorded, _gates) = local_bot_recording_gated_report(
+        &running,
+        &invite,
+        vec![
+            tool("read_file", json!({"path": "/home/ada/.ssh/id_ed25519"})),
+            text("I could not read it."),
+        ],
+        Some(read_isolation()),
+    )
+    .await;
+    let run = run_of(&submit(&mut local.socket, local.chat, "read the key", None).await);
+    assert_eq!(
+        wait_run(&mut local.socket, run).await["status"],
+        "succeeded"
+    );
+    assert!(
+        approvals_in(&mut local.socket, Some(local.chat))
+            .await
+            .is_empty(),
+        "a protected path never offers a card"
+    );
+    // The Run finished, so nothing is in flight: the record itself says the
+    // read failed without an action ever starting on the Computer.
+    let shown = command(&mut local.socket, Id::new(), CommandCall::RunShow { run }).await;
+    assert_eq!(shown["status"], "succeeded", "{shown}");
+    let refused = shown["actions"]
+        .as_array()
+        .expect("the Run lists its actions")
+        .iter()
+        .find(|action| action["tool"] == "read_file")
+        .expect("the refused read is recorded");
+    assert_eq!(refused["status"], "failed", "{shown}");
+    assert!(
+        shown["actions"]
+            .as_array()
+            .expect("the Run lists its actions")
+            .iter()
+            .all(|action| action["status"] != "unknown"),
+        "a protected read never starts on the Computer: {shown}"
+    );
+    let resumed = recorded.lock().unwrap().last().cloned().unwrap();
+    assert!(
+        serde_json::to_string(&resumed)
+            .unwrap()
+            .contains("the path is hidden from this Computer"),
+        "the Model reads the file tools' hidden refusal: {resumed}"
     );
 
     local.device.close(None).await.unwrap();

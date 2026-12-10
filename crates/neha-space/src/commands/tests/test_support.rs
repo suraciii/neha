@@ -224,11 +224,13 @@ pub(super) fn pending(state: &State, bot: Id, chat: Id, acting: Id) -> PendingRu
         session_time_zone: None,
         cwd: None,
         access: AccessView {
+            read_grants: Vec::new(),
             full_access: false,
             grants: Vec::new(),
             cwd_writable: false,
         },
         once_grant: None,
+        once_read_grant: None,
         model: ModelView {
             id: Id::new(),
             provider: Id::new(),

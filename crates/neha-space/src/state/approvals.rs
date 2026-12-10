@@ -87,6 +87,7 @@ where
         script: data.script,
         script_sha256: data.script_sha256,
         grant_folder: data.grant_folder,
+        read_grant_folder: data.read_grant_folder,
         cwd,
         path_style: data.path_style,
         cautions: data.cautions,
@@ -200,7 +201,21 @@ where
     {
         return Err("a one-shot Space management approval cannot last".to_owned());
     }
-    let (allow, reason, bot, acting, computer, scope, chat, call, index, tool, server, arguments) = {
+    let (
+        allow,
+        reason,
+        bot,
+        acting,
+        computer,
+        scope,
+        read_scope,
+        chat,
+        call,
+        index,
+        tool,
+        server,
+        arguments,
+    ) = {
         let approval = state
             .approval_mut(&data.approval)
             .ok_or("a decided approval must have been requested")?;
@@ -212,6 +227,7 @@ where
             approval.acting,
             approval.computer,
             approval.grant_folder.clone(),
+            approval.read_grant_folder.clone(),
             approval.chat,
             approval.call.clone(),
             approval.index,
@@ -261,9 +277,9 @@ where
             // rules carry the consent for later runs.
             state.insert_screen_run(data.run);
         }
-        if reason == ApprovalReason::Grant && !group {
-            // The owner answered a grant card, which names the Bot, the
-            // folder, and the machine: that also answers the first use of
+        if matches!(reason, ApprovalReason::Grant | ApprovalReason::ReadGrant) && !group {
+            // The owner answered a grant or read card, which names the Bot,
+            // the folder, and the machine: that also answers the first use of
             // this machine.
             state.insert_first_use_allowed((bot, acting, computer));
         }
@@ -274,6 +290,13 @@ where
         // the Bot, which the run's pinned access deliberately ignores.
         if let Lookup::Loaded(run) = state.run_mut(&data.run) {
             run.once_grant = scope;
+        }
+    }
+    if allow && reason == ApprovalReason::ReadGrant {
+        // A one-time read reaches the resumed action as a read root, never as
+        // a write root: the answer allowed a read.
+        if let Lookup::Loaded(run) = state.run_mut(&data.run) {
+            run.once_read_grant = read_scope;
         }
     }
     if !allow

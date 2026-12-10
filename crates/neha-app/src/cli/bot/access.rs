@@ -142,6 +142,20 @@ pub(super) fn write_access(out: &mut impl Write, bot: &Value) -> Result<()> {
         }
         _ => writeln!(out, "  grants: none")?,
     }
+    // A read-only grant is its own line; without one the output stays exactly
+    // what a client written before read-only grants prints.
+    if let Some(grants) = bot["read_grants"]
+        .as_array()
+        .filter(|grants| !grants.is_empty())
+    {
+        for grant in grants {
+            writeln!(
+                out,
+                "  read-only grant {}",
+                grant.as_str().unwrap_or_default()
+            )?;
+        }
+    }
 
     Ok(())
 }

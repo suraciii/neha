@@ -15,6 +15,7 @@
 
 #[cfg(feature = "test-support")]
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::fs::OpenOptions;
 use std::os::windows::ffi::OsStrExt as _;
 use std::os::windows::fs::OpenOptionsExt as _;
@@ -22,7 +23,7 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, RawHandle};
 use std::os::windows::process::ExitStatusExt as _;
 use std::path::{Component, Path, PathBuf};
 use std::process::ExitStatus;
-use std::sync::Mutex;
+use std::sync::{LazyLock, Mutex};
 
 use base64::Engine as _;
 use sha2::{Digest, Sha256};
@@ -43,12 +44,13 @@ use windows_sys::Win32::Security::{
     SID_AND_ATTRIBUTES, SUB_CONTAINERS_AND_OBJECTS_INHERIT, SetTokenInformation,
     TOKEN_ADJUST_DEFAULT, TOKEN_ASSIGN_PRIMARY, TOKEN_DEFAULT_DACL, TOKEN_DUPLICATE, TOKEN_GROUPS,
     TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TokenDefaultDacl, TokenGroups, TokenIntegrityLevel,
-    WRITE_RESTRICTED, WinLowLabelSid, WinMediumLabelSid, WinWorldSid,
+    WinAuthenticatedUserSid, WinBuiltinUsersSid, WinLowLabelSid, WinMediumLabelSid,
+    WinRestrictedCodeSid, WinWorldSid,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, FILE_ALL_ACCESS, FILE_ATTRIBUTE_REPARSE_POINT,
     FILE_ATTRIBUTE_TAG_INFO, FILE_DELETE_CHILD, FILE_FLAG_BACKUP_SEMANTICS,
-    FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FileAttributeTagInfo,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ, FILE_READ_ATTRIBUTES, FileAttributeTagInfo,
     GetFileInformationByHandle, GetFileInformationByHandleEx, GetFinalPathNameByHandleW,
     READ_CONTROL, WRITE_DAC, WRITE_OWNER,
 };
@@ -71,11 +73,19 @@ use super::process::RunningShell;
 use crate::win32::{JobObject, Win32Error, last_error_code};
 
 mod grants;
-pub(super) use grants::{ExtraRoot, reconcile_grants};
+pub(super) use grants::{
+    ExtraRoot, grant_read_file, grant_read_root, reconcile_grants, reconcile_read_grants,
+};
 
 /// `GENERIC_WRITE | DELETE | FILE_DELETE_CHILD`, without `WRITE_DAC` or
 /// `WRITE_OWNER`. The confined child cannot rewrite the capability ACL.
 const WRITE_GRANT: u32 = 0x0011_0156;
+/// Read and write on a folder the Bot may write. The read half matters because
+/// the token is restricted for reads too: a folder the Bot may write but not
+/// read would be useless.
+const READ_WRITE_GRANT: u32 = WRITE_GRANT | FILE_GENERIC_READ;
+/// Read and traverse on a folder the Bot may only read.
+const READ_GRANT: u32 = FILE_GENERIC_READ;
 const SW_HIDE: u16 = 0;
 const HIDDEN_LABEL_POLICY: u32 =
     SYSTEM_MANDATORY_LABEL_NO_READ_UP | SYSTEM_MANDATORY_LABEL_NO_WRITE_UP;
@@ -83,6 +93,32 @@ const MAX_HIDDEN_TREE_ENTRIES: usize = 10_000;
 const MAX_HIDDEN_TREE_DEPTH: usize = 32;
 /// One serialized ACL read-merge-write sequence inside this daemon.
 static ACL_LOCK: Mutex<()> = Mutex::new(());
+
+/// The recursive toolchain walk this process already did, per root and per
+/// Workspace capability SID, with the root metadata it saw.
+///
+/// Each Bot folder has its own capability SID, so the read ACE the first Bot
+/// writes does not let a second Bot's shell read the same toolchain. Every
+/// shell therefore ensures the root ACE for its own SID, and only the
+/// recursive walk is cached. A root replaced at the same path gets a new
+/// stamp and is walked again.
+static FENCED_TOOLCHAINS: LazyLock<Mutex<HashMap<PathBuf, HashMap<String, RootStamp>>>> =
+    LazyLock::new(Default::default);
+
+/// The root metadata that tells a replaced toolchain root from the old one.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct RootStamp {
+    created: Option<std::time::SystemTime>,
+    modified: Option<std::time::SystemTime>,
+}
+
+fn root_stamp(path: &Path) -> Option<RootStamp> {
+    let metadata = std::fs::metadata(path).ok()?;
+    Some(RootStamp {
+        created: metadata.created().ok(),
+        modified: metadata.modified().ok(),
+    })
+}
 #[cfg(feature = "test-support")]
 thread_local! {
     static FORCE_TOKEN_FAILURE: Cell<bool> = const { Cell::new(false) };
@@ -142,7 +178,8 @@ impl Drop for WindowsSandbox {
 }
 
 impl WindowsSandbox {
-    /// Applies the write roots and hidden labels, then creates the token.
+    /// Applies the write roots, the machine's toolchain reads, and the hidden
+    /// labels, then creates the token.
     ///
     /// Write-root failures roll back every descriptor this call changed, in
     /// reverse order. Hidden-label failures are reported without disabling the
@@ -152,6 +189,36 @@ impl WindowsSandbox {
         temporary: &Path,
         extra: Vec<ExtraRoot>,
         hidden: &[PathBuf],
+    ) -> Result<Self, Win32Error> {
+        // The pure toolchain directories a developer's shells run from are
+        // inside the user profile, which the read-restricted token cannot read
+        // without an explicit capability. They are read-only and exclude every
+        // credential store; the same list bounds the file tools. A toolchain
+        // that cannot be opened is a warning, not a reason to refuse a shell.
+        let mut toolchain = super::read_isolation::machine_home()
+            .map(|home| super::read_isolation::toolchain_read_roots(&home))
+            .unwrap_or_default();
+        // The daemon's own directory holds the `neha` binary the Bot's shell
+        // runs. A per-user install lives inside the profile, which the
+        // restricted token cannot read without a capability.
+        if let Some(directory) = super::default_cli_dir()
+            && directory.is_dir()
+        {
+            toolchain.push(directory);
+        }
+        Self::new_with(root, temporary, extra, hidden, &toolchain)
+    }
+
+    /// Applies one fence with an explicit toolchain read list.
+    ///
+    /// The fence probe passes none, so probing never writes an access-control
+    /// entry into the machine user's real toolchain directories.
+    fn new_with(
+        root: &Path,
+        temporary: &Path,
+        extra: Vec<ExtraRoot>,
+        hidden: &[PathBuf],
+        toolchain: &[PathBuf],
     ) -> Result<Self, Win32Error> {
         let _guard = ACL_LOCK.lock().unwrap_or_else(|error| error.into_inner());
         let expected_root_parent = root.parent().ok_or_else(|| {
@@ -199,6 +266,19 @@ impl WindowsSandbox {
         let temporary_sid = parse_sid(&temp_write_sid(&temporary.path))?;
         let low = well_known_sid(WinLowLabelSid)?;
         let world = well_known_sid(WinWorldSid)?;
+        // The system directories are readable through BUILTIN\Users, which
+        // the token carries as a restricting SID as well: an ordinary Windows
+        // program must be able to read its own runtime and Program Files. The
+        // user profile grants it nothing, so the machine user's home stays
+        // unreadable even though the daemon user is a member.
+        let users = well_known_sid(WinBuiltinUsersSid)?;
+        // The restricting check applies to reads as well. The restricted
+        // token's own SID list must still reach the registry a normal program
+        // reads: `RESTRICTED` is the SID the default HKCU and HKLM ACLs grant
+        // for restricted tokens, and Authenticated Users is what policy keys
+        // grant. Neither is granted read on the user profile.
+        let authenticated = well_known_sid(WinAuthenticatedUserSid)?;
+        let restricted_code = well_known_sid(WinRestrictedCodeSid)?;
         let ambient = if extra.is_empty() {
             None
         } else {
@@ -222,24 +302,106 @@ impl WindowsSandbox {
                 }
             }
         }
-        let mut command_edits = Vec::new();
+        // An inheritable ACE reaches only objects created after it is
+        // written. The Bot folder and every grant can already hold files from
+        // an earlier run or from the owner, and the read-restricted token must
+        // read and change those too, so each existing entry gets the same
+        // capability grant and Low label within the scan's budget.
+        if let Err(error) = fence_existing_children(&root, &root_sid, &low, &world, &mut rollback) {
+            restore_all(&mut rollback);
+            return Err(error);
+        }
+        let mut command_edits: Vec<grants::CommandAccess> = Vec::new();
         for extra in &extras {
+            // A one-off root's existing entries are command-scoped too: their
+            // snapshots join the root's in one restore guard.
+            let start = rollback.len();
+            if let Err(error) =
+                fence_existing_children(&extra.opened, &extra.sid, &low, &world, &mut rollback)
+            {
+                restore_all(&mut rollback);
+                return Err(error);
+            }
             let applied =
                 apply_write_root_checked(&extra.opened, &extra.sid, &low, &world, ambient.as_ref());
             match applied {
-                Ok(Some(snapshot)) => {
-                    if extra.once {
-                        command_edits.push((rollback.len(), extra.sid_text.clone()));
-                    }
-                    rollback.push(snapshot);
-                }
+                Ok(Some(snapshot)) => rollback.push(snapshot),
                 Ok(None) => {}
                 Err(error) => {
                     restore_all(&mut rollback);
                     return Err(error);
                 }
             }
+            if extra.once {
+                let snapshots = rollback.split_off(start);
+                if !snapshots.is_empty() {
+                    command_edits.push(grants::CommandAccess::new(
+                        snapshots,
+                        extra.sid_text.clone(),
+                    ));
+                }
+            }
         }
+        // A read-only toolchain root is a standing, targeted capability: it
+        // is never labeled and never rolled back, because the Bot's shell must
+        // keep reading it across commands. Credentials live beside these
+        // directories, not inside them, and the list never names a mixed-use
+        // parent. The root ACE is per Workspace SID, so it is applied on every
+        // shell; the recursive walk is what the cache can skip.
+        let root_sid_text = workspace_write_sid(&root.path);
+        for path in toolchain {
+            match OpenedPath::open(path) {
+                Ok(opened) => {
+                    if let Err(error) = apply_read_root(&opened, &root_sid) {
+                        warnings.push(format!(
+                            "the toolchain directory {} could not be read for the fence: {error}",
+                            path.display()
+                        ));
+                        continue;
+                    }
+                    let stamp = root_stamp(path);
+                    let cached = stamp.is_some_and(|stamp| {
+                        FENCED_TOOLCHAINS
+                            .lock()
+                            .unwrap_or_else(|error| error.into_inner())
+                            .get(path)
+                            .and_then(|by_sid| by_sid.get(&root_sid_text))
+                            .is_some_and(|known| *known == stamp)
+                    });
+                    if cached {
+                        continue;
+                    }
+                    if let Err(error) = fence_existing_read_children(&opened, &root_sid) {
+                        // A tree too large or deep for the scan budget is a
+                        // refusal: a read root the fence cannot prove is never
+                        // exposed half-fenced.
+                        if error.to_string().contains("exceeds the workspace") {
+                            restore_all(&mut rollback);
+                            return Err(error);
+                        }
+                        warnings.push(format!(
+                            "the toolchain directory {} could not be read for the fence: {error}",
+                            path.display()
+                        ));
+                    } else if let Some(stamp) = stamp {
+                        FENCED_TOOLCHAINS
+                            .lock()
+                            .unwrap_or_else(|error| error.into_inner())
+                            .entry(path.clone())
+                            .or_default()
+                            .insert(root_sid_text.clone(), stamp);
+                    }
+                }
+                Err(error) => warnings.push(format!(
+                    "the toolchain directory {} could not be opened: {error}",
+                    path.display()
+                )),
+            }
+        }
+        // Only the Computer's own configuration roots receive a mandatory
+        // read label. User-sensitive directories are refused by the token and
+        // by the file tools instead, so the daemon never writes an ACL into
+        // `~/.ssh`, a keychain, or a browser profile.
         for path in hidden {
             if !apply_hidden_tree(path, &mut rollback, &mut warnings) {
                 read_hiding_complete = false;
@@ -255,17 +417,22 @@ impl WindowsSandbox {
                 "forced token failure for the integration suite",
             ));
         }
-        match RestrictedToken::new(&root_sid, &temporary_sid, &extras, &low, &world) {
+        match RestrictedToken::new(
+            &root_sid,
+            &temporary_sid,
+            &extras,
+            &low,
+            &world,
+            &users,
+            &authenticated,
+            &restricted_code,
+        ) {
             Ok(token) => Ok(Self {
                 token,
                 warnings,
                 root: root.path.clone(),
                 read_hiding_complete,
-                temporary_access: command_edits
-                    .into_iter()
-                    .rev()
-                    .map(|(index, sid)| grants::CommandAccess::new(rollback.remove(index), sid))
-                    .collect(),
+                temporary_access: command_edits,
             }),
             Err(error) => {
                 restore_all(&mut rollback);
@@ -304,12 +471,53 @@ impl WindowsSandbox {
                     .to_owned(),
             );
         }
-        let environment = std_command
+        // A read-restricted token cannot read the machine user's profile, so
+        // roaming and local application data are redirected into the Bot's own
+        // folder before the child starts. A program that keeps its settings
+        // there then works without reaching the user's real profile. The
+        // directory is inside the folder the fence already grants.
+        let appdata = self.root.join(".appdata");
+        // The Bot may have replaced the folder with a link since the folder was
+        // scanned. Follow nothing: a link here would put the child's
+        // application data where the fence does not grant it.
+        if let Ok(metadata) = std::fs::symlink_metadata(&appdata) {
+            use std::os::windows::fs::MetadataExt as _;
+            if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                return Err(Win32Error::new(
+                    "CreateDirectory",
+                    0,
+                    "the application-data folder is a link; remove it and run again",
+                ));
+            }
+        }
+        let roaming = appdata.join("Roaming");
+        let local = appdata.join("Local");
+        for directory in [&roaming, &local] {
+            std::fs::create_dir_all(directory).map_err(|error| {
+                Win32Error::new(
+                    "CreateDirectory",
+                    0,
+                    format!("cannot create {}: {error}", directory.display()),
+                )
+            })?;
+        }
+        let mut environment = std_command
             .get_envs()
+            .filter(|(key, _)| {
+                !key.eq_ignore_ascii_case("APPDATA") && !key.eq_ignore_ascii_case("LOCALAPPDATA")
+            })
             .filter_map(|(key, value)| {
                 value.map(|value| (key.to_os_string(), value.to_os_string()))
             })
             .collect::<Vec<_>>();
+        environment.push((
+            std::ffi::OsString::from("APPDATA"),
+            roaming.into_os_string(),
+        ));
+        environment.push((
+            std::ffi::OsString::from("LOCALAPPDATA"),
+            local.into_os_string(),
+        ));
         let cwd = std_command
             .get_current_dir()
             .map(Path::to_path_buf)
@@ -354,7 +562,9 @@ pub fn probe_sandbox(
             )),
         }
     }
-    let sandbox = WindowsSandbox::new(root, temporary, Vec::new(), hidden)?;
+    // The probe passes no toolchain roots: it may not write an access-control
+    // entry into the machine user's real home just to prove the fence.
+    let sandbox = WindowsSandbox::new_with(root, temporary, Vec::new(), hidden, &[])?;
     warnings.extend(sandbox.warnings().iter().cloned());
     let mut read_hidden = sandbox.read_hiding_complete() && markers.len() == hidden.len();
 
@@ -387,6 +597,21 @@ pub fn probe_sandbox(
     let outside = tempfile::tempdir()
         .map_err(|error| Win32Error::new("probe_sandbox", 0, error.to_string()))?;
     let outside_write_file = outside.path().join("write.txt");
+    // A file outside every capability root must be unreadable: that is the
+    // home-folder boundary the restricted token exists for. The file is made
+    // by the daemon, so only the token's own rules can refuse it.
+    let outside_read_file = outside.path().join("read.txt");
+    std::fs::write(&outside_read_file, b"neha-read-refused")
+        .map_err(|error| Win32Error::new("probe_sandbox", 0, error.to_string()))?;
+    let outside_read = sandbox.capture(&read_probe_script(&outside_read_file))?;
+    if outside_read.status.success() || outside_read.stdout == b"neha-read-refused" {
+        return Err(Win32Error::new(
+            "probe_sandbox",
+            0,
+            "the restricted token read outside its granted folders",
+        ));
+    }
+
     let outside_write = sandbox.capture(&write_probe_script(&outside_write_file))?;
     if outside_write.status.success() || outside_write_file.is_file() {
         return Err(Win32Error::new(
@@ -541,6 +766,151 @@ fn read_probe_script(path: &Path) -> String {
 
 /// Refuses workspace objects whose inherited write grant could reach outside
 /// the Bot folder or whose type the managed file tools do not accept.
+/// Applies the fence to every entry a write root already holds.
+///
+/// The root's inheritable ACE covers children created after it; these existed
+/// before it and need the explicit grant and Low label. The walk shares the
+/// write-root scan's entry and depth limits and fails closed when a tree
+/// exceeds them.
+fn fence_existing_children(
+    root: &OpenedPath,
+    sid: &OwnedSid,
+    low: &SidBuffer,
+    world: &SidBuffer,
+    rollback: &mut Vec<SecuritySnapshot>,
+) -> Result<(), Win32Error> {
+    let mut budget = super::fs::MAX_SCAN_ENTRIES;
+    fence_directory(&root.path, 0, &mut budget, sid, low, world, rollback)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn fence_directory(
+    path: &Path,
+    depth: usize,
+    budget: &mut usize,
+    sid: &OwnedSid,
+    low: &SidBuffer,
+    world: &SidBuffer,
+    rollback: &mut Vec<SecuritySnapshot>,
+) -> Result<(), Win32Error> {
+    if depth > super::fs::MAX_SCAN_DEPTH {
+        return Err(Win32Error::new(
+            "fence_write_root",
+            0,
+            format!("{} exceeds the workspace depth limit", path.display()),
+        ));
+    }
+    let entries = std::fs::read_dir(path)
+        .map_err(|error| Win32Error::new("read_dir", 0, error.to_string()))?;
+    for entry in entries {
+        if *budget == 0 {
+            return Err(Win32Error::new(
+                "fence_write_root",
+                0,
+                format!("{} exceeds the workspace entry limit", path.display()),
+            ));
+        }
+        *budget -= 1;
+        let entry = entry.map_err(|error| Win32Error::new("read_dir", 0, error.to_string()))?;
+        let opened = OpenedPath::open(&entry.path())?;
+        let directory = opened
+            .file
+            .metadata()
+            .map_err(|error| Win32Error::new("GetFileInformationByHandle", 0, error.to_string()))?
+            .is_dir();
+        let applied = if directory {
+            apply_write_root(&opened, sid, low, world)?
+        } else {
+            apply_write_file(&opened, sid, low, world)?
+        };
+        if let Some(snapshot) = applied {
+            rollback.push(snapshot);
+        }
+        if directory {
+            fence_directory(&opened.path, depth + 1, budget, sid, low, world, rollback)?;
+        }
+    }
+    Ok(())
+}
+
+/// Applies the read capability to every entry a read-only root already held.
+///
+/// The root's inheritable ACE covers future children; these existed before
+/// it. The walk shares the write-root scan's entry and depth limits and fails
+/// closed when a tree exceeds them. An entry that cannot be opened is a
+/// warning: it stays unreadable, which is the safe direction.
+fn fence_existing_read_children(opened: &OpenedPath, sid: &OwnedSid) -> Result<(), Win32Error> {
+    let mut budget = super::fs::MAX_SCAN_ENTRIES;
+    fence_read_directory(&opened.path, 0, &mut budget, sid)
+}
+
+fn fence_read_directory(
+    path: &Path,
+    depth: usize,
+    budget: &mut usize,
+    sid: &OwnedSid,
+) -> Result<(), Win32Error> {
+    if depth > super::fs::MAX_SCAN_DEPTH {
+        return Err(Win32Error::new(
+            "fence_read_root",
+            0,
+            format!("{} exceeds the workspace depth limit", path.display()),
+        ));
+    }
+    let entries = match std::fs::read_dir(path) {
+        Ok(entries) => entries,
+        Err(error) => {
+            tracing::warn!(target: "neha::computer", event = "computer.fence.read_root", %error,
+                path = %path.display(), "cannot list a read-only root while fencing it");
+            return Ok(());
+        }
+    };
+    for entry in entries {
+        if *budget == 0 {
+            return Err(Win32Error::new(
+                "fence_read_root",
+                0,
+                format!("{} exceeds the workspace entry limit", path.display()),
+            ));
+        }
+        *budget -= 1;
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) => {
+                tracing::warn!(target: "neha::computer", event = "computer.fence.read_root", %error,
+                    path = %path.display(), "cannot list a read-only root while fencing it");
+                continue;
+            }
+        };
+        let opened = match OpenedPath::open(&entry.path()) {
+            Ok(opened) => opened,
+            Err(error) => {
+                tracing::warn!(target: "neha::computer", event = "computer.fence.read_root", %error,
+                    path = %entry.path().display(), "cannot open an entry of a read-only root");
+                continue;
+            }
+        };
+        let directory = opened
+            .file
+            .metadata()
+            .map(|metadata| metadata.is_dir())
+            .unwrap_or(false);
+        if let Err(error) = if directory {
+            apply_read_root(&opened, sid)
+        } else {
+            apply_read_file(&opened, sid)
+        } {
+            tracing::warn!(target: "neha::computer", event = "computer.fence.read_root", %error,
+                path = %opened.path.display(), "cannot fence an entry of a read-only root");
+            continue;
+        }
+        if directory {
+            fence_read_directory(&opened.path, depth + 1, budget, sid)?;
+        }
+    }
+    Ok(())
+}
+
 fn scan_write_root(root: &OpenedPath) -> Result<(), Win32Error> {
     let mut budget = super::fs::MAX_SCAN_ENTRIES;
     scan_write_directory(&root.path, 0, &mut budget)
@@ -602,6 +972,7 @@ fn scan_write_directory(path: &Path, depth: usize, budget: &mut usize) -> Result
 }
 
 /// One captured probe process.
+#[derive(Debug)]
 pub struct Capture {
     pub status: ExitStatus,
     pub stdout: Vec<u8>,
@@ -611,12 +982,25 @@ pub struct Capture {
 struct RestrictedToken(usize);
 
 impl RestrictedToken {
+    /// Builds the token that fences reads and writes.
+    ///
+    /// The token has a restricting SID list and no `WRITE_RESTRICTED` flag: an
+    /// ordinary restricted token performs both the normal access check and a
+    /// restricting check for every access, reads included, so the machine
+    /// user's home is unreadable even though the daemon user owns it. The
+    /// restricting SIDs are the logon SID, `Everyone`, `BUILTIN\Users` (which
+    /// is what system directories grant), and one capability SID per folder the
+    /// Bot may reach.
+    #[allow(clippy::too_many_arguments)]
     fn new(
         root_sid: &OwnedSid,
         temporary_sid: &OwnedSid,
         extras: &[grants::SelectedRoot],
         low: &SidBuffer,
         world: &SidBuffer,
+        users: &SidBuffer,
+        authenticated: &SidBuffer,
+        restricted_code: &SidBuffer,
     ) -> Result<Self, Win32Error> {
         let mut current = std::ptr::null_mut();
         // SAFETY: `GetCurrentProcess` is a pseudo-handle and `current` is a
@@ -644,6 +1028,18 @@ impl RestrictedToken {
                     Attributes: 0,
                 },
                 SID_AND_ATTRIBUTES {
+                    Sid: users.as_ptr(),
+                    Attributes: 0,
+                },
+                SID_AND_ATTRIBUTES {
+                    Sid: authenticated.as_ptr(),
+                    Attributes: 0,
+                },
+                SID_AND_ATTRIBUTES {
+                    Sid: restricted_code.as_ptr(),
+                    Attributes: 0,
+                },
+                SID_AND_ATTRIBUTES {
                     Sid: root_sid.as_ptr(),
                     Attributes: 0,
                 },
@@ -662,7 +1058,7 @@ impl RestrictedToken {
             if unsafe {
                 CreateRestrictedToken(
                     current,
-                    DISABLE_MAX_PRIVILEGE | WRITE_RESTRICTED,
+                    DISABLE_MAX_PRIVILEGE,
                     0,
                     std::ptr::null(),
                     0,
@@ -1038,6 +1434,9 @@ struct SecuritySnapshot {
     dacl: *mut ACL,
     sacl: *mut ACL,
     descriptor: HLOCAL,
+    /// Whether the object is a directory; its fence ACE carries inheritance
+    /// bits and the file variant does not.
+    directory: bool,
 }
 
 // SAFETY: the snapshot exclusively owns the LocalAlloc descriptor and file.
@@ -1136,13 +1535,91 @@ fn read_security_at(file: &std::fs::File, path: &Path) -> Result<SecuritySnapsho
             return Err(Win32Error::new("DuplicateHandle", 0, error.to_string()));
         }
     };
+    let directory = file
+        .metadata()
+        .map(|metadata| metadata.is_dir())
+        .unwrap_or(false);
     Ok(SecuritySnapshot {
         path: path.to_owned(),
         file,
         dacl,
         sacl,
         descriptor: descriptor.cast(),
+        directory,
     })
+}
+
+/// Grants one standing read-only capability on a toolchain directory.
+///
+/// The directory keeps every other descriptor it had: this adds one
+/// inheritable read ACE for the Workspace's capability SID and changes no
+/// label. It is idempotent, so every shell start is cheap after the first.
+fn apply_read_root(opened: &OpenedPath, sid: &OwnedSid) -> Result<(), Win32Error> {
+    apply_read_object(opened, sid, SUB_CONTAINERS_AND_OBJECTS_INHERIT)
+}
+
+/// Applies the read capability to one file a read-only root already held.
+fn apply_read_file(opened: &OpenedPath, sid: &OwnedSid) -> Result<(), Win32Error> {
+    apply_read_object(opened, sid, 0)
+}
+
+fn apply_read_object(opened: &OpenedPath, sid: &OwnedSid, inherit: u32) -> Result<(), Win32Error> {
+    let snapshot = read_security(opened)?;
+    let already = has_exact_entry(
+        snapshot.dacl,
+        ACCESS_ALLOWED_ACE_TYPE,
+        inherit,
+        READ_GRANT,
+        sid.as_ptr(),
+    ) || has_exact_entry(
+        snapshot.dacl,
+        ACCESS_ALLOWED_ACE_TYPE,
+        inherit,
+        READ_WRITE_GRANT,
+        sid.as_ptr(),
+    );
+    if already {
+        return Ok(());
+    }
+    let entry = explicit_access(sid.as_ptr(), GRANT_ACCESS, READ_GRANT, inherit);
+    let mut merged = std::ptr::null_mut();
+    // SAFETY: the entry and old ACL are live for the call; the returned ACL is
+    // a separate LocalAlloc allocation freed below.
+    let result = unsafe { SetEntriesInAclW(1, &entry, snapshot.dacl, &mut merged) };
+    if result != ERROR_SUCCESS || merged.is_null() {
+        if !merged.is_null() {
+            // SAFETY: a non-null merged ACL is owned by this call.
+            unsafe { LocalFree(merged.cast()) };
+        }
+        return Err(Win32Error::new(
+            "SetEntriesInAclW",
+            result,
+            opened.path.display().to_string(),
+        ));
+    }
+    // SAFETY: the verified handle and the merged ACL stay live until Windows
+    // copies them. Only the DACL changes; the label and owner are untouched.
+    let applied = unsafe {
+        SetSecurityInfo(
+            opened.handle(),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            merged,
+            std::ptr::null_mut(),
+        )
+    };
+    // SAFETY: `merged` is the LocalAlloc ACL returned by SetEntriesInAclW.
+    unsafe { LocalFree(merged.cast()) };
+    if applied != ERROR_SUCCESS {
+        return Err(Win32Error::new(
+            "SetSecurityInfo",
+            applied,
+            opened.path.display().to_string(),
+        ));
+    }
+    Ok(())
 }
 
 fn apply_write_root(
@@ -1161,31 +1638,65 @@ fn apply_write_root_checked(
     world: &SidBuffer,
     ambient: Option<&grants::Ambient>,
 ) -> Result<Option<SecuritySnapshot>, Win32Error> {
+    apply_object(
+        opened,
+        sid,
+        low,
+        world,
+        ambient,
+        SUB_CONTAINERS_AND_OBJECTS_INHERIT,
+    )
+}
+
+/// Applies the fence to one file a write root already held.
+///
+/// A file is not a container: its ACE and label carry no inheritance bits and
+/// it has no children whose deletion a deny ACE would guard.
+fn apply_write_file(
+    opened: &OpenedPath,
+    sid: &OwnedSid,
+    low: &SidBuffer,
+    world: &SidBuffer,
+) -> Result<Option<SecuritySnapshot>, Win32Error> {
+    apply_object(opened, sid, low, world, None, 0)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_object(
+    opened: &OpenedPath,
+    sid: &OwnedSid,
+    low: &SidBuffer,
+    world: &SidBuffer,
+    ambient: Option<&grants::Ambient>,
+    inherit: u32,
+) -> Result<Option<SecuritySnapshot>, Win32Error> {
     let path = &opened.path;
     let snapshot = read_security(opened)?;
     if let Some(ambient) = ambient {
         ambient.check(&snapshot)?;
     }
+    let container = inherit != 0;
     let has_allow = has_exact_entry(
         snapshot.dacl,
         ACCESS_ALLOWED_ACE_TYPE,
-        SUB_CONTAINERS_AND_OBJECTS_INHERIT,
-        WRITE_GRANT,
+        inherit,
+        READ_WRITE_GRANT,
         sid.as_ptr(),
     );
-    let has_deny = has_exact_entry(
-        snapshot.dacl,
-        ACCESS_DENIED_ACE_TYPE,
-        CONTAINER_INHERIT_ACE,
-        FILE_DELETE_CHILD,
-        world.as_ptr(),
-    );
+    let has_deny = container
+        && has_exact_entry(
+            snapshot.dacl,
+            ACCESS_DENIED_ACE_TYPE,
+            CONTAINER_INHERIT_ACE,
+            FILE_DELETE_CHILD,
+            world.as_ptr(),
+        );
     if has_allow
-        && has_deny
+        && (!container || has_deny)
         && has_exact_entry(
             snapshot.sacl,
             SYSTEM_MANDATORY_LABEL_ACE_TYPE,
-            SUB_CONTAINERS_AND_OBJECTS_INHERIT,
+            inherit,
             SYSTEM_MANDATORY_LABEL_NO_WRITE_UP,
             low.as_ptr(),
         )
@@ -1193,7 +1704,7 @@ fn apply_write_root_checked(
         return Ok(None);
     }
     let mut entries = Vec::new();
-    if !has_deny {
+    if !has_deny && container {
         entries.push(explicit_access(
             world.as_ptr(),
             DENY_ACCESS,
@@ -1202,11 +1713,13 @@ fn apply_write_root_checked(
         ));
     }
     if !has_allow {
+        // A fence written by an earlier release granted writes only. Its ACE
+        // stays and this one adds the read half; an update needs no cleanup.
         entries.push(explicit_access(
             sid.as_ptr(),
             GRANT_ACCESS,
-            WRITE_GRANT,
-            SUB_CONTAINERS_AND_OBJECTS_INHERIT,
+            READ_WRITE_GRANT,
+            inherit,
         ));
     }
     let mut merged = std::ptr::null_mut();
@@ -1231,11 +1744,7 @@ fn apply_write_root_checked(
             path.display().to_string(),
         ));
     }
-    let label = match build_label_acl(
-        low,
-        SYSTEM_MANDATORY_LABEL_NO_WRITE_UP,
-        SUB_CONTAINERS_AND_OBJECTS_INHERIT,
-    ) {
+    let label = match build_label_acl(low, SYSTEM_MANDATORY_LABEL_NO_WRITE_UP, inherit) {
         Ok(label) => label,
         Err(error) => {
             // SAFETY: `merged` is the LocalAlloc ACL returned above and no
@@ -2214,4 +2723,36 @@ fn encode_environment(environment: &[(std::ffi::OsString, std::ffi::OsString)]) 
     }
     block.push(0);
     block
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_preexisting_toolchain_file_is_readable() {
+        let base = tempfile::tempdir().unwrap();
+        let root = base.path().join("bot");
+        let temporary = base.path().join("tmp");
+        let toolchain = base.path().join("toolchain");
+        std::fs::create_dir_all(toolchain.join("bin")).unwrap();
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&temporary).unwrap();
+        let file = toolchain.join("bin/tool.txt");
+        std::fs::write(&file, "toolchain").unwrap();
+
+        // The toolchain root and its `bin` directory already existed before
+        // the fence; the read-restricted token must still read the file.
+        let sandbox = WindowsSandbox::new_with(
+            &root,
+            &temporary,
+            Vec::new(),
+            &[],
+            std::slice::from_ref(&toolchain),
+        )
+        .unwrap();
+        let capture = sandbox.capture(&read_probe_script(&file)).unwrap();
+        assert!(capture.status.success(), "{capture:?}");
+        assert_eq!(capture.stdout, b"toolchain");
+    }
 }

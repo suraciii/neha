@@ -40,6 +40,7 @@ fn a_run_without_a_pinned_access_resumes_granted() {
     assert_eq!(
         pinned_access(&run_view(None)),
         AccessView {
+            read_grants: Vec::new(),
             full_access: false,
             grants: Vec::new(),
             cwd_writable: false,
@@ -47,11 +48,13 @@ fn a_run_without_a_pinned_access_resumes_granted() {
     );
     assert_eq!(
         pinned_access(&run_view(Some(AccessView {
+            read_grants: Vec::new(),
             full_access: true,
             grants: vec!["/data/shared".to_owned()],
             cwd_writable: true,
         }))),
         AccessView {
+            read_grants: Vec::new(),
             full_access: true,
             grants: vec!["/data/shared".to_owned()],
             cwd_writable: true,
@@ -84,6 +87,7 @@ fn a_restored_run_needs_its_directory_marked_writable() {
     assert_eq!(
         resumed_access(&fresh, &bot).unwrap(),
         AccessView {
+            read_grants: Vec::new(),
             full_access: false,
             grants: Vec::new(),
             cwd_writable: true,
@@ -93,6 +97,7 @@ fn a_restored_run_needs_its_directory_marked_writable() {
     // A started run keeps the access it pinned, and a started run with no
     // pinned access but no directory continues conservatively.
     let mut pinned = run_view(Some(AccessView {
+        read_grants: Vec::new(),
         full_access: false,
         grants: vec!["/data/shared".to_owned()],
         cwd_writable: true,
@@ -101,6 +106,7 @@ fn a_restored_run_needs_its_directory_marked_writable() {
     assert_eq!(
         resumed_access(&pinned, &bot).unwrap(),
         AccessView {
+            read_grants: Vec::new(),
             full_access: false,
             grants: vec!["/data/shared".to_owned()],
             cwd_writable: true,
@@ -109,6 +115,7 @@ fn a_restored_run_needs_its_directory_marked_writable() {
     assert_eq!(
         resumed_access(&run_view(None), &bot).unwrap(),
         AccessView {
+            read_grants: Vec::new(),
             full_access: false,
             grants: Vec::new(),
             cwd_writable: false,
@@ -259,6 +266,7 @@ fn windows_action_scopes_resolve_and_match_on_the_target_machine() {
     assert!(!persistable_grant_for(r"C:\", windows));
 
     let access = AccessView {
+        read_grants: Vec::new(),
         full_access: false,
         grants: vec![r"C:\Work".to_owned()],
         cwd_writable: true,
@@ -2040,6 +2048,7 @@ async fn local_app_actions_require_the_computer_owner_at_approval_and_dispatch()
         tx,
         AccessCapabilities::UNSUPPORTED,
         None,
+        None,
         ScreenDeclaration {
             available: Some(false),
             local_viewing: false,
@@ -3454,8 +3463,10 @@ fn a_runs_directory_is_a_write_root_for_that_run_alone() {
         run_access(&access(false, &["/data/shared"]), Some("/data/work")),
         neha_computer::channel::AccessFrame {
             current_grants: None,
+            current_read_grants: None,
             full_access: false,
             write_roots: vec!["/data/shared".to_owned(), "/data/work".to_owned()],
+            read_roots: Vec::new(),
         }
     );
     // A run without a named directory carries only the grants.
@@ -3463,8 +3474,24 @@ fn a_runs_directory_is_a_write_root_for_that_run_alone() {
         run_access(&access(false, &["/data/shared"]), None),
         neha_computer::channel::AccessFrame {
             current_grants: None,
+            current_read_grants: None,
             full_access: false,
             write_roots: vec!["/data/shared".to_owned()],
+            read_roots: Vec::new(),
+        }
+    );
+    // A read-only grant travels beside the write roots, never among them, so
+    // the Computer can read the folder without accepting a write there.
+    let mut read_only = access(false, &["/data/shared"]);
+    read_only.read_grants = vec!["/data/library".to_owned()];
+    assert_eq!(
+        run_access(&read_only, None),
+        neha_computer::channel::AccessFrame {
+            current_grants: None,
+            current_read_grants: None,
+            full_access: false,
+            write_roots: vec!["/data/shared".to_owned()],
+            read_roots: vec!["/data/library".to_owned()],
         }
     );
     // Full access adds no directory; the Computer ignores the roots a
@@ -3473,8 +3500,10 @@ fn a_runs_directory_is_a_write_root_for_that_run_alone() {
         run_access(&access(true, &["/data/shared"]), Some("/data/work")),
         neha_computer::channel::AccessFrame {
             current_grants: None,
+            current_read_grants: None,
             full_access: true,
             write_roots: vec!["/data/shared".to_owned()],
+            read_roots: Vec::new(),
         }
     );
 }
@@ -3725,6 +3754,7 @@ async fn a_finished_actions_picture_is_stored_and_named_by_its_digest() {
         chat,
         cwd: None,
         access: AccessView {
+            read_grants: Vec::new(),
             full_access: false,
             grants: Vec::new(),
             cwd_writable: false,

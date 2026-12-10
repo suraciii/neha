@@ -654,6 +654,7 @@ async fn group_fixture_with_presence(
                 supports_local_control: false,
                 supports_app_control: false,
                 permissions: vec![],
+                read_isolation: None,
                 supports_grants: Some(true),
                 supports_full_access: Some(true),
                 supports_cwd: Some(true),

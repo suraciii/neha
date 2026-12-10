@@ -5,18 +5,20 @@
 //! writes, while a Unix managed shell is not isolated. A hosted runtime
 //! keeps the same file rules but runs its shell in a minimal bubblewrap rootfs,
 //! so a Space can give a Bot an isolated Computer on its own machine. In real
-//! mode it is one Bot's view of a real machine: reads reach what the machine
-//! user can read, writes reach the Bot's folder, the owner's grants, and the
-//! run's own directory, and the shell runs under bubblewrap, macOS Seatbelt,
-//! or the Windows restricted-token fence. Hidden roots are the exception to both reads and
-//! writes: the Computer's own directory, which
-//! holds its channel credential, is passed that way so a Bot never reaches it.
+//! mode it is one Bot's view of a real machine: with granted folders it reads
+//! its Workspace, its granted folders, a selected toolchain, and the system's
+//! runtime environment, and it writes its folder, its read-write grants, and
+//! the run's own directory. The machine user's home is not readable by
+//! default, and the Computer's own configuration plus a fixed set of
+//! user-sensitive paths stay refused even inside a grant. The shell runs under
+//! bubblewrap, macOS Seatbelt, or the Windows read-and-write restricted-token
+//! fence.
 //!
 //! The owner can instead give a Bot full access, the `danger-full-access`
 //! model: the shell runs directly as the machine user with no sandbox at all,
 //! and the file tools read and write with the machine user's own rights. The
-//! hidden roots and the write fence do not apply then; only the approvals a
-//! Space asks for still stand.
+//! hidden and protected roots and the write fence do not apply then; only the
+//! approvals a Space asks for still stand.
 
 use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
@@ -33,6 +35,7 @@ use crate::picture::Picture;
 pub(crate) mod darwin_process;
 mod fs;
 mod process;
+mod read_isolation;
 #[cfg(target_os = "macos")]
 mod seatbelt;
 mod shell;
@@ -40,6 +43,8 @@ mod shell;
 mod windows_fs;
 #[cfg(windows)]
 mod windows_sandbox;
+
+pub use read_isolation::{ReadIsolation, machine_home, protected_paths, toolchain_read_roots};
 
 #[cfg(windows)]
 use process::ActiveShell;
@@ -54,6 +59,12 @@ pub use shell::{MAX_COMMAND_BYTES, probe_hosted};
 #[cfg(windows)]
 pub(crate) fn reconcile_grants(bot_folder: &Path, current: &[String]) {
     windows_sandbox::reconcile_grants(bot_folder, current);
+}
+
+/// Drops the read capability of folders a Windows Bot no longer has.
+#[cfg(windows)]
+pub(crate) fn reconcile_read_grants(bot_folder: &Path, current: &[String]) {
+    windows_sandbox::reconcile_read_grants(bot_folder, current);
 }
 use shell::{find_bwrap, validate_hosted_mounts};
 
@@ -102,11 +113,22 @@ pub struct LocalRuntime {
     /// so an opened file's real path can be compared against them. They only
     /// take part in the granted mode's sandbox mounts; a full-access runtime
     /// ignores them, because the owner gave the Bot the machine user's rights.
-    hidden: Vec<PathBuf>,
+    system_hidden: Vec<PathBuf>,
     /// Paths the file tools must refuse even when they do not exist yet: a
     /// credential or ticket file the daemon created after the runtime started.
     /// An entry matches itself and anything below it.
     denied: Vec<PathBuf>,
+    /// The read reach a granted Bot has on this machine: the system's runtime
+    /// environment, a selected toolchain, and the user-sensitive paths it never
+    /// reads. A managed runtime, a Hosted worker, and a full-access runtime
+    /// ignore it.
+    isolation: ReadIsolation,
+    /// Read-only folders the owner granted for this request, opened as
+    /// directory descriptors so a later rename cannot point a read elsewhere.
+    read_roots: Vec<(PathBuf, std::fs::File)>,
+    /// The read roots a standing grant keeps for the shell's mounts; a
+    /// one-off read root serves the file tools alone.
+    standing_read_roots: Vec<PathBuf>,
     timeout: Duration,
     /// The process group id of the shell that is running, or 0.
     ///
@@ -276,8 +298,11 @@ impl LocalRuntime {
             mode: Mode::Managed,
             hosted: None,
             container: false,
-            hidden: Vec::new(),
+            system_hidden: Vec::new(),
             denied: Vec::new(),
+            isolation: ReadIsolation::none(),
+            read_roots: Vec::new(),
+            standing_read_roots: Vec::new(),
             timeout: DEFAULT_TIMEOUT,
             in_flight: AtomicU32::new(0),
             #[cfg(windows)]
@@ -380,8 +405,11 @@ impl LocalRuntime {
             },
             hosted: None,
             container: false,
-            hidden: Vec::new(),
+            system_hidden: Vec::new(),
             denied: Vec::new(),
+            isolation: ReadIsolation::none(),
+            read_roots: Vec::new(),
+            standing_read_roots: Vec::new(),
             timeout: DEFAULT_TIMEOUT,
             in_flight: AtomicU32::new(0),
             #[cfg(windows)]
@@ -418,8 +446,11 @@ impl LocalRuntime {
             },
             hosted: None,
             container: false,
-            hidden: Vec::new(),
+            system_hidden: Vec::new(),
             denied: Vec::new(),
+            isolation: ReadIsolation::none(),
+            read_roots: Vec::new(),
+            standing_read_roots: Vec::new(),
             timeout: DEFAULT_TIMEOUT,
             in_flight: AtomicU32::new(0),
             #[cfg(windows)]
@@ -470,15 +501,19 @@ impl LocalRuntime {
     /// A daemon calls this before it serves, so a machine that cannot start its
     /// platform's fence never accepts a Computer.
     pub fn probe_sandbox() -> Result<(), RuntimeError> {
-        #[cfg(any(target_os = "macos", windows))]
-        {
-            Self::probe_sandbox_with_hidden(&[])
-        }
-        #[cfg(not(any(target_os = "macos", windows)))]
-        {
-            let bwrap = find_bwrap().ok_or_else(no_sandbox)?;
-            probe_bwrap(&bwrap, Path::new("/"), &[]).map_err(RuntimeError::NoSandbox)
-        }
+        Self::probe_sandbox_with_hidden(&[])
+    }
+
+    /// Proves the Linux bubblewrap fence can mount the minimal rootfs.
+    ///
+    /// The probe uses a temporary folder as the Bot's folder, so it never
+    /// mounts the host's root writable, and the configuration roots take part
+    /// in the resolver check exactly as they will for a real shell.
+    #[cfg(not(any(target_os = "macos", windows)))]
+    pub fn probe_sandbox_with_hidden(system_hidden: &[PathBuf]) -> Result<(), RuntimeError> {
+        let bwrap = find_bwrap().ok_or_else(no_sandbox)?;
+        let folder = tempfile::tempdir().map_err(RuntimeError::Io)?;
+        probe_bwrap(&bwrap, folder.path(), system_hidden).map_err(RuntimeError::NoSandbox)
     }
 
     /// Checks the Seatbelt policy and the actual configuration roots before serving.
@@ -494,6 +529,60 @@ impl LocalRuntime {
     pub fn probe_sandbox_with_hidden(hidden: &[PathBuf]) -> Result<(), RuntimeError> {
         let report = Self::windows_probe_report(hidden)?;
         Self::log_windows_probe(report);
+        Self::windows_grant_containment()?;
+        Ok(())
+    }
+
+    /// Proves a grant that contains a protected store is refused before a
+    /// fence is built.
+    ///
+    /// The read-restricted token inherits a granted folder's read ACE into
+    /// every child, so a grant of a parent that holds `.ssh`, a cloud
+    /// credential, or a browser profile would re-open the store the token
+    /// exists to close. A clean sibling folder must still be accepted, so the
+    /// refusal is about the protected store and not about all grants.
+    #[cfg(windows)]
+    fn windows_grant_containment() -> Result<(), RuntimeError> {
+        let directory = tempfile::tempdir().map_err(RuntimeError::Io)?;
+        let home = directory.path().join("home");
+        std::fs::create_dir_all(home.join(".ssh")).map_err(RuntimeError::Io)?;
+        std::fs::write(home.join(".ssh/id_ed25519"), b"probe").map_err(RuntimeError::Io)?;
+        std::fs::create_dir_all(home.join("project")).map_err(RuntimeError::Io)?;
+        std::fs::write(home.join("project/notes.txt"), b"readable").map_err(RuntimeError::Io)?;
+        // The probe's temporary layout needs no configuration roots: the rule
+        // under test is the protected store, which the isolation names.
+        let runtime = Self::machine_with_hidden(&home.join("project"), Vec::new())?
+            .with_read_isolation(ReadIsolation::for_home(&home));
+        let home_text = home.to_string_lossy().into_owned();
+        let refused = runtime
+            .with_request_access(
+                false,
+                std::slice::from_ref(&home_text),
+                &[],
+                None,
+                std::slice::from_ref(&home_text),
+                &[],
+            )
+            .err()
+            .is_some_and(|error| error.to_string().contains("user-sensitive"));
+        if !refused {
+            return Err(RuntimeError::NoSandbox(
+                "the Windows fence accepted a grant over a protected store".to_owned(),
+            ));
+        }
+        let project = home.join("project").to_string_lossy().into_owned();
+        runtime
+            .with_request_access(
+                false,
+                std::slice::from_ref(&project),
+                &[],
+                None,
+                std::slice::from_ref(&project),
+                &[],
+            )
+            .map_err(|error| {
+                RuntimeError::NoSandbox(format!("the Windows fence refused a clean grant: {error}"))
+            })?;
         Ok(())
     }
 
@@ -634,8 +723,11 @@ impl LocalRuntime {
             mode: Mode::Machine { bwrap, folder },
             hosted: None,
             container: false,
-            hidden,
+            system_hidden: hidden,
             denied: Vec::new(),
+            isolation: ReadIsolation::none(),
+            read_roots: Vec::new(),
+            standing_read_roots: Vec::new(),
             timeout: DEFAULT_TIMEOUT,
             in_flight: AtomicU32::new(0),
             #[cfg(windows)]
@@ -707,8 +799,11 @@ impl LocalRuntime {
             },
             hosted: None,
             container: false,
-            hidden,
+            system_hidden: hidden,
             denied: Vec::new(),
+            isolation: ReadIsolation::none(),
+            read_roots: Vec::new(),
+            standing_read_roots: Vec::new(),
             timeout: DEFAULT_TIMEOUT,
             in_flight: AtomicU32::new(0),
             #[cfg(windows)]
@@ -765,6 +860,23 @@ impl LocalRuntime {
         self
     }
 
+    /// Marks which places a granted Bot may read, and which it never may.
+    ///
+    /// The daemon sets this once per machine from [`ReadIsolation::detect`]; a
+    /// runtime that never receives one keeps the older machine-wide read reach
+    /// its unit tests exercise. A full-access runtime ignores it.
+    #[must_use]
+    pub fn with_read_isolation(mut self, isolation: ReadIsolation) -> Self {
+        self.isolation = isolation;
+        self
+    }
+
+    /// The read rules this runtime applies.
+    #[must_use]
+    pub fn read_isolation(&self) -> &ReadIsolation {
+        &self.isolation
+    }
+
     /// Sets the environment every shell command sees.
     #[must_use]
     pub fn with_env(mut self, env: Vec<(String, String)>) -> Self {
@@ -811,18 +923,27 @@ impl LocalRuntime {
         grants: &[String],
         cwd: Option<&str>,
     ) -> Result<Self, RuntimeError> {
-        self.with_request_access(full_access, grants, cwd, grants)
+        self.with_request_access(full_access, grants, &[], cwd, grants, &[])
     }
 
     pub(crate) fn with_request_access(
         &self,
         full_access: bool,
         roots: &[String],
+        read_roots: &[String],
         cwd: Option<&str>,
         current_grants: &[String],
+        current_read_grants: &[String],
     ) -> Result<Self, RuntimeError> {
         let mut runtime = self.reopened()?;
-        runtime.apply_machine_access(full_access, roots, cwd, current_grants)?;
+        runtime.apply_machine_access(
+            full_access,
+            roots,
+            read_roots,
+            cwd,
+            current_grants,
+            current_read_grants,
+        )?;
         Ok(runtime)
     }
 
@@ -843,8 +964,11 @@ impl LocalRuntime {
             mode,
             hosted: self.hosted.clone(),
             container: self.container,
-            hidden: self.hidden.clone(),
+            system_hidden: self.system_hidden.clone(),
             denied: self.denied.clone(),
+            isolation: self.isolation.clone(),
+            read_roots: Vec::new(),
+            standing_read_roots: Vec::new(),
             timeout: self.timeout,
             in_flight: AtomicU32::new(0),
             #[cfg(windows)]
@@ -862,12 +986,15 @@ impl LocalRuntime {
     }
 
     /// Opens one request's grants and run directory on a copied runtime.
+    #[allow(clippy::too_many_arguments)]
     fn apply_machine_access(
         &mut self,
         full_access: bool,
         grants: &[String],
+        read_grants: &[String],
         cwd: Option<&str>,
         _current_grants: &[String],
+        _current_read_grants: &[String],
     ) -> Result<(), RuntimeError> {
         let cwd = match cwd {
             Some(directory) => Some(self.open_run_directory(directory, full_access)?),
@@ -876,6 +1003,7 @@ impl LocalRuntime {
         if full_access {
             self.full_access = true;
             self.write_roots.clear();
+            self.read_roots.clear();
             self.cwd = cwd.map(|(path, _file)| path);
             return Ok(());
         }
@@ -908,26 +1036,39 @@ impl LocalRuntime {
             let Ok((root, file)) = open_write_root(grant) else {
                 continue;
             };
-            if self.is_hidden(&root) || self.is_denied(&root) {
+            if self.is_hidden(&root) || self.is_denied(&root) || self.isolation.refuses(&root) {
                 return Err(RuntimeError::Access(format!(
-                    "the granted folder is hidden from this Computer: {}",
+                    "the granted folder is hidden or protected on this Computer: {}",
                     root.display()
                 )));
             }
-            // A grant that contains a hidden root would re-expose it after the
-            // hidden tmpfs is mounted.
-            if self.hidden.iter().any(|hidden| path_within(hidden, &root)) {
+            let standing = _current_grants
+                .iter()
+                .any(|current| current.eq_ignore_ascii_case(grant));
+            // A standing grant that contains a hidden root would re-expose it
+            // after the hidden tmpfs is mounted. A one-off root is not a shell
+            // mount and each hidden or protected child stays refused by the
+            // file tools, so it may name a folder that holds one.
+            if standing
+                && self
+                    .system_hidden
+                    .iter()
+                    .any(|hidden| path_within(hidden, &root))
+            {
                 return Err(RuntimeError::Access(format!(
                     "the granted folder contains a hidden path: {}",
                     root.display()
                 )));
             }
+            if standing && let Some(protected) = self.protected_below(&root) {
+                return Err(RuntimeError::Access(format!(
+                    "the granted folder contains a user-sensitive path ({}): {}",
+                    protected.display(),
+                    root.display()
+                )));
+            }
             #[cfg(windows)]
-            if _current_grants
-                .iter()
-                .any(|current| current.eq_ignore_ascii_case(grant))
-                || canonical_grants.contains(&root)
-            {
+            if standing || canonical_grants.contains(&root) {
                 self.standing_roots.push(root.clone());
             }
             roots.push((root, file));
@@ -943,6 +1084,76 @@ impl LocalRuntime {
         // of them it can mount after its own scan.
         roots.retain(|(root, _)| !path_within(root, &self.root));
         self.write_roots = roots;
+
+        // Read-only grants are opened the same way. They are never write roots;
+        // the file tools accept a read through them and the shell mounts them
+        // read-only. A grant that is, or became, a link is skipped like a write
+        // grant, and one that names a hidden or protected directory is refused:
+        // an owner's grant never reaches the Computer's own credential or a
+        // sensitive store.
+        let mut read_roots = Vec::new();
+        for grant in read_grants {
+            let Ok((root, file)) = open_write_root(grant) else {
+                continue;
+            };
+            if self.is_hidden(&root) || self.is_denied(&root) || self.isolation.refuses(&root) {
+                return Err(RuntimeError::Access(format!(
+                    "the granted read-only folder is hidden or protected on this Computer: {}",
+                    root.display()
+                )));
+            }
+            // A read-only grant the owner keeps is a standing capability: the
+            // shell mounts it on Linux, and on Windows the read-restricted
+            // token needs one read ACE for the Workspace's SID. A one-off read
+            // root (this action only) serves the file tools and is never a
+            // shell mount or a standing capability.
+            let standing = _current_read_grants
+                .iter()
+                .any(|current| current.eq_ignore_ascii_case(grant));
+            if standing
+                && self
+                    .system_hidden
+                    .iter()
+                    .any(|hidden| path_within(hidden, &root))
+            {
+                return Err(RuntimeError::Access(format!(
+                    "the granted read-only folder contains a hidden path: {}",
+                    root.display()
+                )));
+            }
+            if standing && let Some(protected) = self.protected_below(&root) {
+                return Err(RuntimeError::Access(format!(
+                    "the granted read-only folder contains a user-sensitive path ({}): {}",
+                    protected.display(),
+                    root.display()
+                )));
+            }
+            if standing {
+                self.standing_read_roots.push(root.clone());
+            }
+            #[cfg(windows)]
+            if standing {
+                windows_sandbox::grant_read_root(&self.root, &root).map_err(|error| {
+                    RuntimeError::Access(format!(
+                        "cannot grant read access to {}: {error}",
+                        root.display()
+                    ))
+                })?;
+            }
+            read_roots.push((root, file));
+        }
+        // A folder the Bot may write is also readable, and the Bot's own folder
+        // covers anything inside it.
+        read_roots.retain(|(root, _)| {
+            !path_within(root, &self.root)
+                && !self
+                    .write_roots
+                    .iter()
+                    .any(|(write, _)| path_within(root, write))
+        });
+        self.standing_read_roots
+            .retain(|standing| read_roots.iter().any(|(root, _)| root == standing));
+        self.read_roots = read_roots;
         Ok(())
     }
 
@@ -977,15 +1188,26 @@ impl LocalRuntime {
         if full_access {
             return Ok((path, file));
         }
-        if self.is_hidden(&path) || self.is_denied(&path) {
+        if self.is_hidden(&path) || self.is_denied(&path) || self.isolation.refuses(&path) {
             return Err(RuntimeError::Access(format!(
-                "the folder is hidden from this Computer: {}",
+                "the folder is hidden or protected on this Computer: {}",
                 path.display()
             )));
         }
-        if self.hidden.iter().any(|hidden| path_within(hidden, &path)) {
+        if self
+            .system_hidden
+            .iter()
+            .any(|hidden| path_within(hidden, &path))
+        {
             return Err(RuntimeError::Access(format!(
                 "the working directory contains a hidden path: {}",
+                path.display()
+            )));
+        }
+        if let Some(protected) = self.protected_below(&path) {
+            return Err(RuntimeError::Access(format!(
+                "the working directory contains a user-sensitive path ({}): {}",
+                protected.display(),
                 path.display()
             )));
         }
@@ -1013,9 +1235,9 @@ impl LocalRuntime {
                 path.display()
             )));
         }
-        if self.is_hidden(&path) || self.is_denied(&path) {
+        if self.is_hidden(&path) || self.is_denied(&path) || self.isolation.refuses(&path) {
             return Err(RuntimeError::Access(format!(
-                "the folder is hidden from this Computer: {}",
+                "the folder is hidden or protected on this Computer: {}",
                 path.display()
             )));
         }
@@ -1157,6 +1379,7 @@ pub mod test_support {
     use std::ffi::{OsStr, OsString};
     use std::path::{Path, PathBuf};
 
+    pub use super::read_isolation::{ReadIsolation, protected_paths, toolchain_read_roots};
     pub use super::{DEFAULT_TIMEOUT, LocalRuntime, RuntimeError};
 
     /// Forces the next public Windows fence probe to fail at token creation.
@@ -1210,8 +1433,11 @@ pub mod test_support {
             },
             hosted: None,
             container: false,
-            hidden: vec![std::fs::canonicalize(hidden).unwrap()],
+            system_hidden: vec![std::fs::canonicalize(hidden).unwrap()],
             denied: Vec::new(),
+            isolation: ReadIsolation::none(),
+            read_roots: Vec::new(),
+            standing_read_roots: Vec::new(),
             timeout: DEFAULT_TIMEOUT,
             in_flight: std::sync::atomic::AtomicU32::new(0),
             #[cfg(windows)]
@@ -1231,7 +1457,7 @@ pub mod test_support {
     /// Builds a real-machine runtime for the file tools that hides nothing.
     pub fn file_runtime_without_hidden(root: &Path) -> LocalRuntime {
         let mut runtime = file_runtime(root, root);
-        runtime.hidden.clear();
+        runtime.system_hidden.clear();
         runtime
     }
 
@@ -1252,9 +1478,14 @@ pub mod test_support {
         &runtime.write_roots
     }
 
-    /// The directories a granted runtime must not read or write.
-    pub fn hidden(runtime: &LocalRuntime) -> &[PathBuf] {
-        &runtime.hidden
+    /// The Computer's own configuration roots a granted runtime hides.
+    pub fn system_hidden(runtime: &LocalRuntime) -> &[PathBuf] {
+        &runtime.system_hidden
+    }
+
+    /// Whether a listing hides one child of a folder it lists.
+    pub fn hides_listed_child(runtime: &LocalRuntime, child: &Path) -> bool {
+        runtime.hides_listed_child(child)
     }
 
     /// Whether the owner gave this Bot the machine user's rights.
@@ -1268,14 +1499,108 @@ pub mod test_support {
     }
 
     /// The arguments that start a fenced shell.
+    ///
+    /// A test names the overlays, the toolchain roots, the read-only grants,
+    /// and the write roots it wants mounted; the host's real system folders
+    /// are discovered by the builder itself.
+    #[allow(clippy::too_many_arguments)]
     pub fn sandbox_args(
         source: &OsStr,
         folder: &Path,
         cwd: &Path,
-        hidden: &[PathBuf],
+        system_hidden: &[PathBuf],
+        denied: &[PathBuf],
+        protected: &[PathBuf],
+        toolchain: &[PathBuf],
+        read_roots: &[(OsString, PathBuf)],
         write_roots: &[(OsString, PathBuf)],
     ) -> Vec<OsString> {
-        super::shell::sandbox_args(source, folder, cwd, hidden, write_roots)
+        super::shell::sandbox_args(&super::shell::GrantedSandbox {
+            source,
+            folder,
+            cwd,
+            system_hidden,
+            denied,
+            protected,
+            toolchain,
+            write_roots,
+            read_roots,
+            cli_dir: None,
+        })
+        .expect("the test's resolver layout is mountable")
+    }
+
+    /// Applies one request's write and read-only grants to a file runtime.
+    ///
+    /// The file tools never start a sandbox, so this exercises the request
+    /// access rules without bubblewrap. The lists are their own standing
+    /// snapshots: a test passes the same list twice when a grant persists.
+    pub fn request_access(
+        runtime: &LocalRuntime,
+        full_access: bool,
+        write: &[String],
+        read: &[String],
+        cwd: Option<&str>,
+    ) -> Result<LocalRuntime, RuntimeError> {
+        runtime.with_request_access(full_access, write, read, cwd, write, read)
+    }
+
+    /// Applies one request's roots when none of them is a standing grant.
+    ///
+    /// This is a one-off read or write answer: the root serves this action's
+    /// file tools and is never a shell mount or a lasting capability.
+    pub fn request_access_once(
+        runtime: &LocalRuntime,
+        write: &[String],
+        read: &[String],
+        cwd: Option<&str>,
+    ) -> Result<LocalRuntime, RuntimeError> {
+        runtime.with_request_access(false, write, read, cwd, &[], &[])
+    }
+
+    /// Reconciles the read-only grants of a Bot folder, so a test can revoke
+    /// a grant the way a reconnect's complete list does.
+    #[cfg(windows)]
+    pub fn reconcile_read_grants(bot: &Path, current: &[String]) {
+        super::reconcile_read_grants(bot, current);
+    }
+
+    /// The first regular file under a toolchain read root, if one exists.
+    ///
+    /// A Windows integration test uses it to prove a second Bot's shell can
+    /// read an entry the first Bot's toolchain fence already covered.
+    #[cfg(windows)]
+    pub fn toolchain_probe_file() -> Option<PathBuf> {
+        let home = super::read_isolation::machine_home()?;
+        for root in super::read_isolation::toolchain_read_roots(&home) {
+            if let Some(file) = first_file_below(&root, 0) {
+                return Some(file);
+            }
+        }
+        None
+    }
+
+    #[cfg(windows)]
+    fn first_file_below(directory: &Path, depth: usize) -> Option<PathBuf> {
+        if depth > 8 {
+            return None;
+        }
+        let entries = std::fs::read_dir(directory).ok()?;
+        let mut directories = Vec::new();
+        for entry in entries.flatten() {
+            let path = entry.path();
+            match std::fs::symlink_metadata(&path) {
+                Ok(metadata) if metadata.is_file() => return Some(path),
+                Ok(metadata) if metadata.is_dir() => directories.push(path),
+                _ => {}
+            }
+        }
+        for directory in directories {
+            if let Some(file) = first_file_below(&directory, depth + 1) {
+                return Some(file);
+            }
+        }
+        None
     }
 
     /// Opens a folder a write may reach.

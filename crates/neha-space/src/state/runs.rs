@@ -117,6 +117,7 @@ where
             cwd: None,
             cwd_writable: false,
             once_grant: None,
+            once_read_grant: None,
             computer: None,
             access: None,
             steps: Vec::new(),
@@ -204,6 +205,7 @@ where
                 cwd: None,
                 cwd_writable: false,
                 once_grant: None,
+                once_read_grant: None,
                 computer,
                 access: None,
                 steps: Vec::new(),
@@ -262,6 +264,7 @@ where
     run.access = Some(AccessView {
         full_access: data.full_access,
         grants: data.grants,
+        read_grants: data.read_grants,
         cwd_writable: data.cwd_writable,
     });
     Ok(())
@@ -422,6 +425,7 @@ where
         "an action must belong to a started run",
     )?;
     run.once_grant = None;
+    run.once_read_grant = None;
     run.actions.push(ActionView {
         id: data.action,
         step: data.step,

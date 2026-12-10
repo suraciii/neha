@@ -482,10 +482,18 @@ fn open_absolute_file(path: &Path) -> std::io::Result<File> {
 }
 
 /// Lists one opened ordinary directory through its handle.
-pub(super) fn list_opened_directory(directory: &File) -> Result<Vec<String>, String> {
+///
+/// `hide` names the children the reader must not see, so hidden and protected
+/// entries never leak their existence through a listing.
+pub(super) fn list_opened_directory(
+    directory: &File,
+    hide: &dyn Fn(&Path) -> bool,
+) -> Result<Vec<String>, String> {
+    let parent = opened_path(directory).map_err(|error| error.to_string())?;
     let mut lines = query_directory_entries(directory, MAX_LIST_ENTRIES)
         .map_err(|error| error.to_string())?
         .into_iter()
+        .filter(|entry| !hide(&parent.join(&entry.name)))
         .map(|entry| {
             let kind = if entry.attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
                 "link"

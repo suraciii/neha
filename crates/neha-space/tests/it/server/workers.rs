@@ -282,6 +282,7 @@ async fn a_hosted_computer_ignores_a_channel_origin() {
         frames,
         AccessCapabilities::SUPPORTED,
         Some("https://evil.example.com".to_owned()),
+        None,
         Default::default(),
     );
     let queued = submit(&mut socket, chat, "read the origin", None).await;
