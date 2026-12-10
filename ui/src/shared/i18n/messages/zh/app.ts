@@ -13,7 +13,7 @@ const app: Record<AppKey, string> = {
   "approval.headline.controlApps": "允许 {name} 在这台本地计算机上操作应用？",
   "approval.headline.doThis": "允许 {name} 做这件事？",
   "approval.headline.runCommand": "允许 {name} 运行一条命令？",
-  "approval.headline.readFiles": "允许 {name} 读取你电脑上的文件？",
+  "approval.headline.readFiles": "允许 {name} 读取你计算机上的文件？",
   "approval.headline.runCommandOnComputer": "允许 {name} 在你的计算机上运行命令？",
   "approval.headline.useYourComputer": "允许 {name} 使用你的计算机？",
   "approval.outcome.allowed": "已允许",
