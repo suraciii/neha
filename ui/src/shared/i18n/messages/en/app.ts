@@ -838,20 +838,7 @@ const app = {
   "host.space_members.not_found":
     "This member is no longer available. Refresh the page and try again.",
   "host.space_members.pending":
-    "{email} was removed from {name  "setup.apiKey.show": "Show API key",
-  "setup.apiKey.hide": "Hide API key",
-  "screen.error.imagePullFailed":
-  "settings.providers.metadataVendor.adopted": "Using {vendor} metadata.",
-  "settings.providers.added.default": "Provider added. Default Model: {vendor} · {model}",
-  "settings.providers.pause.default": "Pause (holds the default Model)",
-  "settings.providers.rename.clearHint": "Leave blank to use the default name.",
-  "settings.models.providerEnabledCount": "{enabled}/{total} Models enabled",
-  "settings.models.filter.empty": "No enabled Models.",
-  "settings.models.quick.browseAll": "Show all Providers",
-  "settings.models.quick.browsePopular": "Show popular Providers",
-  "bot.model.disabled.hint": "This Model is disabled. Choose another Model to keep working.",
-  "bot.model.paused.hint": "This Model's Provider is paused. Choose another Model to keep working.",
-}; cleanup will finish in the background.",
+    "{email} was removed from {name}; cleanup will finish in the background.",
   "host.space_members.remove": "Remove",
   "host.space_members.remove_aria": "Remove {email} from {name}",
   "host.space_members.remove_confirm": "Confirm remove",
@@ -1837,6 +1824,20 @@ const app = {
   "workspace.failed.title": "Could not read the Space",
   "workspace.reload": "Reload the page",
   "workspace.reloadFailed": "The reload did not finish. Try again.",
+  "setup.apiKey.show": "Show API key",
+  "setup.apiKey.hide": "Hide API key",
+  "screen.error.imagePullFailed":
+    "The computer runtime image could not be downloaded. Try again in a moment.",
+  "settings.providers.metadataVendor.adopted": "Using {vendor} metadata.",
+  "settings.providers.added.default": "Provider added. Default Model: {vendor} · {model}",
+  "settings.providers.pause.default": "Pause (holds the default Model)",
+  "settings.providers.rename.clearHint": "Leave blank to use the default name.",
+  "settings.models.providerEnabledCount": "{enabled}/{total} Models enabled",
+  "settings.models.filter.empty": "No enabled Models.",
+  "settings.models.quick.browseAll": "Show all Providers",
+  "settings.models.quick.browsePopular": "Show popular Providers",
+  "bot.model.disabled.hint": "This Model is disabled. Choose another Model to keep working.",
+  "bot.model.paused.hint": "This Model's Provider is paused. Choose another Model to keep working.",
 } as const;
 
 export default app;
