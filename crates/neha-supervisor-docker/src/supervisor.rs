@@ -1232,6 +1232,12 @@ impl Supervisor {
         let mut shutdown = self.image_pull_shutdown.subscribe();
         let key = reference.inspect_name();
         let task = tokio::spawn(async move {
+            tracing::info!(
+                target: "neha::supervisor",
+                event = "supervisor.image.pull",
+                image = %key,
+                "the Worker image is not present; pulling it in the background"
+            );
             let pulled = tokio::select! {
                 result = docker.stream(reference.pull_request()) => result,
                 () = wait_for_shutdown(&mut shutdown) => return,
@@ -1240,20 +1246,51 @@ impl Supervisor {
             // A finished pull stream is not proof that the engine holds the
             // reference, so the publication inspects again. An image that is
             // present is Ready even when the stream itself reported an error:
-            // another path may have completed the download first.
+            // another path may have completed the download first. A failure is
+            // logged as a bounded classification, because a log line outlives
+            // the authenticated create answer while a registry body can carry
+            // a signed blob URL; the readable detail stays in `ImagePull::Failed`.
             let state = match inspect_image(docker.as_ref(), &reference).await {
-                Ok(Some(_)) => ImagePull::Ready,
-                Ok(None) => ImagePull::Failed {
-                    message: match &pulled {
-                        Ok(()) => still_missing_image_message(&reference),
-                        Err(error) => error.to_string(),
-                    },
-                    at: Instant::now(),
-                },
-                Err(error) => ImagePull::Failed {
-                    message: error.to_string(),
-                    at: Instant::now(),
-                },
+                Ok(Some(image_id)) => {
+                    tracing::info!(
+                        target: "neha::supervisor",
+                        event = "supervisor.image.pulled",
+                        image = %key,
+                        image_id = %image_id,
+                        "the Worker image was pulled in the background"
+                    );
+                    ImagePull::Ready
+                }
+                Ok(None) => {
+                    let (message, reason) = match &pulled {
+                        Ok(()) => (still_missing_image_message(&reference), "still_missing"),
+                        Err(error) => (error.to_string(), "stream_failed"),
+                    };
+                    tracing::warn!(
+                        target: "neha::supervisor",
+                        event = "supervisor.image.pull_failed",
+                        image = %key,
+                        reason,
+                        "the background Worker image pull failed"
+                    );
+                    ImagePull::Failed {
+                        message,
+                        at: Instant::now(),
+                    }
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        target: "neha::supervisor",
+                        event = "supervisor.image.pull_failed",
+                        image = %key,
+                        reason = "inspect_failed",
+                        "the background Worker image pull failed"
+                    );
+                    ImagePull::Failed {
+                        message: error.to_string(),
+                        at: Instant::now(),
+                    }
+                }
             };
             // Only this task's own Pulling slot may be published into. If the
             // slot is gone or belongs to another state, this task lost

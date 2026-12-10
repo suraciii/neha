@@ -36,14 +36,17 @@ export function preloadScreenPanel(load: () => Promise<ScreenPanelModule> = load
 // one without timers warms up at once.
 export function preloadScreenPanelWhenIdle(warm: () => void = preloadScreenPanel): () => void {
   if (typeof window !== "undefined" && typeof window.requestIdleCallback === "function") {
-    const handle = window.requestIdleCallback(warm);
+    // The browser calls back with an IdleDeadline. The warm-up takes no
+    // argument, and passing the deadline on would bind it to
+    // preloadScreenPanel's loader instead of the default chunk loader.
+    const handle = window.requestIdleCallback(() => warm());
     return () => window.cancelIdleCallback?.(handle);
   }
   if (typeof setTimeout !== "function") {
     warm();
     return () => undefined;
   }
-  const timer = setTimeout(warm, PRELOAD_FALLBACK_MS);
+  const timer = setTimeout(() => warm(), PRELOAD_FALLBACK_MS);
   return () => clearTimeout(timer);
 }
 

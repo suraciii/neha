@@ -702,6 +702,8 @@ const en = {
   "screen.error.notTakingWork": "The Computer is not taking new work. Try again in a moment.",
   "screen.error.taken": "Another viewer is using this screen.",
   "screen.error.readOnly": "This screen allows read-only viewing only.",
+  "screen.error.imagePullFailed":
+    "The computer runtime image could not be downloaded. Try again in a moment.",
   "screen.control.watch": "Watching",
   "screen.control.readOnly": "Read-only",
   "screen.control.you": "You have the screen",
@@ -3402,6 +3404,7 @@ const zh: Record<MessageKey, string> = {
   "screen.error.notTakingWork": "计算机现在不接受新工作，请再试一次。",
   "screen.error.taken": "另一个查看者正在使用这个屏幕。",
   "screen.error.readOnly": "这个屏幕只允许只读观看。",
+  "screen.error.imagePullFailed": "运行环境镜像下载失败，请稍后重试。",
   "screen.control.watch": "正在看",
   "screen.control.readOnly": "只读",
   "screen.control.you": "你已接管",

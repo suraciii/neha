@@ -6,6 +6,7 @@ import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { Computer } from "@/shared/api";
+import { setLocale } from "@/shared/i18n";
 import type { ScreenCallbacks, ScreenOptions } from "../model/screen";
 import ScreenPanel from "./ScreenPanel";
 
@@ -91,6 +92,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  flush(() => setLocale("en-US"));
   vi.restoreAllMocks();
 });
 
@@ -217,12 +219,23 @@ describe("the screen panel's controls", () => {
       ["not_taking_work", "The Computer is not taking new work. Try again in a moment."],
       ["taken", "Another viewer is using this screen."],
       ["not_started", "The screen could not be shown."],
+      [
+        "image_pull_failed",
+        "The computer runtime image could not be downloaded. Try again in a moment.",
+      ],
     ] as const;
     for (const [code, expected] of cases) {
       flush(() => current().callbacks.onError("the Space's own words", code));
       expect(note()).toContain(expected);
       expect(note()).not.toContain("the Space's own words");
     }
+
+    // The Chinese reader gets the same mapping in their own language, not the
+    // Space's English message.
+    flush(() => setLocale("zh-CN"));
+    flush(() => current().callbacks.onError("the Space's own words", "image_pull_failed"));
+    expect(note()).toContain("运行环境镜像下载失败，请稍后重试。");
+    expect(note()).not.toContain("the Space's own words");
 
     // An older Space, or a code this client does not know yet, keeps the
     // Space's message rather than hiding the reason.

@@ -156,6 +156,11 @@ pub(super) async fn screen(
                     let _ = write_viewer(&mut sink, Message::Text(text.into())).await;
                     return;
                 }
+                // The watch's start is recorded before it registers: a manager
+                // task that observes the new watcher can record a pull failure
+                // before the wait begins, and that failure belongs to this
+                // watch.
+                let wait_started = std::time::Instant::now();
                 let viewer = server
                     .screens
                     .open_scoped(computer, bot, account_id, is_local);
@@ -167,7 +172,16 @@ pub(super) async fn screen(
                     workers.notify_demand();
                 }
                 drop(_assignment);
-                serve_viewer(server, bot, viewer, socket, session.clone(), is_local).await;
+                serve_viewer(
+                    server,
+                    bot,
+                    viewer,
+                    socket,
+                    session.clone(),
+                    is_local,
+                    wait_started,
+                )
+                .await;
                 // The stop waits for this handler to end before it returns.
                 drop(live_socket);
             }
@@ -187,6 +201,7 @@ async fn serve_viewer(
     socket: WebSocket,
     credential: crate::identity::Session,
     is_local: bool,
+    wait_started: std::time::Instant,
 ) {
     let (mut sink, mut stream) = socket.split();
     let crate::screens::Viewer {
@@ -246,6 +261,7 @@ async fn serve_viewer(
         account,
         &credential,
         &mut revocations,
+        wait_started,
     )
     .await
     {
@@ -899,6 +915,7 @@ async fn wait_for_link(
     account: Id,
     login: &crate::identity::Session,
     revocations: &mut broadcast::Receiver<Id>,
+    wait_started: std::time::Instant,
 ) -> LinkWait {
     // Subscribe before the first look: a channel that comes up between the
     // check and the wait would otherwise leave the viewer waiting for an
@@ -913,7 +930,6 @@ async fn wait_for_link(
     let mut pull_changes = worker_runtime
         .as_ref()
         .map(|runtime| runtime.pull_changes());
-    let wait_started = std::time::Instant::now();
     let started = tokio::time::Instant::now();
     let mut window = WaitWindow::new(started, limit, pull_limit);
     let mut told_pulling = false;
