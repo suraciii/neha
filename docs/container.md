@@ -36,7 +36,7 @@ From the repository root:
 docker buildx bake -f deploy/docker-bake.hcl
 ```
 
-The bake file compiles Rust once in `release-fast` mode and tags `neha-space:dev`, `neha-supervisor:dev`, and `neha-worker:dev` in parallel. Pass `CARGO_PROFILE=release` for full ThinLTO optimization, or build each target separately with `docker build`:
+The bake file builds each image's own Rust binary in `release-fast` mode over shared BuildKit Cargo caches and tags `neha-space:dev`, `neha-supervisor:dev`, and `neha-worker:dev` in parallel. Pass `CARGO_PROFILE=release` for full ThinLTO optimization, or build each target separately with `docker build`:
 
 ```bash
 docker build -f deploy/space.Dockerfile -t neha-space:dev .
@@ -44,7 +44,7 @@ docker build -f deploy/space.Dockerfile --target worker -t neha-worker:dev .
 docker build -f deploy/space.Dockerfile --target supervisor -t neha-supervisor:dev .
 ```
 
-The Space and worker images run as UID 10001. The `supervisor`, `worker`, and default `space` targets of `deploy/space.Dockerfile` share one `rust-build` stage backed by BuildKit Cargo cache mounts. Direct `docker build` defaults to `CARGO_PROFILE=release`; `deploy/compose.yml` and `deploy/docker-bake.hcl` default to `release-fast` and honor `CARGO_PROFILE=release`.
+The Space and worker images run as UID 10001. The `supervisor`, `worker`, and default `space` targets of `deploy/space.Dockerfile` each compile only their own binary (`neha-supervisor-docker`, `neha-worker`, and `neha`) in a target stage backed by the same BuildKit Cargo cache mounts. Direct `docker build` defaults to `CARGO_PROFILE=release`; `deploy/compose.yml` and `deploy/docker-bake.hcl` default to `release-fast` and honor `CARGO_PROFILE=release`.
 
 The `supervisor` target skips the browser client build and runs `neha supervisor --mode standalone` as `root` for Docker socket and Workspace management. The build needs network access for the Rust and browser dependencies. The first build takes a few minutes; later builds reuse the BuildKit layer and Cargo caches.
 

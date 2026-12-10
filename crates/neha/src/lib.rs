@@ -7,6 +7,7 @@
 //! numbers, timestamps, stable error codes, event classification, and
 //! the bounds a File must fit.
 
+pub mod diagnostics;
 pub mod error;
 pub mod event;
 pub mod file;

@@ -39,7 +39,6 @@ use crate::blobs::Blobs;
 use crate::commands::CommandPlane;
 use crate::config::LimitsConfig;
 use crate::conversation::drafts::MessageDraft;
-use crate::diagnostics::scrub_error;
 use crate::expiry::Expiry;
 use crate::memory::{MemoryWrite, plan_memory, plan_remember};
 use crate::runs::RunQueue;
@@ -53,6 +52,7 @@ use crate::store::{
     AppendRequest, ContinuationWrite, ReasoningRow, ReasoningWrite, RunMetadataWrite, Store,
     VaultValueWrite,
 };
+use neha::diagnostics::scrub_error;
 
 mod approval;
 mod compaction;

@@ -9,7 +9,6 @@ use futures_util::{SinkExt, StreamExt};
 use neha::id::Id;
 use neha_computer::channel::{HostFrame, MAX_SCREEN_FRAME_BYTES};
 
-use crate::diagnostics::scrub_error;
 use crate::screens::control::{
     ClaimOutcome, InheritOutcome, LostInputEnd, ReleaseOutcome, end_lost_input, end_session,
     release_control,
@@ -18,6 +17,7 @@ use crate::screens::control::{
 use crate::screens::control::{claim_control, inherit_control};
 #[cfg(any(test, feature = "test-support"))]
 use crate::screens::control::{claim_control_with_pause, inherit_control_with_pause};
+use neha::diagnostics::scrub_error;
 
 pub(crate) use crate::screens::control::{
     control_change_draft, control_moved_draft, control_released_draft, notify_control_change,

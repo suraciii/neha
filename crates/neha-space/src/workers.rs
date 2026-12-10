@@ -17,9 +17,9 @@ use std::time::{Duration, Instant};
 use neha::cluster::{CreateWorkerRequest, ResetAcceptedResponse, ResetState, ResetStatusResponse};
 use neha::id::Id;
 
-use crate::diagnostics::scrub_error;
 use crate::server::SpaceServer;
 use crate::state::SharedRuntime;
+use neha::diagnostics::scrub_error;
 
 /// Returns the Supervisor's base URL when the deployment named a usable one.
 fn supervisor_url_from_env() -> Option<String> {

@@ -76,7 +76,7 @@ Event fields follow these types:
 - a classification is a bounded enum such as `outcome`, `status`, `reason`,
   `error_kind`, `phase`, or `storage_kind`;
 - an error is a fixed `error_kind` and, where a message is safe, an
-  `error_message` from [`scrub_error`](../crates/neha-space/src/diagnostics.rs)
+  `error_message` from [`scrub_error`](../crates/neha/src/diagnostics.rs)
   that is at most 1024 characters; the scrubber removes credentials, quoted
   values, URLs' private parts, and absolute paths;
 - a user-controlled value comes from `sanitize_value`, which removes control

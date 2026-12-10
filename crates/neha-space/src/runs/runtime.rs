@@ -26,7 +26,6 @@ use crate::commit::{append, store_error};
 use crate::computer_link::ComputerLinks;
 use crate::conversation::drafts::MessageDraft;
 use crate::conversation::route::resolve_message_mentions;
-use crate::diagnostics::scrub_error;
 use crate::local::LocalPluginRoot;
 use crate::model::{ModelClient, SpaceModel};
 use crate::remote::RemoteRuntime;
@@ -37,6 +36,7 @@ use crate::state::{
     ActionView, ComputerView, ModelView, ProviderView, RunStatus, RunView, SharedRuntime,
 };
 use crate::store::{AppendRequest, ProjectedStore, Store};
+use neha::diagnostics::scrub_error;
 
 use super::RunQueue;
 use super::lifecycle::{ContinuePlan, PendingRun, RecoveryPlan, known_usage, run_is_active};

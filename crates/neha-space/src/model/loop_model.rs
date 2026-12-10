@@ -224,7 +224,7 @@ impl neha_loop::Model for SpaceModel<'_> {
                         .is_some_and(|meter| meter.scope() == ProviderScope::Deployment);
                     let (code, detail) = if is_deployment && !is_safe_deployment_model_error(&error)
                     {
-                        let safe_log = crate::diagnostics::scrub_error(&scrubbed_detail);
+                        let safe_log = neha::diagnostics::scrub_error(&scrubbed_detail);
                         tracing::warn!(
                             target: "neha::billing",
                             event = "billing.deployment_upstream_error",

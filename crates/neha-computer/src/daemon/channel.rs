@@ -10,16 +10,16 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use crate::resident::{Runtimes, bot_runtime, deliver_file, open_delivery, read_for_run};
+use crate::screen_backend::LocalApps;
+use crate::{
+    ActionStatus, CHANNEL_VERSION, ComputerRuntime as _, DesktopSettings, Desktops, DeviceFrame,
+    HostFrame, LocalRuntime, MAX_CHANNEL_FRAME_BYTES, ToolOutput,
+};
 use anyhow::{Context as _, Result, bail};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use futures_util::{SinkExt as _, StreamExt as _};
-use neha_computer::resident::{deliver_file, open_delivery, read_for_run};
-use neha_computer::screen_backend::LocalApps;
-use neha_computer::{
-    ActionStatus, CHANNEL_VERSION, ComputerRuntime as _, DesktopSettings, Desktops, DeviceFrame,
-    HostFrame, LocalRuntime, MAX_CHANNEL_FRAME_BYTES, ToolOutput,
-};
 use tokio::net::TcpStream;
 use tokio::sync::{Notify, mpsc, watch};
 use tokio_tungstenite::tungstenite::Message;
@@ -27,14 +27,14 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
-use crate::client::SPACE_UNREACHABLE;
+use super::SPACE_UNREACHABLE;
 
-use super::pairing::{normalized_any_space_url, normalized_worker_url};
+use super::Config;
+use super::config::{normalized_any_space_url, normalized_worker_url};
 use super::screen::{
     Activities, ControlState, Controls, Draining, MachineControls, Screens, apply_control_mode,
     close_screen, inject_control, open_screen, shutdown_screens, viewer_departed, wire_picture,
 };
-use super::{Config, Runtimes, bot_runtime};
 
 pub(super) type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
@@ -180,7 +180,7 @@ pub(super) const OUTBOUND_QUEUE_BYTES: usize = if cfg!(any(test, feature = "test
 /// The WebSocket upgrade carries the Computer token, so the refusal arrives as
 /// an HTTP status: retrying it cannot succeed, while a proxy or Host problem
 /// may be fixed without pairing again.
-pub(super) fn refused_credential(error: &anyhow::Error) -> bool {
+pub fn refused_credential(error: &anyhow::Error) -> bool {
     matches!(
         http_status(error),
         Some(
@@ -196,12 +196,12 @@ pub(super) fn refused_credential(error: &anyhow::Error) -> bool {
 /// a proxy may deny the path. It is still fatal, because retrying a policy
 /// refusal indefinitely hides the misconfiguration, but its diagnostic names
 /// the Host/proxy check rather than a dead credential.
-pub(super) fn refused_by_proxy(error: &anyhow::Error) -> bool {
+pub fn refused_by_proxy(error: &anyhow::Error) -> bool {
     http_status(error) == Some(tokio_tungstenite::tungstenite::http::StatusCode::FORBIDDEN)
 }
 
 /// Returns the HTTP status a WebSocket upgrade answered with, if any.
-pub(crate) fn http_status(
+pub fn http_status(
     error: &anyhow::Error,
 ) -> Option<tokio_tungstenite::tungstenite::http::StatusCode> {
     error.chain().find_map(|cause| {
@@ -1048,17 +1048,14 @@ pub(super) async fn execute_frame(context: FrameContext<'_>, frame: HostFrame) -
         } => {
             #[cfg(windows)]
             if !worker
-                && let Err(message) = neha_computer::resident::reconcile_action_grants(
-                    &config.workspace,
-                    &bot,
-                    &access,
-                )
+                && let Err(message) =
+                    crate::resident::reconcile_action_grants(&config.workspace, &bot, &access)
             {
                 return DeviceFrame::Failed { id, message };
             }
             // A screen action belongs to the daemon, which owns the desktops:
             // it never reaches a Bot's shell runtime.
-            if let neha_computer::channel::WireAction::Screen { command } = &action {
+            if let crate::channel::WireAction::Screen { command } = &action {
                 return super::screen::execute_screen_action(
                     context,
                     id,
@@ -1200,7 +1197,7 @@ async fn local_screen_available() -> (bool, bool) {
 fn make_local_apps(worker: bool) -> Arc<LocalApps> {
     Arc::new(
         (!worker)
-            .then(super::pairing::config_directory)
+            .then(super::config::config_directory)
             .and_then(Result::ok)
             .map(|path| LocalApps::new(&path))
             .unwrap_or_default(),
@@ -1270,7 +1267,7 @@ pub(super) fn socket_url_worker(space_url: &str) -> Result<String> {
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use neha_computer::{ActionStatus, DeviceFrame, ToolOutput, WirePicture};
+    use crate::{ActionStatus, DeviceFrame, ToolOutput, WirePicture};
     use tokio::sync::mpsc;
 
     use super::{OUTBOUND_QUEUE_BYTES, PICTURE_NOT_SENT, queue_answer};
@@ -1278,16 +1275,16 @@ mod tests {
     #[cfg(feature = "test-support")]
     #[tokio::test]
     async fn a_worker_image_read_returns_its_picture_in_the_result_frame() {
-        use crate::computer::test_support::{config, empty_runtimes, execute_worker_frame};
-        use neha_computer::channel::AccessFrame;
-        use neha_computer::{HostFrame, WireAction};
+        use crate::channel::AccessFrame;
+        use crate::daemon::test_support::{config, empty_runtimes, execute_worker_frame};
+        use crate::{HostFrame, WireAction};
 
         let temp = tempfile::tempdir().unwrap();
         let workspace = temp.path().join("workspace");
         let bot = neha::id::Id::new().to_string();
         let folder = workspace.join(&bot);
         std::fs::create_dir_all(&folder).unwrap();
-        let picture = neha_computer::encode_picture(&[20, 40, 60], 1, 1).unwrap();
+        let picture = crate::encode_picture(&[20, 40, 60], 1, 1).unwrap();
         std::fs::write(folder.join("photo.jpg"), &picture.bytes).unwrap();
         let config = config(workspace);
         let runtimes = empty_runtimes();
@@ -1361,10 +1358,10 @@ mod tests {
     #[cfg(all(windows, feature = "test-support"))]
     #[tokio::test]
     async fn windows_screen_action_reconciles_grants_after_file_transfers() {
-        use crate::computer::test_support::{config, empty_runtimes, execute_frame};
-        use neha_computer::channel::AccessFrame;
-        use neha_computer::screen_driver::ScreenCommand;
-        use neha_computer::{HostFrame, WireAction};
+        use crate::channel::AccessFrame;
+        use crate::daemon::test_support::{config, empty_runtimes, execute_frame};
+        use crate::screen_driver::ScreenCommand;
+        use crate::{HostFrame, WireAction};
         use std::process::Command;
 
         let temp = tempfile::tempdir().unwrap();

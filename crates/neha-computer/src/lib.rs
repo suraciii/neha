@@ -25,9 +25,18 @@
 //! [`channel`] holds the JSON frames a real Computer and its Space exchange.
 //! [`screen`] owns the desktop a Hosted Computer keeps for each Bot.
 //! [`resident`] owns runtime selection and File transfers for the daemon.
+//!
+//! The default-off `daemon` feature adds the `daemon` module: the outbound
+//! Computer channel, the Worker runtime, the Worker diagnostics, and the
+//! multicall `neha-worker` binary. It stays off so `neha-loop` and
+//! `neha-space` link the runtime seam without a WebSocket and TLS client
+//! stack. The `signals` module is the one Ctrl-C/SIGTERM stop every daemon in
+//! the workspace installs.
 
 pub mod action;
 pub mod channel;
+#[cfg(feature = "daemon")]
+pub mod daemon;
 pub mod local;
 pub mod output;
 pub mod picture;
@@ -35,6 +44,7 @@ pub mod resident;
 pub mod screen;
 pub mod screen_backend;
 pub mod screen_driver;
+pub mod signals;
 
 #[cfg(windows)]
 pub mod win32;

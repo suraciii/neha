@@ -1,0 +1,282 @@
+//! The daemon side of a Computer: the channel to a Space and the worker runtime.
+//!
+//! A Local Computer's `neha computer run` and a Hosted Computer's
+//! `neha-worker` share this module: [`channel`] speaks the Computer channel,
+//! [`screen`] owns the desktops, and [`serve_space`] reconnects to one Space
+//! and serves it until the process stops. The Hosted Worker entry point
+//! [`worker`] and the multicall binary read their settings from the container
+//! environment ([`Config::from_worker_env`]); pairing and the Local Computer's
+//! daemon orchestration stay in `neha-app`.
+//!
+//! The `daemon` feature keeps this module out of `neha-loop`, which only needs
+//! the runtime seam, and out of a Space build, which never connects out over a
+//! Computer channel.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use anyhow::{Context as _, Result};
+use rand::RngExt as _;
+
+use crate::resident::Runtimes;
+use crate::signals;
+
+pub mod bot;
+pub mod channel;
+mod config;
+pub mod diag;
+pub mod screen;
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support;
+
+pub use channel::{http_status, refused_by_proxy, refused_credential};
+pub use config::{
+    Config, config_directory, config_directory_from, is_loopback_host, is_loopback_space_url,
+    normalized_any_space_url, normalized_space_url, normalized_worker_url, space_key_for,
+    space_key_of, standard_config_directory, usable_workspace,
+};
+pub use screen::{MachineControl, MachineControls};
+
+/// The shared context for a request that could not reach its Space.
+pub const SPACE_UNREACHABLE: &str = "the Space could not be reached";
+
+/// How long the daemon waits before it reconnects to its Space.
+/// The first retry delay after a channel that never acknowledged.
+const RECONNECT_MIN: Duration = Duration::from_secs(1);
+
+/// The longest retry delay; a Space that stays away is retried at this pace.
+const RECONNECT_MAX: Duration = Duration::from_secs(60);
+
+/// Returns this attempt's base delay and the next backoff state.
+fn next_reconnect_delay(
+    worker: bool,
+    consecutive_failures: u32,
+    current: Duration,
+) -> (Duration, Duration) {
+    if worker && consecutive_failures <= 20 {
+        let next = if consecutive_failures == 20 {
+            (current * 2).min(RECONNECT_MAX)
+        } else {
+            current
+        };
+        return (RECONNECT_MIN, next);
+    }
+    (current, (current * 2).min(RECONNECT_MAX))
+}
+
+/// Builds the machine-wide physical-screen gate from its lock file.
+///
+/// The caller resolves the lock path because it depends on the machine's own
+/// directories; every daemon of one OS user/session must contend for it.
+pub fn machine_controls(lock_path: PathBuf) -> MachineControls {
+    Arc::new(Mutex::new(MachineControl::with_lock_file(lock_path)))
+}
+
+/// Runs this container as one Hosted Computer's worker.
+///
+/// The container is the sandbox. The worker takes its identity, token, Space
+/// origin, and Workspace mount from the container environment, serves the
+/// Computer channel, and starts no nested bubblewrap.
+pub async fn worker() -> Result<()> {
+    let config = Config::from_worker_env()?;
+    println!("Hosted Computer worker {} is starting.", config.computer);
+    println!("Workspace root: {}", config.workspace.display());
+    let (stop_tx, stopped) = tokio::sync::watch::channel(false);
+    let mut shutdown = signals::Stop::install().context("cannot listen for a stop signal")?;
+    let serving = serve_space(config, true, Vec::new(), Vec::new(), stopped, None);
+    tokio::pin!(serving);
+    tokio::select! {
+        result = &mut serving => result,
+        reason = shutdown.wait() => {
+            stop(reason);
+            stop_tx.send_replace(true);
+            let _ = serving.await;
+            Ok(())
+        }
+    }
+}
+
+/// Serves one Space until the daemon stops, reconnecting after every failure.
+///
+/// Each Space gets its own runtime cache and backoff, so one Space going away,
+/// or refusing this machine's credential, never disturbs another.
+pub async fn serve_space(
+    config: Config,
+    worker: bool,
+    hidden: Vec<PathBuf>,
+    denied: Vec<PathBuf>,
+    mut stopped: tokio::sync::watch::Receiver<bool>,
+    machine: Option<MachineControls>,
+) -> Result<()> {
+    // Refuse a saved Space URL this build cannot serve before opening
+    // anything: a Local Computer keeps the origin it paired with (loopback or
+    // a remote https Space); a worker must reach the public origin its
+    // Supervisor injected.
+    if worker {
+        normalized_worker_url(&config.space_url).context("the worker Space URL is not usable")?;
+    }
+    let runtimes: Runtimes = Arc::new(Mutex::new(HashMap::new()));
+    let mut retry = RECONNECT_MIN;
+    let mut consecutive_failures = 0_u32;
+    loop {
+        if *stopped.borrow_and_update() {
+            return Ok(());
+        }
+        let acknowledged = Arc::new(AtomicBool::new(false));
+        // One channel attempt at a time. A stop delivered while the channel is
+        // closing must not be lost in the gap between two selects.
+        let (channel_stop, _) = tokio::sync::watch::channel(false);
+        let mut serving = std::pin::pin!(channel::connect_and_serve(
+            &config,
+            &hidden,
+            &denied,
+            worker,
+            Arc::clone(&runtimes),
+            &acknowledged,
+            channel_stop.clone(),
+            machine.clone(),
+        ));
+        let served = tokio::select! {
+            () = stop_requested(&mut stopped) => {
+                // The connect future may already have started DNS on Tokio's
+                // blocking pool. Always join its ordinary cancellation path
+                // before the runtime shuts down.
+                channel_stop.send_replace(true);
+                let _ = serving.await;
+                return Ok(());
+            }
+            served = &mut serving => served,
+        };
+        let served = match served {
+            Ok(()) => None,
+            Err(error) => {
+                if worker && error.downcast_ref::<channel::ChannelPanic>().is_some() {
+                    tracing::error!(
+                        target: "neha::computer",
+                        event = "computer.connect.failed",
+                        space_key = %config.space_key,
+                        space_url = %config.space_url,
+                        computer_id = %config.computer,
+                        reason = "channel_panic",
+                        error_kind = "channel_panic",
+                        retry_ms = 0,
+                        "the Worker channel panicked; exiting for the Supervisor"
+                    );
+                    return Err(error);
+                }
+                // A Space that rejected this machine's credential will keep
+                // rejecting it until the machine pairs again; retrying forever
+                // would hide that from the User.
+                if channel::refused_credential(&error) {
+                    tracing::error!(
+                        target: "neha::computer",
+                        event = "computer.connect.failed",
+                        space_key = %config.space_key,
+                        space_url = %config.space_url,
+                        computer_id = %config.computer,
+                        reason = if channel::refused_by_proxy(&error) { "proxy" } else { "credential" },
+                        error_kind = if channel::refused_by_proxy(&error) { "proxy" } else { "credential" },
+                        "the Local Computer's pairing was refused and will not be retried"
+                    );
+                    return Err(error);
+                }
+                Some(error)
+            }
+        };
+        if acknowledged.load(Ordering::Relaxed) {
+            consecutive_failures = 0;
+            retry = RECONNECT_MIN;
+        } else {
+            consecutive_failures = consecutive_failures.saturating_add(1);
+        }
+        let (base, next_retry) = next_reconnect_delay(worker, consecutive_failures, retry);
+        if let Some(error) = served {
+            tracing::warn!(
+                target: "neha::computer",
+                event = "computer.connect.failed",
+                space_key = %config.space_key,
+                space_url = %config.space_url,
+                computer_id = %config.computer,
+                error_message = neha::diagnostics::scrub_error(&format!("{error:#}")).as_str(),
+                retry_ms = u64::try_from(base.as_millis()).unwrap_or(u64::MAX),
+                "the Local Computer lost its channel and will reconnect"
+            );
+        }
+        let delay = base + Duration::from_millis(rand::rng().random_range(0..250));
+        tokio::select! {
+            () = stop_requested(&mut stopped) => return Ok(()),
+            () = tokio::time::sleep(delay) => {}
+        }
+        retry = next_retry;
+    }
+}
+
+/// Waits until the shared stop channel asks this Space's channel to end.
+async fn stop_requested(stopped: &mut tokio::sync::watch::Receiver<bool>) {
+    if *stopped.borrow_and_update() {
+        return;
+    }
+    // The supervisor holds the sender for the whole run; a dropped sender
+    // means the daemon is going away too.
+    let _ = stopped.changed().await;
+}
+
+/// Records why the daemon's stop future resolved.
+fn stop(reason: std::io::Result<signals::StopReason>) {
+    match reason {
+        Ok(reason) => tracing::info!(
+            target: "neha::computer",
+            event = "computer.stop",
+            reason = %reason,
+            "the Local Computer is stopping"
+        ),
+        Err(error) => tracing::warn!(
+            target: "neha::computer",
+            event = "computer.stop",
+            error_message = neha::diagnostics::scrub_error(&error.to_string()).as_str(),
+            "the Local Computer cannot listen for a stop signal"
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::{RECONNECT_MIN, next_reconnect_delay};
+
+    #[test]
+    fn local_reconnect_delays_keep_the_exponential_sequence() {
+        let mut current = RECONNECT_MIN;
+        let delays = (0..8)
+            .map(|_| {
+                let (base, next) = next_reconnect_delay(false, 1, current);
+                current = next;
+                base
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            delays,
+            [1, 2, 4, 8, 16, 32, 60, 60].map(Duration::from_secs)
+        );
+    }
+
+    #[test]
+    fn hosted_workers_reconnect_quickly_through_the_lease_window() {
+        let mut current = RECONNECT_MIN;
+        for failure in 1..=20 {
+            let (base, next) = next_reconnect_delay(true, failure, current);
+            assert_eq!(base, Duration::from_secs(1), "failure {failure}");
+            current = next;
+        }
+        assert_eq!(current, Duration::from_secs(2));
+        for (failure, expected) in (21..).zip([2, 4, 8, 16, 32, 60, 60]) {
+            let (base, next) = next_reconnect_delay(true, failure, current);
+            assert_eq!(base, Duration::from_secs(expected));
+            current = next;
+        }
+    }
+}

@@ -9,145 +9,78 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
 use crate::client::{self, Credential};
-use neha_space::diagnostics::scrub_error;
+use neha::diagnostics::scrub_error;
+use neha_computer::daemon::{
+    Config, config_directory, is_loopback_space_url, normalized_any_space_url,
+    normalized_space_url, space_key_for, space_key_of, standard_config_directory, usable_workspace,
+};
 
-/// What a paired machine remembers about one Space.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(super) struct Config {
-    /// The stable identity of this Space in the machine's pairing table.
-    ///
-    /// A Local Space reached through its own browser hostname keeps
-    /// `http://neha-<hash>.localhost` without the port that changes at every
-    /// start; every other Space keeps its whole origin. A version 1 pairing
-    /// predates the key, so a missing one is derived from `space_url` on read.
-    #[serde(default)]
-    pub(super) space_key: String,
-    /// The Space's base URL.
-    pub(super) space_url: String,
-    /// The Computer this machine is.
-    pub(super) computer: String,
-    /// The token the Space admits this machine with.
-    pub(super) token: String,
-    /// The directory that holds one folder per Bot.
-    pub(super) workspace: PathBuf,
+/// Loads the one pairing saved at one path.
+#[cfg(feature = "test-support")]
+pub(super) fn load_one(path: &Path) -> Result<Config> {
+    Pairings::load_from(path)?.one()
 }
 
-impl Config {
-    /// Loads the one pairing saved at one path.
-    pub(super) fn load_from(path: &Path) -> Result<Self> {
-        Pairings::load_from(path)?.one()
+/// Returns a copy with its Space URL and key canonicalized.
+pub(super) fn normalized(mut config: Config) -> Result<Config> {
+    config.space_url = normalized_any_space_url(&config.space_url)
+        .context("the saved Space URL is not usable; run `neha computer pair` again")?;
+    config.space_key = space_key_of(&config.space_url);
+    Ok(config)
+}
+
+/// Checks one saved record in full.
+///
+/// The CLI and the desktop shell both read the pairing table, and this is the
+/// one reader that decides what a usable record is; the shell only consumes
+/// `computer pairings --json`. A record that fails any rule makes the whole
+/// table unusable, so no reader shows one row of a broken file. The errors
+/// never echo the stored token, URL, or key.
+fn validate(config: &Config) -> Result<()> {
+    let canonical = normalized(config.clone()).context(
+        "the saved computer configuration has an unusable Space URL; \
+         run `neha computer pair` again",
+    )?;
+    if config.space_url != canonical.space_url {
+        bail!(
+            "the saved computer configuration has a Space URL that is not a plain \
+             origin; run `neha computer pair` again"
+        );
+    }
+    // A record that predates keys derives one; any other key must be its
+    // URL's own, which a Local Space's port change still satisfies.
+    if !config.space_key.is_empty() && config.space_key != canonical.space_key {
+        // Do not echo the stored URL or key: a pairing error is printed, and
+        // both values are part of the machine's private configuration.
+        bail!(
+            "the saved computer configuration has a Space key that does not match its \
+             URL; run `neha computer pair` again"
+        );
+    }
+    config
+        .computer
+        .parse::<Id>()
+        .context("the saved computer configuration has an unusable Computer identifier")?;
+    if !usable_token(&config.token) {
+        bail!("the saved computer configuration has an unusable token");
+    }
+    if !usable_workspace(&config.workspace) {
+        bail!("the saved computer configuration has an unusable Workspace");
     }
 
-    /// Returns a copy with its Space URL and key canonicalized.
-    pub(super) fn normalized(mut self) -> Result<Self> {
-        self.space_url = normalized_any_space_url(&self.space_url)
-            .context("the saved Space URL is not usable; run `neha computer pair` again")?;
-        self.space_key = space_key_for(&self.space_url)?;
-        Ok(self)
-    }
+    Ok(())
+}
 
-    /// Checks one saved record in full.
-    ///
-    /// The CLI and the desktop shell both read the pairing table, and this is
-    /// the one reader that decides what a usable record is; the shell only
-    /// consumes `computer pairings --json`. A record that fails any rule
-    /// makes the whole table unusable, so no reader shows one row of a
-    /// broken file. The errors never echo the stored token, URL, or key.
-    pub(super) fn validated(&self) -> Result<()> {
-        let canonical = self.clone().normalized().context(
-            "the saved computer configuration has an unusable Space URL; \
-             run `neha computer pair` again",
-        )?;
-        if self.space_url != canonical.space_url {
-            bail!(
-                "the saved computer configuration has a Space URL that is not a plain \
-                 origin; run `neha computer pair` again"
-            );
-        }
-        // A record that predates keys derives one; any other key must be its
-        // URL's own, which a Local Space's port change still satisfies.
-        if !self.space_key.is_empty() && self.space_key != canonical.space_key {
-            // Do not echo the stored URL or key: a pairing error is
-            // printed, and both values are part of the machine's private
-            // configuration.
-            bail!(
-                "the saved computer configuration has a Space key that does not match its \
-                 URL; run `neha computer pair` again"
-            );
-        }
-        self.computer
-            .parse::<Id>()
-            .context("the saved computer configuration has an unusable Computer identifier")?;
-        if !usable_token(&self.token) {
-            bail!("the saved computer configuration has an unusable token");
-        }
-        if !usable_workspace(&self.workspace) {
-            bail!("the saved computer configuration has an unusable Workspace");
-        }
-
-        Ok(())
-    }
-
-    /// Reads the identity, token, origin, and mount a worker container gets.
-    pub(super) fn from_worker_env() -> Result<Self> {
-        let space_url = normalized_worker_url(
-            &std::env::var("NEHA_WORKER_SPACE_URL").context("NEHA_WORKER_SPACE_URL is not set")?,
-        )
-        .context("NEHA_WORKER_SPACE_URL is not usable")?;
-        let computer =
-            std::env::var("NEHA_WORKER_COMPUTER").context("NEHA_WORKER_COMPUTER is not set")?;
-        let token = std::env::var("NEHA_WORKER_TOKEN").context("NEHA_WORKER_TOKEN is not set")?;
-        let workspace = std::env::var_os("NEHA_WORKER_WORKSPACE")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("/workspace"));
-        if token.trim().is_empty() {
-            bail!("NEHA_WORKER_TOKEN is empty");
-        }
-        computer
-            .parse::<Id>()
-            .context("NEHA_WORKER_COMPUTER is not an identifier")?;
-        std::fs::create_dir_all(&workspace)
-            .with_context(|| format!("cannot create {}", workspace.display()))?;
-        // A Hosted Computer keeps one directory beside every Bot's own for
-        // files more than one Bot uses. The worker cannot see the Computer's
-        // sharing, so it prepares the directory for every Hosted volume as a
-        // harmless default; a stray file with the name must not stop the
-        // daemon from starting.
-        let _ = std::fs::create_dir_all(workspace.join("shared"));
-        let workspace = std::fs::canonicalize(&workspace)
-            .with_context(|| format!("cannot resolve {}", workspace.display()))?;
-        // A worker may reach its Space over a private deployment address, so
-        // its URL is not held to the Local Computer pairing rules; the key is
-        // only an identity for logs.
-        let space_key = space_key_of(&space_url);
-
-        Ok(Self {
-            space_key,
-            space_url,
-            computer,
-            token,
-            workspace,
-        })
-    }
-
-    /// Saves the pairing at one path, readable only by this machine user.
-    pub(super) fn save_to(&self, path: &Path) -> Result<()> {
-        Pairings::single(self.clone()).save_to(path)
-    }
+/// Saves the pairing at one path, readable only by this machine user.
+#[cfg(feature = "test-support")]
+pub(super) fn save_config(config: &Config, path: &Path) -> Result<()> {
+    Pairings::single(config.clone()).save_to(path)
 }
 
 /// Whether a pairing token can be saved and served: present, with no
 /// surrounding whitespace a bearer header would carry along.
 pub(super) fn usable_token(token: &str) -> bool {
     !token.is_empty() && token.trim() == token
-}
-
-/// Whether a Workspace is an absolute path with no parent component.
-fn usable_workspace(workspace: &Path) -> bool {
-    workspace.is_absolute()
-        && !workspace
-            .components()
-            .any(|part| matches!(part, std::path::Component::ParentDir))
 }
 
 /// The version of the pairing document this build reads and writes.
@@ -189,7 +122,7 @@ impl Pairings {
     }
 
     /// Loads the pairings saved at one path.
-    fn load_from(path: &Path) -> Result<Self> {
+    pub(super) fn load_from(path: &Path) -> Result<Self> {
         match Self::load_optional_from(path)? {
             Some(pairings) => Ok(pairings),
             None => bail!(
@@ -240,7 +173,7 @@ impl Pairings {
     /// existed, and refuses a file that pairs one Space twice.
     fn upgraded(mut spaces: Vec<Config>) -> Result<Self> {
         for space in &mut spaces {
-            space.validated()?;
+            validate(space)?;
             if space.space_key.is_empty() {
                 // A version 1 record predates keys; deriving one must not move
                 // the record or its Workspace.
@@ -260,6 +193,7 @@ impl Pairings {
     }
 
     /// Pairs one Space in a document of its own.
+    #[cfg(any(test, feature = "test-support"))]
     fn single(config: Config) -> Self {
         Self {
             spaces: vec![config],
@@ -267,6 +201,7 @@ impl Pairings {
     }
 
     /// Returns the one pairing, refusing a document that holds several.
+    #[cfg(any(test, feature = "test-support"))]
     fn one(&self) -> Result<Config> {
         match self.spaces.as_slice() {
             [config] => Ok(config.clone()),
@@ -765,116 +700,6 @@ pub(super) async fn wait_for_remote_approval(
     }
 }
 
-/// Returns a worker Space URL without a trailing slash.
-///
-/// Unlike a Local Computer's loopback-only pairing, a worker container reaches
-/// the Space over the deployment's public origin; credentials in the URL are
-/// still refused because the origin is logged.
-pub(super) fn normalized_worker_url(url: &str) -> Result<String> {
-    let url = url.trim().trim_end_matches('/');
-    if url.is_empty() {
-        bail!("the Space URL is empty");
-    }
-    let parsed =
-        reqwest::Url::parse(url).context("the Space URL must be an absolute http(s) URL")?;
-    if !matches!(parsed.scheme(), "http" | "https") {
-        bail!("the Space URL must start with http:// or https://");
-    }
-    if parsed.host_str().is_none() {
-        bail!("the Space URL has no host");
-    }
-    if !parsed.username().is_empty() || parsed.password().is_some() {
-        bail!("the Space URL must not carry credentials");
-    }
-
-    Ok(url.to_owned())
-}
-
-/// Returns a Space origin without a trailing slash, refusing a non-loopback one.
-///
-/// The local ticket and the saved CLI session both describe a Space on this
-/// machine. Sending either to anything else would hand a secret to another
-/// origin, so this path names the allowed hosts.
-pub(super) fn normalized_space_url(url: &str) -> Result<String> {
-    let parsed = parsed_space_origin(url)?;
-    let host = parsed
-        .host_str()
-        .map(str::to_owned)
-        .context("the Space URL has no host")?;
-    if !is_loopback_host(&host) {
-        bail!(
-            "this pairing path uses a Space on this machine: \
-             the Space URL must use 127.0.0.1, ::1, or localhost, not {host}"
-        );
-    }
-
-    Ok(parsed.origin().ascii_serialization())
-}
-
-/// Returns a Space origin, allowing one reached over the network.
-///
-/// A remote Space must use https: the machine sends its pairing token and its
-/// daemon credential there, and only the system's certificate store is trusted.
-pub(crate) fn normalized_any_space_url(url: &str) -> Result<String> {
-    let parsed = parsed_space_origin(url)?;
-    let host = parsed
-        .host_str()
-        .map(str::to_owned)
-        .context("the Space URL has no host")?;
-    if parsed.scheme() == "http" && !is_loopback_host(&host) {
-        bail!("a Space reached over the network must use https, not http");
-    }
-
-    Ok(parsed.origin().ascii_serialization())
-}
-
-/// Parses one Space origin, leaving the scheme's trust rule to the caller.
-fn parsed_space_origin(url: &str) -> Result<reqwest::Url> {
-    let value = url.trim().trim_end_matches('/');
-    if value.is_empty() {
-        bail!("the Space URL is empty");
-    }
-    let parsed =
-        reqwest::Url::parse(value).context("the Space URL must be an absolute http(s) URL")?;
-    if !matches!(parsed.scheme(), "http" | "https") {
-        bail!("the Space URL must start with http:// or https://");
-    }
-    if !parsed.username().is_empty() || parsed.password().is_some() {
-        bail!("the Space URL must not carry credentials");
-    }
-    if parsed.path() != "/" || parsed.query().is_some() || parsed.fragment().is_some() {
-        bail!("the Space URL must be an origin with no path, query, or fragment");
-    }
-
-    Ok(parsed)
-}
-
-/// Returns whether a Space origin is the Space on this machine.
-pub(crate) fn is_loopback_space_url(origin: &str) -> bool {
-    reqwest::Url::parse(origin)
-        .ok()
-        .and_then(|url| url.host_str().map(str::to_owned))
-        .is_some_and(|host| is_loopback_host(&host))
-}
-
-/// Returns whether a host names this machine's loopback.
-fn is_loopback_host(host: &str) -> bool {
-    let host = host.trim_start_matches('[').trim_end_matches(']');
-    // RFC 6761 reserves `.localhost` for this machine; the multi-Space
-    // development example opens `work.localhost` over http.
-    host == "127.0.0.1" || host == "::1" || host == "localhost" || host.ends_with(".localhost")
-}
-
-/// Returns the stable identity of one Space in this machine's pairing table.
-///
-/// A Local Space's browser hostname, `http://neha-<hash>.localhost:<port>`,
-/// keeps its identity across the random port a restart picks; every other
-/// origin keeps its scheme, host, and port, because two ports are two Spaces.
-pub(super) fn space_key_for(space_url: &str) -> Result<String> {
-    let normalized = normalized_any_space_url(space_url)?;
-    Ok(space_key_of(&normalized))
-}
-
 /// One edit the desktop shell asks the CLI to apply under the pairing lock.
 pub(super) enum PairingUpdate {
     /// Create or replace one Space's record.
@@ -937,14 +762,13 @@ fn apply_pairing_update_at(
                 bail!("the pairing Workspace must be an absolute path without ..");
             }
             let expected_key = space_key.clone();
-            let config = Config {
+            let config = normalized(Config {
                 space_key,
                 space_url,
                 computer: computer.to_string(),
                 token,
                 workspace,
-            }
-            .normalized()?;
+            })?;
             if config.space_key != expected_key {
                 bail!("the Space key does not match the Space URL");
             }
@@ -1029,44 +853,6 @@ fn validate_pairing_workspaces(saved: &Pairings, config_directory: &Path) -> Res
         .map(|saved| saved.workspace.clone())
         .collect();
     refuse_workspaces(config_directory, &workspaces)
-}
-
-/// Returns the stable identity of one Space from an already-trusted URL.
-fn space_key_of(space_url: &str) -> String {
-    let Ok(parsed) = reqwest::Url::parse(space_url) else {
-        return space_url.to_owned();
-    };
-    let Some(host) = parsed.host_str() else {
-        return space_url.to_owned();
-    };
-    if parsed.scheme() == "http" && is_browser_host(host) {
-        return format!("http://{host}");
-    }
-
-    space_url.to_owned()
-}
-
-/// Returns whether a host is a Local Space's own browser hostname.
-///
-/// The Space generates `neha-<16 lowercase hex>.localhost` from its home
-/// directory ([`neha_space::server::proxy`]), so that exact shape belongs to
-/// one Space start after another and the port is not part of its identity.
-/// A hand-made name such as `neha-dev.localhost` is an ordinary host: its
-/// ports are separate Spaces.
-fn is_browser_host(host: &str) -> bool {
-    let host = host.to_ascii_lowercase();
-    let Some((local, domain)) = host.split_once('.') else {
-        return false;
-    };
-    let Some(hash) = local.strip_prefix("neha-") else {
-        return false;
-    };
-
-    domain == "localhost"
-        && hash.len() == 16
-        && hash
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
 /// Returns the name this machine reports to a remote Space.
@@ -1299,88 +1085,6 @@ pub(super) struct Ticket {
     pub(super) ticket: String,
     /// The Space URL the ticket file names, when it names one.
     pub(super) url: Option<String>,
-}
-
-/// Returns the configuration directory that holds this machine's Neha files.
-#[cfg(windows)]
-pub(super) fn config_directory() -> Result<PathBuf> {
-    if let Some(path) = std::env::var_os("NEHA_COMPUTER_HOME").map(PathBuf::from) {
-        return Ok(path);
-    }
-    let Some(base) = windows_config_base() else {
-        bail!(
-            "LOCALAPPDATA is not set; set NEHA_COMPUTER_HOME to the directory that holds this machine's Neha files"
-        );
-    };
-
-    Ok(base.join("Neha").join("computer"))
-}
-
-/// Returns the configuration directory that holds this machine's Neha files.
-#[cfg(not(windows))]
-pub(super) fn config_directory() -> Result<PathBuf> {
-    config_directory_from(
-        std::env::var_os("NEHA_COMPUTER_HOME").map(PathBuf::from),
-        std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from),
-        std::env::var_os("HOME").map(PathBuf::from),
-    )
-}
-
-/// Returns the per-user base directory Windows uses for Neha state.
-#[cfg(windows)]
-fn windows_config_base() -> Option<PathBuf> {
-    std::env::var_os("LOCALAPPDATA")
-        .or_else(|| std::env::var_os("APPDATA"))
-        .map(PathBuf::from)
-}
-
-/// Returns the configuration directory from the variables that may name it.
-///
-/// `NEHA_COMPUTER_HOME` wins outright; otherwise the platform's per-user
-/// configuration directory holds `neha`. A relative `XDG_CONFIG_HOME` is
-/// ignored, as the XDG base directory specification requires.
-pub(super) fn config_directory_from(
-    computer_home: Option<PathBuf>,
-    xdg_config_home: Option<PathBuf>,
-    user_home: Option<PathBuf>,
-) -> Result<PathBuf> {
-    if let Some(path) = computer_home {
-        return Ok(path);
-    }
-    let Some(directory) = standard_config_directory(xdg_config_home, user_home) else {
-        bail!(
-            "HOME is not set; set NEHA_COMPUTER_HOME to the directory that holds this machine's Neha files"
-        );
-    };
-
-    Ok(directory)
-}
-
-/// Returns the per-user configuration directory the CLI and the Space share.
-///
-/// `NEHA_COMPUTER_HOME` does not move it: the Space writes its ticket there and
-/// the CLI keeps its session credential there.
-#[cfg(windows)]
-pub(super) fn standard_config_directory(
-    _xdg_config_home: Option<PathBuf>,
-    _user_home: Option<PathBuf>,
-) -> Option<PathBuf> {
-    windows_config_base().map(|base| base.join("Neha"))
-}
-
-/// Returns the per-user configuration directory the CLI and the Space share.
-///
-/// `NEHA_COMPUTER_HOME` does not move it: the Space writes its ticket there and
-/// the CLI keeps its session credential there.
-#[cfg(not(windows))]
-pub(super) fn standard_config_directory(
-    xdg_config_home: Option<PathBuf>,
-    user_home: Option<PathBuf>,
-) -> Option<PathBuf> {
-    xdg_config_home
-        .filter(|path| path.is_absolute())
-        .or_else(|| user_home.map(|home| home.join(".config")))
-        .map(|base| base.join("neha"))
 }
 
 /// Returns the resolved path of the CLI session credential.

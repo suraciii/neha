@@ -1,13 +1,53 @@
 # syntax=docker/dockerfile:1.7
-FROM rust:1.99.0-bookworm AS rust-build
+# One Dockerfile builds the three Rust images. Each image has its own target
+# build stage so a Supervisor or Worker image never compiles the Space, the
+# database, or the browser client. All three stages mount the same BuildKit
+# Cargo caches, so `docker buildx bake` (deploy/docker-bake.hcl) still compiles
+# each shared crate once while a single `--target worker` or
+# `--target supervisor` build skips the rest of the workspace.
+FROM rust:1.99.0-bookworm AS rust-build-supervisor
 ARG TARGETARCH
 ARG CARGO_PROFILE=release
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
-# Cluster images need the optional PostgreSQL and Gateway roles; the Space,
-# Standalone Supervisor, and Worker stages share this single binary so one
-# checkout compiles Rust once.
+# The Standalone Supervisor links only its own crate and the shared kernel.
+RUN --mount=type=cache,id=neha-cargo-registry-${TARGETARCH},target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,id=neha-cargo-git-${TARGETARCH},target=/usr/local/cargo/git,sharing=locked \
+    --mount=type=cache,id=neha-target-${TARGETARCH},target=/src/target,sharing=locked \
+    set -eu; \
+    cargo build --locked --profile "${CARGO_PROFILE}" -p neha-supervisor-docker --bin neha-supervisor-docker --features bin; \
+    profile_dir="${CARGO_PROFILE}"; \
+    if [ "${profile_dir}" = "dev" ]; then profile_dir="debug"; fi; \
+    mkdir -p /out; \
+    cp "/src/target/${profile_dir}/neha-supervisor-docker" /out/neha-supervisor-docker
+
+FROM rust:1.99.0-bookworm AS rust-build-worker
+ARG TARGETARCH
+ARG CARGO_PROFILE=release
+WORKDIR /src
+COPY Cargo.toml Cargo.lock ./
+COPY crates ./crates
+# The Hosted Computer worker links the Computer daemon and the Bot CLI, not the
+# Space, the database, or the browser client.
+RUN --mount=type=cache,id=neha-cargo-registry-${TARGETARCH},target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,id=neha-cargo-git-${TARGETARCH},target=/usr/local/cargo/git,sharing=locked \
+    --mount=type=cache,id=neha-target-${TARGETARCH},target=/src/target,sharing=locked \
+    set -eu; \
+    cargo build --locked --profile "${CARGO_PROFILE}" -p neha-computer --bin neha-worker --features daemon; \
+    profile_dir="${CARGO_PROFILE}"; \
+    if [ "${profile_dir}" = "dev" ]; then profile_dir="debug"; fi; \
+    mkdir -p /out; \
+    cp "/src/target/${profile_dir}/neha-worker" /out/neha-worker
+
+FROM rust:1.99.0-bookworm AS rust-build-space
+ARG TARGETARCH
+ARG CARGO_PROFILE=release
+WORKDIR /src
+COPY Cargo.toml Cargo.lock ./
+COPY crates ./crates
+# Cluster images need the optional PostgreSQL and Gateway roles; the desktop
+# binary keeps the same features off.
 RUN --mount=type=cache,id=neha-cargo-registry-${TARGETARCH},target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,id=neha-cargo-git-${TARGETARCH},target=/usr/local/cargo/git,sharing=locked \
     --mount=type=cache,id=neha-target-${TARGETARCH},target=/src/target,sharing=locked \
@@ -22,12 +62,12 @@ FROM debian:bookworm-slim AS supervisor
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates \
     && rm -rf /var/lib/apt/lists/*
-COPY --from=rust-build /out/neha /usr/local/bin/neha
+COPY --from=rust-build-supervisor /out/neha-supervisor-docker /usr/local/bin/neha-supervisor-docker
 # The Docker socket is root-owned and Workspace management needs `fchown` to
 # UID/GID 10001; the Supervisor publishes no port and stays on internal networks.
 USER root
 EXPOSE 8787
-ENTRYPOINT ["neha", "supervisor", "--mode", "standalone"]
+ENTRYPOINT ["neha-supervisor-docker", "--mode", "standalone"]
 
 FROM debian:bookworm-slim AS worker
 # A Hosted Computer's Bot has a screen: a headless X server, a window manager,
@@ -98,10 +138,13 @@ ENV LANG=C.UTF-8 \
     UV_TOOL_DIR=/workspace/.local/share/uv/tools \
     UV_PYTHON_INSTALL_DIR=/workspace/.local/share/uv/python
 
-COPY --from=rust-build /out/neha /usr/local/bin/neha
+# The Bot's shell keeps the `neha` command name: the Worker binary is a
+# multicall that serves `file get`, `chat send --file`, and `page save`.
+COPY --from=rust-build-worker /out/neha-worker /usr/local/bin/neha-worker
+RUN ln -s /usr/local/bin/neha-worker /usr/local/bin/neha
 USER 10001:10001
 WORKDIR /workspace
-ENTRYPOINT ["neha", "computer", "worker"]
+ENTRYPOINT ["neha-worker"]
 
 FROM node:24-bookworm-slim AS ui-build
 WORKDIR /src/ui
@@ -118,7 +161,7 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --gid 10001 neha \
     && useradd --uid 10001 --gid neha --no-create-home --shell /usr/sbin/nologin neha
-COPY --from=rust-build /out/neha /usr/local/bin/neha
+COPY --from=rust-build-space /out/neha /usr/local/bin/neha
 COPY --from=ui-build /src/ui/dist /app/ui
 USER 10001:10001
 ENV NEHA_HOME=/data \

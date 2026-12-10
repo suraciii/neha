@@ -574,7 +574,7 @@ async fn scrub_app_context(
                 target: "neha::vault",
                 event = "app_context.dropped",
                 reason = "secrets_unreadable",
-                error = %crate::diagnostics::scrub_error(&error.to_string()),
+                error = %neha::diagnostics::scrub_error(&error.to_string()),
                 "dropping app_context entries because Space secrets cannot be read"
             );
             return Ok(Vec::new());
@@ -627,7 +627,7 @@ async fn scrub_app_context(
                     target: "neha::vault",
                     event = "app_context.dropped",
                     reason = "vault_unreadable",
-                    error = %crate::diagnostics::scrub_error(&error.to_string()),
+                    error = %neha::diagnostics::scrub_error(&error.to_string()),
                     "dropping app_context entries because Vault values cannot be read"
                 );
                 return Ok(Vec::new());

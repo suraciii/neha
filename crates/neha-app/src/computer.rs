@@ -13,27 +13,22 @@
 //! noticed at once and the shell it asked for is killed instead of running on
 //! unattended.
 
-mod channel;
 mod pairing;
-mod screen;
 
-pub(crate) use channel::http_status;
-use channel::{refused_by_proxy, refused_credential};
 pub use pairing::pair;
 use pairing::{
-    Config, Pairings, config_directory, denied_paths, hidden_roots, normalized_worker_url,
-    refuse_older_pairing, refuse_workspaces, same_origin, usable_token,
+    Pairings, denied_paths, hidden_roots, refuse_older_pairing, refuse_workspaces, same_origin,
+    usable_token,
 };
 pub(crate) use pairing::{
-    cli_session_name, credential_path, display_pairing_code, is_loopback_space_url,
-    migrate_legacy_credential, normalized_any_space_url,
+    cli_session_name, credential_path, display_pairing_code, migrate_legacy_credential,
 };
 
-use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+
+use neha_computer::LocalRuntime;
+use neha_computer::daemon::{self, Config, MachineControls, config_directory, refused_credential};
+pub(crate) use neha_computer::daemon::{is_loopback_space_url, normalized_any_space_url};
 
 /// Returns the directories this machine's Computer credentials live in.
 ///
@@ -48,14 +43,9 @@ pub(crate) fn credential_private_roots() -> neha_space::config::PrivateRoots {
 }
 
 use anyhow::{Context as _, Result, bail};
-use neha_computer::LocalRuntime;
-#[cfg(feature = "test-support")]
-pub(crate) use neha_computer::resident::{RuntimeKey, folder_for};
-pub(crate) use neha_computer::resident::{Runtimes, bot_runtime};
-use rand::RngExt as _;
+use neha::diagnostics::scrub_error;
 
-use crate::signals;
-use neha_space::diagnostics::scrub_error;
+use neha_computer::signals;
 
 /// One write the desktop shell asks the CLI to apply to the pairing table.
 ///
@@ -77,30 +67,6 @@ pub enum PairingOperation {
     Refresh,
     Migrate,
     RemoveIf,
-}
-
-/// How long the daemon waits before it reconnects to its Space.
-/// The first retry delay after a channel that never acknowledged.
-const RECONNECT_MIN: Duration = Duration::from_secs(1);
-
-/// The longest retry delay; a Space that stays away is retried at this pace.
-const RECONNECT_MAX: Duration = Duration::from_secs(60);
-
-/// Returns this attempt's base delay and the next backoff state.
-fn next_reconnect_delay(
-    worker: bool,
-    consecutive_failures: u32,
-    current: Duration,
-) -> (Duration, Duration) {
-    if worker && consecutive_failures <= 20 {
-        let next = if consecutive_failures == 20 {
-            (current * 2).min(RECONNECT_MAX)
-        } else {
-            current
-        };
-        return (RECONNECT_MIN, next);
-    }
-    (current, (current * 2).min(RECONNECT_MAX))
 }
 
 /// Starts the daemon for the saved pairings.
@@ -138,7 +104,7 @@ pub async fn run(space: Option<String>, workspace: Option<PathBuf>) -> Result<()
         .into_iter()
         .map(|config| {
             let key = config.space_key.clone();
-            config.normalized().with_context(|| {
+            pairing::normalized(config).with_context(|| {
                 format!("the saved pairing for {key} is not usable; run `neha computer pair` again")
             })
         })
@@ -169,9 +135,7 @@ pub async fn run(space: Option<String>, workspace: Option<PathBuf>) -> Result<()
     // The machine's one physical screen has one controller, whichever Space
     // asks. All channels share this gate, and its file lock also excludes a
     // second `run --space` process; Workspaces and credentials stay separate.
-    let machine_controls: screen::MachineControls = Arc::new(Mutex::new(
-        screen::MachineControl::with_lock_file(machine_control_lock_path()?),
-    ));
+    let machine_controls: MachineControls = daemon::machine_controls(machine_control_lock_path()?);
     let (stop_tx, _) = tokio::sync::watch::channel(false);
     let mut shutdown = signals::Stop::install().context("cannot listen for a stop signal")?;
     let mut tasks = tokio::task::JoinSet::new();
@@ -181,7 +145,7 @@ pub async fn run(space: Option<String>, workspace: Option<PathBuf>) -> Result<()
         let stopped = stop_tx.subscribe();
         let machine = machine_controls.clone();
         tasks.spawn(async move {
-            serve_space(config, false, hidden, denied, stopped, Some(machine)).await
+            daemon::serve_space(config, false, hidden, denied, stopped, Some(machine)).await
         });
     }
     supervise(tasks, stop_tx, &mut shutdown).await
@@ -338,155 +302,6 @@ pub fn unpair(space: &str) -> Result<()> {
     );
 
     Ok(())
-}
-
-/// Runs this container as one Hosted Computer's worker.
-///
-/// The container is the sandbox. The worker takes its identity, token, Space
-/// origin, and Workspace mount from the container environment, serves the
-/// Computer channel, and starts no nested bubblewrap.
-pub async fn worker() -> Result<()> {
-    let config = Config::from_worker_env()?;
-    println!("Hosted Computer worker {} is starting.", config.computer);
-    println!("Workspace root: {}", config.workspace.display());
-    let (stop_tx, stopped) = tokio::sync::watch::channel(false);
-    let mut shutdown = signals::Stop::install().context("cannot listen for a stop signal")?;
-    let serving = serve_space(config, true, Vec::new(), Vec::new(), stopped, None);
-    tokio::pin!(serving);
-    tokio::select! {
-        result = &mut serving => result,
-        reason = shutdown.wait() => {
-            stop(reason);
-            stop_tx.send_replace(true);
-            let _ = serving.await;
-            Ok(())
-        }
-    }
-}
-
-/// Serves one Space until the daemon stops, reconnecting after every failure.
-///
-/// Each Space gets its own runtime cache and backoff, so one Space going away,
-/// or refusing this machine's credential, never disturbs another.
-async fn serve_space(
-    config: Config,
-    worker: bool,
-    hidden: Vec<PathBuf>,
-    denied: Vec<PathBuf>,
-    mut stopped: tokio::sync::watch::Receiver<bool>,
-    machine: Option<screen::MachineControls>,
-) -> Result<()> {
-    // Refuse a saved Space URL this build cannot serve before opening
-    // anything: a Local Computer keeps the origin it paired with (loopback or
-    // a remote https Space); a worker must reach the public origin its
-    // Supervisor injected.
-    if worker {
-        normalized_worker_url(&config.space_url).context("the worker Space URL is not usable")?;
-    }
-    let runtimes: Runtimes = Arc::new(Mutex::new(HashMap::new()));
-    let mut retry = RECONNECT_MIN;
-    let mut consecutive_failures = 0_u32;
-    loop {
-        if *stopped.borrow_and_update() {
-            return Ok(());
-        }
-        let acknowledged = Arc::new(AtomicBool::new(false));
-        // One channel attempt at a time. A stop delivered while the channel is
-        // closing must not be lost in the gap between two selects.
-        let (channel_stop, _) = tokio::sync::watch::channel(false);
-        let mut serving = std::pin::pin!(channel::connect_and_serve(
-            &config,
-            &hidden,
-            &denied,
-            worker,
-            Arc::clone(&runtimes),
-            &acknowledged,
-            channel_stop.clone(),
-            machine.clone(),
-        ));
-        let served = tokio::select! {
-            () = stop_requested(&mut stopped) => {
-                // The connect future may already have started DNS on Tokio's
-                // blocking pool. Always join its ordinary cancellation path
-                // before the runtime shuts down.
-                channel_stop.send_replace(true);
-                let _ = serving.await;
-                return Ok(());
-            }
-            served = &mut serving => served,
-        };
-        let served = match served {
-            Ok(()) => None,
-            Err(error) => {
-                if worker && error.downcast_ref::<channel::ChannelPanic>().is_some() {
-                    tracing::error!(
-                        target: "neha::computer",
-                        event = "computer.connect.failed",
-                        space_key = %config.space_key,
-                        space_url = %config.space_url,
-                        computer_id = %config.computer,
-                        reason = "channel_panic",
-                        error_kind = "channel_panic",
-                        retry_ms = 0,
-                        "the Worker channel panicked; exiting for the Supervisor"
-                    );
-                    return Err(error);
-                }
-                // A Space that rejected this machine's credential will keep
-                // rejecting it until the machine pairs again; retrying forever
-                // would hide that from the User.
-                if refused_credential(&error) {
-                    tracing::error!(
-                        target: "neha::computer",
-                        event = "computer.connect.failed",
-                        space_key = %config.space_key,
-                        space_url = %config.space_url,
-                        computer_id = %config.computer,
-                        reason = if refused_by_proxy(&error) { "proxy" } else { "credential" },
-                        error_kind = if refused_by_proxy(&error) { "proxy" } else { "credential" },
-                        "the Local Computer's pairing was refused and will not be retried"
-                    );
-                    return Err(error);
-                }
-                Some(error)
-            }
-        };
-        if acknowledged.load(Ordering::Relaxed) {
-            consecutive_failures = 0;
-            retry = RECONNECT_MIN;
-        } else {
-            consecutive_failures = consecutive_failures.saturating_add(1);
-        }
-        let (base, next_retry) = next_reconnect_delay(worker, consecutive_failures, retry);
-        if let Some(error) = served {
-            tracing::warn!(
-                target: "neha::computer",
-                event = "computer.connect.failed",
-                space_key = %config.space_key,
-                space_url = %config.space_url,
-                computer_id = %config.computer,
-                error_message = scrub_error(&format!("{error:#}")).as_str(),
-                retry_ms = u64::try_from(base.as_millis()).unwrap_or(u64::MAX),
-                "the Local Computer lost its channel and will reconnect"
-            );
-        }
-        let delay = base + Duration::from_millis(rand::rng().random_range(0..250));
-        tokio::select! {
-            () = stop_requested(&mut stopped) => return Ok(()),
-            () = tokio::time::sleep(delay) => {}
-        }
-        retry = next_retry;
-    }
-}
-
-/// Waits until the shared stop channel asks this Space's channel to end.
-async fn stop_requested(stopped: &mut tokio::sync::watch::Receiver<bool>) {
-    if *stopped.borrow_and_update() {
-        return;
-    }
-    // The supervisor holds the sender for the whole run; a dropped sender
-    // means the daemon is going away too.
-    let _ = stopped.changed().await;
 }
 
 /// Returns the Space the desktop shell expects this daemon to serve.
@@ -871,24 +686,27 @@ fn fence(_hidden: &[PathBuf]) -> Result<()> {
 #[doc(hidden)]
 pub mod test_support {
     //! Fixtures and accessors the integration tests need from inside the daemon.
+    //!
+    //! Anything the moved daemon owns is re-exported from
+    //! `neha_computer::daemon::test_support`; what stays here is the Local
+    //! Computer's pairing table and its paths.
 
-    use std::collections::HashMap;
     use std::path::{Path, PathBuf};
-    use std::sync::{Arc, Mutex};
 
+    use neha_computer::daemon::test_support as daemon_fixtures;
+    use neha_computer::daemon::{self, Config};
     use neha_computer::{DeviceFrame, HostFrame, LocalRuntime};
 
     use crate::client::Credential;
 
-    use super::{
-        RuntimeKey,
-        pairing::{Config, FoundTicket, Ticket},
-    };
+    use super::pairing::{self, FoundTicket, Ticket};
 
-    /// The daemon's end of one channel, so a fixture can name it.
-    pub type TestSocket = tokio_tungstenite::WebSocketStream<
-        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
-    >;
+    pub use daemon_fixtures::{
+        TestControls, TestRuntimes, TestSocket, control, control_generation, control_held,
+        control_is_held, control_released, controls, decode_bytes, empty_runtimes, encode_bytes,
+        folder_for, refused_by_proxy, refused_credential, runtimes_all_full_access,
+        runtimes_is_empty, runtimes_len, runtimes_with, socket_url, write_receipt,
+    };
 
     /// One saved pairing, built by hand for a fixture.
     ///
@@ -925,113 +743,18 @@ pub mod test_support {
 
         /// Saves this pairing at one path, readable only by this machine user.
         pub fn save_to(&self, path: &Path) -> anyhow::Result<()> {
-            self.0.save_to(path)
+            pairing::save_config(&self.0, path)
         }
     }
 
     /// Builds the saved pairing the daemon fixtures pair with.
     pub fn config(workspace: PathBuf) -> TestConfig {
-        TestConfig(Config {
-            space_key: "http://127.0.0.1:7337".to_owned(),
-            space_url: "http://127.0.0.1:7337".to_owned(),
-            computer: "01890a5d-ac96-774b-bcce-b302099a8057".to_owned(),
-            token: "machine-token".to_owned(),
-            workspace,
-        })
+        TestConfig(daemon_fixtures::config(workspace))
     }
 
     /// Loads the pairing saved at one path.
     pub fn load_config(path: &Path) -> anyhow::Result<TestConfig> {
-        Config::load_from(path).map(TestConfig)
-    }
-
-    /// The runtime cache, wrapped so a fixture can name it.
-    pub struct TestRuntimes(super::Runtimes);
-
-    /// Builds an empty runtime cache.
-    pub fn empty_runtimes() -> TestRuntimes {
-        TestRuntimes(Arc::new(Mutex::new(HashMap::new())))
-    }
-
-    /// Builds a runtime cache holding one opened runtime for one Bot.
-    pub fn runtimes_with(bot: &str, full_access: bool, runtime: LocalRuntime) -> TestRuntimes {
-        let key = RuntimeKey {
-            bot: bot.to_owned(),
-            full_access,
-        };
-        TestRuntimes(Arc::new(Mutex::new(HashMap::from([(
-            key,
-            Arc::new(runtime),
-        )]))))
-    }
-
-    /// Whether the cache holds no runtime.
-    pub fn runtimes_is_empty(runtimes: &TestRuntimes) -> bool {
-        runtimes.0.lock().unwrap().is_empty()
-    }
-
-    /// How many runtimes the cache holds.
-    pub fn runtimes_len(runtimes: &TestRuntimes) -> usize {
-        runtimes.0.lock().unwrap().len()
-    }
-
-    /// Whether every cached runtime is a full-access base.
-    pub fn runtimes_all_full_access(runtimes: &TestRuntimes) -> bool {
-        runtimes.0.lock().unwrap().keys().all(|key| key.full_access)
-    }
-
-    /// The worker's view of who controls a screen, for a fixture that stands
-    /// in for the Space's `ControlMode` frame.
-    pub struct TestControls(super::screen::Controls);
-
-    impl Default for TestControls {
-        fn default() -> Self {
-            Self(Arc::new(Mutex::new(super::screen::ControlState::default())))
-        }
-    }
-
-    /// Builds an empty control state.
-    pub fn controls() -> TestControls {
-        TestControls::default()
-    }
-
-    /// Records that one session holds one Bot's screen.
-    pub fn control(controls: &TestControls, session: &str, bot: &str) {
-        if let Ok(mut state) = controls.0.lock() {
-            state.set(session, bot, true, true, 0);
-        }
-    }
-
-    /// Records that one Bot's screen is held for its User, with no connected
-    /// session: the reconnect grace.
-    pub fn control_held(controls: &TestControls, session: &str, bot: &str) {
-        if let Ok(mut state) = controls.0.lock() {
-            state.set(session, bot, false, true, 0);
-        }
-    }
-
-    /// Records that one Bot's screen is free again.
-    pub fn control_released(controls: &TestControls, session: &str, bot: &str) {
-        if let Ok(mut state) = controls.0.lock() {
-            state.set(session, bot, false, false, 0);
-        }
-    }
-
-    /// Records the screen generation the Space's last control notice stated.
-    pub fn control_generation(controls: &TestControls, bot: &str, generation: u64) {
-        if let Ok(mut state) = controls.0.lock() {
-            state.generations.insert(bot.to_owned(), generation);
-        }
-    }
-
-    /// Whether the worker's view holds one Bot's screen, or will reconnect to
-    /// it inside the grace.
-    pub fn control_is_held(controls: &TestControls, bot: &str) -> bool {
-        controls
-            .0
-            .lock()
-            .map(|state| state.is_held(bot))
-            .unwrap_or(false)
+        pairing::load_one(path).map(TestConfig)
     }
 
     /// Answers one frame from the Space.
@@ -1042,90 +765,34 @@ pub mod test_support {
         hidden: &[PathBuf],
         denied: &[PathBuf],
         runtimes: &TestRuntimes,
-        current: &Mutex<Option<Arc<LocalRuntime>>>,
+        current: &std::sync::Mutex<Option<std::sync::Arc<LocalRuntime>>>,
         frame: HostFrame,
     ) -> DeviceFrame {
-        run_frame(
-            config,
-            hidden,
-            denied,
-            runtimes,
-            current,
-            &TestControls::default(),
-            false,
-            frame,
-        )
-        .await
+        daemon_fixtures::execute_frame(&config.0, hidden, denied, runtimes, current, frame).await
     }
 
     /// Answers one frame as a worker's channel would.
     pub async fn execute_worker_frame(
         config: &TestConfig,
         runtimes: &TestRuntimes,
-        current: &Mutex<Option<Arc<LocalRuntime>>>,
+        current: &std::sync::Mutex<Option<std::sync::Arc<LocalRuntime>>>,
         frame: HostFrame,
     ) -> DeviceFrame {
-        run_frame(
-            config,
-            &[],
-            &[],
-            runtimes,
-            current,
-            &TestControls::default(),
-            true,
-            frame,
-        )
-        .await
+        daemon_fixtures::execute_worker_frame(&config.0, runtimes, current, frame).await
     }
 
     /// Answers one frame as a worker whose screen one session holds.
     pub async fn execute_worker_frame_controlled(
         config: &TestConfig,
         runtimes: &TestRuntimes,
-        current: &Mutex<Option<Arc<LocalRuntime>>>,
+        current: &std::sync::Mutex<Option<std::sync::Arc<LocalRuntime>>>,
         controls: &TestControls,
         frame: HostFrame,
     ) -> DeviceFrame {
-        run_frame(config, &[], &[], runtimes, current, controls, true, frame).await
-    }
-
-    /// Answers one frame against one screen and one control state.
-    #[allow(clippy::too_many_arguments)]
-    async fn run_frame(
-        config: &TestConfig,
-        hidden: &[PathBuf],
-        denied: &[PathBuf],
-        runtimes: &TestRuntimes,
-        current: &Mutex<Option<Arc<LocalRuntime>>>,
-        controls: &TestControls,
-        worker: bool,
-        frame: HostFrame,
-    ) -> DeviceFrame {
-        let desktops = Arc::new(neha_computer::Desktops::new(
-            config.0.workspace.clone(),
-            neha_computer::DesktopSettings::from_environment(),
-        ));
-        let screens = Arc::new(Mutex::new(std::collections::HashMap::new()));
-        let activities = Arc::new(Mutex::new(std::collections::HashMap::new()));
-        let desktop_starts = Arc::new(tokio::sync::Mutex::new(()));
-        let draining = Arc::new(Mutex::new(Vec::new()));
-        let context = super::channel::FrameContext {
-            config: &config.0,
-            hidden,
-            denied,
-            runtimes: &runtimes.0,
-            current,
-            desktops: &desktops,
-            local_apps: &neha_computer::screen_backend::LocalApps::default(),
-            screens: &screens,
-            controls: &controls.0,
-            activities: &activities,
-            desktop_starts: &desktop_starts,
-            draining: &draining,
-            stop: None,
-            worker,
-        };
-        super::channel::execute_frame(context, frame).await
+        daemon_fixtures::execute_worker_frame_controlled(
+            &config.0, runtimes, current, controls, frame,
+        )
+        .await
     }
 
     /// Serves one connected channel until it ends or fails.
@@ -1136,39 +803,7 @@ pub mod test_support {
         socket: TestSocket,
         runtimes: TestRuntimes,
     ) -> anyhow::Result<()> {
-        super::channel::serve_channel(
-            &config.0,
-            hidden,
-            denied,
-            false,
-            socket,
-            runtimes.0,
-            Arc::default(),
-            false,
-            tokio::sync::watch::channel(false).0,
-            None,
-        )
-        .await
-    }
-
-    /// Returns a Bot's folder, refusing a name that is not an identifier.
-    pub fn folder_for(workspace: &Path, bot: &str) -> Result<PathBuf, String> {
-        super::folder_for(workspace, bot)
-    }
-
-    /// Answers a Write that succeeded.
-    pub fn write_receipt(id: u64, path: &str, bytes: usize) -> DeviceFrame {
-        super::channel::write_receipt(id, path, bytes)
-    }
-
-    /// Encodes File bytes for a frame.
-    pub fn encode_bytes(bytes: &[u8]) -> String {
-        super::channel::encode_bytes(bytes)
-    }
-
-    /// Decodes File bytes from a frame.
-    pub fn decode_bytes(text: &str) -> Result<Vec<u8>, String> {
-        super::channel::decode_bytes(text)
+        daemon_fixtures::serve_channel(&config.0, hidden, denied, socket, runtimes).await
     }
 
     /// Returns the configuration directory for known environment values.
@@ -1177,7 +812,7 @@ pub mod test_support {
         xdg_config_home: Option<PathBuf>,
         user_home: Option<PathBuf>,
     ) -> anyhow::Result<PathBuf> {
-        super::pairing::config_directory_from(neha_computer_home, xdg_config_home, user_home)
+        daemon::config_directory_from(neha_computer_home, xdg_config_home, user_home)
     }
 
     /// Returns the standard per-user configuration directory.
@@ -1185,7 +820,7 @@ pub mod test_support {
         xdg_config_home: Option<PathBuf>,
         user_home: Option<PathBuf>,
     ) -> Option<PathBuf> {
-        super::pairing::standard_config_directory(xdg_config_home, user_home)
+        daemon::standard_config_directory(xdg_config_home, user_home)
     }
 
     /// Returns the Workspace root a newly paired Space gets.
@@ -1193,18 +828,18 @@ pub mod test_support {
         user_home: Option<PathBuf>,
         space_key: &str,
     ) -> anyhow::Result<PathBuf> {
-        super::pairing::space_workspace_from(user_home, space_key)
+        pairing::space_workspace_from(user_home, space_key)
     }
 
     /// Refuses to work while a pairing from the old default exists.
     pub fn refuse_older_pairing_from(user_home: Option<&Path>) -> anyhow::Result<()> {
-        super::pairing::refuse_older_pairing_from(user_home)
+        pairing::refuse_older_pairing_from(user_home)
     }
 
     /// Refuses a Workspace and the configuration directory that contains each
     /// other.
     pub fn refuse_workspace(config_directory: &Path, workspace: &Path) -> anyhow::Result<()> {
-        super::pairing::refuse_workspace(config_directory, workspace)
+        pairing::refuse_workspace(config_directory, workspace)
     }
 
     /// The parts of a ticket file a test inspects.
@@ -1225,7 +860,7 @@ pub mod test_support {
 
     /// Reads one ticket file.
     pub fn parse_ticket(text: &str) -> anyhow::Result<TestTicket> {
-        super::pairing::parse_ticket(text).map(TestTicket)
+        pairing::parse_ticket(text).map(TestTicket)
     }
 
     /// A Space ticket found on disk, with the file it came from.
@@ -1251,7 +886,7 @@ pub mod test_support {
 
     /// Returns every Space ticket under `<config>/spaces/<home-key>/`.
     pub fn found_tickets(standard_config: &Path) -> Vec<TestFoundTicket> {
-        super::pairing::found_tickets(standard_config)
+        pairing::found_tickets(standard_config)
             .into_iter()
             .map(TestFoundTicket)
             .collect()
@@ -1262,7 +897,7 @@ pub mod test_support {
         found: Vec<TestFoundTicket>,
         target: Option<&str>,
     ) -> anyhow::Result<Option<TestFoundTicket>> {
-        super::pairing::choose_ticket(found.into_iter().map(|found| found.0).collect(), target)
+        pairing::choose_ticket(found.into_iter().map(|found| found.0).collect(), target)
             .map(|chosen| chosen.map(TestFoundTicket))
     }
 
@@ -1273,7 +908,7 @@ pub mod test_support {
         user_home: Option<PathBuf>,
         cwd: &Path,
     ) -> anyhow::Result<PathBuf> {
-        super::pairing::credential_path_from(neha_credential, xdg_config_home, user_home, cwd)
+        pairing::credential_path_from(neha_credential, xdg_config_home, user_home, cwd)
     }
 
     /// Removes a session credential written by the old cwd-relative resolver.
@@ -1283,12 +918,7 @@ pub mod test_support {
         xdg_config_home: Option<PathBuf>,
         user_home: Option<PathBuf>,
     ) -> anyhow::Result<()> {
-        super::pairing::migrate_legacy_credential_for(
-            cwd,
-            neha_credential,
-            xdg_config_home,
-            user_home,
-        )
+        pairing::migrate_legacy_credential_for(cwd, neha_credential, xdg_config_home, user_home)
     }
 
     /// Returns the path the old cwd-relative resolver wrote the credential at.
@@ -1297,7 +927,7 @@ pub mod test_support {
         neha_credential: Option<&Path>,
         xdg_config_home: Option<&Path>,
     ) -> Option<PathBuf> {
-        super::pairing::legacy_relative_credential_path(cwd, neha_credential, xdg_config_home)
+        pairing::legacy_relative_credential_path(cwd, neha_credential, xdg_config_home)
     }
 
     /// Returns the directories the sandbox hides from a Bot.
@@ -1306,7 +936,7 @@ pub mod test_support {
         standard_config: Option<PathBuf>,
         credential: &Path,
     ) -> anyhow::Result<Vec<PathBuf>> {
-        super::pairing::hidden_roots_for(config_directory, standard_config, credential)
+        pairing::hidden_roots_for(config_directory, standard_config, credential)
     }
 
     /// Returns the credential and pairing files a Bot must not read.
@@ -1315,47 +945,37 @@ pub mod test_support {
         credential_path: PathBuf,
         standard_config: Option<PathBuf>,
     ) -> Vec<PathBuf> {
-        super::pairing::denied_paths_from(config_path, credential_path, standard_config)
+        pairing::denied_paths_from(config_path, credential_path, standard_config)
     }
 
     /// The normalized Space URL a machine may pair with, or why it may not.
     pub fn normalized_space_url(url: &str) -> anyhow::Result<String> {
-        super::pairing::normalized_space_url(url)
+        daemon::normalized_space_url(url)
     }
 
     /// Returns a Space origin that may be reached over the network.
     pub fn normalized_any_space_url(url: &str) -> anyhow::Result<String> {
-        super::pairing::normalized_any_space_url(url)
+        daemon::normalized_any_space_url(url)
     }
 
     /// Returns whether an origin names the Space on this machine.
     pub fn is_loopback_space_url(origin: &str) -> bool {
-        super::pairing::is_loopback_space_url(origin)
+        daemon::is_loopback_space_url(origin)
     }
 
     /// Returns the name this machine reports to a Space.
     pub fn machine_name() -> String {
-        super::pairing::machine_name()
+        pairing::machine_name()
     }
 
     /// Returns the machine and terminal name a CLI Session shows.
     pub fn cli_session_name() -> String {
-        super::pairing::cli_session_name()
+        pairing::cli_session_name()
     }
 
     /// Shows a pairing code the way a User types it.
     pub fn display_pairing_code(code: &str) -> String {
-        super::pairing::display_pairing_code(code)
-    }
-
-    /// Returns whether a channel error means the saved pairing was refused.
-    pub fn refused_credential(error: &anyhow::Error) -> bool {
-        super::channel::refused_credential(error)
-    }
-
-    /// Returns whether a proxy refused the channel's Host.
-    pub fn refused_by_proxy(error: &anyhow::Error) -> bool {
-        super::channel::refused_by_proxy(error)
+        pairing::display_pairing_code(code)
     }
 
     /// Waits for approval of one remote pairing, retrying transient polls.
@@ -1364,85 +984,47 @@ pub mod test_support {
         started: &crate::client::StartedPairing,
         poll_secret: &str,
     ) -> anyhow::Result<String> {
-        super::pairing::wait_for_remote_approval(space_url, started, poll_secret).await
+        pairing::wait_for_remote_approval(space_url, started, poll_secret).await
     }
 
     /// The saved session's Space URL, when the session is usable for pairing.
     pub fn saved_session_origin(credential: Option<&Credential>) -> anyhow::Result<Option<String>> {
-        super::pairing::saved_session_origin(credential)
+        pairing::saved_session_origin(credential)
     }
 
     /// Returns a saved session origin only when it is this machine's Space.
     pub fn local_session_origin(saved: Option<&str>) -> Option<String> {
-        super::pairing::local_session_origin(saved)
+        pairing::local_session_origin(saved)
     }
 
     /// Refuses a ticket that names another Space.
     pub fn check_ticket_space(ticket_url: &str, space: &str) -> anyhow::Result<()> {
-        super::pairing::check_ticket_space(ticket_url, space)
+        pairing::check_ticket_space(ticket_url, space)
     }
 
     /// Refuses a saved session that names another Space.
     pub fn check_saved_origin(space: &str, saved: &str) -> anyhow::Result<()> {
-        super::pairing::check_saved_origin(space, saved)
+        pairing::check_saved_origin(space, saved)
     }
 
     /// Whether two Space URLs name the same origin.
     pub fn same_origin(left: &str, right: &str) -> anyhow::Result<bool> {
-        super::pairing::same_origin(left, right)
+        pairing::same_origin(left, right)
     }
 
     /// Whether pairing may go ahead: a terminal or an explicit yes.
     pub fn confirmation_needed(yes: bool, interactive: bool) -> anyhow::Result<bool> {
-        super::pairing::confirmation_needed(yes, interactive)
+        pairing::confirmation_needed(yes, interactive)
     }
 
     /// Whether an answer means yes.
     pub fn answer_is_yes(answer: &str) -> bool {
-        super::pairing::answer_is_yes(answer)
-    }
-
-    /// The command-socket URL the channel talks to.
-    pub fn socket_url(space_url: &str) -> anyhow::Result<String> {
-        super::channel::socket_url(space_url)
+        pairing::answer_is_yes(answer)
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn local_reconnect_delays_keep_the_exponential_sequence() {
-        let mut current = RECONNECT_MIN;
-        let delays = (0..8)
-            .map(|_| {
-                let (base, next) = next_reconnect_delay(false, 1, current);
-                current = next;
-                base
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(
-            delays,
-            [1, 2, 4, 8, 16, 32, 60, 60].map(Duration::from_secs)
-        );
-    }
-
-    #[test]
-    fn hosted_workers_reconnect_quickly_through_the_lease_window() {
-        let mut current = RECONNECT_MIN;
-        for failure in 1..=20 {
-            let (base, next) = next_reconnect_delay(true, failure, current);
-            assert_eq!(base, Duration::from_secs(1), "failure {failure}");
-            current = next;
-        }
-        assert_eq!(current, Duration::from_secs(2));
-        for (failure, expected) in (21..).zip([2, 4, 8, 16, 32, 60, 60]) {
-            let (base, next) = next_reconnect_delay(true, failure, current);
-            assert_eq!(base, Duration::from_secs(expected));
-            current = next;
-        }
-    }
 
     #[test]
     fn one_revoked_space_leaves_the_others_serving() {
@@ -1532,8 +1114,8 @@ mod tests {
 
         // Same path means one lock domain: the second claim is refused while
         // the first owns the file.
-        let mut first = super::screen::MachineControl::with_lock_file(with_runtime);
-        let mut second = super::screen::MachineControl::with_lock_file(without_runtime);
+        let mut first = daemon::MachineControl::with_lock_file(with_runtime);
+        let mut second = daemon::MachineControl::with_lock_file(without_runtime);
         assert!(first.claim("https://a.example.com"));
         assert!(!second.claim("https://b.example.com"));
         first.release("https://a.example.com");

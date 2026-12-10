@@ -181,7 +181,7 @@ A shared Hosted Computer keeps a `shared` directory beside the Bot directories. 
 
 A process-local sandbox ends with the Space process. It cannot see the Space's record, its secrets, its File store, or another Computer's Workspace. Its network is the machine's, so it reaches the Space's loopback. A worker container also cannot see the record, secrets, File store, or another Computer's Workspace; it reaches the Space over the deployment's private network.
 
-In a process-local Hosted Computer the folder holding the `neha` binary is mounted read-only at `/opt/neha-cli` and added to `PATH`, so `neha file get` and `neha chat send --file` work in the shell. A worker image installs the same binary at `/usr/local/bin/neha`, and the Space gives the worker's shell an internal Space address and the public `Host` it needs. The deployment sets those two values on the Space; neither is exposed to a client. [Send and receive Files](files.md#let-the-bot-take-and-deliver) covers them.
+In a process-local Hosted Computer the folder holding the `neha` binary is mounted read-only at `/opt/neha-cli` and added to `PATH`, so `neha file get` and `neha chat send --file` work in the shell. A worker image provides the same commands at `/usr/local/bin/neha` — a link to its `neha-worker` binary, which serves `file get`, `chat send --file`, and `page save` for a Bot's shell — and the Space gives the worker's shell an internal Space address and the public `Host` it needs. The deployment sets those two values on the Space; neither is exposed to a client. [Send and receive Files](files.md#let-the-bot-take-and-deliver) covers them.
 
 A Hosted Computer keeps one Workspace root in the Space's home, and each Bot works in a directory of its own inside it:
 

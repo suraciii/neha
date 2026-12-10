@@ -40,7 +40,6 @@ use crate::catalog::CatalogStore;
 use crate::computer_link::ComputerLinks;
 use crate::config::SpaceConfig;
 use crate::conversation::drafts::MessageDraft;
-use crate::diagnostics::scrub_error;
 use crate::dispatch::send::message_send;
 pub(crate) use crate::dispatch::send::{HandoffDeps, HandoffRequest, bot_handoff_message};
 use crate::identity::{Account, Identity};
@@ -50,6 +49,7 @@ pub(crate) use crate::memory::{memory_entry_json, memory_limits_json, memory_use
 use crate::model::ModelClient;
 #[cfg(test)]
 use crate::runs::{MAX_TOOL_NAME_BYTES, mcp_call_identity_matches, plan_credential_request};
+use neha::diagnostics::scrub_error;
 
 #[cfg(feature = "test-support")]
 pub(crate) use crate::runs::memory_pause;

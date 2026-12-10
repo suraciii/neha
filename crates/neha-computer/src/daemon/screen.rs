@@ -12,15 +12,15 @@ use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use crate::screen_backend::{ScreenBackend, ScreenOutput};
+use crate::{
+    ActionResult, ActionStatus, ControlEvent, Desktops, DeviceFrame, HeldInput,
+    MAX_SCREEN_FRAME_BYTES, SCREEN_CHANGED_WHILE_READY, ToolOutput, WirePicture,
+};
 use anyhow::Result;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use futures_util::{SinkExt as _, StreamExt as _};
-use neha_computer::screen_backend::{ScreenBackend, ScreenOutput};
-use neha_computer::{
-    ActionResult, ActionStatus, ControlEvent, Desktops, DeviceFrame, HeldInput,
-    MAX_SCREEN_FRAME_BYTES, SCREEN_CHANGED_WHILE_READY, ToolOutput, WirePicture,
-};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{mpsc, watch};
 use tokio_tungstenite::tungstenite::Message;
@@ -289,7 +289,7 @@ impl super::channel::FrameContext<'_> {
 /// releases. Bot actions and input injection hold the same lock for their own
 /// duration, so a claim cannot slip between the admission check and the action.
 #[derive(Default)]
-pub(super) struct MachineControl {
+pub struct MachineControl {
     /// The Space whose User owns the machine now.
     owner: Option<String>,
     /// Serializes actions that touch the physical screen across Space channels.
@@ -302,7 +302,7 @@ pub(super) struct MachineControl {
 
 impl MachineControl {
     /// Creates a gate whose ownership and actions hold the machine-wide lock.
-    pub(super) fn with_lock_file(lock_path: PathBuf) -> Self {
+    pub fn with_lock_file(lock_path: PathBuf) -> Self {
         Self {
             lock_path: Some(lock_path),
             ..Self::default()
@@ -314,7 +314,7 @@ impl MachineControl {
     /// Another Space's claim is refused, and so is a claim while another
     /// process owns the file lock. The Space's User asks again after the owner
     /// releases. A repeated claim by the owner is idempotent.
-    pub(super) fn claim(&mut self, space_key: &str) -> bool {
+    pub fn claim(&mut self, space_key: &str) -> bool {
         if self.owner.as_deref() == Some(space_key) {
             return true;
         }
@@ -334,7 +334,7 @@ impl MachineControl {
     ///
     /// Dropping the lock file releases the cross-process lock; the OS would do
     /// the same when the process exits.
-    pub(super) fn release(&mut self, space_key: &str) {
+    pub fn release(&mut self, space_key: &str) {
         if self.owns(space_key) {
             self.owner = None;
             self.lock_file = None;
@@ -453,7 +453,7 @@ fn open_lock_file(path: &std::path::Path) -> std::io::Result<std::fs::File> {
 }
 
 /// The machine-level control gate every local channel shares.
-pub(super) type MachineControls = Arc<Mutex<MachineControl>>;
+pub type MachineControls = Arc<Mutex<MachineControl>>;
 
 /// One physical action's hold on the machine's cross-process lock.
 ///
@@ -484,7 +484,7 @@ impl Drop for PhysicalAction {
 /// The screens a User holds on this Computer, as the Space last stated.
 ///
 /// The Space is the authority on control: it sends
-/// [`neha_computer::HostFrame::ControlMode`] when control changes. This Computer
+/// [`crate::HostFrame::ControlMode`] when control changes. This Computer
 /// injects input only for a controlled session. A screen is held from the claim
 /// until the release or the end of the reconnect grace: while held, a Bot's
 /// screen actions are refused and the desktop serving it stays up.
@@ -671,7 +671,7 @@ impl ControlState {
         events: &[ControlEvent],
     ) -> Result<(), String> {
         if self.local {
-            neha_computer::screen_backend::LocalScreen::from_environment().inject(bot, events)
+            crate::screen_backend::LocalScreen::from_environment().inject(bot, events)
         } else {
             desktops.inject(bot, events)
         }
@@ -863,7 +863,7 @@ const PHYSICAL_SCREEN_BUSY: &str = "the machine's screen is busy in another Comp
 async fn screen_action(
     context: FrameContext<'_>,
     bot: &str,
-    command: &neha_computer::screen_driver::ScreenCommand,
+    command: &crate::screen_driver::ScreenCommand,
 ) -> (ActionResult, Option<WirePicture>) {
     let output = if context.worker {
         context.desktops.perform(bot, command).await
@@ -878,7 +878,7 @@ async fn screen_action(
 }
 
 /// Encodes one picture for the action result that carries it.
-pub(super) fn wire_picture(picture: &neha_computer::Picture) -> WirePicture {
+pub(super) fn wire_picture(picture: &crate::Picture) -> WirePicture {
     WirePicture {
         media_type: picture.media_type.to_owned(),
         bytes: URL_SAFE_NO_PAD.encode(&picture.bytes),
@@ -890,7 +890,7 @@ pub(super) fn wire_picture(picture: &neha_computer::Picture) -> WirePicture {
 }
 
 /// Builds the result and wire picture for one ready screenshot.
-fn screenshot_result(picture: neha_computer::Picture) -> (ActionResult, Option<WirePicture>) {
+fn screenshot_result(picture: crate::Picture) -> (ActionResult, Option<WirePicture>) {
     let wire = wire_picture(&picture);
     let output = ToolOutput::full(format!(
         "screenshot {}x{} ({} bytes)",
@@ -907,7 +907,7 @@ pub(super) async fn execute_screen_action(
     context: FrameContext<'_>,
     id: u64,
     bot: &str,
-    command: &neha_computer::screen_driver::ScreenCommand,
+    command: &crate::screen_driver::ScreenCommand,
     screen_generation: Option<u64>,
 ) -> DeviceFrame {
     let _ordering = ControlState::order_local_action(context.controls).await;
@@ -959,7 +959,7 @@ pub(super) async fn execute_screen_action(
         }
     };
     if !context.worker
-        && let Err(reason) = neha_computer::screen_backend::LocalScreen::from_environment()
+        && let Err(reason) = crate::screen_backend::LocalScreen::from_environment()
             .release_held(&mut HeldInput::default())
     {
         return DeviceFrame::Result {
@@ -1518,8 +1518,8 @@ pub(super) fn inject_control(
             // at the previous position. Put up what this session holds while
             // this Space still owns the machine, then end the route.
             if let Some((_, mut held)) = state.release_input(session) {
-                let _ = neha_computer::screen_backend::LocalScreen::from_environment()
-                    .release_held(&mut held);
+                let _ =
+                    crate::screen_backend::LocalScreen::from_environment().release_held(&mut held);
             }
             state.end_route(session);
             state.refresh_machine();
@@ -1565,7 +1565,7 @@ fn screen_input_is_stale(controls: &Controls, bot: &str, screen_generation: Opti
         .ok()
         .and_then(|controls| controls.generation(bot));
 
-    neha_computer::screen_input_is_stale(known, screen_generation)
+    crate::screen_input_is_stale(known, screen_generation)
 }
 
 /// Puts up every key and button one controlling session holds down, and
@@ -1592,8 +1592,8 @@ fn release_session(desktops: &Desktops, controls: &Controls, session: &str) -> V
             if state.local {
                 // Still the machine's owner here: the keys go up before
                 // `refresh_machine` can release the physical screen.
-                if let Err(reason) = neha_computer::screen_backend::LocalScreen::from_environment()
-                    .release_held(&mut held)
+                if let Err(reason) =
+                    crate::screen_backend::LocalScreen::from_environment().release_held(&mut held)
                 {
                     tracing::warn!(%reason, "Local releases pending");
                 }
@@ -1630,8 +1630,8 @@ fn release_all_control(desktops: &Desktops, controls: &Controls) {
         // the physical keys are up.
         for (bot, mut held) in state.release_all_input() {
             if state.local {
-                if let Err(reason) = neha_computer::screen_backend::LocalScreen::from_environment()
-                    .release_held(&mut held)
+                if let Err(reason) =
+                    crate::screen_backend::LocalScreen::from_environment().release_held(&mut held)
                 {
                     tracing::warn!(%reason, "Local releases pending");
                 }
@@ -1716,7 +1716,7 @@ async fn serve_screen(
         Box::new(capacity.desktops.watch(bot).await?)
     } else {
         Box::new(
-            neha_computer::screen_backend::LocalScreen::from_environment()
+            crate::screen_backend::LocalScreen::from_environment()
                 .watch(bot)
                 .await?,
         )
@@ -1864,7 +1864,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
-    use neha_computer::{ControlEvent, DesktopSettings, Desktops, HostFrame};
+    use crate::{ControlEvent, DesktopSettings, Desktops, HostFrame};
 
     use super::{
         Admission, DesktopActivity, DesktopCandidate, Draining, IdleCheck, MAX_DESKTOPS,
@@ -3041,9 +3041,9 @@ mod tests {
             workspace: directory.path().to_path_buf(),
         };
         let desktops = Arc::new(Desktops::new(directory.path(), DesktopSettings::default()));
-        let runtimes: crate::computer::Runtimes = Arc::new(Mutex::new(HashMap::new()));
+        let runtimes: crate::resident::Runtimes = Arc::new(Mutex::new(HashMap::new()));
         let current = Mutex::new(None);
-        let local_apps = neha_computer::screen_backend::LocalApps::default();
+        let local_apps = crate::screen_backend::LocalApps::default();
         let screens = Arc::new(Mutex::new(HashMap::new()));
         let activities = Arc::new(Mutex::new(HashMap::new()));
         let desktop_starts = Arc::new(tokio::sync::Mutex::new(()));
@@ -3068,13 +3068,13 @@ mod tests {
             context,
             1,
             "bot-1",
-            &neha_computer::screen_driver::ScreenCommand::Screenshot,
+            &crate::screen_driver::ScreenCommand::Screenshot,
             None,
         )
         .await;
         match frame {
-            neha_computer::DeviceFrame::Result { status, output, .. } => {
-                assert_eq!(status, neha_computer::ActionStatus::Failed);
+            crate::DeviceFrame::Result { status, output, .. } => {
+                assert_eq!(status, crate::ActionStatus::Failed);
                 assert!(
                     output.text.contains("using the screen")
                         || output.text.contains("busy in another Computer process"),

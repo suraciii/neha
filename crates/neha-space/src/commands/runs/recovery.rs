@@ -19,7 +19,6 @@ use crate::blobs::Blobs;
 use crate::commands::plane::CommandPlane;
 use crate::commands::store_error;
 use crate::computer_link::ComputerLinks;
-use crate::diagnostics::scrub_error;
 use crate::local::LocalPluginRoot;
 #[cfg(test)]
 use crate::runs::PendingRun;
@@ -45,6 +44,7 @@ use crate::store::ProjectedStore;
 #[cfg(test)]
 use crate::store::read::HistoryRequest;
 use crate::store::read::HistorySnapshot;
+use neha::diagnostics::scrub_error;
 
 use super::execution::{FinishInput, finish_quiet_run, finish_run_with, offered_tools};
 #[cfg(test)]

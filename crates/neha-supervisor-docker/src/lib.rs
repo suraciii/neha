@@ -15,6 +15,8 @@
 //! its tests run the same requests against a recorded engine.
 
 pub mod bridge;
+#[cfg(feature = "bin")]
+pub mod cli;
 pub mod config;
 pub mod docker;
 pub mod error;

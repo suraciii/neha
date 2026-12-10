@@ -6,9 +6,23 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+# The container's own command-line front end: clap, the diagnostics
+# subscriber, and the shared `bin` entry point. The library stays usable by
+# `neha-app` without them.
+bin = [
+    "dep:anyhow",
+    "dep:clap",
+    "dep:json-subscriber",
+    "dep:tracing-subscriber",
+]
+
 [dependencies]
+anyhow = { version = "1", optional = true }
 axum = { workspace = true, features = ["http1", "json", "tokio", "ws"] }
+clap = { version = "4", features = ["derive", "env"], optional = true }
 futures-util.workspace = true
+json-subscriber = { version = "0.3.1", features = ["tracing-log"], optional = true }
 neha = { path = "../neha", features = ["cluster"] }
 reqwest = { workspace = true, features = ["json", "rustls", "stream"] }
 serde = { workspace = true, features = ["derive"] }
@@ -18,9 +32,17 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-tungstenite.workspace = true
 tracing.workspace = true
+tracing-subscriber = { workspace = true, optional = true }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { workspace = true, features = ["process"] }
+
+# The Standalone image's Supervisor: the library plus the shared command line.
+[[bin]]
+name = "neha-supervisor-docker"
+path = "src/bin/neha-supervisor-docker.rs"
+required-features = ["bin"]
+doc = false
 
 [dev-dependencies]
 http-body-util.workspace = true

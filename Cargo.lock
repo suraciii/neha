@@ -2516,12 +2516,19 @@ dependencies = [
 name = "neha-computer"
 version = "2026.12.1"
 dependencies = [
+ "anyhow",
  "base64 0.23.1",
  "core-foundation",
  "core-graphics",
+ "futures-util",
  "image",
+ "json-subscriber",
  "libc",
  "neha",
+ "opentelemetry",
+ "opentelemetry_sdk",
+ "rand 0.10.4",
+ "reqwest",
  "scopeguard",
  "screencapturekit",
  "serde",
@@ -2531,7 +2538,10 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-tungstenite 0.30.0",
  "tracing",
+ "tracing-opentelemetry",
+ "tracing-subscriber",
  "ts-rs",
  "windows-sys 0.61.2",
  "x11rb",
@@ -2634,9 +2644,12 @@ dependencies = [
 name = "neha-supervisor-docker"
 version = "2026.12.1"
 dependencies = [
+ "anyhow",
  "axum",
+ "clap",
  "futures-util",
  "http-body-util",
+ "json-subscriber",
  "neha",
  "reqwest",
  "rustix",
@@ -2649,6 +2662,7 @@ dependencies = [
  "tokio-tungstenite 0.30.0",
  "tower",
  "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
