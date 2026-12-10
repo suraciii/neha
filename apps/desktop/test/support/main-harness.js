@@ -39,7 +39,9 @@ function exposeMain(context) {
 
 function loadMain(t, options = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "neha-main-lifecycle-"));
-  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  // A background pairing transaction can still write into the home while the
+  // test ends; retry the removal instead of failing the test on that race.
+  t.after(() => fs.rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const handlers = new Map();
   const ipc = new Map();
   const dialogs = [];
@@ -171,7 +173,7 @@ function loadMain(t, options = {}) {
     electron,
     quitCalls: () => quitCalls,
     cleanup() {
-      fs.rmSync(home, { recursive: true, force: true });
+      fs.rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
     },
   };
 }
