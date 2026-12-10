@@ -539,7 +539,7 @@ pub async fn execute(
         CommandCall::NotificationMute { scope, muted } => {
             notification_mute(context, account, command_id, fingerprint, scope, muted).await
         }
-        CommandCall::PreferenceList => preferences::preference_list(context, account),
+        CommandCall::PreferenceList => preferences::preference_list(context, account).await,
         CommandCall::PreferenceSet { in_flight_mode } => {
             preferences::preference_set(context, account, command_id, fingerprint, in_flight_mode)
                 .await

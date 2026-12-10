@@ -541,7 +541,7 @@ A `neha chat send` while the Bot works joins that Run as a steer, using the call
 
 A Message that arrives while the Run waits for an Approval or Credential answer queues, because only the working Run can be steered. A Message that answers an open Question settles it instead, and the same Run continues.
 
-`neha preference show` prints the caller's in-flight and approval modes. `neha preference set steer|queue` records the in-flight mode, and `neha preference approval-mode standard|never-ask|auto` records the approval mode. The defaults are `steer` and `standard`.
+`neha preference show` prints the caller's in-flight and approval modes. When Auto review is selected but the Space has no active review Model, it also prints that Auto review is unavailable and standard rules apply.
 
 A command waiting on a Run prints `The run was stopped before it finished.` only when the User stops that Run, and exits normally. A send joins the queue behind earlier requests and prints its place.
 
@@ -637,7 +637,7 @@ A reason is the first use of a Local Computer, an MCP write the User has not all
 
 A record written before the current policy can still name the first use of a Screen or the first call of a server's tool.
 
-`neha approval show <id>` prints the Action's step, call index, Action, Chat, whether the form was ambiguous, the Ask rule when the Approval names one, and full arguments.
+`neha approval show <id>` prints the Action's step, call index, Action, Chat, whether the form was ambiguous, the Ask rule when the Approval names one, the reviewer's reason when Auto review asked, and full arguments.
 
 `neha approval allow <id>` or `neha approval deny <id>` answers one; `neha approval allow <id> --always` also makes a lasting Allow rule when the Action can make one. When the Action cannot make a lasting Allow rule, `--always` is refused. A Deny rejects that one Action and the Run continues without it.
 

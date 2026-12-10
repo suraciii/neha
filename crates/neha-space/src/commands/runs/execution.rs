@@ -285,6 +285,7 @@ pub(crate) async fn finish_quiet_run(
         recorded_takeover_wait: false,
         meter: None,
         compactor: Compactor::new(model, &pending, provider_protocol(&pending.provider)?),
+        trusted_mcp_servers: std::collections::HashSet::new(),
         tainted,
     };
     let arguments = json!({"command": command});

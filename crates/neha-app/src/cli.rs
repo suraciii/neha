@@ -722,6 +722,8 @@ struct ApprovalCard {
     summary: String,
     /// The reason the Space gave.
     reason: String,
+    /// The reviewer's sentence, when Auto review asked.
+    review_reason: Option<String>,
     /// Whether no rule can judge the action, so the reason cannot name one.
     ambiguous: bool,
     /// The cautions the Space named for the action.
@@ -744,6 +746,10 @@ impl ApprovalCard {
             tool: text_of(approval, "tool")?.to_owned(),
             summary: approval["summary"].as_str().unwrap_or_default().to_owned(),
             reason: text_of(approval, "reason")?.to_owned(),
+            review_reason: approval["review_reason"]
+                .as_str()
+                .filter(|reason| !reason.is_empty())
+                .map(str::to_owned),
             ambiguous: approval["ambiguous"].as_bool().unwrap_or(false),
             cautions: approval["cautions"]
                 .as_array()
@@ -863,6 +869,8 @@ impl ApprovalCard {
             "the first run of a skill's script".to_owned()
         } else if self.reason == "first_mcp_call" {
             "an MCP tool that writes and you have not allowed for good".to_owned()
+        } else if self.reason == "review" {
+            "Auto review asks before this call runs".to_owned()
         } else if self.reason == "first_screen_use" {
             "the Bot asks to use the screen".to_owned()
         } else {
@@ -916,15 +924,22 @@ impl ApprovalCard {
             .map(|caution| format!("\n  {caution}"))
             .collect::<String>();
 
+        let review = self
+            .review_reason
+            .as_deref()
+            .map(|reason| format!("\n  Auto review: {}", escape_text(reason)))
+            .unwrap_or_default();
+
         format!(
-            "Approval {} for {}{}{}\n  reason: {}{}{}",
+            "Approval {} for {}{}{}\n  reason: {}{}{}{}",
             self.approval,
             escape_text(&self.tool),
             summary,
             cwd,
             self.reason_text(),
             scope,
-            cautions
+            cautions,
+            review
         )
     }
 }

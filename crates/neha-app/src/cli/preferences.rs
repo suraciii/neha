@@ -41,6 +41,13 @@ pub(super) async fn run(command: PreferenceCommand) -> Result<()> {
                 "approval mode: {}",
                 result["approval_mode"].as_str().unwrap_or("standard")
             );
+            if result["approval_mode"].as_str() == Some("auto")
+                && result["auto_review_available"].as_bool() == Some(false)
+            {
+                println!(
+                    "auto review: unavailable (no active Space review model; using standard rules)"
+                );
+            }
         }
         PreferenceCommand::Set { mode } => {
             let mode = InFlightMode::parse(&mode).expect("clap checked the mode");

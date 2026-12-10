@@ -91,6 +91,9 @@ export interface SettingsState {
   inFlightMode: InFlightMode;
   // How often the signed-in User's Bots ask before acting.
   approvalMode: ApprovalMode;
+  // Whether the Space has a usable review model; null when an older Space did
+  // not report it, so the dialog never shows a misleading warning.
+  autoReviewAvailable: boolean | null;
   // Whether this Space runs managed Desktops and how many the caller may hold.
   computersCapability: DesktopCapability;
   // Every Hosted Computer, for the Space Owner or an Admin.
@@ -142,6 +145,7 @@ export function emptySettingsState(): SettingsState {
     spaceSettingsLoaded: false,
     inFlightMode: "steer",
     approvalMode: "standard",
+    autoReviewAvailable: null,
     computersCapability: {
       desktops: false,
       limit: 0,

@@ -489,6 +489,7 @@ impl State {
                 arguments: Some(view.arguments.clone()),
                 summary: view.summary.clone(),
                 reason: view.reason,
+                review_reason: view.review_reason.clone(),
                 cautions: view.cautions.clone(),
                 lasting_scope: view.lasting_scope.clone(),
                 cwd: view.cwd.clone(),

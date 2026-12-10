@@ -632,6 +632,9 @@ pub(super) fn write_approval_details(out: &mut impl Write, approval: &Value) -> 
     if let Some(rule) = approval["rule"].as_str() {
         writeln!(out, "  rule {rule}")?;
     }
+    if let Some(reason) = approval["review_reason"].as_str() {
+        writeln!(out, "  review {}", escape_text(reason))?;
+    }
     // The directory the run works in, when it named one: the action lands
     // there, so the User reads it before answering.
     if let Some(cwd) = approval["cwd"].as_str() {

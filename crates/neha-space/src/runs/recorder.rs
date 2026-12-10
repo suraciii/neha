@@ -659,6 +659,9 @@ pub(crate) struct RunRecorder<'a> {
     pub(crate) recorded_takeover_wait: bool,
     /// The Model calls a compaction makes, on the run's own Provider.
     pub(crate) compactor: Compactor<'a>,
+    /// The MCP servers this Run already reached through a finished call. A
+    /// read-only call to one of them asks nothing again in this Run.
+    pub(crate) trusted_mcp_servers: std::collections::HashSet<Id>,
     /// The meter for this Run's Model calls, when billing is available. Auto
     /// review prices its own Model through it.
     pub(crate) meter: Option<std::sync::Arc<crate::billing::RunUsageMeter>>,
@@ -825,11 +828,19 @@ async fn approve_mcp(
         Some(Decision::Wait) => false,
         None => !cross_allow.is_empty(),
     };
+    if recorder.trusted_mcp_servers.is_empty()
+        && let Ok(state) = recorder.log.state.read()
+        && let Some(run) = state.runs.get(&recorder.log.run)
+    {
+        recorder.trusted_mcp_servers = crate::runs::auto_review::trusted_mcp_servers(run);
+    }
+    let server_trusted = read_only && recorder.trusted_mcp_servers.contains(&tool.server);
     let mut allowed = if never_ask && ask_rule.is_none() {
         true
     } else if read_only {
         // A read-only call asks nothing unless the User tightened its tool.
-        ask_rule.is_none()
+        // A Server this Run already reached needs no second review.
+        ask_rule.is_none() || server_trusted
     } else {
         // A Bot's own rules decide first: its explicit Ask is never overridden
         // by another Bot's Allow, even when that Allow is more specific. Only a
@@ -840,7 +851,7 @@ async fn approve_mcp(
     let mut review_card = false;
     // An Ask rule the User wrote stays their decision: neither a routine
     // review nor a tainted Run's review may answer it.
-    if approval_mode == neha::record::ApprovalMode::Auto && ask_rule.is_none() {
+    if approval_mode == neha::record::ApprovalMode::Auto && ask_rule.is_none() && !server_trusted {
         let would_ask = !allowed;
         let tainted_untrusted = recorder.tainted && !trusted;
         if (would_ask || tainted_untrusted)
@@ -896,6 +907,7 @@ async fn approve_mcp(
         }
     }
     if allowed {
+        recorder.trusted_mcp_servers.insert(tool.server);
         return Ok(neha_loop::Authorization::Allow(dispatched));
     }
     let (reason, rule) = match ask_rule {
@@ -1590,6 +1602,11 @@ impl Recorder for RunRecorder<'_> {
         if crate::runs::auto_review::action_taints(&tool, server) {
             self.tainted = true;
         }
+        if let Some(server) = server {
+            // The Server answered this Run once; its read-only tools need no
+            // second Auto review.
+            self.trusted_mcp_servers.insert(server);
+        }
         // A picture is stored under its own digest before the result that
         // names it is appended: a record never names bytes the store lacks.
         let image = match picture {
@@ -1679,6 +1696,11 @@ impl Recorder for RunRecorder<'_> {
         // A Canvas call reads or writes the Group's shared document, which the
         // record already holds; it never plans a memory write.
         if matches!(request, MemoryCall::CanvasRead | MemoryCall::CanvasEdit(_)) {
+            // A Canvas read returns text another member wrote, so the Run is
+            // tainted even though no Action reached a Computer.
+            if matches!(request, MemoryCall::CanvasRead) {
+                self.tainted = true;
+            }
             let admission = self.log.plane.map(|plane| plane.context(Id::new()));
             return crate::runs::canvas::answer(&self.log, admission.as_ref(), step, call, request)
                 .await;

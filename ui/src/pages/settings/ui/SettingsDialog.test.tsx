@@ -173,6 +173,7 @@ function defaults(): Props {
       spaceMuted: false,
       inFlightMode: "steer",
       approvalMode: "standard",
+      autoReviewAvailable: null,
       busy: false,
       error: null,
     },

@@ -77,6 +77,13 @@ export default function GroupApprovalCard(props: GroupApprovalCardProps) {
           </For>
         </ul>
       </Show>
+      <Show when={props.approval.review_reason}>
+        {(reviewed) => (
+          <p class="approval__reason">
+            {t("chat.approval.reason.review", { reason: escapeControls(reviewed()) })}
+          </p>
+        )}
+      </Show>
       <Show
         when={outcome()}
         fallback={
