@@ -1,0 +1,1868 @@
+//! The audience rules, the three contexts, and the projection they share.
+
+use std::collections::{HashMap, HashSet};
+
+use neha::id::Id;
+use neha::record::{Author, Event, EventKind, PageAccess};
+use neha::seq::Seq;
+use neha::time::Timestamp;
+use serde_json::{Value, json};
+
+use super::*;
+use crate::commit::{
+    ApprovalRoutingMeta, CommitRoutingMeta, QuestionRoutingMeta, RunRoutingMeta,
+    VaultRequestRoutingMeta,
+};
+use crate::state::{
+    ApprovalView, BoardView, BotView, ChatView, CompactionView, FileView, GroupView, MessageView,
+    PageRecord, QuestionView, RunView, StandingWorkFireView, State, TaskView, ThreadView, UserView,
+    VaultRequestView,
+};
+use crate::store::{ApprovalRouting, PageRouting, Routing, RunRouting, TaskRouting};
+
+/// An event written by the kind's author, with the data a test names.
+fn event(kind: EventKind, author: Author, data: Value) -> Event {
+    Event {
+        seq: Seq::ZERO,
+        kind,
+        version: 1,
+        at: Timestamp::UNIX_EPOCH,
+        author,
+        acting: None,
+        command: None,
+        data,
+    }
+}
+
+/// A projection where the reader administers nothing and reads nothing.
+fn empty_view() -> Visibility {
+    Visibility {
+        readable_chats_known: true,
+        ..Visibility::default()
+    }
+}
+
+struct Fixture {
+    state: State,
+    owner: Id,
+    admin: Id,
+    member: Id,
+    stranger: Id,
+    bot: Id,
+    chat: Id,
+    group: Id,
+    public_group: Id,
+    group_run: Id,
+    thread: Id,
+    approval: Id,
+    question: Id,
+    page: Id,
+    task: Id,
+    board: Id,
+    file: Id,
+    vault_request: Id,
+    standing_work: Id,
+}
+
+fn fixture() -> Fixture {
+    let owner = Id::new();
+    let admin = Id::new();
+    let member = Id::new();
+    let stranger = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let group = Id::new();
+    let public_group = Id::new();
+    let run = Id::new();
+    let group_run = Id::new();
+    let group_run_message = Id::new();
+    let thread = Id::new();
+    let approval = Id::new();
+    let question = Id::new();
+    let page = Id::new();
+    let task = Id::new();
+    let board = Id::new();
+    let file = Id::new();
+    let vault_request = Id::new();
+    let standing_work = Id::new();
+    let mut state = State::default();
+    for (id, role) in [
+        (owner, "owner"),
+        (admin, "admin"),
+        (member, "member"),
+        (stranger, "member"),
+    ] {
+        let user: UserView = serde_json::from_value(json!({
+            "id": id,
+            "display_name": role,
+            "role": role,
+        }))
+        .unwrap();
+        state.users.insert(id, user);
+    }
+    let bot_view: BotView = serde_json::from_value(json!({
+        "id": bot,
+        "owner": owner,
+        "access": {"kind": "named", "users": [member]},
+        "name": "Shared",
+        "computer": Id::new(),
+        "chat": chat,
+        "response_mode": "all",
+    }))
+    .unwrap();
+    state.bots.insert(bot, bot_view);
+    let chat_view: ChatView = serde_json::from_value(json!({
+        "id": chat,
+        "owner": owner,
+        "bot": bot,
+    }))
+    .unwrap();
+    state.chats.insert(chat, chat_view);
+    let mut group_view: GroupView = serde_json::from_value(json!({
+        "id": group,
+        "owner": member,
+        "name": "Private",
+        "members": [
+            {"member": {"kind": "user", "id": member}, "role": "manage"},
+            {"member": {"kind": "user", "id": admin}, "role": "post"},
+            {"member": {"kind": "user", "id": owner}, "role": "read"},
+        ],
+    }))
+    .unwrap();
+    group_view.board_id = Some(board);
+    state.groups.insert(group, group_view);
+    let public_group_view: GroupView = serde_json::from_value(json!({
+        "id": public_group,
+        "owner": admin,
+        "name": "Public",
+        "members": [],
+        "everyone": "read",
+    }))
+    .unwrap();
+    state.groups.insert(public_group, public_group_view);
+    let run_view: RunView = serde_json::from_value(json!({
+        "id": run,
+        "chat": chat,
+        "bot": bot,
+        "acting": owner,
+        "command": Id::new(),
+        "message": Id::new(),
+        "seq": Seq::from_i64(1).unwrap(),
+        "status": "running",
+        "reply": null,
+        "usage": null,
+        "usage_seq": Seq::ZERO,
+        "error": null,
+        "approval": null,
+        "vault_request": null,
+        "question": null,
+        "cwd": null,
+        "cwd_writable": false,
+        "once_grant": null,
+        "steps": [],
+        "actions": [],
+        "plan": [],
+    }))
+    .unwrap();
+    state.runs.insert(run, run_view);
+    let group_run_view: RunView = serde_json::from_value(json!({
+        "id": group_run,
+        "chat": group,
+        "bot": bot,
+        "acting": member,
+        "command": Id::new(),
+        "message": group_run_message,
+        "seq": Seq::from_i64(2).unwrap(),
+        "status": "running",
+        "reply": null,
+        "usage": null,
+        "usage_seq": Seq::ZERO,
+        "error": null,
+        "approval": null,
+        "vault_request": null,
+        "question": null,
+        "cwd": null,
+        "cwd_writable": false,
+        "once_grant": null,
+        "steps": [],
+        "actions": [],
+        "plan": [],
+        "subagent_title": "Research",
+    }))
+    .unwrap();
+    state.runs.insert(group_run, group_run_view);
+    state.messages.push(MessageView {
+        id: group_run_message,
+        chat: group,
+        author: Author::User(member),
+        acting: None,
+        text: "start".to_owned(),
+        file: None,
+        card: None,
+        at: Timestamp::UNIX_EPOCH,
+        seq: Seq::from_i64(1).unwrap(),
+        run: Some(group_run),
+        runs: vec![group_run],
+        mentions: Vec::new(),
+        all_bots: false,
+        thread_id: Some(thread),
+        reply_to: None,
+        handoff: None,
+        compacted: None,
+        compacted_summary: None,
+        run_summary: None,
+        app_context: Vec::new(),
+    });
+    let approval_view: ApprovalView = serde_json::from_value(json!({
+        "approval": approval,
+        "run": group_run,
+        "bot": bot,
+        "computer": Id::new(),
+        "chat": group,
+        "acting": member,
+        "action": Id::new(),
+        "index": 0,
+        "step": 1,
+        "call": "call-1",
+        "tool": "shell",
+        "arguments": {"command": "printf private"},
+        "summary": "private",
+        "reason": "rule",
+        "ambiguous": false,
+        "cautions": [],
+        "decided": null,
+        "expired": false,
+        "seq": Seq::from_i64(3).unwrap(),
+    }))
+    .unwrap();
+    state.approvals.push(approval_view);
+    let question_view: QuestionView = serde_json::from_value(json!({
+        "question": question,
+        "message": Id::new(),
+        "run": group_run,
+        "chat": group,
+        "bot": bot,
+        "acting": member,
+        "step": 1,
+        "index": 0,
+        "call": "call-2",
+        "input": {"text": "Continue?"},
+        "decision": null,
+        "answer": null,
+        "expired": false,
+        "closed": false,
+        "expires_at": null,
+        "seq": Seq::from_i64(4).unwrap(),
+    }))
+    .unwrap();
+    state.questions.insert(question, question_view);
+    let page_record: PageRecord = serde_json::from_value(json!({
+        "view": {
+            "id": page,
+            "chat": chat,
+            "owner": owner,
+            "bot": bot,
+            "title": "Shared Page",
+            "access": {"kind": "people", "users": [member]},
+            "read_only": false,
+            "current_version": 1,
+            "media_type": "text/html",
+            "size": 1,
+            "sha256": "a".repeat(64),
+            "created": Timestamp::UNIX_EPOCH,
+            "updated": Timestamp::UNIX_EPOCH,
+            "seq": Seq::from_i64(5).unwrap(),
+        },
+        "versions": {},
+    }))
+    .unwrap();
+    state.pages.insert(page, page_record);
+    state.rebuild_page_acls();
+    let task_view: TaskView = serde_json::from_value(json!({
+        "task": task,
+        "group": group,
+        "root_message": Id::new(),
+        "thread": Id::new(),
+        "owner": member,
+        "assignee": null,
+        "tags": [],
+        "needs": [],
+        "state": "ready",
+        "active_run": null,
+        "claimed_by": null,
+        "created": Timestamp::UNIX_EPOCH,
+        "changed_seq": Seq::from_i64(6).unwrap(),
+    }))
+    .unwrap();
+    state.tasks.insert(task, task_view);
+    let board_view: BoardView = serde_json::from_value(json!({
+        "board": board,
+        "owner": admin,
+        "name": "Board",
+        "claimants": [],
+        "tags": [],
+        "created": Timestamp::UNIX_EPOCH,
+    }))
+    .unwrap();
+    state.boards.insert(board, board_view);
+    state.files.push(FileView {
+        id: file,
+        chat: group,
+        name: "notes.md".to_owned(),
+        media_type: "text/plain".to_owned(),
+        sha256: "b".repeat(64),
+        size: 1,
+        author: Author::User(member),
+        acting: None,
+        at: Timestamp::UNIX_EPOCH,
+        seq: Seq::from_i64(7).unwrap(),
+    });
+    state.group_threads.entry(group).or_default().insert(
+        thread,
+        ThreadView {
+            id: thread,
+            chat: group,
+            author: Author::User(member),
+            preview: "start".to_owned(),
+            card: None,
+            file: None,
+            created: Timestamp::UNIX_EPOCH,
+            created_seq: Seq::from_i64(1).unwrap(),
+            reply_count: 0,
+            latest: None,
+            participants: vec![Author::User(member)],
+            last_activity: Timestamp::UNIX_EPOCH,
+            last_activity_seq: Seq::from_i64(1).unwrap(),
+        },
+    );
+    state.compactions.insert(
+        (group, Some(thread), bot),
+        CompactionView {
+            chat: group,
+            thread: Some(thread),
+            bot,
+            up_to_seq: Seq::from_i64(8).unwrap(),
+            summary: "summary".to_owned(),
+            seq: Seq::from_i64(9).unwrap(),
+        },
+    );
+    state.standing_firings.insert(
+        standing_work,
+        vec![StandingWorkFireView {
+            scheduled_at: Timestamp::UNIX_EPOCH,
+            fired_at: Timestamp::UNIX_EPOCH,
+            outcome: neha::record::StandingOutcome::Started {
+                run: group_run,
+                check: None,
+            },
+            run_status: Some(neha::record::RunStatus::Running),
+            run_error: None,
+        }],
+    );
+    state.vault_requests.insert(
+        vault_request,
+        VaultRequestView {
+            request: vault_request,
+            run: group_run,
+            chat: group,
+            bot,
+            acting: member,
+            step: 1,
+            index: 0,
+            call: "call-3".to_owned(),
+            kind: neha::vault::VaultKind::Key,
+            name: "api".to_owned(),
+            label: "API".to_owned(),
+            purpose: "test".to_owned(),
+            replace: None,
+            saved: false,
+            declined: false,
+            expired: false,
+            answered: false,
+            expires_at: None,
+            seq: Seq::from_i64(10).unwrap(),
+        },
+    );
+    Fixture {
+        state,
+        owner,
+        admin,
+        member,
+        stranger,
+        bot,
+        chat,
+        group,
+        public_group,
+        group_run,
+        thread,
+        approval,
+        question,
+        page,
+        task,
+        board,
+        file,
+        vault_request,
+        standing_work,
+    }
+}
+
+/// The SQL routing a catch-up read of this full State would return.
+fn catch_up_routing(state: &State) -> Routing {
+    let mut routing = Routing::default();
+    for (run, view) in &state.runs {
+        routing.runs.insert(
+            *run,
+            RunRouting {
+                chat: view.chat,
+                acting: view.acting,
+                message: view.message,
+                subagent_title: view.subagent_title.clone(),
+                thread_id: view.thread_id.or_else(|| state.run_thread_id(view)),
+            },
+        );
+    }
+    for approval in &state.approvals {
+        routing.approvals.insert(
+            approval.approval,
+            ApprovalRouting {
+                chat: approval.chat,
+                run: approval.run,
+            },
+        );
+    }
+    for (task, view) in &state.tasks {
+        routing
+            .tasks
+            .insert(*task, TaskRouting { group: view.group });
+    }
+    for (page, record) in &state.pages {
+        routing.pages.insert(
+            *page,
+            PageRouting {
+                owner: record.view.owner,
+                access: record.view.access.clone(),
+                chat: record.view.chat,
+                read_only: record.view.read_only,
+            },
+        );
+    }
+    routing
+}
+
+/// The routing a commit of this State's events would capture before eviction.
+fn commit_routing(state: &State) -> CommitRoutingMeta {
+    let mut meta = CommitRoutingMeta::default();
+    for (run, view) in &state.runs {
+        meta.runs.insert(
+            *run,
+            RunRoutingMeta {
+                chat: view.chat,
+                acting: view.acting,
+                thread_id: view.thread_id.or_else(|| state.run_thread_id(view)),
+                subagent_title: view.subagent_title.clone(),
+            },
+        );
+    }
+    for approval in &state.approvals {
+        meta.approvals.insert(
+            approval.approval,
+            ApprovalRoutingMeta {
+                chat: approval.chat,
+                run: approval.run,
+                acting: approval.acting,
+            },
+        );
+    }
+    for (question, view) in &state.questions {
+        meta.questions.insert(
+            *question,
+            QuestionRoutingMeta {
+                chat: view.chat,
+                acting: view.acting,
+            },
+        );
+    }
+    for (request, view) in &state.vault_requests {
+        meta.vault_requests.insert(
+            *request,
+            VaultRequestRoutingMeta {
+                chat: view.chat,
+                acting: view.acting,
+            },
+        );
+    }
+    meta
+}
+
+fn full_view(state: &State, account: Id, event: &Event) -> Visibility {
+    Visibility::for_events(
+        &AudienceContext::FullState(state),
+        account,
+        std::slice::from_ref(event),
+    )
+}
+
+fn full_projection(
+    state: &State,
+    account: Id,
+    event: Event,
+    capabilities: &HashSet<String>,
+) -> Option<Event> {
+    let view = full_view(state, account, &event);
+    project_for_viewer(account, event, &view, capabilities)
+}
+
+fn candidates(viewer: Id, audience: &Audience) -> bool {
+    match audience {
+        Audience::Everyone => true,
+        Audience::Accounts(accounts) => accounts.contains(&viewer),
+        Audience::Nobody => false,
+    }
+}
+
+fn all_capabilities() -> HashSet<String> {
+    [
+        neha::surface::APPROVAL_MODE_CAPABILITY,
+        neha::surface::BOT_INSTRUCTIONS_CAPABILITY,
+        neha::surface::BOT_MANAGEMENT_CAPABILITY,
+        neha::surface::BOT_PICTURE_CAPABILITY,
+        neha::surface::BOT_PICTURE_UPDATE_CAPABILITY,
+        neha::surface::BOT_RESPONSE_CAPABILITY,
+        neha::surface::COMPACTION_CAPABILITY,
+        neha::surface::EXPIRY_CAPABILITY,
+        neha::surface::IN_FLIGHT_MODE_CAPABILITY,
+        neha::surface::MEMORY_CAPABILITY,
+        neha::surface::MODEL_METADATA_CAPABILITY,
+        neha::surface::MODEL_METADATA_FIELDS_CAPABILITY,
+        neha::surface::MODEL_PRICING_CAPABILITY,
+        neha::surface::NOTIFICATION_MUTE_CAPABILITY,
+        neha::surface::PACKAGE_REPORT_CAPABILITY,
+        neha::surface::PAGE_CAPABILITY,
+        neha::surface::PLAN_CAPABILITY,
+        neha::surface::PRIMARY_BOT_CAPABILITY,
+        neha::surface::PROVIDER_MANAGEMENT_CAPABILITY,
+        neha::surface::QUESTION_CAPABILITY,
+        neha::surface::SCREEN_CAPABILITY,
+        neha::surface::STANDING_WORK_CAPABILITY,
+        neha::surface::THINKING_CAPABILITY,
+        neha::surface::VAULT_CAPABILITY,
+        neha::surface::VAULT_UPDATE_CAPABILITY,
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect()
+}
+
+/// The test-only reference table every kind is checked against.
+///
+/// Writing it out separately is the point: a kind that changes rule without a
+/// deliberate test change fails, and a new kind cannot compile without a row.
+fn reference_rule(kind: EventKind) -> Kind {
+    match kind {
+        EventKind::UserJoined
+        | EventKind::UserRemoved
+        | EventKind::UserUpdated
+        | EventKind::UserTransferred
+        | EventKind::SpaceUpdated
+        | EventKind::SpaceQuotasUpdated
+        | EventKind::BotAccessChanged
+        | EventKind::BotDeleted
+        | EventKind::PluginRemoved => Kind::Everyone,
+        EventKind::InvitationChanged
+        | EventKind::PluginInstalled
+        | EventKind::PluginUpdated
+        | EventKind::PluginEnabled
+        | EventKind::PluginDisabled
+        | EventKind::PluginReported => Kind::Admins,
+        EventKind::RunAccess => Kind::Nobody,
+        EventKind::BotMoved | EventKind::BotRenamed => Kind::BotUsers,
+        EventKind::BotUpdated => Kind::BotPicture,
+        EventKind::ProviderAdded
+        | EventKind::ProviderUpdated
+        | EventKind::ProviderModelsUpdated
+        | EventKind::ProviderKeyReplaced
+        | EventKind::ProviderRemoved => Kind::Provider,
+        EventKind::GroupCreated | EventKind::GroupMemberAdded | EventKind::GroupMemberRemoved => {
+            Kind::GroupMembership
+        }
+        EventKind::GroupBotSubscriptionSet
+        | EventKind::GroupBoardSet
+        | EventKind::GroupCanvasSaved => Kind::GroupReaders,
+        EventKind::GroupDeleted => Kind::GroupDeletion,
+        EventKind::GroupGrantSet | EventKind::GroupGrantRevoked => Kind::GroupGrant,
+        EventKind::TaskCreated | EventKind::TaskUpdated | EventKind::TaskStateChanged => {
+            Kind::TaskReaders
+        }
+        EventKind::BoardCreated | EventKind::BoardUpdated => Kind::BoardReaders,
+        EventKind::BoardDeleted => Kind::BoardDeletion,
+        EventKind::MessageAdded | EventKind::FileAdded | EventKind::ChatCompacted => {
+            Kind::ConversationStream
+        }
+        EventKind::PageCreated
+        | EventKind::PageSaved
+        | EventKind::PageRenamed
+        | EventKind::PageArchived => Kind::PageContent,
+        EventKind::PageAccessChanged => Kind::PageSharing,
+        EventKind::PageDeleted => Kind::PageDeletion,
+        EventKind::PageTransferred => Kind::PageTransfer,
+        EventKind::RunQueued
+        | EventKind::RunStarted
+        | EventKind::RunContext
+        | EventKind::RunFinished
+        | EventKind::RunStep
+        | EventKind::ActionStarted
+        | EventKind::ActionFinished
+        | EventKind::RunReply
+        | EventKind::RunSteered
+        | EventKind::SubagentAnswered
+        | EventKind::RunPlanned
+        | EventKind::RunWaiting
+        | EventKind::RunResumed => Kind::RunStream,
+        EventKind::ApprovalRequested | EventKind::ApprovalDecided | EventKind::ApprovalExpired => {
+            Kind::ApprovalStream
+        }
+        EventKind::QuestionDecided | EventKind::QuestionExpired => Kind::QuestionTerminal,
+        EventKind::MemoryAdded | EventKind::MemoryAnswered | EventKind::RuleAdded => {
+            Kind::BotRestricted
+        }
+        EventKind::SkillAdded | EventKind::SkillUpdated | EventKind::SkillRemoved => Kind::Skill,
+        EventKind::McpServerAdded | EventKind::McpServerUpdated | EventKind::McpServerRemoved => {
+            Kind::McpScope
+        }
+        EventKind::BotCreated
+        | EventKind::ComputerCreated
+        | EventKind::ComputerUpdated
+        | EventKind::ComputerRenamed
+        | EventKind::ComputerDeleted
+        | EventKind::ChatCreated
+        | EventKind::GroupStateChanged
+        | EventKind::RuleRemoved
+        | EventKind::BotSkillEnabled
+        | EventKind::BotSkillDisabled
+        | EventKind::BotMcpEnabled
+        | EventKind::BotMcpDisabled
+        | EventKind::MemoryRemoved
+        | EventKind::VaultRequested
+        | EventKind::VaultSaved
+        | EventKind::VaultAnswered
+        | EventKind::VaultDeclined
+        | EventKind::CredentialExpired
+        | EventKind::VaultRemoved
+        | EventKind::VaultUsed
+        | EventKind::VaultUpdated
+        | EventKind::ScreenControl
+        | EventKind::QuestionRequested
+        | EventKind::StandingWorkAdded
+        | EventKind::StandingWorkUpdated
+        | EventKind::StandingWorkRemoved
+        | EventKind::StandingWorkFired
+        | EventKind::StandingWorkFingerprint
+        | EventKind::StandingWorkAutoPaused
+        | EventKind::StandingWorkStopped
+        | EventKind::NotificationMuted
+        | EventKind::UserInFlightMode
+        | EventKind::UserApprovalMode
+        | EventKind::UserPrimaryBotSet => Kind::Own,
+    }
+}
+
+#[test]
+fn every_event_kind_has_one_reference_rule() {
+    assert_eq!(EventKind::ALL.len(), 110);
+    for kind in EventKind::ALL {
+        assert_eq!(of(*kind), reference_rule(*kind), "{kind:?}");
+    }
+}
+
+fn private_data(fixture: &Fixture) -> Value {
+    json!({
+        "bot": fixture.bot,
+        "chat": fixture.chat,
+        "group": fixture.group,
+        "run": fixture.group_run,
+        "approval": fixture.approval,
+        "question": fixture.question,
+        "page": fixture.page,
+        "task": fixture.task,
+        "board": fixture.board,
+        "owner": fixture.owner,
+        "user": fixture.member,
+        "acting": fixture.member,
+        "from": fixture.stranger,
+        "to": fixture.admin,
+        "users": [fixture.member, fixture.stranger],
+        "groups": [fixture.group],
+        "source_chat": fixture.group,
+        "member": {"kind": "user", "id": fixture.stranger},
+        "principal": {"kind": "user", "id": fixture.stranger},
+        "previous": PageAccess::Space,
+        "access": PageAccess::OwnerOnly,
+        "was_public": false,
+        "members": [fixture.owner, fixture.admin, fixture.member],
+        "library": "bot",
+        "scope": "user",
+        "picture": {"shape": "heart", "colour": "cyan", "value": 1},
+    })
+}
+
+fn public_data(fixture: &Fixture) -> Value {
+    json!({
+        "bot": fixture.bot,
+        "chat": fixture.chat,
+        "group": fixture.group,
+        "run": fixture.group_run,
+        "approval": fixture.approval,
+        "question": fixture.question,
+        "page": fixture.page,
+        "task": fixture.task,
+        "board": fixture.board,
+        "owner": null,
+        "user": fixture.member,
+        "acting": fixture.member,
+        "from": fixture.owner,
+        "to": fixture.admin,
+        "users": [fixture.member, fixture.stranger],
+        "groups": [fixture.group, fixture.public_group],
+        "source_chat": fixture.public_group,
+        "member": {"kind": "user", "id": fixture.stranger},
+        "principal": {"kind": "everyone"},
+        "previous": PageAccess::OwnerOnly,
+        "access": PageAccess::Space,
+        "was_public": true,
+        "members": [fixture.owner, fixture.admin, fixture.member],
+        "library": "space",
+        "scope": "space",
+        "picture": {"shape": "heart", "colour": "cyan", "value": 1},
+    })
+}
+
+/// Kinds whose recorded data never names the Conversation: routing must place
+/// the Run or Approval.
+fn data_without_chat(kind: EventKind) -> bool {
+    matches!(
+        kind,
+        EventKind::RunFinished
+            | EventKind::RunReply
+            | EventKind::ApprovalRequested
+            | EventKind::ApprovalDecided
+            | EventKind::ApprovalExpired
+            | EventKind::QuestionDecided
+            | EventKind::QuestionExpired
+    )
+}
+
+#[test]
+fn live_catch_up_and_full_state_agree_for_every_kind() {
+    let fixture = fixture();
+    let full = fixture.state.clone();
+    let meta = commit_routing(&full);
+    let routing = catch_up_routing(&full);
+    let mut hot = full.clone();
+    hot.evict_cold_history();
+    assert!(hot.messages.is_empty(), "history is evicted for the test");
+    assert!(hot.pages.is_empty(), "page content is evicted for the test");
+    let authority = RoutingAuthority {
+        routing,
+        hot: HotPresence::default(),
+    };
+    let contexts = [
+        AudienceContext::FullState(&full),
+        AudienceContext::Live {
+            state: &hot,
+            routing: Some(&meta),
+        },
+        AudienceContext::CatchUp {
+            state: &hot,
+            authority: Some(&authority),
+        },
+    ];
+    let accounts = [
+        fixture.owner,
+        fixture.admin,
+        fixture.member,
+        fixture.stranger,
+    ];
+    let capabilities = [HashSet::new(), all_capabilities()];
+    for base in [private_data(&fixture), public_data(&fixture)] {
+        for kind in EventKind::ALL {
+            for (author, acting) in [
+                (Author::User(fixture.owner), Some(fixture.member)),
+                (Author::Bot(fixture.bot), Some(fixture.stranger)),
+                (Author::User(fixture.stranger), None),
+            ] {
+                let mut data = base.clone();
+                if data_without_chat(*kind) {
+                    data.as_object_mut()
+                        .expect("event data is an object")
+                        .remove("chat");
+                }
+                let mut event = event(*kind, author, data);
+                event.acting = acting;
+                let candidate = candidate_accounts(&event, &contexts[1]);
+                for account in accounts {
+                    let views = contexts
+                        .iter()
+                        .map(|context| {
+                            Visibility::for_events(context, account, std::slice::from_ref(&event))
+                        })
+                        .collect::<Vec<_>>();
+                    for capabilities in &capabilities {
+                        let expected =
+                            project_for_viewer(account, event.clone(), &views[0], capabilities);
+                        for (index, view) in views.iter().enumerate().skip(1) {
+                            let actual =
+                                project_for_viewer(account, event.clone(), view, capabilities);
+                            assert_eq!(
+                                actual, expected,
+                                "context {index} differs for {kind:?}, account {account}"
+                            );
+                        }
+                        if expected.is_some() {
+                            assert!(
+                                candidates(account, &candidate),
+                                "candidate audience misses {kind:?} for account {account}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn cold_eviction_reconstructs_run_and_approval_audiences() {
+    let fixture = fixture();
+    let mut full = fixture.state.clone();
+    full.runs.get_mut(&fixture.group_run).unwrap().status = neha::record::RunStatus::Succeeded;
+    full.approvals[0].decided = Some(true);
+    let meta = commit_routing(&full);
+    let routing = catch_up_routing(&full);
+    let mut hot = full.clone();
+    hot.evict_cold_history();
+
+    // The control rows and every historical collection the cold path drops.
+    assert!(!hot.runs.contains_key(&fixture.group_run));
+    assert!(hot.approvals.is_empty());
+    assert!(hot.messages.is_empty());
+    assert!(hot.files.is_empty());
+    assert!(hot.pages.is_empty());
+    assert!(hot.group_threads.is_empty());
+    assert!(hot.compactions.is_empty());
+    assert!(hot.standing_firings.is_empty());
+    // Pending cards are not historical collections: a Vault request survives
+    // cold eviction, and its projection must still agree across contexts.
+    assert!(hot.vault_requests.contains_key(&fixture.vault_request));
+
+    let authority = RoutingAuthority {
+        routing,
+        hot: HotPresence::default(),
+    };
+    let contexts = [
+        AudienceContext::FullState(&full),
+        AudienceContext::Live {
+            state: &hot,
+            routing: Some(&meta),
+        },
+        AudienceContext::CatchUp {
+            state: &hot,
+            authority: Some(&authority),
+        },
+    ];
+    let capabilities = all_capabilities();
+    let cases: Vec<(Event, Option<Id>, Vec<Id>)> = vec![
+        (
+            event(
+                EventKind::RunFinished,
+                Author::Bot(fixture.bot),
+                json!({"run": fixture.group_run, "status": "succeeded"}),
+            ),
+            Some(fixture.member),
+            vec![fixture.member, fixture.admin],
+        ),
+        (
+            event(
+                EventKind::ApprovalDecided,
+                Author::User(fixture.member),
+                json!({
+                    "approval": fixture.approval,
+                    "run": fixture.group_run,
+                    "allow": true,
+                }),
+            ),
+            Some(fixture.member),
+            vec![fixture.member, fixture.admin],
+        ),
+        (
+            event(
+                EventKind::PageSaved,
+                Author::Bot(fixture.bot),
+                json!({"page": fixture.page, "version": 2}),
+            ),
+            Some(fixture.owner),
+            vec![fixture.member],
+        ),
+        (
+            event(
+                EventKind::MessageAdded,
+                Author::User(fixture.member),
+                json!({"chat": fixture.group, "message": Id::new(), "text": "hi"}),
+            ),
+            None,
+            vec![fixture.member, fixture.admin],
+        ),
+        (
+            event(
+                EventKind::FileAdded,
+                Author::User(fixture.member),
+                json!({"chat": fixture.group, "file": fixture.file}),
+            ),
+            None,
+            vec![fixture.member, fixture.admin],
+        ),
+        (
+            event(
+                EventKind::ChatCompacted,
+                Author::Bot(fixture.bot),
+                json!({"chat": fixture.chat, "bot": fixture.bot, "up_to_seq": 2, "summary": "s"}),
+            ),
+            Some(fixture.owner),
+            vec![fixture.owner],
+        ),
+        (
+            event(
+                EventKind::ChatCompacted,
+                Author::Bot(fixture.bot),
+                json!({
+                    "chat": fixture.group,
+                    "thread": fixture.thread,
+                    "bot": fixture.bot,
+                    "up_to_seq": 2,
+                    "summary": "s",
+                }),
+            ),
+            Some(fixture.member),
+            vec![fixture.member, fixture.admin],
+        ),
+        (
+            event(
+                EventKind::StandingWorkFired,
+                Author::User(fixture.owner),
+                json!({"work": fixture.standing_work}),
+            ),
+            None,
+            vec![fixture.owner],
+        ),
+        (
+            event(
+                EventKind::VaultRequested,
+                Author::Bot(fixture.bot),
+                json!({
+                    "request": fixture.vault_request,
+                    "run": fixture.group_run,
+                    "chat": fixture.group,
+                    "bot": fixture.bot,
+                    "step": 1,
+                    "index": 0,
+                    "call": "call-3",
+                }),
+            ),
+            Some(fixture.member),
+            vec![fixture.member],
+        ),
+    ];
+    for (mut event, acting, viewers) in cases {
+        event.acting = acting;
+        for &viewer in &viewers {
+            let expected = full_projection(&full, viewer, event.clone(), &capabilities);
+            assert!(
+                expected.is_some(),
+                "the full State still reads {event:?} for {viewer}"
+            );
+            for (index, context) in contexts.iter().enumerate().skip(1) {
+                let view = Visibility::for_events(context, viewer, std::slice::from_ref(&event));
+                let actual = project_for_viewer(viewer, event.clone(), &view, &capabilities);
+                assert_eq!(
+                    actual, expected,
+                    "evicted context {index} lost {event:?} for {viewer}"
+                );
+            }
+        }
+    }
+
+    // A FullState context over the evicted State still reads the projections
+    // whose authority is the Page ACL, the Conversation, or the writer. The
+    // evicted Run and Approval rows, and the pending Vault card that gates on
+    // its Run, are what Live and CatchUp reconstruct from routing.
+    for (event, viewer) in [
+        (
+            event(
+                EventKind::MessageAdded,
+                Author::User(fixture.member),
+                json!({"chat": fixture.group, "message": Id::new(), "text": "hi"}),
+            ),
+            fixture.member,
+        ),
+        (
+            event(
+                EventKind::FileAdded,
+                Author::User(fixture.member),
+                json!({"chat": fixture.group, "file": fixture.file}),
+            ),
+            fixture.member,
+        ),
+        (
+            event(
+                EventKind::PageSaved,
+                Author::Bot(fixture.bot),
+                json!({"page": fixture.page, "version": 2}),
+            ),
+            fixture.member,
+        ),
+        (
+            event(
+                EventKind::ChatCompacted,
+                Author::Bot(fixture.bot),
+                json!({
+                    "chat": fixture.group,
+                    "thread": fixture.thread,
+                    "bot": fixture.bot,
+                    "up_to_seq": 2,
+                    "summary": "s",
+                }),
+            ),
+            fixture.admin,
+        ),
+        (
+            event(
+                EventKind::StandingWorkFired,
+                Author::User(fixture.owner),
+                json!({"work": fixture.standing_work}),
+            ),
+            fixture.owner,
+        ),
+    ] {
+        assert!(
+            full_projection(&hot, viewer, event.clone(), &capabilities).is_some(),
+            "FullState over the evicted State still reads {event:?}"
+        );
+    }
+}
+
+#[test]
+fn provider_management_follows_the_readers_capability() {
+    let admin = Id::new();
+    let member = Id::new();
+    let provider = Id::new();
+    let model = Id::new();
+    // A client that predates Provider management still knows the Model
+    // metadata fields, so the `overrides` object reaches it.
+    let baseline: HashSet<String> = [
+        neha::surface::MODEL_METADATA_CAPABILITY.to_owned(),
+        neha::surface::MODEL_METADATA_FIELDS_CAPABILITY.to_owned(),
+    ]
+    .into_iter()
+    .collect();
+    let capable: HashSet<String> = baseline
+        .iter()
+        .cloned()
+        .chain([neha::surface::PROVIDER_MANAGEMENT_CAPABILITY.to_owned()])
+        .collect();
+
+    let models = json!([{
+        "id": model,
+        "name": "atlas",
+        "context_limit": 128_000,
+        "max_output": 8_192,
+        "reads_images": false,
+        "thinks": false,
+        "tools": true,
+        "thinking_levels": [],
+        "overrides": {"enabled": false, "context_limit": 4_096},
+    }]);
+    for kind in [EventKind::ProviderAdded, EventKind::ProviderModelsUpdated] {
+        let mut data = json!({
+            "provider": provider,
+            "protocol": "chat_completions",
+            "base_url": "http://127.0.0.1:9/v1",
+            "models": models.clone(),
+            "default_model": model,
+        });
+        if kind == EventKind::ProviderModelsUpdated {
+            data.as_object_mut().unwrap().remove("protocol");
+            data.as_object_mut().unwrap().remove("base_url");
+        }
+        let projected = project_event(event(kind, Author::User(admin), data.clone()), &baseline);
+        let overrides = &projected.data["models"][0]["overrides"];
+        assert!(
+            overrides.get("enabled").is_none(),
+            "{kind:?} hides the enabled override from a reader without the capability"
+        );
+        assert_eq!(
+            overrides["context_limit"],
+            json!(4_096),
+            "{kind:?} keeps the other overrides"
+        );
+
+        let projected = project_event(event(kind, Author::User(admin), data), &capable);
+        assert_eq!(
+            projected.data["models"][0]["overrides"]["enabled"],
+            json!(false),
+            "{kind:?} delivers the enabled override to a capable reader"
+        );
+    }
+
+    // A Space Provider edit is every member's, and only a reader that
+    // named the capability receives it.
+    let space = event(
+        EventKind::ProviderUpdated,
+        Author::User(admin),
+        json!({"provider": provider, "name": "Atlas", "enabled": false}),
+    );
+    assert!(!admits(&baseline, EventKind::ProviderUpdated));
+    assert!(admits(&capable, EventKind::ProviderUpdated));
+    let view = empty_view();
+    assert!(
+        project_for_viewer(member, space.clone(), &view, &baseline).is_none(),
+        "an older reader never receives a Provider edit"
+    );
+    let delivered = project_for_viewer(member, space, &view, &capable)
+        .expect("every member reads a Space Provider edit");
+    assert_eq!(delivered.data["name"], json!("Atlas"));
+    assert_eq!(delivered.data["enabled"], json!(false));
+
+    // A Personal Provider edit stays with its owner.
+    let personal = event(
+        EventKind::ProviderUpdated,
+        Author::User(admin),
+        json!({"provider": provider, "owner": admin, "enabled": false}),
+    );
+    assert!(
+        project_for_viewer(member, personal.clone(), &view, &capable).is_none(),
+        "another member never learns a Personal Provider edit"
+    );
+    assert!(
+        project_for_viewer(admin, personal, &view, &capable).is_some(),
+        "the owner reads their Personal Provider edit"
+    );
+}
+
+#[test]
+fn provider_update_candidates_follow_the_space_or_owner() {
+    let fixture = fixture();
+    let provider = Id::new();
+    let context = AudienceContext::FullState(&fixture.state);
+    let space = event(
+        EventKind::ProviderUpdated,
+        Author::User(fixture.admin),
+        json!({"provider": provider, "name": "Atlas", "enabled": false}),
+    );
+    let personal = event(
+        EventKind::ProviderUpdated,
+        Author::User(fixture.admin),
+        json!({"provider": provider, "owner": fixture.admin, "enabled": false}),
+    );
+    assert_eq!(
+        candidate_accounts(&space, &context),
+        Audience::Everyone,
+        "a Space Provider edit is every member's candidate"
+    );
+    let Audience::Accounts(candidates) = candidate_accounts(&personal, &context) else {
+        panic!("a Personal Provider edit has a bounded candidate audience");
+    };
+    assert!(candidates.contains(&fixture.admin));
+    assert!(!candidates.contains(&fixture.member));
+}
+
+#[test]
+fn run_access_names_no_client_even_its_acting_user() {
+    let account = Id::new();
+    let run = Id::new();
+    let mut access = event(
+        EventKind::RunAccess,
+        Author::Bot(Id::new()),
+        json!({"run": run, "full_access": true, "grants": ["/data"]}),
+    );
+    access.acting = Some(account);
+    let mut view = empty_view();
+    view.readable_runs.insert(run);
+    assert!(!visible_to(account, &access, &view));
+    assert!(full_projection(&State::default(), account, access, &all_capabilities()).is_none());
+}
+
+#[test]
+fn a_question_decision_reads_its_conversation_not_the_run_acl() {
+    let account = Id::new();
+    let chat = Id::new();
+    let mut view = empty_view();
+    view.readable_chats.insert(chat);
+    let decided = event(
+        EventKind::QuestionDecided,
+        Author::Bot(Id::new()),
+        json!({"question": Id::new(), "run": Id::new(), "chat": chat}),
+    );
+    assert!(visible_to(account, &decided, &view));
+}
+
+#[test]
+fn a_group_approval_is_redacted_for_members_and_complete_for_the_actor() {
+    let fixture = fixture();
+    let mut requested = event(
+        EventKind::ApprovalRequested,
+        Author::Bot(fixture.bot),
+        json!({
+            "approval": fixture.approval,
+            "run": fixture.group_run,
+            "bot": fixture.bot,
+            "computer": Id::new(),
+            "action": Id::new(),
+            "tool": "shell",
+            "arguments": {"command": "printf private"},
+            "summary": "shell: printf private",
+            "reason": "rule",
+            "review_reason": "the rule asked",
+            "cwd": "/private",
+            "cautions": [],
+            "acting": fixture.member,
+        }),
+    );
+    requested.acting = Some(fixture.member);
+    let member = full_projection(
+        &fixture.state,
+        fixture.admin,
+        requested.clone(),
+        &HashSet::new(),
+    )
+    .expect("a Group member reads the Approval projection");
+    assert_eq!(member.data["conversation"], json!(fixture.group));
+    assert_eq!(member.data["waiting_on"], json!(fixture.member));
+    assert_eq!(member.data["can_answer"], json!(true));
+    assert_eq!(member.data["subagent_title"], json!("Research"));
+    assert_eq!(member.data["thread"], json!(fixture.thread));
+    assert_eq!(member.data["arguments"]["command"], "printf private");
+    assert_eq!(member.data["review_reason"], json!("the rule asked"));
+    assert!(member.data.get("chat").is_none());
+
+    let mut read_only = full_view(&fixture.state, fixture.admin, &requested);
+    read_only.posting_groups.clear();
+    let read_only = project_for_viewer(
+        fixture.admin,
+        requested.clone(),
+        &read_only,
+        &HashSet::new(),
+    )
+    .expect("a Read-only Group reader still sees the Approval");
+    assert_eq!(read_only.data["can_answer"], json!(false));
+
+    let changelog = project_for_viewer(
+        fixture.member,
+        requested.clone(),
+        &full_view(&fixture.state, fixture.member, &requested),
+        &HashSet::new(),
+    )
+    .expect("the Acting User reads the complete Approval");
+    assert_eq!(
+        changelog.data["arguments"]["command"],
+        json!("printf private")
+    );
+    assert!(changelog.data.get("conversation").is_none());
+}
+
+#[test]
+fn an_expired_group_approval_reaches_members_as_terminal_and_redacted() {
+    let fixture = fixture();
+    let expired = event(
+        EventKind::ApprovalExpired,
+        Author::Bot(fixture.bot),
+        json!({"approval": fixture.approval, "run": fixture.group_run}),
+    );
+    let capabilities = HashSet::from([neha::surface::EXPIRY_CAPABILITY.to_owned()]);
+    let shown = full_projection(&fixture.state, fixture.admin, expired, &capabilities)
+        .expect("a Group member reads the expiry");
+    assert_eq!(shown.data["conversation"], json!(fixture.group));
+    assert_eq!(shown.data["expired"], json!(true));
+    assert_eq!(shown.data["can_answer"], json!(false));
+    assert!(shown.data.get("arguments").is_none());
+}
+
+#[test]
+fn a_group_creation_reaches_only_its_author() {
+    let fixture = fixture();
+    let created = event(
+        EventKind::GroupCreated,
+        Author::User(fixture.member),
+        json!({"group": fixture.group, "owner": fixture.member, "name": "Private"}),
+    );
+    assert!(
+        full_projection(
+            &fixture.state,
+            fixture.member,
+            created.clone(),
+            &HashSet::new()
+        )
+        .is_some()
+    );
+    for reader in [fixture.owner, fixture.admin] {
+        assert!(
+            full_projection(&fixture.state, reader, created.clone(), &HashSet::new()).is_none(),
+            "only the Group's author reads its creation"
+        );
+    }
+    assert!(candidates(
+        fixture.admin,
+        &candidate_accounts(&created, &AudienceContext::FullState(&fixture.state))
+    ));
+}
+
+#[test]
+fn a_group_reader_follows_a_run_as_an_aggregate_state_change() {
+    let fixture = fixture();
+    let mut finished = event(
+        EventKind::RunFinished,
+        Author::Bot(fixture.bot),
+        json!({"run": fixture.group_run, "status": "succeeded"}),
+    );
+    finished.acting = Some(fixture.member);
+    let aggregate = full_projection(
+        &fixture.state,
+        fixture.admin,
+        finished.clone(),
+        &HashSet::new(),
+    )
+    .expect("a Group member receives an aggregate state change");
+    assert_eq!(aggregate.kind, EventKind::GroupStateChanged);
+    assert_eq!(aggregate.data, json!({"group": fixture.group}));
+    assert!(
+        !aggregate
+            .data
+            .to_string()
+            .contains(&fixture.group_run.to_string())
+    );
+    let own = full_projection(
+        &fixture.state,
+        fixture.member,
+        finished.clone(),
+        &HashSet::new(),
+    )
+    .expect("the Acting User keeps the real Run event");
+    assert_eq!(own.kind, EventKind::RunFinished);
+    assert_eq!(own.data["run"], json!(fixture.group_run));
+    assert!(full_projection(&fixture.state, fixture.stranger, finished, &HashSet::new()).is_none());
+}
+
+#[test]
+fn a_page_event_follows_page_access_not_the_chat() {
+    let fixture = fixture();
+    let capabilities = HashSet::from([neha::surface::PAGE_CAPABILITY.to_owned()]);
+    let created = event(
+        EventKind::PageCreated,
+        Author::Bot(fixture.bot),
+        json!({
+            "page": fixture.page,
+            "owner": fixture.owner,
+            "bot": fixture.bot,
+            "source_chat": fixture.chat,
+            "title": "Q3 report",
+        }),
+    );
+    assert!(
+        full_projection(
+            &fixture.state,
+            fixture.owner,
+            created.clone(),
+            &capabilities
+        )
+        .is_some(),
+        "the Page's owner reads it without the source Chat"
+    );
+    assert!(
+        full_projection(
+            &fixture.state,
+            fixture.member,
+            created.clone(),
+            &capabilities
+        )
+        .is_some(),
+        "a Page shared with a person is readable"
+    );
+    assert!(
+        full_projection(&fixture.state, fixture.stranger, created, &capabilities).is_none(),
+        "the source Chat and the Bot's access grant no Page access"
+    );
+
+    let shared = event(
+        EventKind::PageAccessChanged,
+        Author::User(fixture.owner),
+        json!({
+            "page": fixture.page,
+            "previous": {"kind": "owner_only"},
+            "access": {"kind": "space"},
+        }),
+    );
+    assert!(full_projection(&fixture.state, fixture.stranger, shared, &capabilities).is_some());
+    let revoked = event(
+        EventKind::PageAccessChanged,
+        Author::User(fixture.owner),
+        json!({
+            "page": fixture.page,
+            "previous": {"kind": "space"},
+            "access": {"kind": "owner_only"},
+        }),
+    );
+    assert!(
+        full_projection(&fixture.state, fixture.stranger, revoked, &capabilities).is_some(),
+        "a revoked reader learns to drop the Page"
+    );
+    let deleted = event(
+        EventKind::PageDeleted,
+        Author::User(fixture.owner),
+        json!({"page": fixture.page, "access": {"kind": "space"}}),
+    );
+    assert!(full_projection(&fixture.state, fixture.stranger, deleted, &capabilities).is_some());
+    let private_deleted = event(
+        EventKind::PageDeleted,
+        Author::User(fixture.owner),
+        json!({"page": fixture.page, "access": {"kind": "owner_only"}}),
+    );
+    assert!(
+        full_projection(
+            &fixture.state,
+            fixture.member,
+            private_deleted,
+            &capabilities
+        )
+        .is_none(),
+        "a private Page's deletion stays with its owner"
+    );
+}
+
+#[test]
+fn a_revoked_reader_reads_no_chat_or_run_access() {
+    let account = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let mut message = event(
+        EventKind::MessageAdded,
+        Author::Bot(bot),
+        json!({"message": Id::new(), "chat": chat, "text": "hi"}),
+    );
+    message.acting = Some(account);
+    let allowed = Visibility {
+        usable_bots: HashSet::from([bot]),
+        readable_chats: HashSet::from([chat]),
+        readable_chats_known: true,
+        ..Visibility::default()
+    };
+    assert!(visible_to(account, &message, &allowed));
+    let revoked = empty_view();
+    assert!(
+        !visible_to(account, &message, &revoked),
+        "a revoked Chat's messages leave the reader's stream"
+    );
+
+    let run = Id::new();
+    let mut reply = event(
+        EventKind::RunReply,
+        Author::Bot(bot),
+        json!({"run": run, "content": "the owner's private file says hi", "calls": []}),
+    );
+    reply.acting = Some(account);
+    let mut run_readable = allowed.clone();
+    run_readable.readable_runs.insert(run);
+    assert!(visible_to(account, &reply, &run_readable));
+    run_readable.readable_runs.clear();
+    assert!(!visible_to(account, &reply, &run_readable));
+}
+
+#[test]
+fn a_revoked_bot_hides_its_memory_from_its_users() {
+    let fixture = fixture();
+    let mut memory = event(
+        EventKind::MemoryAdded,
+        Author::Bot(fixture.bot),
+        json!({"bot": fixture.bot, "memory": Id::new(), "text": "remember"}),
+    );
+    memory.acting = Some(fixture.member);
+    let capabilities = HashSet::from([neha::surface::MEMORY_CAPABILITY.to_owned()]);
+    assert!(
+        full_projection(
+            &fixture.state,
+            fixture.member,
+            memory.clone(),
+            &capabilities
+        )
+        .is_some(),
+        "a User of the Bot reads its memory"
+    );
+    assert!(
+        full_projection(&fixture.state, fixture.stranger, memory, &capabilities).is_none(),
+        "a User who never had the Bot reads nothing"
+    );
+
+    let mut revoked = fixture.state.clone();
+    revoked.bots.get_mut(&fixture.bot).unwrap().access = neha::record::BotAccess::OwnerOnly;
+    let mut event = event(
+        EventKind::MemoryAnswered,
+        Author::Bot(fixture.bot),
+        json!({"bot": fixture.bot, "run": fixture.group_run, "call": "call"}),
+    );
+    event.acting = Some(fixture.member);
+    assert!(
+        full_projection(&revoked, fixture.member, event, &capabilities).is_none(),
+        "a revoked User no longer receives the Bot's memory"
+    );
+}
+
+#[test]
+fn a_bot_picture_update_reaches_users_with_only_the_picture() {
+    let fixture = fixture();
+    let update = event(
+        EventKind::BotUpdated,
+        Author::User(fixture.owner),
+        json!({
+            "bot": fixture.bot,
+            "picture": {"shape": "heart", "colour": "cyan", "value": 1},
+            "manage_bots": true,
+            "instructions": "private",
+        }),
+    );
+    let capabilities = all_capabilities();
+    let shared = full_projection(
+        &fixture.state,
+        fixture.member,
+        update.clone(),
+        &capabilities,
+    )
+    .expect("a shared User learns the picture changed");
+    assert_eq!(
+        shared.data,
+        json!({
+            "bot": fixture.bot,
+            "picture": {"shape": "heart", "colour": "cyan", "value": 1},
+        })
+    );
+    let owner = full_projection(&fixture.state, fixture.owner, update.clone(), &capabilities)
+        .expect("the owner keeps the full update");
+    assert_eq!(owner.data["manage_bots"], json!(true));
+    assert_eq!(owner.data["instructions"], json!("private"));
+    let legacy = full_projection(&fixture.state, fixture.member, update, &HashSet::new())
+        .expect("an older Reader still learns the Bot changed");
+    assert_eq!(legacy.data, json!({"bot": fixture.bot}));
+}
+
+#[test]
+fn an_old_board_deletion_reaches_its_author_and_admins() {
+    let fixture = fixture();
+    let deleted = event(
+        EventKind::BoardDeleted,
+        Author::User(fixture.admin),
+        json!({
+            "board": fixture.board,
+            "owner": fixture.admin,
+            "groups": [fixture.group],
+        }),
+    );
+    assert!(
+        full_projection(
+            &fixture.state,
+            fixture.admin,
+            deleted.clone(),
+            &HashSet::new()
+        )
+        .is_some()
+    );
+    assert!(
+        full_projection(
+            &fixture.state,
+            fixture.member,
+            deleted.clone(),
+            &HashSet::new()
+        )
+        .is_some()
+    );
+    assert!(full_projection(&fixture.state, fixture.stranger, deleted, &HashSet::new()).is_none());
+
+    let projected = full_projection(
+        &fixture.state,
+        fixture.member,
+        event(
+            EventKind::BoardDeleted,
+            Author::User(fixture.admin),
+            json!({
+                "board": fixture.board,
+                "owner": fixture.admin,
+                "groups": [fixture.group],
+            }),
+        ),
+        &HashSet::new(),
+    )
+    .expect("an attached Group reader receives the deletion");
+    assert!(projected.data.get("owner").is_none());
+    assert!(projected.data.get("groups").is_none());
+}
+
+#[test]
+fn a_chat_message_cannot_expose_a_run_the_reader_cannot_read() {
+    let account = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let run = Id::new();
+    let mut message = event(
+        EventKind::MessageAdded,
+        Author::Bot(bot),
+        json!({"chat": chat, "message": Id::new(), "run": run, "text": "hi"}),
+    );
+    message.acting = Some(account);
+    let view = Visibility {
+        readable_chats: HashSet::from([chat]),
+        readable_chats_known: true,
+        run_conversations: HashMap::from([(run, chat)]),
+        ..Visibility::default()
+    };
+    assert!(
+        !visible_to(account, &message, &view),
+        "the Chat is readable, but the Run's stream is not"
+    );
+    assert!(
+        project_for_viewer(account, message.clone(), &view, &HashSet::new()).is_none(),
+        "a catch-up page cannot leak the Run through the Chat"
+    );
+    let mut readable = view.clone();
+    readable.readable_runs.insert(run);
+    assert!(visible_to(account, &message, &readable));
+}
+
+#[test]
+fn a_run_state_change_needs_its_capability_before_the_group_rewrite() {
+    let fixture = fixture();
+    let mut waiting = event(
+        EventKind::RunWaiting,
+        Author::Bot(fixture.bot),
+        json!({"run": fixture.group_run, "chat": fixture.group, "reason": "control"}),
+    );
+    waiting.acting = Some(fixture.member);
+    let admitted = all_capabilities();
+    let without_screen = admitted
+        .iter()
+        .filter(|capability| *capability != neha::surface::SCREEN_CAPABILITY)
+        .cloned()
+        .collect::<HashSet<_>>();
+
+    let aggregate = full_projection(&fixture.state, fixture.admin, waiting.clone(), &admitted)
+        .expect("a Group reader with the screen capability gets the aggregate state change");
+    assert_eq!(aggregate.kind, EventKind::GroupStateChanged);
+    assert!(
+        full_projection(
+            &fixture.state,
+            fixture.admin,
+            waiting.clone(),
+            &without_screen
+        )
+        .is_none(),
+        "the live queue drops RunWaiting without the screen capability; catch-up must too"
+    );
+    let own = full_projection(&fixture.state, fixture.member, waiting.clone(), &admitted)
+        .expect("the Acting User reads their Run");
+    assert_eq!(own.kind, EventKind::RunWaiting);
+    assert!(
+        full_projection(&fixture.state, fixture.member, waiting, &without_screen).is_none(),
+        "an older Acting User does not receive a screen Run event"
+    );
+}
+
+#[test]
+fn a_compaction_reaches_every_conversation_reader_with_its_capability() {
+    let fixture = fixture();
+    let compaction = HashSet::from([neha::surface::COMPACTION_CAPABILITY.to_owned()]);
+    let mut group_span = event(
+        EventKind::ChatCompacted,
+        Author::Bot(fixture.bot),
+        json!({
+            "chat": fixture.group,
+            "thread": fixture.thread,
+            "bot": fixture.bot,
+            "up_to_seq": 2,
+            "summary": "summary",
+        }),
+    );
+    group_span.acting = Some(fixture.member);
+    for reader in [fixture.member, fixture.admin, fixture.owner] {
+        assert!(
+            full_projection(&fixture.state, reader, group_span.clone(), &compaction).is_some(),
+            "every Group reader with compaction reads the span"
+        );
+    }
+    assert!(
+        full_projection(
+            &fixture.state,
+            fixture.stranger,
+            group_span.clone(),
+            &compaction
+        )
+        .is_none(),
+        "a non-member never reads the Group's span"
+    );
+    assert!(
+        full_projection(
+            &fixture.state,
+            fixture.admin,
+            group_span.clone(),
+            &HashSet::new()
+        )
+        .is_none(),
+        "the compaction capability admits the span"
+    );
+
+    let mut chat_span = event(
+        EventKind::ChatCompacted,
+        Author::Bot(fixture.bot),
+        json!({"chat": fixture.chat, "bot": fixture.bot, "up_to_seq": 2, "summary": "s"}),
+    );
+    chat_span.acting = Some(fixture.owner);
+    assert!(
+        full_projection(
+            &fixture.state,
+            fixture.owner,
+            chat_span.clone(),
+            &compaction
+        )
+        .is_some(),
+        "the Chat's owner reads its span"
+    );
+    assert!(
+        full_projection(&fixture.state, fixture.member, chat_span, &compaction).is_none(),
+        "a User who cannot read the Chat reads no span"
+    );
+}
+
+#[test]
+fn the_acl_invalidation_kinds_are_the_audience_ones() {
+    let changing = [
+        EventKind::BotAccessChanged,
+        EventKind::GroupCreated,
+        EventKind::GroupMemberAdded,
+        EventKind::GroupMemberRemoved,
+        EventKind::GroupGrantSet,
+        EventKind::GroupGrantRevoked,
+        EventKind::GroupDeleted,
+        EventKind::BotDeleted,
+        EventKind::PageAccessChanged,
+        EventKind::PageDeleted,
+        EventKind::PageTransferred,
+        EventKind::PageArchived,
+        EventKind::UserRemoved,
+    ];
+    assert_eq!(changing.len(), 13);
+    for kind in EventKind::ALL {
+        assert_eq!(changes_audience(*kind), changing.contains(kind), "{kind:?}");
+    }
+}
+
+#[test]
+fn an_approval_page_resolves_in_one_hot_scan() {
+    let fixture = fixture();
+    let mut state = fixture.state.clone();
+    let mut named = Vec::new();
+    for _ in 0..300 {
+        let mut approval = state.approvals[0].clone();
+        approval.approval = Id::new();
+        if named.len() < 3 {
+            named.push(approval.approval);
+        }
+        state.approvals.push(approval);
+    }
+    let events = named
+        .iter()
+        .map(|approval| {
+            event(
+                EventKind::ApprovalDecided,
+                Author::User(fixture.member),
+                json!({"approval": approval, "run": fixture.group_run, "allow": true}),
+            )
+        })
+        .collect::<Vec<_>>();
+
+    super::reset_approval_hot_scans();
+    let view = Visibility::for_events(&AudienceContext::FullState(&state), fixture.admin, &events);
+    assert_eq!(
+        super::approval_hot_scans(),
+        1,
+        "a page resolves all requested Approvals in one pass over Hot State"
+    );
+    for approval in &named {
+        assert_eq!(
+            view.approval_conversations.get(approval),
+            Some(&fixture.group)
+        );
+        assert_eq!(view.approval_runs.get(approval), Some(&fixture.group_run));
+    }
+}
+
+#[test]
+fn a_missing_resource_widens_the_candidate_but_never_the_viewer() {
+    let fixture = fixture();
+    let missing = event(
+        EventKind::MessageAdded,
+        Author::User(fixture.admin),
+        json!({"chat": Id::new(), "message": Id::new(), "text": "unknown"}),
+    );
+    let context = AudienceContext::FullState(&fixture.state);
+    assert_eq!(
+        candidate_accounts(&missing, &context),
+        Audience::Everyone,
+        "a missing Conversation keeps the queue candidate conservative"
+    );
+    assert!(
+        full_projection(&fixture.state, fixture.member, missing, &HashSet::new()).is_none(),
+        "the projection still decides exactly"
+    );
+}
+
+#[test]
+fn page_change_candidates_include_both_sides_of_the_audience() {
+    let fixture = fixture();
+    let context = AudienceContext::FullState(&fixture.state);
+    let changed = event(
+        EventKind::PageAccessChanged,
+        Author::User(fixture.owner),
+        json!({
+            "page": fixture.page,
+            "previous": {"kind": "people", "users": [fixture.stranger]},
+            "access": {"kind": "people", "users": [fixture.member]},
+        }),
+    );
+    let Audience::Accounts(accounts) = candidate_accounts(&changed, &context) else {
+        panic!("a People audience is bounded");
+    };
+    for account in [fixture.owner, fixture.stranger, fixture.member] {
+        assert!(accounts.contains(&account), "{account}");
+    }
+    let public_grant = event(
+        EventKind::GroupGrantRevoked,
+        Author::User(fixture.member),
+        json!({"group": fixture.group, "principal": {"kind": "everyone"}}),
+    );
+    assert_eq!(
+        candidate_accounts(&public_grant, &context),
+        Audience::Everyone
+    );
+    let public_deletion = event(
+        EventKind::GroupDeleted,
+        Author::User(fixture.member),
+        json!({"group": fixture.public_group, "members": [], "was_public": true}),
+    );
+    assert_eq!(
+        candidate_accounts(&public_deletion, &context),
+        Audience::Everyone
+    );
+    let personal_mcp = event(
+        EventKind::McpServerAdded,
+        Author::User(fixture.admin),
+        json!({"scope": "user", "user": fixture.admin}),
+    );
+    let Audience::Accounts(accounts) = candidate_accounts(&personal_mcp, &context) else {
+        panic!("a personal MCP server is bounded");
+    };
+    assert!(accounts.contains(&fixture.admin));
+    assert!(!accounts.contains(&fixture.member));
+}

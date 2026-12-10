@@ -97,11 +97,11 @@ use sessions::logout;
 use sign_in::{mcp_sign_in_bind, mcp_sign_in_callback};
 #[cfg(any(test, feature = "test-support"))]
 use sign_in::{sign_in_cookie, sign_in_cookie_cleared, sign_in_cookie_name};
+#[cfg(test)]
+pub(crate) use socket::project_event;
 use socket::socket;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use socket::{StreamError, Visibility, catch_up};
-#[cfg(test)]
-pub(crate) use socket::{event_for_account, project_event, visible_to};
 #[cfg(feature = "test-support")]
 use startup::{migrate_legacy_hosted_workspaces, prepare_start_with, start_prepared_with_clock};
 pub use startup::{
