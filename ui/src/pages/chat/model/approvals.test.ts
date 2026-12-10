@@ -174,7 +174,7 @@ describe("approvals", () => {
     ).not.toHaveProperty("review_reason");
   });
 
-  it("keeps the Subagent title a Group read adds to a waiting Card", () => {
+  it("leaves decided and expired audience projections to their own subset", () => {
     // A decision or an expiry projects its own smaller subset; the ask's
     // identity fields are absent, so neither becomes a full audience Card.
     const decided: RecordEvent = {
@@ -211,7 +211,9 @@ describe("approvals", () => {
     };
     expect(approvalAudience(decided)).toBeNull();
     expect(approvalAudience(expired)).toBeNull();
+  });
 
+  it("keeps the Subagent title a Group read adds to a waiting Card", () => {
     const shown: ApprovalAudienceView = {
       approval: "a3",
       conversation: "g1",

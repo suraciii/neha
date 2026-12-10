@@ -11,6 +11,7 @@ import type {
   SpaceDirectoryMember,
   SpaceInvitationComplete,
   SpaceInvitationInfo,
+  UrlResponse,
   DeploymentConfig as WireDeploymentConfig,
   PasskeyView as WirePasskeyView,
 } from "@/generated/host";
@@ -325,7 +326,7 @@ export const api = {
       body: JSON.stringify(body),
     }),
   acceptSpaceInvitation: (token: string, displayName?: string) =>
-    apiRequest<{ url: string }>("/api/host/space-invitations/accept", {
+    apiRequest<UrlResponse>("/api/host/space-invitations/accept", {
       method: "POST",
       body: JSON.stringify({ token, ...(displayName ? { display_name: displayName } : {}) }),
     }),

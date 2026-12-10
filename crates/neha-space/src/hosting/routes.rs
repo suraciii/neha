@@ -3090,6 +3090,25 @@ mod wire_tests {
     }
 
     #[test]
+    fn host_space_members_response_keeps_its_wire_shape() {
+        let value = round_trip(&HostSpaceMembersResponse {
+            members: vec![HostSpaceMemberView {
+                account_id: id(b"account"),
+                email: Some("ada@example.test".to_owned()),
+                username: None,
+                display_name: "Ada".to_owned(),
+                role: "owner".to_owned(),
+                joined_at: 81,
+                has_authenticator: true,
+            }],
+        });
+        assert_eq!(value["members"][0]["role"], json!("owner"));
+        assert_eq!(value["members"][0]["joined_at"], json!(81));
+        // `is_operator` is a stored fact, not part of this response.
+        assert!(value["members"][0].get("is_operator").is_none());
+    }
+
+    #[test]
     fn directory_views_keep_their_wire_shapes() {
         let member = round_trip(&SpaceDirectoryMember {
             local_user_id: id(b"user"),

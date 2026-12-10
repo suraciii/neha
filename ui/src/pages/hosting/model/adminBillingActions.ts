@@ -141,11 +141,9 @@ export function createAdminBillingActions(deps: AdminBillingDeps) {
     if (deps.busy()) return false;
     let saved = false;
     await deps.withBusy(async () => {
-      const answer = await call<{ config: HostDeploymentConfig }>(
-        "PATCH",
-        "/api/host/admin/billing/config",
-        { hosted_compute_rate_micro_usd_per_hour: microUsdPerHour },
-      );
+      const answer = await call<BillingConfigResponse>("PATCH", "/api/host/admin/billing/config", {
+        hosted_compute_rate_micro_usd_per_hour: microUsdPerHour,
+      });
       setDeploymentConfig(answer.config);
       setCreditsOverview((current) => (current ? { ...current, config: answer.config } : current));
       deps.setNotice(t("host.admin.compute.saved"));
@@ -164,11 +162,9 @@ export function createAdminBillingActions(deps: AdminBillingDeps) {
     }
     const paused = !(creditsOverview()?.config.hosted_compute_paused ?? false);
     await deps.withBusy(async () => {
-      const answer = await call<{ config: HostDeploymentConfig }>(
-        "PATCH",
-        "/api/host/admin/billing/config",
-        { hosted_compute_paused: paused },
-      );
+      const answer = await call<BillingConfigResponse>("PATCH", "/api/host/admin/billing/config", {
+        hosted_compute_paused: paused,
+      });
       setArmedComputePause(false);
       setDeploymentConfig(answer.config);
       setCreditsOverview((current) => (current ? { ...current, config: answer.config } : current));

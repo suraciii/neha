@@ -98,7 +98,7 @@ publish_models?: Array<string> | null, };
 /**
  * Request payload for updating global Deployment billing policy.
  */
-export type AdminBillingConfigPatch = { managed_models_paused?: boolean | null, default_initial_credit_micro_usd?: number | null, default_model_id?: string | null, };
+export type AdminBillingConfigPatch = { managed_models_paused?: boolean | null, hosted_compute_rate_micro_usd_per_hour?: number | null, hosted_compute_paused?: boolean | null, default_initial_credit_micro_usd?: number | null, default_model_id?: string | null, };
 
 /**
  * The catalog vendors a Deployment Provider can connect.
@@ -111,11 +111,19 @@ export type AdminCatalogResponse = { vendors: Array<AdminCatalogVendor>, };
 export type AdminCatalogVendor = { id: string, name: string, protocol: ProviderProtocol | null, base_url: string | null, model_count: number, priced_model_count: number, };
 
 /**
+ * Operator-facing Hosted Compute usage for one Computer.
+ *
+ * The Control Plane ledger snapshots no Computer name, so only the identifier
+ * travels with the aggregate.
+ */
+export type AdminComputerUsageRow = { space_id: string, computer_id: string, sessions: number, seconds: number, cost_micro_usd: number, };
+
+/**
  * Overview returned by `GET /api/host/admin/credits`.
  */
-export type AdminCreditsOverview = { config: HostDeploymentConfig, total_granted_micro_usd: number, total_spent_micro_usd: number, active_remaining_exposure_micro_usd: number, deleted_frozen_remaining_micro_usd: number, spaces: Array<AdminSpaceCreditRow>, };
+export type AdminCreditsOverview = { config: HostDeploymentConfig, compute_supported: boolean, total_granted_micro_usd: number, total_spent_micro_usd: number, total_compute_spent_micro_usd: number, total_compute_seconds: number, active_remaining_exposure_micro_usd: number, deleted_frozen_remaining_micro_usd: number, spaces: Array<AdminSpaceCreditRow>, };
 
-export type AdminDailyUsage = { day: string, cost_micro_usd: number, tokens: number, calls: number, };
+export type AdminDailyUsage = { day: string, cost_micro_usd: number, compute_cost_micro_usd: number, compute_seconds: number, tokens: number, calls: number, };
 
 /**
  * One Model declared when adding a custom Deployment Provider.
@@ -193,9 +201,9 @@ export type AdminSpaceCreditDetail = { space: AdminSpaceCreditRow, grants: Array
 /**
  * Operator-facing view of one Space's credit balance.
  */
-export type AdminSpaceCreditRow = { space_id: string, space_name: string, space_address: string, space_status: string, owner_email: string, granted_micro_usd: number, spent_micro_usd: number, remaining_micro_usd: number, suspended: boolean, updated_at: number, };
+export type AdminSpaceCreditRow = { space_id: string, space_name: string, space_address: string, space_status: string, owner_email: string, granted_micro_usd: number, spent_micro_usd: number, compute_spent_micro_usd: number, compute_seconds: number, remaining_micro_usd: number, suspended: boolean, updated_at: number, };
 
-export type AdminSpaceUsageRow = { space_id: string, space_name: string, space_address: string, calls: number, usage: Usage, cost_micro_usd: number, remaining_micro_usd: number, };
+export type AdminSpaceUsageRow = { space_id: string, space_name: string, space_address: string, calls: number, usage: Usage, cost_micro_usd: number, compute_cost_micro_usd: number, compute_seconds: number, remaining_micro_usd: number, };
 
 /**
  * One Space row in the Operator's Space list.
@@ -215,7 +223,7 @@ export type AdminUpdateModelRequest = { display_name?: string | null, pricing?: 
 /**
  * Operator-facing Deployment hosted Model usage summary.
  */
-export type AdminUsageSummary = { period: UsagePeriod, total_cost_micro_usd: number, cache_savings_micro_usd: number, active_remaining_exposure_micro_usd: number, usage: Usage, calls: number, daily: Array<AdminDailyUsage>, by_space: Array<AdminSpaceUsageRow>, by_model: Array<AdminModelUsageRow>, };
+export type AdminUsageSummary = { period: UsagePeriod, total_cost_micro_usd: number, model_cost_micro_usd: number, compute_cost_micro_usd: number, compute_seconds: number, compute_sessions: number, cache_savings_micro_usd: number, active_remaining_exposure_micro_usd: number, usage: Usage, calls: number, daily: Array<AdminDailyUsage>, by_space: Array<AdminSpaceUsageRow>, by_computer: Array<AdminComputerUsageRow>, by_model: Array<AdminModelUsageRow>, };
 
 /**
  * Resolved Deployment admission settings.
@@ -346,6 +354,14 @@ export type HostDeploymentConfig = {
  * Global emergency pause for all Deployment hosted Models.
  */
 managed_models_paused: boolean, 
+/**
+ * Hourly rate for worker-backed Hosted Computers in micro-USD (`0` = Free).
+ */
+hosted_compute_rate_micro_usd_per_hour: number, 
+/**
+ * Global emergency pause for new Hosted Compute sessions.
+ */
+hosted_compute_paused: boolean, 
 /**
  * Automatic one-time initial credit per Account's first Space, in micro-USD.
  */

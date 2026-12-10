@@ -999,6 +999,7 @@ export function createSettings(deps: SettingsDeps) {
       const summary = await commands.command<UsageSummaryResult>("usage_summary", {
         scope: "space",
         period: activePeriod,
+        kind: "all",
       });
       if (request !== spaceUsageRequest) return;
       patch({ spaceUsage: summary, spaceUsageStatus: "ready" });
