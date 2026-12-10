@@ -1257,16 +1257,22 @@ pub(super) async fn grant_runtime_role(connection: &mut PgConnection) -> Result<
 pub(super) async fn finalize_event_delete_guard(
     connection: &mut PgConnection,
 ) -> Result<(), SchemaError> {
-    let Some(role) = configured_runtime_role()? else {
-        return Ok(());
-    };
     let current_schema: String = sqlx::query_scalar("SELECT current_schema()")
         .fetch_one(&mut *connection)
         .await?;
     let current_schema = quote_pg_identifier(&current_schema);
+    // PUBLIC never keeps direct event mutation, even when this owner
+    // connection names no runtime role.
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "REVOKE UPDATE, DELETE ON {current_schema}.events FROM PUBLIC;"
+    )))
+    .execute(&mut *connection)
+    .await?;
+    let Some(role) = configured_runtime_role()? else {
+        return Ok(());
+    };
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         "REVOKE UPDATE, DELETE ON {current_schema}.events FROM {role};\n\
-         REVOKE UPDATE, DELETE ON {current_schema}.events FROM PUBLIC;\n\
          GRANT EXECUTE ON FUNCTION {current_schema}.neha_purge_space_events(UUID) TO {role};\n"
     )))
     .execute(&mut *connection)
@@ -1304,7 +1310,7 @@ pub(super) async fn ensure_event_delete_guard(
            draining BOOLEAN := false; \
            deleted BIGINT := 0; \
          BEGIN \
-           IF scoped IS NULL OR scoped <> target_space THEN \
+           IF scoped IS NULL OR scoped IS DISTINCT FROM target_space THEN \
              RAISE EXCEPTION \
                'neha_purge_space_events: the transaction Space scope does not match the target'; \
            END IF; \

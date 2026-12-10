@@ -314,6 +314,33 @@ async fn verify_contract_objects_present(
                 .to_owned(),
         ));
     }
+    // Contract must never tighten the event ACL without the guard that owns
+    // the only supported deletion path. Resolve it in the active schema so a
+    // same-named function elsewhere cannot satisfy this check.
+    let guard: Option<bool> = sqlx::query_scalar(
+        "SELECT p.prosecdef \
+         FROM pg_catalog.pg_proc p \
+         WHERE p.oid = pg_catalog.to_regprocedure( \
+             pg_catalog.quote_ident(current_schema()) \
+             || '.neha_purge_space_events(uuid)')",
+    )
+    .fetch_optional(&mut *connection)
+    .await?;
+    match guard {
+        None => {
+            return Err(PostgresError::Config(
+                "contract requires the owner-owned neha_purge_space_events guard; run migrate-schema --expand first"
+                    .to_owned(),
+            ));
+        }
+        Some(false) => {
+            return Err(PostgresError::Config(
+                "contract requires neha_purge_space_events to be SECURITY DEFINER; run migrate-schema --expand first"
+                    .to_owned(),
+            ));
+        }
+        Some(true) => {}
+    }
     Ok(())
 }
 
@@ -1384,6 +1411,60 @@ mod tests {
             "{incomplete_contract}"
         );
         sqlx::query("ROLLBACK TO SAVEPOINT missing_object_check")
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+
+        // 3) A contract without the event-delete guard is refused before any
+        //    schema change instead of failing on a raw missing function.
+        sqlx::query("SAVEPOINT missing_guard_check")
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+        sqlx::query("DROP FUNCTION neha_purge_space_events(UUID)")
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+        let guardless_contract = apply(&mut transaction, SchemaMigration::Contract)
+            .await
+            .unwrap_err();
+        assert!(
+            guardless_contract
+                .to_string()
+                .contains("neha_purge_space_events")
+                && guardless_contract
+                    .to_string()
+                    .contains("migrate-schema --expand"),
+            "{guardless_contract}"
+        );
+        sqlx::query("ROLLBACK TO SAVEPOINT missing_guard_check")
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+
+        // 4) A SECURITY INVOKER guard is not acceptable either.
+        sqlx::query("SAVEPOINT invoker_guard_check")
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+        sqlx::query(
+            "CREATE OR REPLACE FUNCTION neha_purge_space_events(target_space UUID) \
+             RETURNS BIGINT LANGUAGE sql AS 'SELECT 0'",
+        )
+        .execute(&mut *transaction)
+        .await
+        .unwrap();
+        let invoker_contract = apply(&mut transaction, SchemaMigration::Contract)
+            .await
+            .unwrap_err();
+        assert!(
+            invoker_contract.to_string().contains("SECURITY DEFINER")
+                && invoker_contract
+                    .to_string()
+                    .contains("migrate-schema --expand"),
+            "{invoker_contract}"
+        );
+        sqlx::query("ROLLBACK TO SAVEPOINT invoker_guard_check")
             .execute(&mut *transaction)
             .await
             .unwrap();

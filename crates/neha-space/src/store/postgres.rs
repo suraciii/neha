@@ -7634,7 +7634,7 @@ mod tests {
             eprintln!("skipping PostgreSQL guard ACL test: NEHA_TEST_DATABASE_URL is not set");
             return;
         };
-        let (pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();
+        let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
         let grantees: Vec<String> = sqlx::query_scalar(
             "SELECT DISTINCT CASE WHEN a.grantee = 0 \
                                    THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee) END \
@@ -7662,19 +7662,61 @@ mod tests {
         .await
         .unwrap();
         assert!(runtime_can);
+        // The Gateway and catalog-reader roles are DBA-created in production.
+        // Create them in their production shape with their production catalog
+        // grants, then prove neither can execute the guard. A missing role must
+        // fail this test instead of silently skipping the assertion. The test
+        // passwords match the other PostgreSQL fixtures so a reused database
+        // converges on the same shared roles.
+        let admin = crate::postgres::test_admin_pool(&url, &schema)
+            .await
+            .unwrap();
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "DO $neha$ BEGIN \
+               PERFORM pg_advisory_xact_lock(734_220_005); \
+               IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'neha_gateway') THEN \
+                 CREATE ROLE neha_gateway LOGIN PASSWORD 'neha_gateway' NOSUPERUSER NOBYPASSRLS; \
+               ELSE \
+                 ALTER ROLE neha_gateway LOGIN PASSWORD 'neha_gateway' NOSUPERUSER NOBYPASSRLS; \
+               END IF; \
+               IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'neha_migrate_reader') THEN \
+                 CREATE ROLE neha_migrate_reader LOGIN PASSWORD 'neha_migrate' NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE; \
+               ELSE \
+                 ALTER ROLE neha_migrate_reader LOGIN PASSWORD 'neha_migrate' NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE; \
+               END IF; \
+             END $neha$;\n\
+             GRANT USAGE ON SCHEMA {schema} TO neha_gateway, neha_migrate_reader;\n\
+             GRANT SELECT ON {schema}.cluster_nodes, {schema}.host_spaces, \
+                {schema}.space_leases TO neha_gateway;\n\
+             GRANT SELECT ON {schema}.space_cursors, {schema}.space_leases, \
+                {schema}.space_master_keys, {schema}.space_next_wakeups \
+                TO neha_migrate_reader;"
+        )))
+        .execute(&admin)
+        .await
+        .unwrap();
+        for (role, table) in [
+            ("neha_gateway", "space_leases"),
+            ("neha_migrate_reader", "space_cursors"),
+        ] {
+            let granted: bool = sqlx::query_scalar("SELECT has_table_privilege($1, $2, 'SELECT')")
+                .bind(role)
+                .bind(format!("{schema}.{table}"))
+                .fetch_one(&*pool)
+                .await
+                .unwrap();
+            assert!(
+                granted,
+                "{role} must hold its production catalog grant on {table}"
+            );
+        }
         for role in ["neha_gateway", "neha_migrate_reader"] {
-            let exists: bool =
-                sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_roles WHERE rolname = $1)")
-                    .bind(role)
-                    .fetch_one(&*pool)
-                    .await
-                    .unwrap();
-            if !exists {
-                continue;
-            }
             let can: bool = sqlx::query_scalar(
-                "SELECT has_function_privilege($1, \
-                    'neha_purge_space_events(uuid)', 'EXECUTE')",
+                "SELECT has_function_privilege($1, p.oid, 'EXECUTE') \
+                 FROM pg_proc p \
+                 WHERE p.oid = to_regprocedure( \
+                     quote_ident(current_schema()) \
+                     || '.neha_purge_space_events(uuid)')",
             )
             .bind(role)
             .fetch_one(&*pool)
@@ -7682,6 +7724,7 @@ mod tests {
             .unwrap();
             assert!(!can, "{role} must not execute the event-delete guard");
         }
+        admin.close().await;
     }
 
     #[tokio::test]
