@@ -4,10 +4,9 @@ use anyhow::{Context as _, Result};
 use clap::Subcommand;
 use neha::id::Id;
 use neha::memory::MemoryKind;
-use serde_json::Value;
+use neha_space::commands::responses::{MemoryEntry, MemoryListResult};
 
 use super::super::visible_text;
-use super::{id_of, text_of};
 
 #[derive(Subcommand)]
 pub(in crate::cli) enum MemoryCommand {
@@ -51,12 +50,9 @@ fn parse_kind(text: &str) -> Result<MemoryKind, String> {
 const EMPTY_MEMORY: &str = "No memory entries. Ask the Bot in a Chat to remember something.";
 
 /// Formats a memory list: one line per entry, then the room each kind has.
-pub(super) fn memory_rows(list: &Value) -> Result<Vec<String>> {
-    let entries = list["entries"]
-        .as_array()
-        .context("no memory entries in the answer")?;
-    let mut rows: Vec<String> = entries.iter().map(memory_row).collect::<Result<_>>()?;
-    if entries.is_empty() {
+pub(super) fn memory_rows(list: &MemoryListResult) -> Result<Vec<String>> {
+    let mut rows: Vec<String> = list.entries.iter().map(memory_row).collect();
+    if list.entries.is_empty() {
         rows.push(EMPTY_MEMORY.to_owned());
     }
     rows.extend(memory_usage_rows(list)?);
@@ -68,60 +64,51 @@ pub(super) fn memory_rows(list: &Value) -> Result<Vec<String>> {
 ///
 /// An entry the caller does not read prints its metadata and `(metadata only)`
 /// in place of the text the Space withheld.
-fn memory_row(entry: &Value) -> Result<String> {
-    let content = if entry["readable"].as_bool().unwrap_or(false) {
-        visible_text(text_of(entry, "text")?)
+/// Formats one memory entry as a single line.
+///
+/// An entry the caller does not read prints its metadata and `(metadata only)`
+/// in place of the text the Space withheld.
+fn memory_row(entry: &MemoryEntry) -> String {
+    let content = if entry.readable {
+        visible_text(entry.text.as_deref().unwrap_or_default())
     } else {
         "(metadata only)".to_owned()
     };
 
-    Ok(format!(
+    format!(
         "{}  {}  {}  author {}  source {} {}  {}  {}",
-        id_of(entry, "memory")?,
-        text_of(entry, "kind")?,
-        text_of(entry, "scope")?,
-        text_of(entry, "author")?,
-        text_of(entry, "source_kind")?,
-        text_of(entry, "source")?,
-        byte_size(size_of(entry, "size")?),
+        entry.memory,
+        entry.kind.as_str(),
+        entry.scope.as_str(),
+        entry.author,
+        entry.source_kind.as_str(),
+        entry.source,
+        byte_size(entry.size as u64),
         content,
-    ))
+    )
 }
 
-/// The room each memory kind has: its used size and its limit.
-fn memory_usage_rows(list: &Value) -> Result<Vec<String>> {
-    let used = list["used"]
-        .as_object()
-        .context("the answer has no memory usage")?;
-    let limits = list["limits"]
-        .as_object()
-        .context("the answer has no memory limits")?;
+/// Formats the room each kind of memory has.
+fn memory_usage_rows(list: &MemoryListResult) -> Result<Vec<String>> {
     let mut rows = Vec::new();
     for kind in MemoryKind::ALL {
         let name = kind.as_str();
-        let used = used
-            .get(name)
-            .and_then(Value::as_u64)
+        let used = list
+            .used
+            .get(&kind)
             .with_context(|| format!("the answer has no {name} memory usage"))?;
-        let limit = limits
-            .get(name)
-            .and_then(Value::as_u64)
+        let limit = list
+            .limits
+            .get(&kind)
             .with_context(|| format!("the answer has no {name} memory limit"))?;
         rows.push(format!(
             "{name}: {} used / {} limit",
-            byte_size(used),
-            byte_size(limit)
+            byte_size(*used as u64),
+            byte_size(*limit as u64)
         ));
     }
 
     Ok(rows)
-}
-
-/// Returns the number in one of a list's fields.
-fn size_of(value: &Value, field: &str) -> Result<u64> {
-    value[field]
-        .as_u64()
-        .with_context(|| format!("the answer has no numeric {field}"))
 }
 
 /// A byte count for a reader: `62 B`, `1.5 KiB`, `4.0 KiB`, `16 KiB`.
@@ -147,7 +134,8 @@ pub(super) fn byte_size(bytes: u64) -> String {
 mod tests {
     use clap::Parser as _;
     use neha::id::Id;
-    use serde_json::json;
+    use neha::memory::{MemoryKind, MemoryScope, MemorySourceKind};
+    use neha_space::commands::responses::{MemoryEntry, MemoryListResult};
 
     use super::super::super::{Cli, Top};
     use super::super::BotCommand;
@@ -290,41 +278,82 @@ mod tests {
         }
     }
 
+    /// One memory entry with every field a row reads.
+    #[allow(clippy::too_many_arguments)]
+    fn memory_entry_fixture(
+        memory: Id,
+        kind: MemoryKind,
+        scope: MemoryScope,
+        author: Id,
+        author_bot: bool,
+        source: Id,
+        source_kind: MemorySourceKind,
+        size: usize,
+        readable: bool,
+        text: Option<&str>,
+    ) -> MemoryEntry {
+        MemoryEntry {
+            memory,
+            kind,
+            scope,
+            scope_id: None,
+            author,
+            author_bot,
+            source,
+            source_kind,
+            size,
+            readable,
+            removable: false,
+            text: text.map(str::to_owned),
+        }
+    }
+
+    /// One memory list with the given entries and room.
+    fn list(entries: Vec<MemoryEntry>, used: [(MemoryKind, usize); 2]) -> MemoryListResult {
+        MemoryListResult {
+            entries,
+            used: used.into_iter().collect(),
+            limits: [(MemoryKind::Rule, 4096), (MemoryKind::Note, 16384)]
+                .into_iter()
+                .collect(),
+        }
+    }
+
     #[test]
     fn memory_rows_print_the_pinned_columns_and_metadata_only() {
         let memory = Id::new();
         let bot = Id::new();
         let user = Id::new();
         let source = Id::new();
-        let list = json!({
-            "entries": [
-                {
-                    "memory": memory,
-                    "kind": "rule",
-                    "scope": "owner",
-                    "author": user,
-                    "author_bot": false,
-                    "source": source,
-                    "source_kind": "message",
-                    "size": 30,
-                    "readable": true,
-                    "text": "Keep the deploy notes current.",
-                },
-                {
-                    "memory": Id::new(),
-                    "kind": "note",
-                    "scope": "user",
-                    "author": bot,
-                    "author_bot": true,
-                    "source": Id::new(),
-                    "source_kind": "run",
-                    "size": 1536,
-                    "readable": false,
-                },
+        let list = list(
+            vec![
+                memory_entry_fixture(
+                    memory,
+                    MemoryKind::Rule,
+                    MemoryScope::Owner,
+                    user,
+                    false,
+                    source,
+                    MemorySourceKind::Message,
+                    30,
+                    true,
+                    Some("Keep the deploy notes current."),
+                ),
+                memory_entry_fixture(
+                    Id::new(),
+                    MemoryKind::Note,
+                    MemoryScope::User,
+                    bot,
+                    true,
+                    Id::new(),
+                    MemorySourceKind::Run,
+                    1536,
+                    false,
+                    None,
+                ),
             ],
-            "used": {"rule": 30, "note": 1536},
-            "limits": {"rule": 4096, "note": 16384},
-        });
+            [(MemoryKind::Rule, 30), (MemoryKind::Note, 1536)],
+        );
 
         let rows = memory_rows(&list).unwrap();
         assert_eq!(rows.len(), 4, "{rows:?}");
@@ -343,22 +372,21 @@ mod tests {
 
     #[test]
     fn a_memory_text_never_breaks_its_line() {
-        let list = json!({
-            "entries": [{
-                "memory": Id::new(),
-                "kind": "rule",
-                "scope": "owner",
-                "author": Id::new(),
-                "author_bot": false,
-                "source": Id::new(),
-                "source_kind": "run",
-                "size": 48,
-                "readable": true,
-                "text": "first line\nsecond\tone\rbell\u{7}\u{85} — 注意 📌",
-            }],
-            "used": {"rule": 48, "note": 0},
-            "limits": {"rule": 4096, "note": 16384},
-        });
+        let list = list(
+            vec![memory_entry_fixture(
+                Id::new(),
+                MemoryKind::Rule,
+                MemoryScope::Owner,
+                Id::new(),
+                false,
+                Id::new(),
+                MemorySourceKind::Run,
+                48,
+                true,
+                Some("first line\nsecond\tone\rbell\u{7}\u{85} — 注意 📌"),
+            )],
+            [(MemoryKind::Rule, 48), (MemoryKind::Note, 0)],
+        );
 
         let rows = memory_rows(&list).unwrap();
         assert_eq!(rows.len(), 3, "{rows:?}");
@@ -379,11 +407,7 @@ mod tests {
 
     #[test]
     fn an_empty_memory_says_how_to_write_one() {
-        let list = json!({
-            "entries": [],
-            "used": {"rule": 0, "note": 0},
-            "limits": {"rule": 4096, "note": 16384},
-        });
+        let list = list(Vec::new(), [(MemoryKind::Rule, 0), (MemoryKind::Note, 0)]);
 
         assert_eq!(
             memory_rows(&list).unwrap(),

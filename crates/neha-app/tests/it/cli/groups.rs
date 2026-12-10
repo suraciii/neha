@@ -201,7 +201,7 @@ async fn group_commands_manage_members_and_a_send_follows_every_run() {
 
     // The reply id comes from the same Group record the CLI sends into.
     let loaded = neha_app::client::test_support::load_credential_from(&credential).unwrap();
-    let messages = neha_app::client::command(
+    let messages: Vec<neha_space::state::MessageView> = neha_app::client::command_typed(
         &loaded,
         neha::surface::CommandCall::ConversationRead {
             conversation: group.parse().unwrap(),
@@ -212,14 +212,13 @@ async fn group_commands_manage_members_and_a_send_follows_every_run() {
     .await
     .unwrap();
     let reply = messages
-        .as_array()
-        .unwrap()
         .iter()
-        .find(|message| message["author"]["kind"] == "bot" && message["text"] == "Scout reply.")
-        .unwrap()["id"]
-        .as_str()
+        .find(|message| {
+            matches!(message.author, neha::record::Author::Bot(_)) && message.text == "Scout reply."
+        })
         .unwrap()
-        .to_owned();
+        .id
+        .to_string();
     script.say("Reply to the Bot.");
     let replied = run(
         &home,
@@ -521,7 +520,7 @@ async fn deleting_a_bot_keeps_its_group_history_and_tombstone() {
 
     let loaded =
         neha_app::client::test_support::load_credential_from(&computer.credential).unwrap();
-    let group_view = neha_app::client::command(
+    let group_view: neha_space::state::GroupView = neha_app::client::command_typed(
         &loaded,
         neha::surface::CommandCall::GroupShow {
             group: group.parse().unwrap(),
@@ -530,15 +529,10 @@ async fn deleting_a_bot_keeps_its_group_history_and_tombstone() {
     .await
     .unwrap();
     assert!(
-        group_view["deleted_bots"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|tombstone| {
-                tombstone["bot"].as_str() == Some(computer.bot.as_str())
-                    && tombstone["name"].as_str() == Some("Scout")
-            }),
-        "the Group keeps the deleted Bot's tombstone: {group_view}"
+        group_view.deleted_bots.iter().any(|tombstone| {
+            tombstone.bot.to_string() == computer.bot && tombstone.name == "Scout"
+        }),
+        "the Group keeps the deleted Bot's tombstone: {group_view:?}"
     );
 
     drop(computer);

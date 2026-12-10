@@ -21,10 +21,14 @@ id: string,
 email: string | null, 
 /**
  * The Local username the User signs in with, folded to ASCII lowercase.
+ *
+ * A credential saved before the field existed reads as absent.
  */
 username: string | null, 
 /**
  * Whether the Account has verified control of its email address.
+ *
+ * A credential saved before the field existed reads as unverified.
  */
 email_verified: boolean, 
 /**
@@ -37,14 +41,20 @@ display_name: string,
 is_operator: boolean, 
 /**
  * How many new Spaces the account may own.
+ *
+ * A credential saved before the field existed reads as zero.
  */
 space_quota: number, 
 /**
  * Whether the Account may sign in.
+ *
+ * A credential saved before the field existed reads as active.
  */
 status: string, 
 /**
  * When the account was made.
+ *
+ * A credential saved before the field existed reads as the epoch.
  */
 created_at: number, };
 
@@ -117,6 +127,44 @@ export type AdminCatalogVendor = { id: string, name: string, protocol: ProviderP
  * travels with the aggregate.
  */
 export type AdminComputerUsageRow = { space_id: string, computer_id: string, sessions: number, seconds: number, cost_micro_usd: number, };
+
+/**
+ * The answer of one credit grant, revoke, or suspension change.
+ */
+export type AdminCreditAdjustmentResponse = { 
+/**
+ * The Space's balance after the change.
+ */
+credit: AdminCreditBalanceView, };
+
+/**
+ * One Space's credit balance as a credit adjustment answers it.
+ */
+export type AdminCreditBalanceView = { 
+/**
+ * The Space.
+ */
+space_id: string, 
+/**
+ * Deployment credit granted so far, in micro-USD.
+ */
+granted_micro_usd: number, 
+/**
+ * Deployment credit spent so far, in micro-USD.
+ */
+spent_micro_usd: number, 
+/**
+ * Consumed Deployment spend attributable to Hosted Compute, in micro-USD.
+ */
+compute_spent_micro_usd: number, 
+/**
+ * Whether the Space is suspended from Deployment Models.
+ */
+suspended: boolean, 
+/**
+ * When the balance last changed, in microseconds since the Unix epoch.
+ */
+updated_at: number, };
 
 /**
  * Overview returned by `GET /api/host/admin/credits`.
@@ -323,10 +371,14 @@ id: string,
 email: string | null, 
 /**
  * The Local username the User signs in with, folded to ASCII lowercase.
+ *
+ * A credential saved before the field existed reads as absent.
  */
 username: string | null, 
 /**
  * Whether the Account has verified control of its email address.
+ *
+ * A credential saved before the field existed reads as unverified.
  */
 email_verified: boolean, 
 /**
@@ -339,14 +391,20 @@ display_name: string,
 is_operator: boolean, 
 /**
  * How many new Spaces the account may own.
+ *
+ * A credential saved before the field existed reads as zero.
  */
 space_quota: number, 
 /**
  * Whether the Account may sign in.
+ *
+ * A credential saved before the field existed reads as active.
  */
 status: string, 
 /**
  * When the account was made.
+ *
+ * A credential saved before the field existed reads as the epoch.
  */
 created_at: number, };
 
@@ -445,10 +503,14 @@ id: string,
 email: string | null, 
 /**
  * The Local username the User signs in with, folded to ASCII lowercase.
+ *
+ * A credential saved before the field existed reads as absent.
  */
 username: string | null, 
 /**
  * Whether the Account has verified control of its email address.
+ *
+ * A credential saved before the field existed reads as unverified.
  */
 email_verified: boolean, 
 /**
@@ -461,14 +523,20 @@ display_name: string,
 is_operator: boolean, 
 /**
  * How many new Spaces the account may own.
+ *
+ * A credential saved before the field existed reads as zero.
  */
 space_quota: number, 
 /**
  * Whether the Account may sign in.
+ *
+ * A credential saved before the field existed reads as active.
  */
 status: string, 
 /**
  * When the account was made.
+ *
+ * A credential saved before the field existed reads as the epoch.
  */
 created_at: number, };
 

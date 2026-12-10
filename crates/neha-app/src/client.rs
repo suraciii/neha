@@ -11,10 +11,14 @@ use futures_util::{SinkExt as _, StreamExt as _};
 use neha::diagnostics::scrub_error;
 use neha::file::MAX_FILE_BYTES;
 use neha::id::Id;
+use neha::record::RunStatus;
+use neha::surface::MessageSendResult;
 use neha::surface::{
     ClientFrame, CommandCall, FileSummary, MODEL_PRICING_CAPABILITY, PROTOCOL_VERSION,
     STANDING_WORK_CAPABILITY, ServerFrame,
 };
+use neha_space::commands::responses::RunShowResult;
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::net::TcpStream;
@@ -184,9 +188,10 @@ impl Credential {
                 id: space
                     .local_user_id
                     .as_deref()
-                    .unwrap_or(host.account.id.as_str())
-                    .parse()
-                    .context("the saved Account identifier is invalid")?,
+                    .map(str::parse)
+                    .transpose()
+                    .context("the saved Account identifier is invalid")?
+                    .unwrap_or(host.account.id),
                 display_name: host.account.display_name.clone(),
                 is_admin: matches!(role, neha::role::Role::Owner | neha::role::Role::Admin),
                 role: Some(role),
@@ -461,8 +466,111 @@ fn local_pairing_client() -> Result<reqwest::Client> {
         .context("cannot build the pairing HTTP client")
 }
 
+/// The build facts a diagnostics report carries.
+#[derive(Debug, Deserialize, Serialize)]
+pub struct DiagnosticsBuild {
+    /// The Space's package version.
+    pub version: String,
+    /// The schema version the store was built at.
+    pub schema_version: u32,
+    /// The wire protocol version.
+    pub protocol_version: u16,
+    /// The operating system.
+    pub os: String,
+    /// The CPU architecture.
+    pub arch: String,
+    /// Fields this CLI does not display, kept so `--json` still reports them.
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
+}
+
+/// The runtime facts a diagnostics report carries.
+#[derive(Debug, Deserialize, Serialize)]
+pub struct DiagnosticsRuntime {
+    /// Whole seconds since the Space started.
+    pub uptime_seconds: u64,
+    /// `public` or `loopback`.
+    pub address: String,
+    /// `local` or `s3`.
+    pub storage: String,
+    /// Whether a Worker runtime is running.
+    pub workers: bool,
+    /// How often the catalog refreshes.
+    pub catalog_refresh_hours: u64,
+    /// Fields this CLI does not display, kept so `--json` still reports them.
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
+}
+
+/// The projection counts a diagnostics report carries.
+#[derive(Debug, Deserialize, Serialize)]
+pub struct DiagnosticsCounts {
+    /// Accounts the Space holds.
+    pub accounts: usize,
+    /// Bots the Space holds.
+    pub bots: usize,
+    /// Chats the Space holds.
+    pub chats: usize,
+    /// Online and offline Computer counts.
+    pub computers: std::collections::BTreeMap<String, usize>,
+    /// Queued, running, and waiting Run counts.
+    pub runs: std::collections::BTreeMap<String, usize>,
+    /// Approvals still waiting.
+    pub approvals_pending: usize,
+    /// Fields this CLI does not display, kept so `--json` still reports them.
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
+}
+
+/// One recent Run in a diagnostics report.
+#[derive(Debug, Deserialize, Serialize)]
+pub struct DiagnosticsRun {
+    /// The Run.
+    pub run: Id,
+    /// Its Bot.
+    pub bot: Id,
+    /// Its status.
+    pub status: RunStatus,
+    /// The cursor that queued it.
+    pub queued_seq: neha::seq::Seq,
+}
+
+/// The configuration facts a diagnostics report carries.
+#[derive(Debug, Deserialize, Serialize)]
+pub struct DiagnosticsConfiguration {
+    /// The log level, or `custom`.
+    pub log: String,
+    /// `json`, `text`, or `custom`.
+    pub log_format: String,
+    /// Whether metrics are enabled.
+    pub metrics_enabled: bool,
+    /// Fields this CLI does not display, kept so `--json` still reports them.
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
+}
+
+/// The Admin's local diagnostics report.
+#[derive(Debug, Deserialize, Serialize)]
+pub struct DiagnosticsReport {
+    /// The sentence explaining where the report comes from.
+    pub notice: String,
+    /// The build facts.
+    pub build: DiagnosticsBuild,
+    /// The runtime facts.
+    pub runtime: DiagnosticsRuntime,
+    /// The projection counts.
+    pub counts: DiagnosticsCounts,
+    /// The recent Runs, newest first.
+    pub recent_runs: Vec<DiagnosticsRun>,
+    /// The configuration facts.
+    pub configuration: DiagnosticsConfiguration,
+    /// Fields this CLI does not display, kept so `--json` still reports them.
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
+}
+
 /// Fetches the Admin's local diagnostics report.
-pub async fn diagnostics(credential: &Credential) -> Result<Value> {
+pub async fn diagnostics(credential: &Credential) -> Result<DiagnosticsReport> {
     let response = reqwest::Client::new()
         .get(format!("{}/api/diagnostics", credential.url))
         .bearer_auth(&credential.token)
@@ -904,8 +1012,8 @@ fn percent_decode(value: &str) -> Option<String> {
 pub async fn wait_for_run(
     credential: &Credential,
     run: Id,
-    on_view: impl FnMut(&Value),
-) -> Result<Value> {
+    on_view: impl FnMut(&RunShowResult),
+) -> Result<RunShowResult> {
     wait_for_run_within(credential, run, RUN_TIMEOUT, on_view).await
 }
 
@@ -920,9 +1028,9 @@ pub async fn wait_for_run(
 pub async fn wait_for_run_until(
     credential: &Credential,
     run: Id,
-    on_view: impl FnMut(&Value),
-    on_waiting: impl FnMut(&Value) -> bool,
-) -> Result<Value> {
+    on_view: impl FnMut(&RunShowResult),
+    on_waiting: impl FnMut(&RunShowResult) -> bool,
+) -> Result<RunShowResult> {
     wait_for_run_by(credential, run, RUN_TIMEOUT, on_view, on_waiting).await
 }
 
@@ -934,8 +1042,8 @@ async fn wait_for_run_within(
     credential: &Credential,
     run: Id,
     timeout: Duration,
-    on_view: impl FnMut(&Value),
-) -> Result<Value> {
+    on_view: impl FnMut(&RunShowResult),
+) -> Result<RunShowResult> {
     wait_for_run_by(credential, run, timeout, on_view, |_| true).await
 }
 
@@ -949,9 +1057,9 @@ async fn wait_for_run_by(
     credential: &Credential,
     run: Id,
     timeout: Duration,
-    mut on_view: impl FnMut(&Value),
-    mut on_waiting: impl FnMut(&Value) -> bool,
-) -> Result<Value> {
+    mut on_view: impl FnMut(&RunShowResult),
+    mut on_waiting: impl FnMut(&RunShowResult) -> bool,
+) -> Result<RunShowResult> {
     let mut deadline = tokio::time::Instant::now() + timeout;
     let mut socket = tokio::time::timeout(left(deadline, timeout)?, connect(credential))
         .await
@@ -959,18 +1067,18 @@ async fn wait_for_run_by(
     loop {
         let view = tokio::time::timeout(
             left(deadline, timeout)?,
-            command_on(&mut socket, CommandCall::RunShow { run }),
+            command_on_typed::<RunShowResult>(&mut socket, CommandCall::RunShow { run }),
         )
         .await
         .map_err(|_| run_timeout(timeout))??;
         on_view(&view);
         if matches!(
-            view["status"].as_str(),
-            Some("succeeded" | "failed" | "cancelled")
+            view.status,
+            RunStatus::Succeeded | RunStatus::Failed | RunStatus::Cancelled
         ) {
             return Ok(view);
         }
-        if view["status"].as_str() == Some("waiting") {
+        if view.status == RunStatus::Waiting {
             // A waiting run has not ended; the caller answers the wait it
             // takes, and asks again. It is reported like a terminal view so
             // the wait does not turn a decision into a timeout.
@@ -1044,10 +1152,134 @@ async fn command_on(socket: &mut Socket, command: CommandCall) -> Result<Value> 
     }
 }
 
-/// Runs one command and returns its result.
-pub async fn command(credential: &Credential, command: CommandCall) -> Result<Value> {
+/// Runs one command and returns its declared result type.
+///
+/// The command's name is looked up in the Space's generated
+/// `CommandResultMap`, and `T` must be the type that map declares. A call that
+/// reads one command's answer as another command's type is refused before the
+/// answer is decoded, so the CLI cannot drift from the wire surface.
+pub async fn command_typed<T: DeserializeOwned>(
+    credential: &Credential,
+    command: CommandCall,
+) -> Result<T> {
     let mut socket = connect(credential).await?;
-    command_on(&mut socket, command).await
+    command_on_typed(&mut socket, command).await
+}
+
+/// Runs one command on an open connection and returns its declared result type.
+async fn command_on_typed<T: DeserializeOwned>(
+    socket: &mut Socket,
+    command: CommandCall,
+) -> Result<T> {
+    check_declared_result::<T>(&command)?;
+    let result = command_on(socket, command).await?;
+    serde_json::from_value(result)
+        .context("the Space's answer does not fit the command's declared result type")
+}
+
+/// Fails when `T` is not the result type the command's map entry declares.
+fn check_declared_result<T: DeserializeOwned>(command: &CommandCall) -> Result<()> {
+    let sent = serde_json::to_value(command).context("cannot read the command's name")?;
+    let name = sent
+        .get("name")
+        .and_then(Value::as_str)
+        .context("the command has no name")?;
+    let declared = neha_space::commands::responses::CommandResultMap::result_type(name)
+        .with_context(|| format!("the command {name} has no declared result type"))?;
+    let requested = std::any::type_name::<T>();
+    if declared != requested {
+        bail!("the {name} answer is {declared}, not {requested}");
+    }
+    Ok(())
+}
+
+/// The answer a `message_send` gives: the current receipt, or a result
+/// recorded before the receipt existed.
+///
+/// A recorded answer is replayed to the caller that recorded it, so a send
+/// accepted before the v11 receipt still returns what that send recorded. The
+/// declared result type stays [`MessageSendResult`]; the two legacy shapes are
+/// recognized here, in the client seam, so the CLI reads every answer through
+/// one typed enum.
+#[derive(Debug)]
+pub enum SendAnswer {
+    /// The v11 receipt.
+    Receipt(MessageSendResult),
+    /// A result recorded before the receipt: terminal when replayed.
+    Legacy {
+        /// The Run, for a Chat send.
+        run: Option<Id>,
+        /// The recorded status.
+        status: String,
+    },
+}
+
+/// Runs one `message_send` and reads its receipt or its legacy recorded answer.
+pub async fn command_message_send(
+    credential: &Credential,
+    command: CommandCall,
+) -> Result<SendAnswer> {
+    let mut socket = connect(credential).await?;
+    check_declared_result::<MessageSendResult>(&command)?;
+    let result = command_on(&mut socket, command).await?;
+    decode_message_send(result)
+}
+
+/// Recognizes the v11 receipt, or the two historical result shapes.
+fn decode_message_send(result: Value) -> Result<SendAnswer> {
+    if result.get("targets").is_some() {
+        let receipt = serde_json::from_value(result)
+            .context("the Space returned a malformed Message result")?;
+        return Ok(SendAnswer::Receipt(receipt));
+    }
+    // The two shapes recorded before the receipt. Anything else is malformed,
+    // not an old success.
+    if result.get("run").is_some() {
+        let run = result["run"]
+            .as_str()
+            .and_then(|run| run.parse().ok())
+            .context("the legacy result names no valid Run")?;
+        let status = result["status"]
+            .as_str()
+            .filter(|status| {
+                matches!(
+                    *status,
+                    "queued" | "answered" | "expired" | "succeeded" | "failed" | "cancelled"
+                )
+            })
+            .context("the legacy result names no valid status")?;
+        return Ok(SendAnswer::Legacy {
+            run: Some(run),
+            status: status.to_owned(),
+        });
+    }
+    if result.get("runs").is_some() {
+        let runs = result["runs"]
+            .as_array()
+            .context("the legacy Group result has no Runs")?;
+        for run in runs {
+            run.get("bot")
+                .and_then(Value::as_str)
+                .and_then(|bot| bot.parse::<Id>().ok())
+                .context("a legacy Group Run names no valid Bot")?;
+            run.get("run")
+                .and_then(Value::as_str)
+                .and_then(|run| run.parse::<Id>().ok())
+                .context("a legacy Group Run names no valid Run")?;
+            run.get("position")
+                .and_then(Value::as_u64)
+                .context("a legacy Group Run names no position")?;
+        }
+        let status = result["status"]
+            .as_str()
+            .filter(|status| matches!(*status, "sent" | "queued"))
+            .context("the legacy Group result names no valid status")?;
+        return Ok(SendAnswer::Legacy {
+            run: None,
+            status: status.to_owned(),
+        });
+    }
+    bail!("the Space returned no Message result")
 }
 
 /// Maps the Space's HTTP origin to the command socket's scheme.
@@ -1189,8 +1421,8 @@ pub mod test_support {
         credential: &Credential,
         run: Id,
         timeout: Duration,
-        on_view: impl FnMut(&Value),
-    ) -> anyhow::Result<Value> {
+        on_view: impl FnMut(&neha_space::commands::responses::RunShowResult),
+    ) -> anyhow::Result<neha_space::commands::responses::RunShowResult> {
         super::wait_for_run_within(credential, run, timeout, on_view).await
     }
 

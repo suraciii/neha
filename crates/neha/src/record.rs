@@ -1665,6 +1665,17 @@ pub enum ComputerSharing {
     Exclusive,
 }
 
+impl ComputerSharing {
+    /// Returns the wire name.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Shared => "shared",
+            Self::Exclusive => "exclusive",
+        }
+    }
+}
+
 /// The data of `neha.computer.created`.
 #[derive(serde::Serialize, Clone, Debug, PartialEq, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
@@ -2417,6 +2428,17 @@ pub enum RuleEffect {
     Ask,
     /// Allow matching actions without asking.
     Allow,
+}
+
+impl RuleEffect {
+    /// Returns the wire name.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Ask => "ask",
+            Self::Allow => "allow",
+        }
+    }
 }
 
 /// The data of `neha.rule.added`.

@@ -585,19 +585,39 @@ pub struct HostAccount {
     /// The address the User signs in with.
     pub email: Option<String>,
     /// The Local username the User signs in with, folded to ASCII lowercase.
+    ///
+    /// A credential saved before the field existed reads as absent.
+    #[serde(default)]
     pub username: Option<String>,
     /// Whether the Account has verified control of its email address.
+    ///
+    /// A credential saved before the field existed reads as unverified.
+    #[serde(default)]
     pub email_verified: bool,
     /// The name the Account shows.
     pub display_name: String,
     /// Whether the account runs the deployment.
     pub is_operator: bool,
     /// How many new Spaces the account may own.
+    ///
+    /// A credential saved before the field existed reads as zero.
+    #[serde(default)]
     pub space_quota: u32,
     /// Whether the Account may sign in.
+    ///
+    /// A credential saved before the field existed reads as active.
+    #[serde(default = "active_status")]
     pub status: String,
     /// When the account was made.
+    ///
+    /// A credential saved before the field existed reads as the epoch.
+    #[serde(default)]
     pub created_at: i64,
+}
+
+/// The status of an Account the Control Plane admits.
+fn active_status() -> String {
+    "active".to_owned()
 }
 
 /// One Account invitation, without its bearer token.

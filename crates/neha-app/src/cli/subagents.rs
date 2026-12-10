@@ -6,9 +6,12 @@ use anyhow::{Context as _, Result, anyhow, bail};
 use clap::{ArgGroup, Subcommand};
 use neha::id::Id;
 use neha::surface::CommandCall;
-use serde_json::Value;
+use neha_space::commands::responses::{
+    BotListEntry, SubagentListResult, SubagentShowResult, SubagentStopResult,
+};
+use neha_space::state::{ChatListEntry, GroupView};
 
-use super::{id_of, text_of, visible_text};
+use super::visible_text;
 use crate::client::{self, Credential};
 
 #[derive(Subcommand)]
@@ -61,39 +64,46 @@ pub(super) async fn subagents(command: SubagentCommand) -> Result<()> {
             // A Subagent is scoped by its Conversation, so a Bot or the
             // Primary Bot default must resolve to one first.
             if let Some(chat) = conversation(&credential, chat, bot, group).await? {
-                let result =
-                    client::command(&credential, CommandCall::SubagentList { chat }).await?;
+                let result: SubagentListResult =
+                    client::command_typed(&credential, CommandCall::SubagentList { chat }).await?;
                 if json {
-                    println!("{}", serde_json::to_string_pretty(&result)?);
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&serde_json::to_value(&result)?)?
+                    );
                 } else {
                     write_list(&mut std::io::stdout().lock(), &result)?;
                 }
             } else if json {
                 // A Bot the caller has no Chat with has no Subagents; the
                 // empty answer keeps a script on one shape.
-                let empty = serde_json::json!({"subagents": []});
+                let empty = SubagentListResult {
+                    subagents: Vec::new(),
+                };
                 println!("{}", serde_json::to_string_pretty(&empty)?);
             } else {
                 println!("No Subagents.");
             }
         }
         SubagentCommand::Show { subagent, json } => {
-            let result =
-                client::command(&credential, CommandCall::SubagentShow { subagent }).await?;
+            let result: SubagentShowResult =
+                client::command_typed(&credential, CommandCall::SubagentShow { subagent }).await?;
             if json {
-                println!("{}", serde_json::to_string_pretty(&result)?);
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::to_value(&result)?)?
+                );
             } else {
                 write_show(&mut std::io::stdout().lock(), &result)?;
             }
         }
         SubagentCommand::Stop { subagent } => {
-            let result =
-                client::command(&credential, CommandCall::SubagentStop { subagent }).await?;
-            let status = text_of(&result, "status")?;
-            if status == "cancelled" {
+            let result: SubagentStopResult =
+                client::command_typed(&credential, CommandCall::SubagentStop { subagent }).await?;
+            if result.status == neha::record::RunStatus::Cancelled {
                 println!("Stopped Subagent {subagent}.");
             } else {
-                println!("Subagent {subagent} is {status}.");
+                println!("Subagent {subagent} is {}.", result.status.as_str());
             }
         }
     }
@@ -121,7 +131,8 @@ async fn conversation(
     let bot = match bot {
         Some(named) => Some(resolve_bot(credential, &named).await?),
         None => {
-            let bots = client::command(credential, CommandCall::BotList).await?;
+            let bots: Vec<BotListEntry> =
+                client::command_typed(credential, CommandCall::BotList).await?;
             primary_bot(&bots)?
         }
     };
@@ -139,34 +150,27 @@ async fn resolve_bot(credential: &Credential, named: &str) -> Result<Id> {
 }
 
 /// Reads the caller's Primary Bot, when the caller has one.
-fn primary_bot(bots: &Value) -> Result<Option<Id>> {
-    let primary = bots
-        .as_array()
-        .context("no Bots in the answer")?
-        .iter()
-        .find(|bot| bot["primary"].as_bool() == Some(true));
-    primary.map(|bot| id_of(bot, "id")).transpose()
+fn primary_bot(bots: &[BotListEntry]) -> Result<Option<Id>> {
+    let primary = bots.iter().find(|bot| bot.primary == Some(true));
+    Ok(primary.map(|bot| bot.bot.id))
 }
 
 /// Reads the caller's Chat with one Bot without opening one.
 async fn chat_with_bot(credential: &Credential, bot: Id) -> Result<Option<Id>> {
-    let chats = client::command(credential, CommandCall::ChatList).await?;
-    let wanted = bot.to_string();
-    chats
-        .as_array()
-        .context("no Chats in the answer")?
+    let chats: Vec<ChatListEntry> =
+        client::command_typed(credential, CommandCall::ChatList).await?;
+    Ok(chats
         .iter()
-        .find(|chat| chat["bot"].as_str() == Some(wanted.as_str()))
-        .map(|chat| id_of(chat, "id"))
-        .transpose()
+        .find(|chat| chat.bot == bot)
+        .map(|chat| chat.id))
 }
 
 /// Reads the caller's only Chat, the fallback without a Primary Bot.
 async fn only_chat(credential: &Credential) -> Result<Id> {
-    let chats = client::command(credential, CommandCall::ChatList).await?;
-    let chats = chats.as_array().context("no Chats in the answer")?;
+    let chats: Vec<ChatListEntry> =
+        client::command_typed(credential, CommandCall::ChatList).await?;
     match chats.as_slice() {
-        [chat] => id_of(chat, "id"),
+        [chat] => Ok(chat.id),
         [] => bail!("this Space has no Chat; create a Bot first"),
         _ => bail!("pass --chat, --bot, or --group; this Space has several Chats"),
     }
@@ -174,19 +178,15 @@ async fn only_chat(credential: &Credential) -> Result<Id> {
 
 /// Resolves one Group name or identifier from the Groups the caller can read.
 async fn resolve_group(credential: &Credential, name: &str) -> Result<Id> {
-    let groups = client::command(credential, CommandCall::GroupList).await?;
-    let entries = groups.as_array().context("no Groups in the answer")?;
+    let groups: Vec<GroupView> = client::command_typed(credential, CommandCall::GroupList).await?;
     // An identifier wins only when it names a listed Group; otherwise the
     // value is read as an exact name, as the Group picker does.
-    let identified = name.parse::<Id>().ok().and_then(|id| {
-        entries
-            .iter()
-            .find(|group| group["id"].as_str() == Some(id.to_string().as_str()))
-    });
+    let identified = name
+        .parse::<Id>()
+        .ok()
+        .and_then(|id| groups.iter().find(|group| group.id == id));
     let entry = identified.or_else(|| {
-        let mut named = entries
-            .iter()
-            .filter(|group| group["name"].as_str() == Some(name));
+        let mut named = groups.iter().filter(|group| group.name == name);
         let first = named.next();
         if named.next().is_some() {
             return None;
@@ -194,32 +194,27 @@ async fn resolve_group(credential: &Credential, name: &str) -> Result<Id> {
         first
     });
     entry
-        .map(|group| id_of(group, "id"))
-        .transpose()?
+        .map(|group| group.id)
         .ok_or_else(|| anyhow!("no Group is named {name}, or the name is ambiguous"))
 }
 
 /// Prints one Subagent per line, as `subagent list` reports them.
-fn write_list(out: &mut impl Write, result: &Value) -> Result<()> {
-    let subagents = result["subagents"]
-        .as_array()
-        .context("no Subagents in the answer")?;
-    if subagents.is_empty() {
+fn write_list(out: &mut impl Write, result: &SubagentListResult) -> Result<()> {
+    if result.subagents.is_empty() {
         writeln!(out, "No Subagents.")?;
         return Ok(());
     }
-    for subagent in subagents {
-        let runs = subagent["runs"].as_u64().unwrap_or_default();
+    for subagent in &result.subagents {
         writeln!(
             out,
             "{}  {}  {} run{}  {}",
-            id_of(subagent, "subagent")?,
-            text_of(subagent, "status")?,
-            runs,
-            if runs == 1 { "" } else { "s" },
+            subagent.subagent,
+            subagent.status.as_str(),
+            subagent.runs,
+            if subagent.runs == 1 { "" } else { "s" },
             // A title is the parent Bot's own text: escaping its breaks and
             // controls keeps one Subagent on one line.
-            visible_text(subagent["title"].as_str().unwrap_or_default()),
+            visible_text(&subagent.title),
         )?;
     }
 
@@ -227,40 +222,28 @@ fn write_list(out: &mut impl Write, result: &Value) -> Result<()> {
 }
 
 /// Prints one Subagent the way `subagent show` reports it.
-fn write_show(out: &mut impl Write, result: &Value) -> Result<()> {
+fn write_show(out: &mut impl Write, result: &SubagentShowResult) -> Result<()> {
     writeln!(
         out,
         "Subagent {}: {}",
-        id_of(result, "subagent")?,
-        text_of(result, "status")?
+        result.subagent,
+        result.status.as_str()
     )?;
-    writeln!(
-        out,
-        "  title {}",
-        visible_text(result["title"].as_str().unwrap_or_default())
-    )?;
-    writeln!(out, "  acting {}", id_of(result, "acting")?)?;
-    writeln!(out, "  chat {}", id_of(result, "chat")?)?;
-    writeln!(out, "  run {}", id_of(result, "run")?)?;
-    if let Some(started_at) = result["started_at"].as_str() {
+    writeln!(out, "  title {}", visible_text(&result.title))?;
+    writeln!(out, "  acting {}", result.acting)?;
+    writeln!(out, "  chat {}", result.chat)?;
+    writeln!(out, "  run {}", result.run)?;
+    if let Some(started_at) = result.started_at {
         writeln!(out, "  started_at {started_at}")?;
     }
-    writeln!(
-        out,
-        "  plan {} entries",
-        result["plan"].as_u64().unwrap_or_default()
-    )?;
-    writeln!(
-        out,
-        "  steps {}",
-        result["steps"].as_u64().unwrap_or_default()
-    )?;
+    writeln!(out, "  plan {} entries", result.plan)?;
+    writeln!(out, "  steps {}", result.steps)?;
     // The Space sends the failure and the output only to the Acting User, so
     // a summary reader prints neither.
-    if let Some(error) = result["error"].as_str() {
+    if let Some(error) = &result.error {
         writeln!(out, "  error {}", visible_text(error))?;
     }
-    if let Some(output) = result["output"].as_str() {
+    if let Some(output) = &result.output {
         writeln!(out, "  output {}", visible_text(output))?;
     }
 
@@ -271,7 +254,10 @@ fn write_show(out: &mut impl Write, result: &Value) -> Result<()> {
 mod tests {
     use clap::Parser as _;
     use neha::id::Id;
-    use serde_json::json;
+    use neha::record::RunStatus;
+    use neha_space::commands::responses::{
+        SubagentListItem, SubagentListResult, SubagentShowResult,
+    };
 
     use super::super::{Cli, Top};
     use super::{SubagentCommand, write_list, write_show};
@@ -360,9 +346,15 @@ mod tests {
     #[test]
     fn subagent_list_prints_one_escaped_row_per_subagent() {
         let subagent = Id::new();
-        let result = json!({"subagents": [
-            {"subagent": subagent, "title": "Read\nthe receipts", "status": "running", "runs": 2},
-        ]});
+        let result = SubagentListResult {
+            subagents: vec![SubagentListItem {
+                subagent,
+                title: "Read\nthe receipts".to_owned(),
+                status: RunStatus::Running,
+                runs: 2,
+                can_stop: None,
+            }],
+        };
         let mut shown = Vec::new();
         write_list(&mut shown, &result).unwrap();
         let shown = String::from_utf8(shown).unwrap();
@@ -372,7 +364,9 @@ mod tests {
         );
         assert_eq!(shown.lines().count(), 1, "{shown}");
 
-        let empty = json!({"subagents": []});
+        let empty = SubagentListResult {
+            subagents: Vec::new(),
+        };
         let mut shown = Vec::new();
         write_list(&mut shown, &empty).unwrap();
         assert_eq!(String::from_utf8(shown).unwrap(), "No Subagents.\n");
@@ -384,19 +378,20 @@ mod tests {
         let acting = Id::new();
         let chat = Id::new();
         let run = Id::new();
-        let result = json!({
-            "subagent": subagent,
-            "title": "Research\nthe options",
-            "status": "failed",
-            "acting": acting,
-            "chat": chat,
-            "run": run,
-            "started_at": "2026-12-06T01:02:03Z",
-            "plan": 2,
-            "steps": 3,
-            "error": "the Provider refused\nthe request",
-            "output": null,
-        });
+        let result = SubagentShowResult {
+            subagent,
+            title: "Research\nthe options".to_owned(),
+            status: RunStatus::Failed,
+            acting,
+            chat,
+            run,
+            started_at: Some("2026-12-06T01:02:03Z".parse().expect("a time")),
+            error: Some("the Provider refused\nthe request".to_owned()),
+            steps: 3,
+            plan: 2,
+            can_stop: false,
+            output: None,
+        };
         let mut shown = Vec::new();
         write_show(&mut shown, &result).unwrap();
         let shown = String::from_utf8(shown).unwrap();
@@ -418,19 +413,20 @@ mod tests {
         assert!(!shown.contains("output"), "{shown}");
 
         // A summary reader gets neither the output nor the failure.
-        let summary = json!({
-            "subagent": subagent,
-            "title": "Research",
-            "status": "failed",
-            "acting": acting,
-            "chat": chat,
-            "run": run,
-            "started_at": null,
-            "plan": 0,
-            "steps": 0,
-            "error": null,
-            "output": null,
-        });
+        let summary = SubagentShowResult {
+            subagent,
+            title: "Research".to_owned(),
+            status: RunStatus::Failed,
+            acting,
+            chat,
+            run,
+            started_at: None,
+            error: None,
+            steps: 0,
+            plan: 0,
+            can_stop: false,
+            output: None,
+        };
         let mut shown = Vec::new();
         write_show(&mut shown, &summary).unwrap();
         let shown = String::from_utf8(shown).unwrap();

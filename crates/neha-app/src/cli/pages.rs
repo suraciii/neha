@@ -6,7 +6,9 @@ use anyhow::{Result, bail};
 use clap::Subcommand;
 use neha::id::Id;
 use neha::record::PageAccess;
-use neha::surface::CommandCall;
+use neha::surface::{CommandCall, PageLibraryView};
+use neha_space::commands::responses::PageWriteResult;
+use neha_space::state::PageView;
 
 use crate::client::{self, Credential};
 
@@ -84,21 +86,25 @@ pub(super) async fn run(command: PageCommand) -> Result<()> {
             bail!("only a Bot's shell creates or updates a Page")
         }
         PageCommand::Show { page } => {
-            let result = client::command(&credential, CommandCall::PageShow { page }).await?;
-            println!("{}", serde_json::to_string_pretty(&result)?);
+            let result: PageView =
+                client::command_typed(&credential, CommandCall::PageShow { page }).await?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::to_value(&result)?)?
+            );
         }
         PageCommand::List { bot } => {
-            let result = client::command(&credential, CommandCall::PageLibrary { bot }).await?;
-            println!("{}", serde_json::to_string_pretty(&result)?);
+            let result: PageLibraryView =
+                client::command_typed(&credential, CommandCall::PageLibrary { bot }).await?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::to_value(&result)?)?
+            );
         }
         PageCommand::Rename { page, title } => {
-            let result =
-                client::command(&credential, CommandCall::PageRename { page, title }).await?;
-            println!(
-                "Renamed Page {} to {:?}.",
-                page,
-                result["title"].as_str().unwrap_or("")
-            );
+            let result: PageWriteResult =
+                client::command_typed(&credential, CommandCall::PageRename { page, title }).await?;
+            println!("Renamed Page {} to {:?}.", page, result.page.title);
         }
         PageCommand::Share {
             page,
@@ -112,11 +118,14 @@ pub(super) async fn run(command: PageCommand) -> Result<()> {
             } else {
                 PageAccess::People { users: people }
             };
-            client::command(&credential, CommandCall::PageSharing { page, access }).await?;
+            let _: PageWriteResult =
+                client::command_typed(&credential, CommandCall::PageSharing { page, access })
+                    .await?;
             println!("Changed the sharing of Page {page}.");
         }
         PageCommand::Delete { page } => {
-            client::command(&credential, CommandCall::PageDelete { page }).await?;
+            let _: neha_space::commands::responses::PageDeleteResult =
+                client::command_typed(&credential, CommandCall::PageDelete { page }).await?;
             println!("Deleted Page {page}.");
         }
     }

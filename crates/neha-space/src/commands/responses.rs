@@ -937,6 +937,16 @@ pub enum RunStopStatus {
     Cancelled,
 }
 
+impl RunStopStatus {
+    /// Returns the wire name.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Cancelled => "cancelled",
+        }
+    }
+}
+
 /// One Subagent as `subagent_list` answers it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export_to = "commands.ts")]
@@ -1568,7 +1578,7 @@ pub struct ProviderTestResult {
 }
 
 /// What one Provider probe found.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export_to = "commands.ts")]
 #[serde(rename_all = "snake_case")]
 pub enum ProviderTestStatus {
@@ -1586,6 +1596,22 @@ pub enum ProviderTestStatus {
     ServerError,
     /// The endpoint answers something other than a Model listing.
     UnsupportedListing,
+}
+
+impl ProviderTestStatus {
+    /// Returns the wire name.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Ok => "ok",
+            Self::AuthFailed => "auth_failed",
+            Self::MissingV1 => "missing_v1",
+            Self::NotFound => "not_found",
+            Self::Unreachable => "unreachable",
+            Self::ServerError => "server_error",
+            Self::UnsupportedListing => "unsupported_listing",
+        }
+    }
 }
 
 /// The Provider a write recorded.

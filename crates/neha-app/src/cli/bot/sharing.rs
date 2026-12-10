@@ -1,12 +1,12 @@
 //! The rules for sharing a Bot and the text that reports them.
 
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Result, bail};
 use neha::id::Id;
 use neha::record::BotAccess;
 use neha::surface::CommandCall;
-use serde_json::Value;
+use neha_space::commands::responses::BotShowResult;
+use neha_space::state::UserView;
 
-use super::{id_of, text_of};
 use crate::client;
 use crate::client::Credential;
 
@@ -55,23 +55,24 @@ pub(super) async fn unshared_access(
         .iter()
         .map(|user| listed_user(&listed, user))
         .collect::<Result<Vec<_>>>()?;
-    let shown = client::command(credential, CommandCall::BotShow { bot }).await?;
+    let shown: BotShowResult =
+        client::command_typed(credential, CommandCall::BotShow { bot }).await?;
     // An `everyone` list names no User to take out: naming who MAY use it is a
     // new list, not a removal, and guessing would take the Bot from everyone.
-    if shown["bot"]["access"]["kind"].as_str() == Some("everyone") {
+    if shown.bot.bot.access == BotAccess::Everyone {
         bail!(
             "the Bot is shared with everyone: name the Users who MAY use it with \
              `neha bot share {bot} --user <name|id>`"
         );
     }
-    let remaining = shown["bot"]["access"]["users"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .filter_map(|user| user.parse::<Id>().ok())
-        .filter(|user| !removed.contains(user))
-        .collect::<Vec<_>>();
+    let remaining = match &shown.bot.bot.access {
+        BotAccess::Named { users } => users
+            .iter()
+            .filter(|user| !removed.contains(user))
+            .copied()
+            .collect::<Vec<_>>(),
+        BotAccess::OwnerOnly | BotAccess::Everyone => Vec::new(),
+    };
     if remaining.is_empty() {
         return Ok(BotAccess::OwnerOnly);
     }
@@ -80,18 +81,11 @@ pub(super) async fn unshared_access(
 
 /// Reads the Space's Users, with the display name each holds.
 pub(super) async fn space_users(credential: &Credential) -> Result<Vec<(Id, String)>> {
-    let result = client::command(credential, CommandCall::UserList).await?;
-    result
-        .as_array()
-        .with_context(|| "the answer carries no User list")?
-        .iter()
-        .map(|user| {
-            Ok((
-                id_of(user, "id")?,
-                text_of(user, "display_name")?.to_owned(),
-            ))
-        })
-        .collect()
+    let result: Vec<UserView> = client::command_typed(credential, CommandCall::UserList).await?;
+    Ok(result
+        .into_iter()
+        .map(|user| (user.id, user.display_name))
+        .collect())
 }
 
 /// Resolves the User a `share --user` value names.
@@ -130,37 +124,36 @@ pub(super) fn listed_user(users: &[(Id, String)], value: &str) -> Result<Id> {
 ///
 /// A named access prints the display names it lists, in the order the record
 /// holds them; a User the Space's list no longer holds prints its identifier.
-pub(super) fn sharing_label(access: &Value, users: &[(Id, String)]) -> String {
-    match access["kind"].as_str() {
-        Some("everyone") => "everyone".to_owned(),
-        Some("named") => access["users"]
-            .as_array()
-            .map(|named| {
-                named
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .map(|id| listed_name(users, id))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            })
-            .unwrap_or_else(|| "owner only".to_owned()),
-        _ => "owner only".to_owned(),
+pub(super) fn sharing_label(access: &BotAccess, users: &[(Id, String)]) -> String {
+    match access {
+        BotAccess::Everyone => "everyone".to_owned(),
+        BotAccess::Named { users: named } => {
+            if named.is_empty() {
+                return "owner only".to_owned();
+            }
+            named
+                .iter()
+                .map(|id| listed_name(users, id))
+                .collect::<Vec<_>>()
+                .join(", ")
+        }
+        BotAccess::OwnerOnly => "owner only".to_owned(),
     }
 }
 
 /// The display name a listed User holds, or its identifier when the list has
 /// none.
-fn listed_name(users: &[(Id, String)], id: &str) -> String {
-    id.parse::<Id>()
-        .ok()
-        .and_then(|id| users.iter().find(|(listed, _)| *listed == id))
+fn listed_name(users: &[(Id, String)], id: &Id) -> String {
+    users
+        .iter()
+        .find(|(listed, _)| *listed == *id)
         .map(|(_, name)| name.clone())
-        .unwrap_or_else(|| id.to_owned())
+        .unwrap_or_else(|| id.to_string())
 }
 
 /// The sharing line a command prints, reading the Space's User list only when a
 /// named access needs the display names.
-pub(super) async fn sharing_line(credential: &Credential, access: &Value) -> Result<String> {
+pub(super) async fn sharing_line(credential: &Credential, access: &BotAccess) -> Result<String> {
     let users = if named_sharing_access(access) {
         space_users(credential).await?
     } else {
@@ -170,15 +163,15 @@ pub(super) async fn sharing_line(credential: &Credential, access: &Value) -> Res
 }
 
 /// Whether one access value names the Users who may use a Bot.
-pub(super) fn named_sharing_access(access: &Value) -> bool {
-    access["kind"].as_str() == Some("named")
+pub(super) fn named_sharing_access(access: &BotAccess) -> bool {
+    matches!(access, BotAccess::Named { .. })
 }
 
 #[cfg(test)]
 mod tests {
     use clap::Parser as _;
     use neha::id::Id;
-    use serde_json::json;
+    use neha::record::BotAccess;
 
     use super::super::super::{Cli, Top};
     use super::super::BotCommand;
@@ -290,25 +283,16 @@ mod tests {
         let ada = Id::new();
         let listed = [(ada, "Ada".to_owned())];
 
+        assert_eq!(sharing_label(&BotAccess::OwnerOnly, &[]), "owner only");
+        assert_eq!(sharing_label(&BotAccess::Everyone, &[]), "everyone");
         assert_eq!(
-            sharing_label(&json!({"kind": "owner_only"}), &[]),
-            "owner only"
-        );
-        assert_eq!(sharing_label(&json!({"kind": "everyone"}), &[]), "everyone");
-        assert_eq!(
-            sharing_label(
-                &json!({"kind": "named", "users": [ada.to_string()]}),
-                &listed
-            ),
+            sharing_label(&BotAccess::Named { users: vec![ada] }, &listed),
             "Ada"
         );
         // A User the list no longer holds prints its identifier.
         let gone = Id::new();
         assert_eq!(
-            sharing_label(
-                &json!({"kind": "named", "users": [gone.to_string()]}),
-                &listed
-            ),
+            sharing_label(&BotAccess::Named { users: vec![gone] }, &listed),
             gone.to_string()
         );
     }

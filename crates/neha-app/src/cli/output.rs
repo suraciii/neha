@@ -1,9 +1,5 @@
 //! Shared output rules: reading Space answers and escaping text for a terminal.
 
-use anyhow::{Context as _, Result, bail};
-use neha::id::Id;
-use serde_json::Value;
-
 /// Makes a memory text printable on one line.
 ///
 /// A memory text is what the Bot or a User wrote, so it may hold a line break
@@ -112,45 +108,6 @@ pub(super) fn compute_usage_text(
     }
 
     text
-}
-
-/// Returns the identifier in one of the candidate fields.
-pub(super) fn entity_id(value: &Value, fields: &[&str]) -> Result<Id> {
-    for field in fields {
-        if value.get(*field).is_some() {
-            return id_of(value, field);
-        }
-    }
-
-    bail!("the answer has none of {}", fields.join(", "))
-}
-
-/// Returns the entry with this identifier, when the answer has one.
-pub(super) fn find_entity(list: &Value, field: &str, id: Id) -> Result<Option<Value>> {
-    let wanted = id.to_string();
-
-    Ok(list
-        .as_array()
-        .context("no entries in the answer")?
-        .iter()
-        .find(|entry| entry[field].as_str() == Some(wanted.as_str()))
-        .cloned())
-}
-
-pub(super) fn id_of(value: &Value, field: &str) -> Result<Id> {
-    value
-        .get(field)
-        .and_then(Value::as_str)
-        .with_context(|| format!("the answer has no {field}"))?
-        .parse()
-        .with_context(|| format!("the answer's {field} is not an Id"))
-}
-
-pub(super) fn text_of<'a>(value: &'a Value, field: &str) -> Result<&'a str> {
-    value
-        .get(field)
-        .and_then(Value::as_str)
-        .with_context(|| format!("the answer has no {field}"))
 }
 
 #[cfg(test)]

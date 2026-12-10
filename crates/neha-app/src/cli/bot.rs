@@ -7,9 +7,14 @@ use clap::Subcommand;
 use neha::id::Id;
 use neha::record::FULL_ACCESS_CONSENT_VERSION;
 use neha::surface::{BotComputer, BotCreate, BotSharing, BotUpdate, CommandCall, ThinkingLevel};
-use serde_json::Value;
+use neha_space::commands::responses::{
+    BotCreateResult, BotDeleteResult, BotListEntry, BotMcpResult, BotMoveResult, BotSharingResult,
+    BotShowResult, BotSkillResult, BotUpdateResult, MemoryListResult, MemoryRemoveResult,
+    MemorySaveResult, UserPrimaryBotSetResult,
+};
+use neha_space::state::BotView;
 
-use super::{id_of, parse_thinking, text_of};
+use super::{parse_thinking, visible_text};
 use crate::client;
 use crate::client::Credential;
 
@@ -20,7 +25,7 @@ mod sharing;
 pub(super) use access::{checked_grant, revocable_grant};
 use access::{parse_full_access, print_access, update_access, write_access};
 use memory::{MemoryCommand, memory_rows};
-use neha::memory::{MemoryKind, MemoryScope};
+use neha::memory::MemoryScope;
 use sharing::{
     named_sharing_access, shared_access, sharing_label, sharing_line, space_users, unshared_access,
 };
@@ -250,8 +255,8 @@ fn access_update(bot: Id) -> BotUpdate {
 }
 
 /// Whether the saved account owns the Bot an answer carries.
-pub(super) fn owns_bot(credential: &Credential, bot: &Value) -> bool {
-    bot["owner"].as_str() == Some(credential.account.id.to_string().as_str())
+pub(super) fn owns_bot(credential: &Credential, bot: &BotView) -> bool {
+    bot.owner == credential.account.id
 }
 
 /// Prints the risk full access takes and asks the User to confirm it.
@@ -411,7 +416,7 @@ async fn create(
     instructions: Option<String>,
 ) -> Result<()> {
     let computer = computer.as_deref().map(parse_bot_computer).transpose()?;
-    let result = client::command(
+    let result: BotCreateResult = client::command_typed(
         credential,
         CommandCall::BotCreate(BotCreate {
             name: name.clone(),
@@ -423,12 +428,12 @@ async fn create(
         }),
     )
     .await?;
-    println!("Created Bot {} ({name}).", id_of(&result["bot"], "id")?);
-    println!("  Chat: {}", id_of(&result["chat"], "id")?);
-    println!("  Computer: {}", id_of(&result["computer"], "id")?);
+    println!("Created Bot {} ({name}).", result.bot.id);
+    println!("  Chat: {}", result.chat.id);
+    println!("  Computer: {}", result.computer.id);
     println!(
         "Say hello with: neha chat send --bot {} \"hello\"",
-        id_of(&result["bot"], "id")?
+        result.bot.id
     );
 
     Ok(())
@@ -473,7 +478,7 @@ async fn set(credential: &Credential, arguments: SetBot) -> Result<()> {
     if instructions.is_some() && clear_instructions {
         bail!("a Bot update sets or clears its instructions, not both");
     }
-    let result = client::command(
+    let result: BotUpdateResult = client::command_typed(
         credential,
         CommandCall::BotUpdate(BotUpdate {
             model,
@@ -487,14 +492,14 @@ async fn set(credential: &Credential, arguments: SetBot) -> Result<()> {
         }),
     )
     .await?;
-    println!("Updated Bot {}.", id_of(&result, "id")?);
-    match result["model"].as_str() {
+    println!("Updated Bot {}.", result.bot.id);
+    match result.bot.model {
         Some(model) => println!("  model: {model}"),
         None if reset_model => println!("  model: Space default"),
         None => {}
     }
-    match result["thinking"].as_str() {
-        Some(thinking) => println!("  thinking: {thinking}"),
+    match result.bot.thinking {
+        Some(thinking) => println!("  thinking: {}", thinking.as_str()),
         None if reset_thinking => println!("  thinking: Space default"),
         None => {}
     }
@@ -504,7 +509,7 @@ async fn set(credential: &Credential, arguments: SetBot) -> Result<()> {
             if manage_bots { "on" } else { "off" }
         );
     }
-    if let Some(instructions) = result["instructions"].as_str() {
+    if let Some(instructions) = result.bot.instructions.as_deref() {
         println!("  instructions: {instructions}");
     } else if clear_instructions {
         println!("  instructions: cleared");
@@ -517,27 +522,24 @@ async fn set(credential: &Credential, arguments: SetBot) -> Result<()> {
 async fn primary(credential: &Credential, command: Option<BotPrimaryCommand>) -> Result<()> {
     match command {
         Some(BotPrimaryCommand::Set { bot }) => {
-            let result = client::command(
+            let result: UserPrimaryBotSetResult = client::command_typed(
                 credential,
                 CommandCall::UserPrimaryBotSet { bot: Some(bot) },
             )
             .await?;
-            let bot = result["primary_bot"]
-                .as_str()
+            let bot = result
+                .primary_bot
                 .context("the answer names no Primary Bot")?;
             println!("Primary Bot set: {bot}.");
         }
         None => {
-            let result = client::command(credential, CommandCall::BotList).await?;
-            let bots = result.as_array().context("no Bots in the answer")?;
-            match bots
-                .iter()
-                .find(|bot| bot["primary"].as_bool() == Some(true))
-            {
+            let bots: Vec<BotListEntry> =
+                client::command_typed(credential, CommandCall::BotList).await?;
+            match bots.iter().find(|bot| bot.primary == Some(true)) {
                 Some(bot) => println!(
                     "Primary Bot: {} ({})",
-                    id_of(bot, "id")?,
-                    text_of(bot, "name")?
+                    bot.bot.id,
+                    visible_text(&bot.bot.name)
                 ),
                 None => println!("No Primary Bot."),
             }
@@ -549,14 +551,15 @@ async fn primary(credential: &Credential, command: Option<BotPrimaryCommand>) ->
 
 /// Moves a Bot to another Computer.
 async fn move_bot(credential: &Credential, bot: Id, computer: Id) -> Result<()> {
-    let result = client::command(credential, CommandCall::BotMove { bot, computer }).await?;
+    let result: BotMoveResult =
+        client::command_typed(credential, CommandCall::BotMove { bot, computer }).await?;
     println!(
         "Bot {} ({}) now works on Computer {} ({}, online: {}).",
-        id_of(&result["bot"], "id")?,
-        text_of(&result["bot"], "name")?,
-        id_of(&result["to"], "id")?,
-        text_of(&result["to"], "kind")?,
-        result["to"]["online"].as_bool().unwrap_or(false),
+        result.bot.id,
+        visible_text(&result.bot.name),
+        result.to.id,
+        result.to.kind,
+        result.to.online,
     );
 
     Ok(())
@@ -564,7 +567,7 @@ async fn move_bot(credential: &Credential, bot: Id, computer: Id) -> Result<()> 
 
 /// Renames a Bot.
 async fn rename(credential: &Credential, bot: Id, name: String) -> Result<()> {
-    let result = client::command(
+    let result: BotUpdateResult = client::command_typed(
         credential,
         CommandCall::BotUpdate(BotUpdate {
             name: Some(name),
@@ -574,8 +577,8 @@ async fn rename(credential: &Credential, bot: Id, name: String) -> Result<()> {
     .await?;
     println!(
         "Renamed Bot {} to {}.",
-        id_of(&result, "id")?,
-        text_of(&result, "name")?
+        result.bot.id,
+        visible_text(&result.bot.name)
     );
 
     Ok(())
@@ -583,8 +586,9 @@ async fn rename(credential: &Credential, bot: Id, name: String) -> Result<()> {
 
 /// Prints a Bot's file access.
 async fn access(credential: &Credential, bot: Id) -> Result<()> {
-    let shown = client::command(credential, CommandCall::BotShow { bot }).await?;
-    print_access(credential, &shown["bot"])?;
+    let shown: BotShowResult =
+        client::command_typed(credential, CommandCall::BotShow { bot }).await?;
+    print_access(credential, &shown.bot.bot)?;
 
     Ok(())
 }
@@ -614,14 +618,9 @@ async fn grant(credential: &Credential, bot: Id, path: std::path::PathBuf) -> Re
 async fn revoke(credential: &Credential, bot: Id, path: std::path::PathBuf) -> Result<()> {
     // Which recorded grant this path names is read first; the change
     // itself stays one atomic remove command.
-    let shown = client::command(credential, CommandCall::BotShow { bot }).await?;
-    let shown: Vec<String> = shown["bot"]["grants"]
-        .as_array()
-        .context("the answer has no grants")?
-        .iter()
-        .map(|grant| grant.as_str().unwrap_or_default().to_owned())
-        .collect();
-    let revoked = revocable_grant(&path, &shown)?;
+    let shown: BotShowResult =
+        client::command_typed(credential, CommandCall::BotShow { bot }).await?;
+    let revoked = revocable_grant(&path, &shown.bot.bot.grants)?;
     let result = update_access(
         credential,
         BotUpdate {
@@ -672,16 +671,16 @@ async fn set_full_access(
 /// Shares a Bot and prints its sharing.
 async fn share(credential: &Credential, bot: Id, everyone: bool, users: Vec<String>) -> Result<()> {
     let access = shared_access(credential, everyone, &users).await?;
-    let result = client::command(
+    let result: BotSharingResult = client::command_typed(
         credential,
         CommandCall::BotSharing(BotSharing { bot, access }),
     )
     .await?;
     println!(
         "Sharing {} ({}): {}",
-        id_of(&result, "id")?,
-        text_of(&result, "name")?,
-        sharing_line(credential, &result["access"]).await?
+        result.bot.bot.id,
+        visible_text(&result.bot.bot.name),
+        sharing_line(credential, &result.bot.bot.access).await?
     );
 
     Ok(())
@@ -690,16 +689,16 @@ async fn share(credential: &Credential, bot: Id, everyone: bool, users: Vec<Stri
 /// Unshares a Bot and prints its sharing.
 async fn unshare(credential: &Credential, bot: Id, users: Vec<String>) -> Result<()> {
     let access = unshared_access(credential, bot, &users).await?;
-    let result = client::command(
+    let result: BotSharingResult = client::command_typed(
         credential,
         CommandCall::BotSharing(BotSharing { bot, access }),
     )
     .await?;
     println!(
         "Sharing {} ({}): {}",
-        id_of(&result, "id")?,
-        text_of(&result, "name")?,
-        sharing_line(credential, &result["access"]).await?
+        result.bot.bot.id,
+        visible_text(&result.bot.bot.name),
+        sharing_line(credential, &result.bot.bot.access).await?
     );
 
     Ok(())
@@ -707,55 +706,52 @@ async fn unshare(credential: &Credential, bot: Id, users: Vec<String>) -> Result
 
 /// Shows a Bot: its Chat, Computer, access, sharing, and choices.
 async fn show(credential: &Credential, bot: Id) -> Result<()> {
-    let result = client::command(credential, CommandCall::BotShow { bot }).await?;
-    println!(
-        "Bot {} ({})",
-        id_of(&result["bot"], "id")?,
-        text_of(&result["bot"], "name")?
-    );
+    let result: BotShowResult =
+        client::command_typed(credential, CommandCall::BotShow { bot }).await?;
+    let view = &result.bot.bot;
+    println!("Bot {} ({})", view.id, visible_text(&view.name));
     // A User the Bot allows may have no Chat with it yet; the owner
     // always has one.
-    let chat = result["chat"]["id"].as_str().unwrap_or("-");
+    let chat = result
+        .chat
+        .as_ref()
+        .map_or_else(|| "-".to_owned(), |chat| chat.id.to_string());
     println!("  Chat: {chat}");
     println!(
         "  Computer: {} ({}, online: {})",
-        id_of(&result["computer"], "id")?,
-        computer_kind_label(text_of(&result["computer"], "kind")?),
-        result["computer"]["online"].as_bool().unwrap_or(false)
+        result.computer.id,
+        computer_kind_label(&result.computer.kind),
+        result.computer.online
     );
     // A Local Computer's Workspace lives on that machine, so the
     // Space records no path for it.
-    let workspace = text_of(&result["computer"], "workspace")?;
+    let workspace = &result.computer.workspace;
     if !workspace.is_empty() {
         println!("  Workspace: {workspace}");
     }
     // `bot access` prints the same lines. The Space hides another
     // User's file access, so the panel says whose it is instead.
-    if owns_bot(credential, &result["bot"]) {
-        write_access(&mut std::io::stdout().lock(), &result["bot"])?;
+    if owns_bot(credential, view) {
+        write_access(&mut std::io::stdout().lock(), view)?;
     } else {
         println!("  file access: the owner's");
     }
     println!(
         "  sharing: {}",
-        sharing_line(credential, &result["bot"]["access"]).await?
+        sharing_line(credential, &view.access).await?
     );
-    if let Some(model) = result["bot"]["model"].as_str() {
+    if let Some(model) = view.model {
         println!("  model: {model}");
     }
-    if let Some(thinking) = result["bot"]["thinking"].as_str() {
-        println!("  thinking: {thinking}");
+    if let Some(thinking) = view.thinking {
+        println!("  thinking: {}", thinking.as_str());
     }
-    if let Some(instructions) = result["bot"]["instructions"].as_str() {
+    if let Some(instructions) = view.instructions.as_deref() {
         println!("  instructions: {instructions}");
     }
     println!(
         "  manage Bots and Groups: {}",
-        if result["bot"]["manage_bots"].as_bool() == Some(true) {
-            "on"
-        } else {
-            "off"
-        }
+        if view.manage_bots { "on" } else { "off" }
     );
 
     Ok(())
@@ -771,8 +767,9 @@ async fn delete(credential: &Credential, bot: Id, yes: bool) -> Result<()> {
         &mut stdin.lock(),
         &mut std::io::stdout().lock(),
     )?;
-    let result = client::command(credential, CommandCall::BotDelete { bot }).await?;
-    if result["deleted"].as_bool() != Some(true) {
+    let result: BotDeleteResult =
+        client::command_typed(credential, CommandCall::BotDelete { bot }).await?;
+    if !result.deleted {
         bail!("the Space did not delete Bot {bot}");
     }
     println!("Deleted Bot {bot}.");
@@ -794,7 +791,8 @@ async fn memory(
                  its memory, or `neha bot memory remove <bot> <entry>` to remove one"
                 );
             };
-            let list = client::command(credential, CommandCall::MemoryList { bot }).await?;
+            let list: MemoryListResult =
+                client::command_typed(credential, CommandCall::MemoryList { bot }).await?;
             for row in memory_rows(&list)? {
                 println!("{row}");
             }
@@ -806,7 +804,7 @@ async fn memory(
             text,
         }) => {
             let (scope, scope_id) = memory_target(credential, bot, group).await?;
-            let result = client::command(
+            let result: MemorySaveResult = client::command_typed(
                 credential,
                 CommandCall::MemorySave {
                     bot,
@@ -818,52 +816,36 @@ async fn memory(
                 },
             )
             .await?;
-            println!("Saved memory {}.", id_of(&result, "memory")?);
+            println!("Saved memory {}.", result.memory);
         }
         Some(MemoryCommand::Edit { bot, entry, text }) => {
-            let list = client::command(credential, CommandCall::MemoryList { bot }).await?;
-            let saved = list["entries"]
-                .as_array()
-                .and_then(|entries| {
-                    entries
-                        .iter()
-                        .find(|saved| saved["memory"] == entry.to_string())
-                })
-                .context("no such memory entry")?
-                .clone();
-            let kind: MemoryKind =
-                serde_json::from_value(saved["kind"].clone()).context("the entry's kind")?;
-            let scope: MemoryScope =
-                serde_json::from_value(saved["scope"].clone()).context("the entry's scope")?;
-            let scope_id = saved["scope_id"]
-                .as_str()
-                .map(str::parse::<Id>)
-                .transpose()
-                .context("the entry's scope id")?;
-            let result = client::command(
+            let list: MemoryListResult =
+                client::command_typed(credential, CommandCall::MemoryList { bot }).await?;
+            let saved = list
+                .entries
+                .iter()
+                .find(|saved| saved.memory == entry)
+                .context("no such memory entry")?;
+            let result: MemorySaveResult = client::command_typed(
                 credential,
                 CommandCall::MemorySave {
                     bot,
-                    kind,
-                    scope,
-                    scope_id,
+                    kind: saved.kind,
+                    scope: saved.scope,
+                    scope_id: saved.scope_id,
                     text,
                     replaces: Some(entry),
                 },
             )
             .await?;
-            println!("Saved memory {}.", id_of(&result, "memory")?);
+            println!("Saved memory {}.", result.memory);
         }
         Some(MemoryCommand::Remove { bot, entry }) => {
             // The Space refuses an entry that belongs to another Bot.
-            let result =
-                client::command(credential, CommandCall::MemoryRemove { bot, memory: entry })
+            let result: MemoryRemoveResult =
+                client::command_typed(credential, CommandCall::MemoryRemove { bot, memory: entry })
                     .await?;
-            let shown = result
-                .get("memory")
-                .and_then(Value::as_str)
-                .map_or_else(|| entry.to_string(), str::to_owned);
-            println!("Removed memory {shown}.");
+            println!("Removed memory {}.", result.memory);
         }
     }
 
@@ -880,48 +862,45 @@ async fn memory_target(
     if let Some(group) = group {
         return Ok((MemoryScope::Group, Some(group)));
     }
-    let shown = client::command(credential, CommandCall::BotShow { bot }).await?;
-    let view = &shown["bot"];
-    if view["owner"].as_str() == Some(credential.account.id.to_string().as_str()) {
+    let shown: BotShowResult =
+        client::command_typed(credential, CommandCall::BotShow { bot }).await?;
+    let view = &shown.bot.bot;
+    if view.owner == credential.account.id {
         return Ok((MemoryScope::Owner, None));
     }
-    let chat = view["viewer_chat"]
-        .as_str()
-        .or_else(|| shown["chat"]["id"].as_str())
+    let chat = shown
+        .bot
+        .viewer_chat
+        .or_else(|| shown.chat.as_ref().map(|chat| chat.id))
         .context("the Bot has no Chat with this User")?;
-    let chat = chat.parse().context("the Bot's Chat id")?;
     Ok((MemoryScope::User, Some(chat)))
 }
 
 /// Lists the Bots the caller may use.
 async fn list(credential: &Credential) -> Result<()> {
-    let result = client::command(credential, CommandCall::BotList).await?;
-    let bots = result.as_array().context("no Bots in the answer")?;
+    let bots: Vec<BotListEntry> = client::command_typed(credential, CommandCall::BotList).await?;
     // A named sharing prints display names, which only the Space's
     // User list holds.
-    let users = if bots.iter().any(|bot| named_sharing_access(&bot["access"])) {
+    let users = if bots.iter().any(|bot| named_sharing_access(&bot.bot.access)) {
         space_users(credential).await?
     } else {
         Vec::new()
     };
-    for bot in bots {
+    for bot in &bots {
         println!(
             "{}  {}  {}  chat {}{}{}",
-            id_of(bot, "id")?,
-            text_of(bot, "name")?,
-            sharing_label(&bot["access"], &users),
+            bot.bot.id,
+            bot.bot.name,
+            sharing_label(&bot.bot.access, &users),
             // The Chat this caller has with the Bot, when it has one.
-            bot["viewer_chat"].as_str().unwrap_or("-"),
-            if bot["primary"].as_bool() == Some(true) {
+            bot.viewer_chat
+                .map_or_else(|| "-".to_owned(), |chat| chat.to_string()),
+            if bot.primary == Some(true) {
                 "  primary"
             } else {
                 ""
             },
-            if bot["manage_bots"].as_bool() == Some(true) {
-                "  manage"
-            } else {
-                ""
-            },
+            if bot.bot.manage_bots { "  manage" } else { "" },
         );
     }
 
@@ -939,11 +918,8 @@ async fn bot_skill(command: BotSkillCommand) -> Result<()> {
     } else {
         CommandCall::BotSkillDisable { bot, skill }
     };
-    let result = client::command(&credential, call).await?;
-    let name = result
-        .get("name")
-        .and_then(Value::as_str)
-        .unwrap_or("the skill");
+    let result: BotSkillResult = client::command_typed(&credential, call).await?;
+    let name = result.name;
     if enabled {
         println!("Bot {bot} may use skill {skill} ({name}).");
     } else {
@@ -965,11 +941,8 @@ async fn bot_mcp(command: BotMcpCommand) -> Result<()> {
     } else {
         CommandCall::BotMcpDisable { bot, server }
     };
-    let result = client::command(&credential, call).await?;
-    let name = result
-        .get("name")
-        .and_then(Value::as_str)
-        .unwrap_or("the server");
+    let result: BotMcpResult = client::command_typed(&credential, call).await?;
+    let name = result.name;
     if enabled {
         println!("Bot {bot} may use MCP server {server} ({name}).");
     } else {

@@ -8,9 +8,13 @@ use neha::id::Id;
 use neha::record::{QuestionDecision, RuleEffect};
 use neha::surface::CommandCall;
 use neha::time::Timestamp;
-use serde_json::Value;
+use neha_space::commands::responses::{
+    ApprovalCard as CommandApprovalCard, ApprovalCardFull, ApprovalDecisionResult, BotListEntry,
+    QuestionDecideResult, Rule, RuleAddResult, RuleRemoveResult,
+};
+use neha_space::state::{ApprovalAudienceView, ConversationView, QuestionView};
 
-use super::{entity_id, escape_text, find_entity, id_of, text_of};
+use super::escape_text;
 use crate::client::{self, Credential};
 
 #[derive(Subcommand)]
@@ -170,7 +174,7 @@ fn parse_option_number(value: &str) -> Result<usize> {
 
 /// Answers one approval and prints what the Space decided.
 async fn decide(credential: &Credential, approval: Id, allow: bool, always: bool) -> Result<()> {
-    let result = client::command(
+    let result: ApprovalDecisionResult = client::command_typed(
         credential,
         CommandCall::ApprovalDecide {
             approval,
@@ -184,12 +188,16 @@ async fn decide(credential: &Credential, approval: Id, allow: bool, always: bool
     Ok(())
 }
 
-pub(super) fn approval_decision_line(result: &Value, allow: bool, approval: Id) -> Result<String> {
-    if result["status"].as_str() == Some("expired") {
+pub(super) fn approval_decision_line(
+    result: &ApprovalDecisionResult,
+    allow: bool,
+    approval: Id,
+) -> Result<String> {
+    if result.status == neha_space::commands::responses::ApprovalDecisionStatus::Expired {
         bail!("Approval {approval} expired; no action was executed.");
     }
-    let run = result.get("run").and_then(Value::as_str);
-    Ok(decision_line(allow, approval, run))
+    let run = result.run.to_string();
+    Ok(decision_line(allow, approval, Some(&run)))
 }
 
 /// The line that reports one answered approval.
@@ -206,19 +214,21 @@ pub(super) async fn approval(command: ApprovalCommand) -> Result<()> {
     let credential = Credential::load()?;
     match command {
         ApprovalCommand::List => {
-            let list =
-                client::command(&credential, CommandCall::ApprovalList { chat: None }).await?;
-            for row in approval_rows(&list)? {
+            let list: Vec<CommandApprovalCard> =
+                client::command_typed(&credential, CommandCall::ApprovalList { chat: None })
+                    .await?;
+            for row in approval_rows(&list) {
                 println!("{row}");
             }
         }
         ApprovalCommand::Show { approval } => {
-            let list =
-                client::command(&credential, CommandCall::ApprovalList { chat: None }).await?;
-            let found = find_entity(&list, "approval", approval)?
+            let list: Vec<CommandApprovalCard> =
+                client::command_typed(&credential, CommandCall::ApprovalList { chat: None })
+                    .await?;
+            let found = find_approval(&list, approval)
                 .with_context(|| format!("there is no pending approval {approval}"))?;
-            println!("{}", approval_row(&found)?);
-            write_approval_details(&mut std::io::stdout().lock(), &found)?;
+            println!("{}", approval_row(found));
+            write_approval_details(&mut std::io::stdout().lock(), found)?;
         }
         ApprovalCommand::Allow { approval, always } => {
             decide(&credential, approval, true, always).await?;
@@ -231,14 +241,22 @@ pub(super) async fn approval(command: ApprovalCommand) -> Result<()> {
     Ok(())
 }
 
+/// Returns one pending Approval, when the answer carries it.
+fn find_approval(list: &[CommandApprovalCard], approval: Id) -> Option<&CommandApprovalCard> {
+    list.iter().find(|card| match card {
+        CommandApprovalCard::Full(full) => full.approval == approval,
+        CommandApprovalCard::Audience(audience) => audience.approval == approval,
+    })
+}
+
 /// The Questions and names needed to render one conversation or all of them.
 pub(super) struct QuestionDirectory {
     /// Every Question in the selected Conversations, including decided ones.
-    pub(super) questions: Vec<Value>,
+    pub(super) questions: Vec<QuestionView>,
     /// The Bots whose names the rows show.
-    pub(super) bots: Value,
+    pub(super) bots: Vec<BotListEntry>,
     /// The Chats and Groups whose names the details show.
-    pub(super) conversations: Value,
+    pub(super) conversations: Vec<ConversationView>,
 }
 
 /// Reads Questions from one Conversation or every Conversation the User reads.
@@ -247,31 +265,21 @@ pub(super) async fn question_directory(
     chat: Option<Id>,
     group: Option<Id>,
 ) -> Result<QuestionDirectory> {
-    let conversations = client::command(credential, CommandCall::ConversationList).await?;
+    let conversations: Vec<ConversationView> =
+        client::command_typed(credential, CommandCall::ConversationList).await?;
     let ids = match (chat, group) {
         (Some(chat), None) => vec![chat],
         (None, Some(group)) => vec![group],
-        (None, None) => conversations
-            .as_array()
-            .context("no Conversations in the answer")?
-            .iter()
-            .map(|conversation| id_of(conversation, "id"))
-            .collect::<Result<Vec<_>>>()?,
+        (None, None) => conversations.iter().map(ConversationView::id).collect(),
         (Some(_), Some(_)) => bail!("a Question read names either --chat or --group"),
     };
     let mut questions = Vec::new();
     for conversation in ids {
-        let listed =
-            client::command(credential, CommandCall::QuestionList { conversation }).await?;
-        questions.extend(
-            listed
-                .as_array()
-                .context("no Questions in the answer")?
-                .iter()
-                .cloned(),
-        );
+        let listed: Vec<QuestionView> =
+            client::command_typed(credential, CommandCall::QuestionList { conversation }).await?;
+        questions.extend(listed);
     }
-    let bots = client::command(credential, CommandCall::BotList).await?;
+    let bots: Vec<BotListEntry> = client::command_typed(credential, CommandCall::BotList).await?;
 
     Ok(QuestionDirectory {
         questions,
@@ -291,10 +299,11 @@ pub(super) async fn question(command: QuestionCommand) -> Result<()> {
                 .iter()
                 .filter(|view| pending_question_for(view, credential.account.id))
             {
-                let run = entity_id(view, &["run"])?;
-                let shown = client::command(&credential, CommandCall::RunShow { run }).await?;
-                if shown["status"].as_str() == Some("waiting")
-                    && shown["question"].as_str() == view["question"].as_str()
+                let run = view.run;
+                let shown: neha_space::commands::responses::RunShowResult =
+                    client::command_typed(&credential, CommandCall::RunShow { run }).await?;
+                if shown.status == neha::record::RunStatus::Waiting
+                    && shown.question == Some(view.question)
                 {
                     println!("{}", question_row(view, &directory.bots)?);
                 }
@@ -302,11 +311,11 @@ pub(super) async fn question(command: QuestionCommand) -> Result<()> {
         }
         QuestionCommand::Show { question } => {
             let directory = question_directory(&credential, None, None).await?;
-            let found = find_question(&directory.questions, question)?
+            let found = find_question(&directory.questions, question)
                 .with_context(|| format!("there is no readable Question {question}"))?;
             write_question_details(
                 &mut std::io::stdout().lock(),
-                &found,
+                found,
                 &directory.bots,
                 &directory.conversations,
             )?;
@@ -317,10 +326,10 @@ pub(super) async fn question(command: QuestionCommand) -> Result<()> {
             text,
         } => {
             let directory = question_directory(&credential, None, None).await?;
-            let found = find_question(&directory.questions, question)?
+            let found = find_question(&directory.questions, question)
                 .with_context(|| format!("there is no readable Question {question}"))?;
-            let decision = question_answer(&found, option, text)?;
-            let result = client::command(
+            let decision = question_answer(found, option, text)?;
+            let result: QuestionDecideResult = client::command_typed(
                 &credential,
                 CommandCall::QuestionDecide { question, decision },
             )
@@ -328,7 +337,7 @@ pub(super) async fn question(command: QuestionCommand) -> Result<()> {
             print_question_decision(&result, question, false)?;
         }
         QuestionCommand::Skip { question } => {
-            let result = client::command(
+            let result: QuestionDecideResult = client::command_typed(
                 &credential,
                 CommandCall::QuestionDecide {
                     question,
@@ -344,78 +353,69 @@ pub(super) async fn question(command: QuestionCommand) -> Result<()> {
 }
 
 /// Prints a recorded Question decision, or fails when the request expired.
-pub(super) fn print_question_decision(result: &Value, question: Id, skipped: bool) -> Result<()> {
-    if result["status"].as_str() == Some("expired") {
+pub(super) fn print_question_decision(
+    result: &QuestionDecideResult,
+    question: Id,
+    skipped: bool,
+) -> Result<()> {
+    if result.status == Some(neha_space::commands::responses::QuestionDecideStatus::Expired) {
         bail!("Question {question} expired; no answer was recorded.");
     }
-    if skipped {
-        println!("Skipped {question} for run {}.", id_of(result, "run")?);
-    } else {
-        println!("Answered {question} for run {}.", id_of(result, "run")?);
+    match (skipped, result.run) {
+        (true, Some(run)) => println!("Skipped {question} for run {run}."),
+        (false, Some(run)) => println!("Answered {question} for run {run}."),
+        (true, None) | (false, None) => bail!("the answer has no run"),
     }
     Ok(())
 }
 
 /// Returns one readable Question by identifier.
-pub(super) fn find_question(questions: &[Value], question: Id) -> Result<Option<Value>> {
-    let wanted = question.to_string();
-
-    Ok(questions
-        .iter()
-        .find(|view| view["question"].as_str() == Some(wanted.as_str()))
-        .cloned())
+pub(super) fn find_question(questions: &[QuestionView], question: Id) -> Option<&QuestionView> {
+    questions.iter().find(|view| view.question == question)
 }
 
 /// Returns whether one Question still waits for this User.
-pub(super) fn pending_question_for(view: &Value, user: Id) -> bool {
-    view["acting"].as_str() == Some(user.to_string().as_str())
-        && view["decision"].is_null()
-        && !view["expired"].as_bool().unwrap_or(false)
-        && !view["closed"].as_bool().unwrap_or(false)
+pub(super) fn pending_question_for(view: &QuestionView, user: Id) -> bool {
+    view.acting == user && view.pending()
 }
 
 /// The Bot name a row shows, or its identifier when the Bot is gone.
-fn question_bot_name(bots: &Value, bot: Id) -> Result<String> {
-    Ok(find_entity(bots, "id", bot)?
-        .and_then(|view| view["name"].as_str().map(str::to_owned))
-        .unwrap_or_else(|| bot.to_string()))
+fn question_bot_name(bots: &[BotListEntry], bot: Id) -> String {
+    bots.iter()
+        .find(|entry| entry.bot.id == bot)
+        .map(|entry| entry.bot.name.clone())
+        .unwrap_or_else(|| bot.to_string())
 }
 
 /// The Chat or Group label a Question's details show.
-fn question_conversation(conversations: &Value, chat: Id) -> Result<String> {
-    let Some(conversation) = find_entity(conversations, "id", chat)? else {
-        return Ok(format!("chat {chat}"));
+fn question_conversation(conversations: &[ConversationView], chat: Id) -> String {
+    let Some(conversation) = conversations
+        .iter()
+        .find(|conversation| conversation.id() == chat)
+    else {
+        return format!("chat {chat}");
     };
-    if conversation["kind"].as_str() == Some("group") {
-        let name = conversation["name"].as_str().unwrap_or_default();
-        return Ok(format!("group {chat} ({})", escape_text(name)));
+    if let ConversationView::Group(group) = conversation {
+        return format!("group {chat} ({})", escape_text(&group.name));
     }
 
-    Ok(format!("chat {chat}"))
+    format!("chat {chat}")
 }
 
 /// Formats one waiting Question as a single line.
-pub(super) fn question_row(question: &Value, bots: &Value) -> Result<String> {
-    let bot = entity_id(question, &["bot"])?;
-    let options = question["input"]["options"]
-        .as_array()
-        .map(|options| {
-            options
-                .iter()
-                .enumerate()
-                .map(|(index, option)| {
-                    format!(
-                        "  {}. {}",
-                        index + 1,
-                        escape_text(option.as_str().unwrap_or_default())
-                    )
-                })
-                .collect::<String>()
-        })
-        .unwrap_or_default();
-    let expiry = question["expires_at"]
-        .as_str()
-        .and_then(|expires| remaining_minutes(expires, Timestamp::now()))
+pub(super) fn question_row(question: &QuestionView, bots: &[BotListEntry]) -> Result<String> {
+    let bot = question.bot;
+    let options = question
+        .input
+        .options
+        .iter()
+        .flatten()
+        .enumerate()
+        .map(|(index, option)| format!("  {}. {}", index + 1, escape_text(option)))
+        .collect::<String>();
+    let expiry = question
+        .expires_at
+        .and_then(|expires| remaining_minutes(&expires.to_string(), Timestamp::now()))
         .map(|minutes| {
             format!(
                 "  expires in {minutes} minute{}",
@@ -426,25 +426,25 @@ pub(super) fn question_row(question: &Value, bots: &Value) -> Result<String> {
 
     Ok(format!(
         "{}  {}  {} ({})  {}{options}{expiry}",
-        entity_id(question, &["question"])?,
-        entity_id(question, &["run"])?,
-        escape_text(&question_bot_name(bots, bot)?),
+        question.question,
+        question.run,
+        escape_text(&question_bot_name(bots, bot)),
         bot,
-        escape_text(text_of(&question["input"], "text")?),
+        escape_text(&question.input.text),
     ))
 }
 
 /// The state a Question's details show.
-pub(super) fn question_state(question: &Value) -> &'static str {
-    if question["closed"].as_bool().unwrap_or(false) {
+pub(super) fn question_state(question: &QuestionView) -> &'static str {
+    if question.closed {
         "closed"
-    } else if question["expired"].as_bool().unwrap_or(false) {
+    } else if question.expired {
         "expired"
     } else {
-        match question["decision"]["kind"].as_str() {
-            Some("answered") => "answered",
-            Some("skipped") => "skipped",
-            _ => "waiting",
+        match question.decision {
+            Some(QuestionDecision::Answered { .. }) => "answered",
+            Some(QuestionDecision::Skipped) => "skipped",
+            None => "waiting",
         }
     }
 }
@@ -463,7 +463,7 @@ pub(super) fn remaining_minutes(expires_at: &str, now: Timestamp) -> Option<u64>
 
 /// Builds the decision `question answer` sends from its option and text.
 pub(super) fn question_answer(
-    question: &Value,
+    question: &QuestionView,
     option: Option<usize>,
     text: Option<String>,
 ) -> Result<QuestionDecision> {
@@ -477,12 +477,13 @@ pub(super) fn question_answer(
             option: None,
         });
     };
-    let options = question["input"]["options"]
-        .as_array()
+    let options = question
+        .input
+        .options
+        .as_ref()
         .context("this Question has no options")?;
     let chosen = options
         .get(option.checked_sub(1).context("--option starts at 1")?)
-        .and_then(Value::as_str)
         .with_context(|| format!("--option {option} is not offered by this Question"))?
         .to_owned();
     let typed = text.unwrap_or_default();
@@ -502,61 +503,47 @@ pub(super) fn question_answer(
 /// Prints one Question, its Conversation, and its current state.
 pub(super) fn write_question_details(
     out: &mut impl Write,
-    question: &Value,
-    bots: &Value,
-    conversations: &Value,
+    question: &QuestionView,
+    bots: &[BotListEntry],
+    conversations: &[ConversationView],
 ) -> Result<()> {
-    let id = entity_id(question, &["question"])?;
-    let run = entity_id(question, &["run"])?;
-    let bot = entity_id(question, &["bot"])?;
-    let chat = entity_id(question, &["chat"])?;
+    let id = question.question;
+    let run = question.run;
+    let bot = question.bot;
+    let chat = question.chat;
     writeln!(out, "Question {id}: {}", question_state(question))?;
     writeln!(out, "  run {run}")?;
     writeln!(
         out,
         "  bot {bot} ({})",
-        escape_text(&question_bot_name(bots, bot)?)
+        escape_text(&question_bot_name(bots, bot))
     )?;
-    writeln!(out, "  {}", question_conversation(conversations, chat)?)?;
-    writeln!(
-        out,
-        "  step {}",
-        question["step"].as_u64().unwrap_or_default()
-    )?;
-    writeln!(
-        out,
-        "  index {}",
-        question["index"].as_u64().unwrap_or_default()
-    )?;
-    writeln!(
-        out,
-        "  question {}",
-        escape_text(text_of(&question["input"], "text")?)
-    )?;
-    if let Some(detail) = question["input"]["detail"]
-        .as_str()
+    writeln!(out, "  {}", question_conversation(conversations, chat))?;
+    writeln!(out, "  step {}", question.step)?;
+    writeln!(out, "  index {}", question.index)?;
+    writeln!(out, "  question {}", escape_text(&question.input.text))?;
+    if let Some(detail) = question
+        .input
+        .detail
+        .as_deref()
         .filter(|detail| !detail.is_empty())
     {
         writeln!(out, "  detail {}", escape_text(detail))?;
     }
-    if let Some(options) = question["input"]["options"].as_array() {
+    if let Some(options) = question.input.options.as_ref() {
         for (index, option) in options.iter().enumerate() {
-            writeln!(
-                out,
-                "  option {} {}",
-                index + 1,
-                escape_text(option.as_str().unwrap_or_default())
-            )?;
+            writeln!(out, "  option {} {}", index + 1, escape_text(option))?;
         }
     }
-    if let Some(answer) = question["answer"].as_str() {
+    if let Some(answer) = question.answer {
         writeln!(out, "  answer {answer}")?;
     }
-    if let Some(text) = question["decision"]["text"].as_str() {
+    if let Some(QuestionDecision::Answered { text, .. }) = &question.decision {
         writeln!(out, "  answer text {}", escape_text(text))?;
     }
-    if let Some(expires) = question["expires_at"].as_str() {
-        match remaining_minutes(expires, Timestamp::now()) {
+    if let Some(expires) = question.expires_at {
+        let expires = expires.to_string();
+        match remaining_minutes(&expires, Timestamp::now()) {
             Some(minutes) if question_state(question) == "waiting" => writeln!(
                 out,
                 "  expires {expires} ({minutes} minute{} remaining)",
@@ -570,81 +557,85 @@ pub(super) fn write_question_details(
 }
 
 /// One row per pending approval: approval, run, bot, tool, reason, summary.
-fn approval_rows(list: &Value) -> Result<Vec<String>> {
-    list.as_array()
-        .context("no approvals in the answer")?
-        .iter()
-        .map(approval_row)
-        .collect()
+fn approval_rows(list: &[CommandApprovalCard]) -> Vec<String> {
+    list.iter().map(approval_row).collect()
 }
 
 /// Formats one pending approval as a single line.
-pub(super) fn approval_row(approval: &Value) -> Result<String> {
-    if let Some(conversation) = approval["conversation"].as_str() {
-        return Ok(format!(
+pub(super) fn approval_row(approval: &CommandApprovalCard) -> String {
+    match approval {
+        CommandApprovalCard::Audience(audience) => format!(
             "{}  {}  {}  {}  waiting for {}",
-            entity_id(approval, &["approval"])?,
-            conversation,
-            entity_id(approval, &["bot"])?,
-            escape_text(text_of(approval, "tool")?),
-            escape_text(text_of(approval, "waiting_on")?),
-        ));
+            audience.approval,
+            audience.conversation,
+            audience.bot,
+            escape_text(&audience.tool),
+            audience.waiting_on,
+        ),
+        CommandApprovalCard::Full(full) => format!(
+            "{}  {}  {}  {}  {}  {}",
+            full.approval,
+            full.run,
+            full.bot,
+            escape_text(&full.tool),
+            full.reason.as_str(),
+            escape_text(&full.summary)
+        ),
     }
-    Ok(format!(
-        "{}  {}  {}  {}  {}  {}",
-        entity_id(approval, &["approval"])?,
-        entity_id(approval, &["run"])?,
-        entity_id(approval, &["bot"])?,
-        escape_text(text_of(approval, "tool")?),
-        text_of(approval, "reason")?,
-        escape_text(approval["summary"].as_str().unwrap_or_default())
-    ))
 }
 
 /// Prints where one approval sits in its run.
-pub(super) fn write_approval_details(out: &mut impl Write, approval: &Value) -> Result<()> {
-    if let Some(reason) = approval["review_reason"].as_str() {
+pub(super) fn write_approval_details(
+    out: &mut impl Write,
+    approval: &CommandApprovalCard,
+) -> Result<()> {
+    match approval {
+        CommandApprovalCard::Audience(audience) => {
+            write_audience_details(out, audience)?;
+        }
+        CommandApprovalCard::Full(full) => {
+            write_full_details(out, full)?;
+        }
+    }
+
+    Ok(())
+}
+
+/// Prints the audience projection's details.
+fn write_audience_details(out: &mut impl Write, approval: &ApprovalAudienceView) -> Result<()> {
+    if let Some(reason) = approval.review_reason.as_deref() {
         writeln!(out, "  review {}", escape_text(reason))?;
     }
-    if let Some(conversation) = approval["conversation"].as_str() {
-        writeln!(out, "  conversation {conversation}")?;
-        writeln!(
-            out,
-            "  waiting for {}",
-            escape_text(text_of(approval, "waiting_on")?)
-        )?;
-        writeln!(
-            out,
-            "  can answer {}",
-            approval["can_answer"].as_bool().unwrap_or(false)
-        )?;
-        return Ok(());
+    writeln!(out, "  conversation {}", approval.conversation)?;
+    writeln!(out, "  waiting for {}", approval.waiting_on)?;
+    writeln!(out, "  can answer {}", approval.can_answer)?;
+    Ok(())
+}
+
+/// Prints the full card's details.
+fn write_full_details(out: &mut impl Write, approval: &ApprovalCardFull) -> Result<()> {
+    if let Some(reason) = approval.review_reason.as_deref() {
+        writeln!(out, "  review {}", escape_text(reason))?;
     }
-    if let Some(step) = approval["step"].as_u64() {
-        writeln!(out, "  step {step}")?;
-    }
-    if let Some(index) = approval["index"].as_u64() {
+    writeln!(out, "  step {}", approval.step)?;
+    if let Some(index) = approval.index {
         writeln!(out, "  index {index}")?;
     }
-    if let Some(action) = approval["action"].as_str() {
-        writeln!(out, "  action {action}")?;
-    }
-    if let Some(chat) = approval["chat"].as_str() {
-        writeln!(out, "  chat {chat}")?;
-    }
-    if let Some(rule) = approval["rule"].as_str() {
+    writeln!(out, "  action {}", approval.action)?;
+    writeln!(out, "  chat {}", approval.chat)?;
+    if let Some(rule) = approval.rule {
         writeln!(out, "  rule {rule}")?;
     }
     // The directory the run works in, when it named one: the action lands
     // there, so the User reads it before answering.
-    if let Some(cwd) = approval["cwd"].as_str() {
+    if let Some(cwd) = approval.cwd.as_deref() {
         writeln!(out, "  cwd {}", escape_text(cwd))?;
     }
     // An ambiguous approval cannot name one rule; saying so lets the User
     // know the answer may create a different lasting rule than expected.
-    let ambiguous = approval["ambiguous"].as_bool().unwrap_or(false);
+    let ambiguous = approval.ambiguous.unwrap_or(false);
     writeln!(out, "  ambiguous {ambiguous}")?;
-    if let Some(arguments) = approval.get("arguments") {
+    if let Some(arguments) = approval.arguments.as_ref() {
         // The whole action, escaped and never clipped, so the User can check
         // exactly what the approval will run.
         let arguments =
@@ -660,8 +651,9 @@ pub(super) async fn rule(command: RuleCommand) -> Result<()> {
     let credential = Credential::load()?;
     match command {
         RuleCommand::List { bot } => {
-            let list = client::command(&credential, CommandCall::RuleList { bot }).await?;
-            for row in rule_rows(&list)? {
+            let list: Vec<Rule> =
+                client::command_typed(&credential, CommandCall::RuleList { bot }).await?;
+            for row in rule_rows(&list) {
                 println!("{row}");
             }
         }
@@ -683,7 +675,7 @@ pub(super) async fn rule(command: RuleCommand) -> Result<()> {
                 script.as_deref(),
                 server.as_deref(),
             )?;
-            let result = client::command(
+            let result: RuleAddResult = client::command_typed(
                 &credential,
                 CommandCall::RuleAdd {
                     bot,
@@ -709,16 +701,13 @@ pub(super) async fn rule(command: RuleCommand) -> Result<()> {
                     skill.as_deref(),
                     script.as_deref(),
                     server.as_deref()
-                )?
+                )
             );
         }
         RuleCommand::Remove { rule } => {
-            let result = client::command(&credential, CommandCall::RuleRemove { rule }).await?;
-            let shown = result
-                .get("rule")
-                .and_then(Value::as_str)
-                .map_or_else(|| rule.to_string(), str::to_owned);
-            println!("Removed rule {shown}.");
+            let result: RuleRemoveResult =
+                client::command_typed(&credential, CommandCall::RuleRemove { rule }).await?;
+            println!("Removed rule {}.", result.rule);
         }
     }
 
@@ -726,42 +715,41 @@ pub(super) async fn rule(command: RuleCommand) -> Result<()> {
 }
 
 /// One row per rule: rule, bot, effect, tool, and the matching prefix.
-pub(super) fn rule_rows(list: &Value) -> Result<Vec<String>> {
-    list.as_array()
-        .context("no rules in the answer")?
-        .iter()
-        .map(rule_row)
-        .collect()
+pub(super) fn rule_rows(list: &[Rule]) -> Vec<String> {
+    list.iter().map(rule_row).collect()
 }
 
 /// Formats one rule as a single line.
-fn rule_row(rule: &Value) -> Result<String> {
+fn rule_row(rule: &Rule) -> String {
+    let view = &rule.rule;
     let mut row = format!(
         "{}  {}  {}  {}",
-        entity_id(rule, &["rule", "id"])?,
-        entity_id(rule, &["bot"])?,
-        text_of(rule, "effect")?,
-        text_of(rule, "tool")?
+        view.rule,
+        view.bot,
+        view.effect.as_str(),
+        view.tool
     );
-    if let Some(prefix) = rule["command_prefix"].as_str() {
+    if let Some(prefix) = view.command_prefix.as_deref() {
         row.push_str(&format!("  command-prefix {prefix}"));
     }
-    if let Some(prefix) = rule["path_prefix"].as_str() {
+    if let Some(prefix) = view.path_prefix.as_deref() {
         row.push_str(&format!("  path-prefix {prefix}"));
     }
-    if let Some(server) = rule["server"].as_str() {
-        let shown = rule["server_name"].as_str().unwrap_or(server);
+    if let Some(server) = view.server {
+        let server = server.to_string();
+        let shown = rule.server_name.as_deref().unwrap_or(&server);
         row.push_str(&format!("  server {shown}"));
     }
-    if let Some(script) = rule["script"].as_str() {
-        let skill = rule["skill_name"]
-            .as_str()
-            .or_else(|| rule["skill"].as_str())
+    if let Some(script) = view.script.as_deref() {
+        let skill = rule
+            .skill_name
+            .clone()
+            .or_else(|| view.skill.map(|skill| skill.to_string()))
             .unwrap_or_default();
         row.push_str(&format!("  skill {skill}  script {script}"));
     }
 
-    Ok(row)
+    row
 }
 
 /// The line that reports one added rule.
@@ -800,7 +788,7 @@ pub(super) fn rule_add_line(
 /// Space returned shows the rule that actually exists, not the text typed.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn rule_add_report(
-    result: &Value,
+    result: &RuleAddResult,
     bot: Id,
     effect: &str,
     tool: &str,
@@ -809,22 +797,22 @@ pub(super) fn rule_add_report(
     skill: Option<&str>,
     script: Option<&str>,
     server: Option<&str>,
-) -> Result<String> {
-    let rule = entity_id(result, &["rule", "id"])?;
-    let command_prefix = result.get("command_prefix").map_or_else(
-        || command_prefix.map(str::to_owned),
-        |value| value.as_str().map(str::to_owned),
-    );
-    let path_prefix = result.get("path_prefix").map_or_else(
-        || path_prefix.map(str::to_owned),
-        |value| value.as_str().map(str::to_owned),
-    );
+) -> String {
+    let rule = result.rule;
+    let command_prefix = result
+        .command_prefix
+        .clone()
+        .or_else(|| command_prefix.map(str::to_owned));
+    let path_prefix = result
+        .path_prefix
+        .clone()
+        .or_else(|| path_prefix.map(str::to_owned));
 
     // The answer names the server when the rule was about one; the typed
     // name is the fallback for an answer that predates the field.
-    let server = result.get("server_name").and_then(Value::as_str).or(server);
+    let server = result.server_name.as_deref().or(server);
 
-    Ok(rule_add_line(
+    rule_add_line(
         rule,
         bot,
         effect,
@@ -834,7 +822,7 @@ pub(super) fn rule_add_report(
         skill,
         script,
         server,
-    ))
+    )
 }
 
 /// Refuses a prefix that cannot match the tool it names.

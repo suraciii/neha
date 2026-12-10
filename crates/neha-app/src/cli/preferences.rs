@@ -6,6 +6,9 @@ use anyhow::Result;
 use clap::Subcommand;
 use neha::record::{ApprovalMode, InFlightMode};
 use neha::surface::CommandCall;
+use neha_space::commands::responses::{
+    PreferenceApprovalModeSetResult, PreferenceListResult, PreferenceSetResult,
+};
 
 use crate::client::{self, Credential};
 
@@ -32,18 +35,11 @@ pub(super) async fn run(command: PreferenceCommand) -> Result<()> {
     let credential = Credential::load()?;
     match command {
         PreferenceCommand::Show => {
-            let result = client::command(&credential, CommandCall::PreferenceList).await?;
-            println!(
-                "in-flight mode: {}",
-                result["in_flight_mode"].as_str().unwrap_or("steer")
-            );
-            println!(
-                "approval mode: {}",
-                result["approval_mode"].as_str().unwrap_or("standard")
-            );
-            if result["approval_mode"].as_str() == Some("auto")
-                && result["auto_review_available"].as_bool() == Some(false)
-            {
+            let result: PreferenceListResult =
+                client::command_typed(&credential, CommandCall::PreferenceList).await?;
+            println!("in-flight mode: {}", result.in_flight_mode.as_str());
+            println!("approval mode: {}", result.approval_mode.as_str());
+            if result.approval_mode == ApprovalMode::Auto && !result.auto_review_available {
                 println!(
                     "auto review: unavailable (no active Space review model; using standard rules)"
                 );
@@ -51,35 +47,25 @@ pub(super) async fn run(command: PreferenceCommand) -> Result<()> {
         }
         PreferenceCommand::Set { mode } => {
             let mode = InFlightMode::parse(&mode).expect("clap checked the mode");
-            let result = client::command(
+            let result: PreferenceSetResult = client::command_typed(
                 &credential,
                 CommandCall::PreferenceSet {
                     in_flight_mode: mode,
                 },
             )
             .await?;
-            println!(
-                "in-flight mode: {}",
-                result["in_flight_mode"]
-                    .as_str()
-                    .unwrap_or_else(|| mode.as_str())
-            );
+            println!("in-flight mode: {}", result.in_flight_mode.as_str());
         }
         PreferenceCommand::ApprovalMode { mode } => {
             let mode = ApprovalMode::parse(&mode.replace('-', "_")).expect("clap checked the mode");
-            let result = client::command(
+            let result: PreferenceApprovalModeSetResult = client::command_typed(
                 &credential,
                 CommandCall::PreferenceApprovalModeSet {
                     approval_mode: mode,
                 },
             )
             .await?;
-            println!(
-                "approval mode: {}",
-                result["approval_mode"]
-                    .as_str()
-                    .unwrap_or_else(|| mode.as_str())
-            );
+            println!("approval mode: {}", result.approval_mode.as_str());
         }
     }
 

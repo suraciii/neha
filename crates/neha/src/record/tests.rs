@@ -12,8 +12,8 @@ use super::{
     QuestionRequested, RunAccess, RunPlanned, RunQueued, RunResumeReason, RunResumed, RunStep,
     RunWaitReason, RunWaiting, ScreenControl, ScreenControlAction, SkillAdded, SkillFile,
     SkillLibrary, SkillScript, SkillUpdated, SkippedCall, TASK_CARD_KIND, TakeoverAnswer,
-    VaultAnswered, VaultDeclined, VaultRemoved, VaultRequested, VaultSaved, VaultUpdated,
-    VaultUsed,
+    TaskState, VaultAnswered, VaultDeclined, VaultRemoved, VaultRequested, VaultSaved,
+    VaultUpdated, VaultUsed,
 };
 use crate::event::EventClass;
 use crate::file::MAX_FILE_BYTES;
@@ -1780,6 +1780,8 @@ fn a_computer_sharing_change_round_trips() {
         serde_json::to_value(ComputerSharing::Exclusive).unwrap(),
         serde_json::json!("exclusive")
     );
+    assert_eq!(ComputerSharing::Shared.as_str(), "shared");
+    assert_eq!(ComputerSharing::Exclusive.as_str(), "exclusive");
     assert!(
         EventKind::ComputerUpdated
             .validate_author(Author::User(Id::new()), None)
@@ -1790,6 +1792,24 @@ fn a_computer_sharing_change_round_trips() {
             .validate_author(Author::Bot(Id::new()), None)
             .is_err()
     );
+}
+
+#[test]
+fn every_task_state_names_its_wire_value() {
+    for state in [
+        TaskState::Waiting,
+        TaskState::Ready,
+        TaskState::Claimed,
+        TaskState::Blocked,
+        TaskState::Completed,
+        TaskState::Failed,
+        TaskState::Canceled,
+    ] {
+        assert_eq!(
+            serde_json::to_value(state).unwrap(),
+            serde_json::json!(state.as_str())
+        );
+    }
 }
 
 #[test]

@@ -25,10 +25,10 @@ use ts_rs::TS;
 use crate::identity::SessionClient;
 
 use super::{
-    AdminCatalogVendor, AdminCreditsOverview, AdminModelView, AdminPreviewModelView,
-    AdminProviderView, AdminSpaceCreditDetail, ControlPlane, EmailOtpOutcome, HostAccount,
-    HostDeploymentConfig, HostInvitation, HostSession, HostSpace, HostSpaceInvitationSummary,
-    HostingError, SpaceInvitationRegistration,
+    AdminCatalogVendor, AdminCreditAdjustmentResponse, AdminCreditsOverview, AdminModelView,
+    AdminPreviewModelView, AdminProviderView, AdminSpaceCreditDetail, ControlPlane,
+    EmailOtpOutcome, HostAccount, HostDeploymentConfig, HostInvitation, HostSession, HostSpace,
+    HostSpaceInvitationSummary, HostingError, SpaceInvitationRegistration,
 };
 
 pub(super) fn router(hosting: Arc<ControlPlane>) -> Router {
@@ -2094,7 +2094,7 @@ async fn admin_grant_space_credit(
     authed: HostAuthed,
     AxumPath(id): AxumPath<String>,
     Json(request): Json<CreditAdjustRequest>,
-) -> Result<Json<Value>, HostApiError> {
+) -> Result<Json<AdminCreditAdjustmentResponse>, HostApiError> {
     require_admin_origin(&headers, &hosting)?;
     let id: Id = id
         .parse()
@@ -2103,7 +2103,9 @@ async fn admin_grant_space_credit(
     let credit = hosting
         .admin_grant_space_credit(&authed.account, id, amount, request.note.as_deref())
         .await?;
-    Ok(Json(json!({"credit": credit})))
+    Ok(Json(AdminCreditAdjustmentResponse {
+        credit: (&credit).into(),
+    }))
 }
 
 async fn admin_revoke_space_credit(
@@ -2112,7 +2114,7 @@ async fn admin_revoke_space_credit(
     authed: HostAuthed,
     AxumPath(id): AxumPath<String>,
     Json(request): Json<CreditAdjustRequest>,
-) -> Result<Json<Value>, HostApiError> {
+) -> Result<Json<AdminCreditAdjustmentResponse>, HostApiError> {
     require_admin_origin(&headers, &hosting)?;
     let id: Id = id
         .parse()
@@ -2121,7 +2123,9 @@ async fn admin_revoke_space_credit(
     let credit = hosting
         .admin_revoke_space_credit(&authed.account, id, amount, request.note.as_deref())
         .await?;
-    Ok(Json(json!({"credit": credit})))
+    Ok(Json(AdminCreditAdjustmentResponse {
+        credit: (&credit).into(),
+    }))
 }
 
 async fn admin_set_space_credit_suspended(
@@ -2130,7 +2134,7 @@ async fn admin_set_space_credit_suspended(
     authed: HostAuthed,
     AxumPath(id): AxumPath<String>,
     Json(request): Json<SetCreditSuspendedRequest>,
-) -> Result<Json<Value>, HostApiError> {
+) -> Result<Json<AdminCreditAdjustmentResponse>, HostApiError> {
     require_admin_origin(&headers, &hosting)?;
     let id: Id = id
         .parse()
@@ -2138,7 +2142,9 @@ async fn admin_set_space_credit_suspended(
     let credit = hosting
         .admin_set_space_credit_suspended(&authed.account, id, request.suspended)
         .await?;
-    Ok(Json(json!({"credit": credit})))
+    Ok(Json(AdminCreditAdjustmentResponse {
+        credit: (&credit).into(),
+    }))
 }
 
 async fn admin_deployment_usage(
