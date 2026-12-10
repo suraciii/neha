@@ -111,30 +111,38 @@ pub(crate) async fn effective_gate(deps: Option<&RunDeps>, acting: Id) -> Approv
         Ok(state) => state.approval_mode(acting),
         Err(_) => return ApprovalGate::Standard,
     };
-    if mode != ApprovalMode::Auto {
-        return match mode {
-            ApprovalMode::NeverAsk => ApprovalGate::NeverAsk,
-            _ => ApprovalGate::Standard,
-        };
+    match mode {
+        ApprovalMode::Auto => match review_target(Some(deps)).await {
+            Some(target) => ApprovalGate::Auto(Box::new(target)),
+            None => ApprovalGate::Standard,
+        },
+        ApprovalMode::NeverAsk => ApprovalGate::NeverAsk,
+        _ => ApprovalGate::Standard,
     }
-    let Some(configured) = deps.config.approvals.review_model.as_deref() else {
-        return ApprovalGate::Standard;
-    };
+}
+
+/// Resolves the Space's configured review Model and its Provider key.
+///
+/// The acting User's mode does not matter here: a hard boundary that Minimal
+/// prompts may not skip still hands one call to a configured reviewer, and
+/// only an answer that allows it lets the call run. `None` means the review
+/// path cannot run, so the call keeps its card.
+pub(crate) async fn review_target(deps: Option<&RunDeps>) -> Option<ReviewTarget> {
+    let deps = deps?;
+    let configured = deps.config.approvals.review_model.as_deref()?;
     let found = match deps.state.read() {
         Ok(state) => resolve_review_model(&state, configured),
         Err(_) => None,
-    };
-    let Some((model, provider, protocol)) = found else {
-        return ApprovalGate::Standard;
-    };
+    }?;
+    let (model, provider, protocol) = found;
     match deps.secrets.provider_key(provider.id).await {
-        Ok(api_key) => ApprovalGate::Auto(Box::new(ReviewTarget {
+        Ok(api_key) => Some(ReviewTarget {
             model,
             provider,
             api_key,
             protocol,
-        })),
-        Err(_) => ApprovalGate::Standard,
+        }),
+        Err(_) => None,
     }
 }
 
@@ -240,14 +248,16 @@ fn canvas_read_answer(answer: &str) -> bool {
     })
 }
 
-/// Returns the MCP servers this Run already reached through a finished call.
+/// Returns the MCP servers this Run already reached through a successful call.
 ///
 /// A read-only call to one of them asks nothing again: the same Server was
 /// already trusted in this Run, and a long list/get chain stays one decision.
+/// A failed or timed-out call proves nothing, so it is not trusted here.
 pub(crate) fn trusted_mcp_servers(run: &RunView) -> std::collections::HashSet<Id> {
     run.actions
         .iter()
         .filter(|action| action.finished)
+        .filter(|action| action.status == neha::record::ActionStatus::Succeeded)
         .filter_map(|action| action.server)
         .collect()
 }
@@ -407,7 +417,7 @@ async fn review_context(log: &RunLog<'_>) -> Option<(String, String, String)> {
             run.standing_work
                 .and_then(|work| state.standing_work.get(&work))
                 .filter(|work| work.creator == run.acting)
-                .map(|work| (work.work, work.creator))
+                .map(|work| (work.work, work.prompt.clone(), work.prompt_author))
         });
         (
             run.chat,
@@ -419,10 +429,16 @@ async fn review_context(log: &RunLog<'_>) -> Option<(String, String, String)> {
         )
     };
     // An Automation Run has a synthetic Message id; its User-authored prompt
-    // lives on the Standing Work. A deleted work has no verifiable creator, so
-    // it fails closed rather than trusting a replay-only instruction.
-    if let Some(work_creator) = automation {
-        let (work, creator) = work_creator?;
+    // lives on the Standing Work. The projection keeps the prompt's author, so
+    // the usual answer is a constant-time comparison. A record written before
+    // the projection kept the author falls back to one bounded event read; a
+    // deleted work has no verifiable creator and fails closed rather than
+    // trusting a replay-only instruction.
+    if let Some(standing) = automation {
+        let (work, prompt, author) = standing?;
+        if let Some(author) = author {
+            return (author == acting).then_some((prompt, bot_name, bot_role));
+        }
         let (prompt, author) = log
             .store
             .reader()
@@ -430,7 +446,7 @@ async fn review_context(log: &RunLog<'_>) -> Option<(String, String, String)> {
             .await
             .ok()
             .flatten()?;
-        if author != creator {
+        if author != acting {
             return None;
         }
         return Some((prompt, bot_name, bot_role));

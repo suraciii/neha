@@ -1267,7 +1267,8 @@ const app: Record<AppKey, string> = {
   "settings.approvals.choices": "审批",
   "settings.approvals.error": "审批模式未保存。",
   "settings.approvals.neverAsk": "最少打扰",
-  "settings.approvals.neverAsk.hint": "自动允许大多数操作；删除、权限变更和本机目录边界仍会询问。",
+  "settings.approvals.neverAsk.hint":
+    "在私聊中跳过常规确认；应用控制、完全访问下的本机首次运行、群组或无人看管运行的首次使用，以及读取过外部内容后的持久写入仍会询问。",
   "settings.approvals.note": "选择 Bot 行动前询问的频率。硬性边界始终会询问。",
   "settings.approvals.standard": "标准",
   "settings.approvals.standard.hint": "沙盒与只读操作自动放行；外部写入和本机操作会先询问。",

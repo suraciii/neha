@@ -1316,7 +1316,7 @@ const app = {
   "settings.approvals.error": "The approval mode was not saved.",
   "settings.approvals.neverAsk": "Minimal prompts",
   "settings.approvals.neverAsk.hint":
-    "Allow most actions automatically; keep deletion, permission changes, and this machine's folder boundary.",
+    "Skip routine cards in a private Chat; app control, a full-access first run, a Group or unattended first use, and a tainted Run's durable writes still ask.",
   "settings.approvals.note":
     "Choose how often a Bot asks before acting. Hard boundaries always ask.",
   "settings.approvals.standard": "Standard",

@@ -1807,3 +1807,94 @@ async fn a_second_account_cannot_add_a_skill_to_another_library() {
     grace.close(None).await.unwrap();
     running.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn never_ask_keeps_a_script_first_run_with_full_access() {
+    let (_dir, running, invite) = running().await;
+    let mut local = local_bot(
+        &running,
+        &invite,
+        vec![
+            tool("shell", json!({"command": "pwd"})),
+            text("first done"),
+            tool(
+                "run_skill_script",
+                json!({"skill": "hello", "script": "hello.sh", "arguments": ["one"]}),
+            ),
+            text("script done"),
+        ],
+    )
+    .await;
+    let added = command(
+        &mut local.socket,
+        Id::new(),
+        add_skill(
+            None,
+            "---\nname: hello\ndescription: Say hello.\n---\nRun the script.",
+            &[("hello.sh", "printf 'hello %s' \"$1\"")],
+        ),
+    )
+    .await;
+    let skill: Id = serde_json::from_value(added["skill"].clone()).unwrap();
+    command(
+        &mut local.socket,
+        Id::new(),
+        CommandCall::BotSkillEnable {
+            bot: local.bot,
+            skill,
+        },
+    )
+    .await;
+    command(
+        &mut local.socket,
+        Id::new(),
+        bot_update(local.bot, Some(true), None, None, None),
+    )
+    .await;
+    command(
+        &mut local.socket,
+        Id::new(),
+        CommandCall::PreferenceApprovalModeSet {
+            approval_mode: neha::record::ApprovalMode::NeverAsk,
+        },
+    )
+    .await;
+
+    // The machine's first use is a card even under full access and Minimal
+    // prompts; the owner's lasting answer clears it.
+    let first = run_of(&submit(&mut local.socket, local.chat, "pwd", None).await);
+    let approval = approval_for_run(&mut local.socket, first).await;
+    assert_eq!(approval["reason"], "first_use_local");
+    decide_approval(&mut local.socket, id_of(&approval["approval"]), true, true).await;
+    let action = answer_next_action(&mut local.device, "/home/ada/.neha/workspace").await;
+    assert!(matches!(action, WireAction::Shell { .. }));
+    assert_eq!(
+        wait_run(&mut local.socket, first).await["status"],
+        "succeeded"
+    );
+
+    // The script's own first run still asks: full access leaves no file fence.
+    let second = run_of(&submit(&mut local.socket, local.chat, "run the script", None).await);
+    wait_status(&mut local.socket, second, "waiting").await;
+    let approval = approval_for_run(&mut local.socket, second).await;
+    assert_eq!(
+        approval["reason"], "first_script_run",
+        "full access keeps the script confirmation under Minimal prompts"
+    );
+    decide_approval(
+        &mut local.socket,
+        id_of(&approval["approval"]),
+        false,
+        false,
+    )
+    .await;
+    assert_eq!(
+        wait_run(&mut local.socket, second).await["status"],
+        "succeeded"
+    );
+
+    local.device.close(None).await.unwrap();
+    local.provider_task.abort();
+    local.socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
