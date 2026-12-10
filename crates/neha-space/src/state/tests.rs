@@ -852,6 +852,48 @@ fn a_replayed_provider_update_keeps_its_name_and_enabled_state() {
     );
 }
 
+#[test]
+fn a_replayed_provider_added_event_keeps_the_name_it_was_created_with() {
+    let owner = Id::new();
+    let provider = Id::new();
+    let blank = Id::new();
+    let mut state = State::default();
+    state
+        .apply(&event(
+            EventKind::ProviderAdded,
+            Author::User(owner),
+            serde_json::json!({
+                "provider": provider,
+                "name": "Atlas",
+                "protocol": "chat_completions",
+                "base_url": "http://127.0.0.1:9000/v1",
+                "models": [],
+                "default_model": null,
+            }),
+            1,
+        ))
+        .unwrap();
+    assert_eq!(state.providers[&provider].name.as_deref(), Some("Atlas"));
+
+    // An empty name is no name, exactly as later creation treats it.
+    state
+        .apply(&event(
+            EventKind::ProviderAdded,
+            Author::User(owner),
+            serde_json::json!({
+                "provider": blank,
+                "name": "",
+                "protocol": "chat_completions",
+                "base_url": "http://127.0.0.1:9001/v1",
+                "models": [],
+                "default_model": null,
+            }),
+            2,
+        ))
+        .unwrap();
+    assert_eq!(state.providers[&blank].name, None);
+}
+
 /// A Space with an owner, a Bot, its Computer, and the owner's Chat.
 ///
 /// The owner is a joined User as well, so an event that names the owner of

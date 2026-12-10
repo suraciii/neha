@@ -1068,6 +1068,10 @@ fn an_old_model_data_is_still_tool_capable() {
         panic!("expected a Provider");
     };
     assert_eq!(data.vendor, None);
+    assert_eq!(
+        data.name, None,
+        "a record written before Provider names decodes unnamed"
+    );
     assert!(data.models[0].tools, "old Models could call tools");
     assert!(data.models[0].thinking_levels.is_empty());
 

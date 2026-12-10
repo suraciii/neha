@@ -60,7 +60,7 @@ pub use credits::{
 };
 pub use providers::{
     AdminAddProviderRequest, AdminCatalogVendor, AdminModelDeclaration, AdminModelView,
-    AdminProviderView, AdminUpdateModelRequest,
+    AdminPreviewModelView, AdminPreviewProviderRequest, AdminProviderView, AdminUpdateModelRequest,
 };
 pub use store::{
     DATABASE_FILE as HOST_DATABASE_FILE, DEFAULT_SPACE_INVITATION_MAX_USES, DeviceApproval,
@@ -883,8 +883,15 @@ impl Hosting {
     ) -> Result<RunningHosting, HostingError> {
         let deployment = crate::config::DeploymentMode::from_env()
             .map_err(|error| HostingError::Message(error.to_string()))?;
-        Self::start_with_role_for_deployment(config, listener, role, deployment, private_roots)
-            .await
+        Self::start_with_role_for_deployment(
+            config,
+            listener,
+            role,
+            deployment,
+            private_roots,
+            None,
+        )
+        .await
     }
 
     /// Starts a real Hosting listener with an explicit policy for tests.
@@ -900,6 +907,26 @@ impl Hosting {
             Role::All,
             deployment,
             crate::config::PrivateRoots::default(),
+            None,
+        )
+        .await
+    }
+
+    /// Starts a real Hosting listener for tests that need to reach a loopback
+    /// endpoint despite the multi-Space egress policy.
+    #[cfg(test)]
+    pub(crate) async fn start_for_test_with_private_endpoints(
+        config: Config,
+        listener: TcpListener,
+        deployment: crate::config::DeploymentMode,
+    ) -> Result<RunningHosting, HostingError> {
+        Self::start_with_role_for_deployment(
+            config,
+            listener,
+            Role::All,
+            deployment,
+            crate::config::PrivateRoots::default(),
+            Some(true),
         )
         .await
     }
@@ -910,6 +937,7 @@ impl Hosting {
         role: Role,
         deployment: crate::config::DeploymentMode,
         private_roots: crate::config::PrivateRoots,
+        private_endpoints: Option<bool>,
     ) -> Result<RunningHosting, HostingError> {
         reject_legacy_home(&config.root)?;
         let origin = reqwest::Url::parse(config.origin.trim_end_matches('/'))
@@ -990,8 +1018,11 @@ impl Hosting {
             }
             _ => None,
         };
-        let private_endpoints_override = crate::config::private_endpoints_override_from_env()
-            .map_err(|error| HostingError::Message(error.to_string()))?;
+        let private_endpoints_override = match private_endpoints {
+            Some(allowed) => Some(allowed),
+            None => crate::config::private_endpoints_override_from_env()
+                .map_err(|error| HostingError::Message(error.to_string()))?,
+        };
         let env_registration_mode = crate::config::RegistrationMode::from_env()
             .map_err(|error| HostingError::Message(error.to_string()))?;
         let env_default_space_quota = crate::config::default_space_quota_from_env()

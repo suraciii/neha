@@ -26,11 +26,19 @@ export default function ModelRow(props: {
   // The Hosted list has no Provider card header, so its rows carry the paused
   // mark themselves.
   showPausedMark?: boolean;
+  // A custom Provider's Models are declared by hand, so its rows own their
+  // removal. A default Model stays: the Space needs one.
+  removable?: boolean;
   onSet: (model: string, overrides: ModelOverrides) => Promise<boolean>;
   onReset: (model: string, fields: ModelOverrideField[]) => Promise<boolean>;
   onDefault?: (model: string) => Promise<boolean>;
+  onRemove?: (name: string) => Promise<string | null>;
 }) {
   const [configuring, setConfiguring] = createSignal(false);
+  const [removing, setRemoving] = createSignal(false);
+  const [removeError, setRemoveError] = createSignal<string | null>(null);
+  const [removeBusy, setRemoveBusy] = createSignal(false);
+  let removeCancel: HTMLButtonElement | undefined;
   // The switch answers the press at once. A failed write puts the record's
   // value back; a successful one clears the local value when the refreshed
   // Model arrives.
@@ -55,6 +63,18 @@ export default function ModelRow(props: {
       setToggling(null);
     },
   );
+  async function remove() {
+    if (props.busy || removeBusy() || !props.onRemove) return;
+    setRemoveBusy(true);
+    setRemoveError(null);
+    const failure = await props.onRemove(model().name);
+    setRemoveBusy(false);
+    if (failure !== null) {
+      setRemoveError(failure === "" ? t("settings.models.model.remove.failed") : failure);
+      return;
+    }
+    setRemoving(false);
+  }
   return (
     <>
       <div class={enabled() ? "model-row" : "model-row is-disabled"}>
@@ -140,6 +160,25 @@ export default function ModelRow(props: {
             </button>
           </Show>
           <Show when={props.admin && props.configurable !== false}>
+            <Show when={props.removable === true && props.onRemove !== undefined}>
+              <button
+                class="row-action row-action--danger"
+                type="button"
+                disabled={props.busy || model().is_default}
+                title={
+                  model().is_default
+                    ? t("settings.models.disable.default")
+                    : t("settings.models.model.remove")
+                }
+                onClick={() => {
+                  setRemoveError(null);
+                  setRemoving(true);
+                  queueMicrotask(() => removeCancel?.focus());
+                }}
+              >
+                {t("settings.models.model.remove")}
+              </button>
+            </Show>
             <IconButton
               icon="gear"
               label={t("settings.models.config.open", { name: name() })}
@@ -149,6 +188,36 @@ export default function ModelRow(props: {
           </Show>
         </div>
       </div>
+      <Show when={removing()}>
+        <fieldset class="model-remove" aria-label={t("settings.models.model.remove")}>
+          <p class="caption">{t("settings.models.model.remove.hint")}</p>
+          <div class="model-remove__actions">
+            <button
+              ref={removeCancel}
+              class="btn btn--quiet"
+              type="button"
+              disabled={removeBusy()}
+              onClick={() => setRemoving(false)}
+            >
+              {t("common.cancel")}
+            </button>
+            <button
+              class="btn btn--danger"
+              type="button"
+              disabled={removeBusy() || props.busy}
+              aria-busy={removeBusy() ? "true" : undefined}
+              onClick={() => void remove()}
+            >
+              {t("settings.models.model.remove.confirm")}
+            </button>
+          </div>
+          <Show when={removeError()}>
+            <p class="field__error" role="alert">
+              {removeError()}
+            </p>
+          </Show>
+        </fieldset>
+      </Show>
       <Show when={configuring()}>
         <ModelConfigDialog
           model={model()}

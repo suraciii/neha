@@ -3466,12 +3466,15 @@ export class FakeCommands {
       case "provider_preview":
       case "provider_add":
       case "provider_connect":
+      case "provider_edit":
+      case "provider_test":
       case "provider_update":
       case "provider_remove":
       case "provider_refresh":
       case "model_default":
       case "model_thinking_set":
       case "model_set":
+      case "model_set_enabled":
       case "model_reset":
         return providerCommand<T>(space, emit, ensureInitialBot, name, args);
       case "message_send": {
@@ -4760,7 +4763,6 @@ export class FakeCommands {
           | "model_reset"
           | "model_set"
           | "provider_preview"
-          | "provider_edit"
           | "control_release"
           | "vault_set"
           | "subagent_show"

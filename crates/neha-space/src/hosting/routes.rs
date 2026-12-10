@@ -180,6 +180,10 @@ pub(super) fn router(hosting: Arc<Hosting>) -> Router {
             get(admin_list_deployment_providers).post(admin_add_deployment_provider),
         )
         .route(
+            "/api/host/admin/providers/preview",
+            post(admin_preview_deployment_provider_models),
+        )
+        .route(
             "/api/host/admin/providers/{id}",
             delete(admin_delete_deployment_provider),
         )
@@ -1877,6 +1881,19 @@ async fn admin_add_deployment_provider(
         .admin_add_deployment_provider(&authed.account, request)
         .await?;
     Ok(Json(json!({"provider": provider, "models": models})))
+}
+
+async fn admin_preview_deployment_provider_models(
+    State(hosting): State<Arc<Hosting>>,
+    headers: HeaderMap,
+    authed: HostAuthed,
+    Json(request): Json<super::AdminPreviewProviderRequest>,
+) -> Result<Json<Value>, HostApiError> {
+    require_admin_origin(&headers, &hosting)?;
+    let models = hosting
+        .admin_preview_deployment_models(&authed.account, request)
+        .await?;
+    Ok(Json(json!({"models": models})))
 }
 
 async fn admin_delete_deployment_provider(

@@ -154,6 +154,7 @@ async fn the_catalog_gates_and_connects_a_known_vendor() {
         &mut socket,
         Id::new(),
         CommandCall::ProviderConnect(ProviderConnect {
+            name: None,
             vendor: "meragpt".to_owned(),
             api_key: "sk-test".to_owned(),
             base_url: None,
@@ -169,6 +170,7 @@ async fn the_catalog_gates_and_connects_a_known_vendor() {
         &mut socket,
         Id::new(),
         CommandCall::ProviderConnect(ProviderConnect {
+            name: None,
             vendor: "databricks".to_owned(),
             api_key: "sk-test".to_owned(),
             base_url: None,
@@ -187,6 +189,7 @@ async fn the_catalog_gates_and_connects_a_known_vendor() {
         &mut socket,
         Id::new(),
         CommandCall::ProviderConnect(ProviderConnect {
+            name: None,
             vendor: "openai".to_owned(),
             api_key: "sk-test".to_owned(),
             base_url: None,
@@ -209,6 +212,7 @@ async fn the_catalog_gates_and_connects_a_known_vendor() {
         &mut socket,
         Id::new(),
         CommandCall::ProviderConnect(ProviderConnect {
+            name: None,
             vendor: "databricks".to_owned(),
             api_key: "sk-test".to_owned(),
             base_url: Some("https://example.test/v1".to_owned()),
@@ -224,6 +228,7 @@ async fn the_catalog_gates_and_connects_a_known_vendor() {
         &mut socket,
         Id::new(),
         CommandCall::ProviderConnect(ProviderConnect {
+            name: None,
             vendor: "google".to_owned(),
             api_key: "sk-test".to_owned(),
             base_url: None,
@@ -278,6 +283,7 @@ async fn the_catalog_refreshes_and_uses_its_cache() {
         &mut socket,
         Id::new(),
         CommandCall::ProviderConnect(ProviderConnect {
+            name: None,
             vendor: "fake".to_owned(),
             api_key: "sk-test".to_owned(),
             base_url: None,
@@ -405,6 +411,7 @@ async fn catalog_metadata_is_previewed_inherited_and_overridden() {
         &mut socket,
         Id::new(),
         CommandCall::ProviderAdd(ProviderAdd {
+            name: None,
             declarations: vec![
                 ModelDeclaration {
                     name: "fake-tool".to_owned(),
@@ -635,6 +642,7 @@ async fn a_partial_catalog_limit_falls_through_to_discovery_and_survives_an_edit
         &mut socket,
         Id::new(),
         CommandCall::ProviderAdd(ProviderAdd {
+            name: None,
             declarations: Vec::new(),
             metadata_vendor: Some("fake".to_owned()),
             protocol: ProviderProtocol::ChatCompletions,
@@ -789,6 +797,7 @@ async fn discovery_inherits_a_named_catalog_and_keeps_overrides_across_refresh()
         &mut socket,
         Id::new(),
         CommandCall::ProviderAdd(ProviderAdd {
+            name: None,
             selected_models: Vec::new(),
             declarations: Vec::new(),
             metadata_vendor: Some("fake".to_owned()),
@@ -907,6 +916,7 @@ async fn discovery_adds_only_the_selected_model_names() {
         &mut socket,
         Id::new(),
         CommandCall::ProviderAdd(ProviderAdd {
+            name: None,
             declarations: Vec::new(),
             metadata_vendor: None,
             protocol: ProviderProtocol::ChatCompletions,
@@ -936,6 +946,7 @@ async fn discovery_adds_only_the_selected_model_names() {
         &mut socket,
         Id::new(),
         CommandCall::ProviderAdd(ProviderAdd {
+            name: None,
             declarations: Vec::new(),
             metadata_vendor: None,
             protocol: ProviderProtocol::ChatCompletions,
@@ -974,6 +985,7 @@ async fn a_provider_write_waits_for_the_bot_selection_lock() {
         &mut socket,
         Id::new(),
         CommandCall::ProviderAdd(ProviderAdd {
+            name: None,
             selected_models: Vec::new(),
             declarations: Vec::new(),
             metadata_vendor: None,
@@ -1040,6 +1052,7 @@ async fn a_provider_write_waits_for_the_bot_selection_lock() {
             &mut provider_socket,
             Id::new(),
             CommandCall::ProviderAdd(ProviderAdd {
+                name: None,
                 selected_models: Vec::new(),
                 declarations: Vec::new(),
                 metadata_vendor: None,
@@ -1131,6 +1144,7 @@ async fn a_provider_add_leaves_a_stranded_bot_to_its_next_request() {
         &mut socket,
         Id::new(),
         CommandCall::ProviderAdd(ProviderAdd {
+            name: None,
             selected_models: Vec::new(),
             declarations: Vec::new(),
             metadata_vendor: None,
@@ -1171,6 +1185,7 @@ async fn a_provider_add_leaves_a_stranded_bot_to_its_next_request() {
     // A second Provider's Model becomes the default; Scout keeps `high`, and
     // its next request is refused before a Model call.
     let plain = CommandCall::ProviderAdd(ProviderAdd {
+        name: None,
         selected_models: Vec::new(),
         declarations: Vec::new(),
         metadata_vendor: None,
@@ -1248,6 +1263,7 @@ async fn a_provider_refresh_leaves_a_changed_model_to_the_next_run() {
         &mut socket,
         Id::new(),
         CommandCall::ProviderConnect(ProviderConnect {
+            name: None,
             vendor: "mut".to_owned(),
             api_key: "sk-test".to_owned(),
             base_url: None,
@@ -1402,6 +1418,7 @@ async fn a_provider_refresh_refuses_an_unusable_default_model() {
         &mut socket,
         Id::new(),
         CommandCall::ProviderConnect(ProviderConnect {
+            name: None,
             vendor: "mut".to_owned(),
             api_key: "sk-test".to_owned(),
             base_url: None,
@@ -1512,6 +1529,7 @@ async fn a_provider_discovers_and_refreshes_its_models() {
         &mut socket,
         Id::new(),
         CommandCall::ProviderAdd(ProviderAdd {
+            name: None,
             selected_models: Vec::new(),
             declarations: Vec::new(),
             metadata_vendor: None,
@@ -3262,6 +3280,7 @@ async fn a_catalog_vendors_thinking_values_can_be_overridden_and_reset() {
         &mut socket,
         Id::new(),
         CommandCall::ProviderAdd(ProviderAdd {
+            name: None,
             selected_models: Vec::new(),
             declarations: Vec::new(),
             metadata_vendor: None,
@@ -3368,6 +3387,7 @@ async fn a_manual_refresh_keeps_an_admins_thinking_values() {
         &mut socket,
         Id::new(),
         CommandCall::ProviderAdd(ProviderAdd {
+            name: None,
             selected_models: Vec::new(),
             declarations: Vec::new(),
             metadata_vendor: None,
@@ -3577,6 +3597,7 @@ async fn a_provider_without_discovery_is_declared_manually() {
         &mut socket,
         Id::new(),
         CommandCall::ProviderAdd(ProviderAdd {
+            name: None,
             selected_models: Vec::new(),
             declarations: Vec::new(),
             metadata_vendor: None,
@@ -3644,6 +3665,7 @@ async fn a_responses_provider_refreshes_its_discovered_models() {
         &mut socket,
         Id::new(),
         CommandCall::ProviderAdd(ProviderAdd {
+            name: None,
             selected_models: Vec::new(),
             declarations: Vec::new(),
             metadata_vendor: None,
@@ -3871,6 +3893,7 @@ async fn a_default_model_change_is_left_to_the_next_request() {
         &mut socket,
         Id::new(),
         CommandCall::ProviderAdd(ProviderAdd {
+            name: None,
             selected_models: Vec::new(),
             declarations: Vec::new(),
             metadata_vendor: None,
@@ -4658,5 +4681,120 @@ async fn a_provider_key_never_reaches_disk_in_plaintext() {
     assert!(found.is_empty(), "plaintext key found in {found:?}");
     socket.close(None).await.unwrap();
     provider_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn provider_test_reports_reachability_and_the_refusal_kind() {
+    use axum::Router;
+    use axum::routing::get;
+
+    let reachable = Router::new().route(
+        "/v1/models",
+        get(|| async { axum::Json(json!({"data": [{"id": "one"}, {"id": "two"}]})) }),
+    );
+    let reachable_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let reachable_addr = reachable_listener.local_addr().unwrap();
+    let reachable_task = tokio::spawn(async move {
+        let _ = axum::serve(reachable_listener, reachable).await;
+    });
+    let unauthorized = Router::new().route(
+        "/v1/models",
+        get(|| async { (axum::http::StatusCode::UNAUTHORIZED, "no key") }),
+    );
+    let unauthorized_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let unauthorized_addr = unauthorized_listener.local_addr().unwrap();
+    let unauthorized_task = tokio::spawn(async move {
+        let _ = axum::serve(unauthorized_listener, unauthorized).await;
+    });
+    let missing = Router::new().route(
+        "/v1/models",
+        get(|| async { (axum::http::StatusCode::NOT_FOUND, "no listing") }),
+    );
+    let missing_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let missing_addr = missing_listener.local_addr().unwrap();
+    let missing_task = tokio::spawn(async move {
+        let _ = axum::serve(missing_listener, missing).await;
+    });
+
+    async fn add_and_test(socket: &mut Socket, addr: std::net::SocketAddr) -> (Id, Value) {
+        let added = command(socket, Id::new(), provider_add(format!("http://{addr}/v1"))).await;
+        let provider = provider_id(&added);
+        let tested = command(
+            socket,
+            Id::new(),
+            CommandCall::ProviderTest(ProviderTest {
+                provider: Some(provider),
+                base_url: None,
+                protocol: None,
+                api_key: None,
+                metadata_vendor: None,
+            }),
+        )
+        .await;
+        (provider, tested)
+    }
+
+    let (_dir, running, invite) = running().await;
+    let mut socket = admin_socket(&running, &invite).await;
+
+    // A reachable Provider reports how many Models it lists, and how long the
+    // one request took.
+    let (reachable_provider, tested) = add_and_test(&mut socket, reachable_addr).await;
+    assert_eq!(tested["ok"], json!(true), "{tested}");
+    assert_eq!(tested["model_count"], json!(2), "{tested}");
+    assert!(tested["latency_ms"].as_u64().is_some(), "{tested}");
+    assert!(tested.get("error_kind").is_none(), "{tested}");
+
+    // A refused listing stays a successful command whose result classifies
+    // the refusal: the caller asked whether the connection works.
+    let (_, tested) = add_and_test(&mut socket, unauthorized_addr).await;
+    assert_eq!(tested["ok"], json!(false), "{tested}");
+    assert_eq!(tested["error_kind"], json!("auth"), "{tested}");
+    assert!(
+        tested["message"].as_str().unwrap().contains("HTTP 401"),
+        "{tested}"
+    );
+    let (_, tested) = add_and_test(&mut socket, missing_addr).await;
+    assert_eq!(tested["ok"], json!(false), "{tested}");
+    assert_eq!(tested["error_kind"], json!("not_found"), "{tested}");
+    assert!(
+        tested["message"].as_str().unwrap().contains("HTTP 404"),
+        "{tested}"
+    );
+
+    // A Member may not test the Admin's Space Provider, and the refusal is a
+    // failed command that writes nothing.
+    let token = add_joined_account(&running, "Grace").await;
+    let mut member = open_socket(&running, &token).await;
+    command(&mut member, Id::new(), CommandCall::PreferenceList).await;
+    let before = running.test_fields().store.last_seq().await.unwrap();
+    let refused = try_command(
+        &mut member,
+        Id::new(),
+        CommandCall::ProviderTest(ProviderTest {
+            provider: Some(reachable_provider),
+            base_url: None,
+            protocol: None,
+            api_key: None,
+            metadata_vendor: None,
+        }),
+    )
+    .await;
+    assert!(
+        matches!(refused, Err((ErrorCode::Forbidden, ref message)) if message.contains("Admin")),
+        "{refused:?}"
+    );
+    assert_eq!(
+        running.test_fields().store.last_seq().await.unwrap(),
+        before,
+        "a refused test records nothing"
+    );
+
+    member.close(None).await.unwrap();
+    socket.close(None).await.unwrap();
+    reachable_task.abort();
+    unauthorized_task.abort();
+    missing_task.abort();
     running.shutdown().await;
 }

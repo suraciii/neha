@@ -20,14 +20,33 @@ use crate::server::{ApiError, DeploymentModelCatalog};
 use crate::state::{ModelView, ProviderView, State};
 use crate::store::{AppendRequest, CommandRecord, QuotaPolicyWrite};
 
-use super::provider_metadata::{ensure_event_fits, recorded_model_view};
+use super::provider_metadata::{
+    ModelsEdit, edit_provider_models, ensure_event_fits, recorded_model_view,
+};
 use super::{
-    CommandContext, Outcome, append, append_request, append_with_secrets, ensure_primary_bot,
-    existing, existing_outcome, json_error, recorded_outcome, store_error,
+    CommandContext, Outcome, append_request, append_with_secrets, ensure_primary_bot, existing,
+    existing_outcome, json_error, provider_protocol, recorded_outcome, store_error,
 };
 
 /// The longest Provider name an Admin may set, in UTF-8 bytes.
-const MAX_PROVIDER_NAME_BYTES: usize = 80;
+pub(super) const MAX_PROVIDER_NAME_BYTES: usize = 80;
+
+/// Checks one Admin-entered Provider name, before trimming it.
+pub(super) fn checked_provider_name(name: &str) -> Result<(), ApiError> {
+    if name.len() > MAX_PROVIDER_NAME_BYTES {
+        return Err(ApiError::invalid_argument("a Provider name is too long"));
+    }
+    Ok(())
+}
+
+/// Reads the name a new Provider is created with; blanks name no Provider.
+pub(super) fn created_provider_name(name: Option<&str>) -> Result<Option<String>, ApiError> {
+    let Some(name) = name else {
+        return Ok(None);
+    };
+    checked_provider_name(name)?;
+    Ok(Some(name.trim().to_owned()).filter(|name| !name.is_empty()))
+}
 
 /// Checks whether `account` may modify `provider` (`owner` for Personal, Admin for Space).
 ///
@@ -412,6 +431,11 @@ fn checked_provider_base_url(base_url: &str) -> Result<&str, ApiError> {
 
 /// Changes a Provider's own fields. The key has its own command, so an edit
 /// never spends or rewrites it.
+///
+/// A custom Provider may also add and remove Models in the same edit. Every
+/// change lands as one command: a single `ProviderModelsUpdated`, or a
+/// `ProviderUpdated` followed by it when the Provider's own fields move too,
+/// so a subscriber never reads half an edit.
 pub(super) async fn provider_edit(
     context: &CommandContext<'_>,
     account: &Account,
@@ -428,18 +452,27 @@ pub(super) async fn provider_edit(
         check_provider_replay_access(&record, account)?;
         return existing_outcome(context.store, command_id, record).await;
     }
+    let edits_models = !arguments.add_models.is_empty() || !arguments.remove_models.is_empty();
     if arguments.name.is_none()
         && arguments.enabled.is_none()
         && arguments.base_url.is_none()
         && arguments.protocol.is_none()
         && arguments.metadata_vendor.is_none()
+        && !edits_models
     {
         return Err(ApiError::invalid_argument(
             "a Provider edit changes no field",
         ));
     }
+    // A Model list edit decides what a Bot can run, like a single-Model edit.
+    // Holding the approvals lock orders it against a Bot's own choice.
+    let _decisions = if edits_models {
+        Some(context.locks.approvals().await)
+    } else {
+        None
+    };
     let policy = context.store.quota_policy().await.map_err(store_error)?;
-    let (owner, vendor) = {
+    let (provider_view, old_models) = {
         let state = context
             .state
             .read()
@@ -447,13 +480,22 @@ pub(super) async fn provider_edit(
         let provider = state
             .providers
             .get(&arguments.provider)
-            .ok_or_else(|| ApiError::not_found("no such Provider"))?;
-        require_provider_write_access(&state, provider, account, "changes a Provider", false)?;
+            .ok_or_else(|| ApiError::not_found("no such Provider"))?
+            .clone();
+        require_provider_write_access(&state, &provider, account, "changes a Provider", false)?;
         if let Some(protocol) = arguments.protocol {
+            // A Model this edit removes cannot keep a thinking value the new
+            // protocol does not read; every remaining Model still must.
+            let removing: std::collections::HashSet<&str> = arguments
+                .remove_models
+                .iter()
+                .map(|name| name.trim())
+                .collect();
             for model in state
                 .models
                 .values()
                 .filter(|model| model.provider == arguments.provider)
+                .filter(|model| !removing.contains(model.name.as_str()))
             {
                 if let Some(thinking) = &model.thinking {
                     checked_thinking(thinking.levels.clone(), protocol).map_err(|error| {
@@ -465,12 +507,22 @@ pub(super) async fn provider_edit(
                 }
             }
         }
-        (provider.owner, provider.vendor.clone())
+        let old_models = if edits_models {
+            let mut models: Vec<ModelView> = state
+                .models
+                .values()
+                .filter(|model| model.provider == arguments.provider)
+                .cloned()
+                .collect();
+            models.sort_by_key(|model| model.id);
+            models
+        } else {
+            Vec::new()
+        };
+        (provider, old_models)
     };
-    if let Some(name) = &arguments.name
-        && name.len() > MAX_PROVIDER_NAME_BYTES
-    {
-        return Err(ApiError::invalid_argument("a Provider name is too long"));
+    if let Some(name) = &arguments.name {
+        checked_provider_name(name)?;
     }
     if let Some(base_url) = &arguments.base_url {
         checked_provider_base_url(base_url)?;
@@ -478,7 +530,7 @@ pub(super) async fn provider_edit(
     if let Some(metadata_vendor) = &arguments.metadata_vendor {
         let metadata_vendor = metadata_vendor.trim();
         if !metadata_vendor.is_empty() {
-            if vendor.is_some() {
+            if provider_view.vendor.is_some() {
                 return Err(ApiError::invalid_argument(
                     "a catalog Provider takes its metadata from the vendor it was connected from",
                 ));
@@ -495,7 +547,7 @@ pub(super) async fn provider_edit(
     // Deployment default can mean the local default is not the effective one.
     // A Personal Provider never holds it, so its edits must not depend on the
     // hosting directory being reachable.
-    if arguments.enabled == Some(false) && owner.is_none() {
+    if arguments.enabled == Some(false) && provider_view.owner.is_none() {
         let deployment = try_load_deployment_catalog(context.delegated_models()).await?;
         let state = context
             .state
@@ -513,6 +565,7 @@ pub(super) async fn provider_edit(
             ));
         }
     }
+    let owner = provider_view.owner;
     let mut data = json!({"provider": arguments.provider});
     if let Some(name) = &arguments.name {
         data["name"] = json!(name.trim());
@@ -532,23 +585,66 @@ pub(super) async fn provider_edit(
     if let Some(owner) = owner {
         data["owner"] = json!(owner);
     }
-    ensure_event_fits(&data)?;
     let mut result = data.clone();
-    result["scope"] = json!(if owner.is_some() { "personal" } else { "space" });
-    let _commit = context.locks.provider_commit().await;
-    let appended = append(
-        context.store,
-        command_id,
-        fingerprint,
-        vec![EventDraft::new(
+    result["scope"] = json!(if provider_view.owner.is_some() {
+        "personal"
+    } else {
+        "space"
+    });
+    let changes_own_fields = arguments.name.is_some()
+        || arguments.enabled.is_some()
+        || arguments.base_url.is_some()
+        || arguments.protocol.is_some()
+        || arguments.metadata_vendor.is_some();
+    let mut drafts = Vec::with_capacity(2);
+    if changes_own_fields {
+        ensure_event_fits(&data)?;
+        drafts.push(EventDraft::new(
             EventKind::ProviderUpdated,
             Author::User(account.id),
             data,
-        )],
-        Some(result.clone()),
-        None,
-    )
-    .await?;
+        ));
+    }
+    if edits_models {
+        let mut resolved_provider = provider_view.clone();
+        if let Some(metadata_vendor) = &arguments.metadata_vendor {
+            resolved_provider.metadata_vendor =
+                Some(metadata_vendor.trim().to_owned()).filter(|vendor| !vendor.is_empty());
+        }
+        let protocol = arguments
+            .protocol
+            .map_or_else(|| provider_protocol(&provider_view), Ok)?;
+        let models_edit = edit_provider_models(
+            context,
+            ModelsEdit {
+                provider: &resolved_provider,
+                old_models,
+                protocol,
+                add: arguments.add_models,
+                remove: arguments.remove_models,
+            },
+        )
+        .await?;
+        let mut models_data = json!({
+            "provider": arguments.provider,
+            "models": models_edit.models,
+            "default_model": models_edit.default_model,
+        });
+        if let Some(owner) = provider_view.owner {
+            models_data["owner"] = json!(owner);
+        }
+        ensure_event_fits(&models_data)?;
+        result["models"] = models_data["models"].clone();
+        result["default_model"] = models_data["default_model"].clone();
+        drafts.push(EventDraft::new(
+            EventKind::ProviderModelsUpdated,
+            Author::User(account.id),
+            models_data,
+        ));
+    }
+    let _commit = context.locks.provider_commit().await;
+    let request = AppendRequest::new(command_id, fingerprint, drafts).with_result(result.clone());
+    let appended = append_request(context.store, request).await?;
     if appended.existing {
         return recorded_outcome(context.store, command_id).await;
     }

@@ -4,11 +4,16 @@ import { For } from "solid-js";
 import type {
   CatalogVendor,
   Model,
+  ModelDeclaration,
   ModelOverrideField,
   ModelOverrides,
+  ModelSetEnabledResult,
   Provider,
   ProviderProtocol,
+  ProviderTest,
+  ProviderTestResult,
 } from "@/shared/api";
+import type { ProviderEditChanges, ProviderEditOutcome } from "../../model/settings";
 import ProviderCard from "./ProviderCard";
 
 export default function ConnectedProviderCards(props: {
@@ -24,7 +29,6 @@ export default function ConnectedProviderCards(props: {
   onCancelRemove: () => void;
   onRemove: (provider: string) => Promise<unknown>;
   onRefresh: (provider: string) => Promise<unknown>;
-  onReplaceKey: (provider: string, apiKey: string) => Promise<boolean>;
   onEdit: (
     provider: string,
     changes: {
@@ -35,6 +39,18 @@ export default function ConnectedProviderCards(props: {
       metadata_vendor?: string;
     },
   ) => Promise<boolean>;
+  onSave: (provider: string, changes: ProviderEditChanges) => Promise<ProviderEditOutcome>;
+  onChangeModels: (
+    provider: string,
+    changes: { add_models?: ModelDeclaration[]; remove_models?: string[] },
+  ) => Promise<string | null>;
+  onSetModelsEnabled: (
+    provider: string,
+    models: string[],
+    enabled: boolean,
+  ) => Promise<ModelSetEnabledResult | null>;
+  onTest: (input: ProviderTest) => Promise<ProviderTestResult>;
+  onNote: (note: string | null) => void;
   onSet: (model: string, overrides: ModelOverrides) => Promise<boolean>;
   onReset: (model: string, fields: ModelOverrideField[]) => Promise<boolean>;
   onDefault?: (model: string) => Promise<boolean>;
@@ -43,7 +59,6 @@ export default function ConnectedProviderCards(props: {
   enabledFor?: (provider: string) => number;
   // Whether this Provider holds the Space's default Model.
   defaultFor?: (provider: string) => boolean;
-  onlyEnabled?: boolean;
 }) {
   return (
     <div class="provider-cards">
@@ -55,7 +70,6 @@ export default function ConnectedProviderCards(props: {
             total={props.totalFor?.(provider.id)}
             enabledCount={props.enabledFor?.(provider.id)}
             holdsDefault={props.defaultFor?.(provider.id)}
-            onlyEnabled={props.onlyEnabled}
             vendors={props.vendors}
             admin={props.admin}
             busy={props.busy}
@@ -67,8 +81,12 @@ export default function ConnectedProviderCards(props: {
             onCancelRemove={props.onCancelRemove}
             onRemove={props.onRemove}
             onRefresh={props.onRefresh}
-            onReplaceKey={props.onReplaceKey}
             onEdit={props.onEdit}
+            onSave={props.onSave}
+            onChangeModels={props.onChangeModels}
+            onSetModelsEnabled={props.onSetModelsEnabled}
+            onTest={props.onTest}
+            onNote={props.onNote}
             onSet={props.onSet}
             onReset={props.onReset}
             onDefault={props.onDefault}

@@ -8,11 +8,13 @@ import type {
   ProviderAdd,
   ProviderPreviewResult,
   ProviderProtocol,
+  ProviderTestResult,
   ThinkingLevel,
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { deprecated, metadataUnavailable } from "@/shared/lib/domain";
 import Icon from "@/shared/ui/Icon";
+import ProviderConnectionTest from "@/shared/ui/ProviderConnectionTest";
 import ProviderMark from "@/shared/ui/ProviderMark";
 import "./ProviderConnectForm.css";
 
@@ -108,6 +110,15 @@ export interface ProviderConnectFormProps {
     protocol: ProviderProtocol;
     metadataVendor: string | null;
   }) => Promise<ProviderPreviewResult | null>;
+  // A connection test reads the endpoint with this request only; first run
+  // omits it and Settings supplies it.
+  onTest?: (input: {
+    provider?: string;
+    base_url?: string;
+    protocol?: ProviderProtocol;
+    api_key?: string;
+    metadata_vendor?: string;
+  }) => Promise<ProviderTestResult>;
   onCancel: () => void;
   cancelInCustom?: boolean;
   submitLabel: string;
@@ -421,6 +432,30 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
   // lands after it must not replace the form or drop what was typed into it.
   function touchCustom() {
     setChosenMode("custom");
+  }
+
+  function testConnection(): Promise<ProviderTestResult> {
+    if (mode() === "custom") {
+      return (
+        props.onTest?.({
+          base_url: customBaseUrl().trim(),
+          protocol: customProtocol(),
+          api_key: apiKey(),
+          ...(metadataVendor() === "" ? {} : { metadata_vendor: metadataVendor() }),
+        }) ?? Promise.resolve({ ok: false, latency_ms: 0, error_kind: "other" })
+      );
+    }
+    const entry = known();
+    return (
+      props.onTest?.({
+        base_url: catalogBaseUrl().trim() !== "" ? catalogBaseUrl().trim() : (entry?.api ?? ""),
+        protocol:
+          catalogProtocol() === ""
+            ? ((entry?.protocol as ProviderProtocol | undefined) ?? "chat_completions")
+            : (catalogProtocol() as ProviderProtocol),
+        api_key: apiKey(),
+      }) ?? Promise.resolve({ ok: false, latency_ms: 0, error_kind: "other" })
+    );
   }
 
   function chooseMode(next: ConnectMode) {
@@ -893,6 +928,28 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
           </div>
           <span class="field__hint">{t("setup.apiKey.hint")}</span>
         </div>
+      </Show>
+
+      <Show when={props.onTest !== undefined && (mode() === "custom" || known() !== undefined)}>
+        <ProviderConnectionTest
+          disabled={
+            mode() === "custom"
+              ? customBaseUrl().trim() === ""
+              : known() === undefined ||
+                (catalogBaseUrl().trim() === "" && (known()?.api ?? "") === "")
+          }
+          resetKey={[
+            mode(),
+            vendor(),
+            apiKey(),
+            customBaseUrl(),
+            customProtocol(),
+            catalogBaseUrl(),
+            catalogProtocol(),
+            metadataVendor(),
+          ].join("|")}
+          onTest={testConnection}
+        />
       </Show>
 
       <Show when={mode() === "catalog" && props.onPreviewCatalog && known() !== undefined}>

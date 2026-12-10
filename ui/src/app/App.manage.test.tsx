@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, waitFor } from "@solidjs/testing-library";
+import { cleanup, fireEvent, waitFor, within } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 import type { Model } from "@/shared/api";
@@ -1829,20 +1829,136 @@ describe("App management", () => {
   it("replaces a Provider's key and never shows it again", async () => {
     space.models = [thinker];
     const view = await openSettings();
-    providerAction(view, "provider", "Replace");
-    await waitFor(() => expect(field<HTMLInputElement>(view, "replace_api_key")).toBeTruthy());
-    // The primary says what it still needs instead of reading as broken.
-    expect(button(view, "Save").disabled).toBe(true);
-
-    type(view, "replace_api_key", "sk-new");
-    press(view, "Save");
+    providerAction(view, "provider", "Edit Provider");
+    await waitFor(() => expect(document.querySelector(".dialog--md")).toBeTruthy());
+    const dialog = document.querySelector<HTMLElement>(".dialog--md");
+    if (!dialog) throw new Error("no Provider edit dialog");
+    const key = dialog.querySelector<HTMLInputElement>('[name="provider_edit_api_key"]');
+    if (!key) throw new Error("no replacement key field");
+    // A blank key keeps the saved one; the form still saves a name change.
+    expect(key.value).toBe("");
+    flush(() => fireEvent.input(key, { target: { value: "sk-new" } }));
+    flush(() => fireEvent.click(within(dialog).getByRole("button", { name: "Save" })));
     await waitFor(() => expect(space.replaces).toEqual([{ provider: "v1", api_key: "sk-new" }]));
     // The field that held the key closes, and the secret is not part of the
     // page it came from.
-    await waitFor(() =>
-      expect(view.container.querySelector('[name="replace_api_key"]')).toBeNull(),
-    );
+    await waitFor(() => expect(document.querySelector(".dialog--md")).toBeNull());
     expect(element(view, ".provider-card").textContent).not.toContain("sk-new");
+  });
+
+  it("renames a Provider through its edit dialog", async () => {
+    space.models = [thinker];
+    const view = await openSettings();
+    providerAction(view, "provider", "Edit Provider");
+    await waitFor(() => expect(document.querySelector(".dialog--md")).toBeTruthy());
+    const dialog = document.querySelector<HTMLElement>(".dialog--md");
+    if (!dialog) throw new Error("no Provider edit dialog");
+    const name = dialog.querySelector<HTMLInputElement>('[name="provider_edit_name"]');
+    if (!name) throw new Error("no Provider name field");
+    flush(() => fireEvent.input(name, { target: { value: "Production provider" } }));
+    flush(() => fireEvent.click(within(dialog).getByRole("button", { name: "Save" })));
+
+    await waitFor(() =>
+      expect(space.providerEdits).toEqual([{ provider: "v1", name: "Production provider" }]),
+    );
+    await waitFor(() =>
+      expect(element(view, ".provider-card__name").textContent).toBe("Production provider"),
+    );
+  });
+
+  it("tests a saved Provider from its menu", async () => {
+    space.models = [thinker];
+    const view = await openSettings();
+    providerAction(view, "provider", "Test connection");
+
+    await waitFor(() => expect(space.providerTests).toEqual([{ provider: "v1" }]));
+    await waitFor(() =>
+      expect(element(view, ".provider-card").textContent).toContain(
+        "Connection works · 12 ms (2 Models)",
+      ),
+    );
+  });
+
+  it("adds a Model the endpoint lists and removes it from the card", async () => {
+    space.providers = [
+      { id: "v1", protocol: "chat_completions", base_url: "http://manual", vendor: null },
+    ];
+    space.models = [thinker, { ...plain, provider: "v1", is_default: false }];
+    const view = await openSettings();
+    openProvider(view, "manual");
+    await waitFor(() => expect(element(view, ".model-row__name").textContent).toBe("Atlas"));
+
+    press(view, "Add Model");
+    await waitFor(() => expect(maybeButton(view, "Fetch available models")).toBeTruthy());
+    press(view, "Fetch available models");
+    await waitFor(() => expect(view.getByText("endpoint-atlas")).toBeTruthy());
+    press(view, "Add Models");
+
+    await waitFor(() =>
+      expect(space.providerEdits).toEqual([
+        { provider: "v1", add_models: [{ name: "endpoint-atlas" }] },
+      ]),
+    );
+    await waitFor(() =>
+      expect(
+        Array.from(view.container.querySelectorAll(".model-row__name")).some(
+          (known) => known.textContent === "endpoint-atlas",
+        ),
+      ).toBe(true),
+    );
+
+    const row = Array.from(view.container.querySelectorAll<HTMLElement>(".model-row")).find(
+      (known) => known.textContent?.includes("endpoint-atlas"),
+    );
+    if (!row) throw new Error("no added Model row");
+    const remove = Array.from(row.querySelectorAll("button")).find(
+      (known) => known.textContent?.trim() === "Remove Model",
+    );
+    if (!remove) throw new Error("no Remove Model action");
+    flush(() => fireEvent.click(remove));
+    const confirm = element(view, ".model-remove");
+    const confirmRemove = Array.from(confirm.querySelectorAll("button")).find(
+      (known) => known.textContent?.trim() === "Remove Model",
+    );
+    if (!confirmRemove) throw new Error("no Remove Model confirmation");
+    flush(() => fireEvent.click(confirmRemove));
+
+    await waitFor(() =>
+      expect(space.providerEdits[1]).toEqual({
+        provider: "v1",
+        remove_models: ["endpoint-atlas"],
+      }),
+    );
+    await waitFor(() =>
+      expect(
+        Array.from(view.container.querySelectorAll(".model-row__name")).some(
+          (known) => known.textContent === "endpoint-atlas",
+        ),
+      ).toBe(false),
+    );
+  });
+
+  it("pauses every Model but the default in one command", async () => {
+    space.providers = [
+      { id: "v1", protocol: "chat_completions", base_url: "http://manual", vendor: null },
+    ];
+    space.models = [thinker, { ...plain, provider: "v1", is_default: false }];
+    const view = await openSettings();
+    openProvider(view, "manual");
+    await waitFor(() => expect(maybeButton(view, "Only default")).toBeTruthy());
+    press(view, "Only default");
+
+    await waitFor(() =>
+      expect(space.modelSetEnableds).toEqual([
+        { provider: "v1", models: ["m1", "m3"], enabled: false },
+      ]),
+    );
+    await waitFor(() =>
+      expect(element(view, ".settings-models__note").textContent).toBe(
+        "The default Model stays enabled.",
+      ),
+    );
+    expect(space.models.find((known) => known.is_default)?.overrides?.enabled).not.toBe(false);
   });
 
   it("removes a Provider after a second press", async () => {

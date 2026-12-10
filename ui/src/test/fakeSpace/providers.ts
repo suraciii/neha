@@ -14,6 +14,7 @@ import type {
   Provider,
   ProviderPreviewResult,
   ProviderProtocol,
+  ProviderTestResult,
   Thinking,
   ThinkingLevel,
   ThinkingOverride,
@@ -26,6 +27,10 @@ export interface ProviderState {
   catalog: CatalogStatus | null;
   connects: unknown[];
   providerAdds: unknown[];
+  providerEdits: unknown[];
+  providerTests: unknown[];
+  providerTestResult: ProviderTestResult | null;
+  modelSetEnableds: { provider: string; models: string[]; enabled: boolean }[];
   refreshes: string[];
   replaces: { provider: string; api_key: string }[];
   removals: string[];
@@ -49,6 +54,10 @@ export function providerState(): ProviderState {
     catalog: null,
     connects: [],
     providerAdds: [],
+    providerEdits: [],
+    providerTests: [],
+    providerTestResult: null,
+    modelSetEnableds: [],
     refreshes: [],
     replaces: [],
     removals: [],
@@ -90,6 +99,10 @@ export function resetProviders(state: ProviderState): void {
   state.catalog = null;
   state.connects = [];
   state.providerAdds = [];
+  state.providerEdits = [];
+  state.providerTests = [];
+  state.providerTestResult = null;
+  state.modelSetEnableds = [];
   state.refreshes = [];
   state.removals = [];
   state.defaults = [];
@@ -268,10 +281,13 @@ type ProviderCommandName =
   | "provider_preview"
   | "provider_add"
   | "provider_connect"
+  | "provider_edit"
+  | "provider_test"
   | "provider_update"
   | "provider_remove"
   | "provider_refresh"
   | "model_default"
+  | "model_set_enabled"
   | "model_thinking_set"
   | "model_set"
   | "model_reset";
@@ -504,6 +520,135 @@ export function providerCommand<T>(
       ensureInitialBot();
       return { provider, models, default_model: defaultName } as T;
     }
+    case "provider_edit": {
+      const asked = args as {
+        provider: string;
+        name?: string | null;
+        enabled?: boolean | null;
+        base_url?: string | null;
+        protocol?: ProviderProtocol | null;
+        metadata_vendor?: string | null;
+        add_models?: ModelDeclaration[];
+        remove_models?: string[];
+      };
+      state.providerEdits.push(asked as unknown as Record<string, unknown>);
+      const index = state.providers.findIndex((known) => known.id === asked.provider);
+      if (index === -1) throw new Error("no such Provider");
+      const provider = { ...state.providers[index] } as Provider;
+      if (asked.name !== undefined) {
+        provider.name = asked.name === null || asked.name === "" ? undefined : asked.name.trim();
+      }
+      if (asked.enabled !== undefined && asked.enabled !== null) {
+        provider.enabled = asked.enabled;
+      }
+      if (asked.base_url !== undefined && asked.base_url !== null) {
+        provider.base_url = asked.base_url.trim();
+      }
+      if (asked.protocol !== undefined && asked.protocol !== null) {
+        provider.protocol = asked.protocol;
+      }
+      if (asked.metadata_vendor !== undefined) {
+        const vendor = asked.metadata_vendor?.trim() ?? "";
+        provider.metadata_vendor = vendor === "" ? undefined : vendor;
+      }
+      const adds = asked.add_models ?? [];
+      const removes = (asked.remove_models ?? []).map((name) => name.trim()).filter(Boolean);
+      if (adds.length > 0 || removes.length > 0) {
+        if (provider.vendor !== null) {
+          throw new Error("a catalog Provider takes its Models from the catalog");
+        }
+      }
+      const providerModels = state.models.filter((model) => model.provider === provider.id);
+      const removed = new Set<string>();
+      for (const name of removes) {
+        const model = providerModels.find((known) => known.name === name);
+        if (!model) throw new Error(`the Provider offers no Model named ${name}`);
+        if (model.is_default) {
+          throw new Error("the Space's default Model cannot be removed");
+        }
+        removed.add(name);
+      }
+      if (providerModels.length - removed.size === 0) {
+        throw new Error("a Provider needs at least one Model");
+      }
+      const added: Model[] = [];
+      for (const declaration of adds) {
+        const name = declaration.name.trim();
+        if (providerModels.some((known) => known.name === name && !removed.has(name))) {
+          throw new Error(`the Provider already offers a Model named ${name}`);
+        }
+        if (added.some((known) => known.name === name)) {
+          throw new Error(`the Model ${name} is declared twice`);
+        }
+        const preview = declaredModel(
+          state,
+          { ...declaration, name },
+          provider.metadata_vendor ?? null,
+          `m${state.models.length + added.length + 1}`,
+          provider.id,
+        );
+        added.push(preview);
+      }
+      state.providers = state.providers.map((known, at) => (at === index ? provider : known));
+      state.models = [
+        ...state.models.filter(
+          (known) => !removed.has(known.name) || known.provider !== provider.id,
+        ),
+        ...added,
+      ];
+      const models = state.models.filter((known) => known.provider === provider.id);
+      if (adds.length > 0 || removes.length > 0) {
+        emit("neha.provider.models_updated", {
+          provider: provider.id,
+          models: models.map((known) => ({ ...known })),
+          default_model: models.find((known) => known.is_default)?.id ?? null,
+        });
+      }
+      if (
+        asked.name !== undefined ||
+        (asked.enabled !== undefined && asked.enabled !== null) ||
+        asked.base_url !== undefined ||
+        asked.protocol !== undefined ||
+        asked.metadata_vendor !== undefined
+      ) {
+        emit("neha.provider.updated", { provider: provider.id });
+      }
+      return {
+        provider: provider.id,
+        models,
+        default_model: models.find((known) => known.is_default)?.id ?? null,
+      } as T;
+    }
+    case "provider_test": {
+      const asked = args as {
+        provider?: string | null;
+        base_url?: string | null;
+        protocol?: ProviderProtocol | null;
+        api_key?: string | null;
+        metadata_vendor?: string | null;
+      };
+      state.providerTests.push(asked as unknown as Record<string, unknown>);
+      if (state.providerTestResult) return state.providerTestResult as T;
+      let names = state.discoveredModels.map((model) => model.name);
+      if (asked.provider) {
+        if (!state.providers.some((known) => known.id === asked.provider)) {
+          throw new Error("no such Provider");
+        }
+        names = [
+          ...state.models
+            .filter((model) => model.provider === asked.provider)
+            .map((model) => model.name),
+          ...names,
+        ];
+      }
+      names = [...new Set(names)];
+      return {
+        ok: true,
+        latency_ms: 12,
+        model_count: names.length,
+        models: names,
+      } as T;
+    }
     case "provider_update": {
       const asked = args as { provider: string; api_key: string };
       state.replaces.push({ provider: asked.provider, api_key: asked.api_key });
@@ -543,6 +688,46 @@ export function providerCommand<T>(
           .filter((known) => known.provider === provider)
           .map((known) => ({ ...known })),
         default_model: asked.model,
+      } as T;
+    }
+    case "model_set_enabled": {
+      const asked = args as { provider: string; models: string[]; enabled: boolean };
+      state.modelSetEnableds.push(asked);
+      if (!state.providers.some((known) => known.id === asked.provider)) {
+        throw new Error("no such Provider");
+      }
+      const ids = [...new Set(asked.models)];
+      if (ids.length === 0) throw new Error("a Model state change names at least one Model");
+      for (const id of ids) {
+        const known = state.models.find((model) => model.id === id);
+        if (!known) throw new Error("no such Model");
+        if (known.provider !== asked.provider) {
+          throw new Error("every Model a state change names must belong to its Provider");
+        }
+      }
+      const kept =
+        asked.enabled === false
+          ? ids.filter((id) => state.models.find((model) => model.id === id)?.is_default === true)
+          : [];
+      const changing = new Set(ids.filter((id) => !kept.includes(id)));
+      state.models = state.models.map((known) => {
+        if (!changing.has(known.id)) return known;
+        const overrides = { ...known.overrides };
+        if (asked.enabled) delete overrides.enabled;
+        else overrides.enabled = false;
+        const edited: Model = { ...known };
+        if (Object.keys(overrides).length === 0) delete edited.overrides;
+        else edited.overrides = overrides;
+        return edited;
+      });
+      emit("neha.provider.models_updated", { provider: asked.provider });
+      return {
+        provider: asked.provider,
+        models: state.models
+          .filter((known) => known.provider === asked.provider)
+          .map((known) => ({ ...known })),
+        default_model: state.models.find((known) => known.is_default)?.id ?? null,
+        kept_enabled: kept,
       } as T;
     }
     case "model_set": {

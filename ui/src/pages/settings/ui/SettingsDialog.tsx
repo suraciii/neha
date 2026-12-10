@@ -15,11 +15,15 @@ import type {
   InFlightMode,
   MemberQuotaMode,
   Model,
+  ModelDeclaration,
   ModelOverrideField,
   ModelOverrides,
+  ModelSetEnabledResult,
   Provider,
   ProviderPreviewResult,
   ProviderProtocol,
+  ProviderTest,
+  ProviderTestResult,
   QuotaStatusResult,
   Session,
   SpaceInvitation,
@@ -36,7 +40,7 @@ import { type MessageKey, t } from "@/shared/i18n";
 import { holdFocusIn } from "@/shared/lib/focusTrap";
 import Icon, { type IconName } from "@/shared/ui/Icon";
 import type { CustomProviderInput } from "@/shared/ui/ProviderConnectForm";
-import type { SettingsSection } from "../model/settings";
+import type { ProviderEditChanges, ProviderEditOutcome, SettingsSection } from "../model/settings";
 import type {
   AdminComputer,
   DesktopCapability,
@@ -258,8 +262,21 @@ export interface SettingsDialogActions {
       metadata_vendor?: string;
     },
   ) => Promise<boolean>;
-  /** From createSettings().replaceProviderKey. */
-  onReplaceKey: (provider: string, apiKey: string) => Promise<boolean>;
+  /** From createSettings().saveProviderEdit. */
+  onProviderSave: (provider: string, changes: ProviderEditChanges) => Promise<ProviderEditOutcome>;
+  /** From createSettings().changeProviderModels. */
+  onChangeProviderModels: (
+    provider: string,
+    changes: { add_models?: ModelDeclaration[]; remove_models?: string[] },
+  ) => Promise<string | null>;
+  /** From createSettings().setProviderModelsEnabled. */
+  onSetProviderModelsEnabled: (
+    provider: string,
+    models: string[],
+    enabled: boolean,
+  ) => Promise<ModelSetEnabledResult | null>;
+  /** From createSettings().testProvider. */
+  onTestProvider: (input: ProviderTest) => Promise<ProviderTestResult>;
   /** From createSettings().removeProvider. */
   onRemove: (provider: string) => Promise<boolean>;
   /** From createSettings().makeDefaultModel. */
@@ -644,10 +661,13 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                       onConnect: props.actions.onConnect,
                       onProvider: props.actions.onProvider,
                       onProviderEdit: props.actions.onProviderEdit,
+                      onSaveProvider: props.actions.onProviderSave,
+                      onChangeModels: props.actions.onChangeProviderModels,
+                      onSetModelsEnabled: props.actions.onSetProviderModelsEnabled,
+                      onTest: props.actions.onTestProvider,
                       onRefresh: props.actions.onRefresh,
                       onRefreshCatalog: props.actions.onRefreshCatalog,
                       onRefreshProviders: props.actions.onRefreshProviders,
-                      onReplaceKey: props.actions.onReplaceKey,
                       onRemove: props.actions.onRemove,
                       onDefault: props.actions.onDefault,
                       onSet: props.actions.onSet,

@@ -7,14 +7,15 @@
 use neha::id::Id;
 use neha::seq::Seq;
 use neha::surface::{
-    ModelDeclaration, ModelOverrides, ModelSet, ProviderAdd, ProviderEdit, ProviderProtocol,
-    Thinking, ThinkingOverride,
+    ModelDeclaration, ModelOverrides, ModelSet, ModelSetEnabled, ProviderAdd, ProviderConnect,
+    ProviderEdit, ProviderProtocol, ProviderTest, Thinking, ThinkingOverride,
 };
 
 use super::super::providers::try_load_deployment_catalog;
 use super::super::{
     CommandContext, effective_space_default_model_id, model_default, model_list, model_set,
-    provider_add, provider_edit, provider_list, provider_refresh,
+    model_set_enabled, provider_add, provider_connect, provider_edit, provider_list,
+    provider_refresh, provider_test,
 };
 use super::test_support::*;
 use crate::billing::StoredQuotaPolicy;
@@ -60,6 +61,18 @@ async fn add_provider(
     base_url: &str,
     names: &[&str],
 ) -> (Id, Vec<Id>) {
+    add_provider_with_name(space, admin, fingerprint, base_url, names, None).await
+}
+
+/// Adds one manually declared Provider, optionally named at creation.
+async fn add_provider_with_name(
+    space: &TestSpace,
+    admin: &Account,
+    fingerprint: &str,
+    base_url: &str,
+    names: &[&str],
+    name: Option<&str>,
+) -> (Id, Vec<Id>) {
     let default_model = names.first().expect("a Provider needs a Model");
     let outcome = provider_add(
         &space.context(),
@@ -85,6 +98,7 @@ async fn add_provider(
             discover: false,
             selected_models: Vec::new(),
             personal: false,
+            name: name.map(str::to_owned),
         },
     )
     .await
@@ -101,20 +115,25 @@ async fn add_provider(
 }
 
 /// Adds one manually declared Personal Provider owned by `admin`.
-async fn add_personal_provider(space: &TestSpace, admin: &Account) -> (Id, Vec<Id>) {
+async fn add_personal_provider(
+    space: &TestSpace,
+    admin: &Account,
+    base_url: &str,
+) -> (Id, Vec<Id>) {
     let outcome = provider_add(
         &space.context(),
         admin,
         Id::new(),
         "provider-add:personal".to_owned(),
         ProviderAdd {
+            name: None,
             declarations: vec![ModelDeclaration {
                 name: "mine".to_owned(),
                 overrides: ModelOverrides::default(),
             }],
             metadata_vendor: None,
             protocol: ProviderProtocol::ChatCompletions,
-            base_url: "http://127.0.0.1:11/v1".to_owned(),
+            base_url: base_url.to_owned(),
             api_key: "sk-test".to_owned(),
             models: Vec::new(),
             default_model: None,
@@ -189,6 +208,28 @@ fn recorded_model_entry(outcome: &crate::commands::Outcome, model: Id) -> Value 
         .unwrap_or_else(|| panic!("the event records the Model {model}"))
 }
 
+/// Returns the Model id a `ProviderModelsUpdated` event records for `name`.
+fn recorded_model_id(outcome: &crate::commands::Outcome, name: &str) -> Id {
+    let id = event_of(outcome, EventKind::ProviderModelsUpdated).data["models"]
+        .as_array()
+        .expect("the event lists Models")
+        .iter()
+        .find(|entry| entry["name"] == json!(name))
+        .unwrap_or_else(|| panic!("the event records a Model named {name:?}"))["id"]
+        .clone();
+    serde_json::from_value(id).expect("the recorded Model id")
+}
+
+/// Returns the Model ids a `ProviderModelsUpdated` event records, in order.
+fn recorded_model_ids(outcome: &crate::commands::Outcome) -> Vec<Id> {
+    event_of(outcome, EventKind::ProviderModelsUpdated).data["models"]
+        .as_array()
+        .expect("the event lists Models")
+        .iter()
+        .map(|entry| serde_json::from_value(entry["id"].clone()).expect("the recorded Model id"))
+        .collect()
+}
+
 /// Replays the whole record into a fresh projection.
 async fn replay(space: &TestSpace) -> State {
     let page = space
@@ -233,6 +274,8 @@ async fn an_admin_renames_and_disables_a_provider_and_a_replay_keeps_both_fields
         Id::new(),
         "provider-edit:name".to_owned(),
         ProviderEdit {
+            add_models: Vec::new(),
+            remove_models: Vec::new(),
             provider: primary,
             name: Some("  Atlas  ".to_owned()),
             enabled: None,
@@ -257,6 +300,8 @@ async fn an_admin_renames_and_disables_a_provider_and_a_replay_keeps_both_fields
         Id::new(),
         "provider-edit:disable".to_owned(),
         ProviderEdit {
+            add_models: Vec::new(),
+            remove_models: Vec::new(),
             provider: second,
             name: None,
             enabled: Some(false),
@@ -326,6 +371,8 @@ async fn the_provider_or_model_holding_the_space_default_cannot_be_disabled() {
             Id::new(),
             "provider-edit:default".to_owned(),
             ProviderEdit {
+                add_models: Vec::new(),
+                remove_models: Vec::new(),
                 provider,
                 name: None,
                 enabled: Some(false),
@@ -491,6 +538,8 @@ async fn a_provider_edit_rejects_an_unknown_provider_a_member_and_an_empty_edit(
             Id::new(),
             "provider-edit:unknown".to_owned(),
             ProviderEdit {
+                add_models: Vec::new(),
+                remove_models: Vec::new(),
                 provider: Id::new(),
                 name: Some("Nowhere".to_owned()),
                 enabled: None,
@@ -510,6 +559,8 @@ async fn a_provider_edit_rejects_an_unknown_provider_a_member_and_an_empty_edit(
             Id::new(),
             "provider-edit:member".to_owned(),
             ProviderEdit {
+                add_models: Vec::new(),
+                remove_models: Vec::new(),
                 provider,
                 name: Some("Mine".to_owned()),
                 enabled: None,
@@ -529,6 +580,8 @@ async fn a_provider_edit_rejects_an_unknown_provider_a_member_and_an_empty_edit(
             Id::new(),
             "provider-edit:empty".to_owned(),
             ProviderEdit {
+                add_models: Vec::new(),
+                remove_models: Vec::new(),
                 provider,
                 name: None,
                 enabled: None,
@@ -644,6 +697,8 @@ async fn a_provider_edit_validates_its_address_and_metadata_vendor() {
     .await;
     let before = space.store.last_seq().await.unwrap();
     let edit = |base_url: Option<String>, metadata_vendor: Option<String>| ProviderEdit {
+        add_models: Vec::new(),
+        remove_models: Vec::new(),
         provider,
         name: None,
         enabled: None,
@@ -787,6 +842,8 @@ async fn a_catalog_provider_cannot_take_a_metadata_vendor() {
             Id::new(),
             "provider-edit:catalog-metadata".to_owned(),
             ProviderEdit {
+                add_models: Vec::new(),
+                remove_models: Vec::new(),
                 provider,
                 name: None,
                 enabled: None,
@@ -817,7 +874,7 @@ async fn a_personal_provider_edit_needs_no_deployment_catalog() {
         &["fast"],
     )
     .await;
-    let (personal, _models) = add_personal_provider(&space, &admin).await;
+    let (personal, _models) = add_personal_provider(&space, &admin, "http://127.0.0.1:11/v1").await;
     let deployment: std::sync::Arc<dyn crate::server::DelegatedModels> =
         std::sync::Arc::new(UnreadableCatalog);
     let context = CommandContext {
@@ -825,6 +882,8 @@ async fn a_personal_provider_edit_needs_no_deployment_catalog() {
         ..space.context()
     };
     let edit = |provider: Id, name: Option<String>, enabled: Option<bool>| ProviderEdit {
+        add_models: Vec::new(),
+        remove_models: Vec::new(),
         provider,
         name,
         enabled,
@@ -939,6 +998,7 @@ async fn a_provider_add_cannot_declare_a_paused_default() {
             Id::new(),
             "provider-add:paused-declaration".to_owned(),
             ProviderAdd {
+                name: None,
                 declarations: vec![ModelDeclaration {
                     name: "paused".to_owned(),
                     overrides: ModelOverrides {
@@ -989,6 +1049,7 @@ async fn connecting_a_provider_ignores_an_unresolvable_deployment_default() {
         Id::new(),
         "provider-add:deployment-default".to_owned(),
         ProviderAdd {
+            name: None,
             declarations: vec![ModelDeclaration {
                 name: "fast".to_owned(),
                 overrides: ModelOverrides::default(),
@@ -1028,6 +1089,8 @@ async fn a_protocol_edit_refuses_a_thinking_mapping_it_cannot_read() {
             Id::new(),
             "provider-edit:protocol".to_owned(),
             ProviderEdit {
+                add_models: Vec::new(),
+                remove_models: Vec::new(),
                 provider,
                 name: None,
                 enabled: None,
@@ -1053,6 +1116,7 @@ async fn add_provider_with_thinking(space: &TestSpace, admin: &Account) -> (Id, 
         Id::new(),
         "provider-add:thinking".to_owned(),
         ProviderAdd {
+            name: None,
             declarations: vec![ModelDeclaration {
                 name: "thinker".to_owned(),
                 overrides: ModelOverrides {
@@ -1271,5 +1335,768 @@ async fn an_unreadable_deployment_catalog_refuses_a_write_that_may_move_the_defa
     assert!(
         error.message().contains("try again"),
         "the refusal is retryable: {error}"
+    );
+}
+
+/// The `provider_test` parameters for one stored Provider.
+fn stored_test(provider: Id) -> ProviderTest {
+    ProviderTest {
+        provider: Some(provider),
+        base_url: None,
+        protocol: None,
+        api_key: None,
+        metadata_vendor: None,
+    }
+}
+
+#[tokio::test]
+async fn a_provider_test_needs_a_known_provider_and_its_authority() {
+    let space = TestSpace::open().await;
+    let (admin, member) = seed_accounts(&space).await;
+    let (provider, _models) = add_provider(
+        &space,
+        &admin,
+        "provider-add:test-authority",
+        "http://127.0.0.1:9/v1",
+        &["fast"],
+    )
+    .await;
+
+    let error = error_of(provider_test(&space.context(), &admin, stored_test(Id::new())).await);
+    assert_eq!(error.code(), ErrorCode::NotFound);
+
+    let error = error_of(provider_test(&space.context(), &member, stored_test(provider)).await);
+    assert_eq!(error.code(), ErrorCode::Forbidden);
+    assert!(
+        error.message().contains("Admin"),
+        "the refusal names the authority: {error}"
+    );
+}
+
+#[tokio::test]
+async fn a_personal_provider_is_tested_only_by_its_owner_while_they_are_allowed() {
+    let space = TestSpace::open().await;
+    let (admin, member) = seed_accounts(&space).await;
+    // A named Provider records no discovery answer, so an invalid base URL is
+    // accepted and turns the connection test into a local classification.
+    let (personal, _models) = add_personal_provider(&space, &admin, "not-a-url").await;
+
+    // Its owner may test it, and the connection failure is the answer rather
+    // than a failed command.
+    let outcome = provider_test(&space.context(), &admin, stored_test(personal))
+        .await
+        .unwrap();
+    assert_eq!(outcome.result["ok"], json!(false));
+    assert_eq!(outcome.result["error_kind"], json!("network"));
+    assert!(outcome.result["latency_ms"].as_u64().is_some());
+    assert!(outcome.committed.is_none(), "a test records no command");
+    assert!(outcome.events.is_empty(), "a test writes no event");
+
+    // Another Member cannot test a Provider they do not own.
+    let error = error_of(provider_test(&space.context(), &member, stored_test(personal)).await);
+    assert_eq!(error.code(), ErrorCode::NotFound);
+
+    // Disabling Personal Providers refuses even the owner.
+    space
+        .state
+        .write()
+        .unwrap()
+        .allow_personal_providers_setting = Some(false);
+    let error = error_of(provider_test(&space.context(), &admin, stored_test(personal)).await);
+    assert_eq!(error.code(), ErrorCode::Forbidden);
+}
+
+#[tokio::test]
+async fn an_ad_hoc_provider_test_needs_an_address_and_protocol_and_writes_nothing() {
+    let space = TestSpace::open().await;
+    let admin = account(true);
+    let ad_hoc = |base_url: Option<&str>, protocol: Option<ProviderProtocol>| ProviderTest {
+        provider: None,
+        base_url: base_url.map(str::to_owned),
+        protocol,
+        api_key: None,
+        metadata_vendor: None,
+    };
+
+    for arguments in [
+        ad_hoc(None, Some(ProviderProtocol::ChatCompletions)),
+        ad_hoc(Some("http://127.0.0.1:9/v1"), None),
+        ad_hoc(Some("   "), Some(ProviderProtocol::ChatCompletions)),
+    ] {
+        let error = error_of(provider_test(&space.context(), &admin, arguments).await);
+        assert_eq!(error.code(), ErrorCode::InvalidArgument);
+    }
+
+    // A blank key is allowed: the request is sent without a credential.
+    let outcome = provider_test(
+        &space.context(),
+        &admin,
+        ad_hoc(Some("not-a-url"), Some(ProviderProtocol::ChatCompletions)),
+    )
+    .await
+    .unwrap();
+    assert_eq!(outcome.result["ok"], json!(false));
+    assert_eq!(outcome.result["error_kind"], json!("network"));
+    assert!(outcome.committed.is_none());
+    assert!(outcome.events.is_empty());
+}
+
+#[tokio::test]
+async fn a_provider_created_with_a_name_keeps_it_across_replay() {
+    let space = TestSpace::open().await;
+    let (admin, _member) = seed_accounts(&space).await;
+
+    let (provider, _models) = add_provider_with_name(
+        &space,
+        &admin,
+        "provider-add:named",
+        "http://127.0.0.1:9/v1",
+        &["fast"],
+        Some("  Atlas  "),
+    )
+    .await;
+    assert_eq!(provider_of(&space, provider).name.as_deref(), Some("Atlas"));
+    assert_eq!(
+        replay(&space).await.providers[&provider].name.as_deref(),
+        Some("Atlas")
+    );
+    let second = provider_add(
+        &space.context(),
+        &admin,
+        Id::new(),
+        "provider-add:named-second".to_owned(),
+        ProviderAdd {
+            declarations: vec![ModelDeclaration {
+                name: "later".to_owned(),
+                overrides: ModelOverrides::default(),
+            }],
+            metadata_vendor: None,
+            protocol: ProviderProtocol::ChatCompletions,
+            base_url: "http://127.0.0.1:10/v1".to_owned(),
+            api_key: "sk-test".to_owned(),
+            models: Vec::new(),
+            default_model: Some("later".to_owned()),
+            thinking: None,
+            vendor: None,
+            discover: false,
+            selected_models: Vec::new(),
+            personal: false,
+            name: Some("Second".to_owned()),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        event_of(&second, EventKind::ProviderAdded).data["name"],
+        json!("Second")
+    );
+    let second_provider: Id = serde_json::from_value(second.result["provider"].clone()).unwrap();
+    assert_eq!(
+        replay(&space).await.providers[&second_provider]
+            .name
+            .as_deref(),
+        Some("Second")
+    );
+
+    // A blank name is no name; the event omits the field.
+    let unnamed = provider_add(
+        &space.context(),
+        &admin,
+        Id::new(),
+        "provider-add:blank-name".to_owned(),
+        ProviderAdd {
+            declarations: vec![ModelDeclaration {
+                name: "plain".to_owned(),
+                overrides: ModelOverrides::default(),
+            }],
+            metadata_vendor: None,
+            protocol: ProviderProtocol::ChatCompletions,
+            base_url: "http://127.0.0.1:11/v1".to_owned(),
+            api_key: "sk-test".to_owned(),
+            models: Vec::new(),
+            default_model: Some("plain".to_owned()),
+            thinking: None,
+            vendor: None,
+            discover: false,
+            selected_models: Vec::new(),
+            personal: false,
+            name: Some("   ".to_owned()),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(
+        event_of(&unnamed, EventKind::ProviderAdded)
+            .data
+            .get("name")
+            .is_none(),
+        "a blank creation name records no name"
+    );
+    assert!(unnamed.result.get("name").is_none());
+    let unnamed_provider: Id = serde_json::from_value(unnamed.result["provider"].clone()).unwrap();
+    assert_eq!(provider_of(&space, unnamed_provider).name, None);
+
+    // A catalog connection records its creation name too.
+    let connected = provider_connect(
+        &space.context(),
+        &admin,
+        Id::new(),
+        "provider-connect:named".to_owned(),
+        ProviderConnect {
+            vendor: "openai".to_owned(),
+            api_key: "sk-test".to_owned(),
+            base_url: Some("http://127.0.0.1:12/v1".to_owned()),
+            protocol: None,
+            thinking: None,
+            personal: false,
+            name: Some("Catalog".to_owned()),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        event_of(&connected, EventKind::ProviderAdded).data["name"],
+        json!("Catalog")
+    );
+    let connected_provider: Id =
+        serde_json::from_value(connected.result["provider"].clone()).unwrap();
+    assert_eq!(
+        replay(&space).await.providers[&connected_provider]
+            .name
+            .as_deref(),
+        Some("Catalog")
+    );
+
+    // A name beyond the limit is refused before anything is recorded.
+    let before = space.store.last_seq().await.unwrap();
+    let error = error_of(
+        provider_add(
+            &space.context(),
+            &admin,
+            Id::new(),
+            "provider-add:long-name".to_owned(),
+            ProviderAdd {
+                declarations: vec![ModelDeclaration {
+                    name: "long".to_owned(),
+                    overrides: ModelOverrides::default(),
+                }],
+                metadata_vendor: None,
+                protocol: ProviderProtocol::ChatCompletions,
+                base_url: "http://127.0.0.1:13/v1".to_owned(),
+                api_key: "sk-test".to_owned(),
+                models: Vec::new(),
+                default_model: Some("long".to_owned()),
+                thinking: None,
+                vendor: None,
+                discover: false,
+                selected_models: Vec::new(),
+                personal: false,
+                name: Some("x".repeat(81)),
+            },
+        )
+        .await,
+    );
+    assert_eq!(error.code(), ErrorCode::InvalidArgument);
+    assert!(
+        error.message().contains("too long"),
+        "the refusal names the limit: {error}"
+    );
+    assert_eq!(space.store.last_seq().await.unwrap(), before);
+}
+
+#[tokio::test]
+async fn a_custom_provider_edit_adds_and_removes_models_in_one_command() {
+    let space = TestSpace::open().await;
+    let (admin, _member) = seed_accounts(&space).await;
+    let (provider, models) = add_provider(
+        &space,
+        &admin,
+        "provider-add:list-edit",
+        "http://127.0.0.1:9/v1",
+        &["fast", "slow"],
+    )
+    .await;
+    let (fast, slow) = (models[0], models[1]);
+    model_set(
+        &space.context(),
+        &admin,
+        Id::new(),
+        "model-set:keep-on-list-edit".to_owned(),
+        ModelSet {
+            model: fast,
+            overrides: ModelOverrides {
+                context_limit: Some(4_321),
+                ..ModelOverrides::default()
+            },
+        },
+    )
+    .await
+    .unwrap();
+
+    let edited = provider_edit(
+        &space.context(),
+        &admin,
+        Id::new(),
+        "provider-edit:list".to_owned(),
+        ProviderEdit {
+            provider,
+            name: None,
+            enabled: None,
+            base_url: None,
+            protocol: None,
+            metadata_vendor: None,
+            add_models: vec![ModelDeclaration {
+                name: "third".to_owned(),
+                overrides: ModelOverrides::default(),
+            }],
+            remove_models: vec!["slow".to_owned()],
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        edited.events.len(),
+        1,
+        "a pure Model list edit writes one event"
+    );
+    let event = event_of(&edited, EventKind::ProviderModelsUpdated);
+    assert_eq!(event.data["default_model"], json!(fast));
+    let ids = recorded_model_ids(&edited);
+    assert_eq!(ids.len(), 2);
+    assert_eq!(ids[0], fast, "the recorded Model keeps its identity");
+    let third = recorded_model_id(&edited, "third");
+    assert_eq!(ids[1], third);
+    assert_eq!(
+        recorded_model_entry(&edited, fast)["overrides"]["context_limit"],
+        json!(4_321),
+        "an unmentioned Model keeps its overrides"
+    );
+    assert_eq!(edited.result["provider"], json!(provider));
+    assert_eq!(edited.result["models"].as_array().unwrap().len(), 2);
+    assert!(!space.state.read().unwrap().models.contains_key(&slow));
+    assert_eq!(model_of(&space, third).name, "third");
+    let replayed = replay(&space).await;
+    assert!(!replayed.models.contains_key(&slow));
+    assert_eq!(replayed.models[&third].name, "third");
+    assert_eq!(
+        replayed.models[&fast].overrides,
+        Some(ModelOverrides {
+            context_limit: Some(4_321),
+            ..ModelOverrides::default()
+        })
+    );
+    assert_eq!(
+        replayed.models[&fast].is_default,
+        Some(fast) == replayed.default_model().map(|model| model.id)
+    );
+
+    // A Provider field edit and a Model list edit share one command and land
+    // as `[ProviderUpdated, ProviderModelsUpdated]`.
+    let fourth = "fourth".to_owned();
+    let renamed = provider_edit(
+        &space.context(),
+        &admin,
+        Id::new(),
+        "provider-edit:name-and-list".to_owned(),
+        ProviderEdit {
+            provider,
+            name: Some("Atlas".to_owned()),
+            enabled: None,
+            base_url: None,
+            protocol: None,
+            metadata_vendor: None,
+            add_models: vec![ModelDeclaration {
+                name: fourth.clone(),
+                overrides: ModelOverrides::default(),
+            }],
+            remove_models: Vec::new(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        renamed
+            .events
+            .iter()
+            .map(|event| event.kind)
+            .collect::<Vec<_>>(),
+        vec![EventKind::ProviderUpdated, EventKind::ProviderModelsUpdated]
+    );
+    assert_eq!(renamed.result["name"], json!("Atlas"));
+    assert_eq!(renamed.result["models"].as_array().unwrap().len(), 3);
+    assert_eq!(provider_of(&space, provider).name.as_deref(), Some("Atlas"));
+    assert_eq!(
+        recorded_model_id(&renamed, &fourth),
+        model_of_by_name(&space, &fourth)
+    );
+}
+
+/// Finds one Model of the projected Space by its Provider-side name.
+fn model_of_by_name(space: &TestSpace, name: &str) -> Id {
+    space
+        .state
+        .read()
+        .unwrap()
+        .models
+        .values()
+        .find(|model| model.name == name)
+        .map(|model| model.id)
+        .unwrap_or_else(|| panic!("no Model named {name:?}"))
+}
+
+#[tokio::test]
+async fn a_provider_model_list_edit_refuses_catalog_providers_defaults_and_empty_lists() {
+    let space = TestSpace::open().await;
+    let (admin, member) = seed_accounts(&space).await;
+    let (provider, models) = add_provider(
+        &space,
+        &admin,
+        "provider-add:list-refusals",
+        "http://127.0.0.1:9/v1",
+        &["fast", "slow"],
+    )
+    .await;
+    let (fast, slow) = (models[0], models[1]);
+    let before = space.store.last_seq().await.unwrap();
+    let edit = |provider: Id,
+                add_models: Vec<ModelDeclaration>,
+                remove_models: Vec<String>|
+     -> ProviderEdit {
+        ProviderEdit {
+            provider,
+            name: None,
+            enabled: None,
+            base_url: None,
+            protocol: None,
+            metadata_vendor: None,
+            add_models,
+            remove_models,
+        }
+    };
+    let added = |name: &str| ModelDeclaration {
+        name: name.to_owned(),
+        overrides: ModelOverrides::default(),
+    };
+
+    // The Space's default Model cannot be removed.
+    let error = error_of(
+        provider_edit(
+            &space.context(),
+            &admin,
+            Id::new(),
+            "provider-edit:remove-default".to_owned(),
+            edit(provider, Vec::new(), vec!["fast".to_owned()]),
+        )
+        .await,
+    );
+    assert_eq!(error.code(), ErrorCode::InvalidArgument);
+    assert!(
+        error.message().contains("default Model"),
+        "the refusal names the default: {error}"
+    );
+
+    // A name the Provider does not offer, a name it already offers, and a
+    // name both added and removed are all refused.
+    for (fingerprint, arguments) in [
+        (
+            "provider-edit:remove-unknown",
+            edit(provider, Vec::new(), vec!["ghost".to_owned()]),
+        ),
+        (
+            "provider-edit:add-existing",
+            edit(provider, vec![added("slow")], Vec::new()),
+        ),
+        (
+            "provider-edit:add-and-remove",
+            edit(provider, vec![added("new")], vec!["new".to_owned()]),
+        ),
+    ] {
+        let error = error_of(
+            provider_edit(
+                &space.context(),
+                &admin,
+                Id::new(),
+                fingerprint.to_owned(),
+                arguments,
+            )
+            .await,
+        );
+        assert_eq!(error.code(), ErrorCode::InvalidArgument, "{fingerprint}");
+    }
+    assert_eq!(
+        space.store.last_seq().await.unwrap(),
+        before,
+        "no refused list edit writes an event"
+    );
+    assert_eq!(model_of(&space, fast).name, "fast");
+    assert_eq!(model_of(&space, slow).name, "slow");
+
+    // A Personal Provider may not remove its last Model.
+    let (personal, personal_models) =
+        add_personal_provider(&space, &admin, "http://127.0.0.1:11/v1").await;
+    let error = error_of(
+        provider_edit(
+            &space.context(),
+            &admin,
+            Id::new(),
+            "provider-edit:personal-empty".to_owned(),
+            edit(personal, Vec::new(), vec!["mine".to_owned()]),
+        )
+        .await,
+    );
+    assert_eq!(error.code(), ErrorCode::InvalidArgument);
+    assert!(
+        error.message().contains("at least one Model"),
+        "the refusal keeps a Model list non-empty: {error}"
+    );
+    assert!(
+        space
+            .state
+            .read()
+            .unwrap()
+            .models
+            .contains_key(&personal_models[0])
+    );
+
+    // A Member cannot change the Admin's Provider list.
+    let error = error_of(
+        provider_edit(
+            &space.context(),
+            &member,
+            Id::new(),
+            "provider-edit:member-list".to_owned(),
+            edit(provider, vec![added("member-model")], Vec::new()),
+        )
+        .await,
+    );
+    assert_eq!(error.code(), ErrorCode::Forbidden);
+
+    // A catalog Provider takes its Models from the catalog.
+    let catalog_provider = Id::new();
+    let catalog_model = Id::new();
+    space
+        .record(
+            Id::new(),
+            "catalog-provider-for-list-edit",
+            vec![EventDraft::new(
+                EventKind::ProviderAdded,
+                Author::User(admin.id),
+                json!({
+                    "provider": catalog_provider,
+                    "protocol": "chat_completions",
+                    "base_url": "https://api.openai.com/v1",
+                    "models": [{
+                        "id": catalog_model,
+                        "name": "gpt-4o",
+                        "context_limit": 1000,
+                        "max_output": 100,
+                        "reads_images": false,
+                        "thinks": false,
+                        "thinking_levels": [],
+                    }],
+                    "default_model": catalog_model,
+                    "vendor": "openai",
+                }),
+            )],
+            json!({}),
+        )
+        .await;
+    let error = error_of(
+        provider_edit(
+            &space.context(),
+            &admin,
+            Id::new(),
+            "provider-edit:catalog-list".to_owned(),
+            edit(catalog_provider, vec![added("custom-model")], Vec::new()),
+        )
+        .await,
+    );
+    assert_eq!(error.code(), ErrorCode::InvalidArgument);
+    assert!(
+        error.message().contains("catalog Provider"),
+        "the refusal names the catalog: {error}"
+    );
+}
+
+#[tokio::test]
+async fn model_set_enabled_changes_several_models_in_one_event_and_keeps_the_default() {
+    let space = TestSpace::open().await;
+    let (admin, member) = seed_accounts(&space).await;
+    let (provider, models) = add_provider(
+        &space,
+        &admin,
+        "provider-add:bulk-state",
+        "http://127.0.0.1:9/v1",
+        &["fast", "slow", "third"],
+    )
+    .await;
+    let [fast, slow, third] = [models[0], models[1], models[2]];
+    let before = space.store.last_seq().await.unwrap();
+    let paused = model_set_enabled(
+        &space.context(),
+        &admin,
+        Id::new(),
+        "model-set-enabled:pause".to_owned(),
+        ModelSetEnabled {
+            provider,
+            models: vec![slow, third, fast, slow],
+            enabled: false,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        space.store.last_seq().await.unwrap(),
+        before.next().unwrap(),
+        "the whole batch writes one event"
+    );
+    assert_eq!(paused.events.len(), 1);
+    let event = event_of(&paused, EventKind::ProviderModelsUpdated);
+    assert_eq!(event.data["default_model"], json!(fast));
+    assert_eq!(paused.result["kept_enabled"], json!([fast]));
+    for model in [slow, third] {
+        let recorded = recorded_model_entry(&paused, model);
+        assert_eq!(
+            recorded["overrides"]["enabled"],
+            json!(false),
+            "the event records the Model's new state"
+        );
+    }
+    assert_eq!(
+        model_of(&space, fast)
+            .overrides
+            .and_then(|overrides| overrides.enabled),
+        None,
+        "the default Model stays enabled"
+    );
+    assert_eq!(
+        model_of(&space, slow)
+            .overrides
+            .and_then(|overrides| overrides.enabled),
+        Some(false)
+    );
+
+    // Resuming clears the pause instead of keeping a redundant override.
+    let resumed = model_set_enabled(
+        &space.context(),
+        &admin,
+        Id::new(),
+        "model-set-enabled:resume".to_owned(),
+        ModelSetEnabled {
+            provider,
+            models: vec![slow, third],
+            enabled: true,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(resumed.result["kept_enabled"], json!([]));
+    assert_eq!(model_of(&space, slow).overrides, None);
+    assert_eq!(model_of(&space, third).overrides, None);
+    assert_eq!(
+        replay(&space).await.models[&third].overrides,
+        None,
+        "the record replays the resume"
+    );
+
+    // The default alone stays untouched and is reported, not refused.
+    let protected = model_set_enabled(
+        &space.context(),
+        &admin,
+        Id::new(),
+        "model-set-enabled:protect-default".to_owned(),
+        ModelSetEnabled {
+            provider,
+            models: vec![fast],
+            enabled: false,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(protected.result["kept_enabled"], json!([fast]));
+    assert_eq!(model_of(&space, fast).overrides, None);
+
+    // An empty batch, an unknown Model, another Provider's Model, and a
+    // Member are all refused without writing.
+    let (_other_provider, other_models) = add_provider(
+        &space,
+        &admin,
+        "provider-add:bulk-state-other",
+        "http://127.0.0.1:10/v1",
+        &["other"],
+    )
+    .await;
+    let (member_provider, _member_models) =
+        add_personal_provider(&space, &member, "http://127.0.0.1:11/v1").await;
+    let (admin_personal, admin_personal_models) =
+        add_personal_provider(&space, &admin, "http://127.0.0.1:12/v1").await;
+    assert_eq!(provider_of(&space, admin_personal).owner, Some(admin.id));
+    let before = space.store.last_seq().await.unwrap();
+    for (index, (account, arguments, code)) in [
+        (
+            &admin,
+            ModelSetEnabled {
+                provider,
+                models: Vec::new(),
+                enabled: false,
+            },
+            ErrorCode::InvalidArgument,
+        ),
+        (
+            &admin,
+            ModelSetEnabled {
+                provider,
+                models: vec![Id::new()],
+                enabled: false,
+            },
+            ErrorCode::NotFound,
+        ),
+        (
+            &admin,
+            ModelSetEnabled {
+                provider,
+                models: vec![other_models[0]],
+                enabled: false,
+            },
+            ErrorCode::InvalidArgument,
+        ),
+        (
+            &member,
+            ModelSetEnabled {
+                provider,
+                models: vec![slow],
+                enabled: false,
+            },
+            ErrorCode::Forbidden,
+        ),
+        (
+            &member,
+            ModelSetEnabled {
+                provider: member_provider,
+                models: vec![admin_personal_models[0]],
+                enabled: false,
+            },
+            ErrorCode::NotFound,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let error = error_of(
+            model_set_enabled(
+                &space.context(),
+                account,
+                Id::new(),
+                format!("model-set-enabled:refused:{index}"),
+                arguments,
+            )
+            .await,
+        );
+        assert_eq!(error.code(), code);
+    }
+    assert_eq!(
+        space.store.last_seq().await.unwrap(),
+        before,
+        "no refused batch writes an event"
     );
 }

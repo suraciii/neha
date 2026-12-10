@@ -91,8 +91,11 @@ export default function ModelWorkbench(props: {
           onConnect={props.model.onConnect}
           onProvider={props.model.onProvider}
           onProviderEdit={props.model.onProviderEdit}
+          onSaveProvider={props.model.onSaveProvider}
+          onChangeModels={props.model.onChangeModels}
+          onSetModelsEnabled={props.model.onSetModelsEnabled}
+          onTest={props.model.onTest}
           onRefresh={props.model.onRefresh}
-          onReplaceKey={props.model.onReplaceKey}
           onRemove={props.model.onRemove}
           onDefault={props.model.onDefault}
           onSet={props.model.onSet}
@@ -117,8 +120,11 @@ export default function ModelWorkbench(props: {
           onConnect={props.model.onConnect}
           onProvider={props.model.onProvider}
           onRefresh={props.model.onRefresh}
-          onReplaceKey={props.model.onReplaceKey}
           onEdit={props.model.onProviderEdit ?? (async () => false)}
+          onSave={props.model.onSaveProvider}
+          onChangeModels={props.model.onChangeModels}
+          onSetModelsEnabled={props.model.onSetModelsEnabled}
+          onTest={props.model.onTest}
           onRemove={props.model.onRemove}
           onSet={props.model.onSet}
           onReset={props.model.onReset}

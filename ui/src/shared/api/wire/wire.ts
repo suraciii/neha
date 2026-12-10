@@ -101,6 +101,7 @@ import type {
   ProviderAdd,
   ProviderDiscoveryMode,
   ProviderProtocol,
+  ProviderTest,
   RunItemDetail,
   RunItemDetailResult,
   RunItemTarget,
@@ -221,6 +222,7 @@ export type {
   ProviderDiscoveryMode,
   ProviderProtocol,
   ProviderScope,
+  ProviderTest,
   QuestionDecision,
   QuestionInput,
   QuotaStatusResult,
@@ -323,6 +325,30 @@ export interface ProviderPreviewResult {
   discovery_mode: ProviderDiscoveryMode;
   models: PreviewModel[];
   default_model: string | null;
+}
+
+// How a connection test failed. The Space names the kind so the form can say
+// what to change without repeating a lower-level transport error.
+export type ProviderTestErrorKind = "auth" | "not_found" | "network" | "protocol" | "other";
+
+// The answer of `provider_test`. A failed test still answers the command, so
+// the form reads `ok` and the error kind instead of catching a refusal.
+export interface ProviderTestResult {
+  ok: boolean;
+  latency_ms: number;
+  model_count?: number;
+  models?: string[];
+  error_kind?: ProviderTestErrorKind;
+  message?: string;
+}
+
+// The answer of `model_set_enabled`: the Provider's Models after the change,
+// and the default Model the Space kept enabled when the request paused it.
+export interface ModelSetEnabledResult {
+  provider: string;
+  models: Model[];
+  default_model: string | null;
+  kept_enabled: string[];
 }
 
 // The Space settings the client reads for policy rows and for the thinking

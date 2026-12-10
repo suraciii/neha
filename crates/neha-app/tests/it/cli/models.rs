@@ -876,3 +876,282 @@ fn provider_and_model_lists_mark_paused_and_disabled_rows() {
 
     drop(server);
 }
+
+#[test]
+fn a_provider_test_reports_the_connection_from_the_cli() {
+    let directory = tempfile::tempdir().unwrap();
+    let (server, _url) = space_with_admin(directory.path(), None);
+    let home = directory.path().join("home");
+    let credential = directory.path().join("session").join("credential.json");
+    let (endpoint, _served) = models_endpoint(r#"[{"id":"alpha"},{"id":"beta"}]"#);
+    run(
+        &home,
+        &credential,
+        &[
+            "provider",
+            "add",
+            "--base-url",
+            &endpoint,
+            "--model",
+            "alpha",
+        ],
+    );
+    let providers = run(&home, &credential, &["provider", "list"]);
+    let provider = providers
+        .lines()
+        .find(|line| line.contains(&endpoint))
+        .map(first_word)
+        .unwrap_or_else(|| panic!("the Provider is listed:\n{providers}"));
+
+    let tested = run(&home, &credential, &["provider", "test", &provider]);
+    assert!(
+        tested.contains(&format!("Provider {provider}: ok")),
+        "the test succeeds: {tested}"
+    );
+    assert!(
+        tested.contains("2 Models"),
+        "the test counts the endpoint's listing: {tested}"
+    );
+    assert!(tested.contains(" ms"), "the test reports latency: {tested}");
+
+    // An unreachable address is reported by kind and exits non-zero, so a
+    // script can tell a failed test from a successful one.
+    run(
+        &home,
+        &credential,
+        &[
+            "provider",
+            "add",
+            "--base-url",
+            "not-a-url",
+            "--model",
+            "plain",
+        ],
+    );
+    let providers = run(&home, &credential, &["provider", "list"]);
+    let unreachable = providers
+        .lines()
+        .find(|line| line.contains("not-a-url"))
+        .map(first_word)
+        .unwrap_or_else(|| panic!("the second Provider is listed:\n{providers}"));
+    let refused = cli(&home, &credential, &["provider", "test", &unreachable]);
+    assert!(!refused.status.success(), "a failed test exits non-zero");
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        stderr.contains("network"),
+        "the error kind is printed: {stderr}"
+    );
+    assert!(
+        stderr.contains("not valid"),
+        "the Space's message is printed: {stderr}"
+    );
+
+    drop(server);
+}
+
+#[test]
+fn a_provider_takes_a_name_when_it_is_created_from_the_cli() {
+    let directory = tempfile::tempdir().unwrap();
+    let (server, url) = space_with_admin(directory.path(), None);
+    let home = directory.path().join("home");
+    let credential = directory.path().join("session").join("credential.json");
+
+    run(
+        &home,
+        &credential,
+        &[
+            "provider",
+            "add",
+            "--base-url",
+            "http://127.0.0.1:1/v1",
+            "--model",
+            "alpha",
+            "--name",
+            "Atlas",
+        ],
+    );
+    let providers = run(&home, &credential, &["provider", "list"]);
+    let added = providers
+        .lines()
+        .find(|line| line.contains("http://127.0.0.1:1/v1"))
+        .unwrap_or_else(|| panic!("the named Provider is listed:\n{providers}"));
+    assert!(
+        added.contains("Atlas"),
+        "the created name is printed: {added}"
+    );
+    assert_eq!(
+        added.split_whitespace().nth(2),
+        Some("Atlas"),
+        "the name has its own column: {added}"
+    );
+
+    // A catalog connection takes its name too, without asking the endpoint.
+    run(
+        &home,
+        &credential,
+        &[
+            "provider",
+            "connect",
+            "openai",
+            "--base-url",
+            "http://127.0.0.1:2/v1",
+            "--name",
+            "Primary",
+        ],
+    );
+    let providers = run(&home, &credential, &["provider", "list"]);
+    let connected = providers
+        .lines()
+        .find(|line| line.contains("http://127.0.0.1:2/v1"))
+        .unwrap_or_else(|| panic!("the catalog Provider is listed:\n{providers}"));
+    assert!(connected.contains("Primary"), "{connected}");
+
+    // The creation names replay from the record.
+    let port = space_port(&url);
+    drop(server);
+    let (_server, _restarted_url, _invite) = serve_on(&home, port);
+    let providers = run(&home, &credential, &["provider", "list"]);
+    assert!(
+        providers.lines().any(|line| {
+            line.contains("http://127.0.0.1:1/v1")
+                && line.split_whitespace().nth(2) == Some("Atlas")
+        }),
+        "the custom Provider keeps its creation name:\n{providers}"
+    );
+    assert!(
+        providers.lines().any(|line| {
+            line.contains("http://127.0.0.1:2/v1")
+                && line.split_whitespace().nth(2) == Some("Primary")
+        }),
+        "the catalog Provider keeps its creation name:\n{providers}"
+    );
+}
+
+#[test]
+fn the_cli_edits_a_model_list_and_changes_several_states_at_once() {
+    let directory = tempfile::tempdir().unwrap();
+    let (server, _url) = space_with_admin(directory.path(), None);
+    let home = directory.path().join("home");
+    let credential = directory.path().join("session").join("credential.json");
+    run(
+        &home,
+        &credential,
+        &[
+            "provider",
+            "add",
+            "--base-url",
+            "http://127.0.0.1:1/v1",
+            "--model",
+            "alpha",
+            "--model",
+            "slow",
+            "--model",
+            "third",
+        ],
+    );
+    let providers = run(&home, &credential, &["provider", "list"]);
+    let provider = providers
+        .lines()
+        .find(|line| line.contains("http://127.0.0.1:1/v1"))
+        .map(first_word)
+        .unwrap_or_else(|| panic!("the Provider is listed:\n{providers}"));
+
+    // One edit renames the Provider and changes its Model list.
+    let edited = run(
+        &home,
+        &credential,
+        &[
+            "provider",
+            "edit",
+            &provider,
+            "--name",
+            "Atlas",
+            "--add-model",
+            "gamma",
+            "--remove-model",
+            "slow",
+        ],
+    );
+    assert!(edited.contains(&provider), "{edited}");
+    let mine = run(&home, &credential, &["model", "list"]);
+    let alpha = first_word(model_row(&mine, "alpha"));
+    let third = first_word(model_row(&mine, "third"));
+    let gamma = first_word(model_row(&mine, "gamma"));
+    assert!(
+        !mine
+            .lines()
+            .any(|line| line.split_whitespace().nth(1) == Some("slow")),
+        "the removed Model is gone:\n{mine}"
+    );
+    let providers = run(&home, &credential, &["provider", "list"]);
+    assert!(
+        providers
+            .lines()
+            .any(|line| line.starts_with(&provider) && line.contains("Atlas")),
+        "the rename landed with the list edit:\n{providers}"
+    );
+
+    // Two Models change state in one command.
+    run(
+        &home,
+        &credential,
+        &[
+            "model",
+            "set-enabled",
+            "--provider",
+            &provider,
+            "--model",
+            &third,
+            "--model",
+            &gamma,
+            "--disable",
+        ],
+    );
+    let mine = run(&home, &credential, &["model", "list"]);
+    assert!(model_row(&mine, "third").contains("disabled"));
+    assert!(model_row(&mine, "gamma").contains("disabled"));
+    assert!(
+        !model_row(&mine, "alpha").contains("disabled"),
+        "the default stays enabled"
+    );
+
+    // Resuming clears both pauses.
+    run(
+        &home,
+        &credential,
+        &[
+            "model",
+            "set-enabled",
+            "--provider",
+            &provider,
+            "--model",
+            &third,
+            "--model",
+            &gamma,
+            "--enable",
+        ],
+    );
+    let mine = run(&home, &credential, &["model", "list"]);
+    assert!(!model_row(&mine, "third").contains("disabled"));
+    assert!(!model_row(&mine, "gamma").contains("disabled"));
+
+    // The default Model is reported kept instead of being paused.
+    let kept = run(
+        &home,
+        &credential,
+        &[
+            "model",
+            "set-enabled",
+            "--provider",
+            &provider,
+            "--model",
+            &alpha,
+            "--disable",
+        ],
+    );
+    assert!(kept.contains("Kept the Space's default"), "{kept}");
+    let mine = run(&home, &credential, &["model", "list"]);
+    assert!(!model_row(&mine, "alpha").contains("disabled"));
+
+    drop(server);
+}

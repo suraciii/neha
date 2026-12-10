@@ -354,6 +354,8 @@ fn provider_edit_and_model_state_parse() {
                 base_url,
                 protocol,
                 metadata_vendor,
+                add_models,
+                remove_models,
             },
     } = parse(&[
         "provider",
@@ -367,6 +369,10 @@ fn provider_edit_and_model_state_parse() {
         "openai_responses",
         "--metadata-vendor",
         "",
+        "--add-model",
+        "atlas",
+        "--remove-model",
+        "old",
     ])
     else {
         panic!("expected provider edit");
@@ -379,6 +385,8 @@ fn provider_edit_and_model_state_parse() {
         Some(neha::surface::ProviderProtocol::OpenAiResponses)
     );
     assert_eq!(metadata_vendor.as_deref(), Some(""));
+    assert_eq!(add_models, vec!["atlas".to_owned()]);
+    assert_eq!(remove_models, vec!["old".to_owned()]);
 
     let model = Id::new();
     let Top::Model {

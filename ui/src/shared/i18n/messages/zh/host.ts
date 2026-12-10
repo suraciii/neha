@@ -296,6 +296,18 @@ const host: Record<HostKey, string> = {
   "settings.people.revoke.hint": "这会撤销邀请。此链接将不能再让任何人加入。",
   "settings.spaceUsage.invalidUsd": "请输入有效的 USD 金额（大于或等于 0）。",
   "spaces.join.error": "粘贴来自 {domain} 的 Space 邀请或账号邀请链接。",
+  "host.admin.models.providerUrlRequired": "请填写端点的基础 URL。",
+  "host.admin.models.discover": "获取可用模型",
+  "host.admin.models.discoverUrlRequired": "请先填写端点的基础 URL，再获取模型。",
+  "host.admin.models.discoverEmpty": "端点没有列出模型。请手动输入模型 ID。",
+  "host.admin.models.discovered": "可用模型",
+  "host.admin.models.searchModels": "搜索模型",
+  "host.admin.models.selectAll": "选择当前全部",
+  "host.admin.models.clearSelection": "清空选择",
+  "host.admin.models.selectedCount": "已选择 {selected}/{total}",
+  "host.admin.models.noMatch": "没有匹配此搜索的模型。",
+  "host.admin.models.manualModels": "手动输入模型 ID",
+  "host.admin.models.modelsRequired": "请选择至少一个模型或输入模型 ID。",
 };
 
 export default host;

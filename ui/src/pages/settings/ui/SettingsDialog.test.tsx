@@ -205,7 +205,15 @@ function defaults(): Props {
       onConnect: async () => true,
       onProvider: async () => true,
       onRefresh: async () => true,
-      onReplaceKey: async () => true,
+      onProviderSave: async () => ({ ok: true, message: null }),
+      onChangeProviderModels: async () => null,
+      onSetProviderModelsEnabled: async () => ({
+        provider: "",
+        models: [],
+        default_model: null,
+        kept_enabled: [],
+      }),
+      onTestProvider: async () => ({ ok: true, latency_ms: 1 }),
       onRemove: async () => true,
       onDefault: async () => true,
       onSet: async () => true,
@@ -1050,6 +1058,58 @@ describe("SettingsDialog section boundaries", () => {
     flush(() => fireEvent.click(view.getByRole("button", { name: "My models" })));
     flush(() => fireEvent.click(view.getByRole("button", { name: "Space" })));
     expect(view.container.querySelector(".inline-confirm")).toBeNull();
+  });
+
+  it("gives Personal Models the local filter and bulk enable without a default action", async () => {
+    const onSetProviderModelsEnabled = vi.fn(async () => ({
+      provider: "pp1",
+      models: [],
+      default_model: null,
+      kept_enabled: [],
+    }));
+    const view = renderDialog("models", {
+      state: {
+        users,
+        allowPersonalProviders: true,
+        providers: [
+          {
+            id: "pp1",
+            protocol: "chat_completions",
+            base_url: "https://personal.test/v1",
+            vendor: null,
+            owner: "u1",
+            scope: "personal",
+          },
+        ],
+        models: [
+          {
+            id: "pm1",
+            provider: "pp1",
+            name: "Personal Model",
+            context_limit: 32_000,
+            max_output: 4_000,
+            reads_images: false,
+            thinks: false,
+            tools: true,
+            thinking: null,
+            thinking_levels: [],
+            is_default: false,
+            overrides: { enabled: false },
+          },
+        ],
+      },
+      actions: { onSetProviderModelsEnabled },
+    });
+    flush(() => fireEvent.click(view.getByRole("button", { name: "My models" })));
+    const card = view.container.querySelector<HTMLElement>(".provider-card");
+    if (!card) throw new Error("no Personal Provider card");
+    flush(() => fireEvent.click(within(card).getByRole("button", { name: /Models/ })));
+    expect(within(card).getByRole("button", { name: "Enabled" })).toBeTruthy();
+    expect(within(card).queryByRole("button", { name: "Only default" })).toBeNull();
+    flush(() => fireEvent.click(within(card).getByRole("button", { name: "Enable all" })));
+    await waitFor(() =>
+      expect(onSetProviderModelsEnabled).toHaveBeenCalledWith("pp1", ["pm1"], true),
+    );
   });
 
   it("enforces Owner vs Admin quota editing boundaries in Space Usage & Limits", async () => {

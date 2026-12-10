@@ -2,18 +2,27 @@ import { createEffect, createSignal, For, Show } from "solid-js";
 import type {
   CatalogVendor,
   Model,
+  ModelDeclaration,
   ModelOverrideField,
   ModelOverrides,
+  ModelSetEnabledResult,
   Provider,
   ProviderProtocol,
+  ProviderTest,
+  ProviderTestResult,
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { modelEnabled, providerDisplayName, providerEnabled } from "@/shared/lib/modelPresentation";
 import ActionMenu from "@/shared/ui/ActionMenu";
+import FilterChip from "@/shared/ui/FilterChip";
 import Icon from "@/shared/ui/Icon";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
+import { ProviderTestStatus } from "@/shared/ui/ProviderConnectionTest";
 import ProviderMark from "@/shared/ui/ProviderMark";
+import type { ProviderEditChanges, ProviderEditOutcome } from "../../model/settings";
 import ModelRow from "./ModelRow";
+import ProviderEditDialog from "./ProviderEditDialog";
+import ProviderModelAdder from "./ProviderModelAdder";
 
 // A Provider's state in the connected list: available, or paused by an Admin.
 function ProviderStatus(props: { enabled: boolean }) {
@@ -27,7 +36,9 @@ function ProviderStatus(props: { enabled: boolean }) {
 
 // One connected Provider: its identity in the head, its Models in the body. The
 // head keeps the two frequent controls (open, more); the menu keeps the
-// maintenance actions out of the row's way.
+// maintenance actions out of the row's way. The body owns what the reader came
+// for: which Models are on, which are filtered, and how to add or remove the
+// ones a custom endpoint declares by hand.
 export default function ProviderCard(props: {
   provider: Provider;
   models: Model[];
@@ -39,11 +50,24 @@ export default function ProviderCard(props: {
   onCancelRemove: () => void;
   onRemove: (provider: string) => Promise<unknown>;
   onRefresh: (provider: string) => Promise<unknown>;
-  onReplaceKey: (provider: string, apiKey: string) => Promise<boolean>;
   onEdit: (
     provider: string,
     changes: { enabled?: boolean; name?: string; base_url?: string; protocol?: ProviderProtocol },
   ) => Promise<boolean>;
+  onSave: (provider: string, changes: ProviderEditChanges) => Promise<ProviderEditOutcome>;
+  onChangeModels: (
+    provider: string,
+    changes: { add_models?: ModelDeclaration[]; remove_models?: string[] },
+  ) => Promise<string | null>;
+  onSetModelsEnabled: (
+    provider: string,
+    models: string[],
+    enabled: boolean,
+  ) => Promise<ModelSetEnabledResult | null>;
+  onTest: (input: ProviderTest) => Promise<ProviderTestResult>;
+  // The workbench owns the one note above its lists, so a note about a write
+  // survives the refreshed Provider object replacing this card.
+  onNote: (note: string | null) => void;
   onSet: (model: string, overrides: ModelOverrides) => Promise<boolean>;
   onReset: (model: string, fields: ModelOverrideField[]) => Promise<boolean>;
   onDefault?: (model: string) => Promise<boolean>;
@@ -52,8 +76,6 @@ export default function ProviderCard(props: {
   // Whether this Provider holds the Space's default Model, which cannot be
   // paused out from under the Space.
   holdsDefault?: boolean;
-  // Whether the caller is showing only enabled Models.
-  onlyEnabled?: boolean;
   // The surface that lists the cards owns which one is open: a Provider write
   // replaces the record object, and the card must keep the state the reader
   // left it in rather than collapsing under them.
@@ -66,21 +88,21 @@ export default function ProviderCard(props: {
   total?: number;
 }) {
   const [query, setQuery] = createSignal("");
-  const [replacing, setReplacing] = createSignal(false);
-  const [replacement, setReplacement] = createSignal("");
-  const [showReplacement, setShowReplacement] = createSignal(false);
-  const [renaming, setRenaming] = createSignal(false);
-  const [rename, setRename] = createSignal("");
-  // A key draft belongs to the permission that opened it. When the Space stops
-  // allowing Personal Provider maintenance, the draft goes with the form.
+  const [onlyEnabled, setOnlyEnabled] = createSignal(false);
+  const [editing, setEditing] = createSignal(false);
+  const [addingModels, setAddingModels] = createSignal(false);
+  const [testing, setTesting] = createSignal(false);
+  const [testResult, setTestResult] = createSignal<ProviderTestResult | null>(null);
+  const [bulkBusy, setBulkBusy] = createSignal(false);
+  // A key draft or an editor belongs to the permission that opened it. When the
+  // Space stops allowing Personal Provider maintenance, the draft goes with it.
   createEffect(
     () => props.maintain,
     (maintain) => {
       if (maintain === false) {
-        setReplacing(false);
-        setReplacement("");
-        setRenaming(false);
-        setRename("");
+        setEditing(false);
+        setAddingModels(false);
+        setTestResult(null);
       }
     },
   );
@@ -90,34 +112,77 @@ export default function ProviderCard(props: {
   const enabledCount = () =>
     props.enabledCount ?? props.models.filter((model) => modelEnabled(model)).length;
   const models = () => props.models;
+  const custom = () => props.provider.vendor === null && props.provider.scope !== "deployment";
   const shown = () => {
     const needle = query().trim().toLowerCase();
-    if (needle === "") return models();
     return models().filter(
       (model) =>
-        model.name.toLowerCase().includes(needle) ||
-        (model.display_name ?? "").toLowerCase().includes(needle),
+        (!onlyEnabled() || modelEnabled(model)) &&
+        (needle === "" ||
+          model.name.toLowerCase().includes(needle) ||
+          (model.display_name ?? "").toLowerCase().includes(needle)),
     );
   };
 
-  async function renameProvider() {
-    const next = rename().trim();
-    if (props.busy) return;
-    // An empty name clears the custom one and returns the catalog or endpoint
-    // name the reader already knows.
-    if (await props.onEdit(props.provider.id, { name: next })) {
-      setRenaming(false);
-      setRename("");
+  async function testConnection() {
+    if (props.busy || testing()) return;
+    props.onNote(null);
+    setTesting(true);
+    setTestResult(null);
+    props.onToggle(true);
+    const result = await props.onTest({ provider: props.provider.id });
+    setTesting(false);
+    setTestResult(result);
+  }
+
+  // One command changes every Model the action names. "Only default" still
+  // names the default: the Space keeps it enabled and reports it in the
+  // answer's `kept_enabled`, so a stale local mark cannot pause the Model the
+  // Space runs on.
+  async function setAllEnabled(value: boolean) {
+    if (props.busy || bulkBusy()) return;
+    props.onNote(null);
+    const ids = models().map((model) => model.id);
+    if (ids.length === 0) return;
+    setBulkBusy(true);
+    const result = await props.onSetModelsEnabled(props.provider.id, ids, value);
+    setBulkBusy(false);
+    if (result?.kept_enabled && result.kept_enabled.length > 0) {
+      props.onNote(t("settings.models.bulk.defaultKept"));
     }
   }
 
-  async function replaceKey() {
-    if (props.busy || replacement().trim() === "") return;
-    if (await props.onReplaceKey(props.provider.id, replacement().trim())) {
-      setReplacing(false);
-      setReplacement("");
-      setShowReplacement(false);
+  async function addModels(names: string[]): Promise<string | null> {
+    props.onNote(null);
+    return props.onChangeModels(props.provider.id, {
+      add_models: names.map((modelName) => ({ name: modelName })),
+    });
+  }
+
+  async function removeModel(name: string): Promise<string | null> {
+    props.onNote(null);
+    return props.onChangeModels(props.provider.id, { remove_models: [name] });
+  }
+
+  async function saveProvider(changes: ProviderEditChanges): Promise<ProviderEditOutcome> {
+    props.onNote(null);
+    const outcome = await props.onSave(props.provider.id, changes);
+    if (outcome.ok) {
+      setEditing(false);
+      props.onNote(t("settings.providers.edit.saved"));
     }
+    return outcome;
+  }
+
+  async function removeProvider() {
+    await props.onRemove(props.provider.id);
+  }
+
+  function toggleEditing() {
+    setAddingModels(false);
+    props.onNote(null);
+    props.onToggle(true);
+    setEditing(true);
   }
 
   return (
@@ -180,29 +245,16 @@ export default function ProviderCard(props: {
                               },
                             },
                             {
-                              label: t("settings.providers.rename"),
+                              label: t("settings.providers.edit"),
                               icon: "edit" as const,
                               disabled: props.busy,
-                              onSelect: () => {
-                                props.onToggle(true);
-                                setRename(props.provider.name ?? "");
-                                setReplacing(false);
-                                setReplacement("");
-                                setShowReplacement(false);
-                                setRenaming(true);
-                              },
+                              onSelect: toggleEditing,
                             },
                             {
-                              label: t("settings.providers.replace"),
-                              icon: "key" as const,
-                              disabled: props.busy,
-                              onSelect: () => {
-                                props.onToggle(true);
-                                setRenaming(false);
-                                setRename("");
-                                setShowReplacement(false);
-                                setReplacing(true);
-                              },
+                              label: t("settings.providers.test"),
+                              icon: "wifi" as const,
+                              disabled: props.busy || testing(),
+                              onSelect: () => void testConnection(),
                             },
                             {
                               label:
@@ -239,9 +291,7 @@ export default function ProviderCard(props: {
               actionClass="row-action row-action--danger"
               onArm={() => props.onArmRemove(props.provider.id)}
               onCancel={props.onCancelRemove}
-              onConfirm={async () => {
-                await props.onRemove(props.provider.id);
-              }}
+              onConfirm={removeProvider}
             />
           </Show>
         </div>
@@ -249,89 +299,10 @@ export default function ProviderCard(props: {
 
       <Show when={props.open}>
         <div class="provider-card__body">
-          <Show when={renaming() && props.maintain !== false}>
-            <form
-              class="provider-replace"
-              onSubmit={(event) => {
-                event.preventDefault();
-                void renameProvider();
-              }}
-            >
-              <input
-                class="input"
-                name="provider_name"
-                type="text"
-                autocomplete="off"
-                aria-label={t("settings.providers.rename.label")}
-                placeholder={t("settings.providers.rename.placeholder")}
-                value={rename()}
-                onInput={(event) => setRename(event.currentTarget.value)}
-              />
-              <button
-                class="btn btn--quiet"
-                type="button"
-                onClick={() => {
-                  setRenaming(false);
-                  setRename("");
-                }}
-              >
-                {t("common.cancel")}
-              </button>
-              <button class="btn btn--primary" type="submit" disabled={props.busy}>
-                {props.busy ? t("common.working") : t("common.save")}
-              </button>
-              <span class="field__hint provider-replace__hint">
-                {t("settings.providers.rename.clearHint")}
-              </span>
-            </form>
-          </Show>
-
-          <Show when={replacing() && props.maintain !== false}>
-            <form
-              class="provider-replace"
-              onSubmit={(event) => {
-                event.preventDefault();
-                void replaceKey();
-              }}
-            >
-              <input
-                class="input"
-                name="replace_api_key"
-                type={showReplacement() ? "text" : "password"}
-                autocomplete="off"
-                aria-label={t("settings.providers.replace.label")}
-                value={replacement()}
-                onInput={(event) => setReplacement(event.currentTarget.value)}
-              />
-              <button
-                class="icon-btn"
-                type="button"
-                aria-label={showReplacement() ? t("setup.apiKey.hide") : t("setup.apiKey.show")}
-                title={showReplacement() ? t("setup.apiKey.hide") : t("setup.apiKey.show")}
-                aria-pressed={showReplacement() ? "true" : "false"}
-                onClick={() => setShowReplacement((shown) => !shown)}
-              >
-                <Icon name={showReplacement() ? "eye-off" : "eye"} size="sm" />
-              </button>
-              <button
-                class="btn btn--quiet"
-                type="button"
-                onClick={() => {
-                  setReplacing(false);
-                  setReplacement("");
-                  setShowReplacement(false);
-                }}
-              >
-                {t("common.cancel")}
-              </button>
-              <button
-                class="btn btn--primary"
-                type="submit"
-                disabled={props.busy || replacement().trim() === ""}
-              >
-                {props.busy ? t("common.working") : t("common.save")}
-              </button>
-            </form>
+          <Show when={testing() || testResult()}>
+            <div class="provider-card__test">
+              <ProviderTestStatus testing={testing()} result={testResult()} />
+            </div>
           </Show>
 
           <div class="provider-card__tools">
@@ -348,13 +319,73 @@ export default function ProviderCard(props: {
                 onInput={(event) => setQuery(event.currentTarget.value)}
               />
             </label>
+            <Show when={custom() && props.maintain !== false}>
+              <button
+                class="btn btn--quiet provider-card__add"
+                type="button"
+                disabled={props.busy}
+                onClick={() => {
+                  props.onNote(null);
+                  props.onToggle(true);
+                  setAddingModels((open) => !open);
+                }}
+              >
+                <Icon name="plus" size="sm" />
+                {t("settings.models.model.add")}
+              </button>
+            </Show>
           </div>
 
+          <Show when={addingModels() && custom() && props.maintain !== false}>
+            <ProviderModelAdder
+              provider={props.provider}
+              existing={models().map((model) => model.name)}
+              busy={props.busy}
+              onTest={() => props.onTest({ provider: props.provider.id })}
+              onAdd={addModels}
+              onClose={() => setAddingModels(false)}
+              onNote={props.onNote}
+            />
+          </Show>
+
+          <Show when={models().length > 0}>
+            <div class="provider-card__filters">
+              <fieldset class="model-filter" aria-label={t("settings.models.filter")}>
+                <FilterChip active={!onlyEnabled()} onClick={() => setOnlyEnabled(false)}>
+                  {t("settings.models.filter.all")}
+                </FilterChip>
+                <FilterChip active={onlyEnabled()} onClick={() => setOnlyEnabled(true)}>
+                  {t("settings.models.filter.enabled")}
+                </FilterChip>
+              </fieldset>
+              <div class="provider-card__bulk">
+                <button
+                  class="row-action"
+                  type="button"
+                  disabled={props.busy || bulkBusy() || enabledCount() === total()}
+                  onClick={() => void setAllEnabled(true)}
+                >
+                  {t("settings.models.bulk.enableAll")}
+                </button>
+                <Show when={props.holdsDefault}>
+                  <button
+                    class="row-action"
+                    type="button"
+                    disabled={props.busy || bulkBusy() || enabledCount() <= 1}
+                    onClick={() => void setAllEnabled(false)}
+                  >
+                    {t("settings.models.bulk.onlyDefault")}
+                  </button>
+                </Show>
+              </div>
+            </div>
+          </Show>
+
           <Show
-            when={models().length > 0}
+            when={shown().length > 0}
             fallback={
               <p class="rows__empty">
-                {props.onlyEnabled === true && total() > 0
+                {onlyEnabled() && total() > 0
                   ? t("settings.models.filter.empty")
                   : t("settings.models.empty.provider")}
               </p>
@@ -370,10 +401,12 @@ export default function ProviderCard(props: {
                     admin={props.admin}
                     busy={props.busy}
                     configurable={props.maintain !== false}
+                    removable={custom() && props.maintain !== false}
                     providerEnabled={enabled()}
                     onSet={props.onSet}
                     onReset={props.onReset}
                     onDefault={enabled() ? props.onDefault : undefined}
+                    onRemove={removeModel}
                   />
                 )}
               </For>
@@ -385,6 +418,17 @@ export default function ProviderCard(props: {
             </div>
           </Show>
         </div>
+      </Show>
+
+      <Show when={editing()}>
+        <ProviderEditDialog
+          provider={props.provider}
+          vendors={props.vendors}
+          busy={props.busy}
+          onClose={() => setEditing(false)}
+          onSave={saveProvider}
+          onTest={props.onTest}
+        />
       </Show>
     </article>
   );

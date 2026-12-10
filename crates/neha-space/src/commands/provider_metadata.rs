@@ -12,8 +12,9 @@ use neha::id::Id;
 use neha::record::{Author, EventDraft, EventKind};
 use neha::surface::{
     MAX_FRAME_BYTES, ModelDeclaration, ModelFieldSources, ModelOverrideField, ModelOverrides,
-    ModelSet, ModelSource, ModelSpec, ProviderAdd, ProviderConnect, ProviderDiscoveryMode,
-    ProviderPreview, ProviderProtocol, Thinking, ThinkingLevel, ThinkingOverride,
+    ModelSet, ModelSetEnabled, ModelSource, ModelSpec, ProviderAdd, ProviderConnect,
+    ProviderDiscoveryMode, ProviderPreview, ProviderProtocol, ProviderTest, Thinking,
+    ThinkingLevel, ThinkingOverride,
 };
 use neha::usage::{ModelPricing, ProviderScope};
 use serde_json::{Value, json};
@@ -22,11 +23,11 @@ use crate::identity::Account;
 use crate::model::catalog::Catalog;
 use crate::model::{DiscoveredModel, DiscoveryError, discover_models};
 use crate::server::ApiError;
-use crate::state::{ModelView, ProviderView, legacy_thinking_levels};
+use crate::state::{ModelView, ProviderView, State, legacy_thinking_levels};
 use crate::store::{AppendRequest, QuotaPolicyWrite};
 
 use super::providers::{
-    catalog_error, check_provider_replay_access, checked_thinking,
+    catalog_error, check_provider_replay_access, checked_thinking, created_provider_name,
     effective_space_default_model_id, require_provider_write_access, try_load_deployment_catalog,
     with_primary_bot_offer,
 };
@@ -88,6 +89,7 @@ struct ProviderWrite {
     api_key: String,
     thinking: Option<ThinkingLevel>,
     owner: Option<Id>,
+    name: Option<String>,
 }
 
 /// The fields a custom Provider connection declares.
@@ -113,6 +115,7 @@ pub(super) async fn provider_add(
 ) -> Result<Outcome, ApiError> {
     let owner = check_connect_authority(context, account, arguments.personal)?;
     validate_add(&arguments)?;
+    let name = created_provider_name(arguments.name.as_deref())?;
     let alternate = alternate_provider_add_fingerprint(&arguments)?;
     if let Some(record) = existing_compatible(
         context.store,
@@ -181,6 +184,7 @@ pub(super) async fn provider_add(
                     arguments.thinking
                 },
                 owner,
+                name,
             },
         )
         .await?
@@ -200,6 +204,7 @@ pub(super) async fn provider_connect(
     arguments: ProviderConnect,
 ) -> Result<Outcome, ApiError> {
     let owner = check_connect_authority(context, account, arguments.personal)?;
+    let name = created_provider_name(arguments.name.as_deref())?;
     if arguments.personal && arguments.thinking.is_some() {
         return Err(ApiError::invalid_argument(
             "a Personal Provider cannot change the Space's default thinking level",
@@ -239,6 +244,7 @@ pub(super) async fn provider_connect(
                     arguments.thinking
                 },
                 owner,
+                name,
             },
         )
         .await?
@@ -791,6 +797,7 @@ async fn record_provider(
         api_key,
         thinking,
         owner,
+        name,
     } = write;
     let scope = if owner.is_some() {
         ProviderScope::Personal
@@ -867,6 +874,9 @@ async fn record_provider(
     if let Some(owner) = owner {
         data["owner"] = json!(owner);
     }
+    if let Some(name) = &name {
+        data["name"] = json!(name);
+    }
     ensure_event_fits(&data)?;
     let mut result = json!({
         "provider": provider,
@@ -878,6 +888,9 @@ async fn record_provider(
     });
     if let Some(owner) = owner {
         result["owner"] = json!(owner);
+    }
+    if let Some(name) = &name {
+        result["name"] = json!(name);
     }
     let secret_write = context
         .secrets
@@ -1190,6 +1203,7 @@ pub(super) async fn provider_refresh(
         view.owner,
         models,
         default_id,
+        Value::Null,
     )
     .await
 }
@@ -1230,6 +1244,171 @@ fn refresh_named(
         resolved.display_name = old.display_name.clone();
     }
     Ok(resolved)
+}
+
+/// One Provider Model-list edit, planned against the recorded Models.
+pub(super) struct ModelsEdit<'a> {
+    /// The Provider whose list changes.
+    pub provider: &'a ProviderView,
+    /// Its recorded Models, ordered by id.
+    pub old_models: Vec<ModelView>,
+    /// The protocol the Provider speaks after the edit.
+    pub protocol: ProviderProtocol,
+    /// The Models the Admin declares.
+    pub add: Vec<ModelDeclaration>,
+    /// The names the Admin removes.
+    pub remove: Vec<String>,
+}
+
+/// The Model entries one list edit records, and the default it names.
+pub(super) struct ModelsEditOutcome {
+    /// Each Model as the `ProviderModelsUpdated` event records it.
+    pub models: Vec<Value>,
+    /// The Model the Space still uses by default, when this Provider holds it.
+    pub default_model: Option<Id>,
+}
+
+/// Plans an incremental Model-list edit without writing anything.
+///
+/// A recorded Model keeps its identity and overrides. A newly declared Model
+/// resolves like a named connection: an explicit override wins, then the
+/// Provider's metadata vendor, then the conservative fallback. The Space's
+/// effective default Model is never removed and stays able to call tools.
+pub(super) async fn edit_provider_models(
+    context: &CommandContext<'_>,
+    edit: ModelsEdit<'_>,
+) -> Result<ModelsEditOutcome, ApiError> {
+    if edit.provider.vendor.is_some() {
+        return Err(ApiError::invalid_argument(
+            "a catalog Provider takes its Models from the catalog",
+        ));
+    }
+    let mut removed = HashSet::new();
+    for raw in &edit.remove {
+        let name = raw.trim();
+        if name.is_empty() {
+            return Err(ApiError::invalid_argument("a Model name cannot be empty"));
+        }
+        if !edit.old_models.iter().any(|model| model.name == name) {
+            return Err(ApiError::invalid_argument(format!(
+                "the Provider offers no Model named {name:?}"
+            )));
+        }
+        removed.insert(name.to_owned());
+    }
+    let mut added = HashSet::new();
+    for declaration in &edit.add {
+        let name = declaration.name.trim();
+        if name.is_empty() {
+            return Err(ApiError::invalid_argument("a Model name cannot be empty"));
+        }
+        if edit.old_models.iter().any(|model| model.name == name) {
+            return Err(ApiError::invalid_argument(format!(
+                "the Provider already offers a Model named {name:?}"
+            )));
+        }
+        if !added.insert(name.to_owned()) {
+            return Err(ApiError::invalid_argument(format!(
+                "the Model {name:?} is declared twice"
+            )));
+        }
+        if removed.contains(name) {
+            return Err(ApiError::invalid_argument(format!(
+                "the Model {name:?} cannot be added and removed in one edit"
+            )));
+        }
+    }
+
+    let catalog = catalog_for(context, edit.provider).await?;
+    let mut models: Vec<ResolvedModel> = edit
+        .old_models
+        .iter()
+        .filter(|model| !removed.contains(model.name.as_str()))
+        .map(resolved_from_view)
+        .collect();
+    for declaration in &edit.add {
+        let name = declaration.name.trim();
+        let catalog_model = edit.provider.metadata_vendor.as_deref().and_then(|vendor| {
+            catalog
+                .as_deref()
+                .and_then(|catalog| catalog.provider(vendor))
+                .and_then(|provider| provider.models.get(name))
+                .map(|model| (vendor, model))
+        });
+        models.push(resolve_model(
+            name,
+            catalog_model,
+            None,
+            &declaration.overrides,
+            edit.protocol,
+        )?);
+    }
+    if models.is_empty() {
+        return Err(ApiError::invalid_argument(
+            "a Provider needs at least one Model",
+        ));
+    }
+
+    let default_before = edit.old_models.iter().find(|model| model.is_default);
+    let default_model = match default_before {
+        Some(_) if edit.provider.owner.is_some() => None,
+        Some(default) if removed.contains(default.name.as_str()) => {
+            // A Deployment default can be the effective one while the local
+            // mark still names this Model; only removing the effective default
+            // would leave the Space without one.
+            let policy = context.store.quota_policy().await.map_err(store_error)?;
+            let deployment = try_load_deployment_catalog(context.delegated_models()).await?;
+            let effective = {
+                let state = context
+                    .state
+                    .read()
+                    .map_err(|_| ApiError::internal("state lock"))?;
+                effective_space_default_model_id(&state, &policy, deployment.as_ref())
+            };
+            if effective == Some(default.id) {
+                return Err(ApiError::invalid_argument(
+                    "the Space's default Model cannot be removed; choose another default first",
+                ));
+            }
+            None
+        }
+        Some(default) => Some(default.id),
+        None => None,
+    };
+    if let Some(default) = default_before
+        && default_model == Some(default.id)
+        && !models
+            .iter()
+            .any(|model| model.name == default.name && model.tools)
+    {
+        return Err(ApiError::invalid_argument(
+            "the default Model cannot call tools, so a Bot cannot use it",
+        ));
+    }
+
+    let old_by_name: HashMap<&str, &ModelView> = edit
+        .old_models
+        .iter()
+        .map(|model| (model.name.as_str(), model))
+        .collect();
+    let default_name = default_before
+        .filter(|default| default_model == Some(default.id))
+        .map(|default| default.name.clone());
+    let views = models
+        .iter()
+        .map(|model| {
+            let id = old_by_name
+                .get(model.name.as_str())
+                .map_or_else(Id::new, |old| old.id);
+            let is_default = default_name.as_deref() == Some(model.name.as_str());
+            let view = resolved_view(id, edit.provider.id, model, is_default, edit.provider.scope);
+            recorded_model_view(&view)
+        })
+        .collect();
+    Ok(ModelsEditOutcome {
+        models: views,
+        default_model,
+    })
 }
 
 fn resolved_from_view(old: &ModelView) -> ResolvedModel {
@@ -1498,6 +1677,173 @@ pub(super) async fn model_reset(
     .await
 }
 
+/// Re-states one Provider's Models after an availability change.
+///
+/// `edit` returns the overrides a Model keeps; `None` leaves it untouched. An
+/// empty set omits the override, so resuming a Model leaves no `enabled` field.
+fn recorded_provider_models(
+    state: &State,
+    provider: Id,
+    owner: Option<Id>,
+    edit: impl Fn(&ModelView) -> Option<ModelOverrides>,
+) -> (Vec<Value>, Option<Id>) {
+    let mut provider_models: Vec<&ModelView> = state
+        .models
+        .values()
+        .filter(|view| view.provider == provider)
+        .collect();
+    provider_models.sort_by_key(|view| view.id);
+    let models = provider_models
+        .iter()
+        .map(|view| match edit(view) {
+            Some(overrides) => {
+                let mut edited = (*view).clone();
+                edited.overrides = (!overrides.is_empty()).then_some(overrides);
+                recorded_model_view(&edited)
+            }
+            None => recorded_model_view(view),
+        })
+        .collect();
+    let default_model = if owner.is_some() {
+        None
+    } else {
+        state
+            .models
+            .values()
+            .find(|view| view.is_default)
+            .map(|view| view.id)
+    }
+    .filter(|default| provider_models.iter().any(|view| view.id == *default));
+    (models, default_model)
+}
+
+/// Enables or disables several Models of one Provider in one command.
+///
+/// The Space's effective default Model always stays enabled: a request to
+/// pause it leaves it enabled and reports it in `kept_enabled` instead of
+/// failing the whole set. Everything else merges the same `enabled` override a
+/// single-Model edit states, so resuming leaves no redundant override behind.
+pub(super) async fn model_set_enabled(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: String,
+    set: ModelSetEnabled,
+) -> Result<Outcome, ApiError> {
+    if set.models.is_empty() {
+        return Err(ApiError::invalid_argument(
+            "a Model state change names at least one Model",
+        ));
+    }
+    if let Some(record) = existing(context.store, command_id, &fingerprint).await? {
+        check_provider_replay_access(&record, account)?;
+        return existing_outcome(context.store, command_id, record).await;
+    }
+    let _provider_write = context.locks.provider_writes().await;
+    let _decisions = context.locks.approvals().await;
+    if let Some(record) = existing(context.store, command_id, &fingerprint).await? {
+        check_provider_replay_access(&record, account)?;
+        return existing_outcome(context.store, command_id, record).await;
+    }
+    let mut requested = set.models.clone();
+    requested.sort_unstable();
+    requested.dedup();
+    let (provider_view, may_pause_default) = {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let provider = state
+            .providers
+            .get(&set.provider)
+            .ok_or_else(|| ApiError::not_found("no such Provider"))?
+            .clone();
+        require_provider_write_access(&state, &provider, account, "changes Models", false)?;
+        for model in &requested {
+            let view = state
+                .models
+                .get(model)
+                .ok_or_else(|| ApiError::not_found("no such Model"))?;
+            if state.providers.get(&view.provider).is_some_and(|provider| {
+                provider.owner.is_some() && provider.owner != Some(account.id)
+            }) {
+                return Err(ApiError::not_found("no such Model"));
+            }
+            if view.provider != set.provider {
+                return Err(ApiError::invalid_argument(
+                    "every Model a state change names must belong to its Provider",
+                ));
+            }
+        }
+        // Only pausing a local default can meet the effective-default guard;
+        // enabling never does, and a Personal Provider holds no Space default.
+        let may_pause_default = !set.enabled
+            && provider.owner.is_none()
+            && state
+                .default_model()
+                .is_some_and(|default| requested.contains(&default.id));
+        (provider, may_pause_default)
+    };
+    // A Deployment default can be the effective one while the local mark names
+    // a paused Model. Reading the hosting directory is only needed when this
+    // edit could pause the local default, and a Personal edit never needs it.
+    let effective_scope = if may_pause_default {
+        let policy = context.store.quota_policy().await.map_err(store_error)?;
+        let deployment = try_load_deployment_catalog(context.delegated_models()).await?;
+        Some((policy, deployment))
+    } else {
+        None
+    };
+    let (models, default_model, kept_enabled) = {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let effective_default = effective_scope.as_ref().and_then(|(policy, deployment)| {
+            effective_space_default_model_id(&state, policy, deployment.as_ref())
+        });
+        let kept_enabled: Vec<Id> = if set.enabled {
+            Vec::new()
+        } else {
+            effective_default
+                .filter(|default| requested.contains(default))
+                .into_iter()
+                .collect()
+        };
+        let changing: HashSet<Id> = requested
+            .iter()
+            .copied()
+            .filter(|model| !kept_enabled.contains(model))
+            .collect();
+        let (models, default_model) =
+            recorded_provider_models(&state, set.provider, provider_view.owner, |view| {
+                changing.contains(&view.id).then(|| {
+                    let base = view.overrides.clone().unwrap_or_default();
+                    merge_overrides(
+                        &base,
+                        &ModelOverrides {
+                            enabled: Some(set.enabled),
+                            ..ModelOverrides::default()
+                        },
+                    )
+                })
+            });
+        (models, default_model, kept_enabled)
+    };
+    append_models_updated(
+        context,
+        account,
+        command_id,
+        fingerprint,
+        set.provider,
+        provider_view.owner,
+        models,
+        default_model.map(|id| json!(id)),
+        json!({"kept_enabled": kept_enabled}),
+    )
+    .await
+}
+
 enum Edit {
     Set(ModelOverrides),
     Reset(Vec<ModelOverrideField>),
@@ -1579,36 +1925,9 @@ async fn edit_model(
                     "the Space's default Model cannot be disabled; choose another default first",
                 ));
             }
-            let mut edited = selected.clone();
-            edited.overrides = (!overrides.is_empty()).then_some(overrides);
-            let mut provider_models: Vec<&ModelView> = state
-                .models
-                .values()
-                .filter(|view| view.provider == provider_id)
-                .collect();
-            provider_models.sort_by_key(|view| view.id);
-            let models = provider_models
-                .iter()
-                .map(|view| {
-                    if view.id == model {
-                        recorded_model_view(&edited)
-                    } else {
-                        recorded_model_view(view)
-                    }
-                })
-                .collect();
-            let default_id = if provider_view.owner.is_some() {
-                None
-            } else {
-                state
-                    .models
-                    .values()
-                    .find(|view| view.is_default)
-                    .map(|view| view.id)
-            };
-            let default_model =
-                default_id.filter(|default| provider_models.iter().any(|view| view.id == *default));
-            (models, default_model)
+            recorded_provider_models(&state, provider_id, provider_view.owner, |view| {
+                (view.id == model).then(|| overrides.clone())
+            })
         };
         return append_models_updated(
             context,
@@ -1619,6 +1938,7 @@ async fn edit_model(
             provider_view.owner,
             models,
             default_model.map(|id| json!(id)),
+            Value::Null,
         )
         .await;
     }
@@ -1755,6 +2075,7 @@ async fn edit_model(
         provider_view.owner,
         models,
         default_model.map(|id| json!(id)),
+        Value::Null,
     )
     .await
 }
@@ -2048,6 +2369,101 @@ pub(super) async fn provider_preview(
     })
 }
 
+/// Tests one Provider connection without writing a Provider, a key, or a
+/// command record.
+///
+/// A stored connection is tested with its saved key and address; an ad-hoc one
+/// needs only `base_url` and `protocol`, and a blank key sends no credential.
+/// A discovery failure is the answer, not a command failure, so the result
+/// reports the error kind beside the measured latency.
+pub(super) async fn provider_test(
+    context: &CommandContext<'_>,
+    account: &Account,
+    arguments: ProviderTest,
+) -> Result<Outcome, ApiError> {
+    let (base_url, protocol, api_key) = match arguments.provider {
+        Some(provider) => {
+            let (base_url, protocol) = {
+                let state = context
+                    .state
+                    .read()
+                    .map_err(|_| ApiError::internal("state lock"))?;
+                let view = state
+                    .providers
+                    .get(&provider)
+                    .ok_or_else(|| ApiError::not_found("no such Provider"))?;
+                require_provider_write_access(&state, view, account, "tests a Provider", false)?;
+                (view.base_url.clone(), provider_protocol(view)?)
+            };
+            let api_key = context
+                .secrets
+                .provider_key(provider)
+                .await
+                .map_err(|_| ApiError::internal("the Provider key is missing"))?;
+            (base_url, protocol, api_key)
+        }
+        None => {
+            let base_url = arguments
+                .base_url
+                .filter(|base_url| !base_url.trim().is_empty())
+                .ok_or_else(|| {
+                    ApiError::invalid_argument(
+                        "a Provider test without a Provider needs a base URL",
+                    )
+                })?;
+            let protocol = arguments.protocol.ok_or_else(|| {
+                ApiError::invalid_argument("a Provider test without a Provider needs a protocol")
+            })?;
+            (base_url, protocol, arguments.api_key.unwrap_or_default())
+        }
+    };
+
+    let started = std::time::Instant::now();
+    let discovered = discover_models(
+        &base_url,
+        &api_key,
+        protocol,
+        context.config.policy.security,
+    )
+    .await;
+    let latency_ms = started.elapsed().as_millis() as u64;
+    let result = match discovered {
+        Ok(models) => json!({
+            "ok": true,
+            "latency_ms": latency_ms,
+            "model_count": models.len(),
+            // The names let Settings append Models without exposing the key
+            // or asking the reader to type identifiers.
+            "models": models.iter().map(|model| model.name.clone()).collect::<Vec<_>>(),
+        }),
+        Err(error) => json!({
+            "ok": false,
+            "latency_ms": latency_ms,
+            "error_kind": discovery_error_kind(&error),
+            "message": error.to_string(),
+        }),
+    };
+    Ok(Outcome {
+        committed: None,
+        result,
+        queued: Vec::new(),
+        events: Vec::new(),
+    })
+}
+
+/// Names the failure a connection test reports.
+fn discovery_error_kind(error: &DiscoveryError) -> &'static str {
+    match error {
+        DiscoveryError::HttpStatus(401 | 403) => "auth",
+        DiscoveryError::HttpStatus(404) => "not_found",
+        DiscoveryError::Transport
+        | DiscoveryError::AddressNotAllowed
+        | DiscoveryError::InvalidBaseUrl => "network",
+        DiscoveryError::InvalidJson | DiscoveryError::InvalidListing => "protocol",
+        DiscoveryError::HttpStatus(_) | DiscoveryError::ResponseTooLarge => "other",
+    }
+}
+
 fn preview_model(model: &ResolvedModel) -> Value {
     let mut value = json!({
         "name": model.name,
@@ -2090,6 +2506,7 @@ async fn append_models_updated(
     owner: Option<Id>,
     models: Vec<Value>,
     default_model: Option<Value>,
+    result_extra: Value,
 ) -> Result<Outcome, ApiError> {
     let mut data = json!({
         "provider": provider,
@@ -2107,6 +2524,11 @@ async fn append_models_updated(
     });
     if let Some(owner) = owner {
         result["owner"] = json!(owner);
+    }
+    if let Some(extra) = result_extra.as_object() {
+        for (key, value) in extra {
+            result[key] = value.clone();
+        }
     }
     let _commit = context.locks.provider_commit().await;
     let appended = append(

@@ -1402,6 +1402,9 @@ pub struct ProviderAdded {
     /// The catalog vendor this Provider came from.
     #[serde(default)]
     pub vendor: Option<String>,
+    /// The friendly name the Admin gave it, when one was set at creation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     /// A catalog vendor whose metadata this custom Provider's Models inherit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metadata_vendor: Option<String>,

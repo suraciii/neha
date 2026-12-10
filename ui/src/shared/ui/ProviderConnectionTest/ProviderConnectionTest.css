@@ -1,0 +1,20 @@
+@layer primitives {
+  .provider-test {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-2);
+    margin: 0;
+  }
+
+  .provider-test__status {
+    min-width: 0;
+    margin: 0;
+  }
+
+  .provider-test__status--ok {
+    color: var(--success);
+    font-size: var(--text-sm);
+    line-height: 1.5;
+  }
+}

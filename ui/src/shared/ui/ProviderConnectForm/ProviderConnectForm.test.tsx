@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { CatalogVendor } from "@/shared/api";
+import type { CatalogVendor, ProviderTestResult } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import ProviderConnectForm, { type CustomProviderInput } from "./ProviderConnectForm";
 
@@ -32,6 +32,13 @@ function form(
     failure?: string | null;
     providerResult?: boolean;
     onPreviewProvider?: () => Promise<null>;
+    onTest?: (input: {
+      provider?: string;
+      base_url?: string;
+      protocol?: string;
+      api_key?: string;
+      metadata_vendor?: string;
+    }) => Promise<ProviderTestResult>;
   } = {},
 ) {
   const [initialVendor, setInitialVendor] = createSignal(options.initialVendor ?? "");
@@ -55,6 +62,7 @@ function form(
       onProvider={onProvider}
       onCancel={() => undefined}
       onPreviewProvider={options.onPreviewProvider}
+      onTest={options.onTest}
       submitLabel="Connect Provider"
       showCancel={false}
     />
@@ -112,6 +120,57 @@ describe("ProviderConnectForm", () => {
     expect(key.type).toBe("text");
     flush(() => fireEvent.click(view.getByRole("button", { name: "Hide API key" })));
     expect(key.type).toBe("password");
+  });
+
+  it("tests a custom connection in place and keeps the typed key", async () => {
+    const onTest = vi.fn(async () => ({
+      ok: true,
+      latency_ms: 38,
+      model_count: 2,
+      models: ["acme-chat", "acme-small"],
+    }));
+    const view = form({ initialMode: "custom", onTest });
+    input(view.container, "base_url", "https://api.acme.test/v1");
+    input(view.container, "api_key", "sk-kept");
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Test connection" })));
+    await waitFor(() => expect(view.getByText("Connection works · 38 ms (2 Models)")).toBeTruthy());
+    expect(onTest).toHaveBeenCalledWith({
+      base_url: "https://api.acme.test/v1",
+      protocol: "chat_completions",
+      api_key: "sk-kept",
+    });
+    expect(view.container.querySelector<HTMLInputElement>('[name="api_key"]')?.value).toBe(
+      "sk-kept",
+    );
+  });
+
+  it("names why a connection test was rejected without clearing the key", async () => {
+    const onTest = vi.fn(async () => ({
+      ok: false,
+      latency_ms: 2,
+      error_kind: "auth" as const,
+    }));
+    const view = form({ initialMode: "custom", onTest });
+    input(view.container, "base_url", "https://api.acme.test/v1");
+    input(view.container, "api_key", "sk-rejected");
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Test connection" })));
+    await waitFor(() => expect(view.getByText("API key was rejected.")).toBeTruthy());
+    expect(view.container.querySelector<HTMLInputElement>('[name="api_key"]')?.value).toBe(
+      "sk-rejected",
+    );
+  });
+
+  it("tests a catalog vendor with its own address and the typed key", async () => {
+    const onTest = vi.fn(async () => ({ ok: true, latency_ms: 7 }));
+    const view = form({ initialVendor: "acme", onTest });
+    input(view.container, "api_key", "sk-catalog");
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Test connection" })));
+    await waitFor(() => expect(view.getByText("Connection works · 7 ms")).toBeTruthy());
+    expect(onTest).toHaveBeenCalledWith({
+      base_url: "https://api.acme.test/v1",
+      protocol: "chat_completions",
+      api_key: "sk-catalog",
+    });
   });
 
   it("clears a limit key instead of sending a zero", async () => {

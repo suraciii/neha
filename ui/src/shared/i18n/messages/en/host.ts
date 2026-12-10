@@ -311,6 +311,18 @@ const host = {
   "settings.people.revoke.hint": "This cancels the invitation. The link no longer admits anyone.",
   "settings.spaceUsage.invalidUsd": "Enter a valid non-negative USD amount.",
   "spaces.join.error": "Paste a Space or Account invitation link from {domain}.",
+  "host.admin.models.providerUrlRequired": "Enter the endpoint base URL.",
+  "host.admin.models.discover": "Fetch available models",
+  "host.admin.models.discoverUrlRequired": "Enter the endpoint base URL before fetching Models.",
+  "host.admin.models.discoverEmpty": "The endpoint listed no Models. Enter Model IDs manually.",
+  "host.admin.models.discovered": "Available Models",
+  "host.admin.models.searchModels": "Search Models",
+  "host.admin.models.selectAll": "Select all shown",
+  "host.admin.models.clearSelection": "Clear selection",
+  "host.admin.models.selectedCount": "{selected} of {total} selected",
+  "host.admin.models.noMatch": "No Models match this search.",
+  "host.admin.models.manualModels": "Enter Model IDs manually",
+  "host.admin.models.modelsRequired": "Select at least one Model or enter Model IDs.",
 } as const;
 
 export default host;

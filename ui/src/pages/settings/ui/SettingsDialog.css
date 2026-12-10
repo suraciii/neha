@@ -596,6 +596,110 @@
     gap: var(--sp-2);
   }
 
+  .provider-card__add {
+    flex: none;
+  }
+
+  .provider-card__filters {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-2);
+  }
+
+  .provider-card__bulk {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sp-1);
+  }
+
+  /* One custom Provider's list editor: a sunken block under the toolbar, not
+     another card, because the card is already the surface it belongs to. */
+
+  .provider-model-add {
+    display: grid;
+    gap: var(--sp-2);
+    padding: var(--sp-3);
+    border: 1px solid var(--line);
+    border-radius: var(--r-md);
+    background: var(--sunken);
+  }
+
+  .provider-model-add__head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-2);
+  }
+
+  .provider-model-add__title {
+    font-size: var(--text-md);
+    font-weight: 600;
+  }
+
+  .provider-model-add__fetch {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-2);
+  }
+
+  .provider-model-add__list {
+    display: grid;
+    gap: 4px;
+    max-height: 220px;
+    overflow: auto;
+    padding: 2px;
+  }
+
+  .provider-model-add__row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 4px 6px;
+    border-radius: var(--r-sm);
+    font-size: var(--text-sm);
+  }
+
+  .provider-model-add__row:hover {
+    background: var(--ink-hover-soft);
+  }
+
+  .provider-model-add__actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: var(--sp-2);
+  }
+
+  /* A removed Model asks once, under its own row. */
+
+  .model-remove {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-2);
+    margin: 2px 6px 6px 34px;
+    padding: var(--sp-2) var(--sp-3);
+    border: 1px solid var(--danger-line);
+    border-radius: var(--r-sm);
+    background: var(--danger-soft);
+  }
+
+  .model-remove .caption {
+    flex-basis: 100%;
+  }
+
+  .model-remove__actions {
+    display: flex;
+    gap: var(--sp-2);
+  }
+
+  .provider-edit {
+    display: grid;
+    gap: var(--sp-3);
+  }
+
   /* A search field inside a card, with its mark at the start. */
 
   .model-row__search {

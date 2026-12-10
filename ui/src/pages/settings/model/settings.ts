@@ -18,11 +18,15 @@ import type {
   InFlightMode,
   MemberQuotaMode,
   Model,
+  ModelDeclaration,
   ModelOverrideField,
   ModelOverrides,
+  ModelSetEnabledResult,
   Provider,
   ProviderPreviewResult,
   ProviderProtocol,
+  ProviderTest,
+  ProviderTestResult,
   QuotaStatusResult,
   SpaceMember,
   SpaceQuotaGetResult,
@@ -39,13 +43,36 @@ import {
   deploymentFromSpaceSettings,
   ProtocolError,
 } from "@/shared/api";
-import { providerWriteError } from "@/shared/lib/errors";
+import { messageFor, providerWriteError } from "@/shared/lib/errors";
 import { uuidv7 } from "@/shared/lib/uuid";
 import { type CustomProviderInput, customProviderArguments } from "@/shared/ui/ProviderConnectForm";
 import { createPreferencesSection } from "./sections/preferences";
 import { createSessionSection } from "./sections/session";
 import { createVaultSection } from "./sections/vault";
 import type { AdminComputer, DesktopCapability, SettingsState } from "./store";
+
+// The fields one Provider dialog may change. The key travels separately,
+// because the Space stores it through its own command.
+export interface ProviderEditChanges {
+  name?: string;
+  base_url?: string;
+  protocol?: ProviderProtocol;
+  metadata_vendor?: string | null;
+  api_key?: string;
+}
+
+// What a Provider dialog save reports: success, or the sentence the dialog
+// keeps open beside its fields.
+export interface ProviderEditOutcome {
+  ok: boolean;
+  message: string | null;
+}
+
+// One incremental Model-list edit of a custom Provider.
+export interface ProviderModelsChange {
+  add_models?: ModelDeclaration[];
+  remove_models?: string[];
+}
 
 // What the Settings dialog lists: the Providers, the Models, the Computers, the
 // Vault, the People, the Devices, the catalog, the reader's own account, or the
@@ -516,7 +543,9 @@ export function createSettings(deps: SettingsDeps) {
       enabled?: boolean;
       base_url?: string;
       protocol?: ProviderProtocol;
-      metadata_vendor?: string;
+      metadata_vendor?: string | null;
+      add_models?: ModelDeclaration[];
+      remove_models?: string[];
     },
   ): Promise<boolean> {
     patch({ managing: true, manageError: null });
@@ -526,21 +555,93 @@ export function createSettings(deps: SettingsDeps) {
       patch({ managing: false });
       return true;
     } catch (reason) {
-      patch({ manageError: reason, managing: false });
+      patch({ manageError: providerWriteError(reason), managing: false });
       return false;
     }
   }
 
-  async function replaceProviderKey(provider: string, apiKey: string): Promise<boolean> {
+  // Saves the one dialog that owns a Provider's own fields. The fields travel
+  // as one `provider_edit`; a replacement key follows as `provider_update`, so
+  // a key is never sent in a call that changes nothing else. A failure leaves
+  // the dialog open with the Space's sentence.
+  async function saveProviderEdit(
+    provider: string,
+    changes: ProviderEditChanges,
+  ): Promise<ProviderEditOutcome> {
     patch({ managing: true, manageError: null });
     try {
-      await commands.command("provider_update", { provider, api_key: apiKey });
+      const fields: Record<string, unknown> = {};
+      if (changes.name !== undefined) fields.name = changes.name;
+      if (changes.base_url !== undefined) fields.base_url = changes.base_url;
+      if (changes.protocol !== undefined) fields.protocol = changes.protocol;
+      if (changes.metadata_vendor !== undefined) fields.metadata_vendor = changes.metadata_vendor;
+      if (Object.keys(fields).length > 0) {
+        await commands.command("provider_edit", { provider, ...fields });
+      }
+      const apiKey = changes.api_key ?? "";
+      if (apiKey.trim() !== "") {
+        await commands.command("provider_update", { provider, api_key: apiKey });
+      }
       await refreshProviders();
       patch({ managing: false });
-      return true;
+      return { ok: true, message: null };
+    } catch (reason) {
+      const failure = providerWriteError(reason);
+      patch({ manageError: failure, managing: false });
+      return { ok: false, message: messageFor(failure) };
+    }
+  }
+
+  // Adds or removes Models through the same Provider edit command the dialog
+  // uses, and names the Space's refusal for the card that asked.
+  async function changeProviderModels(
+    provider: string,
+    changes: ProviderModelsChange,
+  ): Promise<string | null> {
+    patch({ managing: true, manageError: null });
+    try {
+      await commands.command("provider_edit", { provider, ...changes });
+      await refreshProviders();
+      patch({ managing: false });
+      return null;
+    } catch (reason) {
+      const failure = providerWriteError(reason);
+      patch({ manageError: failure, managing: false });
+      return messageFor(failure);
+    }
+  }
+
+  // Tests one stored or ad-hoc connection. A test is a read: it never writes
+  // the dialog's error or holds the whole Settings pane busy, and the form that
+  // asked owns the answer's words.
+  async function testProvider(input: ProviderTest): Promise<ProviderTestResult> {
+    try {
+      return await commands.command<ProviderTestResult>("provider_test", input);
+    } catch (reason) {
+      return { ok: false, latency_ms: 0, error_kind: "other", message: messageFor(reason) };
+    }
+  }
+
+  // Enables or disables several Models in one command. The answer names the
+  // effective default the Space kept enabled, which the card explains.
+  async function setProviderModelsEnabled(
+    provider: string,
+    models: string[],
+    enabled: boolean,
+  ): Promise<ModelSetEnabledResult | null> {
+    patch({ managing: true, manageError: null });
+    try {
+      const result = await commands.command<ModelSetEnabledResult>("model_set_enabled", {
+        provider,
+        models,
+        enabled,
+      });
+      await refreshProviders();
+      patch({ managing: false });
+      return result;
     } catch (reason) {
       patch({ manageError: providerWriteError(reason), managing: false });
-      return false;
+      return null;
     }
   }
 
@@ -1324,7 +1425,10 @@ export function createSettings(deps: SettingsDeps) {
     connectVendor,
     connectProvider,
     editProvider,
-    replaceProviderKey,
+    saveProviderEdit,
+    changeProviderModels,
+    testProvider,
+    setProviderModelsEnabled,
     removeProvider,
     refreshProviderModels,
     makeDefaultModel,

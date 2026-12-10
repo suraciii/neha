@@ -9,11 +9,15 @@ import type {
   CatalogStatus,
   CatalogVendor,
   Model,
+  ModelDeclaration,
   ModelOverrideField,
   ModelOverrides,
+  ModelSetEnabledResult,
   Provider,
   ProviderPreviewResult,
   ProviderProtocol,
+  ProviderTest,
+  ProviderTestResult,
   SpaceCreditSummary,
   ThinkingLevel,
 } from "@/shared/api";
@@ -21,12 +25,12 @@ import { type MessageKey, t } from "@/shared/i18n";
 import { modelEnabled, providerDisplayName, providerEnabled } from "@/shared/lib/modelPresentation";
 import { formatMicroUsd } from "@/shared/lib/usage";
 import Button from "@/shared/ui/Button";
-import FilterChip from "@/shared/ui/FilterChip";
 import Icon from "@/shared/ui/Icon";
 import ModelCaps from "@/shared/ui/ModelCaps";
 import Popover from "@/shared/ui/Popover";
 import ProviderConnectForm, { type CustomProviderInput } from "@/shared/ui/ProviderConnectForm";
 import ProviderMark from "@/shared/ui/ProviderMark";
+import type { ProviderEditChanges, ProviderEditOutcome } from "../model/settings";
 import type { SettingsReadStatus } from "../model/store";
 import CatalogSection from "./settings/CatalogSection";
 import ConnectedProviderCards from "./settings/ConnectedProviderCards";
@@ -96,7 +100,6 @@ export interface ModelSectionProps {
   }) => Promise<boolean>;
   onProvider: (input: CustomProviderInput) => Promise<boolean>;
   onRefresh: (provider: string) => Promise<boolean>;
-  onReplaceKey: (provider: string, apiKey: string) => Promise<boolean>;
   onProviderEdit?: (
     provider: string,
     changes: {
@@ -107,6 +110,17 @@ export interface ModelSectionProps {
       metadata_vendor?: string;
     },
   ) => Promise<boolean>;
+  onSaveProvider: (provider: string, changes: ProviderEditChanges) => Promise<ProviderEditOutcome>;
+  onChangeModels: (
+    provider: string,
+    changes: { add_models?: ModelDeclaration[]; remove_models?: string[] },
+  ) => Promise<string | null>;
+  onSetModelsEnabled: (
+    provider: string,
+    models: string[],
+    enabled: boolean,
+  ) => Promise<ModelSetEnabledResult | null>;
+  onTest: (input: ProviderTest) => Promise<ProviderTestResult>;
   onRemove: (provider: string) => Promise<boolean>;
   onDefault: (model: string) => Promise<boolean>;
   onSet: (model: string, overrides: ModelOverrides) => Promise<boolean>;
@@ -125,7 +139,6 @@ export interface ModelSectionProps {
 
 export default function ModelSection(props: ModelSectionProps) {
   const { armedRemove, setArmedRemove } = props.state;
-  const [onlyEnabled, setOnlyEnabled] = createSignal(false);
   const editProvider = props.onProviderEdit ?? (async () => false);
   // Where a new Provider comes from: null shows the quick grid, "catalog" and
   // "custom" open the shared form with that choice already made.
@@ -622,14 +635,6 @@ export default function ModelSection(props: ModelSectionProps) {
       </div>
 
       <Show when={spaceProviders().length > 0}>
-        <fieldset class="model-filter" aria-label={t("settings.models.filter")}>
-          <FilterChip active={!onlyEnabled()} onClick={() => setOnlyEnabled(false)}>
-            {t("settings.models.filter.all")}
-          </FilterChip>
-          <FilterChip active={onlyEnabled()} onClick={() => setOnlyEnabled(true)}>
-            {t("settings.models.filter.enabled")}
-          </FilterChip>
-        </fieldset>
         <ConnectedProviderCards
           providers={spaceProviders()}
           vendors={props.vendors}
@@ -642,18 +647,19 @@ export default function ModelSection(props: ModelSectionProps) {
           onCancelRemove={() => setArmedRemove(null)}
           onRemove={remove}
           onRefresh={refresh}
-          onReplaceKey={props.onReplaceKey}
           onEdit={editProvider}
+          onSave={props.onSaveProvider}
+          onChangeModels={props.onChangeModels}
+          onSetModelsEnabled={props.onSetModelsEnabled}
+          onTest={props.onTest}
+          onNote={setNote}
           onSet={props.onSet}
           onReset={props.onReset}
           onDefault={props.onDefault}
-          modelsFor={(id) =>
-            onlyEnabled() ? modelsOf(id).filter((model) => modelEnabled(model)) : modelsOf(id)
-          }
+          modelsFor={modelsOf}
           totalFor={(id) => modelsOf(id).length}
           enabledFor={(id) => modelsOf(id).filter((model) => modelEnabled(model)).length}
           defaultFor={(id) => modelsOf(id).some((model) => model.is_default)}
-          onlyEnabled={onlyEnabled()}
         />
       </Show>
 
@@ -746,6 +752,7 @@ export default function ModelSection(props: ModelSectionProps) {
               onProvider={connectCustom}
               onPreviewCatalog={props.onPreviewCatalog}
               onPreviewProvider={props.onPreviewProvider}
+              onTest={props.onTest}
               onCancel={() => {
                 setAdding(null);
                 setInitialVendor("");

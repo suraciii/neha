@@ -1179,7 +1179,9 @@ Below it, **Connected** lists each Space Provider as a card: a monogram, the Pro
 
 Connecting a Provider when the Space already has a default Model never replaces that default. The Admin chooses a new default from the picker.
 
-Its quiet menu keeps Rename, Pause or Enable, Refresh Models, Replace key, and Remove. A paused Provider keeps its Models in Settings but runs nothing until it is enabled again.
+Its quiet menu keeps Edit Provider, Test connection, Pause or Enable, Refresh Models, and Remove. Edit Provider changes the name and optionally replaces the key; a custom Provider also changes its address, protocol, and metadata vendor there. A paused Provider keeps its Models in Settings but runs nothing until it is enabled again.
+
+Test connection asks the Provider for its Model list without writing. The card reports the latency and Model count, or names an authentication, address, network, or protocol failure. A failed test changes nothing and keeps the key.
 
 The Provider that holds the Space default Model cannot be paused; choose another default first. Remove asks first, and its confirmation says that the Provider's Models and saved key go with it and that Bots using them fail their next request.
 
@@ -1187,7 +1189,9 @@ Each Model row shows its display name, its identifier when that differs from the
 
 A switch on the row pauses or enables that Model. A paused Model stays listed, leaves every picker, and is refused before a Run.
 
-The default Model's switch stays disabled; the Space refuses to pause it. A filter above the cards shows all Models or only enabled ones.
+The default Model's switch stays disabled; the Space refuses to pause it. Each card filters its own Models between all and enabled, and offers **Enable all** and **Only default**. Both act in one write, and the default Model always stays enabled.
+
+A custom Provider's card also offers **Add Model** and a per-row **Remove Model**. Add Model fetches the endpoint's Model list through the same test path or takes manual identifiers, then appends only the new names. Remove Model keeps the default Model and asks first.
 
 The row's gear opens the Model configuration dialog, and a Model that can call tools offers **Set as default** in place.
 
@@ -1221,7 +1225,7 @@ Custom mode uses `provider_add` and requires an address, a protocol, an API key,
 
 Only that selector enables catalog inheritance; the client never sniffs the URL to choose metadata.
 
-When the address matches a catalog vendor's official address, Advanced says so and offers an explicit choice of that metadata vendor. The form does not select it without the Admin's action.
+When the address matches a catalog vendor's official address, the main form says so beside the address and offers an explicit choice of that metadata vendor. The form does not select it without the Admin's action.
 
 **Fetch available models** calls `provider_preview` with `discover: true`, the entered key, and the selected metadata vendor. The picker lists each discovered Model's identifier, display name, resolved limits, capabilities, and source.
 
@@ -1229,9 +1233,11 @@ The Admin narrows the list with search, selects all or none, and chooses which M
 
 The manual Model path remains available behind **Enter Model IDs manually**; it accepts one or more identifiers separated by commas or line breaks. It sends sparse declarations; Advanced limits become overrides only after the Admin changes them.
 
-The first named Model becomes the Space's default Model.
+When the Space has no default Model, the first usable named Model becomes its default.
 
-A failed connection keeps every entered value, including the API key, so the Admin can correct it. A successful connection spends the key, and a saved key is never displayed again. Switching modes or vendors clears the key.
+A failed connection keeps every entered value, including the API key, so the Admin can correct it. Test connection reports the failure in place without clearing the key.
+
+A successful connection spends the key, and a saved key is never displayed again. Switching modes or vendors clears the key.
 
 The Models section notes that Personal and Space costs are estimated from Catalog or configured rates, and links to [Usage, billing, and quotas](../../docs/usage.md).
 

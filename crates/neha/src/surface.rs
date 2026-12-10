@@ -362,6 +362,8 @@ pub enum CommandCall {
     },
     /// States fields of one Model, leaving every other field inherited.
     ModelSet(ModelSet),
+    /// Enables or disables several Models of one Provider at once.
+    ModelSetEnabled(ModelSetEnabled),
     /// Clears stated fields of one Model, restoring what it inherits.
     ModelReset {
         /// The Model to reset.
@@ -372,6 +374,8 @@ pub enum CommandCall {
     },
     /// Resolves a Provider's Models without writing a Provider or a key.
     ProviderPreview(ProviderPreview),
+    /// Tests one Provider connection without writing anything.
+    ProviderTest(ProviderTest),
     /// Reads aggregated Usage, cost, and cache savings for the caller or Space.
     UsageSummary(UsageSummaryRequest),
     /// Reads the caller's monthly quota status and the Space's Deployment credit.
@@ -1383,6 +1387,9 @@ pub struct ProviderAdd {
     /// Connect this Provider as a Personal Provider owned by the caller.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub personal: bool,
+    /// A friendly name; empty leaves the Provider unnamed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
 }
 
 /// The parameters of `provider_connect`.
@@ -1405,6 +1412,9 @@ pub struct ProviderConnect {
     /// Connect this Provider as a Personal Provider owned by the caller.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub personal: bool,
+    /// A friendly name; empty leaves the Provider unnamed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
 }
 
 /// The parameters of `provider_update`.
@@ -1420,7 +1430,8 @@ pub struct ProviderUpdate {
 /// The parameters of `provider_edit`.
 ///
 /// Every absent field stays as it was. An empty name or metadata vendor
-/// clears it.
+/// clears it. Only a custom Provider adds or removes Models; a catalog
+/// Provider takes its Models from the catalog.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "surface.ts")]
 pub struct ProviderEdit {
@@ -1441,6 +1452,12 @@ pub struct ProviderEdit {
     /// A catalog vendor whose metadata its Models inherit; empty clears it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metadata_vendor: Option<String>,
+    /// Models to add; a name the Provider already offers is refused.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub add_models: Vec<ModelDeclaration>,
+    /// Models to remove by name; the last Model cannot be removed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub remove_models: Vec<String>,
 }
 
 /// The parameters of `provider_preview`.
@@ -1469,6 +1486,33 @@ pub struct ProviderPreview {
     pub discover: bool,
 }
 
+/// The parameters of `provider_test`.
+///
+/// The command asks the endpoint for its Model list once and reports what
+/// happened, without writing a Provider, a key, or a command record. A named
+/// `provider` tests the stored connection; otherwise `base_url` and `protocol`
+/// describe an ad-hoc connection whose optional `api_key` is used for this one
+/// request only.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+pub struct ProviderTest {
+    /// The stored Provider to test, or absent for an ad-hoc connection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<Id>,
+    /// The ad-hoc endpoint's base address.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_url: Option<String>,
+    /// The protocol the ad-hoc endpoint speaks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protocol: Option<ProviderProtocol>,
+    /// The ad-hoc connection's API key, used for this one request only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_key: Option<String>,
+    /// A catalog vendor whose metadata the ad-hoc Models would inherit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata_vendor: Option<String>,
+}
+
 /// The parameters of `model_set`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "surface.ts")]
@@ -1477,6 +1521,22 @@ pub struct ModelSet {
     pub model: Id,
     /// The fields the Admin states. An absent field keeps inheriting.
     pub overrides: ModelOverrides,
+}
+
+/// The parameters of `model_set_enabled`.
+///
+/// Every named Model must belong to `provider`. The Space's effective default
+/// Model always stays enabled: a request to disable it leaves it enabled and
+/// names it in `kept_enabled` instead of failing.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+pub struct ModelSetEnabled {
+    /// The Provider whose Models change.
+    pub provider: Id,
+    /// The Models to enable or disable.
+    pub models: Vec<Id>,
+    /// Whether the Models are enabled.
+    pub enabled: bool,
 }
 
 /// A provider protocol the Space can speak.

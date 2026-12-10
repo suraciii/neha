@@ -3,17 +3,22 @@ import type {
   CatalogPreview,
   CatalogVendor,
   Model,
+  ModelDeclaration,
   ModelOverrideField,
   ModelOverrides,
+  ModelSetEnabledResult,
   Provider,
   ProviderPreviewResult,
   ProviderProtocol,
+  ProviderTest,
+  ProviderTestResult,
   ThinkingLevel,
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { modelEnabled } from "@/shared/lib/modelPresentation";
 import Icon from "@/shared/ui/Icon";
 import ProviderConnectForm, { type CustomProviderInput } from "@/shared/ui/ProviderConnectForm";
+import type { ProviderEditChanges, ProviderEditOutcome } from "../../model/settings";
 import type { SettingsReadStatus } from "../../model/store";
 import ConnectedProviderCards from "./ConnectedProviderCards";
 
@@ -42,11 +47,21 @@ export default function PersonalModelsSection(props: {
   }) => Promise<boolean>;
   onProvider: (input: CustomProviderInput) => Promise<boolean>;
   onRefresh: (provider: string) => Promise<boolean>;
-  onReplaceKey: (provider: string, apiKey: string) => Promise<boolean>;
   onEdit: (
     provider: string,
     changes: { enabled?: boolean; name?: string; base_url?: string; protocol?: ProviderProtocol },
   ) => Promise<boolean>;
+  onSave: (provider: string, changes: ProviderEditChanges) => Promise<ProviderEditOutcome>;
+  onChangeModels: (
+    provider: string,
+    changes: { add_models?: ModelDeclaration[]; remove_models?: string[] },
+  ) => Promise<string | null>;
+  onSetModelsEnabled: (
+    provider: string,
+    models: string[],
+    enabled: boolean,
+  ) => Promise<ModelSetEnabledResult | null>;
+  onTest: (input: ProviderTest) => Promise<ProviderTestResult>;
   onRemove: (provider: string) => Promise<boolean>;
   onSet: (model: string, overrides: ModelOverrides) => Promise<boolean>;
   onReset: (model: string, fields: ModelOverrideField[]) => Promise<boolean>;
@@ -145,8 +160,12 @@ export default function PersonalModelsSection(props: {
             onCancelRemove={() => setArmedRemove(null)}
             onRemove={remove}
             onRefresh={refresh}
-            onReplaceKey={props.onReplaceKey}
             onEdit={props.onEdit}
+            onSave={props.onSave}
+            onChangeModels={props.onChangeModels}
+            onSetModelsEnabled={props.onSetModelsEnabled}
+            onTest={props.onTest}
+            onNote={setNote}
             onSet={props.onSet}
             onReset={props.onReset}
             modelsFor={(id) => modelsOf(id)}
@@ -199,6 +218,7 @@ export default function PersonalModelsSection(props: {
                 }}
                 onPreviewCatalog={props.onPreviewCatalog}
                 onPreviewProvider={props.onPreviewProvider}
+                onTest={props.onTest}
                 onCancel={() => setAdding(false)}
                 submitLabel={t("setup.connect")}
               />

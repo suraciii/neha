@@ -1574,6 +1574,10 @@ owner?: string | null,
  */
 vendor: string | null, 
 /**
+ * The friendly name the Admin gave it, when one was set at creation.
+ */
+name?: string | null, 
+/**
  * A catalog vendor whose metadata this custom Provider's Models inherit.
  */
 metadata_vendor?: string | null, 

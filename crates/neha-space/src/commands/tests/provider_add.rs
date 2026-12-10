@@ -6,6 +6,7 @@ use super::super::{alternate_provider_add_fingerprint, fingerprint};
 
 fn empty_add() -> ProviderAdd {
     ProviderAdd {
+        name: None,
         declarations: Vec::new(),
         metadata_vendor: None,
         protocol: ProviderProtocol::ChatCompletions,
@@ -104,6 +105,7 @@ async fn provider_and_quota_commands_commit_and_roll_back_atomically() {
         .unwrap();
 
     let named_add = |key: &str, model_name: &str| ProviderAdd {
+        name: None,
         declarations: Vec::new(),
         metadata_vendor: None,
         protocol: ProviderProtocol::ChatCompletions,

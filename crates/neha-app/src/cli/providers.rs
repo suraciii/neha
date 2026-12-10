@@ -1,12 +1,12 @@
 //! The `neha provider`, `neha catalog`, and `neha model` command families.
 
 use anyhow::{Context as _, Result, bail};
-use clap::Subcommand;
+use clap::{ArgGroup, Subcommand};
 use neha::id::Id;
 use neha::surface::{
-    CommandCall, ModelDeclaration, ModelOverrideField, ModelOverrides, ModelSet, ProviderAdd,
-    ProviderConnect, ProviderEdit, ProviderPreview, ProviderProtocol, Thinking, ThinkingApi,
-    ThinkingLevel, ThinkingLevelInput, ThinkingOption, ThinkingOverride,
+    CommandCall, ModelDeclaration, ModelOverrideField, ModelOverrides, ModelSet, ModelSetEnabled,
+    ProviderAdd, ProviderConnect, ProviderEdit, ProviderPreview, ProviderProtocol, ProviderTest,
+    Thinking, ThinkingApi, ThinkingLevel, ThinkingLevelInput, ThinkingOption, ThinkingOverride,
 };
 use neha::usage::{ModelPricing, format_micro_usd, parse_usd_to_micro_usd};
 use serde_json::Value;
@@ -21,6 +21,9 @@ pub(super) enum ProviderCommand {
         /// The Provider's base URL, such as http://127.0.0.1:8000/v1.
         #[arg(long)]
         base_url: String,
+        /// A friendly name for the Provider.
+        #[arg(long)]
+        name: Option<String>,
         /// The protocol: chat-completions, openai-responses, or anthropic-messages.
         #[arg(long, default_value = "chat-completions", value_parser = parse_protocol)]
         protocol: ProviderProtocol,
@@ -90,10 +93,18 @@ pub(super) enum ProviderCommand {
         #[arg(long, value_parser = parse_thinking)]
         default_thinking: Option<ThinkingLevel>,
     },
+    /// Test a connected Provider without changing it.
+    Test {
+        /// The Provider identifier.
+        provider: Id,
+    },
     /// Connect a Provider the catalog knows.
     Connect {
         /// The catalog id of the Provider, such as openai or deepseek.
         vendor: String,
+        /// A friendly name for the Provider.
+        #[arg(long)]
+        name: Option<String>,
         /// Override the preset base URL.
         #[arg(long)]
         base_url: Option<String>,
@@ -133,6 +144,12 @@ pub(super) enum ProviderCommand {
         /// The catalog vendor whose metadata its Models inherit; an empty value clears it.
         #[arg(long)]
         metadata_vendor: Option<String>,
+        /// A Model to add by name; repeat for more.
+        #[arg(long = "add-model", value_name = "NAME")]
+        add_models: Vec<String>,
+        /// A Model to remove by name; repeat for more.
+        #[arg(long = "remove-model", value_name = "NAME")]
+        remove_models: Vec<String>,
     },
     /// Refresh a Provider's Models from its endpoint or the catalog.
     Refresh {
@@ -242,6 +259,26 @@ pub(super) enum ModelCommand {
         #[command(subcommand)]
         action: ModelThinkingCommand,
     },
+    /// Enable or disable several Models of one Provider at once.
+    #[command(group(
+        ArgGroup::new("state")
+            .required(true)
+            .args(["enable", "disable"])
+    ))]
+    SetEnabled {
+        /// The Provider identifier.
+        #[arg(long)]
+        provider: Id,
+        /// A Model identifier; repeat for more.
+        #[arg(long = "model", value_name = "ID", required = true)]
+        models: Vec<Id>,
+        /// Enable the Models.
+        #[arg(long, conflicts_with = "disable")]
+        enable: bool,
+        /// Disable the Models.
+        #[arg(long, conflicts_with = "enable")]
+        disable: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -269,6 +306,7 @@ pub(super) async fn provider(command: ProviderCommand) -> Result<()> {
     match command {
         ProviderCommand::Add {
             base_url,
+            name,
             protocol,
             models,
             metadata_vendor,
@@ -314,6 +352,7 @@ pub(super) async fn provider(command: ProviderCommand) -> Result<()> {
                     vendor: None,
                     discover,
                     personal,
+                    name,
                 }),
             )
             .await?;
@@ -379,8 +418,13 @@ pub(super) async fn provider(command: ProviderCommand) -> Result<()> {
             }
             println!("No Provider was connected.");
         }
+        ProviderCommand::Test { provider } => {
+            let result = client::command(&credential, provider_test(provider)).await?;
+            print_provider_test(provider, &result)?;
+        }
         ProviderCommand::Connect {
             vendor,
+            name,
             base_url,
             protocol,
             thinking,
@@ -396,6 +440,7 @@ pub(super) async fn provider(command: ProviderCommand) -> Result<()> {
                     protocol,
                     thinking,
                     personal,
+                    name,
                 }),
             )
             .await?;
@@ -447,8 +492,18 @@ pub(super) async fn provider(command: ProviderCommand) -> Result<()> {
             base_url,
             protocol,
             metadata_vendor,
+            add_models,
+            remove_models,
         } => {
-            let edit = provider_edit(provider, name, base_url, protocol, metadata_vendor)?;
+            let edit = provider_edit(
+                provider,
+                name,
+                base_url,
+                protocol,
+                metadata_vendor,
+                add_models,
+                remove_models,
+            )?;
             let result = client::command(&credential, CommandCall::ProviderEdit(edit)).await?;
             println!("Updated Provider {}.", id_of(&result, "provider")?);
         }
@@ -764,6 +819,22 @@ pub(super) async fn model(command: ModelCommand) -> Result<()> {
             };
             println!("The thinking levels of {name} are updated; {sends}.");
         }
+        ModelCommand::SetEnabled {
+            provider,
+            models,
+            enable,
+            disable,
+        } => {
+            let enabled = match (enable, disable) {
+                (true, false) => true,
+                (false, true) => false,
+                _ => bail!("choose exactly one of --enable or --disable"),
+            };
+            let requested = models.len();
+            let result =
+                client::command(&credential, model_set_enabled(provider, models, enabled)).await?;
+            print_model_state(&result, requested, enabled)?;
+        }
     }
 
     Ok(())
@@ -794,6 +865,36 @@ fn model_state_set(model: Id, enabled: bool) -> CommandCall {
             ..ModelOverrides::default()
         },
     })
+}
+
+/// The `model_set_enabled` call that changes several Models at once.
+fn model_set_enabled(provider: Id, models: Vec<Id>, enabled: bool) -> CommandCall {
+    CommandCall::ModelSetEnabled(ModelSetEnabled {
+        provider,
+        models,
+        enabled,
+    })
+}
+
+/// Prints the result of a multi-Model state change.
+fn print_model_state(result: &Value, requested: usize, enabled: bool) -> Result<()> {
+    let kept: Vec<&str> = result["kept_enabled"]
+        .as_array()
+        .map(|ids| ids.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    println!(
+        "{} {} Model(s) of Provider {}.",
+        if enabled { "Enabled" } else { "Disabled" },
+        requested.saturating_sub(kept.len()),
+        text_of(result, "provider")?
+    );
+    if !kept.is_empty() {
+        println!(
+            "Kept the Space's default Model enabled: {}.",
+            kept.join(", ")
+        );
+    }
+    Ok(())
 }
 
 /// Resolves a Model id, or an exact name held by exactly one Model.
@@ -1097,6 +1198,8 @@ fn provider_add_overrides(
 /// The `provider_edit` parameters that state only whether a Provider is enabled.
 fn provider_state_edit(provider: Id, enabled: bool) -> ProviderEdit {
     ProviderEdit {
+        add_models: Vec::new(),
+        remove_models: Vec::new(),
         provider,
         name: None,
         enabled: Some(enabled),
@@ -1104,6 +1207,40 @@ fn provider_state_edit(provider: Id, enabled: bool) -> ProviderEdit {
         protocol: None,
         metadata_vendor: None,
     }
+}
+
+/// The `provider_test` parameters of `neha provider test`.
+///
+/// The test addresses one stored Provider, so the ad-hoc fields stay absent
+/// and the Space reads the saved address, protocol, and key itself.
+fn provider_test(provider: Id) -> CommandCall {
+    CommandCall::ProviderTest(ProviderTest {
+        provider: Some(provider),
+        base_url: None,
+        protocol: None,
+        api_key: None,
+        metadata_vendor: None,
+    })
+}
+
+/// Prints what one Provider connection test found.
+///
+/// A failed test still answers the command, so the CLI turns the reported
+/// error into its exit status instead of asking the Space again.
+fn print_provider_test(provider: Id, result: &Value) -> Result<()> {
+    let latency_ms = result["latency_ms"].as_u64().unwrap_or_default();
+    if result["ok"].as_bool() == Some(true) {
+        println!(
+            "Provider {provider}: ok ({} Models in {latency_ms} ms).",
+            result["model_count"].as_u64().unwrap_or_default()
+        );
+        return Ok(());
+    }
+    bail!(
+        "Provider {provider}: {} after {latency_ms} ms: {}",
+        text_of(result, "error_kind")?,
+        text_of(result, "message")?
+    )
 }
 
 /// The `provider_edit` parameters of `neha provider edit`.
@@ -1116,8 +1253,16 @@ fn provider_edit(
     base_url: Option<String>,
     protocol: Option<ProviderProtocol>,
     metadata_vendor: Option<String>,
+    add_models: Vec<String>,
+    remove_models: Vec<String>,
 ) -> Result<ProviderEdit> {
-    if name.is_none() && base_url.is_none() && protocol.is_none() && metadata_vendor.is_none() {
+    if name.is_none()
+        && base_url.is_none()
+        && protocol.is_none()
+        && metadata_vendor.is_none()
+        && add_models.is_empty()
+        && remove_models.is_empty()
+    {
         bail!("provider edit needs at least one field to change");
     }
     Ok(ProviderEdit {
@@ -1127,6 +1272,14 @@ fn provider_edit(
         base_url,
         protocol,
         metadata_vendor,
+        add_models: add_models
+            .into_iter()
+            .map(|name| ModelDeclaration {
+                name,
+                overrides: ModelOverrides::default(),
+            })
+            .collect(),
+        remove_models,
     })
 }
 
@@ -1250,13 +1403,25 @@ fn provider_key_optional() -> Option<String> {
 mod tests {
     use super::parse_override_field;
     use super::provider_add_overrides;
-    use super::{model_markers, model_state_set, provider_edit, provider_state_edit};
+    use super::{
+        model_markers, model_set_enabled, model_state_set, provider_edit, provider_state_edit,
+        provider_test,
+    };
     use neha::id::Id;
     use neha::surface::{
         CommandCall, ModelOverrideField, ModelOverrides, ModelSet, ProviderProtocol,
         ThinkingOverride,
     };
     use serde_json::json;
+
+    /// Parses one CLI command line.
+    fn parse(args: &[&str]) -> crate::cli::Top {
+        use clap::Parser as _;
+
+        crate::cli::Cli::try_parse_from(std::iter::once("neha").chain(args.iter().copied()))
+            .unwrap()
+            .command
+    }
 
     #[test]
     fn a_provider_declaration_without_capability_flags_inherits_everything() {
@@ -1315,6 +1480,8 @@ mod tests {
             Some("http://127.0.0.1:9000/v1".to_owned()),
             Some(ProviderProtocol::AnthropicMessages),
             None,
+            Vec::new(),
+            Vec::new(),
         )
         .unwrap();
         assert_eq!(edit.provider, provider);
@@ -1324,7 +1491,23 @@ mod tests {
         assert_eq!(edit.protocol, Some(ProviderProtocol::AnthropicMessages));
         assert_eq!(edit.metadata_vendor, None);
 
-        assert!(provider_edit(provider, None, None, None, None).is_err());
+        assert!(provider_edit(provider, None, None, None, None, Vec::new(), Vec::new()).is_err());
+
+        // A Model list change alone is an edit the CLI sends.
+        let models = provider_edit(
+            provider,
+            None,
+            None,
+            None,
+            None,
+            vec!["atlas".to_owned()],
+            vec!["old".to_owned()],
+        )
+        .unwrap();
+        assert_eq!(models.add_models.len(), 1);
+        assert_eq!(models.add_models[0].name, "atlas");
+        assert!(models.add_models[0].overrides.is_empty());
+        assert_eq!(models.remove_models, vec!["old".to_owned()]);
     }
 
     #[test]
@@ -1337,6 +1520,115 @@ mod tests {
             assert_eq!(edit.base_url, None);
             assert_eq!(edit.protocol, None);
             assert_eq!(edit.metadata_vendor, None);
+        }
+    }
+
+    #[test]
+    fn a_provider_test_addresses_only_the_stored_provider() {
+        let provider = Id::new();
+        let call = provider_test(provider);
+        let CommandCall::ProviderTest(test) = &call else {
+            panic!("expected a Provider test");
+        };
+        assert_eq!(test.provider, Some(provider));
+        assert_eq!(test.base_url, None);
+        assert_eq!(test.protocol, None);
+        assert_eq!(test.api_key, None);
+        assert_eq!(test.metadata_vendor, None);
+        assert_eq!(
+            serde_json::to_value(&call).unwrap()["name"],
+            "provider_test"
+        );
+    }
+
+    #[test]
+    fn a_new_provider_takes_its_name_from_the_command_line() {
+        let crate::cli::Top::Provider {
+            command: super::ProviderCommand::Add { name, models, .. },
+        } = parse(&[
+            "provider",
+            "add",
+            "--base-url",
+            "http://127.0.0.1:9/v1",
+            "--model",
+            "alpha",
+            "--name",
+            "Atlas",
+        ])
+        else {
+            panic!("the provider add command parses");
+        };
+        assert_eq!(name.as_deref(), Some("Atlas"));
+        assert_eq!(models, vec!["alpha".to_owned()]);
+
+        let crate::cli::Top::Provider {
+            command: super::ProviderCommand::Connect { name, .. },
+        } = parse(&["provider", "connect", "openai", "--name", "Primary"])
+        else {
+            panic!("the provider connect command parses");
+        };
+        assert_eq!(name.as_deref(), Some("Primary"));
+    }
+
+    #[test]
+    fn model_set_enabled_takes_its_provider_models_and_state() {
+        let provider = Id::new();
+        let (first, second) = (Id::new(), Id::new());
+        let crate::cli::Top::Model {
+            command:
+                super::ModelCommand::SetEnabled {
+                    provider: parsed,
+                    models,
+                    enable,
+                    disable,
+                },
+        } = parse(&[
+            "model",
+            "set-enabled",
+            "--provider",
+            &provider.to_string(),
+            "--model",
+            &first.to_string(),
+            "--model",
+            &second.to_string(),
+            "--disable",
+        ])
+        else {
+            panic!("the model set-enabled command parses");
+        };
+        assert_eq!(parsed, provider);
+        assert_eq!(models, vec![first, second]);
+        assert!(!enable);
+        assert!(disable);
+
+        // Exactly one state and at least one Model are required.
+        let provider_text = Id::new().to_string();
+        let model_text = Id::new().to_string();
+        for invalid in [
+            vec![
+                "model",
+                "set-enabled",
+                "--provider",
+                &provider_text,
+                "--model",
+                &model_text,
+            ],
+            vec![
+                "model",
+                "set-enabled",
+                "--provider",
+                &provider_text,
+                "--model",
+                &model_text,
+                "--enable",
+                "--disable",
+            ],
+        ] {
+            use clap::Parser as _;
+
+            assert!(
+                crate::cli::Cli::try_parse_from(std::iter::once("neha").chain(invalid)).is_err()
+            );
         }
     }
 
@@ -1360,6 +1652,23 @@ mod tests {
                 }
             );
         }
+    }
+
+    #[test]
+    fn a_multi_model_state_change_names_its_provider_models_and_state() {
+        let provider = Id::new();
+        let models = vec![Id::new(), Id::new()];
+        let call = model_set_enabled(provider, models.clone(), false);
+        let CommandCall::ModelSetEnabled(set) = &call else {
+            panic!("expected a multi-Model state change");
+        };
+        assert_eq!(set.provider, provider);
+        assert_eq!(set.models, models);
+        assert!(!set.enabled);
+        assert_eq!(
+            serde_json::to_value(&call).unwrap()["name"],
+            "model_set_enabled"
+        );
     }
 
     #[test]

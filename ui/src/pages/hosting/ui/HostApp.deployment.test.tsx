@@ -150,6 +150,8 @@ function mockHostApi(options: {
   spaceRestoreStatus?: number;
   spaceRestoreFailure?: Error;
   spaceRestoreGate?: Promise<void>;
+  previewStatus?: number;
+  previewMessage?: string;
   spaceInvitationUrl?: string;
   spaceInviteLookupStatus?: number;
   spaceInviteLookup?: {
@@ -615,6 +617,85 @@ function mockHostApi(options: {
             priced_model_count: 2,
           },
         ],
+      });
+    }
+    if (path === "/api/host/admin/providers/preview" && method === "POST") {
+      if (options.previewStatus !== undefined) {
+        return failure(
+          options.previewStatus,
+          options.previewMessage ?? "the Provider did not list its Models",
+        );
+      }
+      return answer({
+        models: [
+          {
+            name: "atlas",
+            display_name: "Atlas",
+            context_limit: 200_000,
+            max_output: 8_192,
+            reads_images: false,
+            tools: true,
+            pricing: null,
+          },
+          {
+            name: "borealis",
+            display_name: "Borealis",
+            context_limit: 128_000,
+            max_output: null,
+            reads_images: false,
+            tools: true,
+            pricing: null,
+          },
+          {
+            name: "cirrus",
+            display_name: "Cirrus",
+            context_limit: 8_192,
+            max_output: 4_096,
+            reads_images: false,
+            tools: true,
+            pricing: null,
+          },
+        ],
+      });
+    }
+    if (path === "/api/host/admin/providers" && method === "POST") {
+      const body = JSON.parse(String(init?.body)) as {
+        name?: string;
+        protocol?: string;
+        base_url?: string;
+        selected_models?: string[];
+        models?: { name: string }[];
+      };
+      const names = body.selected_models ?? body.models?.map((model) => model.name) ?? [];
+      return answer({
+        provider: {
+          id: "hp-new",
+          name: body.name ?? "Custom Gateway",
+          protocol: body.protocol ?? "chat_completions",
+          base_url: body.base_url ?? "",
+          vendor: null,
+          enabled: true,
+          created_at: 1_700_000_000_000_000,
+          updated_at: 1_700_000_000_000_000,
+          model_count: names.length,
+          published_count: 0,
+        },
+        models: names.map((name, index) => ({
+          id: `hm-new-${index}`,
+          provider_id: "hp-new",
+          provider_name: body.name ?? "Custom Gateway",
+          name,
+          display_name: null,
+          context_limit: 128_000,
+          max_output: 8_192,
+          reads_images: false,
+          tools: true,
+          pricing: null,
+          published: false,
+          is_default: false,
+          created_at: 1_700_000_000_000_000,
+          updated_at: 1_700_000_000_000_000,
+        })),
       });
     }
     if (path === "/api/host/admin/providers" && method === "GET") {
@@ -2131,6 +2212,113 @@ describe("HostApp administration", () => {
     await waitFor(() =>
       expect(view.container.textContent).toContain("Hosted Models are paused globally"),
     );
+  });
+
+  it("fetches a custom endpoint's Models and connects only the selected ones", async () => {
+    window.history.replaceState(null, "", "/admin");
+    const fetchSpy = mockHostApi({ account: operator, quota: 1 });
+    const view = render(() => <HostApp />);
+
+    await waitFor(() => expect(view.getByRole("tab", { name: "Models" })).toBeTruthy());
+    flush(() => fireEvent.click(view.getByRole("tab", { name: "Models" })));
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Custom endpoint" })));
+
+    flush(() =>
+      fireEvent.input(inputBySelector(view.container, 'input[name="deployment_provider_url"]'), {
+        target: { value: "https://gateway.example.test/v1" },
+      }),
+    );
+    flush(() =>
+      fireEvent.input(inputBySelector(view.container, 'input[name="deployment_provider_key"]'), {
+        target: { value: "sk-custom-secret" },
+      }),
+    );
+    flush(() =>
+      fireEvent.click(
+        required(buttonByText(view.container, "Fetch available models"), "the fetch button"),
+      ),
+    );
+
+    await waitFor(() => expect(view.getByLabelText("atlas")).toBeTruthy());
+    expect(view.getByLabelText("borealis")).toBeTruthy();
+    flush(() => fireEvent.click(view.getByLabelText("atlas")));
+    flush(() => fireEvent.click(view.getByLabelText("borealis")));
+    flush(() =>
+      fireEvent.click(
+        required(buttonByText(view.container, "Connect Provider"), "the connect button"),
+      ),
+    );
+
+    await waitFor(() =>
+      expect(fetchSpy).toHaveBeenCalledWith(
+        "/api/host/admin/providers",
+        expect.objectContaining({ method: "POST" }),
+      ),
+    );
+    const addCall = fetchSpy.mock.calls.find(
+      ([url, init]) => String(url) === "/api/host/admin/providers" && init?.method === "POST",
+    );
+    const body = JSON.parse(String(addCall?.[1]?.body)) as {
+      protocol?: string;
+      base_url?: string;
+      api_key?: string;
+      discover?: boolean;
+      selected_models?: string[];
+      models?: { name: string }[];
+    };
+    expect(body.discover).toBe(true);
+    expect(body.selected_models).toEqual(["atlas", "borealis"]);
+    expect(body.models).toBeUndefined();
+    expect(body.protocol).toBe("chat_completions");
+    expect(body.base_url).toBe("https://gateway.example.test/v1");
+    expect(body.api_key).toBe("sk-custom-secret");
+    await waitFor(() =>
+      expect(inputBySelector(view.container, 'input[name="deployment_provider_key"]').value).toBe(
+        "",
+      ),
+    );
+  });
+
+  it("keeps the custom endpoint key when Model discovery fails", async () => {
+    window.history.replaceState(null, "", "/admin");
+    const fetchSpy = mockHostApi({
+      account: operator,
+      quota: 1,
+      previewStatus: 502,
+      previewMessage: "the Provider did not list its Models",
+    });
+    const view = render(() => <HostApp />);
+
+    await waitFor(() => expect(view.getByRole("tab", { name: "Models" })).toBeTruthy());
+    flush(() => fireEvent.click(view.getByRole("tab", { name: "Models" })));
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Custom endpoint" })));
+    flush(() =>
+      fireEvent.input(inputBySelector(view.container, 'input[name="deployment_provider_url"]'), {
+        target: { value: "https://gateway.example.test/v1" },
+      }),
+    );
+    flush(() =>
+      fireEvent.input(inputBySelector(view.container, 'input[name="deployment_provider_key"]'), {
+        target: { value: "sk-kept-secret" },
+      }),
+    );
+    flush(() =>
+      fireEvent.click(
+        required(buttonByText(view.container, "Fetch available models"), "the fetch button"),
+      ),
+    );
+
+    await waitFor(() =>
+      expect(view.container.textContent).toContain("the Provider did not list its Models"),
+    );
+    expect(inputBySelector(view.container, 'input[name="deployment_provider_key"]').value).toBe(
+      "sk-kept-secret",
+    );
+    expect(
+      fetchSpy.mock.calls.some(
+        ([url, init]) => String(url) === "/api/host/admin/providers" && init?.method === "POST",
+      ),
+    ).toBe(false);
   });
 
   it("grants $100 Space credit with an audit note and displays the ledger in Credits", async () => {

@@ -1,11 +1,12 @@
 use super::{
     BotComputer, BotCreate, BotPicture, BotPictureColour, BotPictureShape, BotUpdate,
     COMPACTION_CAPABILITY, ClientFrame, CommandCall, MEMORY_CAPABILITY, McpAdd, McpAppCall,
-    McpAppResource, McpSignInStart, MessageSend, ModelSpec, PACKAGE_REPORT_CAPABILITY,
-    PLAN_CAPABILITY, PROTOCOL_VERSION, ProviderAdd, ProviderConnect, ProviderProtocol,
-    SCREEN_CAPABILITY, STANDING_WORK_CAPABILITY, ServerFrame, Thinking, ThinkingApi, ThinkingLevel,
-    ThinkingLevelInput, ThinkingOption, VAULT_CAPABILITY, VAULT_UPDATE_CAPABILITY, VaultSecret,
-    VaultSet, VaultUpdate, event_capability,
+    McpAppResource, McpSignInStart, MessageSend, ModelDeclaration, ModelOverrides, ModelSetEnabled,
+    ModelSpec, PACKAGE_REPORT_CAPABILITY, PLAN_CAPABILITY, PROTOCOL_VERSION, ProviderAdd,
+    ProviderConnect, ProviderEdit, ProviderProtocol, SCREEN_CAPABILITY, STANDING_WORK_CAPABILITY,
+    ServerFrame, Thinking, ThinkingApi, ThinkingLevel, ThinkingLevelInput, ThinkingOption,
+    VAULT_CAPABILITY, VAULT_UPDATE_CAPABILITY, VaultSecret, VaultSet, VaultUpdate,
+    event_capability,
 };
 use crate::error::ErrorCode;
 use crate::id::Id;
@@ -251,6 +252,7 @@ fn a_control_release_round_trips() {
 #[test]
 fn provider_add_carries_its_models() {
     let command = CommandCall::ProviderAdd(ProviderAdd {
+        name: None,
         selected_models: Vec::new(),
         protocol: ProviderProtocol::ChatCompletions,
         base_url: "http://127.0.0.1:9000/v1".to_owned(),
@@ -282,6 +284,7 @@ fn provider_add_carries_its_models() {
 #[test]
 fn provider_connect_names_its_vendor_and_overrides() {
     let command = CommandCall::ProviderConnect(ProviderConnect {
+        name: None,
         vendor: "openai".to_owned(),
         api_key: "secret".to_owned(),
         base_url: Some("http://127.0.0.1:9000/v1".to_owned()),
@@ -299,6 +302,105 @@ fn provider_connect_names_its_vendor_and_overrides() {
         serde_json::from_str::<CommandCall>("{\"name\":\"catalog_list\"}").unwrap(),
         list
     );
+}
+
+#[test]
+fn a_provider_creation_name_round_trips_and_stays_absent_when_unset() {
+    let add = CommandCall::ProviderAdd(ProviderAdd {
+        declarations: vec![ModelDeclaration {
+            name: "alpha".to_owned(),
+            overrides: ModelOverrides::default(),
+        }],
+        metadata_vendor: None,
+        protocol: ProviderProtocol::ChatCompletions,
+        base_url: "http://127.0.0.1:9000/v1".to_owned(),
+        api_key: "secret".to_owned(),
+        models: Vec::new(),
+        default_model: Some("alpha".to_owned()),
+        thinking: None,
+        vendor: None,
+        discover: false,
+        selected_models: Vec::new(),
+        personal: false,
+        name: Some("Atlas".to_owned()),
+    });
+    let text = serde_json::to_string(&add).unwrap();
+    assert!(text.contains("\"name\":\"Atlas\""), "{text}");
+    assert_eq!(serde_json::from_str::<CommandCall>(&text).unwrap(), add);
+
+    let connect = CommandCall::ProviderConnect(ProviderConnect {
+        vendor: "openai".to_owned(),
+        api_key: "secret".to_owned(),
+        base_url: None,
+        protocol: None,
+        thinking: None,
+        personal: false,
+        name: Some("Primary".to_owned()),
+    });
+    let text = serde_json::to_string(&connect).unwrap();
+    assert!(text.contains("\"name\":\"Primary\""), "{text}");
+    assert_eq!(serde_json::from_str::<CommandCall>(&text).unwrap(), connect);
+
+    // A client that names no Provider sends no name field, and the old shape
+    // still decodes.
+    let unnamed = serde_json::to_string(&ProviderConnect {
+        vendor: "openai".to_owned(),
+        api_key: "secret".to_owned(),
+        base_url: None,
+        protocol: None,
+        thinking: None,
+        personal: false,
+        name: None,
+    })
+    .unwrap();
+    assert!(!unnamed.contains("\"name\":"), "{unnamed}");
+}
+
+#[test]
+fn a_provider_edit_carries_the_models_it_adds_and_removes() {
+    let edit = CommandCall::ProviderEdit(ProviderEdit {
+        provider: Id::new(),
+        name: None,
+        enabled: None,
+        base_url: None,
+        protocol: None,
+        metadata_vendor: None,
+        add_models: vec![ModelDeclaration {
+            name: "alpha".to_owned(),
+            overrides: ModelOverrides::default(),
+        }],
+        remove_models: vec!["old".to_owned()],
+    });
+    let text = serde_json::to_string(&edit).unwrap();
+    assert!(text.contains("\"add_models\""), "{text}");
+    assert!(text.contains("\"remove_models\""), "{text}");
+    assert_eq!(serde_json::from_str::<CommandCall>(&text).unwrap(), edit);
+
+    // The edit shape before Model lists still decodes with empty lists.
+    let provider = Id::new();
+    let old: CommandCall = serde_json::from_str(&format!(
+        "{{\"name\":\"provider_edit\",\"args\":{{\"provider\":\"{provider}\"}}}}"
+    ))
+    .unwrap();
+    let CommandCall::ProviderEdit(old) = old else {
+        panic!("the old edit decodes");
+    };
+    assert!(old.add_models.is_empty());
+    assert!(old.remove_models.is_empty());
+}
+
+#[test]
+fn a_multi_model_state_change_round_trips() {
+    let provider = Id::new();
+    let (first, second) = (Id::new(), Id::new());
+    let command = CommandCall::ModelSetEnabled(ModelSetEnabled {
+        provider,
+        models: vec![first, second],
+        enabled: false,
+    });
+    let text = serde_json::to_string(&command).unwrap();
+    assert!(text.contains("\"name\":\"model_set_enabled\""), "{text}");
+    assert_eq!(serde_json::from_str::<CommandCall>(&text).unwrap(), command);
 }
 
 #[test]

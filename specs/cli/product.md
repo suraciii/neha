@@ -122,9 +122,11 @@ A CLI session's name is the machine name and the terminal or process name the CL
 NEHA_PROVIDER_KEY=... neha provider connect openai
 ```
 
-`neha provider connect <vendor> [--personal] [--base-url <url>] [--protocol <protocol>] [--thinking <level>]` overrides the preset. `--personal` adds a Personal Provider for the signed-in User when allowed by Space policy. The Models inherit the vendor's catalog metadata and pricing.
+`neha provider connect <vendor> [--name <name>] [--personal] [--base-url <url>] [--protocol <protocol>] [--thinking <level>]` overrides the preset. `--name` sets the friendly name shown in Settings and lists.
 
-`neha provider add [--personal]` connects a custom endpoint and its Models. The key comes from `NEHA_PROVIDER_KEY` or the terminal prompt, never from the command line.
+`--personal` adds a Personal Provider for the signed-in User when allowed by Space policy. The Models inherit the vendor's catalog metadata and pricing.
+
+`neha provider add [--name <name>] [--personal]` connects a custom endpoint and its Models. The key comes from `NEHA_PROVIDER_KEY` or the terminal prompt, never from the command line.
 
 ```bash
 NEHA_PROVIDER_KEY=... neha provider add --base-url https://api.example.com/v1 \
@@ -169,6 +171,8 @@ The preview prints the protocol, base URL, metadata vendor, discovery mode, defa
 
 The preview writes nothing, enters no `command_log`, and neither saves nor logs the key. A named preview does not contact the endpoint. A discovery preview contacts only the Model-list endpoint.
 
+`neha provider test <provider>` asks the Provider for its Model list without writing. It reads the saved key, uses the same egress policy as discovery, and prints the latency and Model count, or an `auth`, `not_found`, `network`, `protocol`, or `other` failure with the Space's explanation.
+
 `neha provider refresh <provider>` applies the Provider's refresh mode:
 
 | Mode | Refresh behavior |
@@ -181,7 +185,9 @@ A Model whose name is unchanged keeps its identity and overrides. A removed Mode
 
 `neha provider enable <provider>` and `neha provider disable <provider>` resume or pause a Provider. A paused Provider keeps its Models and key, and a Run that would use one fails with that reason. The Provider holding the Space default Model cannot be paused.
 
-`neha provider edit <provider> [--name <name>] [--base-url <url>] [--protocol <protocol>] [--metadata-vendor <vendor>]` changes only the fields it names. An empty `--name` or `--metadata-vendor` clears it.
+`neha provider edit <provider> [--name <name>] [--base-url <url>] [--protocol <protocol>] [--metadata-vendor <vendor>] [--add-model <name>]... [--remove-model <name>]...` changes only the fields and Models it names. An empty `--name` or `--metadata-vendor` clears it.
+
+`--add-model` and `--remove-model` edit a custom Provider's Model list in place, keeping every unchanged Model's identifier and overrides. Adding an existing name, removing a missing name, removing the Space default Model, or leaving no Models is refused. Catalog Providers change their Models through `provider refresh`.
 
 Changing the protocol is refused while a Model keeps thinking values the new protocol cannot read; reset those thinking overrides first. A changed metadata vendor applies to the Models on their next refresh.
 
@@ -213,6 +219,8 @@ An ambiguous name is refused with the candidate Model identifiers. A name no Mod
 Only an Admin sets the default, and every Bot without its own Model uses it.
 
 Every Model command that accepts `<name-or-id>` uses the same exact-name resolution and ambiguity errors.
+
+`neha model set-enabled --provider <provider> --model <id>... (--enable|--disable)` changes several Models of one Provider in one write. The Space default Model always stays enabled and is reported as kept when the request would pause it.
 
 `neha model enable <name-or-id>` and `neha model disable <name-or-id>` resume or pause a Model. A paused Model leaves Settings pickers, and a Run that would use it fails with that reason. The default Model cannot be paused.
 

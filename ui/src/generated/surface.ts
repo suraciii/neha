@@ -347,7 +347,7 @@ model: string,
  * A reset restores the defaults of the Model's protocol for a Model
  * that has a mapping, and leaves a Model that has none untouched.
  */
-levels?: Array<ThinkingLevelInput> | null, } } | { "name": "model_set", "args": ModelSet } | { "name": "model_reset", "args": { 
+levels?: Array<ThinkingLevelInput> | null, } } | { "name": "model_set", "args": ModelSet } | { "name": "model_set_enabled", "args": ModelSetEnabled } | { "name": "model_reset", "args": { 
 /**
  * The Model to reset.
  */
@@ -355,7 +355,7 @@ model: string,
 /**
  * The fields to clear; empty clears every field.
  */
-fields?: Array<ModelOverrideField>, } } | { "name": "provider_preview", "args": ProviderPreview } | { "name": "usage_summary", "args": UsageSummaryRequest } | { "name": "quota_status" } | { "name": "space_quota_get" } | { "name": "space_quota_default_set", "args": SpaceQuotaDefaultSet } | { "name": "space_quota_member_set", "args": SpaceQuotaMemberSet } | { "name": "computer_add", "args": { 
+fields?: Array<ModelOverrideField>, } } | { "name": "provider_preview", "args": ProviderPreview } | { "name": "provider_test", "args": ProviderTest } | { "name": "usage_summary", "args": UsageSummaryRequest } | { "name": "quota_status" } | { "name": "space_quota_get" } | { "name": "space_quota_default_set", "args": SpaceQuotaDefaultSet } | { "name": "space_quota_member_set", "args": SpaceQuotaMemberSet } | { "name": "computer_add", "args": { 
 /**
  * The pairing code the machine showed.
  */
@@ -1485,6 +1485,27 @@ model: string,
 overrides: ModelOverrides, };
 
 /**
+ * The parameters of `model_set_enabled`.
+ *
+ * Every named Model must belong to `provider`. The Space's effective default
+ * Model always stays enabled: a request to disable it leaves it enabled and
+ * names it in `kept_enabled` instead of failing.
+ */
+export type ModelSetEnabled = { 
+/**
+ * The Provider whose Models change.
+ */
+provider: string, 
+/**
+ * The Models to enable or disable.
+ */
+models: Array<string>, 
+/**
+ * Whether the Models are enabled.
+ */
+enabled: boolean, };
+
+/**
  * Where the values of one Model came from.
  */
 export type ModelSource = { "kind": "catalog", 
@@ -1880,7 +1901,11 @@ selected_models?: Array<string>,
 /**
  * Connect this Provider as a Personal Provider owned by the caller.
  */
-personal?: boolean, };
+personal?: boolean, 
+/**
+ * A friendly name; empty leaves the Provider unnamed.
+ */
+name?: string | null, };
 
 /**
  * The parameters of `provider_connect`.
@@ -1909,7 +1934,11 @@ thinking?: ThinkingLevel | null,
 /**
  * Connect this Provider as a Personal Provider owned by the caller.
  */
-personal?: boolean, };
+personal?: boolean, 
+/**
+ * A friendly name; empty leaves the Provider unnamed.
+ */
+name?: string | null, };
 
 /**
  * How a Provider learns its Model list.
@@ -1920,7 +1949,8 @@ export type ProviderDiscoveryMode = "catalog" | "discover" | "named";
  * The parameters of `provider_edit`.
  *
  * Every absent field stays as it was. An empty name or metadata vendor
- * clears it.
+ * clears it. Only a custom Provider adds or removes Models; a catalog
+ * Provider takes its Models from the catalog.
  */
 export type ProviderEdit = { 
 /**
@@ -1946,7 +1976,15 @@ protocol?: ProviderProtocol | null,
 /**
  * A catalog vendor whose metadata its Models inherit; empty clears it.
  */
-metadata_vendor?: string | null, };
+metadata_vendor?: string | null, 
+/**
+ * Models to add; a name the Provider already offers is refused.
+ */
+add_models?: Array<ModelDeclaration>, 
+/**
+ * Models to remove by name; the last Model cannot be removed.
+ */
+remove_models?: Array<string>, };
 
 /**
  * The parameters of `provider_preview`.
@@ -1985,6 +2023,37 @@ discover?: boolean, };
  * A provider protocol the Space can speak.
  */
 export type ProviderProtocol = "chat_completions" | "openai_responses" | "anthropic_messages";
+
+/**
+ * The parameters of `provider_test`.
+ *
+ * The command asks the endpoint for its Model list once and reports what
+ * happened, without writing a Provider, a key, or a command record. A named
+ * `provider` tests the stored connection; otherwise `base_url` and `protocol`
+ * describe an ad-hoc connection whose optional `api_key` is used for this one
+ * request only.
+ */
+export type ProviderTest = { 
+/**
+ * The stored Provider to test, or absent for an ad-hoc connection.
+ */
+provider?: string | null, 
+/**
+ * The ad-hoc endpoint's base address.
+ */
+base_url?: string | null, 
+/**
+ * The protocol the ad-hoc endpoint speaks.
+ */
+protocol?: ProviderProtocol | null, 
+/**
+ * The ad-hoc connection's API key, used for this one request only.
+ */
+api_key?: string | null, 
+/**
+ * A catalog vendor whose metadata the ad-hoc Models would inherit.
+ */
+metadata_vendor?: string | null, };
 
 /**
  * The parameters of `provider_update`.

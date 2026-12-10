@@ -7,6 +7,7 @@ import {
   type Commands,
   type CreatedSpaceInvitation,
   type DeploymentConfig,
+  ProtocolError,
   type SpaceInvitation,
   type SpaceMember,
 } from "@/shared/api";
@@ -268,5 +269,79 @@ describe("Space Settings requests", () => {
     expect(state.deployment?.passkey_enabled).toBe(true);
     expect(state.deployment?.require_email).toBe(false);
     expect(state.accountUrl).toBeNull();
+  });
+
+  it("tests a Provider connection without turning its refusal into a form error", async () => {
+    const { settings, state, command } = harness();
+    command.mockImplementation(async (name: string) => {
+      if (name === "provider_test") {
+        return { ok: false, latency_ms: 4, error_kind: "auth" };
+      }
+      throw new Error(`unexpected command ${name}`);
+    });
+
+    const result = await settings.testProvider({ provider: "p1" });
+
+    expect(result).toEqual({ ok: false, latency_ms: 4, error_kind: "auth" });
+    expect(command).toHaveBeenCalledWith("provider_test", { provider: "p1" });
+    expect(state.manageError).toBeNull();
+  });
+
+  it("saves a Provider's fields before its replacement key", async () => {
+    const { settings, command } = harness();
+    const asked: string[] = [];
+    command.mockImplementation(async (name: string) => {
+      asked.push(name);
+      if (name === "provider_edit" || name === "provider_update") return undefined;
+      if (name === "provider_list" || name === "model_list") return [];
+      throw new Error(`unexpected command ${name}`);
+    });
+
+    expect(
+      await settings.saveProviderEdit("p1", { name: "Production", api_key: "sk-new" }),
+    ).toEqual({ ok: true, message: null });
+
+    expect(asked.slice(0, 2)).toEqual(["provider_edit", "provider_update"]);
+    expect(command).toHaveBeenCalledWith("provider_edit", {
+      provider: "p1",
+      name: "Production",
+    });
+    expect(command).toHaveBeenCalledWith("provider_update", {
+      provider: "p1",
+      api_key: "sk-new",
+    });
+  });
+
+  it("keeps the Provider dialog's backend message on a failed save", async () => {
+    const { settings, state, command } = harness();
+    command.mockImplementation(async (name: string) => {
+      if (name === "provider_edit") {
+        throw new ProtocolError("invalid_argument", "the name is too long");
+      }
+      throw new Error(`unexpected command ${name}`);
+    });
+
+    const outcome = await settings.saveProviderEdit("p1", { name: "long" });
+
+    expect(outcome).toEqual({ ok: false, message: "the name is too long" });
+    expect(state.manageError).toBe("the name is too long");
+  });
+
+  it("enables several Models in one command and returns what stayed enabled", async () => {
+    const { settings, command } = harness();
+    const result = { provider: "p1", models: [], default_model: "m1", kept_enabled: ["m1"] };
+    command.mockImplementation(async (name: string) => {
+      if (name === "model_set_enabled") return result;
+      if (name === "provider_list" || name === "model_list") return [];
+      throw new Error(`unexpected command ${name}`);
+    });
+
+    expect(await settings.setProviderModelsEnabled("p1", ["m1"], false)).toEqual(result);
+
+    expect(command).toHaveBeenCalledWith("model_set_enabled", {
+      provider: "p1",
+      models: ["m1"],
+      enabled: false,
+    });
   });
 });
