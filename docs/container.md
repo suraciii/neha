@@ -51,6 +51,10 @@ mirror. A `:beta` image is never older than `:latest`: a Stable release moves
 its immutable `:<version>` image without moving `:beta` back. Pin an exact
 version when a deployment must not change until an Operator upgrades it.
 
+The release publishes four images: `neha-space`, `neha-supervisor`,
+`neha-worker`, and `neha-supervisor-k8s` for the Kubernetes Supervisor. This
+Compose stack uses the first three.
+
 ## Build the images
 
 Source builds are for development and release trials. From the repository root:
@@ -67,7 +71,7 @@ docker build -f deploy/space.Dockerfile --target worker -t neha-worker:dev .
 docker build -f deploy/space.Dockerfile --target supervisor -t neha-supervisor:dev .
 ```
 
-The Space and worker images run as UID 10001. The `supervisor`, `worker`, and default `space` targets of `deploy/space.Dockerfile` each compile only their own binary (`neha-supervisor-docker`, `neha-worker`, and `neha`) in a target stage backed by the same BuildKit Cargo cache mounts. Direct `docker build` defaults to `CARGO_PROFILE=release`; `deploy/compose.yml` and `deploy/docker-bake.hcl` default to `release-fast` and honor `CARGO_PROFILE=release`.
+The Space and worker images run as UID 10001. The `supervisor`, `worker`, and default `space` targets of `deploy/space.Dockerfile` each compile only their own binary (`neha-supervisor-docker`, `neha-worker`, and `neha`) in a target stage backed by the same BuildKit Cargo cache mounts. Direct `docker build` defaults to `CARGO_PROFILE=release`.
 
 The `supervisor` target skips the browser client build and runs `neha supervisor --mode standalone` as `root` for Docker socket and Workspace management. The build needs network access for the Rust and browser dependencies. The first build takes a few minutes; later builds reuse the BuildKit layer and Cargo caches.
 

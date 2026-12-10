@@ -6,8 +6,13 @@ record stay the Space's. The app holds no copy of the record.
 
 ## Install
 
-The app is an APK, not a Play Store listing. Install the signed APK from the
-latest stable release in the repository's [GitHub Releases](https://github.com/suraciii/neha/releases), or download the
+The app is an APK, not a Play Store listing. Install the signed APK from a
+release in the repository's [GitHub Releases](https://github.com/suraciii/neha/releases).
+A Stable release publishes `Neha-<version>-release.apk`; the first preview is a
+Beta, so download the Beta release until the first Stable is published. The
+same release publishes `android-latest.json`, the manifest the in-app updater
+reads: the version, the Android `versionCode`, the minimum SDK, the APK name,
+its size, and its SHA-256 digest. Alternatively, download the
 `neha-android-apk` artifact from the latest successful **Nightly installer**
 workflow run in Actions. Android asks you to allow installs from that source
 the first time. A nightly artifact is a signed release when the repository
@@ -63,6 +68,13 @@ offers the greatest published version, Beta or Stable. While it is off, it
 reads only the Stable `latest` manifest, and a missing first Stable release
 means no update. Turning the switch off never downgrades the app: the next
 Stable release brings it back to the Stable track.
+
+A release version maps to Android's `versionCode` as
+`(YYYY - 2000) * 10_000_000 + M * 100_000 + N * 100 + P`, where `P` is `1`
+through `98` for `beta.1` through `beta.98` and `99` for Stable. For example,
+`2026.12.0-beta.1` is `261_200_001` and `2026.12.0` is `261_200_099`. The single
+package `ai.neha.android` and one release key let a Beta install over an
+earlier Beta and the Stable release install over its Betas without uninstalling.
 
 Update downloads the APK into the app's private cache and verifies its size and
 SHA-256 digest. Android then asks you to allow installs from Neha when required

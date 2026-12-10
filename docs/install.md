@@ -25,15 +25,18 @@ The [GitHub Releases page](https://github.com/suraciii/neha/releases) publishes 
 
 A Beta build of the desktop or Android shell receives Beta updates until you turn its beta setting off. Turning it off stops offering Beta updates; it never downgrades the installed version. A Stable release in the same cycle is newer than its Beta releases, so installing that Stable is the safe return. [Upgrade a Space](upgrading.md#return-to-the-stable-track) covers the switch and the backup.
 
+The first preview has no Stable release. Until one is published, a Compose stack sets `NEHA_IMAGE_TAG=beta`, and an Android install downloads the Beta APK from the preview's release page.
+
 ## Docker Compose
 
-Use this path on a Linux server with Docker Engine and Compose v2, a public DNS name, and ports 80 and 443 free. The release ships the Compose files and names the container image tags; the same stack can build from source when you prefer that.
+Use this path on a Linux server with Docker Engine and Compose v2, a public DNS name, and ports 80 and 443 free. The base `compose.yml` pulls the published `ghcr.io/suraciii/neha-*` images; `compose.dev.yml` builds the same stack from source when you prefer that.
 
-1. Get the release's `deploy/` directory from the source archive, or clone the repository and check out the release tag.
-2. Copy `deploy/.env.example` to `deploy/.env`, then set at least `NEHA_DOMAIN` and `NEHA_SUPERVISOR_TOKEN`. Set the image tags the release note names when the stack pulls rather than builds.
-3. Start the stack from `deploy/`:
+1. Get the release's `deploy/` directory: download the source archive from the release page, or clone the repository and check out the release tag.
+2. Copy `deploy/.env.example` to `deploy/.env`, then set at least `NEHA_DOMAIN` and `NEHA_SUPERVISOR_TOKEN`. Set `NEHA_IMAGE_TAG` to `latest` for Stable, `beta` for the preview channel, or one exact release such as `2026.12.0` or `2026.12.0-beta.1`. `NEHA_IMAGE_REGISTRY` defaults to `ghcr.io/suraciii`; change it only for a mirror.
+3. Pull the images and start the stack from `deploy/`:
 
    ```bash
+   docker compose pull
    docker compose up -d
    docker compose logs space
    ```
@@ -43,13 +46,28 @@ Use this path on a Linux server with Docker Engine and Compose v2, a public DNS 
 
 The Compose stack runs a Supervisor as root because it manages the Docker socket and the Workspace trees. Keep port 8787 private; [SECURITY.md](../SECURITY.md#harden-a-deployment-on-the-internet) covers the exposure checklist.
 
+The release publishes four images: `neha-space`, `neha-supervisor`, `neha-worker`, and `neha-supervisor-k8s` for the Kubernetes Supervisor. This Compose stack uses the first three. Each release tags its own version. A Stable release moves `:latest` when it is the newest Stable. The release that is newest overall, Beta or Stable, also moves `:beta`; a Beta never moves `:latest`, and a rebuilt older release does not move a channel tag back. Pin `:<version>` when a deployment must not change until an Operator upgrades it.
+
+For a source-built stack, build the images with local tags and use the dev override:
+
+```bash
+REGISTRY= TAG=dev docker buildx bake -f deploy/docker-bake.hcl
+cd deploy
+docker compose -f compose.yml -f compose.dev.yml up -d
+```
+
 ## Linux archive
 
-The release publishes a Linux archive and a SHA-256 file for it. This path runs one `neha` process on a host, with Hosted Computers in the Space process.
+The release publishes `neha-v<version>-linux-x86_64.tar.gz` and `neha-v<version>-linux-x86_64.tar.gz.sha256`. This path runs one `neha` process on a host, with Hosted Computers in the Space process. The preview publishes `x86_64` only; build from source for another architecture.
 
-1. Download the archive and its checksum file from the release. Verify the checksum before you extract the archive.
-2. Extract it to a directory for the release, such as `/opt/neha/<version>`. The archive holds the release binary and the built browser client.
-3. From the extracted directory, start the Space with a data directory you choose and the client directory from the archive:
+1. Download both files from the release. Verify the checksum before you extract the archive:
+
+   ```bash
+   sha256sum -c neha-v2026.12.0-beta.1-linux-x86_64.tar.gz.sha256
+   tar -xzf neha-v2026.12.0-beta.1-linux-x86_64.tar.gz
+   ```
+
+2. The archive extracts to `neha-<version>-linux-x86_64/` and holds the release binary and the built browser client. From that directory, start the Space with a data directory you choose and the client directory from the archive:
 
    ```bash
    NEHA_HOME=/srv/neha ./neha serve --ui ./ui/dist
@@ -57,8 +75,8 @@ The release publishes a Linux archive and a SHA-256 file for it. This path runs 
 
    Open the one-time `Setup:` line the process prints.
 
-4. Put the process under a service manager and keep its listener on loopback. [Serve a Space on a domain](deploying.md) gives a systemd unit, a Caddy or nginx proxy, and the notification setup.
-5. Stop the deployment before a backup. [Upgrade a Space](upgrading.md) covers `neha deployment backup`, `verify`, and `restore`.
+3. Put the process under a service manager and keep its listener on loopback. [Serve a Space on a domain](deploying.md) gives a systemd unit, a Caddy or nginx proxy, and the notification setup.
+4. Stop the deployment before a backup. [Upgrade a Space](upgrading.md) covers `neha deployment backup`, `verify`, and `restore`.
 
 A Local Computer on the same Linux machine pairs through the local ticket; `bubblewrap` must be installed for the granted-mode shell. [Computers](computer.md#pair-the-machine) covers pairing and [Building and verification](building.md#a-computer-sandbox) lists the package names.
 
@@ -66,10 +84,14 @@ A Local Computer on the same Linux machine pairs through the local ticket; `bubb
 
 The Android app is the browser client in an app shell. It connects to a Space you already run or join and keeps no copy of the record.
 
-1. Download the signed APK from the release. The app is not on Google Play.
+1. Download the signed APK from the release: `Neha-<version>-release.apk`. The app is not on Google Play. The release also publishes `android-latest.json`, the manifest the in-app updater reads.
 2. Open the APK and allow installs from that source when Android asks. The first unknown-source prompt is expected.
 3. Enter the Space's public `https://` address or an invitation link. For a Space on your own machine, a loopback `http://` address works while developing.
 4. Use the in-app update banner to install a newer release. It downloads into the app's private cache, verifies the size and SHA-256 digest, and lets Android show its own install confirmation. Saved Spaces and the sign-in stay in place.
+
+The release version maps to Android's `versionCode` as `(YYYY - 2000) * 10_000_000 + M * 100_000 + N * 100 + P`, where `P` is `1` through `98` for `beta.1` through `beta.98` and `99` for Stable. For example, `2026.12.0-beta.1` is `261_200_001` and `2026.12.0` is `261_200_099`. One package, `ai.neha.android`, and one release key let a Beta install over an earlier Beta and the Stable release install over its Betas without uninstalling.
+
+The Spaces screen has a **Receive Beta previews** switch: a Beta build starts with it on and a Stable build starts with it off. While it is on, the shell reads the Releases feed and offers the greatest published version, Beta or Stable. While it is off, it reads only the Stable `latest` manifest; before the first Stable release, that read returns 404, which the shell treats as no update. Turning the switch off never downgrades the app.
 
 The Android shell has no native push notifications, because the system WebView has no Web Push. For notifications, install the browser client from the Space's public HTTPS origin instead. [Use Neha on Android](android.md) covers the shell, and [Notifications](notifications.md) covers the browser install and the per-device opt-in.
 
@@ -77,12 +99,12 @@ The Android shell has no native push notifications, because the system WebView h
 
 The Windows build packages the desktop shell, a Space sidecar, and the Local Computer. It is Experimental for this preview.
 
-1. Download `Neha-Setup-<version>.exe` from the release.
+1. Download `Neha-Setup-<version>.exe` from the release. The release also publishes its `.blockmap` and `latest.yml` for the desktop updater; you need only the `.exe` to install by hand.
 2. Run it. The installer is not code-signed, so Windows SmartScreen warns: choose **More info**, then **Run anyway**.
 3. The first launch offers **This computer** for a Local Space or **Add a Space** for a Space you already run. The bundled Local Computer checkbox is explicit and unchecked.
 4. Turn on the Local Computer only if you want a Bot to act on this machine; Windows uses an AppContainer sandbox. [Computers](computer.md#the-local-computers-workspace-and-the-write-fence) covers the write fence, and [SECURITY.md](../SECURITY.md#security-boundaries) covers the boundary.
 
-The macOS desktop build is packaged from source with [Building and verification](building.md#package-the-desktop-app-for-macos). It is Experimental too, and the preview Releases do not include it as a Tier 1 asset.
+The macOS desktop build is packaged from source with [Building and verification](building.md#package-the-desktop-app-for-macos). It is Experimental too, and the release publishes no macOS asset.
 
 ## From source
 

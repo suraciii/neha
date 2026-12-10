@@ -81,7 +81,7 @@ The Space accepts a Computer channel one version behind it. Update the Space fir
 
 A Beta version is `YYYY.M.N-beta.K`. A preview update may migrate the schema in a way a later Stable cannot use, and some preview updates may require a data reset. The release notes say when a reset is needed. A backup from before the update is the only copy you can return to, so back up before every Beta update.
 
-A Beta client does not install an update silently. It names the version, asks you to back up, and downloads only after you confirm.
+A Beta client does not install an update silently. It names the version and waits for your confirmation; back up before you update.
 
 ## Replace the build
 

@@ -213,6 +213,9 @@ names no prerelease: `>=2026.12.0` accepts `2026.12.0-beta.1` and
 names a prerelease of the same release compares strictly, so
 `>=2026.12.0-beta.2` rejects `2026.12.0-beta.1`.
 
+The built-in official Plugins declare `>=2026.12.0`, so they install on the
+first Stable release and on the Betas of that release.
+
 `neha plugin show <plugin-id>` prints an installed Plugin's page: its name,
 description, version, author, homepage, source, commit, digest, the Neha
 versions it supports, and what it brought and skipped. A target with a path

@@ -10,11 +10,11 @@ This is the first public preview. It is a Beta: features can change, and a previ
 
 | Platform | Status | What you run |
 | --- | --- | --- |
-| Linux server | Tier 1 | A prebuilt `neha` binary from the release archive, or the Docker Compose stack |
+| Linux server | Tier 1 | The prebuilt `neha-v<version>-linux-x86_64.tar.gz` archive, or the Docker Compose stack |
 | Desktop and mobile browser | Tier 1 | The browser client, installable as a PWA; Web Push on a public HTTPS origin |
-| Android | Tier 1 | A signed APK, sideloaded and updated from GitHub Releases |
-| Windows | Experimental | The NSIS installer and the Windows Local Computer sandbox |
-| macOS | Experimental | The desktop app and the macOS Local Computer; build it from source |
+| Android | Tier 1 | The signed `Neha-<version>-release.apk`, sideloaded and updated from GitHub Releases |
+| Windows | Experimental | `Neha-Setup-<version>.exe` and the Windows Local Computer sandbox |
+| macOS | Experimental | The desktop app and the macOS Local Computer, built from source; the release publishes no macOS asset |
 
 Tier 1 paths are exercised end to end for this preview. Experimental paths build in CI and are labeled honestly: expect gaps, and prefer a Tier 1 path for work you cannot lose.
 
@@ -27,9 +27,16 @@ Releases are published on the [GitHub Releases page](https://github.com/suraciii
 - **Stable** versions use `YYYY.M.N`, such as `2026.12.0`.
 - **Beta** versions use `YYYY.M.N-beta.K`, such as `2026.12.0-beta.1`.
 
-A Beta client never installs an update silently. It names the version, asks you to back up, and downloads only after you confirm. Turn beta updates off in the client to stay on the Stable track; that does not downgrade the installed version. [Upgrade a Space](docs/upgrading.md#return-to-the-stable-track) covers a safe return.
+Each release publishes the same asset set:
 
-[Install Neha](docs/install.md) compares the five paths: Docker Compose, a Linux archive, the Android APK, the Windows installer, and a source build. Each release note names the assets and container image tags for that version.
+- **Linux:** `neha-v<version>-linux-x86_64.tar.gz` and its `.sha256` file, containing the `neha` binary and the built browser client.
+- **Containers:** `ghcr.io/suraciii/neha-space`, `neha-supervisor`, `neha-worker`, and `neha-supervisor-k8s`. A Stable release tags `:<version>` and moves `:latest` when it is the newest Stable; a Beta release tags `:<version>`. The channel tag `:beta` follows the newest published release, Beta or Stable, and never moves back to an older version.
+- **Android:** the signed `Neha-<version>-release.apk` and its `android-latest.json` update manifest.
+- **Windows, Experimental:** `Neha-Setup-<version>.exe`, its `.blockmap`, and `latest.yml`.
+
+A Beta client never installs an update silently. It names the version and downloads only after you confirm; back up the Deployment before you update. Turn Beta previews off in the client to stay on the Stable track: in the Android app on the Spaces screen, or in the desktop app's update footer. Turning it off does not downgrade the installed version. [Upgrade a Space](docs/upgrading.md#return-to-the-stable-track) covers a safe return.
+
+[Install Neha](docs/install.md) compares the five paths: Docker Compose, a Linux archive, the Android APK, the Windows installer, and a source build. The first preview has no Stable release, so a Compose stack sets `NEHA_IMAGE_TAG=beta` and an Android install downloads the Beta APK until the first Stable is published.
 
 ## Security and privacy
 
