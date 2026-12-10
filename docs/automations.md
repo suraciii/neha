@@ -85,7 +85,7 @@ An Automation never starts a second Run while its earlier Run is active. The lat
 
 At the Space's concurrency or hourly limit, the Firing is `skipped` with the reason and starts no Run. Its next run time does not change.
 
-An Admin can pause all Automations in Settings. Due Firings are `skipped` with the reason while that pause applies. Resuming schedules future Firings from the resume time and does not replay missed Firings in a burst.
+An Admin can pause all Automations in Settings → Space → General. Due Firings are `skipped` with the reason while that pause applies. Resuming schedules future Firings from the resume time and does not replay missed Firings in a burst.
 
 ## Use the CLI
 

@@ -1,6 +1,6 @@
 # Upgrade a Space
 
-This guide replaces a Deployment's build and says what the build does with the Deployment's data. It follows [Install Neha](install.md). A Deployment behind a proxy follows the same steps; [Serve a Space on a domain](deploying.md) covers its proxy. Everything here applies to a Local, Standalone, or Cluster Deployment unless a step names one.
+This guide replaces a Deployment's build and says what the build does with the Deployment's data. It follows [Install Neha](install.md). A Deployment behind a proxy follows the same steps; [Serve a Space on a domain](deploying.md) covers its proxy. Everything here applies to a Local, Standalone, or Cluster Deployment unless a step names one. A Cluster Deployment keeps its record in PostgreSQL, its File bytes in an S3-compatible store, and its host key in `NEHA_HOST_KEY`; the steps below name those differences where they apply.
 
 A new build starts on the record the last build wrote and migrates it in place. Neha makes no backup before it migrates, so back up first. The backup is also the rollback: an older build cannot open a record a newer build wrote.
 
@@ -56,11 +56,11 @@ NEHA_HOME/
         └── cache/, logs/, tmp/
 ```
 
-Keep `host/host.key`: each Member's Space subject derives from it, so replacing it makes existing membership stop resolving. Keep every `spaces/<id>/secrets/master.key`, or the Deployment KEK that seals each key: the master key opens the sealed Provider keys, Vault values, push key, and Worker secrets. Without a master key the record still opens, but those secrets cannot be decrypted.
+Keep `host/host.key` for a Local or Standalone Deployment: each Member's Space subject derives from it, so replacing it makes existing membership stop resolving. A Cluster Deployment keeps the same 32-byte key in `NEHA_HOST_KEY`, so back up that secret. Keep every `spaces/<id>/secrets/master.key`, or the Deployment KEK that seals each key: the master key opens the sealed Provider keys, Vault values, push key, and Worker secrets. If the record holds sealed values but the matching master key or KEK is missing, the Space refuses to start and `neha deployment restore` refuses the snapshot; the database alone is not a recovery source.
 
 The `host.db` and each Space database are the record. The `workspaces/` tree holds every Bot's files, and `blobs/` holds local File bytes. `cache/`, `logs/`, `tmp/`, `*.pid`, and `*.sock` are runtime output; a backup does not need them.
 
-A Local Computer is not part of this home. On its machine, back up the pairing file at `~/.config/neha/computer.json` and its Workspace root, `~/.neha/computer-workspaces/<slug>` by default. [Computers](computer.md#the-local-computers-workspace-and-the-write-fence) covers both.
+A Local Computer is not part of this home. On its machine, back up its pairing file and its Workspace root. The CLI keeps the pairing at `~/.config/neha/computer.json` on Unix, at `$XDG_CONFIG_HOME/neha/computer.json` when that variable is set, and under `NEHA_COMPUTER_HOME` when that names the configuration directory; on Windows it is `%LOCALAPPDATA%\Neha\computer\computer.json`. The desktop app keeps its own pairing under its Electron user data directory, at `computer/computer.json`: `$XDG_CONFIG_HOME/Neha/computer/computer.json` or `~/.config/Neha/computer/computer.json` on Linux, `~/Library/Application Support/Neha/computer/computer.json` on macOS, and `%APPDATA%\Neha\computer\computer.json` on Windows. The Workspace root is `~/.neha/computer-workspaces/<slug>` (Windows `~/Neha/computer-workspaces/<slug>`); a version 1 pairing keeps `~/.neha/workspaces`. [Computers](computer.md#the-local-computers-workspace-and-the-write-fence) covers both.
 
 ## Version and data policy
 
@@ -150,10 +150,10 @@ In a container Deployment, run the restore on the host while the stack is stoppe
 
 ```bash
 sudo chown -R 10001:10001 data
-docker compose start supervisor space
+docker compose up -d
 ```
 
-Start the version that wrote the snapshot, or a newer one that supports its schema.
+`docker compose up -d` starts `init`, Caddy, the Supervisor, and the Space, so the restored deployment gets its public proxy back. Start the version that wrote the snapshot, or a newer one that supports its schema.
 
 ## Return to the Stable track
 

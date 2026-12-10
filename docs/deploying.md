@@ -179,7 +179,7 @@ Durations are strings such as `90m`, `1h30m`, or `2 days`. Each duration must to
 
 An unknown key or invalid value refuses startup. The error names the key and, when the key is known, the allowed value or range. Restart the Space after changing the file.
 
-This file is an Operator control, not a product Settings surface. The Admin-wide Automation pause is in Settings.
+This file is an Operator control, not a product Settings surface. The Admin-wide Automation pause is in Settings → Space → General.
 
 ### Auto review
 

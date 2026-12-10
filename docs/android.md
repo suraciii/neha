@@ -91,9 +91,9 @@ development build is `0.0.0-dev`.
 ## Notifications
 
 The Android app does not receive notifications: Android's system WebView has no
-Web Push, so Settings → Notifications states that this client cannot receive
-them. Use the installed browser client on the Space's public origin, including
-in a desktop browser, for notifications.
+Web Push, so Settings → Personal → Notifications states that this client cannot
+receive them. Use the installed browser client on the Space's public origin,
+including in a desktop browser, for notifications.
 
 ## Build it yourself
 

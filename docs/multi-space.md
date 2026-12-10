@@ -316,7 +316,7 @@ Settings → Space → Invitations, or with `neha invitation create` for the sel
 The deployment prints a one-time link at
 `/space-invite#<token>`; it lasts seven days and is shown once.
 
-The Space's Settings → Space → Invitations lists each invitation's identifier, label,
+That view lists each invitation's identifier, label,
 creation and expiry times, and whether it is pending, used, expired, or revoked.
 The list never shows the token. An Admin can revoke a pending invitation; the
 link stops working immediately. The CLI reads the same metadata with

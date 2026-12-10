@@ -16,7 +16,7 @@ This is the first public preview. It is a Beta: features can change, and a previ
 | Windows | Experimental | `Neha-Setup-<version>.exe` and the Windows Local Computer sandbox |
 | macOS | Experimental | The desktop app and the macOS Local Computer, built from source; the release publishes no macOS asset |
 
-Tier 1 paths are exercised end to end for this preview. Experimental paths build in CI and are labeled honestly: expect gaps, and prefer a Tier 1 path for work you cannot lose.
+Tier 1 is the supported preview matrix. Experimental paths are labeled Experimental and may still build in CI; expect gaps, and prefer a Tier 1 path for work you cannot lose.
 
 Screenshots of a Chat, a Bot at work, and a Group are a maintainer follow-up; this page links only images that ship with the release.
 
@@ -36,7 +36,7 @@ Each release publishes the same asset set:
 
 A Beta client never installs an update silently. It names the version and downloads only after you confirm; back up the Deployment before you update. Turn Beta previews off in the client to stay on the Stable track: in the Android app on the Spaces screen, or in the desktop app's update footer. Turning it off does not downgrade the installed version. [Upgrade a Space](docs/upgrading.md#return-to-the-stable-track) covers a safe return.
 
-[Install Neha](docs/install.md) compares the five paths: Docker Compose, a Linux archive, the Android APK, the Windows installer, and a source build. The first preview has no Stable release, so a Compose stack sets `NEHA_IMAGE_TAG=beta` and an Android install downloads the Beta APK until the first Stable is published.
+[Install Neha](docs/install.md) compares the five paths: Docker Compose, a Linux archive, the Android APK, the Windows installer, and a source build. The first preview has no Stable release: set `NEHA_IMAGE_TAG=beta` explicitly, or pin the exact Beta version, and download the Beta APK until the first Stable is published. `:latest` exists only after the first Stable release.
 
 ## Security and privacy
 

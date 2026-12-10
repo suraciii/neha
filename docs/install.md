@@ -25,14 +25,14 @@ The [GitHub Releases page](https://github.com/suraciii/neha/releases) publishes 
 
 A Beta build of the desktop or Android shell receives Beta updates until you turn its beta setting off. Turning it off stops offering Beta updates; it never downgrades the installed version. A Stable release in the same cycle is newer than its Beta releases, so installing that Stable is the safe return. [Upgrade a Space](upgrading.md#return-to-the-stable-track) covers the switch and the backup.
 
-The first preview has no Stable release. Until one is published, a Compose stack sets `NEHA_IMAGE_TAG=beta`, and an Android install downloads the Beta APK from the preview's release page.
+The first preview has no Stable release. Until one is published, set `NEHA_IMAGE_TAG=beta` explicitly, or pin the exact Beta version, and download the Beta APK from the preview's release page. `:latest` exists only after the first Stable release.
 
 ## Docker Compose
 
 Use this path on a Linux server with Docker Engine and Compose v2, a public DNS name, and ports 80 and 443 free. The base `compose.yml` pulls the published `ghcr.io/suraciii/neha-*` images; `compose.dev.yml` builds the same stack from source when you prefer that.
 
 1. Get the release's `deploy/` directory: download the source archive from the release page, or clone the repository and check out the release tag.
-2. Copy `deploy/.env.example` to `deploy/.env`, then set at least `NEHA_DOMAIN` and `NEHA_SUPERVISOR_TOKEN`. Set `NEHA_IMAGE_TAG` to `latest` for Stable, `beta` for the preview channel, or one exact release such as `2026.12.0` or `2026.12.0-beta.1`. `NEHA_IMAGE_REGISTRY` defaults to `ghcr.io/suraciii`; change it only for a mirror.
+2. Copy `deploy/.env.example` to `deploy/.env`, then set at least `NEHA_DOMAIN` and `NEHA_SUPERVISOR_TOKEN`. Set `NEHA_IMAGE_TAG` to `beta` for the preview channel, `latest` for Stable, or one exact release such as `2026.12.0` or `2026.12.0-beta.1`. The first preview has no `:latest`, so set `beta` or the exact version until a Stable release exists. `NEHA_IMAGE_REGISTRY` defaults to `ghcr.io/suraciii`; change it only for a mirror.
 3. Pull the images and start the stack from `deploy/`:
 
    ```bash
@@ -102,7 +102,7 @@ The Windows build packages the desktop shell, a Space sidecar, and the Local Com
 1. Download `Neha-Setup-<version>.exe` from the release. The release also publishes its `.blockmap` and `latest.yml` for the desktop updater; you need only the `.exe` to install by hand.
 2. Run it. The installer is not code-signed, so Windows SmartScreen warns: choose **More info**, then **Run anyway**.
 3. The first launch offers **This computer** for a Local Space or **Add a Space** for a Space you already run. The bundled Local Computer checkbox is explicit and unchecked.
-4. Turn on the Local Computer only if you want a Bot to act on this machine; Windows uses an AppContainer sandbox. [Computers](computer.md#the-local-computers-workspace-and-the-write-fence) covers the write fence, and [SECURITY.md](../SECURITY.md#security-boundaries) covers the boundary.
+4. Turn on the Local Computer only if you want a Bot to act on this machine; Windows uses a read-and-write restricted token at Low integrity, and the Local Computer stays Experimental until real-machine checks pass. [Computers](computer.md#the-local-computers-workspace-and-the-write-fence) covers the write fence, and [SECURITY.md](../SECURITY.md#security-boundaries) covers the boundary.
 
 The macOS desktop build is packaged from source with [Building and verification](building.md#package-the-desktop-app-for-macos). It is Experimental too, and the release publishes no macOS asset.
 
@@ -135,7 +135,7 @@ The Space opens a network connection only for a feature you configure or opt int
 - **Mail** is sent through `NEHA_MAIL_URL` when email verification, an Account invitation, password reset, or Email OTP needs a message. Without it, the Deployment stays in self-test mode and sends no mail.
 - **The `models.dev` catalog** is refreshed in the background every `refresh_hours`, 24 by default. Set `refresh_hours = 0` in `<NEHA_HOME>/spaces/<space-id>/config.toml` to turn the background refresh off; `neha catalog refresh` still fetches the catalog when you run it.
 - **GitHub Releases** is checked by a released desktop or Android shell for a new version. Development and nightly builds do not check. The check sends no Account or Chat data.
-- **The `agent-desktop` driver** is downloaded from `vercel-labs/agent-desktop` when you enable the bundled Local Computer in the desktop app, and its SHA-256 is verified. Pairing, shell, and file access work while it downloads.
+- **The `agent-desktop` driver** is downloaded from `vercel-labs/agent-desktop` when you enable or pair a Local Computer, including pairing this machine to a remote Hosted Space, and its SHA-256 is verified. Pairing, shell, and file access work while it downloads.
 - **Web Push** reaches your browser vendor's push service only after you enable notifications on a device. The Space encrypts each payload for that browser; the push service sees the endpoint, timing, and size, not the Bot's name or the Chat.
 - **External Plugin sources** are contacted only when an Admin installs or updates an external Plugin from a source the Space allows. No external source is allowed by default.
 - **A Bot's own commands** reach whatever its Computer's network allows. A Worker follows its egress mode (`auto` by default in the Compose stack), and a Local Computer uses the machine's network.
