@@ -13,6 +13,7 @@ import { t } from "@/shared/i18n";
 import { canManageGroup, taskTags } from "@/shared/lib/domain";
 import { messageFor } from "@/shared/lib/errors";
 import { holdFocusIn } from "@/shared/lib/focusTrap";
+import { plainPreview } from "@/shared/lib/format";
 import Icon from "@/shared/ui/Icon";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import TaskList from "@/shared/ui/TaskList";
@@ -227,7 +228,9 @@ export default function BoardsPage(props: BoardsPageProps) {
           const rows = await props.commands.command<ThreadSummary[]>("group_threads_list", {
             group,
           });
-          return rows.map((summary) => [summary.thread.id, summary.thread.preview] as const);
+          return rows.map(
+            (summary) => [summary.thread.id, plainPreview(summary.thread.preview)] as const,
+          );
         } catch {
           return [] as readonly (readonly [string, string])[];
         }

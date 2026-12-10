@@ -13,7 +13,7 @@
 //! the record version can say so.
 
 use neha::id::Id;
-use neha::record::{Author, CardData, EventDraft, EventKind, FileAdded, Handoff};
+use neha::record::{Author, AutomationRef, CardData, EventDraft, EventKind, FileAdded, Handoff};
 use serde_json::json;
 
 /// Which fields a Message event carries.
@@ -62,6 +62,7 @@ pub(crate) struct MessageDraft {
     card: Option<CardData>,
     app_context: Vec<neha::record::AppContextEntry>,
     handoff: Option<Handoff>,
+    automation: Option<AutomationRef>,
     shape: Shape,
 }
 
@@ -313,6 +314,13 @@ impl MessageDraft {
         self
     }
 
+    /// Names the Automation a Standing Work Run's Message came from.
+    pub(crate) fn automation(mut self, automation: Option<AutomationRef>) -> Self {
+        self.automation = automation;
+
+        self
+    }
+
     /// Records the Message.
     pub(crate) fn into_draft(self) -> EventDraft {
         let mut data = json!({
@@ -364,12 +372,15 @@ impl MessageDraft {
                 }
             }
         }
-        let version = if self.app_context.is_empty() {
-            1
-        } else {
+        let mut version = 1;
+        if !self.app_context.is_empty() {
             data["app_context"] = json!(self.app_context);
-            3
-        };
+            version = 3;
+        }
+        if let Some(automation) = self.automation {
+            data["automation"] = json!(automation);
+            version = 4;
+        }
         let draft = EventDraft::new(EventKind::MessageAdded, self.author, data).at_version(version);
         match self.acting {
             Some(acting) => draft.acting(acting),
@@ -400,6 +411,7 @@ impl MessageDraft {
             card: None,
             app_context: Vec::new(),
             handoff: None,
+            automation: None,
             shape,
         }
     }
@@ -462,7 +474,7 @@ mod tests {
                 reply_to: None,
                 card: None,
                 handoff: None,
-
+                automation: None,
                 app_context: Vec::new(),
             }
         );

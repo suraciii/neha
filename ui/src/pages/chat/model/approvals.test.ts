@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { Approval, ApprovalAudienceView, RecordEvent } from "@/shared/api";
+import { escapeControls } from "@/shared/lib/format";
 import {
   approvalAudience,
   approvalRequested,
   cautionsOf,
-  escapeControls,
   localScope,
   mergeGroupApprovals,
   parentOf,

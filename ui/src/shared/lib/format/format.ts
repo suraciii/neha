@@ -92,9 +92,33 @@ export function plainPreview(text: string): string {
       /^(?:[ \t]{0,3}(?:#{1,6}[ \t]+|>[ \t]?|[-*+][ \t]+(?:\[[ xX]\][ \t]+)?|\d+\.[ \t]+))+/gm,
       "",
     )
-    .replace(/(\*\*\*|___|\*\*|__|~~)(.*?)\1/g, "$2")
-    .replace(/`{1,3}([^`\n]+)`{1,3}/g, "$1")
+    // Emphasis may wrap across lines in the source; the preview folds the
+    // lines into one, so its markers are stripped across them too.
+    .replace(/(\*\*\*|___)([\s\S]*?)\1/g, "$2")
+    .replace(/(\*\*|__)([\s\S]*?)\1/g, "$2")
+    .replace(/\*([^*]+)\*/g, "$1")
+    .replace(/(^|[\s(])_([^_\n]+)_(?=$|[\s).,!?:;])/g, "$1$2")
+    .replace(/~~([\s\S]*?)~~/g, "$1")
+    .replace(/`{1,3}([^`]+?)`{1,3}/g, "$1")
+    // A Message cut off mid-format still reads as text: drop the marker an
+    // unclosed span left behind.
+    .replace(/\*\*|__|~~/g, "")
+    .replace(/`{1,3}/g, "")
     .replace(/\s+/g, " ")
     .trim();
   return cleaned || text.trim();
+}
+
+// Everything but tab and newline: a carriage return or an escape sequence in
+// an action is something the User should see, not a line break. The one
+// implementation serves approval cards, activity rows, and their summaries.
+const CONTROLS =
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: finding them is this expression's purpose.
+  /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/g;
+
+// Shows control and bidi characters as escapes, so external text cannot
+// mislead the eye about what the Bot is about to do. Tabs and newlines stay,
+// since the surfaces showing it keep them.
+export function escapeControls(text: string): string {
+  return text.replace(CONTROLS, (char) => `\\u{${char.codePointAt(0)?.toString(16)}}`);
 }

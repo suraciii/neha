@@ -94,4 +94,15 @@ describe("plainPreview", () => {
     expect(plainPreview("准备 ```inline``` 继续")).toBe("准备 inline 继续");
     expect(plainPreview("```js\nconst ready = true;\n```\nDone")).toBe("const ready = true; Done");
   });
+
+  it("strips emphasis that wraps across lines and single-marker emphasis", () => {
+    expect(plainPreview("**done\nand dusted** for *now*")).toBe("done and dusted for now");
+    expect(plainPreview("an _aside_ and snake_case")).toBe("an aside and snake_case");
+  });
+
+  it("drops markers an answer cut off before closing", () => {
+    expect(plainPreview("half **bold")).toBe("half bold");
+    expect(plainPreview("half `code")).toBe("half code");
+    expect(plainPreview("half ~~struck")).toBe("half struck");
+  });
 });

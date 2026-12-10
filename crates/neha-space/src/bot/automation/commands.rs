@@ -30,20 +30,24 @@ fn ops<'a>(context: &'a CommandContext<'a>) -> StandingOps<'a> {
     }
 }
 
-/// Lists the caller's manageable Standing Work for one Bot.
+/// Lists the caller's manageable Standing Work for one Bot, or for every Bot
+/// the caller may use.
 pub(crate) fn list(
     context: &CommandContext<'_>,
     account: Id,
-    bot: Id,
+    bot: Option<Id>,
 ) -> Result<Outcome, ApiError> {
     read(context.state, |state| {
-        if state.can_use_bot(bot, account).is_none() {
+        if let Some(bot) = bot
+            && state.can_use_bot(bot, account).is_none()
+        {
             return Err(ApiError::not_found("no such Bot"));
         }
         let mut work: Vec<_> = state
             .standing_work
             .values()
-            .filter(|work| work.bot == bot)
+            .filter(|work| bot.is_none_or(|bot| work.bot == bot))
+            .filter(|work| state.can_use_bot(work.bot, account).is_some())
             .filter(|work| {
                 work.creator == account
                     || state

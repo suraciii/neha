@@ -20,6 +20,7 @@ import {
   type RunWait,
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
+import { actionSummary } from "@/shared/lib/toolNames";
 import { isAudienceApproval, isWaitingApproval } from "./approvals";
 import { attentionId } from "./attention";
 import { isRequestAnswered } from "./credentials";
@@ -296,7 +297,11 @@ export function createChatSelectors({
             approval,
             chat,
             botName: chatState.bots.find((bot) => bot.id === chat.bot)?.name ?? "Bot",
-            detail: `${approval.tool} · ${approval.summary}`,
+            detail: actionSummary(
+              approval.tool,
+              approval.summary,
+              Boolean(approval.server),
+            ),
           },
         ];
       });

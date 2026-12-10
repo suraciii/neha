@@ -71,28 +71,13 @@ async fn standing_work_directory(
     let bots = client::command(credential, CommandCall::BotList)
         .await
         .context("cannot read the Bots")?;
-    let ids = match bot {
-        Some(bot) => vec![bot],
-        None => bots
-            .as_array()
-            .context("no Bots in the answer")?
-            .iter()
-            .map(|bot| id_of(bot, "id"))
-            .collect::<Result<Vec<_>>>()?,
-    };
-    let mut work = Vec::new();
-    for bot in ids {
-        let listed = client::command(credential, CommandCall::StandingWorkList { bot })
-            .await
-            .with_context(|| format!("cannot list Standing Work for Bot {bot}"))?;
-        work.extend(
-            listed
-                .as_array()
-                .context("no Standing Work in the answer")?
-                .iter()
-                .cloned(),
-        );
-    }
+    let listed = client::command(credential, CommandCall::StandingWorkList { bot })
+        .await
+        .context("cannot list Standing Work")?;
+    let work = listed
+        .as_array()
+        .context("no Standing Work in the answer")?
+        .clone();
 
     Ok(StandingWorkDirectory { work, bots })
 }

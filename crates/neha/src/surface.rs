@@ -280,10 +280,13 @@ pub enum CommandCall {
         /// The Conversation currently in view, when active.
         conversation: Option<Id>,
     },
-    /// Lists the Standing Work the caller may manage for one Bot.
+    /// Lists the Standing Work the caller may manage.
     StandingWorkList {
-        /// The Bot whose Standing Work to list.
-        bot: Id,
+        /// The Bot whose Standing Work to list; absent lists every Automation
+        /// of the Bots the caller may use.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        bot: Option<Id>,
     },
     /// Changes a Standing Work. Only its creator or the Bot owner may.
     StandingWorkUpdate(crate::record::StandingWorkUpdate),
@@ -2844,6 +2847,23 @@ pub struct RunSummary {
     pub has_reasoning: bool,
     /// Whether its details have anything to read: a call or reasoning.
     pub has_details: bool,
+    /// The calls of a finished Run, oldest first, so the reply can show a
+    /// folded activity line without a trace read. An unfinished Run carries
+    /// none, and a record from before this field carries none either.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub actions: Vec<RunSummaryAction>,
+}
+
+/// One external call a finished Run made, as the reply's folded line names it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+pub struct RunSummaryAction {
+    /// The tool identifier the Space recorded.
+    pub tool: String,
+    /// The path a file tool reached, when it named one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub path: Option<String>,
 }
 
 /// A frame the Space sends.

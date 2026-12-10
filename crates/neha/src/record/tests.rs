@@ -525,6 +525,7 @@ fn a_handoff_stops_at_the_hard_ceiling() {
         reply_to: None,
         card: None,
         app_context: Vec::new(),
+        automation: None,
         handoff: Some(Handoff {
             root: Id::new(),
             hop: MAX_HANDOFF_HOPS,
@@ -556,6 +557,7 @@ fn a_handoff_may_return_to_a_bot_on_its_path() {
         reply_to: None,
         card: None,
         app_context: Vec::new(),
+        automation: None,
         handoff: Some(Handoff {
             root: Id::new(),
             hop: 2,

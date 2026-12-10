@@ -298,9 +298,10 @@ active: boolean,
  */
 conversation: string | null, } } | { "name": "standing_work_list", "args": { 
 /**
- * The Bot whose Standing Work to list.
+ * The Bot whose Standing Work to list; absent lists every Automation
+ * of the Bots the caller may use.
  */
-bot: string, } } | { "name": "standing_work_update", "args": StandingWorkUpdate } | { "name": "standing_work_remove", "args": { 
+bot?: string, } } | { "name": "standing_work_update", "args": StandingWorkUpdate } | { "name": "standing_work_remove", "args": { 
 /**
  * The Standing Work to remove.
  */
@@ -2262,7 +2263,26 @@ has_reasoning: boolean,
 /**
  * Whether its details have anything to read: a call or reasoning.
  */
-has_details: boolean, };
+has_details: boolean, 
+/**
+ * The calls of a finished Run, oldest first, so the reply can show a
+ * folded activity line without a trace read. An unfinished Run carries
+ * none, and a record from before this field carries none either.
+ */
+actions?: Array<RunSummaryAction>, };
+
+/**
+ * One external call a finished Run made, as the reply's folded line names it.
+ */
+export type RunSummaryAction = { 
+/**
+ * The tool identifier the Space recorded.
+ */
+tool: string, 
+/**
+ * The path a file tool reached, when it named one.
+ */
+path?: string, };
 
 /**
  * The parameters of `run_trace`.

@@ -395,7 +395,7 @@ fn search_snippet(text: &str, needle: &str) -> Option<String> {
     let end = (start + window).min(characters.len());
     let start_byte = characters[start].0;
     let end_byte = characters.get(end).map_or(text.len(), |(byte, _)| *byte);
-    let mut snippet = text[start_byte..end_byte]
+    let mut snippet = strip_line_markdown(&text[start_byte..end_byte])
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ");
@@ -411,7 +411,10 @@ fn search_snippet(text: &str, needle: &str) -> Option<String> {
 
 /// Returns a Message's first words, as a File result shows where it was sent.
 fn search_preview(text: &str) -> Option<String> {
-    let mut preview = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut preview = strip_line_markdown(text)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
     if preview.is_empty() {
         return None;
     }
@@ -421,6 +424,77 @@ fn search_preview(text: &str) -> Option<String> {
     }
 
     Some(preview)
+}
+
+/// Strips the Markdown that opens a line before the line's words are joined
+/// into one preview line.
+///
+/// A heading, quote, list, or task-list marker belongs to the line's shape,
+/// not to its words: a result that collapsed `## Notes` into `## Notes` would
+/// show raw syntax. Inline emphasis is left to the client's plain-text
+/// preview, which still sees the marker.
+fn strip_line_markdown(text: &str) -> String {
+    text.lines()
+        .map(|line| {
+            let mut rest = line.trim_start();
+            loop {
+                let trimmed = strip_one_line_prefix(rest);
+                if trimmed.len() == rest.len() {
+                    break;
+                }
+                rest = trimmed;
+            }
+            rest
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Removes one heading, quote, or list marker from the start of a line.
+fn strip_one_line_prefix(line: &str) -> &str {
+    let bytes = line.as_bytes();
+    // A heading: one to six '#' followed by a space.
+    let hashes = bytes.iter().take_while(|byte| **byte == b'#').count();
+    if (1..=6).contains(&hashes) && bytes.get(hashes) == Some(&b' ') {
+        return line[hashes + 1..].trim_start();
+    }
+    // A quote marker.
+    if bytes.first() == Some(&b'>') {
+        return line[1..].trim_start();
+    }
+    // A task-list item, then any other bullet or an ordered marker.
+    if let Some(rest) = strip_list_marker(line) {
+        let rest = rest.trim_start();
+        if let Some(after) = rest
+            .strip_prefix("[ ]")
+            .or_else(|| rest.strip_prefix("[x]"))
+            .or_else(|| rest.strip_prefix("[X]"))
+        {
+            return after.trim_start();
+        }
+        return rest;
+    }
+    line
+}
+
+/// Removes one bullet (`-`, `*`, `+`) or ordered (`1.`, `1)`) marker.
+fn strip_list_marker(line: &str) -> Option<&str> {
+    let mut chars = line.chars();
+    let first = chars.next()?;
+    if matches!(first, '-' | '*' | '+') {
+        let rest = chars.as_str();
+        return rest.strip_prefix(' ').or_else(|| rest.strip_prefix('\t'));
+    }
+    let digits = line.chars().take_while(char::is_ascii_digit).count();
+    if digits == 0 {
+        return None;
+    }
+    let marker = line[digits..].chars().next()?;
+    if matches!(marker, '.' | ')') {
+        let rest = &line[digits + marker.len_utf8()..];
+        return rest.strip_prefix(' ').or_else(|| rest.strip_prefix('\t'));
+    }
+    None
 }
 
 #[cfg(test)]
@@ -462,6 +536,24 @@ mod tests {
         assert_eq!(
             search_preview("  the   budget\nsheet ").as_deref(),
             Some("the budget sheet")
+        );
+    }
+
+    #[test]
+    fn a_preview_strips_a_line_opening_markdown_marker() {
+        assert_eq!(
+            search_snippet("## Notes\n- the budget sheet", "budget").as_deref(),
+            Some("Notes the budget sheet"),
+            "a heading marker never reaches the one-line snippet"
+        );
+        assert_eq!(
+            search_preview("# Plan\n\n> quoted\n1. first\n- [x] done").as_deref(),
+            Some("Plan quoted first done")
+        );
+        assert_eq!(
+            search_preview("ship #1 and -1 items").as_deref(),
+            Some("ship #1 and -1 items"),
+            "a marker that opens no line stays"
         );
     }
 }

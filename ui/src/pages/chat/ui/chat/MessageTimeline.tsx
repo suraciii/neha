@@ -7,12 +7,15 @@ import type {
   GroupApproval,
   Message,
   QuestionView,
+  RunSummary,
+  RunSummaryAction,
   TaskView,
   ThreadSummary,
 } from "@/shared/api";
 import { locale, t } from "@/shared/i18n";
-import { dayLabel, timeOfDay } from "@/shared/lib/format";
+import { dayLabel, plainPreview, timeOfDay } from "@/shared/lib/format";
 import { runDetailsEnabled } from "@/shared/lib/runDetails";
+import { actionLabel, toolDisplayName } from "@/shared/lib/toolNames";
 import BotAvatar from "@/shared/ui/BotAvatar";
 import Icon from "@/shared/ui/Icon";
 import Markdown from "@/shared/ui/Markdown";
@@ -145,6 +148,64 @@ function CopyMessageButton(props: { text: string }) {
         {state() === "idle" ? "" : label()}
       </span>
     </>
+  );
+}
+
+// The calls a finished Run made, folded into one quiet line under its reply.
+// The line is always visible; the deeper reader stays behind the Run details
+// preference, so this never turns reasoning or calls on by itself.
+function RunSummaryLine(props: { summary: RunSummary }) {
+  const [expanded, setExpanded] = createSignal(false);
+  const actions = (): RunSummaryAction[] => props.summary.actions ?? [];
+  const groups = () => {
+    const ordered: { label: string; count: number }[] = [];
+    for (const action of actions()) {
+      const label = actionLabel(action.tool, action.path);
+      const known = ordered.find((group) => group.label === label);
+      if (known) known.count += 1;
+      else ordered.push({ label, count: 1 });
+    }
+    return ordered;
+  };
+  const line = () => {
+    const visible = groups().slice(0, 3);
+    const items = visible.map((group) =>
+      group.count === 1 ? group.label : t("runSummary.times", group),
+    );
+    const hidden = groups().length - visible.length;
+    if (hidden > 0) items.push(t("runSummary.more", { count: hidden }));
+    return t(actions().length === 1 ? "runSummary.line.one" : "runSummary.line", {
+      count: actions().length,
+      items: items.join(", "),
+    });
+  };
+
+  return (
+    <div class="chat__run-summary">
+      <button
+        class="chat__run-summary-line"
+        type="button"
+        aria-expanded={expanded() ? "true" : "false"}
+        onClick={() => setExpanded((open) => !open)}
+      >
+        <Icon name="chevron-right" size="sm" class="chat__run-summary-chev" />
+        <span>{line()}</span>
+      </button>
+      <Show when={expanded()}>
+        <ol class="chat__run-summary-actions">
+          <For each={actions()}>
+            {(action) => (
+              <li class="chat__run-summary-action">
+                <span class="chat__run-summary-action-name">{toolDisplayName(action.tool)}</span>
+                <Show when={action.path}>
+                  {(path) => <span class="chat__run-summary-action-path">{path()}</span>}
+                </Show>
+              </li>
+            )}
+          </For>
+        </ol>
+      </Show>
+    </div>
   );
 }
 
@@ -548,6 +609,15 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                           </Show>
                         </div>
                       </Show>
+                      <Show
+                        when={
+                          isBot() && (message.run_summary?.actions?.length ?? 0) > 0
+                            ? message.run_summary
+                            : undefined
+                        }
+                      >
+                        {(summary) => <RunSummaryLine summary={summary()} />}
+                      </Show>
                       {/* A Message shows its Card beside its text; neither is
                         nested in the other. A Question Card is the exception:
                         it renders the Message's own words, so no bubble
@@ -706,7 +776,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                           class="group-thread-root"
                           type="button"
                           aria-label={t("group.threads.openRow", {
-                            preview: summary().thread.preview,
+                            preview: plainPreview(summary().thread.preview),
                           })}
                           onClick={() => props.onOpenThread?.(message.id)}
                         >
@@ -718,7 +788,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                                     ? identity.botNameOf(latest().author.id)
                                     : identity.userNameOf(latest().author.id)}
                                 </span>
-                                <span>{latest().preview}</span>
+                                <span>{plainPreview(latest().preview)}</span>
                               </span>
                             )}
                           </Show>

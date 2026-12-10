@@ -124,7 +124,7 @@ impl Fixture {
             &mut socket,
             Id::new(),
             CommandCall::StandingWorkList {
-                bot: self.local.bot,
+                bot: Some(self.local.bot),
             },
         )
         .await;
@@ -2210,7 +2210,7 @@ async fn history_returns_run_details_only_to_creator_or_bot_owner() {
             socket,
             Id::new(),
             CommandCall::StandingWorkList {
-                bot: fixture.local.bot,
+                bot: Some(fixture.local.bot),
             },
         )
         .await;
@@ -2335,7 +2335,7 @@ async fn a_creator_leaving_a_group_pauses_their_standing_work() {
         &mut socket,
         Id::new(),
         CommandCall::StandingWorkList {
-            bot: fixture.local.bot,
+            bot: Some(fixture.local.bot),
         },
     )
     .await;
@@ -2361,7 +2361,7 @@ async fn a_creator_leaving_a_group_pauses_their_standing_work() {
         &mut socket,
         Id::new(),
         CommandCall::StandingWorkList {
-            bot: fixture.local.bot,
+            bot: Some(fixture.local.bot),
         },
     )
     .await;
