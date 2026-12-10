@@ -177,6 +177,8 @@ export interface SettingsDialogState {
   inFlightMode: InFlightMode;
   /** From SettingsState.approvalMode. */
   approvalMode: ApprovalMode;
+  /** From SettingsState.autoReviewAvailable. */
+  autoReviewAvailable: boolean | null;
   /** From SettingsState.managing. */
   busy: boolean;
   /** From SettingsState.manageError, localized by SettingsPage. */
@@ -600,6 +602,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                   shown={shown() === "preferences"}
                   inFlightMode={props.state.inFlightMode}
                   approvalMode={props.state.approvalMode}
+                  autoReviewAvailable={props.state.autoReviewAvailable}
                   busy={props.state.busy}
                   onInFlightMode={props.actions.onInFlightMode}
                   onApprovalMode={props.actions.onApprovalMode}

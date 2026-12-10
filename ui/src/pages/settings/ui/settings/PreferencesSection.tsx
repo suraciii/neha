@@ -72,6 +72,7 @@ export default function PreferencesSection(props: {
   shown: boolean;
   inFlightMode: InFlightMode;
   approvalMode: ApprovalMode;
+  autoReviewAvailable: boolean | null;
   busy: boolean;
   onInFlightMode: (mode: InFlightMode) => Promise<boolean>;
   onApprovalMode: (mode: ApprovalMode) => Promise<boolean>;
@@ -245,6 +246,11 @@ export default function PreferencesSection(props: {
                 {t(key())}
               </p>
             )}
+          </Show>
+          <Show when={props.approvalMode === "auto" && props.autoReviewAvailable === false}>
+            <p class="panel__note" role="status">
+              {t("settings.approvals.unavailable")}
+            </p>
           </Show>
         </div>
 

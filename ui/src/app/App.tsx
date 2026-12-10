@@ -212,6 +212,7 @@ export default function App() {
   function settleApprovalMode(
     token: { version: number; before: ApprovalMode },
     mode: ApprovalMode,
+    autoReviewAvailable: boolean | null,
   ) {
     if (
       token.version !== approvalModeVersion ||
@@ -219,14 +220,21 @@ export default function App() {
     ) {
       return;
     }
-    updateSettings({ approvalMode: mode });
+    updateSettings({ approvalMode: mode, autoReviewAvailable });
   }
   // Settings reads the whole preference pair; each half settles under its own
   // version so one preference's change cannot restore the other's older value.
   async function readApprovalMode(): Promise<void> {
     const token = beginApprovalMode();
-    const answer = await commands.command<{ approval_mode: ApprovalMode }>("preference_list");
-    settleApprovalMode(token, answer.approval_mode ?? "standard");
+    const answer = await commands.command<{
+      approval_mode: ApprovalMode;
+      auto_review_available?: boolean;
+    }>("preference_list");
+    settleApprovalMode(
+      token,
+      answer.approval_mode ?? "standard",
+      answer.auto_review_available ?? null,
+    );
   }
   async function writeApprovalMode(mode: ApprovalMode): Promise<void> {
     const token = beginApprovalMode();
@@ -234,7 +242,11 @@ export default function App() {
       "preference_approval_mode_set",
       { approval_mode: mode },
     );
-    settleApprovalMode(token, answer.approval_mode ?? mode);
+    settleApprovalMode(
+      token,
+      answer.approval_mode ?? mode,
+      untrack(() => settingsState.autoReviewAvailable),
+    );
   }
   // The Hosted Space reads its own identity once per signed-in Account. The
   // name is decoration: a refused read leaves the roster without a Space chip

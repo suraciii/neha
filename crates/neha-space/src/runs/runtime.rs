@@ -1877,6 +1877,7 @@ pub(crate) async fn execute_run<R: RunActionRuntime>(
     // A resumed Run rebuilds its taint from the record, so a restart cannot
     // launder a Run that already read untrusted text.
     let tainted = super::auto_review::starting_taint(store, state, pending.run).await;
+    let trusted_mcp_servers = std::collections::HashSet::new();
     let mut recorder = RunRecorder {
         log: log.clone(),
         model_name: pending.model.name.clone(),
@@ -1888,6 +1889,8 @@ pub(crate) async fn execute_run<R: RunActionRuntime>(
         pending_takeover: None,
         recorded_takeover_wait: false,
         compactor,
+        trusted_mcp_servers,
+        trusted_mcp_servers_loaded: false,
         meter: review_meter,
         tainted,
     };

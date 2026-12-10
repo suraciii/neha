@@ -116,6 +116,10 @@ summary?: string,
  */
 reason?: ApprovalReason, 
 /**
+ * The reviewer's one-sentence reason, when Auto review asked.
+ */
+review_reason?: string, 
+/**
  * The cautions the Space recorded.
  */
 cautions: Array<Caution>, 

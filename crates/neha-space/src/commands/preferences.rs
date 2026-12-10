@@ -14,7 +14,7 @@ use crate::server::ApiError;
 use super::{CommandContext, Outcome, append, recorded_outcome, replay_owned};
 
 /// Reads the caller's sending preferences.
-pub(super) fn preference_list(
+pub(super) async fn preference_list(
     context: &CommandContext<'_>,
     account: &Account,
 ) -> Result<Outcome, ApiError> {
@@ -28,9 +28,24 @@ pub(super) fn preference_list(
             state.approval_mode(account.id),
         )
     };
+    let provider = {
+        let configured = context.config.approvals.review_model.as_deref();
+        match context.state.read() {
+            Ok(state) => crate::runs::auto_review::review_provider(&state, configured),
+            Err(_) => None,
+        }
+    };
+    let auto_review_available = match provider {
+        Some(provider) => context.secrets.provider_key(provider).await.is_ok(),
+        None => false,
+    };
     Ok(Outcome {
         committed: None,
-        result: json!({"in_flight_mode": mode, "approval_mode": approval_mode}),
+        result: json!({
+            "in_flight_mode": mode,
+            "approval_mode": approval_mode,
+            "auto_review_available": auto_review_available,
+        }),
         queued: Vec::new(),
         events: Vec::new(),
     })

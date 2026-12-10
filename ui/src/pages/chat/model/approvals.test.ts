@@ -151,6 +151,7 @@ describe("approvals", () => {
         decided: null,
         can_answer: true,
         subagent_title: "Research",
+        review_reason: "the request asked for this",
       },
     };
     expect(approvalAudience(event)).toMatchObject({
@@ -158,12 +159,16 @@ describe("approvals", () => {
       thread: "t1",
       waiting_on: "u2",
       subagent_title: "Research",
+      review_reason: "the request asked for this",
     });
     // A projection that names no Subagent shows no title rather than an
     // identifier, and one that names no Thread leaves placement to the Card.
     expect(
       approvalAudience({ ...event, data: { ...event.data, subagent_title: null, thread: null } }),
     ).not.toHaveProperty("subagent_title");
+    expect(
+      approvalAudience({ ...event, data: { ...event.data, review_reason: null } }),
+    ).not.toHaveProperty("review_reason");
   });
 
   it("keeps the Subagent title a Group read adds to a waiting Card", () => {

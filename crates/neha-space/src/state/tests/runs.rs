@@ -3086,3 +3086,48 @@ fn a_resumed_run_rebuilds_its_taint_from_its_finished_actions() {
         );
     }
 }
+
+#[test]
+fn a_resumed_run_rebuilds_its_canvas_taint() {
+    let (mut state, owner, bot, chat) = bot_state(1);
+    let run = Id::new();
+    let data = run_data(chat, bot, run);
+    state
+        .apply(&acted_event(
+            EventKind::RunQueued,
+            Author::Bot(bot),
+            owner,
+            data.clone(),
+            4,
+        ))
+        .unwrap();
+    state
+        .apply(&acted_event(
+            EventKind::RunStarted,
+            Author::Bot(bot),
+            owner,
+            data,
+            5,
+        ))
+        .unwrap();
+    // A Canvas read in a Chat is refused, but the refusal still means the Run
+    // reached for another member's text; a restart must keep that taint.
+    state
+        .apply(&acted_event(
+            EventKind::MemoryAnswered,
+            Author::Bot(bot),
+            owner,
+            serde_json::json!({
+                "run": run,
+                "step": 1,
+                "call": "canvas-1",
+                "answer": "This tool reads a Group's Canvas; this Run works in a Chat.",
+            }),
+            6,
+        ))
+        .unwrap();
+    assert!(crate::runs::auto_review::run_tainted(
+        &state,
+        state.runs.get(&run).unwrap()
+    ));
+}

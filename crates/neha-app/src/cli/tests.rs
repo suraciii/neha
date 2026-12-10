@@ -192,6 +192,7 @@ fn approval_card(tool: &str, reason: &str) -> ApprovalCard {
         tool: tool.to_owned(),
         summary: "printf approved > proof.txt".to_owned(),
         reason: reason.to_owned(),
+        review_reason: None,
         ambiguous: false,
         cautions: Vec::new(),
         lasting_scope: LastingScope::Missing,
@@ -3082,4 +3083,72 @@ fn supervisor_parses_standalone_bind_and_volume_settings() {
             "{bad:?} must fail"
         );
     }
+}
+
+#[test]
+fn a_review_card_names_auto_review_and_its_reason() {
+    let mut card = approval_card("mcp__docs__create_issue", "review");
+    card.review_reason = Some("the request asked outside\u{001b}[2J the project".to_owned());
+
+    let rendered = card.render();
+    assert!(
+        rendered.contains("reason: Auto review asks before this call runs"),
+        "{rendered}"
+    );
+    assert!(
+        rendered.contains("Auto review: the request asked outside\\u{001b}[2J the project"),
+        "{rendered}"
+    );
+    assert!(
+        !rendered.contains('\u{001b}'),
+        "the reason cannot drive the terminal"
+    );
+}
+
+#[test]
+fn approval_show_prints_the_review_reason() {
+    let approval = json!({
+        "approval": Id::new(),
+        "run": Id::new(),
+        "bot": Id::new(),
+        "action": Id::new(),
+        "chat": Id::new(),
+        "step": 1,
+        "index": 0,
+        "tool": "mcp__docs__create_issue",
+        "reason": "review",
+        "review_reason": "the request asked outside\u{001b}[2J the project",
+        "summary": "create issue",
+        "arguments": {"title": "the report"},
+    });
+    let mut out = Vec::new();
+    write_approval_details(&mut out, &approval).unwrap();
+    let out = String::from_utf8(out).unwrap();
+    assert!(
+        out.contains("  review the request asked outside\\u{001b}[2J the project"),
+        "{out}"
+    );
+    assert!(
+        !out.contains('\u{001b}'),
+        "the reason cannot drive the terminal"
+    );
+}
+
+#[test]
+fn approval_show_prints_a_group_review_reason_before_its_early_return() {
+    let approval = json!({
+        "approval": Id::new(),
+        "conversation": Id::new(),
+        "waiting_on": Id::new(),
+        "can_answer": true,
+        "review_reason": "the request asked outside the group",
+    });
+    let mut out = Vec::new();
+    write_approval_details(&mut out, &approval).unwrap();
+    let out = String::from_utf8(out).unwrap();
+    assert!(
+        out.contains("  review the request asked outside the group"),
+        "{out}"
+    );
+    assert!(out.contains("  conversation "), "{out}");
 }

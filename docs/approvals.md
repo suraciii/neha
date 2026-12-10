@@ -235,7 +235,11 @@ review_timeout = "10s"
 
 `review_model` is a Model identifier or a Provider's Model name. `review_timeout` is a whole number of seconds from 1 through 30, and it defaults to 10. An unknown key, an empty Model name, or an out-of-range timeout refuses the start. Restart the Space after a change.
 
+An Automation Run reviews with its Standing Work prompt as the User's request. Settings shows a quiet note when Auto review is selected but the Space has no active review model, and `neha preference show` says the same.
+
 You choose Auto review in Settings or with `neha preference approval-mode auto`. The review runs only where Standard would raise a card for a routine external write: an MCP write you have not allowed for good, and a Space management write in a Run you did not start. When the review allows it, the action runs and no card is written. When the review asks, the card appears with the reviewer's one-sentence reason. A timeout, a Provider error, or a malformed answer keeps the card.
+
+A read-only tool from a server the Run already reached is not reviewed again; the first call to a new server during a tainted Run is reviewed once.
 
 Auto review never allows a hard boundary: the first use of a Local Computer, app control on it, a folder grant, deleting a Bot, changing a Bot's instructions, changing a Group grant, or adding or removing a human in a Group. Those always wait for you.
 

@@ -321,6 +321,8 @@ A Hosted Computer is the Space's own sandbox. A Bot runs shell, file, screen, an
 
 An MCP tool that declares itself read-only, or whose name the Space reads as a read, runs without asking. A destructive hint or a write verb in the name still makes it a write.
 
+A read-only call to a server this Run already reached needs no second Auto review, even after the Run becomes tainted.
+
 Every other MCP tool asks until the User allows it for good. An Always allow covers that server's tool for every Bot the User owns that has the server enabled.
 
 On a Local Computer, a skill's script asks before its first run for the Acting User and that script, whatever Bot runs it.
@@ -353,11 +355,13 @@ Auto review considers an MCP write no lasting Allow covers and a Space managemen
 
 Auto review with no configured review Model MUST behave as Standard.
 
-A Run is tainted once it reads text it did not write: a server's tool answer, shell output, a file read, a skill's script, a screen or app snapshot, or another person's Message in a Group.
+A Run is tainted once it reads text it did not write: a server's tool answer, shell output, a file read, a skill's script, a screen or app snapshot, a Canvas read, or another person's Message in a Group.
 
 A tainted Run MUST review a durable write before it runs: a memory write, a Standing Work write, and an MCP call no lasting Allow covers.
 
 The review MUST read only the User's original Message, the Bot's name and role, and the call's scrubbed arguments. It MUST NOT read a tool result, a file, or another Message.
+
+An Automation review reads the Standing Work's User-authored prompt as the original request. A deleted Standing Work whose creator cannot be verified MUST fail closed.
 
 A review that asks about a durable write MUST raise a Review card. Allow runs that one write, and Deny records the refusal as its result.
 

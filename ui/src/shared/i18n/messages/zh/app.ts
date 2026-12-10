@@ -1263,6 +1263,7 @@ const app: Record<AppKey, string> = {
   "settings.appearance.system.hint": "随设备的浅色或深色外观切换。",
   "settings.approvals.auto": "自动审批",
   "settings.approvals.auto.hint": "由 Space 配置的审批模型判断常规外部写入；未配置时等同标准模式。",
+  "settings.approvals.unavailable": "当前 Space 尚未配置可用的审批模型，暂时按标准模式运行。",
   "settings.approvals.choices": "审批",
   "settings.approvals.error": "审批模式未保存。",
   "settings.approvals.neverAsk": "最少打扰",

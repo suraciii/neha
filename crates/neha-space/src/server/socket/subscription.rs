@@ -846,6 +846,7 @@ fn approval_audience_data(
             "arguments": field("arguments"),
             "summary": field("summary"),
             "reason": field("reason"),
+            "review_reason": field("review_reason"),
             "cautions": field("cautions"),
             "lasting_scope": field("lasting_scope"),
             "cwd": field("cwd"),

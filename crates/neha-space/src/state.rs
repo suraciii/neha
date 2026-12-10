@@ -1545,6 +1545,10 @@ pub struct ApprovalAudienceView {
     #[ts(as = "Option<ApprovalReason>")]
     #[ts(optional)]
     pub reason: ApprovalReason,
+    /// The reviewer's one-sentence reason, when Auto review asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub review_reason: Option<String>,
     /// The cautions the Space recorded.
     pub cautions: Vec<Caution>,
     /// What an "Always allow" would allow.

@@ -322,6 +322,9 @@ export default function SettingsPage(props: SettingsPageProps) {
           get approvalMode() {
             return props.state.approvalMode;
           },
+          get autoReviewAvailable() {
+            return props.state.autoReviewAvailable;
+          },
           get busy() {
             return props.state.managing;
           },

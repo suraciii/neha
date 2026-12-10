@@ -1916,3 +1916,99 @@ async fn reasoning_previews_with_a_nul_are_not_returned() {
     pool.close().await;
     store.close().await.unwrap();
 }
+
+#[tokio::test]
+async fn a_standing_prompt_author_is_found_beyond_the_first_event_page() {
+    let (_dir, _home, store) = open().await;
+    let creator = Id::new();
+    let owner = Id::new();
+    let first = Id::new();
+    let second = Id::new();
+    let mut drafts = Vec::new();
+    // More events than one physical page, so a first-page read cannot prove
+    // the latest prompt edit.
+    for _ in 0..1100 {
+        drafts.push(EventDraft::new(
+            EventKind::UserUpdated,
+            Author::User(creator),
+            serde_json::json!({"user": creator, "role": "admin"}),
+        ));
+    }
+    drafts.push(
+        EventDraft::new(
+            EventKind::StandingWorkUpdated,
+            Author::Bot(Id::new()),
+            serde_json::json!({"work": first, "prompt": "owner edit"}),
+        )
+        .acting(owner),
+    );
+    drafts.push(
+        EventDraft::new(
+            EventKind::StandingWorkUpdated,
+            Author::Bot(Id::new()),
+            serde_json::json!({"work": first, "prompt": "creator reset"}),
+        )
+        .acting(creator),
+    );
+    drafts.push(
+        EventDraft::new(
+            EventKind::StandingWorkUpdated,
+            Author::Bot(Id::new()),
+            serde_json::json!({"work": second, "prompt": "owner edit"}),
+        )
+        .acting(owner),
+    );
+    // A rename after the prompt edit names no prompt; it must not hide the
+    // prompt event or become the prompt author.
+    drafts.push(
+        EventDraft::new(
+            EventKind::StandingWorkUpdated,
+            Author::Bot(Id::new()),
+            serde_json::json!({"work": second, "name": "renamed"}),
+        )
+        .acting(owner),
+    );
+    let third = Id::new();
+    let bot = Id::new();
+    drafts.push(
+        EventDraft::new(
+            EventKind::StandingWorkAdded,
+            Author::Bot(bot),
+            serde_json::json!({
+                "work": third,
+                "bot": bot,
+                "conversation": Id::new(),
+                "creator": creator,
+                "name": "created",
+                "trigger": {"kind": "schedule", "every_seconds": 300},
+                "prompt": "creation prompt",
+                "time_zone": "UTC",
+            }),
+        )
+        .acting(creator),
+    );
+    drafts.push(
+        EventDraft::new(
+            EventKind::StandingWorkUpdated,
+            Author::Bot(bot),
+            serde_json::json!({"work": third, "name": "renamed again"}),
+        )
+        .acting(owner),
+    );
+    store.append(request(drafts)).await.unwrap();
+
+    assert_eq!(
+        store.reader().standing_prompt_source(first).await.unwrap(),
+        Some(("creator reset".to_owned(), creator)),
+        "the creator's later reset restores authority"
+    );
+    assert_eq!(
+        store.reader().standing_prompt_source(second).await.unwrap(),
+        Some(("owner edit".to_owned(), owner))
+    );
+    assert_eq!(
+        store.reader().standing_prompt_source(third).await.unwrap(),
+        Some(("creation prompt".to_owned(), creator)),
+        "a later rename does not replace the creation prompt"
+    );
+}

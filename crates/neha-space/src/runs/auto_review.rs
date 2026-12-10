@@ -145,6 +145,10 @@ pub(crate) async fn effective_gate(deps: Option<&RunDeps>, acting: Id) -> Approv
 /// and otherwise to the lowest identifier, so the choice never depends on map
 /// order. A Personal Model is never a review Model: its key belongs to one
 /// User and a review runs for another.
+pub(crate) fn review_provider(state: &crate::state::State, configured: Option<&str>) -> Option<Id> {
+    resolve_review_model(state, configured?).map(|(_, provider, _)| provider.id)
+}
+
 fn resolve_review_model(
     state: &State,
     configured: &str,
@@ -215,8 +219,37 @@ pub(crate) fn run_tainted(state: &crate::state::State, run: &RunView) -> bool {
             .memory_answers
             .iter()
             .any(|((answer_run, _, _), answer)| {
-                *answer_run == run.id && answer.to_ascii_lowercase().contains("\"scope\":\"group\"")
+                *answer_run == run.id
+                    && (answer.to_ascii_lowercase().contains("\"scope\":\"group\"")
+                        || canvas_read_answer(answer))
             })
+}
+
+/// Returns whether one recorded memory answer is a Canvas read.
+fn canvas_read_answer(answer: &str) -> bool {
+    // A Canvas read has two plain-text refusals; both still mean the Run asked
+    // for text another member wrote, so a restart keeps the taint.
+    matches!(
+        answer,
+        "This tool reads a Group's Canvas; this Run works in a Chat."
+            | "You no longer read this Group, so its Canvas is not available."
+    ) || serde_json::from_str::<Value>(answer).is_ok_and(|value| {
+        value.get("revision").is_some()
+            && value.get("content").is_some()
+            && value.get("updated_by").is_some()
+    })
+}
+
+/// Returns the MCP servers this Run already reached through a finished call.
+///
+/// A read-only call to one of them asks nothing again: the same Server was
+/// already trusted in this Run, and a long list/get chain stays one decision.
+pub(crate) fn trusted_mcp_servers(run: &RunView) -> std::collections::HashSet<Id> {
+    run.actions
+        .iter()
+        .filter(|action| action.finished)
+        .filter_map(|action| action.server)
+        .collect()
 }
 
 /// Returns whether a Run begins with untrusted text already read.
@@ -366,18 +399,42 @@ pub(crate) async fn review_call(
 /// is a point read from the record, because the Hot projection keeps no
 /// Message text.
 async fn review_context(log: &RunLog<'_>) -> Option<(String, String, String)> {
-    let (chat, message, acting, bot_name, bot_role) = {
+    let (chat, message, acting, bot_name, bot_role, automation) = {
         let state = log.state.read().ok()?;
         let run = state.runs.get(&log.run)?;
         let bot = state.bots.get(&run.bot)?;
+        let automation = (run.origin == neha::record::RunOrigin::StandingWork).then(|| {
+            run.standing_work
+                .and_then(|work| state.standing_work.get(&work))
+                .filter(|work| work.creator == run.acting)
+                .map(|work| (work.work, work.creator))
+        });
         (
             run.chat,
             run.message,
             run.acting,
             bot.name.clone(),
             bot.instructions.clone().unwrap_or_default(),
+            automation,
         )
     };
+    // An Automation Run has a synthetic Message id; its User-authored prompt
+    // lives on the Standing Work. A deleted work has no verifiable creator, so
+    // it fails closed rather than trusting a replay-only instruction.
+    if let Some(work_creator) = automation {
+        let (work, creator) = work_creator?;
+        let (prompt, author) = log
+            .store
+            .reader()
+            .standing_prompt_source(work)
+            .await
+            .ok()
+            .flatten()?;
+        if author != creator {
+            return None;
+        }
+        return Some((prompt, bot_name, bot_role));
+    }
     let read = log
         .store
         .reader()
@@ -393,6 +450,8 @@ async fn review_context(log: &RunLog<'_>) -> Option<(String, String, String)> {
     Some((source.text.clone(), bot_name, bot_role))
 }
 
+/// Replaces the value of every sensitive argument key with one marker.
+/// Replaces the value of every sensitive argument key with one marker.
 /// Replaces the value of every sensitive argument key with one marker.
 ///
 /// The key list matches the diagnostic rules, so a credential never reaches a
@@ -578,8 +637,8 @@ mod tests {
     use serde_json::json;
 
     use super::{
-        MAX_ACTION_CHARS, MAX_REASON_CHARS, ReviewDecision, action_taints, clip_action,
-        mask_sensitive, parse_verdict,
+        MAX_ACTION_CHARS, MAX_REASON_CHARS, ReviewDecision, action_taints, canvas_read_answer,
+        clip_action, mask_sensitive, parse_verdict,
     };
 
     #[test]
@@ -654,6 +713,15 @@ mod tests {
         assert!(reason.chars().count() <= MAX_REASON_CHARS, "{reason}");
         assert!(!reason.contains('\n'), "{reason}");
         assert!(!reason.contains('\t'), "{reason}");
+    }
+
+    #[test]
+    fn a_canvas_answer_is_recorded_as_untrusted_text() {
+        assert!(canvas_read_answer(
+            r#"{"revision":1,"content":"hello","updated_at":null,"updated_by":null}"#
+        ));
+        assert!(!canvas_read_answer(r#"{"scope":"group","messages":[]}"#));
+        assert!(!canvas_read_answer("not json"));
     }
 
     #[test]

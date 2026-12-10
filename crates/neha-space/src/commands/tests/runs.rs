@@ -3680,6 +3680,8 @@ async fn a_finished_actions_picture_is_stored_and_named_by_its_digest() {
             budget: None,
             meter: None,
         },
+        trusted_mcp_servers: std::collections::HashSet::new(),
+        trusted_mcp_servers_loaded: false,
         tainted: false,
     };
     let action = Id::new();
