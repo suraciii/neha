@@ -465,7 +465,7 @@ async fn handle_computer_socket(
         frames.clone(),
         access,
         origin,
-        read_isolation,
+        read_isolation.map(|report| *report),
         screen,
     );
     drop(revoking);

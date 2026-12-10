@@ -146,6 +146,8 @@ A read-write root grants the capability read, write, and delete rights, denies a
 
 Other request roots, including a one-off working directory, receive a command-specific SID. Command cleanup removes its ACL additions and restores the original mandatory label, and a revoked read-only grant loses its read ACE on the next authoritative snapshot.
 
+A one-off read root reaches its action through the same read ACE as a standing read-only grant: it carries no write or delete right, and the token's capability SID keeps the read inside the restricting check. The Windows fence is therefore read-restricted for the profile without a second mount namespace.
+
 The file tools enforce hidden, denied, and protected paths with daemon path checks. The restricted token is the shell's read boundary, and the Low read label on the Computer's own configuration roots is a second layer for them; the daemon never writes an access-control entry into a user-sensitive directory.
 
 Those directories grant the capability write and delete rights, deny ambient child deletion, and carry a Low no-write-up label. The token's default DACL carries the capability so its anonymous pipes pass the restricted access check.

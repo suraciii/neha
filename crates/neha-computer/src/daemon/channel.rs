@@ -293,7 +293,7 @@ pub(super) async fn connect_and_serve(
     let read_isolation = if worker {
         None
     } else {
-        read_isolation_report(&config.workspace, hidden, denied, isolation)
+        read_isolation_report(&config.workspace, hidden, denied, isolation).map(Box::new)
     };
     let hello_frame = DeviceFrame::Hello {
         version: CHANNEL_VERSION,

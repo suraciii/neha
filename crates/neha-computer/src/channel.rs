@@ -441,9 +441,10 @@ pub enum DeviceFrame {
         supports_app_control: bool,
         /// What this granted machine lets a Bot read and refuses, when it
         /// declares a read allowlist. An older daemon reads the whole machine
-        /// and reports none.
+        /// and reports none. Boxed so the greeting does not enlarge every
+        /// channel event that carries it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        read_isolation: Option<ReadIsolationReport>,
+        read_isolation: Option<Box<ReadIsolationReport>>,
         /// Desktop permissions observed at connection time.
         #[serde(default)]
         permissions: Vec<PlatformPermission>,

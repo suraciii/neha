@@ -1924,8 +1924,8 @@ fn a_granted_sandbox_mounts_a_minimal_rootfs() {
         &folder,
         &[],
         &[],
-        &[protected.clone()],
-        &[toolchain.clone()],
+        std::slice::from_ref(&protected),
+        std::slice::from_ref(&toolchain),
         &[(std::ffi::OsString::from("/proc/self/fd/9"), grant.clone())],
         &[],
     );

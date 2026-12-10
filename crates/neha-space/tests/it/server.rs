@@ -2790,7 +2790,7 @@ async fn send_hello_with_report(
         supports_local_viewing: false,
         supports_local_control: false,
         supports_app_control: false,
-        read_isolation,
+        read_isolation: read_isolation.map(Box::new),
         permissions: vec![],
         origin,
     };

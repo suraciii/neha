@@ -555,11 +555,7 @@ impl LocalRuntime {
                     #[cfg(not(unix))]
                     let source = self.root.as_os_str().to_owned();
                     #[cfg(unix)]
-                    let (write_roots, read_roots, grant_fds): (
-                        Vec<(OsString, PathBuf)>,
-                        Vec<(OsString, PathBuf)>,
-                        Vec<libc::c_int>,
-                    ) = {
+                    let (write_roots, read_roots, grant_fds): MountedRoots = {
                         use std::os::fd::AsRawFd as _;
 
                         // A write root the scan refuses is not mounted writable
@@ -599,11 +595,8 @@ impl LocalRuntime {
                         (write_roots, read_roots, grant_fds)
                     };
                     #[cfg(not(unix))]
-                    let (write_roots, read_roots, grant_fds): (
-                        Vec<(OsString, PathBuf)>,
-                        Vec<(OsString, PathBuf)>,
-                        Vec<i32>,
-                    ) = (Vec::new(), Vec::new(), Vec::new());
+                    let (write_roots, read_roots, grant_fds): MountedRoots =
+                        (Vec::new(), Vec::new(), Vec::new());
                     #[cfg(windows)]
                     let _ = (&grant_fds, &read_roots);
                     let mut arguments = sandbox_args(&GrantedSandbox {
@@ -1425,6 +1418,18 @@ fn hosted_sandbox_args(
 /// bwrap starts and the wrapper shell closes it before the user command runs.
 #[cfg(all(unix, not(target_os = "macos")))]
 pub(crate) const MOUNT_FD: libc::c_int = 9;
+
+/// The roots one granted shell mounts, each with the descriptor that keeps its
+/// source open after a rename: write roots, read-only roots, and every
+/// descriptor the child must inherit.
+#[cfg(unix)]
+type MountedRoots = (
+    Vec<(OsString, PathBuf)>,
+    Vec<(OsString, PathBuf)>,
+    Vec<libc::c_int>,
+);
+#[cfg(not(unix))]
+type MountedRoots = (Vec<(OsString, PathBuf)>, Vec<(OsString, PathBuf)>, Vec<i32>);
 
 /// Names the opened Bot folder as a path the sandbox can bind.
 #[cfg(all(unix, not(target_os = "macos")))]

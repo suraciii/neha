@@ -206,8 +206,10 @@ pub(crate) async fn approval_decide(
         path_style,
         &screen_rules,
         lasting_rule,
-        lasting_grant.as_deref(),
-        lasting_read_grant.as_deref(),
+        LastingFolders {
+            write: lasting_grant.as_deref(),
+            read: lasting_read_grant.as_deref(),
+        },
         &mut result,
     )?);
     let run = {
@@ -613,6 +615,13 @@ fn check_lasting_grant(
     Ok(())
 }
 
+/// The folders a lasting answer writes: a write grant and a read-only grant,
+/// either of which may be absent.
+struct LastingFolders<'a> {
+    write: Option<&'a str>,
+    read: Option<&'a str>,
+}
+
 /// The events a lasting answer adds to its decision: the rules it writes,
 /// the ask rule it retires, and the grant it records. The result learns the
 /// rule identifiers, the retired rule, and the grant.
@@ -622,8 +631,7 @@ fn lasting_consequences(
     path_style: neha::folder::PathStyle,
     screen_rules: &Option<Vec<(Id, Option<&'static str>)>>,
     lasting_rule: Option<Id>,
-    lasting_grant: Option<&str>,
-    lasting_read_grant: Option<&str>,
+    folders: LastingFolders<'_>,
     result: &mut Value,
 ) -> Result<Vec<EventDraft>, ApiError> {
     let mut drafts = Vec::new();
@@ -727,7 +735,7 @@ fn lasting_consequences(
             );
         }
     }
-    if let Some(folder) = lasting_grant {
+    if let Some(folder) = folders.write {
         let grants = {
             let state = context
                 .state
@@ -746,7 +754,7 @@ fn lasting_consequences(
             json!({"bot": view.bot, "grants": grants}),
         ));
     }
-    if let Some(folder) = lasting_read_grant {
+    if let Some(folder) = folders.read {
         // A read-only grant is the write list's counterpart: it never joins
         // the write list, so the Bot can read the folder and not change it.
         let grants = {

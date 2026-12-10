@@ -50,8 +50,9 @@ pub(super) enum ApprovalPlan {
     Allow(Dispatched),
     /// The action cannot run, and its failed result says why.
     Refuse(String),
-    /// The action waits for the User; the recorder writes the card.
-    Wait(ApprovalCard),
+    /// The action waits for the User; the recorder writes the card. Boxed so
+    /// the plan does not carry the card's fields through every action.
+    Wait(Box<ApprovalCard>),
 }
 
 /// Decides one ordinary Computer, script, or screen action from the projection.
@@ -322,7 +323,7 @@ pub(super) fn plan_approval(
     };
 
     let lasting_scope_display = lasting_scope.as_ref().map(display_scope);
-    Ok(ApprovalPlan::Wait(ApprovalCard {
+    Ok(ApprovalPlan::Wait(Box::new(ApprovalCard {
         bot: bot.id,
         computer,
         path_style: style,
@@ -338,5 +339,5 @@ pub(super) fn plan_approval(
             script: identity,
             mcp: None,
         },
-    }))
+    })))
 }
