@@ -308,6 +308,11 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
     discoveryRequest += 1;
   });
 
+  // A parent that moves the form to a new starting choice owns that one
+  // transition. The draft-clearing effect below must not undo the vendor it
+  // just selected.
+  let applyingInitial = false;
+
   // A refreshed directory can remove the chosen vendor or the last catalog
   // entry. Neither a key nor an override may cross that change into a custom
   // endpoint. A custom form the User already chose keeps its own draft.
@@ -322,7 +327,7 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
       const modeChanged = state.mode !== previous.mode;
       const vendorRemoved =
         state.mode === "catalog" && previous.mode === "catalog" && previous.listed && !state.listed;
-      if (!modeChanged && !vendorRemoved) return;
+      if (applyingInitial || (!modeChanged && !vendorRemoved)) return;
       setApiKey("");
       setVendor("");
       setError(null);
@@ -345,6 +350,16 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
     }),
     (state, previous) => {
       if (previous === undefined || state.busy) return;
+      if (
+        state.initialVendor === previous.initialVendor &&
+        state.initialMode === previous.initialMode
+      ) {
+        return;
+      }
+      applyingInitial = true;
+      queueMicrotask(() => {
+        applyingInitial = false;
+      });
       if (state.initialMode !== previous.initialMode) {
         if (state.initialMode === "custom" && state.mode !== "custom") {
           setChosenMode("custom");
@@ -359,17 +374,30 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
           clearCatalog();
         }
       }
-      if (state.initialVendor !== previous.initialVendor && state.initialVendor !== "") {
-        const entry = state.listed.find((known) => known.id === state.initialVendor);
-        if (entry !== undefined) {
-          setChosenMode("catalog");
-          setVendor(entry.id);
+      if (state.initialVendor !== previous.initialVendor) {
+        if (state.initialVendor === "") {
+          // The parent cleared its request: return to a fresh Provider choice
+          // with no vendor, key, or custom address carried over.
+          setChosenMode(state.initialMode ?? "catalog");
+          setVendor("");
           setVendorQuery("");
           setApiKey("");
           setPreviewOpen(false);
           clearCatalogOverrides();
           setError(null);
           setFailed(false);
+        } else {
+          const entry = state.listed.find((known) => known.id === state.initialVendor);
+          if (entry !== undefined) {
+            setChosenMode("catalog");
+            setVendor(entry.id);
+            setVendorQuery("");
+            setApiKey("");
+            setPreviewOpen(false);
+            clearCatalogOverrides();
+            setError(null);
+            setFailed(false);
+          }
         }
       }
     },

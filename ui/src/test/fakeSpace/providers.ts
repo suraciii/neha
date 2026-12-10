@@ -466,7 +466,12 @@ export function providerCommand<T>(
       // workspace read sees the same state an asynchronous Space would.
       ensureInitialBot();
       emit("neha.provider.added", { provider: provider.id });
-      return { provider: provider.id, protocol: provider.protocol, models: added } as T;
+      return {
+        provider: provider.id,
+        protocol: provider.protocol,
+        models: added,
+        default_model: defaultName,
+      } as T;
     }
     case "provider_connect": {
       const asked = args as Record<string, unknown> & { vendor: string; api_key: string };
@@ -497,7 +502,7 @@ export function providerCommand<T>(
       ];
       emit("neha.provider.added", { provider: provider.id });
       ensureInitialBot();
-      return { provider, models } as T;
+      return { provider, models, default_model: defaultName } as T;
     }
     case "provider_update": {
       const asked = args as { provider: string; api_key: string };

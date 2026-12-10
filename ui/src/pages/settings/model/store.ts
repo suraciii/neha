@@ -71,6 +71,9 @@ export interface SettingsState {
   // The level a Bot that follows the Space default runs at, as the Space
   // resolved it. Absent until the policy read answers.
   defaultThinking: ThinkingLevel | null;
+  // The default Model the last Provider connect recorded, when it recorded
+  // one. Null means the connect kept the existing default.
+  lastProviderDefault: string | null;
   // Usage & quota reads owned by the Settings dialog.
   usagePeriod: UsagePeriod;
   myUsage: UsageSummaryResult | null;
@@ -126,6 +129,7 @@ export function emptySettingsState(): SettingsState {
     standingWorkPaused: false,
     allowPersonalProviders: true,
     defaultThinking: null,
+    lastProviderDefault: null,
     usagePeriod: "month",
     myUsage: null,
     myUsageStatus: "idle",

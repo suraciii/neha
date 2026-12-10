@@ -480,9 +480,12 @@ export function createSettings(deps: SettingsDeps) {
       if (input.protocol) args.protocol = input.protocol;
       if (input.thinking) args.thinking = input.thinking;
       if (input.personal) args.personal = true;
-      await commands.command<unknown>("provider_connect", args);
+      const added = await commands.command<{ default_model?: string | null }>(
+        "provider_connect",
+        args,
+      );
       await refreshProviders();
-      patch({ managing: false });
+      patch({ managing: false, lastProviderDefault: added?.default_model ?? null });
       return true;
     } catch (reason) {
       patch({ manageError: providerWriteError(reason), managing: false });
@@ -493,9 +496,12 @@ export function createSettings(deps: SettingsDeps) {
   async function connectProvider(input: CustomProviderInput): Promise<boolean> {
     patch({ managing: true, manageError: null });
     try {
-      await commands.command<unknown>("provider_add", customProviderArguments(input));
+      const added = await commands.command<{ default_model?: string | null }>(
+        "provider_add",
+        customProviderArguments(input),
+      );
       await refreshProviders();
-      patch({ managing: false });
+      patch({ managing: false, lastProviderDefault: added?.default_model ?? null });
       return true;
     } catch (reason) {
       patch({ manageError: providerWriteError(reason), managing: false });
@@ -1260,7 +1266,7 @@ export function createSettings(deps: SettingsDeps) {
   );
 
   createEffect(
-    () => deps.open() && deps.section() === "models",
+    () => deps.open() && (deps.section() === "models" || deps.section() === "personal-models"),
     (shown) => {
       if (shown) void refreshQuotaStatus();
     },

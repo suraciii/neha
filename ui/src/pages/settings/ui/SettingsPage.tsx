@@ -208,6 +208,9 @@ export default function SettingsPage(props: SettingsPageProps) {
           get vendors() {
             return props.state.vendors;
           },
+          get lastProviderDefault() {
+            return props.state.lastProviderDefault;
+          },
           get catalog() {
             return props.state.catalog;
           },

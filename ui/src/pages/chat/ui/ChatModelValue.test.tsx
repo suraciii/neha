@@ -235,6 +235,46 @@ describe("the Chat's Model value", () => {
     expect(view.container.textContent).not.toContain("GPT-4o");
   });
 
+  it("tells a read-only reader why the value cannot run", () => {
+    const pausedProviders = providers.map((provider) => ({ ...provider, enabled: false }));
+    const paused = render(() => (
+      <ChatModelValue
+        account={account("u2")}
+        bot={bot("u1")}
+        models={models}
+        providers={pausedProviders}
+        vendors={vendors}
+        busy={false}
+        onModel={async () => false}
+      />
+    ));
+    const pausedValue = paused.container.querySelector(".chat-model__value--readonly");
+    expect(pausedValue?.textContent).toContain("GPT-5 · Medium · Paused");
+    expect(pausedValue?.getAttribute("title")).toBe(
+      "This Model's Provider is paused. Choose another Model to keep working.",
+    );
+    cleanup();
+
+    const disabled = render(() => (
+      <ChatModelValue
+        account={account("u2")}
+        bot={bot("u1")}
+        models={models.map((entry) =>
+          entry.id === "m1" ? { ...entry, overrides: { enabled: false } } : entry,
+        )}
+        providers={providers}
+        vendors={vendors}
+        busy={false}
+        onModel={async () => false}
+      />
+    ));
+    const disabledValue = disabled.container.querySelector(".chat-model__value--readonly");
+    expect(disabledValue?.textContent).toContain("GPT-5 · Medium · disabled");
+    expect(disabledValue?.getAttribute("title")).toBe(
+      "This Model is disabled. Choose another Model to keep working.",
+    );
+  });
+
   it("names the level a following Bot runs at", () => {
     const following = { ...bot("u1"), model: null, thinking: null } as Bot;
     const view = render(() => (

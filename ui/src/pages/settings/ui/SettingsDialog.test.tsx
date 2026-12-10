@@ -2,7 +2,7 @@
 // pin the state lifetime and message precedence that a module split can change
 // without changing any one section's markup.
 import { cleanup, fireEvent, render, waitFor, within } from "@solidjs/testing-library";
-import { type ComponentProps, createSignal, flush } from "solid-js";
+import { type ComponentProps, createSignal, createStore, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   type Account,
@@ -954,6 +954,44 @@ describe("SettingsDialog section boundaries", () => {
     // the old separate navigation entry is gone.
     expect(withPersonal.container.querySelector('[data-section="personal-models"]')).toBeNull();
     expect(withPersonal.getByRole("button", { name: "My models" })).toBeTruthy();
+  });
+
+  it("opens a legacy Personal anchor when its Providers arrive later", () => {
+    const base = defaults();
+    const [state, setState] = createStore<SettingsDialogState>({
+      ...base.state,
+      users: [],
+      providers: [],
+      allowPersonalProviders: true,
+    });
+    const view = render(() => (
+      <SettingsDialog
+        {...base}
+        state={state}
+        actions={base.actions}
+        section="personal-models"
+        onSection={() => undefined}
+      />
+    ));
+    expect(view.queryByRole("button", { name: "My models" })).toBeNull();
+
+    setState((draft) => {
+      draft.users = users;
+      draft.providers = [
+        {
+          id: "pp1",
+          protocol: "chat_completions",
+          base_url: "https://api.openai.com/v1",
+          vendor: "openai",
+          owner: "u1",
+          scope: "personal",
+        },
+      ];
+    });
+    flush();
+    expect(view.getByRole("button", { name: "My models" }).getAttribute("aria-pressed")).toBe(
+      "true",
+    );
   });
 
   it("switches between Space and Personal Models in one workbench", async () => {

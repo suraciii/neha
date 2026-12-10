@@ -11,6 +11,10 @@ export default function ModelWorkbench(props: {
   model: ModelSectionProps;
   allowPersonalProviders: boolean;
   memberCount: number;
+  // Read separately from the workbench's static model props so a connect's
+  // answer and a refusal reach the form on the same tick.
+  lastProviderDefault?: string | null;
+  failure?: string | null;
   // A legacy "Personal Models" anchor landed on this workbench with that scope
   // already selected; a current route passes nothing.
   initialScope?: "space" | "personal";
@@ -27,15 +31,21 @@ export default function ModelWorkbench(props: {
         : "space",
   );
   const shownScope = () => (personalAvailable() ? scope() : "space");
+  // A legacy Personal anchor can arrive before the Providers and Members it
+  // needs. Apply it once they arrive, unless the reader has already chosen.
+  let initialApplied = false;
   createEffect(
-    () => props.initialScope,
-    (initialScope) => {
-      if (initialScope === "personal" && personalAvailable()) setScope("personal");
+    () => ({ scope: props.initialScope, available: personalAvailable() }),
+    (state) => {
+      if (initialApplied || state.scope !== "personal" || !state.available) return;
+      initialApplied = true;
+      setScope("personal");
     },
   );
   // Leaving the Space list drops an armed removal, exactly as changing the
   // old navigation section did. The Personal list is remounted instead.
   const chooseScope = (next: "space" | "personal") => {
+    initialApplied = true;
     if (next !== "space") props.model.state.setArmedRemove(null);
     setScope(next);
   };
@@ -70,9 +80,10 @@ export default function ModelWorkbench(props: {
           providersStatus={props.model.providersStatus}
           deploymentCredit={props.model.deploymentCredit}
           defaultThinking={props.model.defaultThinking}
+          lastProviderDefault={props.lastProviderDefault}
+          failure={props.failure}
           admin={props.model.admin}
           busy={props.model.busy}
-          failure={props.model.failure}
           onCatalog={props.model.onCatalog}
           onRefreshCatalog={props.model.onRefreshCatalog}
           onRefreshProviders={props.model.onRefreshProviders}
@@ -101,7 +112,7 @@ export default function ModelWorkbench(props: {
           providersStatus={props.model.providersStatus}
           allowPersonalProviders={props.allowPersonalProviders}
           busy={props.model.busy}
-          failure={props.model.failure}
+          failure={props.failure}
           onRefreshProviders={props.model.onRefreshProviders}
           onConnect={props.model.onConnect}
           onProvider={props.model.onProvider}

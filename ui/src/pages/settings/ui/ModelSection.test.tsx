@@ -733,6 +733,29 @@ describe("quick add", () => {
     expect(within(grid).getByText("Custom endpoint")).toBeTruthy();
   });
 
+  it("never claims a default when the connect kept the existing one", async () => {
+    const openai = vendors.find((entry) => entry.id === "openai");
+    if (!openai) throw new Error("no OpenAI vendor");
+    const onConnect = vi.fn(async () => true);
+    const props = defaults({
+      vendors,
+      providers,
+      onConnect,
+      lastProviderDefault: null,
+    });
+    const view = renderSection(props);
+    flush(() => fireEvent.click(view.getByRole("button", { name: /OpenAI/ })));
+    const key = view.container.querySelector<HTMLInputElement>('[name="api_key"]');
+    if (!key) throw new Error("no API key field");
+    flush(() => fireEvent.input(key, { target: { value: "sk-test" } }));
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Connect Provider" })));
+    await waitFor(() =>
+      expect(view.container.querySelector(".settings-models__note")?.textContent).toBe(
+        "Provider added.",
+      ),
+    );
+  });
+
   it("names the vendor and Model a connect made the default", async () => {
     const acme: CatalogVendor = {
       id: "acme",
@@ -747,6 +770,7 @@ describe("quick add", () => {
     };
     const [currentProviders, setCurrentProviders] = createSignal(providers);
     const [currentModels, setCurrentModels] = createSignal(models);
+    const [currentDefault, setCurrentDefault] = createSignal<string | null>(null);
     const onConnect = vi.fn(async () => {
       setCurrentProviders((known) => [
         ...known,
@@ -761,11 +785,17 @@ describe("quick add", () => {
         ...known.map((entry) => ({ ...entry, is_default: false })),
         model("m5", "Acme Chat", "p3", { isDefault: true }),
       ]);
+      setCurrentDefault("Acme Chat");
       return true;
     });
     const props = defaults({ vendors: [...vendors, acme], onConnect });
     const view = render(() => (
-      <ModelSection {...props} providers={currentProviders()} models={currentModels()} />
+      <ModelSection
+        {...props}
+        providers={currentProviders()}
+        models={currentModels()}
+        lastProviderDefault={currentDefault()}
+      />
     ));
     flush(() => fireEvent.click(view.getByRole("button", { name: /Acme/ })));
     const key = view.container.querySelector<HTMLInputElement>('[name="api_key"]');

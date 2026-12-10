@@ -161,6 +161,25 @@ describe("ProviderConnectForm", () => {
     expect(view.getByRole("button", { name: "Change Provider" })).toBeTruthy();
   });
 
+  it("clears its starting choice when the surface asks for none", () => {
+    const view = form({ initialVendor: "acme" });
+    expect(view.container.textContent).toContain("Acme");
+    flush(() => view.setInitialVendor(""));
+    expect(view.queryByRole("button", { name: "Change Provider" })).toBeNull();
+    expect(view.container.textContent).toContain("Pick a Provider from the catalog");
+  });
+
+  it("keeps a new vendor when the starting mode changes with it", () => {
+    const view = form({ initialMode: "custom" });
+    flush(() => {
+      view.setInitialMode("catalog");
+      view.setInitialVendor("beta");
+    });
+    expect(view.container.textContent).toContain("Beta");
+    expect(view.getByRole("button", { name: "Change Provider" })).toBeTruthy();
+    expect(view.container.querySelector('input[name="api_key"]')).not.toBeNull();
+  });
+
   it("shows the Space's own refusal instead of a generic sentence", async () => {
     const view = form({
       initialMode: "custom",

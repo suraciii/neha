@@ -91,6 +91,20 @@ export default function ChatModelValue(props: {
   const gone = () =>
     current().model !== "" && !props.models.some((known) => known.id === current().model);
 
+  // A read-only reader still needs the reason the value cannot run. The Space
+  // may withhold its Model list from them, in which case there is nothing to
+  // name; when the list is there, state the pause.
+  const currentAvailability = (): "paused" | "disabled" | null => {
+    const model =
+      current().model === ""
+        ? props.models.find((known) => known.is_default)
+        : props.models.find((known) => known.id === current().model);
+    if (model === undefined) return null;
+    const provider = props.providers.find((known) => known.id === model.provider);
+    if (provider !== undefined && provider.enabled === false) return "paused";
+    return model.overrides?.enabled === false ? "disabled" : null;
+  };
+
   // A Bot that follows the default Model runs at the Space's resolved level. A
   // Bot fixed to a thinking Model and stating no level runs at the nearest
   // level that Model accepts to the Space's preference; a fixed Model that
@@ -177,9 +191,23 @@ export default function ChatModelValue(props: {
         fallback={
           <span
             class="chat-model__value chat-model__value--readonly"
-            title={t("bot.model.ownerOnly")}
+            title={
+              currentAvailability() === "paused"
+                ? t("bot.model.paused.hint")
+                : currentAvailability() === "disabled"
+                  ? t("bot.model.disabled.hint")
+                  : t("bot.model.ownerOnly")
+            }
           >
             {value()}
+            <Show when={currentAvailability()}>
+              {(mark) => (
+                <span class="chat-model__mark">
+                  {" · "}
+                  {mark() === "paused" ? t("settings.providers.paused") : t("model.disabled")}
+                </span>
+              )}
+            </Show>
           </span>
         }
       >

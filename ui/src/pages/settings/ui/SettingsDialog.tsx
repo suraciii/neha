@@ -133,6 +133,8 @@ export interface SettingsDialogState {
   allowPersonalProviders?: boolean;
   /** From SettingsState.defaultThinking. */
   defaultThinking?: ThinkingLevel | null;
+  /** From SettingsState.lastProviderDefault. */
+  lastProviderDefault?: string | null;
   /** Usage and quota slices. */
   usagePeriod?: UsagePeriod;
   myUsage?: UsageSummaryResult | null;
@@ -509,7 +511,9 @@ export default function SettingsDialog(props: SettingsDialogProps) {
             </button>
           </Show>
           <h2 class="dialog__title" id="settings-title">
-            {props.mobile && props.section !== null ? titleOf(shown()) : t("settings.title")}
+            {props.mobile && props.section !== null
+              ? titleOf(active() ?? shown())
+              : t("settings.title")}
           </h2>
           <button
             class="dialog__close"
@@ -620,6 +624,8 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                     allowPersonalProviders={allowPersonal()}
                     memberCount={memberCount()}
                     initialScope={shown() === "personal-models" ? "personal" : undefined}
+                    lastProviderDefault={props.state.lastProviderDefault}
+                    failure={props.state.error}
                     model={{
                       state: sections.models,
                       providers: props.state.providers,
@@ -632,7 +638,6 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                       catalog: props.state.catalog,
                       admin: props.state.account.is_admin,
                       busy: props.state.busy,
-                      failure: props.state.error,
                       onConnect: props.actions.onConnect,
                       onProvider: props.actions.onProvider,
                       onProviderEdit: props.actions.onProviderEdit,

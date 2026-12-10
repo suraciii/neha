@@ -73,6 +73,9 @@ export interface ModelSectionProps {
   deploymentCredit?: SpaceCreditSummary | null;
   // The level a Bot that follows the Space default runs at.
   defaultThinking?: ThinkingLevel | null;
+  // The default Model the last Provider connect recorded, when it recorded
+  // one. Null means the connect kept the existing default.
+  lastProviderDefault?: string | null;
   admin: boolean;
   busy: boolean;
   // The Space's words for a failed Provider write, shown by the add form.
@@ -325,8 +328,7 @@ export default function ModelSection(props: ModelSectionProps) {
     if (done) {
       setAdding(null);
       setInitialVendor("");
-      const provider = props.providers.find((entry) => entry.vendor === input.vendor);
-      setNote(addedNote(provider));
+      setNote(addedNote(input.vendor, input.baseUrl));
     }
     return done;
   }
@@ -337,24 +339,29 @@ export default function ModelSection(props: ModelSectionProps) {
     if (done) {
       setAdding(null);
       setInitialVendor("");
-      const provider = props.providers.find(
-        (entry) => entry.base_url === input.baseUrl && entry.scope !== "personal",
-      );
-      setNote(addedNote(provider));
+      setNote(addedNote(null, input.baseUrl));
     }
     return done;
   }
 
   // A connect that makes its Model the Space default says both names, so the
-  // note answers the question the reader is about to ask.
-  function addedNote(provider: Provider | undefined): string {
-    if (provider === undefined) return t("settings.providers.added");
-    const model = props.models.find((entry) => entry.provider === provider.id && entry.is_default);
-    if (model === undefined) return t("settings.providers.added");
-    return t("settings.providers.added.default", {
-      vendor: providerDisplayName(provider, props.vendors),
-      model: model.display_name ?? model.name,
-    });
+  // note answers the question the reader is about to ask. The Space's answer,
+  // not a best-fit Provider guess, decides whether a default moved.
+  function addedNote(vendorId: string | null, baseUrl: string | null): string {
+    const model = props.lastProviderDefault ?? null;
+    if (model === null) return t("settings.providers.added");
+    const known = vendorId === null ? undefined : props.vendors.find((v) => v.id === vendorId);
+    let address = "";
+    if (baseUrl !== null) {
+      try {
+        address = new URL(baseUrl).host;
+      } catch {
+        address = baseUrl;
+      }
+    }
+    const vendor =
+      known?.name ?? (address !== "" ? address : vendorId) ?? t("setup.provider.custom");
+    return t("settings.providers.added.default", { vendor, model });
   }
 
   return (

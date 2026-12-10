@@ -23,7 +23,14 @@ function isInvalidArgument(reason: unknown): boolean {
  * Settings use this sentence for the values their Provider forms hold.
  */
 export function providerWriteError(reason: unknown): unknown {
-  return isInvalidArgument(reason) ? t("settings.providers.connect.invalid") : reason;
+  if (!isInvalidArgument(reason)) return reason;
+  const message = (reason as { message?: unknown }).message;
+  // The Space's invalid-argument text names the field to fix ("the address
+  // must be one http or https URL"). Keep that sentence rather than replacing
+  // it with the generic invalid-value notice.
+  return typeof message === "string" && message.trim() !== ""
+    ? message
+    : t("settings.providers.connect.invalid");
 }
 
 /** Names one failure in the User's words. */
