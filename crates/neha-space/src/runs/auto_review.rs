@@ -403,12 +403,14 @@ async fn review_context(log: &RunLog<'_>) -> Option<(String, String, String)> {
         let state = log.state.read().ok()?;
         let run = state.runs.get(&log.run)?;
         let bot = state.bots.get(&run.bot)?;
-        let automation = (run.origin == neha::record::RunOrigin::StandingWork).then(|| {
-            run.standing_work
-                .and_then(|work| state.standing_work.get(&work))
-                .filter(|work| work.creator == run.acting)
-                .map(|work| (work.prompt.clone(), work.work, work.creator))
-        });
+        let automation = (run.origin == neha::record::RunOrigin::StandingWork)
+            .then(|| {
+                run.standing_work
+                    .and_then(|work| state.standing_work.get(&work))
+                    .filter(|work| work.creator == run.acting)
+                    .map(|work| (work.work, work.creator))
+            })
+            .flatten();
         (
             run.chat,
             run.message,
@@ -421,9 +423,15 @@ async fn review_context(log: &RunLog<'_>) -> Option<(String, String, String)> {
     // An Automation Run has a synthetic Message id; its User-authored prompt
     // lives on the Standing Work. A deleted work has no verifiable creator, so
     // it fails closed rather than trusting a replay-only instruction.
-    if let Some(prompt) = automation {
-        let (prompt, work, creator) = prompt?;
-        if !automation_prompt_belongs_to(log, work, creator).await {
+    if let Some((work, creator)) = automation {
+        let (prompt, author) = log
+            .store
+            .reader()
+            .standing_prompt_source(work)
+            .await
+            .ok()
+            .flatten()?;
+        if author != creator {
             return None;
         }
         return Some((prompt, bot_name, bot_role));
@@ -441,20 +449,6 @@ async fn review_context(log: &RunLog<'_>) -> Option<(String, String, String)> {
         return None;
     }
     Some((source.text.clone(), bot_name, bot_role))
-}
-
-/// Returns whether the current prompt was last written by the creator.
-///
-/// A Bot owner may edit another User's Standing Work, and the Run still acts
-/// for the original creator. The record answers with the actor of the latest
-/// prompt edit in one bounded query; a record with no edit means the creator's
-/// creation prompt still stands. An unreadable record fails closed.
-async fn automation_prompt_belongs_to(log: &RunLog<'_>, work: Id, creator: Id) -> bool {
-    match log.store.reader().standing_prompt_author(work).await {
-        Ok(None) => true,
-        Ok(Some(author)) => author == creator,
-        Err(_) => false,
-    }
 }
 
 /// Replaces the value of every sensitive argument key with one marker.

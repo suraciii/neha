@@ -701,8 +701,11 @@ pub(crate) trait ReadBackend: Send + Sync {
     fn routing_for<'a>(&'a self, ids: &'a RoutingIds)
     -> BoxFuture<'a, Result<Routing, StoreError>>;
 
-    /// Returns the actor of the latest prompt edit of one Standing Work.
-    fn standing_prompt_author(&self, _work: Id) -> BoxFuture<'_, Result<Option<Id>, StoreError>> {
+    /// Returns the current prompt and its author for one Standing Work.
+    fn standing_prompt_source(
+        &self,
+        _work: Id,
+    ) -> BoxFuture<'_, Result<Option<(String, Id)>, StoreError>> {
         Box::pin(async { Ok(None) })
     }
 
@@ -958,9 +961,12 @@ impl StoreReader {
         self.backend.events_from(cursor, limit).await
     }
 
-    /// Returns the actor of the latest prompt edit of one Standing Work.
-    pub async fn standing_prompt_author(&self, work: Id) -> Result<Option<Id>, StoreError> {
-        self.backend.standing_prompt_author(work).await
+    /// Returns the current prompt and its author for one Standing Work.
+    pub async fn standing_prompt_source(
+        &self,
+        work: Id,
+    ) -> Result<Option<(String, Id)>, StoreError> {
+        self.backend.standing_prompt_source(work).await
     }
 
     /// Reads only the projection rows needed to route one record page.

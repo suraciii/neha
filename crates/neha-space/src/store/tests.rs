@@ -1961,12 +1961,12 @@ async fn a_standing_prompt_author_is_found_beyond_the_first_event_page() {
     store.append(request(drafts)).await.unwrap();
 
     assert_eq!(
-        store.reader().standing_prompt_author(first).await.unwrap(),
-        Some(creator),
+        store.reader().standing_prompt_source(first).await.unwrap(),
+        Some(("creator reset".to_owned(), creator)),
         "the creator's later reset restores authority"
     );
     assert_eq!(
-        store.reader().standing_prompt_author(second).await.unwrap(),
-        Some(owner)
+        store.reader().standing_prompt_source(second).await.unwrap(),
+        Some(("owner edit".to_owned(), owner))
     );
 }

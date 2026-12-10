@@ -127,8 +127,11 @@ impl ReadBackend for PostgresReader {
         Box::pin(read_routing(&self.pool, self.space_id, ids))
     }
 
-    fn standing_prompt_author(&self, work: Id) -> BoxFuture<'_, Result<Option<Id>, StoreError>> {
-        Box::pin(read_standing_prompt_author(&self.pool, self.space_id, work))
+    fn standing_prompt_source(
+        &self,
+        work: Id,
+    ) -> BoxFuture<'_, Result<Option<(String, Id)>, StoreError>> {
+        Box::pin(read_standing_prompt_source(&self.pool, self.space_id, work))
     }
 
     fn projection_read(
@@ -162,8 +165,11 @@ impl ReadBackend for PostgresStore {
         Box::pin(read_routing(&self.pool, self.space_id, ids))
     }
 
-    fn standing_prompt_author(&self, work: Id) -> BoxFuture<'_, Result<Option<Id>, StoreError>> {
-        Box::pin(read_standing_prompt_author(&self.pool, self.space_id, work))
+    fn standing_prompt_source(
+        &self,
+        work: Id,
+    ) -> BoxFuture<'_, Result<Option<(String, Id)>, StoreError>> {
+        Box::pin(read_standing_prompt_source(&self.pool, self.space_id, work))
     }
 
     fn projection_read(
@@ -2246,23 +2252,43 @@ async fn load_range(
         .collect()
 }
 
-async fn read_standing_prompt_author(
+async fn read_standing_prompt_source(
     pool: &PgPool,
     space_id: Id,
     work: Id,
-) -> Result<Option<Id>, StoreError> {
+) -> Result<Option<(String, Id)>, StoreError> {
     let mut connection = pool.acquire().await?;
-    let acting: Option<String> = sqlx::query_scalar(
-        "SELECT acting FROM events WHERE space_id = $1 AND kind = $2 \
-         AND data->>'work' = $3 AND data->'prompt' IS DISTINCT FROM 'null'::jsonb \
+    let row: Option<(String, Option<String>)> = space_raw_query_as(
+        space_id,
+        "SELECT data, acting FROM events WHERE space_id = $1 AND kind IN ($2, $3) \
+         AND (data::jsonb ->> 'work') = $4 \
+         AND (kind = $3 OR (data::jsonb ->> 'prompt') IS NOT NULL) \
          ORDER BY seq DESC LIMIT 1",
     )
     .bind(*space_id.as_uuid())
+    .bind(neha::record::EventKind::StandingWorkAdded.as_str())
     .bind(neha::record::EventKind::StandingWorkUpdated.as_str())
     .bind(work.to_string())
     .fetch_optional(&mut *connection)
     .await?;
-    Ok(acting.and_then(|acting| acting.parse().ok()))
+    let Some((data, acting)) = row else {
+        return Ok(None);
+    };
+    let prompt = serde_json::from_str::<serde_json::Value>(&data)
+        .ok()
+        .and_then(|data| {
+            data.get("prompt")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned)
+        })
+        .ok_or_else(|| StoreError::Corrupt("a Standing Work event has no prompt".to_owned()))?;
+    let author = acting
+        .ok_or_else(|| StoreError::Corrupt("a Standing Work prompt has no author".to_owned()))?
+        .parse::<Id>()
+        .map_err(|_| {
+            StoreError::Corrupt("a Standing Work prompt author is not an id".to_owned())
+        })?;
+    Ok(Some((prompt, author)))
 }
 
 async fn read_events(
