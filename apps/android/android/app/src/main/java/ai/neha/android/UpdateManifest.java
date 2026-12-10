@@ -20,6 +20,14 @@ final class UpdateManifest {
     private static final Pattern VERSION = Pattern.compile("^" + VERSION_BODY + "$");
     private static final Pattern APK = Pattern.compile("^Neha-(" + VERSION_BODY + ")-release\\.apk$");
     private static final Pattern SHA256 = Pattern.compile("^[0-9a-f]{64}$");
+    // The releases feed names each release's tag in its link and id; its title
+    // is the release name ("Neha 2026.12.0-beta.1"), not a version.
+    private static final Pattern FEED_TAG_LINK = Pattern.compile(
+        "releases/tag/(v[0-9]+\\.[0-9]+\\.[0-9]+(?:-beta\\.[0-9]+)?)"
+    );
+    private static final Pattern FEED_ID_TAG = Pattern.compile(
+        ":Repository/[0-9]+/(v[0-9]+\\.[0-9]+\\.[0-9]+(?:-beta\\.[0-9]+)?)</id>"
+    );
     private static final String RELEASES = "https://github.com/suraciii/neha/releases";
     private static final int MIN_YEAR = 2026;
     private static final int MAX_YEAR = 2214;
@@ -104,7 +112,8 @@ final class UpdateManifest {
         if (size <= 0 || size > MAX_APK_BYTES) throw invalid();
         if (!SHA256.matcher(sha256).matches()) throw invalid();
         Matcher apkMatcher = APK.matcher(apk);
-        if (!apkMatcher.matches() || !version.equals(versionOf(apkMatcher))) throw invalid();
+        // The APK pattern's outer group is the whole version, before its components.
+        if (!apkMatcher.matches() || !version.equals(apkMatcher.group(1))) throw invalid();
         if (versionCode != versionCodeOf(version)) throw invalid();
 
         return new UpdateManifest(version, versionCode, minSdk, apk, size, sha256);
@@ -217,6 +226,30 @@ final class UpdateManifest {
         return value != null && VERSION.matcher(value).matches() && validRange(value);
     }
 
+    /**
+     * The greatest release version the GitHub releases feed names.
+     *
+     * <p>GitHub writes each entry's release tag in its alternate link (and,
+     * for safety, its id). The title is an editable release name, so it is
+     * never read here. Unreadable entries are skipped.
+     */
+    static String newestVersion(String feed) {
+        if (feed == null) return null;
+        String newest = null;
+        for (String entry : feed.split("<entry>")) {
+            Matcher link = FEED_TAG_LINK.matcher(entry);
+            Matcher id = FEED_ID_TAG.matcher(entry);
+            String tag;
+            if (link.find()) tag = link.group(1);
+            else if (id.find()) tag = id.group(1);
+            else continue;
+            String candidate = tag.substring(1);
+            if (!isValidVersion(candidate)) continue;
+            if (newest == null || compareVersions(candidate, newest) > 0) newest = candidate;
+        }
+        return newest;
+    }
+
     static boolean isPrerelease(String version) {
         Matcher matcher = VERSION.matcher(version);
         if (!matcher.matches()) throw invalid();
@@ -246,12 +279,6 @@ final class UpdateManifest {
         } catch (IllegalArgumentException invalidOrOutOfRange) {
             return false;
         }
-    }
-
-    private static String versionOf(Matcher matcher) {
-        String version = matcher.group(1) + "." + matcher.group(2) + "." + matcher.group(3);
-        if (matcher.group(4) != null) version += "-beta." + matcher.group(4);
-        return version;
     }
 
     private static IllegalArgumentException invalid() {

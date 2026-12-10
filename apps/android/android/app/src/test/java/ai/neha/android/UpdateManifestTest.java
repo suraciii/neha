@@ -2,6 +2,7 @@ package ai.neha.android;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
@@ -68,6 +69,49 @@ public class UpdateManifestTest {
         assertTrue(stable.isNewerThan(261200002, "2026.12.0-beta.2"));
         assertFalse(beta.isNewerThan(261200099, "2026.12.0"));
         assertTrue(beta.isNewerThan(261199999, "2026.11.999"));
+    }
+
+    @Test
+    public void readsReleaseTagsFromTheFeedLinkNotTheEditableTitle() {
+        // A real releases.atom entry names its tag in the alternate link; the
+        // title is a release name an Admin can change to anything.
+        String feed =
+            "<feed xmlns=\"http://www.w3.org/2005/Atom\">"
+                + "<entry>"
+                + "<id>tag:github.com,2008:Repository/123/v2026.12.0-beta.2</id>"
+                + "<link rel=\"alternate\" type=\"text/html\" "
+                + "href=\"https://github.com/suraciii/neha/releases/tag/v2026.12.0-beta.2\"/>"
+                + "<title>Neha 2026.12.0-beta.2</title>"
+                + "</entry>"
+                + "<entry>"
+                + "<id>tag:github.com,2008:Repository/123/v2026.12.0</id>"
+                + "<link rel=\"alternate\" type=\"text/html\" "
+                + "href=\"https://github.com/suraciii/neha/releases/tag/v2026.12.0\"/>"
+                + "<title>Preview build - do not use this name as a version</title>"
+                + "</entry>"
+                + "<entry>"
+                + "<id>tag:github.com,2008:Repository/123/v2027.1.0-beta.1</id>"
+                + "<link rel=\"alternate\" type=\"text/html\" "
+                + "href=\"https://github.com/suraciii/neha/releases/tag/v2027.1.0-beta.1\"/>"
+                + "<title>Some custom release title</title>"
+                + "</entry>"
+                + "</feed>";
+
+        assertEquals("2027.1.0-beta.1", UpdateManifest.newestVersion(feed));
+        // A Beta install's default preference is on, so this Beta is reachable.
+        assertTrue(UpdatePolicy.receiveBeta(null, true));
+    }
+
+    @Test
+    public void fallsBackToTheFeedIdAndIgnoresTitlesWithoutATag() {
+        assertEquals(
+            "2026.12.0-beta.5",
+            UpdateManifest.newestVersion(
+                "<id>tag:github.com,2008:Repository/9/v2026.12.0-beta.5</id>"
+            )
+        );
+        assertNull(UpdateManifest.newestVersion("<entry><title>Neha 2027.1.0-beta.1</title></entry>"));
+        assertNull(UpdateManifest.newestVersion(null));
     }
 
     @Test

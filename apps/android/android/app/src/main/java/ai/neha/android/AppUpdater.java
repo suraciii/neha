@@ -41,8 +41,6 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 /** Owns update checks, the verified APK cache, and Android's install session. */
 final class AppUpdater {
@@ -64,8 +62,6 @@ final class AppUpdater {
         "https://github.com/suraciii/neha/releases/latest/download/android-latest.json";
     private static final String BETA_FEED_URL =
         "https://github.com/suraciii/neha/releases.atom";
-    private static final Pattern ATOM_TITLE =
-        Pattern.compile("<title>\\s*(v?[0-9][^<\\s]*)\\s*</title>");
 
     private static WeakReference<AppUpdater> active = new WeakReference<>(null);
     private static final AtomicInteger NEXT_INSTALL_SESSION = new AtomicInteger();
@@ -538,18 +534,7 @@ final class AppUpdater {
      */
     private String fetchBetaVersion() throws IOException {
         String feed = fetchText(BETA_FEED_URL, MAX_FEED_BYTES);
-        if (feed == null) return null;
-        String newest = null;
-        Matcher matcher = ATOM_TITLE.matcher(feed);
-        while (matcher.find()) {
-            String candidate = matcher.group(1);
-            if (candidate.startsWith("v")) candidate = candidate.substring(1);
-            if (!UpdateManifest.isValidVersion(candidate)) continue;
-            if (newest == null || UpdateManifest.compareVersions(candidate, newest) > 0) {
-                newest = candidate;
-            }
-        }
-        return newest;
+        return UpdateManifest.newestVersion(feed);
     }
 
     private UpdateManifest fetchManifestAt(String address) throws IOException {
