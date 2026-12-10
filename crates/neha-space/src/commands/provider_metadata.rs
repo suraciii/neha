@@ -2467,8 +2467,17 @@ pub(super) async fn provider_test(
                 // Bound the answer to the command frame. A listing with more
                 // names than this is unusual; the count still reports the
                 // endpoint's full answer.
-                let names: Vec<&String> =
-                    models.iter().take(500).map(|model| &model.name).collect();
+                let mut names = Vec::new();
+                let mut bytes = 0usize;
+                for model in &models {
+                    // Keep the whole result well inside the 1 MiB command
+                    // frame even when the endpoint returned a 4 MiB listing.
+                    bytes = bytes.saturating_add(model.name.len());
+                    if names.len() >= 500 || bytes > 64 * 1024 {
+                        break;
+                    }
+                    names.push(&model.name);
+                }
                 json!({
                     "ok": true,
                     "latency_ms": latency_ms,

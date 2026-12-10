@@ -433,9 +433,10 @@ fn checked_provider_base_url(base_url: &str) -> Result<&str, ApiError> {
 /// by the same command so the address and credential move together.
 ///
 /// A custom Provider may also add and remove Models in the same edit. Every
-/// change lands as one command: a single `ProviderModelsUpdated`, or a
-/// `ProviderUpdated` followed by it when the Provider's own fields move too,
-/// so a subscriber never reads half an edit.
+/// change lands as one command: the optional `ProviderUpdated`, a
+/// `ProviderKeyReplaced` when a key rides along, and the optional
+/// `ProviderModelsUpdated`, all in one append, so a subscriber never reads
+/// half an edit.
 pub(super) async fn provider_edit(
     context: &CommandContext<'_>,
     account: &Account,

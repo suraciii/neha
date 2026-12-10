@@ -117,7 +117,6 @@ export interface ProviderConnectFormProps {
     base_url?: string;
     protocol?: ProviderProtocol;
     api_key?: string;
-    metadata_vendor?: string;
   }) => Promise<ProviderTestResult>;
   onCancel: () => void;
   cancelInCustom?: boolean;
@@ -441,7 +440,6 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
           base_url: customBaseUrl().trim(),
           protocol: customProtocol(),
           api_key: apiKey(),
-          ...(metadataVendor() === "" ? {} : { metadata_vendor: metadataVendor() }),
         }) ?? Promise.resolve({ ok: false, latency_ms: 0, error_kind: "other" })
       );
     }

@@ -625,7 +625,6 @@ export function providerCommand<T>(
         base_url?: string | null;
         protocol?: ProviderProtocol | null;
         api_key?: string | null;
-        metadata_vendor?: string | null;
       };
       state.providerTests.push(asked as unknown as Record<string, unknown>);
       if (state.providerTestResult) return state.providerTestResult as T;

@@ -21,7 +21,6 @@ export default function ProviderEditDialog(props: {
     base_url?: string;
     protocol?: ProviderProtocol;
     api_key?: string;
-    metadata_vendor?: string;
   }) => Promise<ProviderTestResult>;
 }) {
   const custom = () => props.provider.vendor === null;
