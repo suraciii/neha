@@ -88,7 +88,7 @@ pub(crate) async fn takeover_decide(
         .await
         .map_err(|_| ApiError::internal("state lock"))?;
     // One answer per request, even when two clients answer at once.
-    let _decisions = context.approvals.lock().await;
+    let _decisions = context.locks.approvals().await;
     let hot_view = {
         let state = context
             .state

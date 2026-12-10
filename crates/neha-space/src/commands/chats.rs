@@ -43,7 +43,7 @@ pub(super) async fn group_create(
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
-    let _decisions = context.approvals.lock().await;
+    let _decisions = context.locks.approvals().await;
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
@@ -157,8 +157,8 @@ pub(super) async fn group_member_add(
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
-    let _decisions = context.approvals.lock().await;
-    let _group = context.groups.lock_many(&[group]).await;
+    let _decisions = context.locks.approvals().await;
+    let _group = context.locks.groups().lock_many(&[group]).await;
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
@@ -306,7 +306,7 @@ async fn end_group_runs(
     (
         Vec<EventDraft>,
         Vec<(Id, serde_json::Value)>,
-        Vec<tokio::sync::OwnedMutexGuard<()>>,
+        Vec<crate::commands::OwnedLockGuard<()>>,
     ),
     ApiError,
 > {
@@ -376,8 +376,8 @@ async fn remove_group_member(
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
-    let _decisions = context.approvals.lock().await;
-    let _group = context.groups.lock_many(&[group]).await;
+    let _decisions = context.locks.approvals().await;
+    let _group = context.locks.groups().lock_many(&[group]).await;
     let (bots, keep_post) = {
         let state = context
             .state
@@ -531,8 +531,8 @@ pub(super) async fn group_delete(
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
-    let _decisions = context.approvals.lock().await;
-    let _group = context.groups.lock_many(&[group]).await;
+    let _decisions = context.locks.approvals().await;
+    let _group = context.locks.groups().lock_many(&[group]).await;
     let (bots, members, public) = {
         let state = context
             .state
@@ -1042,7 +1042,7 @@ pub(super) async fn group_canvas_save(
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
-    let _group_lock = context.groups.lock_many(&[group]).await;
+    let _group_lock = context.locks.groups().lock_many(&[group]).await;
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
@@ -1148,8 +1148,8 @@ pub(super) async fn group_grant_set(
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
-    let _decisions = context.approvals.lock().await;
-    let _group = context.groups.lock_many(&[group]).await;
+    let _decisions = context.locks.approvals().await;
+    let _group = context.locks.groups().lock_many(&[group]).await;
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
@@ -1341,8 +1341,8 @@ async fn revoke_everyone(
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
-    let _decisions = context.approvals.lock().await;
-    let _group = context.groups.lock_many(&[group]).await;
+    let _decisions = context.locks.approvals().await;
+    let _group = context.locks.groups().lock_many(&[group]).await;
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
@@ -1451,8 +1451,8 @@ pub(super) async fn group_bot_subscribe(
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
-    let _decisions = context.approvals.lock().await;
-    let _group = context.groups.lock_many(&[group]).await;
+    let _decisions = context.locks.approvals().await;
+    let _group = context.locks.groups().lock_many(&[group]).await;
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }

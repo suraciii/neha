@@ -2298,3 +2298,31 @@ async fn a_recorded_windows_grant_can_be_revoked_before_reconnect() {
     socket.close(None).await.unwrap();
     restarted.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cluster_account_freeze_stops_runs_inside_the_lock_order_root() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (bot, chat, _computer) = create_bot(&mut socket).await;
+    let acting = {
+        let state = running.test_fields().state.read().unwrap();
+        state.bots[&bot].owner
+    };
+    let run = running.record_active_run_for_test(bot, chat, acting).await;
+
+    // The cluster control endpoint and its retry task apply an Account freeze
+    // from a task that entered no root. The shared stop entry must seed one
+    // before it takes the Bots' admits and gates; the test build asserts that
+    // from inside `stop_runs`.
+    running
+        .stop_account_runs_for_test(acting)
+        .await
+        .expect("the freeze stops the Account's Runs");
+    assert_eq!(
+        running.run_status_for_test(run).await,
+        Some(neha_space::RunStatus::Cancelled)
+    );
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}

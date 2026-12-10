@@ -2198,7 +2198,7 @@ async fn package_removal_serializes_with_rule_removal() {
         _ = &mut remove => panic!("the package removal did not pause"),
     }
     assert!(
-        space.approvals.try_lock().is_err(),
+        space.locks.approvals_held_for_test(),
         "the package removal holds the rule-change lock while paused"
     );
     let mut rule_remove = Box::pin(super::super::rule_remove(
@@ -2251,7 +2251,7 @@ async fn package_removal_serializes_with_rule_addition() {
         _ = reached.notified() => {}
         _ = &mut remove => panic!("the package removal did not pause"),
     }
-    assert!(space.approvals.try_lock().is_err());
+    assert!(space.locks.approvals_held_for_test());
     let mut rule_add = Box::pin(super::super::rule_add(
         super::super::CommandEnvelope {
             context: &context,

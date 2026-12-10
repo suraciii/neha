@@ -135,7 +135,7 @@ pub(super) async fn file_upload(
     };
     let outcome = {
         let _group = if is_group {
-            Some(server.groups.lock_many(&[chat]).await)
+            Some(server.locks.groups().lock_many(&[chat]).await)
         } else {
             None
         };
@@ -532,7 +532,7 @@ pub(super) async fn bot_message(
                 store: &server.store,
                 state: &server.state,
                 runtime: &server.runtime,
-                groups: &server.groups,
+                groups: server.locks.groups(),
                 runs: &server.runs,
             },
             commands::HandoffRequest {
@@ -554,7 +554,7 @@ pub(super) async fn bot_message(
             .groups
             .contains_key(&chat);
         let _group = if is_group {
-            Some(server.groups.lock_many(&[chat]).await)
+            Some(server.locks.groups().lock_many(&[chat]).await)
         } else {
             None
         };
@@ -626,7 +626,7 @@ pub(super) async fn bot_file_upload(
         .contains_key(&token.chat);
     let outcome = {
         let _group = if is_group {
-            Some(server.groups.lock_many(&[token.chat]).await)
+            Some(server.locks.groups().lock_many(&[token.chat]).await)
         } else {
             None
         };
@@ -746,7 +746,7 @@ pub(super) async fn bot_page_create(
         Ok(html) => scrub_bot_write_text(&scrubber, html)?.into_bytes(),
         Err(_) => bytes,
     };
-    let _library = server.library.lock().await;
+    let _library = server.locks.library().await;
     let _admit = server.runs.admit(token.bot).await;
     let outcome = commands::bot_page_save(
         &server.store,
@@ -794,7 +794,7 @@ pub(super) async fn bot_page_save(
         Ok(html) => scrub_bot_write_text(&scrubber, html)?.into_bytes(),
         Err(_) => bytes,
     };
-    let _library = server.library.lock().await;
+    let _library = server.locks.library().await;
     let outcome = commands::bot_page_save(
         &server.store,
         &server.state,

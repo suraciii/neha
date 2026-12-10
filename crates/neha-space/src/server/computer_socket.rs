@@ -87,9 +87,13 @@ pub(super) async fn computer_socket(
                 span.in_scope(|| {
                     tracing::debug!(target: "neha::computer", event = "computer.connected", computer_id = %computer, "a Computer connected");
                 });
-                handle_computer_socket(socket, server, computer, token)
-                    .instrument(span.clone())
-                    .await;
+                // The upgrade callback runs in a new task; task-locals do not
+                // cross the spawn, so this task enters its own command root.
+                crate::commands::command_root(
+                    handle_computer_socket(socket, server, computer, token)
+                        .instrument(span.clone()),
+                )
+                .await;
                 span.in_scope(|| {
                     tracing::debug!(target: "neha::computer", event = "computer.disconnected", computer_id = %computer, "a Computer disconnected");
                 });
@@ -123,7 +127,15 @@ pub(super) async fn computer_screen(
         .on_upgrade(move |socket| {
             let live_socket = Arc::clone(&live_socket);
             async move {
-                serve_screen_line(server, computer, query.session, socket).await;
+                // The upgrade callback runs in a new task; task-locals do not
+                // cross the spawn, so this task enters its own command root.
+                crate::commands::command_root(serve_screen_line(
+                    server,
+                    computer,
+                    query.session,
+                    socket,
+                ))
+                .await;
                 // The stop waits for this handler to end before it returns.
                 drop(live_socket);
             }

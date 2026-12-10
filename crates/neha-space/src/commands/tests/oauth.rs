@@ -248,7 +248,7 @@ async fn a_personal_sign_in_to_a_space_server_stays_the_members_own() {
         store: context.store,
         state: context.state,
         secrets: context.secrets,
-        library: context.library,
+        locks: context.locks,
         mcp_tools: context.mcp_tools,
     };
     let (finished, events) = super::super::complete_sign_in(writes, &pending, "user-token")
@@ -302,7 +302,7 @@ async fn a_personal_sign_in_to_a_space_server_stays_the_members_own() {
         store: context.store,
         state: context.state,
         secrets: context.secrets,
-        library: context.library,
+        locks: context.locks,
         mcp_tools: context.mcp_tools,
     };
     let (finished, events) = super::super::complete_sign_in(writes, &pending, "space-token")
@@ -478,7 +478,7 @@ async fn a_failed_connect_keeps_the_working_credential() {
         store: context.store,
         state: context.state,
         secrets: context.secrets,
-        library: context.library,
+        locks: context.locks,
         mcp_tools: context.mcp_tools,
     };
     assert!(

@@ -73,6 +73,8 @@ use files::{
     file_upload, page_content, run_action_image,
 };
 pub(crate) use guard::add_space_security_headers;
+#[cfg(any(debug_assertions, test, feature = "test-support"))]
+use guard::lock_order_root;
 use guard::{guard, matched_route, trace_request};
 pub(crate) use models::{
     DelegatedModels, DeploymentModelCatalog, DeploymentModelRuntime, DeploymentUsageDebit,
@@ -1400,14 +1402,8 @@ pub mod test_support {
         pub links: &'a ComputerLinks,
         /// The Space's pairing attempts.
         pub pairings: &'a tokio::sync::Mutex<PairingAttempts>,
-        /// Serializes approval answers and rule changes.
-        pub approvals: &'a tokio::sync::Mutex<()>,
-        /// Serializes Computer creation and Bot assignment.
-        pub computer_assignments: &'a tokio::sync::Mutex<()>,
-        /// Serializes Provider writes.
-        pub provider_writes: &'a tokio::sync::Mutex<()>,
-        /// Serializes a Provider commit with a queued Run's start.
-        pub provider_commit: &'a tokio::sync::Mutex<()>,
+        /// The command-plane locks, for a test that paces a writer.
+        pub(crate) locks: &'a crate::commands::Locks,
         /// Whether Hosted Computers run in worker containers.
         pub workers: bool,
         /// The run queue.
@@ -1421,6 +1417,18 @@ pub mod test_support {
         /// The screens clients are watching.
         pub screens: &'a crate::screens::Screens,
         pub presence: &'a crate::presence::Presence,
+    }
+
+    impl<'a> Fields<'a> {
+        /// Holds the approvals lock so a test can keep a writer waiting.
+        pub async fn lock_approvals_for_test(&self) -> tokio::sync::MutexGuard<'a, ()> {
+            self.locks.hold_approvals_for_test().await
+        }
+
+        /// Returns whether the Computer-assignment lock is currently held.
+        pub fn computer_assignments_held_for_test(&self) -> bool {
+            self.locks.computer_assignments_held_for_test()
+        }
     }
 
     /// Adds one active queued Run to Hot state without waking a pump.
@@ -1506,6 +1514,23 @@ pub mod test_support {
     }
 
     impl Running {
+        /// Stops one Account's Runs through the command plane's shared entry,
+        /// as a cluster freeze or session revocation does.
+        pub async fn stop_account_runs_for_test(
+            &self,
+            account: neha::id::Id,
+        ) -> Result<(), crate::server::ApiError> {
+            self.server.plane.stop_account_runs(account).await
+        }
+
+        /// Returns one Run's durable status.
+        pub async fn run_status_for_test(
+            &self,
+            run: neha::id::Id,
+        ) -> Option<crate::state::RunStatus> {
+            run_status_for_test(&self.server, run).await
+        }
+
         /// Issues a process-local Bot token for an integration test.
         pub fn issue_bot_token_for_test(&self, binding: crate::state::BotToken) -> String {
             self.server
@@ -1637,10 +1662,7 @@ pub mod test_support {
                 identity: &server.identity,
                 links: &server.links,
                 pairings: &server.pairings,
-                approvals: &server.approvals,
-                computer_assignments: &server.computer_assignments,
-                provider_writes: &server.provider_writes,
-                provider_commit: &server.provider_commit,
+                locks: &server.locks,
                 workers: server.worker_runtime.is_some(),
                 runs: &server.runs,
                 events: &server.events,

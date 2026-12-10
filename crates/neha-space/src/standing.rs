@@ -1821,14 +1821,20 @@ pub(crate) async fn spawn(server: Arc<SpaceServer>) -> Result<JoinHandle<()>, St
     let mut events = server.events.subscribe();
     let mut stopping = server.subscribe_stopping();
     {
-        let _decision = server.standing.lock.lock().await;
-        let ops = server.standing_ops();
-        ops.scan_stale().await.map_err(|error| error.to_string())?;
-        tick(&server, &ops, true)
-            .await
-            .map_err(|error| error.to_string())?;
+        // The startup scan runs in the starting task; a spawn does not inherit
+        // task-locals, so it enters its own command root here.
+        crate::commands::command_root(async {
+            let _decision = server.standing.lock.lock().await;
+            let ops = server.standing_ops();
+            ops.scan_stale().await.map_err(|error| error.to_string())?;
+            tick(&server, &ops, true)
+                .await
+                .map_err(|error| error.to_string())?;
+            Ok::<(), String>(())
+        })
+        .await?;
     }
-    Ok(tokio::spawn(async move {
+    Ok(tokio::spawn(crate::commands::command_root(async move {
         let mut backoff = Duration::ZERO;
         let mut pending_check_recovery = false;
         loop {
@@ -1911,7 +1917,7 @@ pub(crate) async fn spawn(server: Arc<SpaceServer>) -> Result<JoinHandle<()>, St
                 }
             }
         }
-    }))
+    })))
 }
 
 async fn on_event(

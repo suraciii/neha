@@ -37,6 +37,21 @@ async fn no_store_api(request: axum::extract::Request, next: axum::middleware::N
     response
 }
 
+/// Seeds the debug lock-order root for one Hosting request.
+///
+/// A Hosting handler may open a Space in-process and take its command-plane
+/// locks; the request task enters the root so those acquisitions are checked.
+/// It is compiled only in debug and test builds, so a release request pays no
+/// layer for a stack that is compiled out. A task the handler spawns does not
+/// inherit the root and seeds itself.
+#[cfg(any(debug_assertions, test, feature = "test-support"))]
+async fn lock_order_root(
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    crate::commands::command_root(next.run(request)).await
+}
+
 pub(super) fn router(hosting: Arc<Hosting>) -> Router {
     let router = Router::new()
         .route("/healthz", get(health))
@@ -199,10 +214,14 @@ pub(super) fn router(hosting: Arc<Hosting>) -> Router {
     } else {
         router
     };
-    router
+    let router = router
         .fallback(get(static_file))
-        .layer(axum::middleware::from_fn(no_store_api))
-        .with_state(hosting)
+        .layer(axum::middleware::from_fn(no_store_api));
+    // The lock-order handler exists only under this cfg; a release build
+    // cannot install it and stays on the direct request path.
+    #[cfg(any(debug_assertions, test, feature = "test-support"))]
+    let router = router.layer(axum::middleware::from_fn(lock_order_root));
+    router.with_state(hosting)
 }
 
 async fn health() -> &'static str {

@@ -42,7 +42,7 @@ async fn serve(
     if is_space_management_read(tool_name(&call)) {
         return read(plane, log, call);
     }
-    let _management = plane.management.lock().await;
+    let _management = plane.locks.management().await;
     check_authority(log)?;
     let command = Id::from_deterministic(0, &[b"space-tool", action.as_uuid().as_bytes()]);
     let fingerprint = tool_fingerprint(&call);

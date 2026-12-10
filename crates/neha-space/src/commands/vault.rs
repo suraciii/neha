@@ -49,7 +49,7 @@ pub(super) async fn vault_set(
 ) -> Result<Outcome, ApiError> {
     // The name, the limit, and the append are one decision: two saves must not
     // both see the same name free or both cross the limit.
-    let _answers = context.approvals.lock().await;
+    let _answers = context.locks.approvals().await;
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
@@ -146,7 +146,7 @@ pub(super) async fn vault_remove(
     fingerprint: String,
     entry: Id,
 ) -> Result<Outcome, ApiError> {
-    let _answers = context.approvals.lock().await;
+    let _answers = context.locks.approvals().await;
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
@@ -204,7 +204,7 @@ pub(super) async fn vault_update(
 ) -> Result<Outcome, ApiError> {
     // The read, the merge, and the append are one decision: an edit must not
     // race another edit or a removal into a record the projection refuses.
-    let _answers = context.approvals.lock().await;
+    let _answers = context.locks.approvals().await;
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
@@ -298,7 +298,7 @@ pub(super) async fn vault_replace(
 ) -> Result<Outcome, ApiError> {
     // The read, the write, and the append are one decision: a replacement must
     // not race a removal or another change into a record it cannot replay.
-    let _answers = context.approvals.lock().await;
+    let _answers = context.locks.approvals().await;
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
@@ -375,7 +375,7 @@ pub(super) async fn vault_submit(
 ) -> Result<Outcome, ApiError> {
     // The answer, the entry, and the append are one decision: a second answer
     // must conflict instead of saving a second entry.
-    let _answers = context.approvals.lock().await;
+    let _answers = context.locks.approvals().await;
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
@@ -604,7 +604,7 @@ pub(super) async fn vault_decline(
     fingerprint: String,
     request: Id,
 ) -> Result<Outcome, ApiError> {
-    let _answers = context.approvals.lock().await;
+    let _answers = context.locks.approvals().await;
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }

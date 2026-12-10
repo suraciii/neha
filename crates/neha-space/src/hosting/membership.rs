@@ -319,7 +319,7 @@ impl Hosting {
                 .await
                 .map_err(|_| HostingError::DirectoryUnavailable)?;
             let context = runtime.server.command_context();
-            let _roles = context.roles.lock().await;
+            let _roles = context.locks.roles().await;
             let target_local = self.delegated_local(&runtime, space_id, target_id).await?;
             let caller_local = match caller_id {
                 Some(caller) => Some(

@@ -138,7 +138,7 @@ pub(crate) async fn message_send(
     // The lock plan above holds the per-Bot admits and gates; assignments
     // follow in the order documented on `CommandContext::computer_assignments`.
     let _assignment = if !is_group && arguments.cwd.is_some() {
-        Some(context.computer_assignments.lock().await)
+        Some(context.locks.computer_assignments().await)
     } else {
         None
     };
@@ -732,7 +732,8 @@ async fn stable_lock_plan(
         }
         plan = LockPlan::new();
         if is_group {
-            plan.lock_group(context.groups, arguments.chat).await;
+            plan.lock_group(context.locks.groups(), arguments.chat)
+                .await;
         }
         for bot in &lock_bots {
             plan.admit(context.runs, *bot).await;

@@ -23,7 +23,7 @@ pub(super) async fn question_decide(
     question: Id,
     decision: QuestionDecision,
 ) -> Result<Outcome, ApiError> {
-    let _answers = context.approvals.lock().await;
+    let _answers = context.locks.approvals().await;
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }

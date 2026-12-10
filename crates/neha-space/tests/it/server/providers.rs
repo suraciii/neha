@@ -1090,7 +1090,7 @@ async fn a_provider_write_waits_for_the_bot_selection_lock() {
 
     // The Provider's check and event take the same lock as that Bot
     // change: with the lock held, the request cannot finish.
-    let decisions = running.test_fields().approvals.lock().await;
+    let decisions = running.test_fields().lock_approvals_for_test().await;
     release.notify_one();
     assert!(
         tokio::time::timeout(std::time::Duration::from_millis(300), &mut added)

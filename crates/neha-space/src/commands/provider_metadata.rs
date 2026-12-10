@@ -126,7 +126,7 @@ pub(super) async fn provider_add(
         return existing_outcome(context.store, command_id, record).await;
     }
     let outcome = {
-        let _provider_write = context.provider_writes.lock().await;
+        let _provider_write = context.locks.provider_writes().await;
         if let Some(record) = existing_compatible(
             context.store,
             command_id,
@@ -210,7 +210,7 @@ pub(super) async fn provider_connect(
         return existing_outcome(context.store, command_id, record).await;
     }
     let outcome = {
-        let _provider_write = context.provider_writes.lock().await;
+        let _provider_write = context.locks.provider_writes().await;
         if let Some(record) = existing(context.store, command_id, &fingerprint).await? {
             check_provider_replay_owner(&record, account, owner)?;
             return existing_outcome(context.store, command_id, record).await;
@@ -851,7 +851,7 @@ async fn record_provider(
         )
     };
     let models: Vec<Value> = entries.into_iter().map(|(_, data)| data).collect();
-    let _decisions = context.approvals.lock().await;
+    let _decisions = context.locks.approvals().await;
     let protocol = serde_json::to_value(plan.protocol).map_err(json_error)?;
     let mut data = json!({
         "provider": provider,
@@ -896,7 +896,7 @@ async fn record_provider(
             updated_by: Some(account.id),
         });
     }
-    let _commit = context.provider_commit.lock().await;
+    let _commit = context.locks.provider_commit().await;
     let appended = append_request(context.store, request).await?;
     if appended.existing {
         return recorded_outcome(context.store, command_id).await;
@@ -995,7 +995,7 @@ pub(super) async fn provider_refresh(
         check_provider_replay_access(&record, account)?;
         return existing_outcome(context.store, command_id, record).await;
     }
-    let _provider_write = context.provider_writes.lock().await;
+    let _provider_write = context.locks.provider_writes().await;
     if let Some(record) = existing(context.store, command_id, &fingerprint).await? {
         check_provider_replay_access(&record, account)?;
         return existing_outcome(context.store, command_id, record).await;
@@ -1172,7 +1172,7 @@ pub(super) async fn provider_refresh(
             .find(|(view, _)| view.name == name)
             .map(|(view, _)| view)
     });
-    let _decisions = context.approvals.lock().await;
+    let _decisions = context.locks.approvals().await;
     if let Some(view) = default_view
         && !view.tools
     {
@@ -1515,8 +1515,8 @@ async fn edit_model(
         check_provider_replay_access(&record, account)?;
         return existing_outcome(context.store, command_id, record).await;
     }
-    let _provider_write = context.provider_writes.lock().await;
-    let _decisions = context.approvals.lock().await;
+    let _provider_write = context.locks.provider_writes().await;
+    let _decisions = context.locks.approvals().await;
     if let Some(record) = existing(context.store, command_id, &fingerprint).await? {
         check_provider_replay_access(&record, account)?;
         return existing_outcome(context.store, command_id, record).await;
@@ -2108,7 +2108,7 @@ async fn append_models_updated(
     if let Some(owner) = owner {
         result["owner"] = json!(owner);
     }
-    let _commit = context.provider_commit.lock().await;
+    let _commit = context.locks.provider_commit().await;
     let appended = append(
         context.store,
         command_id,

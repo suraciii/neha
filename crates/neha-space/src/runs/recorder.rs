@@ -108,10 +108,11 @@ pub(crate) struct RunLog<'a> {
     pub(crate) links: &'a crate::computer_link::ComputerLinks,
     /// Where a picture an action made is stored for the record to name.
     pub(crate) blobs: &'a Blobs,
-    /// Serializes a memory write's plan with its append: two calls that plan
-    /// against the same projection must not both write, or the record holds
-    /// an event the projection refuses on replay.
-    pub(crate) approvals: &'a tokio::sync::Mutex<()>,
+    /// The command-plane locks a Run's writes share with commands. A memory
+    /// write's plan and its append take the approvals lock: two calls that
+    /// plan against the same projection must not both write, or the record
+    /// holds an event the projection refuses on replay.
+    pub(crate) locks: &'a crate::commands::Locks,
     /// The clock and limit used when this run asks an unattended request.
     pub(crate) expiry: Expiry,
     /// Standing Work limits and serialized firing decisions.
@@ -478,7 +479,7 @@ impl RunLog<'_> {
             }
         }
         for note in notes {
-            let _write = self.approvals.lock().await;
+            let _write = self.locks.approvals().await;
             let write = {
                 let Ok(state) = self.state.read() else {
                     return;
@@ -1766,7 +1767,7 @@ impl Recorder for RunRecorder<'_> {
         // same one the command surface takes for a memory removal. Two calls
         // that plan from one projection must not both write: the record would
         // hold an event the projection refuses.
-        let _write = self.log.approvals.lock().await;
+        let _write = self.log.locks.approvals().await;
         let plan = {
             let state = self
                 .log
@@ -1889,7 +1890,7 @@ impl Recorder for RunRecorder<'_> {
     ) -> Result<ToolOutput, LoopError> {
         // A refusal answers a memory tool call too, so it is recorded with the
         // same lock as a write and replayed the same way.
-        let _write = self.log.approvals.lock().await;
+        let _write = self.log.locks.approvals().await;
         if let Some(recorded) = self.recorded_answer(step, call)? {
             return Ok(ToolOutput::full(recorded));
         }
@@ -1908,7 +1909,7 @@ impl Recorder for RunRecorder<'_> {
         // The plan write holds the Space's write lock, the same one a memory
         // write takes: each record operation is planned and recorded without
         // another one in flight, and the answer is derived from the record.
-        let _write = self.log.approvals.lock().await;
+        let _write = self.log.locks.approvals().await;
         if let Some(recorded) = self.recorded_plan(step, call)? {
             return Ok(ToolOutput::full(recorded));
         }
@@ -1970,7 +1971,7 @@ impl Recorder for RunRecorder<'_> {
     async fn vault(&mut self, step: u32, call: &LoopCall) -> Result<VaultAnswer, LoopError> {
         // The answer, the entry it saves, and the removal it makes hold the
         // Space's write lock, the same one a credential card's submit takes.
-        let _write = self.log.approvals.lock().await;
+        let _write = self.log.locks.approvals().await;
         // A call the record already answered does not run again: a replay
         // returns the exact text the Model read the first time.
         if let Some(answer) = self.recorded_vault_answer(step, call)? {
@@ -2014,7 +2015,7 @@ impl Recorder for RunRecorder<'_> {
         // A request commits with its Bot Message and Card. The answer lock
         // orders that commit with an answer, a redirect answer, and expiry,
         // which take the same lock before the Bot gate.
-        let _write = self.log.approvals.lock().await;
+        let _write = self.log.locks.approvals().await;
         if let Some(existing) = self.question_at(step, call)? {
             let answer_message = match existing.answer {
                 Some(answer_id) => self
@@ -2430,7 +2431,7 @@ impl RunRecorder<'_> {
             answer_history(self.log.store, self.log.state, &scope, &self.mcp, request).await?;
         // The answer commits under the same lock a memory write takes, so two
         // calls can never record two answers for one call.
-        let _write = self.log.approvals.lock().await;
+        let _write = self.log.locks.approvals().await;
         if let Some(recorded) = self.recorded_answer(step, call)? {
             return Ok(ToolOutput::full(recorded));
         }

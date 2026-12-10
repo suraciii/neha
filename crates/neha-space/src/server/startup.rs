@@ -961,17 +961,9 @@ impl SpaceServer {
                 screens: Arc::new(crate::screens::Screens::with_state(state)),
                 presence: crate::presence::Presence::with_clock(presence_clock),
                 pairings: tokio::sync::Mutex::new(PairingAttempts::default()),
-                approvals: Arc::new(tokio::sync::Mutex::new(())),
-                groups: Arc::new(crate::commands::GroupLocks::default()),
-                board_attachments: Arc::new(tokio::sync::Mutex::new(())),
-                computer_assignments: tokio::sync::Mutex::new(()),
-                management: tokio::sync::Mutex::new(()),
+                locks: Arc::new(crate::commands::Locks::default()),
                 worker_runtime,
-                provider_writes: tokio::sync::Mutex::new(()),
-                provider_commit: Arc::new(tokio::sync::Mutex::new(())),
-                library: tokio::sync::Mutex::new(()),
                 mcp_tools: crate::commands::McpToolsCache::default(),
-                roles: tokio::sync::Mutex::new(()),
                 runs,
                 expiry: crate::expiry::Expiry::with_clock(
                     clock,
@@ -983,7 +975,6 @@ impl SpaceServer {
                 )),
                 package_indexes: crate::package_index::PackageIndexCache::default(),
                 signins: tokio::sync::Mutex::new(HashMap::new()),
-                signin_start: tokio::sync::Mutex::new(()),
                 oauth: match shared.as_ref() {
                     Some(shared) => {
                         crate::oauth::OAuthClient::with_http(shared.oauth_http(), policy.security)
@@ -1145,9 +1136,7 @@ impl SpaceServer {
             tool_timeout: self.tool_timeout,
             links: Arc::clone(&self.links),
             screens: Arc::clone(&self.screens),
-            approvals: Arc::clone(&self.approvals),
-            groups: Arc::clone(&self.groups),
-            provider_commit: Arc::clone(&self.provider_commit),
+            locks: Arc::clone(&self.locks),
             runs: Arc::clone(&self.runs),
             expiry: self.expiry.clone(),
             standing: Arc::clone(&self.standing),
@@ -1287,7 +1276,7 @@ impl SpaceServer {
         } else if self.ui.is_some() {
             router = router.fallback(get(client_file));
         }
-        router
+        let router = router
             .route_layer(middleware::from_fn(matched_route))
             .layer(DefaultBodyLimit::max(64 * 1024))
             .layer(middleware::from_fn_with_state(
@@ -1295,8 +1284,13 @@ impl SpaceServer {
                 internal_gateway_guard,
             ))
             .layer(middleware::from_fn_with_state(Arc::clone(self), guard))
-            .layer(middleware::from_fn(trace_request))
-            .with_state(Arc::clone(self))
+            .layer(middleware::from_fn(trace_request));
+        // The lock-order root is a debug and test aid; `lock_order_root` is
+        // compiled out with this same cfg, so installing it in a release build
+        // would not resolve. The request path stays direct in release.
+        #[cfg(any(debug_assertions, test, feature = "test-support"))]
+        let router = router.layer(middleware::from_fn(lock_order_root));
+        router.with_state(Arc::clone(self))
     }
 }
 

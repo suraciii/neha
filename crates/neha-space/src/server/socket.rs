@@ -86,9 +86,12 @@ pub(super) async fn socket(
                 span.in_scope(|| {
                     tracing::debug!(target: "neha::ws", event = "ws.connect", connection_id = %connection_id, "a client connected");
                 });
-                handle_socket(socket, server, account, session)
-                    .instrument(span.clone())
-                    .await;
+                // The upgrade callback runs in a new task; task-locals do not
+                // cross the spawn, so this task enters its own command root.
+                crate::commands::command_root(
+                    handle_socket(socket, server, account, session).instrument(span.clone()),
+                )
+                .await;
                 span.in_scope(|| {
                     tracing::debug!(target: "neha::ws", event = "ws.disconnect", connection_id = %connection_id, "a client disconnected");
                 });

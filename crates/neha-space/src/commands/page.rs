@@ -77,7 +77,7 @@ pub(super) async fn page_rename(
     }
     let title = title.trim().to_owned();
     check_page_title(&title).map_err(|error| ApiError::invalid_argument(error.to_string()))?;
-    let _library = context.library.lock().await;
+    let _library = context.locks.library().await;
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
@@ -140,7 +140,7 @@ pub(super) async fn page_sharing(
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
-    let _library = context.library.lock().await;
+    let _library = context.locks.library().await;
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
@@ -221,7 +221,7 @@ pub(super) async fn page_delete(
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
-    let _library = context.library.lock().await;
+    let _library = context.locks.library().await;
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }

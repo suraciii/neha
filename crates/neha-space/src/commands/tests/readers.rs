@@ -1825,7 +1825,7 @@ async fn board_readers_contract(fixture: &Fixture) {
     let queued = crate::commands::schedule_group(
         context.store,
         context.state,
-        context.groups,
+        context.locks.groups(),
         context.runs,
         base.group,
     )
