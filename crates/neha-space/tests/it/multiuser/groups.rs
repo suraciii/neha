@@ -733,6 +733,69 @@ async fn a_handoff_suppresses_the_source_bots_trailing_text() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_handoff_then_a_newer_steer_posts_the_answer_again() {
+    let (mut fixture, _outsider) = group_fixture(
+        &["Scout", "Helper"],
+        vec![
+            GroupReply::Call(
+                "handoff_to_bot".to_owned(),
+                json!({"to": "Helper", "text": "please help"}),
+            ),
+            // The source Bot's request that was in flight when the User
+            // steered it, and the steer's own answer, read the same text so
+            // the assertion does not depend on which Run asks first.
+            GroupReply::Hold("answer to steer".to_owned()),
+            GroupReply::Hold("answer to steer".to_owned()),
+            GroupReply::Hold("answer to steer".to_owned()),
+        ],
+    )
+    .await;
+    let scout = fixture.bots[0];
+    let mut root = group_message(fixture.group, "@Scout start");
+    root.mentions.push(scout);
+    let sent = group_send(&mut fixture.owner, root).await;
+    let root: Id = serde_json::from_value(sent["message"].clone()).unwrap();
+    let scout_run: Id = serde_json::from_value(sent["runs"][0]["run"].clone()).unwrap();
+
+    // The Handoff is recorded and both Bots' next requests are in flight
+    // when the User steers the source Run.
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while fixture.provider.requests() < 3 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("both Runs ask the Provider");
+    let mut steer = group_message(fixture.group, "@Scout also check this");
+    steer.mentions.push(scout);
+    steer.reply_to = Some(root);
+    let steered = group_send(&mut fixture.owner, steer).await;
+    assert_eq!(steered["status"], "steered", "{steered}");
+    assert_eq!(steered["run"], json!(scout_run));
+    for gate in 0..3 {
+        fixture.provider.release(gate);
+    }
+
+    // The Handoff no longer suppresses the reply: the source Run reads the
+    // newer steer and posts its answer.
+    let shown = group_run(&mut fixture.owner, scout_run, "succeeded").await;
+    assert!(
+        shown["reply"].is_string(),
+        "a newer steer reopens the source Run's reply: {shown}"
+    );
+    let history = group_history(&mut fixture).await;
+    assert!(
+        history
+            .iter()
+            .filter(|message| message["text"] == "answer to steer")
+            .count()
+            >= 2,
+        "the source and target Bots both answer: {history:?}"
+    );
+    fixture.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_group_thread_handoff_budget_stops_and_a_human_resets_it() {
     let (mut fixture, _outsider) = group_fixture_with_limit(
         &["Scout", "Helper"],

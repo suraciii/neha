@@ -25,6 +25,8 @@ struct Fixture {
     gates: Vec<Gate>,
     clock: Arc<ManualClock>,
     events: Socket,
+    /// The Provider's reply script, so a case can fill in an id it learned.
+    script: Arc<std::sync::Mutex<Vec<ScriptedReply>>>,
 }
 
 async fn fixture(script: Vec<ScriptedReply>) -> Fixture {
@@ -39,7 +41,8 @@ async fn fixture_with_config(config: &str, script: Vec<ScriptedReply>) -> Fixtur
         .await
         .unwrap();
     let invite = String::new();
-    let (local, recorded, gates) = local_bot_recording_gated(&running, &invite, script).await;
+    let (local, recorded, gates, script) =
+        local_bot_recording_gated_script(&running, &invite, script).await;
     let mut events = open_socket_with(&running, &local.token, &[STANDING_WORK_CAPABILITY]).await;
     subscribe(&mut events).await;
     Fixture {
@@ -50,6 +53,7 @@ async fn fixture_with_config(config: &str, script: Vec<ScriptedReply>) -> Fixtur
         gates,
         clock,
         events,
+        script,
     }
 }
 
@@ -106,6 +110,7 @@ impl Fixture {
             gates,
             clock,
             events,
+            script: self.script,
         }
     }
 
@@ -3594,5 +3599,95 @@ async fn never_ask_keeps_an_automations_first_mcp_call() {
 
     worker.close(None).await.unwrap();
     server_task.abort();
+    fixture.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn every_automation_tool_runs_end_to_end_under_its_new_name() {
+    let mut fixture = fixture(vec![
+        tool(
+            "automation_create",
+            json!({
+                "name": "every morning",
+                "when": schedule_every(300),
+                "prompt": "check in"
+            }),
+        ),
+        tool("automation_list", json!({})),
+        hold_tool("automation_run", json!({})),
+        hold_tool("automation_pause", json!({})),
+        hold_tool("automation_delete", json!({})),
+        text("done"),
+    ])
+    .await;
+    let run = send(
+        &mut fixture.local.socket,
+        fixture.local.chat,
+        "manage standing work",
+    )
+    .await;
+
+    // The create call records the Automation; the next requests are held
+    // until the test fills in the identifier it learned from the record.
+    fixture
+        .wait_for_full("the Automation", |state| state.standing_work.len() == 1)
+        .await;
+    let work = *fixture
+        .state()
+        .standing_work
+        .keys()
+        .next()
+        .expect("the created Automation");
+    {
+        let mut script = fixture.script.lock().unwrap();
+        script[2] = tool("automation_run", json!({"work": work}));
+        script[3] = tool("automation_pause", json!({"work": work}));
+        script[4] = tool("automation_delete", json!({"work": work}));
+    }
+    for gate in &fixture.gates {
+        gate.open();
+    }
+
+    fixture
+        .wait_for_full("the Automation to be deleted", |state| {
+            state.standing_work.is_empty()
+        })
+        .await;
+    fixture
+        .wait_for_full("the run", |state| {
+            state
+                .runs
+                .get(&run)
+                .is_some_and(|run| run.status == RunStatus::Succeeded)
+        })
+        .await;
+
+    let state = fixture.full_state().await;
+    let actions: Vec<String> = state
+        .runs
+        .get(&run)
+        .expect("the run")
+        .actions
+        .iter()
+        .map(|action| action.tool.clone())
+        .collect();
+    assert_eq!(
+        actions,
+        [
+            "automation_create",
+            "automation_list",
+            "automation_run",
+            "automation_pause",
+            "automation_delete",
+        ],
+        "every Automation tool runs under its new name"
+    );
+    assert!(
+        actions
+            .iter()
+            .all(|name| !name.starts_with("standing_work_")),
+        "no old tool name reached the Model: {actions:?}"
+    );
+
     fixture.shutdown().await;
 }

@@ -803,7 +803,7 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
     fn may_finish_silently(&self) -> bool {
         self.state
             .read()
-            .is_ok_and(|state| state.run_may_finish_silently(self.run))
+            .is_ok_and(|state| state.run_handed_off_without_later_steer(self.run))
     }
 
     #[allow(clippy::manual_async_fn)]

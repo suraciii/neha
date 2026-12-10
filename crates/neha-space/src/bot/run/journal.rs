@@ -1232,6 +1232,16 @@ impl Recorder for RunRecorder<'_> {
         self.log.budget_exceeded()
     }
 
+    async fn may_end_silently(&mut self) -> bool {
+        // A Run that must answer cannot end with no text. The record decides:
+        // a Handoff with no newer steer, or an unaddressed silent-eligible Run
+        // that took no visible Action, may finish silently.
+        self.log
+            .state()
+            .read()
+            .is_ok_and(|state| state.run_may_end_silently(self.log.run))
+    }
+
     async fn instruction(&mut self) -> Result<Option<String>, LoopError> {
         // The prompt is rebuilt from the record for every request, so a plan
         // or memory write between two steps changes what the next one reads.

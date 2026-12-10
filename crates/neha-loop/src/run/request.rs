@@ -188,10 +188,12 @@ where
             )
             .await?;
         recorder.step(step, reply.usage, 0, Vec::new()).await?;
+        let may_end_silently =
+            runtime.may_finish_silently() || allow_silent && recorder.may_end_silently().await;
         return Ok(RequestStep::Finished(final_reply(
             reply.content,
             *usage,
-            allow_silent || runtime.may_finish_silently(),
+            may_end_silently,
         )));
     }
     let calls = step_calls(step, &reply.tool_calls, tools)?;

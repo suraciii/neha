@@ -247,6 +247,24 @@ async fn gated_provider(
     Vec<Gate>,
     std::sync::Arc<std::sync::Mutex<Vec<Value>>>,
 ) {
+    let (base, task, gates, recorded, _script) = gated_provider_with_script(script).await;
+
+    (base, task, gates, recorded)
+}
+
+/// A scripted Provider that also hands back its reply script.
+///
+/// A test that learns an identifier from a tool result rewrites a later
+/// `HoldTool` reply before opening its gate.
+async fn gated_provider_with_script(
+    script: Vec<ScriptedReply>,
+) -> (
+    String,
+    tokio::task::JoinHandle<()>,
+    Vec<Gate>,
+    std::sync::Arc<std::sync::Mutex<Vec<Value>>>,
+    std::sync::Arc<std::sync::Mutex<Vec<ScriptedReply>>>,
+) {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -274,7 +292,8 @@ async fn gated_provider(
         }
     }
     let waits = Arc::new(waits);
-    let script = Arc::new(script);
+    let script = Arc::new(std::sync::Mutex::new(script));
+    let returned_script = Arc::clone(&script);
     let requests = Arc::new(AtomicUsize::new(0));
     let recorded = Arc::new(std::sync::Mutex::new(Vec::new()));
     let seen = Arc::clone(&recorded);
@@ -288,8 +307,13 @@ async fn gated_provider(
             async move {
                 seen.lock().unwrap().push(body);
                 let index = requests.fetch_add(1, Ordering::SeqCst);
-                let chosen = index.min(script.len().saturating_sub(1));
-                let reply = script.get(chosen).cloned().expect("a scripted reply");
+                let chosen = index.min(script.lock().unwrap().len().saturating_sub(1));
+                let reply = script
+                    .lock()
+                    .unwrap()
+                    .get(chosen)
+                    .cloned()
+                    .expect("a scripted reply");
                 let body = match reply {
                     ScriptedReply::TooLarge => {
                         return Response::builder()
@@ -508,7 +532,13 @@ async fn gated_provider(
         let _ = axum::serve(listener, app).await;
     });
 
-    (format!("http://{addr}/v1"), task, gates, recorded)
+    (
+        format!("http://{addr}/v1"),
+        task,
+        gates,
+        recorded,
+        returned_script,
+    )
 }
 
 async fn scripted_provider(script: Vec<ScriptedReply>) -> (String, tokio::task::JoinHandle<()>) {
@@ -3173,6 +3203,45 @@ async fn local_bot_with_access(
 }
 
 /// Runs one local Bot whose Provider records every request it reads.
+/// Runs one local Bot whose Provider also hands back its reply script.
+async fn local_bot_recording_gated_script(
+    running: &Running,
+    invite: &str,
+    script: Vec<ScriptedReply>,
+) -> (
+    LocalBot,
+    std::sync::Arc<std::sync::Mutex<Vec<Value>>>,
+    Vec<Gate>,
+    std::sync::Arc<std::sync::Mutex<Vec<ScriptedReply>>>,
+) {
+    let (mut socket, token) = admin(running, invite).await;
+    let (base, provider_task, gates, recorded, script) = gated_provider_with_script(script).await;
+    command(&mut socket, Id::new(), provider_add(base)).await;
+    let (computer, machine) =
+        paired_computer_with_token(&mut socket, running, &machine_token_n(44)).await;
+    let created = command(&mut socket, Id::new(), add_bot("Scout", Some(computer))).await;
+    let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
+    let chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
+    let device = connect_computer(running, &machine, computer).await;
+    wait_online(&mut socket, computer).await;
+
+    (
+        LocalBot {
+            socket,
+            token,
+            device,
+            computer,
+            machine,
+            bot,
+            chat,
+            provider_task,
+        },
+        recorded,
+        gates,
+        script,
+    )
+}
+
 async fn local_bot_recording(
     running: &Running,
     invite: &str,

@@ -901,6 +901,94 @@ impl State {
         })
     }
 
+    /// Whether a Message that steered this Run addressed its Bot explicitly.
+    ///
+    /// A silent-eligible Run stops being silent once a User asks it something
+    /// directly, whether by `@name`, `@all`, or a Reply to one of its Messages.
+    #[must_use]
+    pub fn run_addressed_by_steer(&self, run: Id) -> bool {
+        let Some(view) = self.runs.get(&run) else {
+            return false;
+        };
+        let Some(steers) = self.run_steers.get(&run) else {
+            return false;
+        };
+        steers.iter().any(|steer| {
+            let Some(message) = self.message(*steer, view.chat) else {
+                return false;
+            };
+            message.all_bots
+                || message.mentions.contains(&view.bot)
+                || message.reply_to.is_some_and(|reply_to| {
+                    self.message(reply_to, view.chat)
+                        .is_some_and(|parent| parent.author == neha::record::Author::Bot(view.bot))
+                })
+        })
+    }
+
+    /// Whether the Run took an Action whose effect a User can see outside the
+    /// record.
+    ///
+    /// The list is deliberately conservative: a server's tool, a skill's
+    /// script, a write, a screen input, and every unknown name count as a
+    /// visible effect, so a new tool stays audible until it is named here.
+    #[must_use]
+    pub fn run_has_visible_side_effect(&self, run: Id) -> bool {
+        self.runs.get(&run).is_some_and(|view| {
+            view.actions.iter().any(|action| {
+                action.server.is_some() || !Self::action_has_no_visible_effect(&action.tool)
+            })
+        })
+    }
+
+    /// Whether the Run may end without a Message at this step.
+    ///
+    /// A Run with a recorded Handoff and no newer steer ends silently; an
+    /// unaddressed Run admitted with `allow_silent` ends silently only while
+    /// no explicit address reached it and no Action changed something a User
+    /// would notice.
+    #[must_use]
+    pub fn run_may_end_silently(&self, run: Id) -> bool {
+        if self.run_handed_off_without_later_steer(run) {
+            return true;
+        }
+        self.runs.get(&run).is_some_and(|view| view.allow_silent)
+            && !self.run_addressed_by_steer(run)
+            && !self.run_has_visible_side_effect(run)
+    }
+
+    /// Whether one Action leaves nothing for a silent reply to hide.
+    ///
+    /// Reads, record writes, and requests the User already saw have no effect
+    /// the Bot could be reporting. Everything else may have changed state a
+    /// User can observe.
+    fn action_has_no_visible_effect(tool: &str) -> bool {
+        matches!(
+            tool,
+            neha_loop::tools::READ_FILE
+                | neha_loop::tools::LIST_FILES
+                | neha_loop::tools::SKILL
+                | neha_loop::tools::SCREENSHOT
+                | neha_loop::tools::LIST_MEMORIES
+                | neha_loop::tools::SEARCH_HISTORY
+                | neha_loop::tools::READ_HISTORY
+                | neha_loop::tools::GROUP_READ
+                | neha_loop::tools::GROUP_SEARCH
+                | neha_loop::tools::CANVAS_READ
+                | neha_loop::tools::PLAN
+                | neha_loop::tools::TASK_LIST
+                | neha_loop::tools::SUBAGENT_LIST
+                | neha_loop::tools::REMEMBER
+                | neha_loop::tools::FORGET
+                | neha_loop::tools::REQUEST_CREDENTIAL
+                | neha_loop::tools::LIST_CREDENTIALS
+                | neha_loop::tools::ASK_USER
+                | neha_loop::tools::REQUEST_TAKEOVER
+                // A meta tool that only loads tool schemas from the Space.
+                | neha_loop::tools::LOAD_MCP_TOOLS
+        )
+    }
+
     /// Records one billed Model reply. Retries are distinct calls even when
     /// they share a step number.
     #[cfg(test)]

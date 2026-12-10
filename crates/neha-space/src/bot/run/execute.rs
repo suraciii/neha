@@ -566,58 +566,15 @@ fn settle_completion(
     if state.run_handed_off_without_later_steer(run) {
         return Ok((String::new(), true));
     }
-    let may_end_silently = allow_silent && !run_has_visible_side_effect(&state, run);
+    let may_end_silently = allow_silent
+        && !state.run_addressed_by_steer(run)
+        && !state.run_has_visible_side_effect(run);
     Ok(
         match neha_loop::silent::classify_final_reply(&text, may_end_silently) {
             neha_loop::silent::FinalReply::Silent => (String::new(), true),
             neha_loop::silent::FinalReply::Prose(text)
             | neha_loop::silent::FinalReply::Sentinel(text) => (text, false),
         },
-    )
-}
-
-/// Whether a Run took an Action whose effect a User can see outside the record.
-///
-/// The list is deliberately conservative: a server's tool, a skill's script,
-/// a write, a screen input, and every unknown name count as a visible effect,
-/// so a new tool stays audible until it is named here.
-fn run_has_visible_side_effect(state: &crate::state::State, run: Id) -> bool {
-    state.runs.get(&run).is_some_and(|view| {
-        view.actions
-            .iter()
-            .any(|action| action.server.is_some() || !action_has_no_visible_effect(&action.tool))
-    })
-}
-
-/// Whether one Action leaves nothing for a silent reply to hide.
-///
-/// Reads, record writes, and requests the User already saw have no effect the
-/// Bot could be reporting. Everything else may have changed state a User can
-/// observe.
-fn action_has_no_visible_effect(tool: &str) -> bool {
-    matches!(
-        tool,
-        neha_loop::tools::READ_FILE
-            | neha_loop::tools::LIST_FILES
-            | neha_loop::tools::SKILL
-            | neha_loop::tools::SCREENSHOT
-            | neha_loop::tools::LIST_MEMORIES
-            | neha_loop::tools::SEARCH_HISTORY
-            | neha_loop::tools::READ_HISTORY
-            | neha_loop::tools::GROUP_READ
-            | neha_loop::tools::GROUP_SEARCH
-            | neha_loop::tools::CANVAS_READ
-            | neha_loop::tools::PLAN
-            | neha_loop::tools::TASK_LIST
-            | neha_loop::tools::SUBAGENT_LIST
-            | neha_loop::tools::REMEMBER
-            | neha_loop::tools::FORGET
-            | neha_loop::tools::REQUEST_CREDENTIAL
-            | neha_loop::tools::LIST_CREDENTIALS
-            | neha_loop::tools::ASK_USER
-            | neha_loop::tools::REQUEST_TAKEOVER
-            // A meta tool that only loads tool schemas from the Space.
-            | neha_loop::tools::LOAD_MCP_TOOLS
     )
 }
 

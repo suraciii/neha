@@ -3242,3 +3242,110 @@ fn a_handoff_suppresses_a_trailing_reply_until_a_newer_steer() {
     never_handed_off.runs.insert(run, run_view());
     assert!(!never_handed_off.run_handed_off_without_later_steer(run));
 }
+
+#[test]
+fn a_silent_run_stops_being_silent_when_a_steer_addresses_it_or_it_acts() {
+    let bot = Id::new();
+    let owner = Id::new();
+    let chat = Id::new();
+    let run = Id::new();
+    let run_view = || -> crate::state::RunView {
+        let mut view: crate::state::RunView = serde_json::from_value(serde_json::json!({
+            "id": run,
+            "chat": chat,
+            "bot": bot,
+            "acting": owner,
+            "command": Id::new(),
+            "message": Id::new(),
+            "seq": "1",
+            "status": RunStatus::Running,
+            "reply": null,
+            "usage": null,
+            "error": null,
+            "approval": null,
+            "vault_request": null,
+            "question": null,
+            "cwd": null,
+            "cwd_writable": false,
+            "once_grant": null,
+            "steps": [],
+            "actions": [],
+            "plan": [],
+        }))
+        .unwrap();
+        view.allow_silent = true;
+        view
+    };
+    let steer = |id: Id, at: i64, mentions: Vec<Id>, all_bots: bool| MessageView {
+        id,
+        chat,
+        author: Author::User(owner),
+        acting: None,
+        text: "steer".to_owned(),
+        file: None,
+        card: None,
+        at: Timestamp::UNIX_EPOCH,
+        seq: seq(at),
+        run: Some(run),
+        runs: Vec::new(),
+        mentions,
+        all_bots,
+        thread_id: None,
+        reply_to: None,
+        handoff: None,
+        compacted: Some(false),
+        compacted_summary: None,
+        run_summary: None,
+        automation: None,
+        app_context: Vec::new(),
+    };
+    let mut state = State::default();
+    state.runs.insert(run, run_view());
+    assert!(
+        state.run_may_end_silently(run),
+        "an unaddressed silent Run may end silently"
+    );
+
+    let plain = steer(Id::new(), 2, Vec::new(), false);
+    state.messages.push(plain.clone());
+    state.run_steers.insert(run, vec![plain.id]);
+    assert!(
+        state.run_may_end_silently(run),
+        "an unaddressed steer keeps the permission"
+    );
+
+    let addressed = steer(Id::new(), 3, vec![bot], false);
+    state.messages.push(addressed.clone());
+    state.run_steers.insert(run, vec![addressed.id]);
+    assert!(
+        !state.run_may_end_silently(run),
+        "a steer that names the Bot must be answered"
+    );
+
+    let all = steer(Id::new(), 4, Vec::new(), true);
+    state.messages.push(all.clone());
+    state.run_steers.insert(run, vec![all.id]);
+    assert!(
+        !state.run_may_end_silently(run),
+        "@all addresses every Bot in the Group"
+    );
+
+    // A visible Action also removes the permission, whatever the steer says.
+    state.run_steers.insert(run, Vec::new());
+    let action: crate::state::ActionView = serde_json::from_value(serde_json::json!({
+        "id": Id::new(),
+        "step": 1,
+        "tool": "shell",
+        "arguments": {"command": "true"},
+        "status": "succeeded",
+        "output": "ok",
+        "truncated": false,
+        "omitted_bytes": 0,
+    }))
+    .unwrap();
+    state.runs.get_mut(&run).unwrap().actions.push(action);
+    assert!(
+        !state.run_may_end_silently(run),
+        "a side-effecting Action must stay audible"
+    );
+}

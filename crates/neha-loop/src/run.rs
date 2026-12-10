@@ -662,6 +662,15 @@ pub trait Recorder {
         )))
     }
 
+    /// Whether this Run may end without a Message at this step.
+    ///
+    /// The Space answers from the record: a Run that already handed work off,
+    /// or an unaddressed Run that admitted a silent answer, may finish with no
+    /// text. A Run that must answer cannot.
+    fn may_end_silently(&mut self) -> impl Future<Output = bool> + Send {
+        std::future::ready(false)
+    }
+
     /// Returns the instruction the next ordinary request reads, rebuilt from
     /// the record, or `None` when the request keeps the one it carries.
     ///
