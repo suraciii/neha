@@ -1810,16 +1810,6 @@ struct TakeoverArguments {
     reason: String,
 }
 
-/// Parses the arguments of a `load_mcp_tools` call.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct LoadMcpToolsArguments {
-    #[serde(default)]
-    tools: Vec<String>,
-    #[serde(default)]
-    query: Option<String>,
-}
-
 /// Parses the arguments of a `thread_reply` call.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -2143,37 +2133,64 @@ pub fn parse(name: &str, arguments: &str) -> Result<Call, String> {
 /// or both. Names are trimmed and bounded here, before the Space resolves
 /// them, so a malformed call fails on the step that made it.
 fn load_mcp_tools_arguments(arguments: &str) -> Result<LoadMcpToolsCall, String> {
-    let arguments: LoadMcpToolsArguments =
+    let value: serde_json::Value =
         serde_json::from_str(arguments).map_err(|error| error.to_string())?;
-    if arguments.tools.len() > MAX_LOAD_TOOLS {
-        return Err(format!(
-            "load_mcp_tools loads at most {MAX_LOAD_TOOLS} tools in one call"
-        ));
-    }
-    let mut tools = Vec::with_capacity(arguments.tools.len());
-    for name in arguments.tools {
-        let name = name.trim().to_owned();
-        if name.is_empty() {
-            return Err("a load_mcp_tools name is empty".to_owned());
-        }
-        if name.chars().count() > MAX_LOAD_CHARS {
-            return Err(format!(
-                "an MCP tool name is at most {MAX_LOAD_CHARS} characters"
-            ));
-        }
-        tools.push(name);
-    }
-    let query = arguments
-        .query
-        .map(|query| query.trim().to_owned())
-        .filter(|query| !query.is_empty());
-    if let Some(query) = &query
-        && query.chars().count() > MAX_LOAD_CHARS
+    let object = value
+        .as_object()
+        .ok_or_else(|| "load_mcp_tools takes an object".to_owned())?;
+    if let Some(unknown) = object
+        .keys()
+        .find(|key| !matches!(key.as_str(), "tools" | "query"))
     {
-        return Err(format!(
-            "an MCP tool query is at most {MAX_LOAD_CHARS} characters"
-        ));
+        return Err(format!("load_mcp_tools does not take {unknown:?}"));
     }
+    let tools = match object.get("tools") {
+        None => Vec::new(),
+        Some(serde_json::Value::Array(items)) => {
+            if items.is_empty() {
+                return Err("load_mcp_tools names at least one tool".to_owned());
+            }
+            if items.len() > MAX_LOAD_TOOLS {
+                return Err(format!(
+                    "load_mcp_tools loads at most {MAX_LOAD_TOOLS} tools in one call"
+                ));
+            }
+            let mut tools = Vec::with_capacity(items.len());
+            for item in items {
+                let name = item
+                    .as_str()
+                    .ok_or_else(|| "a load_mcp_tools name must be a string".to_owned())?;
+                if name.chars().count() > MAX_LOAD_CHARS {
+                    return Err(format!(
+                        "an MCP tool name is at most {MAX_LOAD_CHARS} characters"
+                    ));
+                }
+                let name = name.trim();
+                if name.is_empty() {
+                    return Err("a load_mcp_tools name is empty".to_owned());
+                }
+                tools.push(name.to_owned());
+            }
+            tools
+        }
+        Some(_) => return Err("load_mcp_tools `tools` must be an array of strings".to_owned()),
+    };
+    let query = match object.get("query") {
+        None => None,
+        Some(serde_json::Value::String(query)) => {
+            if query.is_empty() {
+                return Err("a load_mcp_tools query is empty".to_owned());
+            }
+            if query.chars().count() > MAX_LOAD_CHARS {
+                return Err(format!(
+                    "an MCP tool query is at most {MAX_LOAD_CHARS} characters"
+                ));
+            }
+            let query = query.trim();
+            (!query.is_empty()).then(|| query.to_owned())
+        }
+        Some(_) => return Err("load_mcp_tools `query` must be a string".to_owned()),
+    };
     if tools.is_empty() && query.is_none() {
         return Err("load_mcp_tools needs at least one tool name or a query".to_owned());
     }
@@ -3120,6 +3137,12 @@ mod tests {
             r#"{"tools":[""]}"#.to_owned(),
             r#"{"tools":["   "],"query":"search"}"#.to_owned(),
             r#"{"tools":["linear/list_issues"],"extra":1}"#.to_owned(),
+            r#"{"query":null}"#.to_owned(),
+            r#"{"tools":["linear/list_issues"],"query":null}"#.to_owned(),
+            r#"{"tools":["linear/list_issues"],"query":""}"#.to_owned(),
+            r#"{"tools":"linear/list_issues"}"#.to_owned(),
+            r#"{"tools":[null]}"#.to_owned(),
+            serde_json::json!({"tools": [format!(" {} ", "x".repeat(200))]}).to_string(),
             serde_json::json!({"tools": ["x".repeat(201)]}).to_string(),
             serde_json::json!({"query": "x".repeat(201)}).to_string(),
             serde_json::json!({"tools": (0..17).map(|index| format!("t{index}")).collect::<Vec<_>>()})

@@ -127,14 +127,17 @@ impl McpCatalog {
         }
         // The name a Model passes back is the tool's readable identity, not
         // its hashed model-facing name: `<server>/<tool>`, with a stable
-        // suffix when two servers share a name and a tool name.
+        // suffix when two servers share a name and a tool name. A sorted walk
+        // assigns every base and every hash the same way in every process.
+        let mut ordered: Vec<&ExposedMcpTool> = by_name.values().collect();
+        ordered.sort_by(|left, right| left.model_name.cmp(&right.model_name));
         let mut base_counts: HashMap<String, usize> = HashMap::new();
-        for tool in by_name.values() {
+        for tool in &ordered {
             *base_counts.entry(catalog_base_name(tool)).or_default() += 1;
         }
         let mut catalog_of: HashMap<String, String> = HashMap::with_capacity(by_name.len());
         let mut used: HashSet<String> = HashSet::with_capacity(by_name.len());
-        for tool in by_name.values() {
+        for tool in ordered {
             let base = catalog_base_name(tool);
             let unique = base_counts.get(&base) == Some(&1)
                 && base.chars().count() <= MAX_CATALOG_NAME_CHARS;
@@ -215,10 +218,24 @@ impl McpCatalog {
                 tool.tool.to_lowercase()
             );
             let description = tool.description.to_lowercase();
-            let name_hit = terms.iter().all(|term| names.contains(term));
-            if name_hit || terms.iter().all(|term| description.contains(term)) {
-                hits.push((if name_hit { 0 } else { 1 }, catalog_name, tool));
+            // A term may match a name or a description, so `github issues`
+            // finds a server named github whose tool describes issues.
+            let any_hit = terms
+                .iter()
+                .all(|term| names.contains(term) || description.contains(term));
+            if !any_hit {
+                continue;
             }
+            let name_hit = terms.iter().all(|term| names.contains(term));
+            let description_hit = terms.iter().all(|term| description.contains(term));
+            let rank = if name_hit {
+                0
+            } else if description_hit {
+                1
+            } else {
+                2
+            };
+            hits.push((rank, catalog_name, tool));
         }
         hits.sort_by(|left, right| (left.0, &left.1).cmp(&(right.0, &right.1)));
 
@@ -598,6 +615,79 @@ mod tests {
                 })
                 .collect(),
         )
+    }
+
+    #[test]
+    fn a_catalog_names_tools_the_same_way_whatever_order_they_arrive_in() {
+        let first = Id::new();
+        let second = Id::new();
+        // Two servers share a name, so both `search` tools need a
+        // disambiguated catalog name. The map is the whole assignment: it must
+        // not depend on the HashMap walk that built the catalog.
+        let mut tools = vec![
+            tool(first, "docs", "search", "Search the first server."),
+            tool(second, "docs", "search", "Search the second server."),
+            tool(second, "docs", "write", "Write the second server."),
+        ];
+        tools.extend((0..18).map(|index| {
+            tool(
+                first,
+                "docs",
+                &format!("tool_{index}"),
+                &format!("Tool {index}."),
+            )
+        }));
+        let forward = McpCatalog::build(tools.clone());
+        let mut reversed = tools;
+        reversed.reverse();
+        let backward = McpCatalog::build(reversed);
+        let assignment = |catalog: &McpCatalog| -> std::collections::BTreeMap<String, String> {
+            catalog
+                .catalog_of
+                .iter()
+                .map(|(model_name, catalog_name)| (model_name.clone(), catalog_name.clone()))
+                .collect()
+        };
+        assert_eq!(assignment(&forward), assignment(&backward));
+        assert_eq!(
+            forward.prompt_catalog(),
+            backward.prompt_catalog(),
+            "the prompt names the same catalog names in the same order"
+        );
+        assert!(
+            forward
+                .catalog_of
+                .values()
+                .any(|name| name.starts_with("docs/search-")),
+            "a shared base name is disambiguated: {:?}",
+            forward.catalog_of
+        );
+        assert!(
+            forward.catalog_of.values().any(|name| name == "docs/write"),
+            "a unique base name keeps its readable form"
+        );
+    }
+
+    #[test]
+    fn a_search_matches_terms_across_names_and_descriptions() {
+        let server = Id::new();
+        let catalog = McpCatalog::build(vec![
+            tool(server, "github", "list", "List issues in a repository."),
+            tool(server, "github", "create", "Create a repository."),
+        ]);
+        let hits = catalog.search("github issues");
+        assert_eq!(
+            hits.iter()
+                .map(|tool| tool.tool.as_str())
+                .collect::<Vec<_>>(),
+            vec!["list"],
+            "one term may match the name and another the description"
+        );
+        assert_eq!(
+            catalog.search("github").len(),
+            2,
+            "a single term matches both names"
+        );
     }
 
     #[test]

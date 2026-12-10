@@ -2113,3 +2113,114 @@ async fn a_bots_ask_rule_wins_over_another_bots_allow() {
     server_task.abort();
     running.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restart_rebuilds_loaded_mcp_tools_and_never_offers_an_app_only_tool() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = test_home(dir.path());
+    let first = crate::start(root.clone(), 0).await.unwrap();
+    let (mut socket, _token) = admin(&first, "").await;
+    let mut tools: Vec<Value> = (0..25)
+        .map(|index| {
+            json!({
+                "name": format!("tool-{index}"),
+                "description": format!("Docs tool {index}."),
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {"query": {"type": "string"}},
+                },
+            })
+        })
+        .collect();
+    // A tool only an app may call is never part of the Model's catalog, so
+    // `load_mcp_tools` cannot reach it either.
+    tools.push(json!({
+        "name": "hidden",
+        "description": "Only an app calls this.",
+        "inputSchema": {"type": "object"},
+        "_meta": {"ui": {"visibility": ["app"]}},
+    }));
+    let (url, server_task) = fake_mcp_server_listing(tools).await;
+    let server = add_mcp_server(&mut socket, "docs", &url, None).await;
+    let (base, provider_task, recorded) = scripted_provider_recording(vec![
+        tool("load_mcp_tools", json!({"tools": ["docs/hidden"]})),
+        tool("load_mcp_tools", json!({"tools": ["docs/tool-7"]})),
+        tool("mcp__docs__tool-7", json!({"query": "hi"})),
+        text("done"),
+    ])
+    .await;
+    let created = command(&mut socket, Id::new(), add_bot("Scout", None)).await;
+    let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
+    let chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
+    command(&mut socket, Id::new(), provider_add(base)).await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotMcpEnable { bot, server },
+    )
+    .await;
+
+    let queued = submit(&mut socket, chat, "use the docs", None).await;
+    let run = run_of(&queued);
+    wait_status(&mut socket, run, "waiting").await;
+    let approval: Id =
+        serde_json::from_value(approval_for_run(&mut socket, run).await["approval"].clone())
+            .unwrap();
+    let requests = recorded.lock().unwrap().clone();
+    assert_eq!(requests.len(), 3, "the two loads and the write call");
+    let first_prompt = requests[0]["messages"][0]["content"].as_str().unwrap();
+    assert!(
+        !first_prompt.contains("hidden"),
+        "an app-only tool never enters the prompt catalog: {first_prompt}"
+    );
+    let hidden_answer = serde_json::to_string(&requests[1]["messages"]).unwrap();
+    assert!(
+        hidden_answer.contains("not_found") && hidden_answer.contains("docs/hidden"),
+        "naming an app-only tool loads nothing: {hidden_answer}"
+    );
+
+    socket.close(None).await.unwrap();
+    first.shutdown().await;
+
+    // A restart rebuilds the loaded schemas from the recorded answers before
+    // the approved MCP call replays.
+    let second = crate::start(root.clone(), 0).await.unwrap();
+    let token = sign_in(&second, "Ada").await;
+    let mut socket = open_socket(&second, &token).await;
+    assert_eq!(
+        wait_status(&mut socket, run, "waiting").await["status"],
+        "waiting",
+        "the undecided approval keeps the run waiting"
+    );
+    let decided = decide_approval(&mut socket, approval, true, false).await;
+    assert_eq!(decided["status"], "allowed");
+    let finished = wait_run(&mut socket, run).await;
+    assert_eq!(finished["status"], "succeeded", "{finished}");
+    assert_eq!(last_message(&mut socket, chat).await["text"], "done");
+    assert_eq!(
+        started_actions(&second, run).await.len(),
+        1,
+        "the approved MCP call ran once after the restart"
+    );
+    let requests = recorded.lock().unwrap().clone();
+    assert_eq!(requests.len(), 4, "the restarted run made one more request");
+    let restored: Vec<String> = requests[3]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["function"]["name"].as_str().unwrap().to_owned())
+        .collect();
+    assert!(
+        restored.contains(&"mcp__docs__tool-7".to_owned()),
+        "the restarted request carries the loaded schema: {restored:?}"
+    );
+    assert!(
+        !restored.iter().any(|name| name.contains("hidden")),
+        "the app-only tool is still absent: {restored:?}"
+    );
+
+    socket.close(None).await.unwrap();
+    second.shutdown().await;
+    provider_task.abort();
+    server_task.abort();
+}

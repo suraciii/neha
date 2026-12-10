@@ -1362,8 +1362,9 @@ pub(crate) async fn discover_tools(
 ///
 /// Each `load_mcp_tools` answer records the model-facing names it loaded, so a
 /// resumed Run rebuilds those schemas from the catalog before it continues.
-/// Answers replay in step and call order, and a tool the catalog no longer
-/// offers is skipped instead of failing the Run.
+/// Answers replay in the order the Model asked for them, a tool the catalog
+/// no longer offers is skipped instead of failing the Run, and the tool list
+/// grows only at its end.
 pub(crate) fn restore_loaded_mcp_tools(
     state: crate::state::StateRef<'_>,
     run: Id,
@@ -1373,14 +1374,32 @@ pub(crate) fn restore_loaded_mcp_tools(
     let Ok(state) = state.read() else {
         return;
     };
-    let mut answers: Vec<(u32, &str, &str)> = state
+    // The record keeps each reply's calls in the order the Model wrote them,
+    // and a call identifier is the Model's own string: only the reply order
+    // reproduces the order the loads appended their schemas in.
+    let mut order: std::collections::HashMap<(u32, &str), (usize, usize)> =
+        std::collections::HashMap::new();
+    for (reply_index, reply) in state.run_replies(run).iter().enumerate() {
+        for (call_index, call) in reply.calls.iter().enumerate() {
+            order
+                .entry((reply.step, call.call.as_str()))
+                .or_insert((reply_index, call_index));
+        }
+    }
+    let mut answers: Vec<((usize, usize), u32, &str, &str)> = state
         .memory_answers
         .iter()
         .filter(|((answer_run, _, _), _)| *answer_run == run)
-        .map(|((_, step, call), answer)| (*step, call.as_str(), answer.as_str()))
+        .map(|((_, step, call), answer)| {
+            let position = order
+                .get(&(*step, call.as_str()))
+                .copied()
+                .unwrap_or((usize::MAX, 0));
+            (position, *step, call.as_str(), answer.as_str())
+        })
         .collect();
-    answers.sort_by(|left, right| (left.0, left.1).cmp(&(right.0, right.1)));
-    for (_, _, answer) in answers {
+    answers.sort_by(|left, right| (left.0, left.1, left.2).cmp(&(right.0, right.1, right.2)));
+    for (_, _, _, answer) in answers {
         let Ok(value) = serde_json::from_str::<serde_json::Value>(answer) else {
             continue;
         };
