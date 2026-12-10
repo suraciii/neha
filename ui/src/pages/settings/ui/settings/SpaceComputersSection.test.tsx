@@ -371,7 +371,7 @@ describe("SpaceComputersSection quotas", () => {
       adminComputers: [makeAdminComputer()],
     });
 
-    expect(view.queryByText("Desktop quotas")).toBeNull();
+    expect(view.queryByText("Hosted Computer quotas")).toBeNull();
     expect(view.queryByText("Managed Computers")).toBeNull();
     expect(view.queryByRole("button", { name: "Stop Work" })).toBeNull();
     expect(view.getByText(t("settings.computers.desktop.unavailable"))).toBeTruthy();
@@ -456,7 +456,7 @@ describe("SpaceComputersSection managed inventory", () => {
     await waitFor(() => expect(document.activeElement).toBe(cancel));
     expect(
       view.getByText(
-        "This stops the Desktop and its running work. Its files and Workspace stay saved.",
+        "This stops the Hosted Computer and its running work. Its files and Workspace stay saved.",
       ),
     ).toBeTruthy();
 
@@ -466,7 +466,7 @@ describe("SpaceComputersSection managed inventory", () => {
     expect(onStopAdminComputer).not.toHaveBeenCalled();
 
     press(restoredTrigger);
-    press(view.getByRole("button", { name: "Stop this Desktop?" }));
+    press(view.getByRole("button", { name: "Stop this Hosted Computer?" }));
     await waitFor(() => expect(onStopAdminComputer).toHaveBeenCalledWith("c1"));
     expect(onNote).toHaveBeenNthCalledWith(1, null);
     expect(onNote).toHaveBeenNthCalledWith(2, "settings.computers.admin.stop.done");
@@ -482,8 +482,8 @@ describe("SpaceComputersSection managed inventory", () => {
     });
 
     expect(view.queryByRole("button", { name: "Stop Work" })).toBeNull();
-    expect(view.queryByRole("button", { name: "Stop this Desktop?" })).toBeNull();
-    expect(view.getByText("This Space keeps Desktops awake; Stop is off.")).toBeTruthy();
+    expect(view.queryByRole("button", { name: "Stop this Hosted Computer?" })).toBeNull();
+    expect(view.getByText("This Space keeps Hosted Computers awake; Stop is off.")).toBeTruthy();
   });
 
   it("keeps managed Computers beside a read error and retries the inventory", async () => {

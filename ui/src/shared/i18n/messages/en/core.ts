@@ -246,7 +246,7 @@ const core = {
   "error.invalid": "There is a problem with that value.",
   "error.password": "The password is too short. Use at least 8 characters.",
   "error.permission": "This Space does not allow that change.",
-  "error.quota": "This Space has reached its Desktop limit.",
+  "error.quota": "This Space has reached its Hosted Computer limit.",
   "error.rate": "Too many sign-in attempts. Wait a few minutes.",
   "error.record": "That record is no longer available.",
   "error.session": "The session ended. Reload the page and sign in again.",

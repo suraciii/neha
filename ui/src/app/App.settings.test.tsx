@@ -374,12 +374,14 @@ describe("the Settings dialog", () => {
       target: { value: "Personal Desktop" },
     });
     flush();
-    await waitFor(() => expect(button(view, "Create Desktop").disabled).toBe(false));
-    flush(() => fireEvent.click(button(view, "Create Desktop")));
+    await waitFor(() => expect(button(view, "Create Hosted Computer").disabled).toBe(false));
+    flush(() => fireEvent.click(button(view, "Create Hosted Computer")));
     await waitFor(() =>
       expect(space.computerCreates).toEqual([{ name: "Personal Desktop", sharing: "exclusive" }]),
     );
-    await waitFor(() => expect(element(view, ".dialog__note").textContent).toBe("Desktop created"));
+    await waitFor(() =>
+      expect(element(view, ".dialog__note").textContent).toBe("Hosted Computer created"),
+    );
     expect(space.asked).not.toContain("computer_admin_inventory");
   });
 

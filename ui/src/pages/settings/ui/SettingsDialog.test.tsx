@@ -753,7 +753,7 @@ describe("SettingsDialog section boundaries", () => {
     type(field(view.container, "desktop_quotas_per_space"), "8");
     fireEvent.click(button(view.container, "Stop"));
     flush();
-    expect(button(view.container, "Stop this Desktop?")).toBeTruthy();
+    expect(button(view.container, "Stop this Hosted Computer?")).toBeTruthy();
 
     view.open("computers");
     expect(field(view.container, "computer_name").value).toBe("Personal Desktop");
@@ -766,7 +766,7 @@ describe("SettingsDialog section boundaries", () => {
     expect(field(view.container, "desktop_quotas_per_user").value).toBe("4");
     expect(field(view.container, "desktop_quotas_per_space").value).toBe("8");
     expect(button(view.container, "Stop")).toBeTruthy();
-    expect(() => button(view.container, "Stop this Desktop?")).toThrow();
+    expect(() => button(view.container, "Stop this Hosted Computer?")).toThrow();
     expect(view.container.querySelector('[name="computer_name"]')).toBeNull();
   });
 
@@ -790,7 +790,7 @@ describe("SettingsDialog section boundaries", () => {
     type(field(view.container, "desktop_quotas_per_space"), "8");
     fireEvent.click(button(view.container, "Stop"));
     flush();
-    expect(button(view.container, "Stop this Desktop?")).toBeTruthy();
+    expect(button(view.container, "Stop this Hosted Computer?")).toBeTruthy();
 
     flush(() => setCurrentAccount({ ...account, role: "member", is_admin: false }));
     expect(view.container.querySelector(".settings-section__title")?.textContent).toBe(
@@ -803,7 +803,7 @@ describe("SettingsDialog section boundaries", () => {
     expect(field(view.container, "desktop_quotas_per_user").value).toBe("4");
     expect(field(view.container, "desktop_quotas_per_space").value).toBe("8");
     expect(button(view.container, "Stop")).toBeTruthy();
-    expect(() => button(view.container, "Stop this Desktop?")).toThrow();
+    expect(() => button(view.container, "Stop this Hosted Computer?")).toThrow();
   });
 
   it("puts the current password on its own row and the new passwords together", () => {

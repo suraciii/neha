@@ -325,7 +325,7 @@ describe("the Chat's Computer panel", () => {
     expect(view.container.querySelector(".computer__fact dd .state-text--online")).toBeNull();
   });
 
-  it("shows a Desktop as asleep, starting, or awake", async () => {
+  it("shows a Hosted Computer as asleep, starting, or awake", async () => {
     desktop();
     space.bot.computer = "p5";
     space.hostedComputer.online = false;
@@ -334,7 +334,7 @@ describe("the Chat's Computer panel", () => {
     const asleep = await openChat();
     expect(fact(asleep, "Status")).toBe("Asleep");
     expect(element(asleep, ".computer__screen").textContent).toContain(
-      "The Desktop is asleep. Open the screen to wake it.",
+      "The Hosted Computer is asleep. Open the screen to wake it.",
     );
     expect(asleep.container.querySelector(".computer__fact dd .state-text--online")).toBeNull();
 
@@ -344,7 +344,7 @@ describe("the Chat's Computer panel", () => {
     const starting = await openChat();
     expect(fact(starting, "Status")).toBe("Setting up");
     expect(element(starting, ".computer__screen").textContent).toContain(
-      "The Desktop is starting.",
+      "The Hosted Computer is starting.",
     );
 
     space.hostedComputer.starting = false;
