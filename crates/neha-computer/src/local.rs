@@ -1565,6 +1565,44 @@ pub mod test_support {
         super::reconcile_read_grants(bot, current);
     }
 
+    /// The first regular file under a toolchain read root, if one exists.
+    ///
+    /// A Windows integration test uses it to prove a second Bot's shell can
+    /// read an entry the first Bot's toolchain fence already covered.
+    #[cfg(windows)]
+    pub fn toolchain_probe_file() -> Option<PathBuf> {
+        let home = super::read_isolation::machine_home()?;
+        for root in super::read_isolation::toolchain_read_roots(&home) {
+            if let Some(file) = first_file_below(&root, 0) {
+                return Some(file);
+            }
+        }
+        None
+    }
+
+    #[cfg(windows)]
+    fn first_file_below(directory: &Path, depth: usize) -> Option<PathBuf> {
+        if depth > 8 {
+            return None;
+        }
+        let entries = std::fs::read_dir(directory).ok()?;
+        let mut directories = Vec::new();
+        for entry in entries.flatten() {
+            let path = entry.path();
+            match std::fs::symlink_metadata(&path) {
+                Ok(metadata) if metadata.is_file() => return Some(path),
+                Ok(metadata) if metadata.is_dir() => directories.push(path),
+                _ => {}
+            }
+        }
+        for directory in directories {
+            if let Some(file) = first_file_below(&directory, depth + 1) {
+                return Some(file);
+            }
+        }
+        None
+    }
+
     /// Opens a folder a write may reach.
     pub fn open_write_root(directory: &str) -> std::io::Result<(PathBuf, std::fs::File)> {
         super::fs::open_write_root(directory)

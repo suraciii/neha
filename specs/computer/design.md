@@ -166,7 +166,7 @@ ACL reads and writes use verified non-reparse handles, and each write root is sc
 
 An inheritable ACE reaches only entries created after it is written. Each command therefore applies the write capability ACE and Low label to the entries an opened write root already held. It applies a read ACE to the entries of a toolchain or standing read-only grant, within the shared scan entry and depth limits.
 
-Exceeding that budget MUST fail the command or the grant closed. A one-off root's snapshots, including its existing entries, join the command cleanup and are restored in reverse order when the command ends.
+Exceeding that budget MUST fail the command or the grant closed. A one-off root's snapshots, including its existing entries, join the command cleanup and are restored in reverse order when the command ends; a file created inside the root during the command is not part of the snapshot.
 
 A standing write grant leaves the capability ACE and Low label on its existing entries permanently. Revoking the grant does not remove them from those entries; this is the recorded **Experimental** deviation from the plan rule that the fence does not persist recursive rewrites. A standing read-only grant's entries lose the read ACE when the grant is revoked.
 

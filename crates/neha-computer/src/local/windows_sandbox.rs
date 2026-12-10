@@ -15,7 +15,7 @@
 
 #[cfg(feature = "test-support")]
 use std::cell::Cell;
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::fs::OpenOptions;
 use std::os::windows::ffi::OsStrExt as _;
 use std::os::windows::fs::OpenOptionsExt as _;
@@ -94,11 +94,31 @@ const MAX_HIDDEN_TREE_DEPTH: usize = 32;
 /// One serialized ACL read-merge-write sequence inside this daemon.
 static ACL_LOCK: Mutex<()> = Mutex::new(());
 
-/// Toolchain and CLI roots whose existing entries this process already
-/// fenced. Their ACEs persist, and a file created later inherits the root's
-/// ACE, so one pass per process is enough; repeating the walk on every
-/// command would delay every shell by a full scan of the toolchain.
-static FENCED_TOOLCHAINS: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(Default::default);
+/// The recursive toolchain walk this process already did, per root and per
+/// Workspace capability SID, with the root metadata it saw.
+///
+/// Each Bot folder has its own capability SID, so the read ACE the first Bot
+/// writes does not let a second Bot's shell read the same toolchain. Every
+/// shell therefore ensures the root ACE for its own SID, and only the
+/// recursive walk is cached. A root replaced at the same path gets a new
+/// stamp and is walked again.
+static FENCED_TOOLCHAINS: LazyLock<Mutex<HashMap<PathBuf, HashMap<String, RootStamp>>>> =
+    LazyLock::new(Default::default);
+
+/// The root metadata that tells a replaced toolchain root from the old one.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct RootStamp {
+    created: Option<std::time::SystemTime>,
+    modified: Option<std::time::SystemTime>,
+}
+
+fn root_stamp(path: &Path) -> Option<RootStamp> {
+    let metadata = std::fs::metadata(path).ok()?;
+    Some(RootStamp {
+        created: metadata.created().ok(),
+        modified: metadata.modified().ok(),
+    })
+}
 #[cfg(feature = "test-support")]
 thread_local! {
     static FORCE_TOKEN_FAILURE: Cell<bool> = const { Cell::new(false) };
@@ -326,20 +346,32 @@ impl WindowsSandbox {
         // is never labeled and never rolled back, because the Bot's shell must
         // keep reading it across commands. Credentials live beside these
         // directories, not inside them, and the list never names a mixed-use
-        // parent.
+        // parent. The root ACE is per Workspace SID, so it is applied on every
+        // shell; the recursive walk is what the cache can skip.
+        let root_sid_text = workspace_write_sid(&root.path);
         for path in toolchain {
-            if FENCED_TOOLCHAINS
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .contains(path)
-            {
-                continue;
-            }
             match OpenedPath::open(path) {
                 Ok(opened) => {
-                    if let Err(error) = apply_read_root(&opened, &root_sid)
-                        .and_then(|()| fence_existing_read_children(&opened, &root_sid))
-                    {
+                    if let Err(error) = apply_read_root(&opened, &root_sid) {
+                        warnings.push(format!(
+                            "the toolchain directory {} could not be read for the fence: {error}",
+                            path.display()
+                        ));
+                        continue;
+                    }
+                    let stamp = root_stamp(path);
+                    let cached = stamp.is_some_and(|stamp| {
+                        FENCED_TOOLCHAINS
+                            .lock()
+                            .unwrap_or_else(|error| error.into_inner())
+                            .get(path)
+                            .and_then(|by_sid| by_sid.get(&root_sid_text))
+                            .is_some_and(|known| *known == stamp)
+                    });
+                    if cached {
+                        continue;
+                    }
+                    if let Err(error) = fence_existing_read_children(&opened, &root_sid) {
                         // A tree too large or deep for the scan budget is a
                         // refusal: a read root the fence cannot prove is never
                         // exposed half-fenced.
@@ -351,11 +383,13 @@ impl WindowsSandbox {
                             "the toolchain directory {} could not be read for the fence: {error}",
                             path.display()
                         ));
-                    } else {
+                    } else if let Some(stamp) = stamp {
                         FENCED_TOOLCHAINS
                             .lock()
                             .unwrap_or_else(|error| error.into_inner())
-                            .insert(path.clone());
+                            .entry(path.clone())
+                            .or_default()
+                            .insert(root_sid_text.clone(), stamp);
                     }
                 }
                 Err(error) => warnings.push(format!(

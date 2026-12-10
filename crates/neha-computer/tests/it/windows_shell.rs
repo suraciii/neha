@@ -1,6 +1,8 @@
 //! Native Windows behaviour that the Unix fence tests cannot cover.
 
-use neha_computer::test_support::{reconcile_read_grants, request_access, request_access_once};
+use neha_computer::test_support::{
+    reconcile_read_grants, request_access, request_access_once, toolchain_probe_file,
+};
 use neha_computer::{Action, ActionStatus, ComputerRuntime, LocalRuntime};
 use windows_sys::Win32::Foundation::{
     CloseHandle, GetLastError, HANDLE, WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT,
@@ -1088,6 +1090,40 @@ fn installed_pwsh() -> Option<std::path::PathBuf> {
 
 fn ps_quote(path: &std::path::Path) -> String {
     format!("'{}'", path.to_string_lossy().replace('\'', "''"))
+}
+
+#[tokio::test]
+async fn two_bots_read_a_shared_preexisting_toolchain_file() {
+    let Some(file) = toolchain_probe_file() else {
+        eprintln!("skipping: this machine has no toolchain file to read");
+        return;
+    };
+    let length = std::fs::metadata(&file).unwrap().len();
+    let first = tempfile::tempdir().unwrap();
+    let second = tempfile::tempdir().unwrap();
+    let first_runtime = LocalRuntime::machine_with_hidden(first.path(), Vec::new()).unwrap();
+    let second_runtime = LocalRuntime::machine_with_hidden(second.path(), Vec::new()).unwrap();
+    // Each Bot folder has its own capability SID. The first Bot's toolchain
+    // ACE does not cover the second Bot, so both shells must read the entry.
+    for runtime in [&first_runtime, &second_runtime] {
+        let result = runtime
+            .execute(Action::Shell {
+                command: format!("([IO.File]::ReadAllBytes({})).Length", ps_quote(&file)),
+            })
+            .await;
+        assert_eq!(
+            result.status,
+            ActionStatus::Succeeded,
+            "{file:?}: {result:?}"
+        );
+        let stdout = result
+            .output
+            .shell
+            .as_ref()
+            .map(|shell| shell.stdout.trim())
+            .unwrap_or_default();
+        assert_eq!(stdout, length.to_string(), "{file:?}: {result:?}");
+    }
 }
 
 #[tokio::test]
