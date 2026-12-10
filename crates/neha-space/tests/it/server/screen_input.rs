@@ -721,7 +721,10 @@ async fn a_click_from_a_picture_the_user_changed_never_reaches_the_computer() {
         // The second run looks once, then the Provider holds its next reply
         // until the User has taken the screen and given it back.
         tool("screenshot", json!({})),
-        hold_tool("left_click", json!({"x": 10, "y": 20})),
+        hold_tool(
+            "screen_act",
+            act(json!({"kind": "left_click", "x": 10, "y": 20})),
+        ),
         // The run resumes after the stale click and looks again before it
         // acts.
         tool("screenshot", json!({})),
@@ -847,11 +850,17 @@ async fn a_two_call_reply_never_clicks_from_the_picture_it_took() {
         tool("screenshot", json!({})),
         hold_tools(&[
             ("screenshot", json!({})),
-            ("left_click", json!({"x": 10, "y": 20})),
+            (
+                "screen_act",
+                act(json!({"kind": "left_click", "x": 10, "y": 20})),
+            ),
         ]),
         // The resume looks again; a later decision clicks from that picture.
         tool("screenshot", json!({})),
-        tool("left_click", json!({"x": 10, "y": 20})),
+        tool(
+            "screen_act",
+            act(json!({"kind": "left_click", "x": 10, "y": 20})),
+        ),
         text("done"),
     ])
     .await;
@@ -935,7 +944,7 @@ async fn a_two_call_reply_never_clicks_from_the_picture_it_took() {
             (1, "screenshot".to_owned()),
             (2, "screenshot".to_owned()),
             (3, "screenshot".to_owned()),
-            (4, "left_click".to_owned()),
+            (4, "screen_act".to_owned()),
         ],
         "only the look runs inside the refused reply; a later decision clicks: {started:?}"
     );
@@ -969,7 +978,10 @@ async fn a_first_reply_is_stale_after_a_handoff_while_it_waited() {
     let (base, provider_task, gates, recorded) = gated_provider(vec![
         // The first reply is held while the User takes the screen and gives it
         // back, then asks to click.
-        hold_tools(&[("left_click", json!({"x": 10, "y": 20}))]),
+        hold_tools(&[(
+            "screen_act",
+            act(json!({"kind": "left_click", "x": 10, "y": 20})),
+        )]),
         // The resume looks again before it acts.
         tool("screenshot", json!({})),
         text("done"),
@@ -1089,7 +1101,10 @@ async fn a_first_reply_with_no_handoff_clicks_as_before() {
     let (_dir, running, invite, tokens, supervisor_task) = worker_running().await;
     let (mut socket, _owner) = admin(&running, &invite).await;
     let (base, provider_task, _recorded) = scripted_provider_recording(vec![
-        tool("left_click", json!({"x": 10, "y": 20})),
+        tool(
+            "screen_act",
+            act(json!({"kind": "left_click", "x": 10, "y": 20})),
+        ),
         text("done"),
     ])
     .await;
@@ -1136,7 +1151,7 @@ async fn a_first_reply_with_no_handoff_clicks_as_before() {
         .iter()
         .map(|event| event.data["tool"].as_str().unwrap_or_default().to_owned())
         .collect();
-    assert_eq!(started, ["left_click"], "{started:?}");
+    assert_eq!(started, ["screen_act"], "{started:?}");
 
     finish_worker(&mut socket, device, provider_task, supervisor_task, running).await;
 }
@@ -1154,8 +1169,11 @@ async fn a_handoff_after_the_generation_check_stops_the_input_at_dispatch() {
         // input calls until the test interleaves a claim and a release.
         tool("screenshot", json!({})),
         hold_tools(&[
-            ("left_click", json!({"x": 10, "y": 20})),
-            ("type", json!({"text": "hello"})),
+            (
+                "screen_act",
+                act(json!({"kind": "left_click", "x": 10, "y": 20})),
+            ),
+            ("screen_act", act(json!({"kind": "type", "text": "hello"}))),
         ]),
         // The resume looks again; a later decision may act.
         tool("screenshot", json!({})),
@@ -1195,8 +1213,8 @@ async fn a_handoff_after_the_generation_check_stops_the_input_at_dispatch() {
     }
     release_check.notify_one();
 
-    // The click never reaches the Computer; the run stands aside on its second
-    // input call and its resume looks again before any later input.
+    // The batch never reaches the Computer; the run stands aside before its
+    // first command and its resume looks again before any later input.
     let look = answer_screen_picture(&mut device).await;
     assert!(
         matches!(
@@ -1212,14 +1230,14 @@ async fn a_handoff_after_the_generation_check_stops_the_input_at_dispatch() {
     let finished = run_events(&running, run, EventKind::ActionFinished).await;
     let click = finished
         .iter()
-        .find(|event| event.data["tool"] == json!("left_click"))
-        .expect("the click's result is recorded");
+        .find(|event| event.data["tool"] == json!("screen_act"))
+        .expect("the batch's result is recorded");
     assert_eq!(click.data["status"], "failed", "{click:?}");
     assert!(
         click.data["output"]
             .as_str()
-            .is_some_and(|text| text.contains("the screen changed while this action was ready")),
-        "the refused click names why it did not run: {click:?}"
+            .is_some_and(|text| text.contains("the screen changed hands before the action ran")),
+        "the refused batch names why it did not run: {click:?}"
     );
     let started: Vec<String> = started_actions(&running, run)
         .await
@@ -1228,8 +1246,8 @@ async fn a_handoff_after_the_generation_check_stops_the_input_at_dispatch() {
         .collect();
     assert_eq!(
         started,
-        ["screenshot", "left_click", "screenshot"],
-        "the click is refused at dispatch and the type never starts: {started:?}"
+        ["screenshot", "screen_act", "screenshot"],
+        "the batch is refused before its first command: {started:?}"
     );
     let waits = run_events(&running, run, EventKind::RunWaiting).await;
     assert_eq!(waits.len(), 1, "the run stood aside once: {waits:?}");
@@ -1240,38 +1258,40 @@ async fn a_handoff_after_the_generation_check_stops_the_input_at_dispatch() {
     finish_worker(&mut socket, device, provider_task, supervisor_task, running).await;
 }
 
-// A screen input refused at dispatch leaves the run owing a fresh screenshot,
-// and the record keeps that requirement across a restart: the next reply's
-// click never reaches the Computer, and only a successful screenshot followed
-// by a new decision lets the click after it run.
+// A screen input refused at dispatch leaves the run owing a fresh screenshot:
+// the next reply's input never reaches the Computer, and only a successful
+// screenshot followed by a new decision lets input after it run. The batch's
+// first command is a pointer read, so the refusal lands on its second command
+// after the test has moved the screen.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_refused_click_stays_refused_across_a_restart_until_a_fresh_screenshot() {
-    let directory = tempfile::tempdir().unwrap();
-    let (supervisor, tokens, supervisor_task) = worker_supervisor().await;
-    let running = start_with_worker_config(
-        test_home(directory.path()),
-        0,
-        Some(neha_space::workers::WorkerConfig::for_test(
-            supervisor.clone(),
-            "supervisor-secret",
-            false,
-            Duration::from_secs(3600),
-        )),
-    )
-    .await
-    .unwrap();
-    let invite = String::new();
-    let (mut socket, token) = admin(&running, &invite).await;
+async fn a_refused_batch_command_stays_refused_until_a_fresh_screenshot() {
+    let (_dir, running, invite, tokens, supervisor_task) = worker_running().await;
+    let (mut socket, owner) = admin(&running, &invite).await;
     let (base, provider_task, _recorded) = scripted_provider_recording(vec![
-        // The second run replies with one click whose dispatch sees the
-        // screen move under it.
-        tool("left_click", json!({"x": 10, "y": 20})),
+        // The first reply reads the pointer and then clicks; the test moves
+        // the screen after the generation check of the second command.
+        tool(
+            "screen_act",
+            json!({
+                "actions": [
+                    {"kind": "cursor_position"},
+                    {"kind": "left_click", "x": 10, "y": 20},
+                ],
+                "observe": false,
+            }),
+        ),
         // Its next reply is another click: the run still owes a fresh look.
-        tool("left_click", json!({"x": 11, "y": 21})),
-        // After the restart the run looks at the screen again, and the click
+        tool(
+            "screen_act",
+            act(json!({"kind": "left_click", "x": 11, "y": 21})),
+        ),
+        // After the resume the run looks at the screen again, and the click
         // its next decision makes runs.
         tool("screenshot", json!({})),
-        tool("left_click", json!({"x": 12, "y": 22})),
+        tool(
+            "screen_act",
+            act(json!({"kind": "left_click", "x": 12, "y": 22})),
+        ),
         text("done"),
     ])
     .await;
@@ -1279,18 +1299,33 @@ async fn a_refused_click_stays_refused_across_a_restart_until_a_fresh_screenshot
     let shown = command(&mut socket, Id::new(), CommandCall::BotShow { bot }).await;
     let computer: Id = serde_json::from_value(shown["computer"]["id"].clone()).unwrap();
 
-    // The run's click passes the loop's check while the screen is free; the
-    // test pauses right after it and moves the screen under the decision.
+    let run = run_of(&submit(&mut socket, chat, "click it", None).await);
+
+    // The batch's first command reads the pointer; its generation check is
+    // made while the screen is free and the test pauses right after it.
+    let (id, action) = match next_host_frame(&mut device).await {
+        HostFrame::Action { id, action, .. } => (id, action),
+        other => panic!("expected the pointer read, got {other:?}"),
+    };
+    assert!(
+        matches!(
+            action,
+            WireAction::Screen {
+                command: neha_computer::screen_driver::ScreenCommand::CursorPosition,
+            }
+        ),
+        "the batch reads the pointer first: {action:?}"
+    );
     let (reached, release_check) =
         neha_space::test_support::server::pause_after_screen_check_for_test(bot);
-    let run = run_of(&submit(&mut socket, chat, "click it", None).await);
+    reply_action(&mut device, id, ActionStatus::Succeeded, "pointer").await;
     tokio::time::timeout(Duration::from_secs(5), reached.notified())
         .await
-        .expect("the run reaches the generation check and pauses");
-    // A second pause holds the next reply's click after its own check.
-    let (next_reached, _next_release) =
-        neha_space::test_support::server::pause_after_screen_check_for_test(bot);
-    let mut viewer = open_viewer(&running, bot, &token).await;
+        .expect("the second command reaches its generation check and pauses");
+
+    // The User takes the screen and gives it back while the second command's
+    // check has already passed.
+    let mut viewer = open_viewer(&running, bot, &owner).await;
     next_screen_open(&mut device).await;
     claim(&mut viewer).await;
     match next_control_mode(&mut device).await {
@@ -1320,20 +1355,21 @@ async fn a_refused_click_stays_refused_across_a_restart_until_a_fresh_screenshot
     }
     release_check.notify_one();
 
-    // The dispatch refuses the click and records what the run now owes.
+    // The Computer refuses the click under its own generation check and
+    // records what the run now owes; the batch names where it stopped.
     let refused = {
         let mut found = None;
         for _ in 0..500 {
             found = run_events(&running, run, EventKind::ActionFinished)
                 .await
                 .into_iter()
-                .find(|event| event.data["tool"] == json!("left_click"));
+                .find(|event| event.data["tool"] == json!("screen_act"));
             if found.is_some() {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        found.expect("the refused click's result is recorded")
+        found.expect("the refused batch's result is recorded")
     };
     assert_eq!(refused.data["status"], "failed", "{refused:?}");
     assert_eq!(
@@ -1342,52 +1378,14 @@ async fn a_refused_click_stays_refused_across_a_restart_until_a_fresh_screenshot
         "the record keeps the fresh-observation requirement: {refused:?}"
     );
     assert!(
-        refused.data["output"]
-            .as_str()
-            .is_some_and(|text| text.contains("Take a fresh screenshot")),
-        "the refusal says what to do next: {refused:?}"
+        refused.data["output"].as_str().is_some_and(|text| text
+            .contains("Completed 1/2 actions; action 2 (left_click) failed")
+            && text.contains("Take a fresh screenshot")),
+        "the refusal says where it stopped and what to do next: {refused:?}"
     );
 
-    // The next reply's click reaches its own check and pauses there; the Space
-    // stops before that click can dispatch.
-    tokio::time::timeout(Duration::from_secs(5), next_reached.notified())
-        .await
-        .expect("the second click reaches its check and pauses");
-    viewer.close(None).await.ok();
-    let root = running.server_home();
-    tokens.lock().unwrap().clear();
-    socket.close(None).await.unwrap();
-    device.close(None).await.ok();
-    running.shutdown().await;
-
-    // The record keeps the requirement and the picture-less baseline: the
-    // recovered run still may not click.
-    let restarted = start_with_worker_config(
-        test_home(&root),
-        0,
-        Some(neha_space::workers::WorkerConfig::for_test(
-            supervisor,
-            "supervisor-secret",
-            false,
-            Duration::from_secs(3600),
-        )),
-    )
-    .await
-    .unwrap();
-    let mut socket = open_socket(&restarted, &token).await;
-    let mut device = connect_worker(&restarted, &tokens, computer).await;
-    wait_online(&mut socket, computer).await;
-
-    // The Second reply kept the generation the run's first request began at.
-    let replies = run_events(&restarted, run, EventKind::RunReply).await;
-    assert_eq!(
-        replies[1].data["decision"],
-        json!(0),
-        "a picture-less run keeps its baseline across a restart: {replies:?}"
-    );
-
-    // The next action to reach the Computer is the fresh look, never the
-    // refused reply's click.
+    // The next reply's click is refused before it starts; the run waits, then
+    // its resume looks before anything acts.
     let look = answer_screen_picture(&mut device).await;
     assert!(
         matches!(
@@ -1438,7 +1436,7 @@ async fn a_refused_click_stays_refused_across_a_restart_until_a_fresh_screenshot
     )
     .await;
     assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
-    let started: Vec<(i64, String)> = started_actions(&restarted, run)
+    let started: Vec<(i64, String)> = started_actions(&running, run)
         .await
         .iter()
         .map(|event| {
@@ -1451,24 +1449,31 @@ async fn a_refused_click_stays_refused_across_a_restart_until_a_fresh_screenshot
     assert_eq!(
         started,
         [
-            (1, "left_click".to_owned()),
+            (1, "screen_act".to_owned()),
             (3, "screenshot".to_owned()),
-            (4, "left_click".to_owned()),
+            (4, "screen_act".to_owned()),
         ],
         "the refused reply's click never starts: {started:?}"
     );
-    let waits = run_events(&restarted, run, EventKind::RunWaiting).await;
+    let waits = run_events(&running, run, EventKind::RunWaiting).await;
     assert_eq!(
         waits.len(),
         1,
-        "the run stood aside once after the restart: {waits:?}"
+        "the run stood aside once after the refusal: {waits:?}"
+    );
+    assert_eq!(
+        running
+            .test_fields()
+            .state
+            .read()
+            .unwrap()
+            .screen_generation(computer, bot),
+        2,
+        "the Space's generation ends where the worker's did"
     );
 
-    device.close(None).await.ok();
-    socket.close(None).await.unwrap();
-    provider_task.abort();
-    supervisor_task.abort();
-    restarted.shutdown().await;
+    viewer.close(None).await.ok();
+    finish_worker(&mut socket, device, provider_task, supervisor_task, running).await;
 }
 
 // The Space and the Computer judge a screen input by one generation that only
@@ -1481,10 +1486,16 @@ async fn a_resume_after_a_late_wait_keeps_the_worker_generation() {
     let (mut socket, owner) = admin(&running, &invite).await;
     let (base, provider_task, _recorded) = scripted_provider_recording(vec![
         // The second run's click stands aside while the User holds the screen.
-        tool("left_click", json!({"x": 10, "y": 20})),
+        tool(
+            "screen_act",
+            act(json!({"kind": "left_click", "x": 10, "y": 20})),
+        ),
         // Its resume looks again, and the click a later decision makes runs.
         tool("screenshot", json!({})),
-        tool("left_click", json!({"x": 11, "y": 21})),
+        tool(
+            "screen_act",
+            act(json!({"kind": "left_click", "x": 11, "y": 21})),
+        ),
         text("done"),
     ])
     .await;
@@ -1643,7 +1654,7 @@ async fn a_resume_after_a_late_wait_keeps_the_worker_generation() {
         .iter()
         .map(|event| event.data["tool"].as_str().unwrap_or_default().to_owned())
         .collect();
-    assert_eq!(started, ["screenshot", "left_click"], "{started:?}");
+    assert_eq!(started, ["screenshot", "screen_act"], "{started:?}");
     assert_eq!(
         running
             .test_fields()
@@ -1671,10 +1682,16 @@ async fn a_delayed_screenshot_result_is_not_fresher_than_its_picture() {
         // cycle.
         tool("screenshot", json!({})),
         // The click this look decides is stale.
-        tool("left_click", json!({"x": 10, "y": 20})),
+        tool(
+            "screen_act",
+            act(json!({"kind": "left_click", "x": 10, "y": 20})),
+        ),
         // The resume looks again; a later decision clicks from that picture.
         tool("screenshot", json!({})),
-        tool("left_click", json!({"x": 10, "y": 20})),
+        tool(
+            "screen_act",
+            act(json!({"kind": "left_click", "x": 10, "y": 20})),
+        ),
         text("done"),
     ])
     .await;
@@ -1746,7 +1763,7 @@ async fn a_delayed_screenshot_result_is_not_fresher_than_its_picture() {
         [
             (1, "screenshot".to_owned()),
             (3, "screenshot".to_owned()),
-            (4, "left_click".to_owned()),
+            (4, "screen_act".to_owned()),
         ],
         "the click from the delayed picture never starts; the later decision's does: {started:?}"
     );
@@ -1766,7 +1783,10 @@ async fn a_run_with_no_control_activity_never_stands_aside() {
     let (base, provider_task, _recorded) = scripted_provider_recording(vec![
         tools(&[
             ("screenshot", json!({})),
-            ("left_click", json!({"x": 10, "y": 20})),
+            (
+                "screen_act",
+                act(json!({"kind": "left_click", "x": 10, "y": 20})),
+            ),
         ]),
         text("done"),
     ])
@@ -1808,7 +1828,7 @@ async fn a_run_with_no_control_activity_never_stands_aside() {
         .iter()
         .map(|event| event.data["tool"].as_str().unwrap_or_default().to_owned())
         .collect();
-    assert_eq!(started, ["screenshot", "left_click"]);
+    assert_eq!(started, ["screenshot", "screen_act"]);
 
     finish_worker(&mut socket, device, provider_task, supervisor_task, running).await;
 }

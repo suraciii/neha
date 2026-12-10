@@ -3040,7 +3040,7 @@ async fn a_hosted_bot_accepts_ask_rules_but_no_screen_allow() {
         add_rule(
             bot,
             neha::record::RuleEffect::Allow,
-            "left_click",
+            "screen_act",
             None,
             None,
         ),
@@ -3056,7 +3056,7 @@ async fn a_hosted_bot_accepts_ask_rules_but_no_screen_allow() {
     let added = command(
         &mut socket,
         Id::new(),
-        add_rule(bot, neha::record::RuleEffect::Ask, "left_click", None, None),
+        add_rule(bot, neha::record::RuleEffect::Ask, "screen_act", None, None),
     )
     .await;
     assert!(added["rule"].is_string(), "{added}");
