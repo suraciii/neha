@@ -54,4 +54,31 @@
     font-size: var(--text-sm);
     line-height: 1.45;
   }
+
+  /* The Beta choice belongs to this shell, not to a Space's Settings: only the
+     two trusted pages receive updater IPC. */
+  .desktop-update__channel {
+    margin-top: var(--sp-2);
+  }
+
+  .desktop-update__toggle {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    min-height: 32px;
+    color: var(--ink-2);
+    cursor: pointer;
+  }
+
+  .desktop-update__toggle input {
+    margin: 0;
+    accent-color: var(--ink);
+  }
+
+  .desktop-update__hint {
+    margin: var(--sp-1) 0 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.45;
+  }
 }

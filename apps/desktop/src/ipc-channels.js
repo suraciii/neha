@@ -35,6 +35,8 @@ const CHANNELS = Object.freeze({
   // The shell's updater.
   updaterState: "updater:state",
   updaterCheck: "updater:check",
+  updaterDownload: "updater:download",
+  updaterSetReceiveBeta: "updater:receive-beta",
   updaterInstall: "updater:install",
   updaterDismiss: "updater:dismiss",
   updaterReleaseNotes: "updater:release-notes",

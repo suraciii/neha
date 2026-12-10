@@ -27,6 +27,16 @@ final class UpdatePolicy {
         return awaitingPermissionResult && granted;
     }
 
+    /** The persisted Beta preference wins; a Beta build receives Beta by default. */
+    static boolean receiveBeta(Boolean stored, boolean betaBuild) {
+        return stored == null ? betaBuild : stored.booleanValue();
+    }
+
+    /** The release channels that may check for updates. */
+    static boolean supportsAutomaticUpdates(boolean debuggable, String channel) {
+        return !debuggable && ("stable".equals(channel) || "beta".equals(channel));
+    }
+
     static boolean mergeManualCaller(boolean existing, boolean newCaller) {
         return existing || newCaller;
     }

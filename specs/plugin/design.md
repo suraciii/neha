@@ -63,9 +63,11 @@ A Plugin MAY declare what this client shows under `extensions["ai.neha"]`: `icon
 
 A declaration this client cannot use is reported in the Plugin's skipped parts, and the rest of the Plugin loads.
 
-`engines.neha` is a SemVer range in Cargo's comparator form: a comma-separated list such as `^0.1`, `>=0.1, <1`, or `*`, where a bare version is a caret range. Neha matches it against the Space's Neha version, and a prerelease is outside a range that names no prerelease.
+`engines.neha` is a SemVer range in Cargo's comparator form: a comma-separated list such as `^0.1`, `>=0.1, <1`, or `*`, where a bare version is a caret range. Neha matches it against the Space's Neha version.
 
-Neha versions follow CalVer (`YYYY.M.N`). A Plugin SHOULD therefore declare a lower bound such as `>=2026.12.1`; a caret range such as `^2026.12.1` excludes `2027.1.1`.
+A prerelease whose range names no prerelease of the same release matches as its release, so `>=2026.12.0` admits `2026.12.0-beta.1`. A range that names one compares strictly.
+
+Neha versions follow CalVer (`YYYY.M.N`, with `YYYY.M.N-beta.K` for a Beta). A Plugin SHOULD therefore declare a lower bound such as `>=2026.12.0`; a caret range such as `^2026.12.0` excludes `2027.1.0`.
 
 A range this client cannot read, and the npm union and hyphen forms, are reported in the Plugin's skipped parts and ignored.
 

@@ -40,6 +40,8 @@ const CHANNELS = Object.freeze({
   localComputerState: "desktop:local-computer-state",
   updaterState: "updater:state",
   updaterCheck: "updater:check",
+  updaterDownload: "updater:download",
+  updaterSetReceiveBeta: "updater:receive-beta",
   updaterInstall: "updater:install",
   updaterDismiss: "updater:dismiss",
   updaterReleaseNotes: "updater:release-notes",
@@ -94,6 +96,9 @@ if (pageKind === "trusted" && window.location.protocol === "neha:") {
   contextBridge.exposeInMainWorld("nehaUpdater", {
     state: () => ipcRenderer.invoke(CHANNELS.updaterState),
     check: () => ipcRenderer.invoke(CHANNELS.updaterCheck),
+    download: () => ipcRenderer.invoke(CHANNELS.updaterDownload),
+    setReceiveBeta: (enabled) =>
+      ipcRenderer.invoke(CHANNELS.updaterSetReceiveBeta, enabled === true),
     install: (confirmed = false) =>
       ipcRenderer.invoke(CHANNELS.updaterInstall, { confirmed: confirmed === true }),
     dismiss: () => ipcRenderer.invoke(CHANNELS.updaterDismiss),

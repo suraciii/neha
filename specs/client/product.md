@@ -233,9 +233,13 @@ account in.
 
 The native **Neha** menu shows the installed version and **Check for updates**. While a verified update is ready and not dismissed, a top-level **Update available** menu offers **Restart to update**, **Release notes**, and **Not now**.
 
+When a Beta is offered, the same menu offers **Download Update to vX**, **Release notes**, and **Not now**; a manual check says the Beta is available before it downloads.
+
 **Not now** hides that version's reminder; a newer version shows it again. The trusted Spaces and desktop launcher pages keep the installed version and **Check for updates** in a quiet footer.
 
-The footer shows download progress or offers **Restart to update** with **Release notes** when an update is ready. A remote Space page and a Deployment Root receive no shell update control.
+The footer shows download progress or offers **Download vX** with **Release notes** when a Beta is available, and **Restart to update** with **Release notes** when an update is ready. A remote Space page and a Deployment Root receive no shell update control.
+
+The footer also has a **Receive Beta previews** switch. A Beta package starts with it on and a Stable package starts with it off; turning it off never downgrades the app and returns it to the Stable track with the next Stable release.
 
 ## The Android entry
 
@@ -294,6 +298,8 @@ them. The installed browser client still does.
 A compatible shell update appears as one native line above the Space WebView. It names `Neha vX.Y.Z`, includes the download size, and offers **Update** and **Not now**; it never covers the Space's controls.
 
 **Not now** hides that version's banner; a newer version shows it again. The Spaces chooser has one quiet footer with the installed version and **Check for updates**. When an update is available, it offers **Update to vX.Y.Z**; a verified cached APK offers **Install vX.Y.Z**.
+
+The chooser footer also offers **Receive Beta previews**. A Beta package starts with it on, a Stable package starts with it off, and turning it off keeps the installed app until the next Stable release.
 
 Both entry points open the same native update dialog for download progress, install permission, and failures. The dialog offers **Cancel** during download and **Retry** after a failure; the system owns the final installation confirmation.
 
@@ -461,17 +467,21 @@ A page that loaded before this rule existed cannot show it until it next loads. 
 
 ### Client shell updates
 
-A shell update comes only from the official `suraciii/neha` GitHub Releases. Only a published Stable release with a `vYYYY.M.N` tag offers an update.
+A shell update comes only from the official `suraciii/neha` GitHub Releases. A published Stable release carries a `vYYYY.M.N` tag and a published Beta carries a `vYYYY.M.N-beta.K` tag.
 
-`YYYY` is the year, `M` the month, and `N` the 1-based release in that month, without leading zeros. Nightly builds carry `0.0.<N>-ci.g<sha7>`; an unpackaged Desktop shell reports `0.0.0`, and an Android development build uses `0.0.0-dev`. Neither Nightly nor development builds receives Stable updates.
+`YYYY` is the year, `M` the month, `N` the 0-based release in that month, and `K` the 1-based Beta in that release, without leading zeros. Nightly builds carry `0.0.<N>-ci.g<sha7>`; an unpackaged Desktop shell reports `0.0.0`, and an Android development build uses `0.0.0-dev`. Neither Nightly nor development builds receives release updates.
 
-The shell MUST update only to a version newer than the installed version. Android MUST require both a newer version name and a newer version code. An older `latest` release leaves the installed app unchanged and silent.
+The shell MUST update only to a version newer than the installed version. Android MUST require both a newer version name and a newer version code. An older release leaves the installed app unchanged and silent.
 
-A packaged Stable Desktop app checks silently 20 seconds after launch and every 12 hours. It downloads a newer release in the background and verifies it before it reports that the update is ready. A silent failure leaves the app usable and records the failure in the desktop log.
+A packaged Stable Desktop app checks silently 20 seconds after launch and every 12 hours. It downloads a newer Stable release in the background and verifies it before it reports that the update is ready.
 
-The User chooses **Restart to update** to install a ready Desktop update. Closing the app MUST NOT install it. If a Local Space or Local Computer is running, the app asks for confirmation and says that both will stop; an active remote session also says that it will disconnect.
+A Beta is offered first and downloads only after the User chooses **Download vX**. A silent failure leaves the app usable and records the failure in the desktop log.
 
-A packaged Stable Android app checks silently 5 seconds after launch, subject to a 12-hour cooldown. A compatible newer release shows a non-blocking prompt with its version and size. The app MUST NOT download the APK until the User chooses **Update**.
+The User chooses **Restart to update** to install a ready Desktop update. Closing the app MUST NOT install it.
+
+A Beta offers **Release notes** and asks the User to run `neha deployment backup` before updating. If a Local Space or Local Computer is running, the app asks for confirmation and says that both will stop; an active remote session also says that it will disconnect.
+
+A packaged Stable or Beta Android app checks silently 5 seconds after launch, subject to a 12-hour cooldown. A compatible newer release shows a non-blocking prompt with its version and size. The app MUST NOT download the APK until the User chooses **Update**.
 
 After confirmation, Android downloads and verifies the APK, then hands installation to the system. Cancelling the system installer keeps the verified APK for a later **Install**. A failed or cancelled download leaves the current app usable; a verified cached APK remains installable while offline.
 
@@ -479,7 +489,8 @@ A signature conflict says the official version cannot replace this build and off
 
 | Build | Automatic shell updates | Manual check |
 | --- | --- | --- |
-| Packaged Stable | Enabled | Checks the official Stable release |
+| Packaged Stable | Enabled | Checks the Stable track |
+| Packaged Beta | Enabled | Checks the feeds the Beta switch names |
 | Nightly | Disabled | Says the current build is a test build and opens the Releases page |
 | Development or debug | Disabled | Says the current build is a development build and opens the Releases page |
 

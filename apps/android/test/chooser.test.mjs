@@ -29,6 +29,9 @@ function element(tag = "div") {
       entries.push(listener);
       listeners.set(type, entries);
     },
+    fire(type) {
+      for (const listener of listeners.get(type) || []) listener();
+    },
     append(...nodes) {
       this.children.push(...nodes);
     },
@@ -54,6 +57,7 @@ function element(tag = "div") {
 
 function openChooser(initialUpdate) {
   let update = initialUpdate;
+  const betaCalls = [];
   const elements = new Map();
   const listeners = new Map();
   const intervals = [];
@@ -78,6 +82,11 @@ function openChooser(initialUpdate) {
     },
     checkUpdate: async () => update,
     startUpdate: async () => {},
+    setReceiveBeta: async ({ enabled }) => {
+      betaCalls.push(enabled);
+      update = { ...update, receiveBeta: enabled };
+      return update;
+    },
   };
   const sandbox = {
     Capacitor: { Plugins: { NehaSpace: plugin } },
@@ -110,6 +119,7 @@ function openChooser(initialUpdate) {
       listener();
     },
     intervals,
+    betaCalls,
   };
 }
 
@@ -154,4 +164,34 @@ test("the chooser follows native update events without polling or visibility cha
   assert.equal(action.disabled, false);
 
   assert.deepEqual(chooser.intervals, []);
+});
+
+test("the chooser persists the Beta preference and shows the build's default", async () => {
+  const idle = {
+    currentVersion: "2026.12.0-beta.1",
+    channel: "beta",
+    status: "idle",
+    supported: true,
+    availableVersion: null,
+    availableVersionCode: 0,
+    size: 0,
+    cached: false,
+    receiveBeta: true,
+    betaBuild: true,
+  };
+  const chooser = openChooser(idle);
+  await settle();
+
+  const toggle = chooser.element("update-beta");
+  assert.equal(toggle.checked, true);
+  assert.equal(toggle.disabled, false);
+
+  // Turning Beta off keeps this Beta install; the next Stable release is the
+  // way back and the hint says the app never downgrades.
+  toggle.checked = false;
+  toggle.fire("change");
+  await settle();
+  assert.deepEqual(chooser.betaCalls, [false]);
+  assert.equal(toggle.checked, false);
+  assert.match(chooser.element("update-beta-hint").textContent, /never downgrades/);
 });

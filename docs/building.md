@@ -41,6 +41,38 @@ just verify ../neha-evidence   # run the gate and retain its evidence outside th
 `just ci` does not build the Android APK; a release build is signed, and
 packaging belongs to the nightly workflow or a local release build.
 
+## Release artifacts
+
+`release.yml` builds and publishes every platform from one tag. A `vYYYY.M.N`
+or `vYYYY.M.N-beta.K` tag must equal `[workspace.package].version`, and the
+workflow refuses a draft whose prerelease flag disagrees with the tag.
+
+A local Linux release matches the workflow's layout:
+
+```bash
+pnpm --dir ui install --frozen-lockfile
+pnpm --dir ui build
+cargo build --locked --release -p neha-app --bin neha
+mkdir -p dist/neha-2026.12.0-linux-x86_64
+install -m 0755 target/release/neha dist/neha-2026.12.0-linux-x86_64/neha
+cp -R ui/dist dist/neha-2026.12.0-linux-x86_64/ui
+tar -C dist -czf dist/neha-v2026.12.0-linux-x86_64.tar.gz neha-2026.12.0-linux-x86_64
+```
+
+The release workflow runs the browser smoke gate against that binary before it
+publishes. The same gate runs locally when Playwright is available:
+
+```bash
+pnpm --dir scripts/e2e install --frozen-lockfile
+pnpm --dir scripts/e2e exec playwright install chromium
+NEHA_SMOKE_BINARY=target/release/neha NEHA_SMOKE_UI=ui/dist \
+  node scripts/e2e/smoke.mjs
+```
+
+`node scripts/e2e/smoke.mjs --server-only` runs the same real entry point
+without a browser: Owner setup, bundled-UI serving, and deployment
+backup/verify/restore through the HTTP API and the `neha` binary.
+
 ## Package the desktop app for macOS
 
 A macOS package needs macOS 13 or later with the Xcode command line tools; the

@@ -20,6 +20,7 @@ const idle: DesktopUpdateState = {
   releaseUrl: "https://github.com/suraciii/neha/releases",
   supported: true,
   reason: null,
+  receiveBeta: false,
 };
 
 function bridge(initial: DesktopUpdateState = idle) {
@@ -28,6 +29,8 @@ function bridge(initial: DesktopUpdateState = idle) {
   const api = {
     state: vi.fn(async () => current),
     check: vi.fn(async (): Promise<DesktopUpdateResult> => ({ ok: true, status: "upToDate" })),
+    download: vi.fn(async (): Promise<DesktopUpdateResult> => ({ ok: true })),
+    setReceiveBeta: vi.fn(async (): Promise<DesktopUpdateResult> => ({ ok: true })),
     install: vi.fn(async (): Promise<DesktopUpdateResult> => ({ ok: true })),
     dismiss: vi.fn(async (): Promise<DesktopUpdateResult> => ({ ok: true })),
     openReleaseNotes: vi.fn(async (): Promise<DesktopUpdateResult> => ({ ok: true })),
@@ -113,6 +116,29 @@ describe("DesktopUpdateFooter", () => {
     await waitFor(() => expect(shell.api.install).toHaveBeenCalledTimes(1));
     fireEvent.click(button(view, "Release notes"));
     await waitFor(() => expect(shell.api.openReleaseNotes).toHaveBeenCalledTimes(1));
+  });
+
+  it("offers a Beta download only after the User chooses it", async () => {
+    const shell = bridge({
+      ...idle,
+      status: "available",
+      availableVersion: "2026.12.0-beta.1",
+      receiveBeta: true,
+    });
+    const view = render(() => <DesktopUpdateFooter />);
+    await waitFor(() =>
+      expect(view.container.textContent).toContain("Neha v2026.12.0-beta.1 is available"),
+    );
+    expect(view.container.textContent).toContain("Receive Beta previews");
+    expect(view.container.textContent).toContain("never downgrades");
+
+    fireEvent.click(button(view, "Download v2026.12.0-beta.1"));
+    await waitFor(() => expect(shell.api.download).toHaveBeenCalledTimes(1));
+
+    const toggle = view.container.querySelector<HTMLInputElement>(".desktop-update__toggle input");
+    if (toggle === null) throw new Error("the Beta switch is missing");
+    fireEvent.click(toggle);
+    await waitFor(() => expect(shell.api.setReceiveBeta).toHaveBeenCalledWith(false));
   });
 
   it("reports a release-notes bridge refusal instead of swallowing it", async () => {

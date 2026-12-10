@@ -64,6 +64,9 @@ if (pageKind === "trusted" && window.location.protocol === "neha:") {
   contextBridge.exposeInMainWorld("nehaUpdater", {
     state: () => ipcRenderer.invoke(CHANNELS.updaterState),
     check: () => ipcRenderer.invoke(CHANNELS.updaterCheck),
+    download: () => ipcRenderer.invoke(CHANNELS.updaterDownload),
+    setReceiveBeta: (enabled) =>
+      ipcRenderer.invoke(CHANNELS.updaterSetReceiveBeta, enabled === true),
     install: (confirmed = false) =>
       ipcRenderer.invoke(CHANNELS.updaterInstall, { confirmed: confirmed === true }),
     dismiss: () => ipcRenderer.invoke(CHANNELS.updaterDismiss),

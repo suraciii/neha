@@ -238,6 +238,24 @@ public class NehaSpacePlugin extends Plugin {
         );
     }
 
+    @PluginMethod
+    public void setReceiveBeta(PluginCall call) {
+        onBundledPage(
+            call,
+            () -> {
+                AppUpdater updater = updater(call);
+                if (updater == null) return;
+                Boolean enabled = call.getBoolean("enabled");
+                if (enabled == null) {
+                    call.reject("enabled must be true or false.");
+                    return;
+                }
+                updater.setReceiveBeta(enabled.booleanValue());
+                call.resolve(updateState(updater));
+            }
+        );
+    }
+
     private void onBundledPage(PluginCall call, Runnable action) {
         MainActivity activity = shell();
         if (activity == null) {
@@ -316,6 +334,8 @@ public class NehaSpacePlugin extends Plugin {
         result.put("availableVersionCode", updater.availableVersionCode());
         result.put("size", updater.availableSize());
         result.put("cached", updater.isCached());
+        result.put("receiveBeta", updater.receiveBeta());
+        result.put("betaBuild", "beta".equals(updater.channel()));
         return result;
     }
 

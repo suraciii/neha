@@ -52,12 +52,16 @@ final class AppUpdater {
     private static final String PENDING_INSTALL_SESSION = "pending_install_session";
     private static final String PENDING_INSTALL_VERSION = "pending_install_version";
     private static final String LAST_INSTALL_ATTEMPT = "last_install_attempt";
+    private static final String RECEIVE_BETA = "receive_beta";
     private static final String TAG = "NehaUpdates";
     private static final int NETWORK_TIMEOUT_MS = 15000;
     private static final int MAX_MANIFEST_BYTES = 16 * 1024;
+    private static final int MAX_FEED_BYTES = 256 * 1024;
     private static final int MAX_REDIRECTS = 5;
     private static final String MANIFEST_URL =
         "https://github.com/suraciii/neha/releases/latest/download/android-latest.json";
+    private static final String BETA_FEED_URL =
+        "https://github.com/suraciii/neha/releases.atom";
 
     private static WeakReference<AppUpdater> active = new WeakReference<>(null);
     private static final AtomicInteger NEXT_INSTALL_SESSION = new AtomicInteger();
@@ -227,6 +231,34 @@ final class AppUpdater {
         return BuildConfig.UPDATE_CHANNEL;
     }
 
+    /** Whether this build receives Beta previews, with the build's own default. */
+    boolean receiveBeta() {
+        Boolean stored = preferences.contains(RECEIVE_BETA)
+            ? Boolean.valueOf(preferences.getBoolean(RECEIVE_BETA, false))
+            : null;
+        return UpdatePolicy.receiveBeta(stored, "beta".equals(BuildConfig.UPDATE_CHANNEL));
+    }
+
+    /**
+     * Switches the persisted Beta preference. Turning Beta off never downgrades:
+     * the next Stable release is offered when it is newer than the installed
+     * version, and the dialog says so.
+     */
+    void setReceiveBeta(boolean enabled) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            main.post(() -> setReceiveBeta(enabled));
+            return;
+        }
+        if (destroyed || isBusy() || receiveBeta() == enabled) return;
+        preferences.edit().putBoolean(RECEIVE_BETA, enabled).apply();
+        clearAvailable();
+        state = UpdateState.IDLE;
+        progress = 0;
+        failure = null;
+        changed();
+        if (automaticUpdatesEnabled()) check(false, null);
+    }
+
     String stateName() {
         return state.name().toLowerCase(Locale.ROOT);
     }
@@ -310,7 +342,9 @@ final class AppUpdater {
             () -> {
                 try {
                     UpdateManifest manifest = fetchManifest();
-                    if (!manifest.isCompatibleWith(Build.VERSION.SDK_INT)) {
+                    if (manifest == null) {
+                        onCheckWithoutUpdate();
+                    } else if (!manifest.isCompatibleWith(Build.VERSION.SDK_INT)) {
                         onCheckIncompatible();
                     } else if (!manifest.isNewerThan(BuildConfig.VERSION_CODE, BuildConfig.VERSION_NAME)) {
                         onCheckWithoutUpdate();
@@ -366,7 +400,7 @@ final class AppUpdater {
     private boolean automaticUpdatesEnabled() {
         int flags = activity.getApplicationInfo().flags;
         boolean debuggable = (flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0;
-        return !debuggable && "stable".equals(BuildConfig.UPDATE_CHANNEL);
+        return UpdatePolicy.supportsAutomaticUpdates(debuggable, BuildConfig.UPDATE_CHANNEL);
     }
 
     private boolean isBusy() {
@@ -478,24 +512,61 @@ final class AppUpdater {
     }
 
     private UpdateManifest fetchManifest() throws IOException {
-        HttpURLConnection connection = openConnection(MANIFEST_URL, false);
+        if (receiveBeta()) {
+            String newest = fetchBetaVersion();
+            if (newest != null) {
+                UpdateManifest beta = fetchManifestAt(
+                    "https://github.com/suraciii/neha/releases/download/v" + newest + "/android-latest.json"
+                );
+                if (beta != null && newest.equals(beta.version())) return beta;
+            }
+        }
+        // Before the first Stable release this read is a 404, which is not a
+        // failure: the shell has no update yet.
+        return fetchManifestAt(MANIFEST_URL);
+    }
+
+    /**
+     * The greatest published release named by the releases feed.
+     *
+     * <p>The feed lists every release, so scanning every title makes a late
+     * maintenance release or a re-ordered Beta entry harmless.
+     */
+    private String fetchBetaVersion() throws IOException {
+        String feed = fetchText(BETA_FEED_URL, MAX_FEED_BYTES);
+        return UpdateManifest.newestVersion(feed);
+    }
+
+    private UpdateManifest fetchManifestAt(String address) throws IOException {
+        String body = fetchText(address, MAX_MANIFEST_BYTES);
+        return body == null ? null : UpdateManifest.parse(body);
+    }
+
+    private String fetchText(String address, int limit) throws IOException {
+        HttpURLConnection connection = openConnection(address, false, true);
+        if (connection == null) return null;
         try {
             ByteArrayOutputStream output = new ByteArrayOutputStream();
             try (InputStream input = connection.getInputStream()) {
                 byte[] buffer = new byte[8192];
                 int count;
                 while ((count = input.read(buffer)) != -1) {
-                    if (output.size() + count > MAX_MANIFEST_BYTES) throw new IOException("Manifest too large");
+                    if (output.size() + count > limit) throw new IOException("Update response too large");
                     output.write(buffer, 0, count);
                 }
             }
-            return UpdateManifest.parse(new String(output.toByteArray(), StandardCharsets.UTF_8));
+            return new String(output.toByteArray(), StandardCharsets.UTF_8);
         } finally {
             connection.disconnect();
         }
     }
 
     private HttpURLConnection openConnection(String address, boolean cancellable) throws IOException {
+        return openConnection(address, cancellable, false);
+    }
+
+    private HttpURLConnection openConnection(String address, boolean cancellable, boolean allowNotFound)
+        throws IOException {
         URL current = new URL(address);
         for (int redirects = 0; redirects <= MAX_REDIRECTS; redirects++) {
             if (cancellable && downloadCancelled) throw new DownloadCancelled();
@@ -530,6 +601,7 @@ final class AppUpdater {
                 }
                 if (status != HttpURLConnection.HTTP_OK) {
                     disconnectConnection(connection);
+                    if (allowNotFound && status == HttpURLConnection.HTTP_NOT_FOUND) return null;
                     throw new IOException("Update HTTP " + status);
                 }
                 if (cancellable && downloadCancelled) throw cancelConnection(connection);
@@ -573,7 +645,8 @@ final class AppUpdater {
                     }
                     boolean usable = parsed != null
                         && parsed.isNewerThan(BuildConfig.VERSION_CODE, BuildConfig.VERSION_NAME)
-                        && parsed.isCompatibleWith(Build.VERSION.SDK_INT);
+                        && parsed.isCompatibleWith(Build.VERSION.SDK_INT)
+                        && (!UpdateManifest.isPrerelease(parsed.version()) || receiveBeta());
                     if (UpdatePolicy.shouldRestoreAvailable(supported, usable)) {
                         manifest = parsed;
                     } else {

@@ -185,7 +185,7 @@ A Plugin can declare what the client shows under `extensions["ai.neha"]` in
     "ai.neha": {
       "icon": "assets/icon.png",
       "preview": "assets/preview.webp",
-      "engines": { "neha": ">=2026.12.1" }
+      "engines": { "neha": ">=2026.12.0" }
     }
   }
 }
@@ -201,12 +201,17 @@ at most 2048 bytes and an HTTP or HTTPS address; a longer one is reported and
 left out rather than clipped into an address the Plugin never declared.
 
 `engines.neha` is a SemVer range in Cargo's comparator form: a comma-separated
-list such as `>=2026.12.1`, `^0.1`, or `*`, and a bare version is a caret range.
-Neha uses CalVer, so declare a lower bound such as `>=2026.12.1`; a caret range
-would exclude `2027.1.1`. The npm `||` and hyphen forms are not accepted; a range
-the Space cannot read is ignored and reported. The Space compares the range with
-its own version and refuses to install a Plugin outside it, so `>=2026.12.1`
-does not accept `2026.12.1-alpha.1`.
+list such as `>=2026.12.0`, `^0.1`, or `*`, and a bare version is a caret range.
+Neha uses CalVer, so declare a lower bound such as `>=2026.12.0`; a caret range
+would exclude `2027.1.0`. The npm `||` and hyphen forms are not accepted; a range
+the Space cannot read is ignored and reported.
+
+The Space compares the range with its own version and refuses to install a
+Plugin outside it. A Beta release matches as its Stable release when the range
+names no prerelease: `>=2026.12.0` accepts `2026.12.0-beta.1` and
+`2027.1.0-beta.1`, while `>=2026.12.1` rejects `2026.12.0-beta.1`. A range that
+names a prerelease of the same release compares strictly, so
+`>=2026.12.0-beta.2` rejects `2026.12.0-beta.1`.
 
 `neha plugin show <plugin-id>` prints an installed Plugin's page: its name,
 description, version, author, homepage, source, commit, digest, the Neha

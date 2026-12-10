@@ -218,6 +218,23 @@ class DeploymentLayoutTests(unittest.TestCase):
             bake,
             r'variable "CARGO_PROFILE"\s*\{\s*default\s*=\s*"release-fast"\s*\}',
         )
+        self.assertRegex(
+            bake,
+            r'variable "REGISTRY"\s*\{\s*default\s*=\s*"ghcr\.io/suraciii"\s*\}',
+        )
+        self.assertRegex(
+            bake,
+            r'variable "PLATFORMS"\s*\{\s*default\s*=\s*"linux/amd64,linux/arm64"\s*\}',
+        )
+        self.assertRegex(bake, r'variable "EXTRA_TAGS"\s*\{\s*default\s*=\s*""\s*\}')
+        # The registry defaults to the published one; an empty REGISTRY keeps the
+        # local, unprefixed image names that deploy/compose.yml builds.
+        for image in ("neha-space", "neha-supervisor", "neha-worker", "neha-supervisor-k8s"):
+            self.assertIn(
+                f'REGISTRY == "" ? "{image}:${{TAG}}" : "${{REGISTRY}}/{image}:${{TAG}}"',
+                bake,
+            )
+            self.assertIn(f'"{image}:${{tag}}"', bake)
         for expected in (
             'targets = ["space", "supervisor", "worker"]',
             'targets = ["space", "worker", "supervisor-k8s"]',
@@ -226,28 +243,32 @@ class DeploymentLayoutTests(unittest.TestCase):
         ):
             self.assertIn(expected, bake)
 
-    def test_compose_supervisor_uses_rust_target_and_preserves_contract(self) -> None:
+    def test_compose_pulls_published_images_and_preserves_the_r1_contract(self) -> None:
         compose = (ROOT / "compose.yml").read_text(encoding="utf-8")
         space = service_block(compose, "space")
-        self.assertIn("CARGO_PROFILE: ${CARGO_PROFILE:-release-fast}", space)
         supervisor = service_block(compose, "supervisor")
-        self.assertIn("image: neha-supervisor:dev", supervisor)
         self.assertIn(
-            "    build:\n"
-            "      context: ..\n"
-            "      dockerfile: deploy/space.Dockerfile\n"
-            "      target: supervisor\n"
-            "      args:\n"
-            "        CARGO_PROFILE: ${CARGO_PROFILE:-release-fast}\n",
+            "image: ${NEHA_IMAGE_REGISTRY:-ghcr.io/suraciii}/neha-space:${NEHA_IMAGE_TAG:-latest}",
+            space,
+        )
+        self.assertIn(
+            "image: ${NEHA_IMAGE_REGISTRY:-ghcr.io/suraciii}/neha-supervisor:${NEHA_IMAGE_TAG:-latest}",
             supervisor,
         )
+        # The worker image follows the same registry and tag unless overridden.
+        for block in (space, supervisor):
+            self.assertIn(
+                "NEHA_WORKER_IMAGE: ${NEHA_WORKER_IMAGE:-${NEHA_IMAGE_REGISTRY:-ghcr.io/suraciii}/neha-worker:${NEHA_IMAGE_TAG:-latest}}",
+                block,
+            )
+        self.assertNotIn("\n    build:", space, "the base stack pulls published images")
+        self.assertNotIn("\n    build:", supervisor)
+
         self.assertNotIn("./supervisor", supervisor)
         self.assertNotIn("python3", supervisor)
         self.assertNotIn("\n    ports:", supervisor)
-
         for expected in (
             "NEHA_SUPERVISOR_TOKEN: ${NEHA_SUPERVISOR_TOKEN:?set NEHA_SUPERVISOR_TOKEN in .env}",
-            "NEHA_WORKER_IMAGE: ${NEHA_WORKER_IMAGE:-neha-worker:dev}",
             "NEHA_WORKER_INTERNAL_NETWORK: neha-internal",
             "NEHA_WORKER_PUBLIC_NETWORK: neha-workers",
             "NEHA_HOST_DATA_DIR: ${NEHA_HOST_DATA_DIR:-}",
@@ -274,6 +295,8 @@ class DeploymentLayoutTests(unittest.TestCase):
             supervisor,
             "the Supervisor manages Workers through the Docker socket and never connects to one",
         )
+        # R1 keeps Docker DNS inside the Space's internal subnet range.
+        self.assertIn("ip_range: 172.28.0.0/25", compose)
 
         macos = (ROOT / "compose.macos.yml").read_text(encoding="utf-8")
         macos_supervisor = service_block(macos, "supervisor")
@@ -287,6 +310,73 @@ class DeploymentLayoutTests(unittest.TestCase):
             "- neha-spaces:/spaces:rw",
         ):
             self.assertIn(expected, macos_supervisor)
+
+    def test_compose_dev_override_keeps_source_builds(self) -> None:
+        dev = (ROOT / "compose.dev.yml").read_text(encoding="utf-8")
+        space = service_block(dev, "space")
+        supervisor = service_block(dev, "supervisor")
+        self.assertIn("image: neha-space:dev", space)
+        self.assertIn("image: neha-supervisor:dev", supervisor)
+        for block in (space, supervisor):
+            self.assertIn("build:", block)
+            self.assertIn("dockerfile: deploy/space.Dockerfile", block)
+            self.assertIn("CARGO_PROFILE: ${CARGO_PROFILE:-release-fast}", block)
+            self.assertIn(
+                "NEHA_WORKER_IMAGE: ${NEHA_WORKER_IMAGE:-neha-worker:dev}", block
+            )
+        self.assertIn("target: supervisor", supervisor)
+
+        env = (ROOT / ".env.example").read_text(encoding="utf-8")
+        self.assertIn("NEHA_IMAGE_REGISTRY=ghcr.io/suraciii", env)
+        self.assertIn("NEHA_IMAGE_TAG=latest", env)
+        self.assertIn("beta", env)
+        self.assertIn("never moves it back", env)
+
+class ReleaseWorkflowTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.workflow = (REPO_ROOT / ".github" / "workflows" / "release.yml").read_text(
+            encoding="utf-8"
+        )
+
+    def test_one_tag_drives_stable_and_beta_releases(self) -> None:
+        self.assertIn("'v[0-9]+.[0-9]+.[0-9]+'", self.workflow)
+        self.assertIn("'v[0-9]+.[0-9]+.[0-9]+-beta.[0-9]+'", self.workflow)
+        self.assertIn("whose draft release to rebuild", self.workflow)
+        self.assertIn('--prerelease="$PRERELEASE"', self.workflow)
+        self.assertIn("isPrerelease", self.workflow)
+        # A rebuilt old Beta must not move :beta backwards.
+        self.assertIn("--include-prerelease", self.workflow)
+
+    def test_linux_and_container_assets_are_built_before_publish(self) -> None:
+        for job in ("  linux:\n", "  containers:\n", "  android:\n", "  windows:\n"):
+            self.assertIn(job, self.workflow)
+        self.assertIn(
+            "needs: [validate, windows, linux, android, containers]", self.workflow
+        )
+        self.assertIn("target/release/neha", self.workflow)
+        self.assertIn("neha-v${VERSION}-linux-x86_64.tar.gz", self.workflow)
+        self.assertIn("scripts/e2e/smoke.mjs", self.workflow)
+        self.assertIn(
+            "for image in neha-worker neha-space neha-supervisor neha-supervisor-k8s; do",
+            self.workflow,
+        )
+        self.assertIn('ghcr.io/suraciii/${image}:${VERSION}', self.workflow)
+        self.assertIn("docker/bake-action@", self.workflow)
+        self.assertIn("deploy/docker-bake.hcl", self.workflow)
+        self.assertIn("targets: release", self.workflow)
+        bake = (ROOT / "docker-bake.hcl").read_text(encoding="utf-8")
+        release_group = re.search(
+            r'group "release"\s*\{\s*targets = \[(.*?)\]\s*\}', bake, re.DOTALL
+        )
+        self.assertIsNotNone(release_group, "the release group must exist")
+        for target in ("space", "supervisor", "worker", "supervisor-k8s"):
+            self.assertIn(f'"{target}"', release_group.group(1))
+
+    def test_an_attested_job_never_adds_a_mutable_rust_cache(self) -> None:
+        # zizmor runs in CI; a cache action in an attestation job is the exact
+        # regression the release plan forbids.
+        self.assertNotIn("Swatinem/rust-cache", self.workflow)
+        self.assertIn("actions/attest-build-provenance@", self.workflow)
 
 
 if __name__ == "__main__":

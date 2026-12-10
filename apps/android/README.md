@@ -47,21 +47,26 @@ Space's session and a provider sign-in still work.
   cookie, so a File lands in the system Downloads folder.
 - **Offline** uses the bundled error page: `error.html` offers Try again and
   Change Space. The shell has no copy of the record.
-- **Shell updates** come only from the official [GitHub Releases](https://github.com/suraciii/neha/releases). A stable,
-  non-debuggable build checks five seconds after launch and then observes a
-  12-hour cooldown. A newer compatible release appears in a 44dp native banner
-  above the Space and in the chooser footer. Nothing downloads until the User
-  chooses Update. The shell streams the APK into its private cache, enforces
-  the manifest size and 128 MiB ceiling, verifies SHA-256, and submits the file
-  through `PackageInstaller`. Android owns the permission prompt and final
-  installation confirmation. A cancelled confirmation keeps the verified APK
-  for Install. Development and nightly builds open Releases on a manual check.
+- **Shell updates** come only from the official [GitHub Releases](https://github.com/suraciii/neha/releases). A Stable or Beta,
+  non-debuggable release build checks five seconds after launch and then
+  observes a 12-hour cooldown. A newer compatible release appears in a 44dp
+  native banner above the Space and in the chooser footer. Nothing downloads
+  until the User chooses Update. The shell streams the APK into its private
+  cache, enforces the manifest size and 128 MiB ceiling, verifies SHA-256, and
+  submits the file through `PackageInstaller`. Android owns the permission
+  prompt and final installation confirmation. A cancelled confirmation keeps
+  the verified APK for Install. Development and nightly builds open Releases
+  on a manual check. A persisted **Receive Beta previews** switch starts on for
+  a Beta build and off for a Stable build; turning it off keeps the installed
+  Beta until the next Stable release.
 
-  A Stable release is a calendar version, `YYYY.M.N` without leading zeros
-  (`2026.12.1`, tag `v2026.12.1`); its `versionCode` is
-  `YYYY * 100_000 + M * 1_000 + N` (`202612001`). A nightly build is
-  `0.0.<N>-ci.g<sha7>` with its CI run number as the code, and a local build is
-  `0.0.0-dev` with code `1`.
+  A release is a calendar version without leading zeros: Stable `YYYY.M.N`
+  (`2026.12.0`, tag `v2026.12.0`) or Beta `YYYY.M.N-beta.K`
+  (`2026.12.0-beta.1`). Its `versionCode` is
+  `(YYYY - 2000) * 10_000_000 + M * 100_000 + N * 100 + P`, with `P` the Beta
+  number and `99` for Stable (`2026.12.0` → `261200099`, `2026.12.0-beta.1` →
+  `261200001`). A nightly build is `0.0.<N>-ci.g<sha7>` with its CI run number
+  as the code, and a local build is `0.0.0-dev` with code `1`.
 
 ## Requirements
 
@@ -106,14 +111,17 @@ A release APK is signed only when all four variables are set:
 | `NEHA_ANDROID_KEY_PASSWORD` | Key password |
 
 `NEHA_ANDROID_VERSION_CODE` and `NEHA_ANDROID_VERSION_NAME` override the
-defaults (`1` and `0.0.0-dev`). A Stable release passes the CalVer version name
-(`YYYY.M.N`, such as `2026.12.1`) and its formula-derived code (such as
-`202612001`); a nightly build passes `0.0.<N>-ci.g<sha7>` and the CI run number
-as the code. The keystore belongs outside the repository. Never commit it or
-its passwords. Keep a backup: an installed app only updates over an APK signed
-with the same key. A release built without these variables is unsigned and
-cannot be installed; a debug APK is installable but is not a distributable
-release.
+defaults (`1` and `0.0.0-dev`). A release passes the CalVer version name
+(`YYYY.M.N` or `YYYY.M.N-beta.K`, such as `2026.12.0-beta.1`) and its
+formula-derived code (such as `261200001`); a nightly build passes
+`0.0.<N>-ci.g<sha7>` and the CI run number as the code.
+`NEHA_ANDROID_UPDATE_CHANNEL` selects `debug`, `nightly`, `beta`, or `stable`
+and defaults to `debug` for a debug build and `stable` for a release build; the
+release workflow passes `beta` for a Beta tag. The keystore belongs outside the
+repository. Never commit it or its passwords. Keep a backup: an installed app
+only updates over an APK signed with the same key. A release built without
+these variables is unsigned and cannot be installed; a debug APK is installable
+but is not a distributable release.
 
 The nightly workflow reads four repository secrets: `ANDROID_KEYSTORE_BASE64`
 (the keystore, base64-encoded), `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`,

@@ -253,6 +253,8 @@ describe("i18n", () => {
       "Subagents",
       "Shell",
       "shell",
+      "Stable",
+      "Beta",
       // Protocols, formats, and machine data.
       "API",
       "AT-SPI",

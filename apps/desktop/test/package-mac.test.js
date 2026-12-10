@@ -48,7 +48,7 @@ test("rejects malformed or unsupported package arguments", () => {
     ["--version", "1.99.0"],
     ["--version", "2025.12.1"],
     ["--version", "2026.13.1"],
-    ["--version", "2026.12.0"],
+    ["--version", "2026.12.0-beta.99"],
     ["--version", "2026.12.1-rc1"],
     ["--publish", "onError"],
     ["--arch"],
@@ -59,6 +59,7 @@ test("rejects malformed or unsupported package arguments", () => {
   }
   assert.throws(() => mac.rustTarget("universal"));
   assert.throws(() => mac.appDirectoryCandidates("universal"));
+  assert.equal(mac.parseArgs(["--version", "2026.12.0-beta.1"]).version, "2026.12.0-beta.1");
 });
 
 test("accepts only the matching single-architecture sidecar", () => {
@@ -207,13 +208,19 @@ test("marks ad-hoc local macOS previews as prereleases so the updater never trea
     "0.0.42-ci.gabcdef0",
   );
   // An explicit version still validates the channel and the version itself.
-  assert.throws(() =>
+  assert.equal(
     mac.resolveMacVersion(
       "2026.12.1",
-      { arch: "arm64", version: "2026.12.2", publish: "never" },
+      { arch: "arm64", version: "2026.12.0-beta.1", publish: "never" },
       { signed: false, notarize: false },
       { NEHA_DESKTOP_UPDATE_CHANNEL: "beta" },
     ),
+    "2026.12.0-beta.1",
+  );
+  // A Beta package is already prerelease; an unsigned one gets no extra suffix.
+  assert.equal(
+    mac.resolveMacVersion("2026.12.0-beta.1", { arch: "arm64", publish: "never" }, { signed: false, notarize: false }, {}),
+    "2026.12.0-beta.1",
   );
   assert.throws(() =>
     mac.resolveMacVersion(
@@ -252,12 +259,9 @@ test("reads the legacy UPDATE_CHANNEL name as the same packaging channel", () =>
     }),
     "0.0.42-ci.gfe3c569",
   );
-  assert.throws(() =>
-    library.resolvePackageVersion("2026.12.1", {
-      UPDATE_CHANNEL: "beta",
-      GITHUB_RUN_NUMBER: "42",
-      GITHUB_SHA: "fe3c569a1b2c3d4e",
-    }),
+  assert.equal(
+    library.resolvePackageVersion("2026.12.0-beta.1", { UPDATE_CHANNEL: "beta" }),
+    "2026.12.0-beta.1",
   );
 });
 
@@ -279,6 +283,10 @@ test("refuses to publish an unsigned, unnotarized, or mismatched macOS package",
   );
   assert.throws(() =>
     mac.assertPublishable("always", { signed: true, notarize: true }, "2026.12.1-preview", "2026.12.1", {}),
+  );
+  // A macOS release is Stable-only; a Beta is packaged but never published here.
+  assert.throws(() =>
+    mac.assertPublishable("always", { signed: true, notarize: true }, "2026.12.0-beta.1", "2026.12.0-beta.1", {}),
   );
   assert.throws(() =>
     mac.assertPublishable(
@@ -333,8 +341,17 @@ test("rejects missing or out-of-range workspace versions", () => {
   assert.throws(() => library.parseWorkspaceVersion('[workspace.package]\nversion = "1.2"'));
   assert.throws(() => library.parseWorkspaceVersion('[workspace.package]\nversion = "2025.12.1"'));
   assert.throws(() => library.parseWorkspaceVersion('[workspace.package]\nversion = "2026.13.1"'));
-  assert.throws(() => library.parseWorkspaceVersion('[workspace.package]\nversion = "2026.12.0"'));
+  assert.throws(() => library.parseWorkspaceVersion('[workspace.package]\nversion = "2026.12.0-beta.99"'));
+  assert.throws(() => library.parseWorkspaceVersion('[workspace.package]\nversion = "2215.12.1"'));
   assert.throws(() => library.parseWorkspaceVersion('[workspace.package]\nversion = "02026.12.1"'));
+  assert.equal(
+    library.parseWorkspaceVersion('[workspace.package]\nversion = "2026.12.0-beta.1"'),
+    "2026.12.0-beta.1",
+  );
+  assert.equal(
+    library.parseWorkspaceVersion('[workspace.package]\nversion = "2026.12.0"'),
+    "2026.12.0",
+  );
   assert.throws(() => library.resolvePackageVersion("1.2.3.4", {}));
   assert.throws(() => library.resolvePackageVersion("2025.12.1", {}));
 });
@@ -363,8 +380,15 @@ test("packages CalVer for Stable and a run-scoped prerelease for Nightly", () =>
     library.resolvePackageVersion("2026.12.1", { NEHA_DESKTOP_UPDATE_CHANNEL: "nightly" }),
     "0.0.0-ci.local",
   );
+  assert.equal(
+    library.resolvePackageVersion("2026.12.0-beta.1", {}),
+    "2026.12.0-beta.1",
+  );
+  assert.equal(
+    library.resolvePackageVersion("2026.12.0-beta.1", { NEHA_DESKTOP_UPDATE_CHANNEL: "beta" }),
+    "2026.12.0-beta.1",
+  );
   for (const env of [
-    { NEHA_DESKTOP_UPDATE_CHANNEL: "beta" },
     { NEHA_DESKTOP_UPDATE_CHANNEL: "nightly", GITHUB_RUN_NUMBER: "65536", GITHUB_SHA: "fe3c569" },
     { NEHA_DESKTOP_UPDATE_CHANNEL: "nightly", GITHUB_RUN_NUMBER: "0", GITHUB_SHA: "fe3c569" },
     { NEHA_DESKTOP_UPDATE_CHANNEL: "nightly", GITHUB_RUN_NUMBER: "42/bad", GITHUB_SHA: "fe3c569" },

@@ -15,6 +15,10 @@
   const updateFooter = document.getElementById("update-footer");
   const updateVersion = document.getElementById("update-version");
   const updateAction = document.getElementById("update-action");
+  const updateChannel = document.getElementById("update-channel");
+  const updateBeta = document.getElementById("update-beta");
+  const updateBetaLabel = document.getElementById("update-beta-label");
+  const updateBetaHint = document.getElementById("update-beta-hint");
   const rows = new Map();
 
   let savedSpaces = [];
@@ -34,6 +38,8 @@
         install: (version) => `安装 v${version}`,
         available: (version, size) => `更新到 v${version}（${size}）`,
         failed: "无法检查更新",
+        beta: "接收 Beta 预览版",
+        betaHint: "Beta 版只会在你点按更新后安装。关闭后会在下一个正式版回到 Stable 通道，不会降级。",
       }
     : {
         check: "Check for updates",
@@ -43,7 +49,12 @@
         install: (version) => `Install v${version}`,
         available: (version, size) => `Update to v${version} (${size})`,
         failed: "Could not check for updates",
+        beta: "Receive Beta previews",
+        betaHint: "Beta builds install only when you press Update. Turning this off returns to the Stable channel with the next Stable release; it never downgrades.",
       };
+
+  updateBetaLabel.textContent = updateCopy.beta;
+  updateBetaHint.textContent = updateCopy.betaHint;
 
   const nativePlugin = () =>
     (window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.NehaSpace) || null;
@@ -66,6 +77,7 @@
       updateState: () => bridge.updateState(),
       checkUpdate: () => bridge.checkUpdate(),
       startUpdate: () => bridge.startUpdate(),
+      setReceiveBeta: (options) => bridge.setReceiveBeta(options),
     };
   }
 
@@ -245,7 +257,10 @@
       return;
     }
     updateFooter.hidden = false;
+    updateChannel.hidden = false;
     updateVersion.textContent = `Neha v${update.currentVersion}`;
+    updateBeta.checked = update.receiveBeta === true;
+    updateBeta.disabled = updateBusy || !update.supported;
     let label = updateCopy.check;
     let disabled = updateBusy;
     if (update.status === "checking") {
@@ -315,6 +330,24 @@
     try {
       update = await bridge.checkUpdate();
     } catch {
+      showError(updateCopy.failed);
+    } finally {
+      updateBusy = false;
+      renderUpdate();
+    }
+  });
+
+  updateBeta.addEventListener("change", async () => {
+    if (updateBusy) return;
+    const bridge = plugin();
+    if (!bridge) return;
+    const enabled = updateBeta.checked === true;
+    updateBusy = true;
+    renderUpdate();
+    try {
+      update = await bridge.setReceiveBeta({ enabled });
+    } catch {
+      updateBeta.checked = !enabled;
       showError(updateCopy.failed);
     } finally {
       updateBusy = false;

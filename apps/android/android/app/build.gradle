@@ -10,8 +10,8 @@ def releaseVersionName = System.getenv("NEHA_ANDROID_VERSION_NAME")
 def updateChannelFor = { String fallback ->
     def configured = System.getenv("NEHA_ANDROID_UPDATE_CHANNEL")
     def channel = configured == null || configured.trim().isEmpty() ? fallback : configured.trim()
-    if (!(channel in ["debug", "nightly", "stable"])) {
-        throw new GradleException("NEHA_ANDROID_UPDATE_CHANNEL must be debug, nightly, or stable.")
+    if (!(channel in ["debug", "nightly", "beta", "stable"])) {
+        throw new GradleException("NEHA_ANDROID_UPDATE_CHANNEL must be debug, nightly, beta, or stable.")
     }
     return channel
 }

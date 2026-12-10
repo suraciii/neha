@@ -1,0 +1,576 @@
+#!/usr/bin/env node
+// The release gate's browser smoke: drive the real `neha serve` binary and a
+// local OpenAI-compatible model, with no external model or network.
+//
+// The flow matches the public-preview definition of done:
+//   1. register the Owner on a fresh NEHA_HOME;
+//   2. show a clear error for a base URL without /v1, then connect;
+//   3. send the first Chat message while the model writes a file;
+//   4. assert the finished Run's folded activity summary is visible;
+//   5. restart `neha serve` and assert the Chat survives;
+//   6. stop, `neha deployment backup` → verify → restore, and assert the
+//      restored deployment signs in with the same account.
+//
+// The provider connection probe and the folded Run summary arrive with their
+// own PRs; this script is the integration gate that proves them together.
+// `--server-only` runs steps 1, 5, and 6 through the same HTTP API and is the
+// fallback for an environment without a browser.
+import { spawn } from "node:child_process";
+import { createServer } from "node:http";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const repository = resolve(here, "..", "..");
+
+function parseArguments(argv) {
+  const options = {
+    binary: process.env.NEHA_SMOKE_BINARY ?? join(repository, "target", "release", "neha"),
+    ui: process.env.NEHA_SMOKE_UI ?? join(repository, "ui", "dist"),
+    serverOnly: process.env.NEHA_SMOKE_SERVER_ONLY === "1",
+    keep: process.env.NEHA_SMOKE_KEEP === "1",
+    chromium: process.env.NEHA_SMOKE_CHROMIUM ?? "",
+  };
+  for (let index = 0; index < argv.length; index += 1) {
+    const argument = argv[index];
+    if (argument === "--server-only") options.serverOnly = true;
+    else if (argument === "--keep") options.keep = true;
+    else if (argument === "--binary") options.binary = argv[++index];
+    else if (argument === "--ui") options.ui = argv[++index];
+    else if (argument === "--chromium") options.chromium = argv[++index];
+    else throw new Error(`unknown argument: ${argument}`);
+  }
+  return options;
+}
+
+function log(message) {
+  process.stdout.write(`smoke: ${message}\n`);
+}
+
+function fail(message) {
+  throw new Error(message);
+}
+
+function delay(milliseconds) {
+  return new Promise((done) => setTimeout(done, milliseconds));
+}
+
+class MockModel {
+  constructor() {
+    this.requests = [];
+    this.server = createServer((request, response) => this.handle(request, response));
+    this.port = 0;
+  }
+
+  async start() {
+    await new Promise((done, reject) => {
+      this.server.once("error", reject);
+      this.server.listen(0, "127.0.0.1", done);
+    });
+    this.port = this.server.address().port;
+    return this;
+  }
+
+  get modelsUrl() {
+    return `http://127.0.0.1:${this.port}/v1`;
+  }
+
+  async stop() {
+    if (!this.server.listening) return;
+    await new Promise((done) => this.server.close(done));
+  }
+
+  handle(request, response) {
+    const url = new URL(request.url ?? "/", "http://smoke.local");
+    if (request.method === "GET" && url.pathname === "/v1/models") {
+      this.json(response, 200, {
+        object: "list",
+        data: [{ id: "smoke-model", object: "model", created: 0, owned_by: "neha-smoke" }],
+      });
+      return;
+    }
+    if (request.method === "GET" && url.pathname === "/health") {
+      this.json(response, 200, { ok: true });
+      return;
+    }
+    if (request.method !== "POST" || url.pathname !== "/v1/chat/completions") {
+      this.json(response, 404, { error: { message: "not found" } });
+      return;
+    }
+    let body = "";
+    request.setEncoding("utf8");
+    request.on("data", (chunk) => {
+      body += chunk;
+    });
+    request.on("end", () => {
+      let parsed;
+      try {
+        parsed = JSON.parse(body);
+      } catch {
+        this.json(response, 400, { error: { message: "invalid JSON" } });
+        return;
+      }
+      this.requests.push(parsed);
+      const messages = Array.isArray(parsed.messages) ? parsed.messages : [];
+      const sawToolResult = messages.some((message) => message?.role === "tool");
+      const hasTools = Array.isArray(parsed.tools) && parsed.tools.length > 0;
+      const toolCall = !sawToolResult && hasTools
+        ? {
+            id: `call_${this.requests.length}`,
+            type: "function",
+            function: {
+              name: "write_file",
+              arguments: JSON.stringify({
+                path: "smoke.txt",
+                content: "Neha release smoke file.\n",
+              }),
+            },
+          }
+        : null;
+      const content = sawToolResult
+        ? "I wrote smoke.txt in the workspace. The release smoke is complete."
+        : toolCall
+          ? null
+          : "The release smoke model is connected.";
+      const finish = toolCall ? "tool_calls" : "stop";
+      if (parsed.stream === true) {
+        this.stream(response, { name: parsed.model ?? "smoke-model", content, toolCall, finish });
+      } else {
+        this.json(response, 200, {
+          id: `chatcmpl_${this.requests.length}`,
+          object: "chat.completion",
+          created: 0,
+          model: parsed.model ?? "smoke-model",
+          choices: [
+            {
+              index: 0,
+              message: {
+                role: "assistant",
+                content,
+                ...(toolCall ? { tool_calls: [toolCall] } : {}),
+              },
+              finish_reason: finish,
+            },
+          ],
+          usage: { prompt_tokens: 8, completion_tokens: 4, total_tokens: 12 },
+        });
+      }
+    });
+  }
+
+  stream(response, { name, content, toolCall, finish }) {
+    response.writeHead(200, {
+      "content-type": "text/event-stream",
+      "cache-control": "no-cache",
+      connection: "keep-alive",
+    });
+    const base = { id: "chatcmpl_smoke", object: "chat.completion.chunk", created: 0, model: name };
+    const chunk = (delta, reason = null) => ({
+      ...base,
+      choices: [{ index: 0, delta, finish_reason: reason }],
+    });
+    if (toolCall) {
+      response.write(`data: ${JSON.stringify(chunk({
+        role: "assistant",
+        tool_calls: [{ index: 0, ...toolCall }],
+      }))}\n\n`);
+    } else if (content) {
+      response.write(`data: ${JSON.stringify(chunk({ role: "assistant", content }))}\n\n`);
+    }
+    response.write(
+      `data: ${JSON.stringify(chunk({}, finish, {
+        prompt_tokens: 8,
+        completion_tokens: 4,
+        total_tokens: 12,
+      }))}\n\n`,
+    );
+    response.end("data: [DONE]\n\n");
+  }
+
+  json(response, status, body) {
+    response.writeHead(status, { "content-type": "application/json" });
+    response.end(JSON.stringify(body));
+  }
+}
+
+class Serve {
+  constructor(binary, home, ui) {
+    this.binary = binary;
+    this.home = home;
+    this.ui = ui;
+    this.stdout = "";
+    this.stderr = "";
+    this.child = null;
+    this.setupUrl = null;
+    this.origin = null;
+  }
+
+  async start() {
+    this.child = spawn(this.binary, ["serve", "--port", "0", "--ui", this.ui], {
+      env: {
+        ...process.env,
+        NEHA_HOME: this.home,
+        NEHA_ENV: "production",
+        NEHA_LOG: "warn",
+        NEHA_LOG_FORMAT: "text",
+      },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    this.child.stdout.setEncoding("utf8");
+    this.child.stderr.setEncoding("utf8");
+    this.child.stdout.on("data", (chunk) => {
+      this.stdout += chunk;
+      this.read();
+    });
+    this.child.stderr.on("data", (chunk) => {
+      this.stderr += chunk;
+    });
+    await this.waitFor(() => this.setupUrl !== null || this.origin !== null, 60_000, "serve did not report an address");
+    return this;
+  }
+
+  read() {
+    const setup = /Setup: (http:\/\/\S+)/.exec(this.stdout);
+    if (setup) this.setupUrl = setup[1];
+    const browser = /Open in a browser: (http:\/\/\S+)/.exec(this.stdout);
+    if (browser) this.origin = browser[1].replace(/\/+$/, "");
+  }
+
+  async waitFor(predicate, timeout, message) {
+    const deadline = Date.now() + timeout;
+    while (Date.now() < deadline) {
+      if (predicate()) return;
+      if (this.child?.exitCode !== null && this.child?.exitCode !== undefined) {
+        fail(`${message}; serve exited ${this.child.exitCode}\n${this.stderr}`);
+      }
+      await delay(50);
+    }
+    fail(`${message}\nstdout:\n${this.stdout}\nstderr:\n${this.stderr}`);
+  }
+
+  async stop() {
+    if (!this.child || this.child.exitCode !== null) return;
+    this.child.kill("SIGTERM");
+    await Promise.race([
+      new Promise((done) => this.child.once("exit", done)),
+      delay(15_000).then(() => {
+        this.child.kill("SIGKILL");
+        return new Promise((done) => this.child.once("exit", done));
+      }),
+    ]);
+  }
+}
+
+function run(command, arguments_, options = {}) {
+  return new Promise((done, reject) => {
+    const child = spawn(command, arguments_, { ...options, stdio: ["ignore", "pipe", "pipe"] });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stdout.on("data", (chunk) => { stdout += chunk; });
+    child.stderr.on("data", (chunk) => { stderr += chunk; });
+    child.once("error", reject);
+    child.once("exit", (code) => {
+      if (code === 0) done({ stdout, stderr });
+      else reject(new Error(`${command} ${arguments_.join(" ")} exited ${code}\n${stdout}\n${stderr}`));
+    });
+  });
+}
+
+async function request(origin, path, { method = "GET", body, cookie } = {}) {
+  const response = await fetch(`${origin}${path}`, {
+    method,
+    headers: {
+      ...(body === undefined ? {} : { "content-type": "application/json" }),
+      ...(cookie ? { cookie } : {}),
+    },
+    body: body === undefined ? undefined : JSON.stringify(body),
+    redirect: "manual",
+  });
+  const text = await response.text();
+  let json = null;
+  try {
+    json = text ? JSON.parse(text) : null;
+  } catch {
+    json = null;
+  }
+  const setCookie = response.headers.getSetCookie?.() ?? [];
+  return { status: response.status, text, json, setCookie };
+}
+
+function cookieOf(response) {
+  return response.setCookie.map((value) => value.split(";")[0]).join("; ");
+}
+
+async function ownerSetup(origin, setupUrl, username, password) {
+  const url = new URL(setupUrl);
+  const token = decodeURIComponent(url.hash.replace(/^#/, ""));
+  if (!token) fail("the setup URL carries no one-time token");
+  const setup = await request(origin, "/api/host/setup", {
+    method: "POST",
+    body: { token, username, password },
+  });
+  if (setup.status !== 200 || setup.json?.id === undefined) {
+    fail(`owner setup failed (${setup.status}): ${setup.text}`);
+  }
+  const cookie = cookieOf(setup);
+  const me = await request(origin, "/api/host/me", { cookie });
+  if (me.status !== 200 || me.json?.id !== setup.json.id) {
+    fail(`the setup session does not read back the owner (${me.status}): ${me.text}`);
+  }
+  return { account: setup.json, cookie };
+}
+
+async function accountSurvives(serve, username, password, accountId) {
+  const login = await request(serve.origin, "/api/host/login", {
+    method: "POST",
+    body: { identifier: username, password },
+  });
+  if (login.status !== 200) fail(`login after restore failed (${login.status}): ${login.text}`);
+  const cookie = cookieOf(login);
+  const me = await request(serve.origin, "/api/host/me", { cookie });
+  if (me.status !== 200 || me.json?.id !== accountId) {
+    fail(`the restored deployment returned the wrong account (${me.status}): ${me.text}`);
+  }
+}
+
+async function backupVerifyRestore(binary, home, backup) {
+  await run(binary, ["deployment", "backup", "--data", home, "--to", backup]);
+  await run(binary, ["deployment", "verify", "--from", backup]);
+  await run(binary, ["deployment", "restore", "--from", backup, "--data", home, "--force"]);
+}
+
+async function withBrowser(options, mock, home, username, password) {
+  let chromium;
+  try {
+    ({ chromium } = await import("playwright"));
+  } catch (error) {
+    fail(`Playwright is not installed: ${error.message}`);
+  }
+  const launchOptions = { headless: true };
+  if (options.chromium) launchOptions.executablePath = options.chromium;
+  const browser = await chromium.launch(launchOptions);
+  const context = await browser.newContext({ locale: "en-US" });
+  const page = await context.newPage();
+  const consoleErrors = [];
+  page.on("pageerror", (error) => consoleErrors.push(String(error)));
+  const serves = [];
+  const startServe = async () => {
+    const serve = await new Serve(options.binary, home, options.ui).start();
+    serves.push(serve);
+    return serve;
+  };
+  try {
+    const serve = await startServe();
+    if (!serve.setupUrl) fail("the first serve did not print a Setup URL");
+    log(`owner registration at ${serve.origin}`);
+    await page.goto(serve.setupUrl, { waitUntil: "networkidle" });
+    await page.locator('input[name="identifier"]').fill(username);
+    await page.locator('input[name="password"]').fill(password);
+    await page.locator('button[type="submit"]').first().click();
+    try {
+      await page.getByRole("button", { name: /custom endpoint/i }).click();
+      await page.locator('input[name="base_url"]').waitFor({ timeout: 60_000 });
+    } catch (error) {
+      const alerts = await page.locator('[role="alert"], .form__error, .field__error').allTextContents();
+      fail(
+        `the Provider form did not open at ${page.url()}; alerts=${JSON.stringify(alerts)}; ` +
+          `text=${(await page.locator("body").innerText()).slice(0, 800)}`,
+      );
+    }
+    log("owner registered; the Provider form is open");
+
+    // A base URL without /v1 must be diagnosed and corrected in one step.
+    const bad = `http://127.0.0.1:${mock.port}`;
+    await page.locator('input[name="base_url"]').fill(bad);
+    await page.locator('input[name="api_key"]').fill("smoke-key");
+    await page.getByRole("button", { name: /enter model ids manually/i }).click();
+    await page.locator('[name="model"]').fill("smoke-model");
+    await page.getByRole("button", { name: /test connection/i }).click();
+    const probe = page.locator(".provider-test").first();
+    await probe.waitFor({ timeout: 20_000 });
+    const message = (await probe.textContent())?.trim() ?? "";
+    if (!/\/v1|listing|endpoint/i.test(message)) {
+      fail(`the bad base URL was not diagnosed: ${message}`);
+    }
+    log(`bad base URL reported: ${message.slice(0, 100)}`);
+    const suggested = probe.locator("button").first();
+    if ((await suggested.count()) > 0) await suggested.click();
+    if (!(await page.locator('input[name="base_url"]').inputValue()).includes("/v1")) {
+      await page.locator('input[name="base_url"]').fill(mock.modelsUrl);
+    }
+    await page.getByRole("button", { name: /fetch available models/i }).click();
+    await page.locator('input[name="discover_smoke-model"]').waitFor({ timeout: 20_000 });
+    await page.locator('input[name="discover_smoke-model"]').check();
+    // The submit label changes with the selection count ("Connect the 1
+    // selected Models"), so the form's submit button is the stable selector.
+    await page.locator('form.provider-connect button[type="submit"]').first().click();
+    // The first Bot is the User's own work; the release smoke creates it and
+    // lands in its Chat, the same path a first-run User takes.
+    await page.getByRole("button", { name: /^new$/i }).click();
+    await page.getByRole("menuitem", { name: /new bot/i }).click();
+    await page.locator('input[name="bot_name"]').fill("Smoke");
+    await page.getByRole("button", { name: /create bot/i }).click();
+    await page.locator('textarea[name="message"]').waitFor({ timeout: 60_000 });
+    log("provider connected; the first Bot and its Chat are open");
+
+    const composer = page.locator('textarea[name="message"]');
+    await composer.click();
+    await composer.pressSequentially("Create smoke.txt for the release gate.", { delay: 15 });
+    await page.waitForTimeout(300);
+    if ((await composer.inputValue()) === "") {
+      fail("the composer dropped the typed Message");
+    }
+    try {
+      await page.locator('button[aria-label="Send Message"]').click({ timeout: 60_000 });
+    } catch (error) {
+      fail(
+        `the Send Message button stayed disabled; draft=${JSON.stringify(await composer.inputValue())}; ` +
+          `disabled=${await page.locator('button[aria-label="Send Message"]').isDisabled()}; ` +
+          `text=${(await page.locator("body").innerText()).slice(0, 800)}`,
+      );
+    }
+    // The reply proves the Run finished with the file the model wrote; the
+    // folded summary is the release UX assertion that follows it.
+    try {
+      await page
+        .getByText(/I wrote smoke\.txt in the workspace/i)
+        .first()
+        .waitFor({ timeout: 120_000 });
+    } catch {
+      await page.screenshot({ path: "/tmp/neha-smoke-chat.png", fullPage: true });
+      fail(
+        `the Chat reply never arrived; text=${(await page.locator("body").innerText()).slice(-1500)}`,
+      );
+    }
+    const summary = page.locator(".chat__run-summary-line").first();
+    try {
+      await summary.waitFor({ timeout: 120_000 });
+    } catch {
+      await page.screenshot({ path: "/tmp/neha-smoke-summary.png", fullPage: true });
+      fail(
+        `the folded Run summary is missing; text=${(await page.locator("body").innerText()).slice(-1200)}`,
+      );
+    }
+    const summaryText = (await summary.textContent())?.trim() ?? "";
+    if (!/action/i.test(summaryText)) fail(`the Run summary is not an action summary: ${summaryText}`);
+    if ((await summary.getAttribute("aria-expanded")) !== "false") {
+      fail("the finished Run's activity summary must be folded by default");
+    }
+    const reply = page.getByText(/I wrote smoke\.txt in the workspace/i);
+    if (!(await reply.count())) {
+      fail("the Chat did not show the file the model wrote");
+    }
+    log(`folded Run summary visible: ${summaryText}`);
+    await page.waitForTimeout(500);
+    const chatUrl = page.url();
+
+    log("restarting neha serve; the Chat must survive");
+    await serve.stop();
+    const restarted = await startServe();
+    // The restart binds a new loopback port, so keep the Chat's own path on
+    // the restarted origin instead of the old origin captured before.
+    const chat = new URL(chatUrl);
+    await page.goto(`${restarted.origin}${chat.pathname}${chat.search}${chat.hash}`, {
+      waitUntil: "networkidle",
+    });
+    if (new URL(page.url()).origin !== restarted.origin) {
+      fail(`the restarted Chat left its origin: ${page.url()}`);
+    }
+    if (new URL(page.url()).pathname !== chat.pathname) {
+      fail(`the restarted Chat changed its path: ${page.url()}`);
+    }
+    await page.getByText(/I wrote smoke\.txt in the workspace/i).first().waitFor({ timeout: 30_000 });
+    log("the Chat survived the restart");
+
+    await restarted.stop();
+    const backup = `${home}-snapshot`;
+    rmSync(backup, { recursive: true, force: true });
+    await backupVerifyRestore(options.binary, home, backup);
+    const restored = await startServe();
+    if (!restored.origin) fail("the restored deployment did not start");
+    await page.goto(restored.origin, { waitUntil: "networkidle" });
+    await page.locator('input[name="identifier"]').fill(username);
+    await page.locator('input[name="password"]').fill(password);
+    await page.locator('button[type="submit"]').first().click();
+    await page.getByText(/I wrote smoke\.txt in the workspace/i).first().waitFor({ timeout: 60_000 });
+    log("the restored deployment kept the Chat");
+    await restored.stop();
+    if (consoleErrors.length > 0) fail(`the page reported errors: ${consoleErrors.join("; ")}`);
+  } finally {
+    // A failed step must not leave a serve process behind for the next gate.
+    for (const serve of serves) {
+      try {
+        await serve.stop();
+      } catch {
+        // The process may already be gone.
+      }
+    }
+    await browser.close();
+  }
+}
+
+async function serverOnly(options, home, username, password) {
+  let serve = await new Serve(options.binary, home, options.ui).start();
+  try {
+    return await serverOnlyRun(options, serve, home, username, password);
+  } finally {
+    await serve.stop();
+  }
+}
+
+async function serverOnlyRun(options, firstServe, home, username, password) {
+  let serve = firstServe;
+  if (!serve.setupUrl) fail("the first serve did not print a Setup URL");
+  const { account } = await ownerSetup(serve.origin, serve.setupUrl, username, password);
+  log(`owner registered through the real HTTP API (${account.id})`);
+  const page = await request(serve.origin, "/setup");
+  if (page.status !== 200 || !page.text.includes("<!doctype html")) {
+    fail(`the bundled UI is not served (${page.status})`);
+  }
+  log("the bundled UI is served from the release layout");
+
+  await serve.stop();
+  const backup = `${home}-snapshot`;
+  rmSync(backup, { recursive: true, force: true });
+  await backupVerifyRestore(options.binary, home, backup);
+  log("deployment backup, verify, and restore completed");
+
+  const restarted = await new Serve(options.binary, home, options.ui).start();
+  try {
+    await accountSurvives(restarted, username, password, account.id);
+    log("the restored deployment signs in with the same account");
+  } finally {
+    await restarted.stop();
+  }
+}
+
+async function main() {
+  const options = parseArguments(process.argv.slice(2));
+  if (!options.binary) fail("no neha binary; pass --binary or NEHA_SMOKE_BINARY");
+  const home = mkdtempSync(join(tmpdir(), "neha-e2e-"));
+  const username = "smoke-owner";
+  const password = "smoke-owner-password";
+  const mock = await new MockModel().start();
+  log(`mock model on ${mock.modelsUrl}`);
+  try {
+    if (options.serverOnly) {
+      await serverOnly(options, home, username, password);
+    } else {
+      await withBrowser(options, mock, home, username, password);
+    }
+    log("ok: the public-preview release smoke passed");
+  } finally {
+    await mock.stop();
+    if (!options.keep) rmSync(home, { recursive: true, force: true });
+    else log(`kept ${home}`);
+  }
+}
+
+main().catch((error) => {
+  process.stderr.write(`smoke: FAILED: ${error.stack ?? error}\n`);
+  process.exit(1);
+});

@@ -4,7 +4,7 @@ This guide deploys a **Hosted Space** with Docker Compose on one Linux host or o
 
 A **Local Space** is different: the desktop app starts it on your computer and it keeps its Hosted Computers in its own process. Use this guide when you want a server that other people reach over the network.
 
-The same `compose.yml` runs the stack on `linux/amd64` and `linux/arm64`; on macOS, add `deploy/compose.macos.yml` so the mutable data lives on named volumes in the Docker VM instead of a VirtioFS bind mount.
+The same `compose.yml` runs the stack on `linux/amd64` and `linux/arm64`, pulling the published `ghcr.io/suraciii/neha-*` images by default. On macOS, add `deploy/compose.macos.yml` so the mutable data lives on named volumes in the Docker VM instead of a VirtioFS bind mount. `deploy/compose.dev.yml` adds source builds for development.
 
 ## What runs
 
@@ -28,15 +28,38 @@ The Space trusts the `caddy` service as its TLS proxy (`NEHA_TRUSTED_PROXIES=cad
 - Ports 80 and 443 reachable from the internet for Caddy's certificate and traffic.
 - Enough disk for the data directory. On Linux, SQLite and the Workspaces stay on the host filesystem; do not put them on NFS, SMB, or another network filesystem. On macOS they live in Docker named volumes inside the Linux VM.
 
-## Build the images
+## Pull the released images
 
-From the repository root:
+`compose.yml` pulls `ghcr.io/suraciii/neha-space`, `neha-supervisor`, and
+`neha-worker` at `NEHA_IMAGE_TAG`. Set it in `deploy/.env`:
+
+| `NEHA_IMAGE_TAG` | Channel |
+| --- | --- |
+| `latest` | Stable, the default |
+| `beta` | Public preview |
+| `2026.12.0` or `2026.12.0-beta.1` | One exact release |
 
 ```bash
-docker buildx bake -f deploy/docker-bake.hcl
+cd deploy
+docker compose pull
+docker compose up -d
 ```
 
-The bake file builds each image's own Rust binary in `release-fast` mode over shared BuildKit Cargo caches and tags `neha-space:dev`, `neha-supervisor:dev`, and `neha-worker:dev` in parallel. Pass `CARGO_PROFILE=release` for full ThinLTO optimization, or build each target separately with `docker build`:
+`NEHA_IMAGE_REGISTRY` defaults to `ghcr.io/suraciii`; override it only for a
+mirror. A `:beta` image is never older than `:latest`: a Stable release moves
+`:beta` forward only while no newer Beta exists, and an older Beta tag keeps
+its immutable `:<version>` image without moving `:beta` back. Pin an exact
+version when a deployment must not change until an Operator upgrades it.
+
+## Build the images
+
+Source builds are for development and release trials. From the repository root:
+
+```bash
+REGISTRY= TAG=dev docker buildx bake -f deploy/docker-bake.hcl
+```
+
+The bake file builds each image's own Rust binary in `release-fast` mode over shared BuildKit Cargo caches and tags `neha-space:dev`, `neha-supervisor:dev`, and `neha-worker:dev` in parallel. `REGISTRY` defaults to `ghcr.io/suraciii`; set it empty for those local names, which `deploy/compose.dev.yml` uses. `TAG` selects the immutable version tag, `EXTRA_TAGS` adds comma-separated channel tags such as `beta` or `latest`, and `PLATFORMS` defaults to `linux/amd64,linux/arm64`. Pass `CARGO_PROFILE=release` for full ThinLTO optimization, or build each target separately with `docker build`:
 
 ```bash
 docker build -f deploy/space.Dockerfile -t neha-space:dev .
@@ -48,9 +71,18 @@ The Space and worker images run as UID 10001. The `supervisor`, `worker`, and de
 
 The `supervisor` target skips the browser client build and runs `neha supervisor --mode standalone` as `root` for Docker socket and Workspace management. The build needs network access for the Rust and browser dependencies. The first build takes a few minutes; later builds reuse the BuildKit layer and Cargo caches.
 
-Every target builds natively on `linux/amd64` and `linux/arm64`. `docker build` on an Apple Silicon Mac produces an arm64 image; publish a multi-architecture manifest with `docker buildx build --platform linux/amd64,linux/arm64` when one registry tag must serve both. The worker's `uv` download selects its architecture from BuildKit's `TARGETARCH`, falling back to `dpkg --print-architecture` when BuildKit does not set it, and refuses any architecture other than `amd64` or `arm64`.
+Every target builds for `linux/amd64` and `linux/arm64`; the bake file requests both by default and the release workflow pushes them under one manifest. `docker build` on an Apple Silicon Mac produces an arm64 image. The worker's `uv` download selects its architecture from BuildKit's `TARGETARCH`, falling back to `dpkg --print-architecture` when BuildKit does not set it, and refuses any architecture other than `amd64` or `arm64`.
 
-The tags are local names. A release can publish the same images under registry names and change `NEHA_WORKER_IMAGE` and the `build:` entries in `deploy/compose.yml`; this guide uses local images.
+The default `REGISTRY` is the release registry, so a plain bake tags `ghcr.io/suraciii/neha-*`; set `REGISTRY=` to use the local `neha-space:dev` names. Start the source-built stack with the dev override:
+
+```bash
+cd deploy
+docker compose -f compose.yml -f compose.dev.yml up -d
+```
+
+On macOS, add `compose.macos.yml` after those two files. The dev override
+builds the Space and Supervisor and uses the locally tagged worker; the base
+file keeps pulling the published images without it.
 
 ## Configure the deployment
 
@@ -67,7 +99,9 @@ Edit `.env`:
 | `NEHA_DEPLOYMENT_MODE` | `standalone` by default in Compose; Standalone keeps the model catalog cache in memory |
 | `NEHA_HOST_DATA_DIR` | The absolute path to `deploy/data` on the Docker host, such as `/srv/neha/data`; required for Linux bind mounts, not used by the macOS named-volume stack |
 | `NEHA_SUPERVISOR_TOKEN` | A long random secret shared by the Space and Supervisor |
-| `NEHA_WORKER_IMAGE` | The worker image tag you built, `neha-worker:dev` for a local build |
+| `NEHA_IMAGE_REGISTRY` | The image registry, `ghcr.io/suraciii` by default; change it only for a mirror |
+| `NEHA_IMAGE_TAG` | `latest` for Stable, `beta` for the preview channel, or one exact release version |
+| `NEHA_WORKER_IMAGE` | Optional worker image override; it defaults to the registry, tag, and `neha-worker`, or `neha-worker:dev` in the dev override |
 | `NEHA_DESKTOPS_PER_USER` | Default Hosted Computers per User, `3`; an Admin may override it |
 | `NEHA_DESKTOPS_PER_SPACE` | Default Hosted Computers per Space, `10`; an Admin may override it |
 | `NEHA_SINGLE_ORIGIN` | `1` when the bare `NEHA_DOMAIN` serves a single Space; `0` for a multi-Space subdomain deployment |
@@ -117,6 +151,7 @@ The Space container mounts only its own data tree at `/data` (a host directory o
 On Linux:
 
 ```bash
+docker compose pull
 docker compose up -d
 docker compose logs -f space
 ```
@@ -126,11 +161,12 @@ The default Compose stack is single-Space Unified. The Space prints a one-time s
 On Apple Silicon macOS:
 
 ```bash
+docker compose -f compose.yml -f compose.macos.yml pull
 docker compose -f compose.yml -f compose.macos.yml up -d
 docker compose -f compose.yml -f compose.macos.yml logs -f space
 ```
 
-Both commands run in `deploy/`; the second one reads `compose.yml` for the image, network, and TLS settings and layers the volume overrides on top. Verify the merged configuration before the first start:
+Both commands run in `deploy/`; the second one reads `compose.yml` for the image, network, and TLS settings and layers the volume overrides on top. A source-built stack adds `compose.dev.yml` before `compose.macos.yml`. Verify the merged configuration before the first start:
 
 ```bash
 docker compose -f compose.yml -f compose.macos.yml config
@@ -515,24 +551,34 @@ The volume names above are the explicit `name:` values in `compose.macos.yml`, n
 
 ## Upgrade
 
-Build the new images from the repository root first:
+Pull the release the deployment should run, then recreate the services:
 
 ```bash
-docker buildx bake -f deploy/docker-bake.hcl
 cd deploy
+docker compose pull
+docker compose up -d
 ```
 
-Pass `CARGO_PROFILE=release` for full ThinLTO optimization, or build each target individually from the repository root before `cd deploy`:
+Set `NEHA_IMAGE_TAG` before pulling when the deployment follows a channel
+(`latest` or `beta`) or when it must stay on one exact version. A stack on
+`beta` follows the next published Beta; a stack on `latest` follows Stable. An
+older Beta keeps its immutable version tag instead of moving `:beta` back.
+
+For a source-built stack, rebuild with the dev override instead. From the
+repository root:
 
 ```bash
-docker build -f deploy/space.Dockerfile -t neha-space:dev .
-docker build -f deploy/space.Dockerfile --target worker -t neha-worker:dev .
-docker build -f deploy/space.Dockerfile --target supervisor -t neha-supervisor:dev .
+REGISTRY= TAG=dev docker buildx bake -f deploy/docker-bake.hcl
+cd deploy
+docker compose -f compose.yml -f compose.dev.yml up -d
 ```
 
-If you rebuild only the fixed Compose services instead of running `docker buildx bake`, run `docker compose build space supervisor` inside `deploy/` (with `CARGO_PROFILE=release` when desired) and build the worker target separately. `up` alone does not rebuild an image from a changed Dockerfile.
+`docker compose -f compose.yml -f compose.dev.yml build space supervisor`
+rebuilds only the two fixed services; build the worker target with
+`docker build` separately. `up` alone does not rebuild an image from a changed
+Dockerfile.
 
-On macOS, run every `docker compose` command in this section as the full pair `docker compose -f compose.yml -f compose.macos.yml ...`. `compose.macos.yml` alone is not a stack: it has no `init` image and omits the base services, so a command that names only that file fails during `config` and `up`.
+On macOS, run every `docker compose` command in this section as the full pair `docker compose -f compose.yml -f compose.macos.yml ...`, or the triple with `compose.dev.yml` for a source-built stack. `compose.macos.yml` alone is not a stack: it has no `init` image and omits the base services, so a command that names only that file fails during `config` and `up`.
 
 ### A stack created before the fixed proxy address
 
