@@ -340,7 +340,9 @@ pub(crate) async fn resume_pending_with_billing(
         if let Some(owner) = owner
             && let Err(refusal) = compute.check_allowed(computer, owner, run.acting).await
         {
-            return Err(ApiError::invalid_argument(refusal.message()));
+            return Err(ApiError::invalid_argument(compute_refusal_text(
+                refusal, is_group,
+            )));
         }
     }
     let access = resumed_access(run, &bot)?;
@@ -376,6 +378,23 @@ pub(crate) async fn resume_pending_with_billing(
         thinking,
         recovery: None,
     })
+}
+
+/// Returns the text a Compute refusal may show in a Run's Conversation.
+///
+/// A Group reply and its record are read by every member, so the Computer
+/// owner's exact monthly amounts stay out of them even when the owner is the
+/// one acting. A private Chat may name them to the User who may act on them.
+pub(crate) fn compute_refusal_text(
+    refusal: crate::billing::ComputeRefusal,
+    in_group: bool,
+) -> String {
+    let refusal = if in_group {
+        refusal.privacy_safe()
+    } else {
+        refusal
+    };
+    refusal.message()
 }
 
 /// Maps a Personal Model refusal to the Run-start answer.
@@ -1140,6 +1159,31 @@ mod tests {
         assert!(
             error.message().contains("Model is disabled"),
             "the refusal names the disabled Model: {error}"
+        );
+    }
+
+    #[test]
+    fn a_group_never_learns_the_computer_owners_monthly_amounts() {
+        let refusal = crate::billing::ComputeRefusal::OwnerLimitExceeded {
+            spent_micro_usd: 12_340_000,
+            limit_micro_usd: 20_000_000,
+            resets_at: neha::time::Timestamp::UNIX_EPOCH,
+            for_owner: true,
+        };
+
+        let private = super::compute_refusal_text(refusal.clone(), false);
+        assert!(
+            private.contains("$12.34") && private.contains("$20.00"),
+            "a private Chat tells the owner what they spent: {private}"
+        );
+        let group = super::compute_refusal_text(refusal, true);
+        assert!(
+            !group.contains('$'),
+            "a Group reply must never carry the owner's amounts: {group}"
+        );
+        assert!(
+            group.contains("monthly Space spending limit"),
+            "the refusal still says which limit it hit: {group}"
         );
     }
 }

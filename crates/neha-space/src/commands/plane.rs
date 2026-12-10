@@ -22,8 +22,8 @@ use crate::presence::Presence;
 use crate::screens::Screens;
 use crate::secrets::Secrets;
 use crate::server::{
-    ApiError, DelegatedModels, FanoutRouter, PairingAttempts, SessionAuthority, SpaceDirectory,
-    identity_error,
+    ApiError, DelegatedModels, FanoutRouter, HostedComputePricing, PairingAttempts,
+    SessionAuthority, SpaceDirectory, identity_error,
 };
 use crate::state::{SharedRuntime, State};
 use crate::store::ProjectedStore;
@@ -217,6 +217,9 @@ pub struct CommandPlane {
     /// Bills worker-backed Hosted Computer sessions; absent when the Space runs
     /// no Workers (Local, or a deployment with Hosted Computers disabled).
     pub(crate) compute_meter: Option<Arc<crate::compute_meter::ComputeMeter>>,
+    /// The Control Plane Hosted Compute policy seam, when a Hosting process
+    /// owns this Space's billing configuration.
+    pub(crate) hosted_compute: Option<Arc<dyn HostedComputePricing>>,
     pub(crate) mcp_tools: McpToolsCache,
     pub(crate) runs: Arc<RunQueue>,
     pub(crate) expiry: Expiry,

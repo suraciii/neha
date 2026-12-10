@@ -1403,6 +1403,15 @@ pub enum LoopError {
     /// The record does not line up with the step it resumes.
     #[error("the resumed step does not line up with the record: {0}")]
     Resume(String),
+    /// The Space refused to continue the Run, and the text is the whole
+    /// explanation.
+    ///
+    /// A refusal is not a failed Action: the same reason holds for every
+    /// later step (a drained Computer, a paused Deployment, or an exhausted
+    /// credit), so the Run ends instead of retrying the work the Space just
+    /// refused.
+    #[error("{0}")]
+    Refused(String),
 }
 
 #[cfg(test)]

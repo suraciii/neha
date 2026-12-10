@@ -46,8 +46,8 @@ describe("formatComputeDuration", () => {
     expect(formatComputeDuration(3_599)).toBe("59m");
   });
 
-  it("says less than a minute below a minute", () => {
-    expect(formatComputeDuration(0)).toBe("<1m");
+  it("says no time for an empty session and less than a minute for a slice", () => {
+    expect(formatComputeDuration(0)).toBe("0m");
     expect(formatComputeDuration(59)).toBe("<1m");
   });
 });

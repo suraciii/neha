@@ -339,7 +339,13 @@ pub(crate) async fn bot_create(
             })?;
             (
                 view.id,
-                viewed_computer(&view, context.runtime, context.links, context.worker),
+                viewed_computer(
+                    &view,
+                    context.runtime,
+                    context.links,
+                    context.worker,
+                    context.compute_meter(),
+                ),
                 None,
                 None,
             )
@@ -349,7 +355,13 @@ pub(crate) async fn bot_create(
             let workspace = local_workspace_rollback(context, true, &view.workspace);
             (
                 view.id,
-                viewed_computer(&view, context.runtime, context.links, context.worker),
+                viewed_computer(
+                    &view,
+                    context.runtime,
+                    context.links,
+                    context.worker,
+                    context.compute_meter(),
+                ),
                 Some(draft),
                 workspace,
             )
@@ -382,7 +394,13 @@ pub(crate) async fn bot_create(
             };
             (
                 computer,
-                viewed_computer(&view, context.runtime, context.links, context.worker),
+                viewed_computer(
+                    &view,
+                    context.runtime,
+                    context.links,
+                    context.worker,
+                    context.compute_meter(),
+                ),
                 None,
                 None,
             )
@@ -392,7 +410,13 @@ pub(crate) async fn bot_create(
             let workspace = local_workspace_rollback(context, draft.is_some(), &view.workspace);
             (
                 view.id,
-                viewed_computer(&view, context.runtime, context.links, context.worker),
+                viewed_computer(
+                    &view,
+                    context.runtime,
+                    context.links,
+                    context.worker,
+                    context.compute_meter(),
+                ),
                 draft,
                 workspace,
             )
@@ -592,7 +616,13 @@ pub async fn ensure_primary_bot(
             "picture": picture,
             "usage": crate::state::BotUsage::default(),
         },
-        "computer": viewed_computer(&computer, context.runtime, context.links, context.worker),
+        "computer": viewed_computer(
+                &computer,
+                context.runtime,
+                context.links,
+                context.worker,
+                context.compute_meter(),
+            ),
         "chat": {"id": chat, "owner": account.id, "bot": bot},
         "primary_bot": bot,
         "user": account.id,
@@ -842,8 +872,20 @@ pub(crate) async fn bot_move(
     moved.computer = computer;
     let result = json!({
         "bot": moved,
-        "from": viewed_computer(&from_view, context.runtime, context.links, context.worker),
-        "to": viewed_computer(&to_view, context.runtime, context.links, context.worker),
+        "from": viewed_computer(
+                &from_view,
+                context.runtime,
+                context.links,
+                context.worker,
+                context.compute_meter(),
+            ),
+        "to": viewed_computer(
+                &to_view,
+                context.runtime,
+                context.links,
+                context.worker,
+                context.compute_meter(),
+            ),
     });
     let draft = EventDraft::new(
         EventKind::BotMoved,
@@ -1915,6 +1957,7 @@ pub(crate) async fn bot_show(
                 context.runtime,
                 context.links,
                 context.worker,
+                context.compute_meter(),
                 bot.owner,
                 account.id,
             ),
@@ -2401,6 +2444,7 @@ mod tests {
                 &space.plane.state.read().unwrap().computers[&computer],
                 &space.plane.runtime,
                 &space.plane.links,
+                None,
                 None,
             )
             .workspace,

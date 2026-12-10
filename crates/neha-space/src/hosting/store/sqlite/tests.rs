@@ -2140,6 +2140,8 @@ async fn a_v12_database_gains_hosted_compute_billing_without_losing_credit_rows(
         "ALTER TABLE host_deployment_config \
          DROP COLUMN hosted_compute_rate_micro_usd_per_hour",
         "ALTER TABLE host_deployment_config DROP COLUMN hosted_compute_paused",
+        "ALTER TABLE host_deployment_config \
+         DROP COLUMN hosted_compute_rate_configured",
         "ALTER TABLE host_space_credits DROP COLUMN compute_spent_micro_usd",
     ] {
         sqlx::query(statement)
@@ -2162,6 +2164,7 @@ async fn a_v12_database_gains_hosted_compute_billing_without_losing_credit_rows(
         .await
         .expect("the upgraded config");
     assert_eq!(config.hosted_compute_rate_micro_usd_per_hour, 0);
+    assert!(!config.hosted_compute_rate_configured);
     assert!(!config.hosted_compute_paused);
     let credit = upgraded
         .space_credit(space)
@@ -2203,6 +2206,7 @@ async fn a_v12_database_gains_hosted_compute_billing_without_losing_credit_rows(
         .await
         .expect("the reopened config");
     assert_eq!(config.hosted_compute_rate_micro_usd_per_hour, 0);
+    assert!(!config.hosted_compute_rate_configured);
     assert_eq!(
         reopened
             .space_credit(space)
@@ -2212,6 +2216,57 @@ async fn a_v12_database_gains_hosted_compute_billing_without_losing_credit_rows(
             .compute_spent_micro_usd,
         1_000
     );
+}
+
+#[tokio::test]
+async fn a_free_compute_slice_never_fabricates_a_credit_row() {
+    use crate::server::ComputeUsageDebit;
+
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let store = SqliteHostStore::open(directory.path())
+        .await
+        .expect("the Host store");
+    let space = neha::id::Id::new();
+    assert!(
+        store.space_credit(space).await.unwrap().is_none(),
+        "a Space without credit starts absent"
+    );
+    let debit = |session: &str, cost_micro_usd: u64| ComputeUsageDebit {
+        idempotency_key: format!("compute:{space}:{session}:0"),
+        space_id: space,
+        computer_id: neha::id::Id::new(),
+        session_id: session.to_owned(),
+        slice_index: 0,
+        duration_seconds: 60,
+        rate_micro_usd_per_hour: 0,
+        cost_micro_usd,
+        created_at: 10,
+        month_key: "2026-12".to_owned(),
+        day_key: "2026-12-10".to_owned(),
+    };
+    let record = store
+        .record_host_compute_usage(&debit("free", 0))
+        .await
+        .expect("a Free slice");
+    assert_eq!(record.spent_micro_usd, 0);
+    assert_eq!(record.compute_spent_micro_usd, 0);
+    assert!(
+        store.space_credit(space).await.unwrap().is_none(),
+        "a $0 slice must not turn an absent balance into an exhausted one"
+    );
+
+    // A paid slice still opens the balance row.
+    store
+        .record_host_compute_usage(&debit("paid", 1_000))
+        .await
+        .expect("a paid slice");
+    let credit = store
+        .space_credit(space)
+        .await
+        .unwrap()
+        .expect("the paid slice opened the balance");
+    assert_eq!(credit.spent_micro_usd, 1_000);
+    assert_eq!(credit.compute_spent_micro_usd, 1_000);
 }
 
 #[tokio::test]

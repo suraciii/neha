@@ -1627,9 +1627,18 @@ async fn build_space_plans(
 /// Nullable additive Host v12 columns that an older stopped SQLite source may
 /// lack. When absent from the source, PostgreSQL receives `NULL` and backfills
 /// lazily on demand; when present, migration copies them faithfully.
-const OPTIONAL_HOST_SOURCE_COLUMNS: [(&str, &str); 2] = [
+/// Host columns a pre-version source may lack without stopping the copy: the
+/// PostgreSQL target supplies each one's default.
+const OPTIONAL_HOST_SOURCE_COLUMNS: [(&str, &str); 6] = [
     ("spaces", "directory_synced_seq"),
     ("space_members", "subject"),
+    (
+        "host_deployment_config",
+        "hosted_compute_rate_micro_usd_per_hour",
+    ),
+    ("host_deployment_config", "hosted_compute_paused"),
+    ("host_deployment_config", "hosted_compute_rate_configured"),
+    ("host_space_credits", "compute_spent_micro_usd"),
 ];
 
 async fn build_host_plans(

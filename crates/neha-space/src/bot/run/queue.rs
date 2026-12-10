@@ -2442,6 +2442,15 @@ async fn enqueue_delivery(deps: &RunDeps, bot: Id, child: &RunView) -> Result<()
     if !needs {
         return Ok(());
     }
+    // A delivery Run costs one Model call and one Hosted Computer slice. When
+    // Compute already refuses this Computer (it is draining, its credit ran
+    // out, or the owner reached their limit), the Run would fail the moment it
+    // started and the next pump pass would create another one. Leave the
+    // finished Subagent undelivered until the policy allows work again; the
+    // next wake retries.
+    if delivery_blocked(deps, bot, child.acting).await {
+        return Ok(());
+    }
     let _admit = deps.plane.runs.admit(bot).await;
     let _gate = deps.plane.runs.gate(bot).await;
     let Some(current) = load_delivery_child(deps, child.id).await? else {
@@ -2500,6 +2509,58 @@ async fn enqueue_delivery(deps: &RunDeps, bot: Id, child: &RunView) -> Result<()
     deps.plane.runs.wake_main(deps, bot);
     deps.plane.runs.wake_queued_subagents(deps, bot, None);
     Ok(())
+}
+
+/// Whether Hosted Compute refuses the work a delivery Run would do now.
+///
+/// A Space without Hosted Compute never blocks one, and a Local Computer on a
+/// worker-backed Space is not billed per slice. The check reads the same
+/// admission a Run start reads, so a refusal here is the refusal the delivery
+/// Run would meet.
+async fn delivery_blocked(deps: &RunDeps, bot: Id, acting: Id) -> bool {
+    delivery_blocked_for(
+        deps.plane.worker_runtime.as_deref(),
+        &deps.plane.state,
+        deps.plane.compute_meter.as_ref(),
+        bot,
+        acting,
+    )
+    .await
+}
+
+/// Whether the Hosted Compute seams refuse the work a delivery Run would do.
+async fn delivery_blocked_for(
+    worker: Option<&crate::workers::WorkerRuntime>,
+    state: crate::state::StateRef<'_>,
+    meter: Option<&Arc<crate::compute_meter::ComputeMeter>>,
+    bot: Id,
+    acting: Id,
+) -> bool {
+    let Some(worker) = worker else {
+        return false;
+    };
+    let target = {
+        let Ok(state) = state.read() else {
+            return true;
+        };
+        let Some(computer) = state.bots.get(&bot).map(|bot| bot.computer) else {
+            return true;
+        };
+        match state.computers.get(&computer) {
+            Some(view) if view.kind == "hosted" => Some((computer, view.owner)),
+            _ => None,
+        }
+    };
+    let Some((computer, owner)) = target else {
+        return false;
+    };
+    if worker.draining_reason(computer).is_some() {
+        return true;
+    }
+    let Some(meter) = meter else {
+        return false;
+    };
+    meter.check_allowed(computer, owner, acting).await.is_err()
 }
 
 /// Reads the Runs and cursors one delivery decision needs from the projection.
@@ -2792,6 +2853,88 @@ mod tests {
         assert!(!bot_computer_online(&state, &links, &process, bot));
         process.end_reset(computer);
         assert!(bot_computer_online(&state, &links, &process, bot));
+    }
+
+    /// A finished Subagent whose delivery Run Hosted Compute refuses must stay
+    /// undelivered: queueing it would only fail it, and the next pump pass
+    /// would queue another one.
+    #[tokio::test]
+    async fn a_refused_hosted_computer_keeps_a_finished_subagent_undelivered() {
+        use std::time::Duration;
+
+        use crate::state::{HotControlState, SharedState};
+
+        let directory = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::open(directory.path()).unwrap();
+        let store = crate::store::Store::open(&home).await.unwrap();
+        let worker = crate::workers::WorkerRuntime::new(crate::workers::WorkerConfig::for_test(
+            "http://127.0.0.1:1",
+            "secret",
+            false,
+            Duration::from_secs(60),
+        ))
+        .unwrap();
+        let computer = neha::id::Id::new();
+        let bot = neha::id::Id::new();
+        let state = SharedState::from_state(HotControlState::default());
+        {
+            let mut state = state.write().unwrap();
+            state.computers.insert(
+                computer,
+                serde_json::from_value(serde_json::json!({
+                    "id": computer,
+                    "owner": bot,
+                    "kind": "hosted",
+                    "online": false,
+                    "workspace": "workspaces/test",
+                    "name": "Test",
+                    "sharing": "exclusive",
+                    "space": false,
+                }))
+                .unwrap(),
+            );
+            state.bots.insert(
+                bot,
+                serde_json::from_value(serde_json::json!({
+                    "id": bot,
+                    "owner": bot,
+                    "name": "Test",
+                    "computer": computer,
+                    "chat": bot,
+                }))
+                .unwrap(),
+            );
+        }
+        assert!(
+            !super::delivery_blocked_for(Some(worker.as_ref()), &state, None, bot, bot).await,
+            "a Computer that is not draining admits a delivery"
+        );
+        worker.mark_draining(computer, "Hosted Computers are paused by the Operator");
+        assert!(
+            super::delivery_blocked_for(Some(worker.as_ref()), &state, None, bot, bot).await,
+            "a draining Computer takes no new delivery Run"
+        );
+        worker.clear_draining(computer);
+        assert!(!super::delivery_blocked_for(Some(worker.as_ref()), &state, None, bot, bot).await);
+
+        // A paused policy refuses the delivery Run's admission just like the
+        // Run start would, so the delivery is not queued to fail.
+        let paused = crate::compute_meter::ComputeMeter::new(
+            store,
+            state.clone(),
+            None,
+            None,
+            None,
+            neha::usage::ComputePolicy {
+                rate_micro_usd_per_hour: 60_000,
+                paused: true,
+            },
+        );
+        assert!(
+            super::delivery_blocked_for(Some(worker.as_ref()), &state, Some(&paused), bot, bot)
+                .await,
+            "a paused Hosted Compute policy blocks the delivery before it starts"
+        );
     }
 
     #[tokio::test]

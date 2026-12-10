@@ -155,6 +155,40 @@ async fn a_deadline_that_passes_mid_step_stops_the_remaining_actions() {
 }
 
 #[tokio::test]
+async fn a_refused_action_ends_the_run_without_dispatching_it() {
+    let model = FakeModel::with(vec![calls_reply(shell_calls(2))]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder {
+        refuse_action: Some("this Hosted Computer stopped admitting work".to_owned()),
+        ..TestRecorder::default()
+    };
+    let error = run(
+        &runtime,
+        &model,
+        &mut recorder,
+        RunRequest::new("system", Vec::new(), 100),
+    )
+    .await
+    .unwrap_err();
+
+    assert!(
+        matches!(
+            &error,
+            LoopError::Refused(reason) if reason == "this Hosted Computer stopped admitting work"
+        ),
+        "the refusal carries its own reason: {error}"
+    );
+    assert!(
+        runtime.actions.lock().unwrap().is_empty(),
+        "a refused action never reaches the Computer"
+    );
+    assert!(
+        recorder.started.is_empty(),
+        "a refused action is not recorded as started"
+    );
+}
+
+#[tokio::test]
 async fn a_deadline_that_passes_during_approval_stops_before_action_started() {
     let model = FakeModel::with(vec![call_reply("shell", json!({"command": "true"}))]);
     let runtime = FakeRuntime::default();
@@ -437,6 +471,8 @@ struct TestRecorder {
     wall_clock_after_compact: bool,
     /// Whether the wall-clock budget passes while approval waits.
     wall_clock_after_approval: bool,
+    /// The reason the next action start is refused with, once.
+    refuse_action: Option<String>,
     /// The method that fails, named by its entry in `order`.
     fail_at: Option<&'static str>,
     order: Vec<&'static str>,
@@ -561,6 +597,9 @@ impl Recorder for TestRecorder {
         skipped: &[neha::record::SkippedCall],
     ) -> Result<(), LoopError> {
         self.record("action_started")?;
+        if let Some(reason) = self.refuse_action.take() {
+            return Err(LoopError::Refused(reason));
+        }
         self.started.push((step, tool, action));
         self.start_skips.push((step, skipped.to_vec()));
         Ok(())

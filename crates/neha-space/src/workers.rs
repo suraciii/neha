@@ -22,6 +22,8 @@ use crate::server::SpaceServer;
 use crate::state::SharedRuntime;
 use neha::diagnostics::scrub_error;
 
+use crate::computer_link::ComputerLinks;
+
 /// Returns the Supervisor's base URL when the deployment named a usable one.
 fn supervisor_url_from_env() -> Option<String> {
     let value = std::env::var("NEHA_WORKER_SUPERVISOR_URL").ok()?;
@@ -1003,6 +1005,12 @@ pub struct WorkerRuntime {
     /// Computers whose Hosted Compute eligibility was revoked: they take no
     /// new Worker and stop the running one after its in-flight Action.
     draining: Mutex<HashMap<Id, DrainState>>,
+    /// Bumped on every drain-state transition, so a viewer waiting for a
+    /// sleeping Computer ends at once instead of waiting out the attach limit.
+    drain_changes: tokio::sync::watch::Sender<u64>,
+    /// The Space's channel table, so a drain-state change invalidates live
+    /// client views of a Computer. Absent in a runtime built without a server.
+    links: Mutex<Option<Weak<ComputerLinks>>>,
     /// One async lock per Computer, held across the whole Supervisor
     /// lifecycle operation the manager or a command drives, so the two never
     /// interleave create, start, stop, delete, or reset for one Computer.
@@ -1043,6 +1051,8 @@ impl WorkerRuntime {
             billing_recheck_all: AtomicBool::new(false),
             billing_recheck_owners: Mutex::new(HashSet::new()),
             draining: Mutex::new(HashMap::new()),
+            drain_changes: tokio::sync::watch::channel(0).0,
+            links: Mutex::new(None),
             lifecycle: Mutex::new(HashMap::new()),
         });
         register_runtime(&runtime);
@@ -1055,6 +1065,37 @@ impl WorkerRuntime {
     /// arrives before the manager waits is not lost.
     pub fn notify_demand(&self) {
         self.demand.notify_one();
+    }
+
+    /// Points the runtime at the Space's channel table after the server is
+    /// built, so a drain-state change reaches subscribed clients.
+    pub(crate) fn set_link_table(&self, links: Weak<ComputerLinks>) {
+        if let Ok(mut table) = self.links.lock() {
+            *table = Some(links);
+        }
+    }
+
+    /// Returns a receiver that ticks on every drain-state transition.
+    pub(crate) fn drain_changes(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.drain_changes.subscribe()
+    }
+
+    /// Wakes viewers waiting for a Computer to come up.
+    fn notify_drain_change(&self) {
+        self.drain_changes
+            .send_modify(|version| *version = version.wrapping_add(1));
+    }
+
+    /// Invalidates the live views of one Computer after its drain state moved.
+    fn notify_link_change(&self, computer: Id) {
+        let links = self
+            .links
+            .lock()
+            .ok()
+            .and_then(|links| links.as_ref().and_then(Weak::upgrade));
+        if let Some(links) = links {
+            links.notify_change(computer);
+        }
     }
 
     /// Wakes the manager to re-check every running Computer's eligibility
@@ -1177,17 +1218,28 @@ impl WorkerRuntime {
     /// first deadline, so a policy that stays refusing can never extend a
     /// drain past its grace window.
     pub fn mark_draining(&self, computer: Id, reason: &str) {
-        let Ok(mut draining) = self.draining.lock() else {
-            return;
-        };
-        match draining.entry(computer) {
-            Entry::Occupied(mut entry) => entry.get_mut().reason = reason.to_owned(),
-            Entry::Vacant(entry) => {
-                entry.insert(DrainState {
-                    reason: reason.to_owned(),
-                    deadline: Some(Instant::now() + self.config.compute_drain_grace),
-                });
+        let changed = {
+            let Ok(mut draining) = self.draining.lock() else {
+                return;
+            };
+            match draining.entry(computer) {
+                Entry::Occupied(mut entry) => {
+                    let changed = entry.get().reason != reason;
+                    entry.get_mut().reason = reason.to_owned();
+                    changed
+                }
+                Entry::Vacant(entry) => {
+                    entry.insert(DrainState {
+                        reason: reason.to_owned(),
+                        deadline: Some(Instant::now() + self.config.compute_drain_grace),
+                    });
+                    true
+                }
             }
+        };
+        if changed {
+            self.notify_drain_change();
+            self.notify_link_change(computer);
         }
     }
 
@@ -1211,8 +1263,14 @@ impl WorkerRuntime {
 
     /// Ends the Computer's drain; it may start Workers again.
     pub fn clear_draining(&self, computer: Id) {
-        if let Ok(mut draining) = self.draining.lock() {
-            draining.remove(&computer);
+        let removed = self
+            .draining
+            .lock()
+            .map(|mut draining| draining.remove(&computer).is_some())
+            .unwrap_or(false);
+        if removed {
+            self.notify_drain_change();
+            self.notify_link_change(computer);
         }
     }
 
@@ -1454,7 +1512,7 @@ impl WorkerRuntime {
     /// so the next pass starts the Worker again. Only an explicit stop — a
     /// User's, an Admin's, or a departure — ends the hold, and it goes through
     /// [`Self::stop`].
-    async fn stop_worker(&self, computer: Id) -> Result<(), String> {
+    pub(crate) async fn stop_worker(&self, computer: Id) -> Result<(), String> {
         self.client.stop(computer, self.epoch()).await?;
         self.set_phase(computer, WorkerPhase::Asleep);
         // Every stop goes through here, each for a container that may predate
@@ -1851,7 +1909,7 @@ pub fn spawn(server: Arc<SpaceServer>, runtime: Arc<WorkerRuntime>) -> tokio::ta
                             meter.check_all_running(Some(&billing.owners)).await
                         };
                         for (computer, refusal) in refusals {
-                            let reason = refusal.message();
+                            let reason = compute_drain_reason(&refusal);
                             runtime.mark_draining(computer, &reason);
                             crate::bot::run::fail_queued_runs_on_computer(
                                 &server, computer, &reason,
@@ -1877,27 +1935,45 @@ pub fn spawn(server: Arc<SpaceServer>, runtime: Arc<WorkerRuntime>) -> tokio::ta
                 // instead of waiting for a start that will be refused.
                 _ = settle.tick() => {
                     if let Some(meter) = server.compute_meter() {
+                        let mut just_refused = HashSet::new();
                         for (computer, refusal) in meter.settle_due().await {
-                            let reason = refusal.message();
+                            let reason = compute_drain_reason(&refusal);
                             runtime.mark_draining(computer, &reason);
                             crate::bot::run::fail_queued_runs_on_computer(
                                 &server, computer, &reason,
                             )
                             .await;
+                            just_refused.insert(computer);
                             runtime.notify_demand();
                         }
                         // A drained Computer may be allowed again after the
-                        // Operator funds the Space or lifts the pause. Re-check
-                        // once per slice instead of on every manager pass.
-                        for computer in runtime.draining_computers() {
-                            let owner = server.state.read().ok().and_then(|state| {
-                                state.computers.get(&computer).map(|view| view.owner)
-                            });
-                            let Some(owner) = owner else {
+                        // Operator funds the Space or lifts the pause. Only an
+                        // asleep Computer is re-checked: one this tick just
+                        // refused was checked already, and one whose Worker is
+                        // still online is draining its grace instead of waiting
+                        // for a recovery to wake it.
+                        let waiting: Vec<Id> = runtime
+                            .draining_computers()
+                            .into_iter()
+                            .filter(|computer| !just_refused.contains(computer))
+                            .filter(|computer| !server.links.online(*computer))
+                            .filter(|computer| runtime.phase(*computer) == WorkerPhase::Asleep)
+                            .collect();
+                        for computer in waiting {
+                            // Re-check with the real identities the next
+                            // admission will use, so a Member-triggered Run is
+                            // admitted by the same rule its first step asked.
+                            let Some((owner, acting)) =
+                                compute_identities(&server, computer)
+                            else {
                                 runtime.clear_draining(computer);
                                 continue;
                             };
-                            if meter.check_allowed(computer, owner, owner).await.is_ok() {
+                            if meter
+                                .check_allowed(computer, owner, acting)
+                                .await
+                                .is_ok()
+                            {
                                 runtime.clear_draining(computer);
                                 runtime.notify_demand();
                             }
@@ -2390,6 +2466,15 @@ async fn compute_admission(
         .map(crate::billing::ComputeRefusal::privacy_safe)
 }
 
+/// The privacy-safe reason one manager-initiated drain records and relays.
+///
+/// A drain reason is not answered to the acting User: it reaches queued Run
+/// failures and `ComputerView`s that any Member sharing the Bot can read, so
+/// an owner's exact monthly amounts must never travel with it.
+pub(crate) fn compute_drain_reason(refusal: &crate::billing::ComputeRefusal) -> String {
+    refusal.clone().privacy_safe().message()
+}
+
 /// Places one Computer in draining after a refused create or start.
 ///
 /// The queued Runs on it end now: waiting for a Worker that a paused policy or
@@ -2401,7 +2486,7 @@ async fn refuse_compute_start(
     computer: Id,
     refusal: crate::billing::ComputeRefusal,
 ) {
-    let reason = refusal.message();
+    let reason = compute_drain_reason(&refusal);
     runtime.mark_draining(computer, &reason);
     crate::bot::run::fail_queued_runs_on_computer(server, computer, &reason).await;
     runtime.notify_demand();
@@ -2485,7 +2570,10 @@ async fn drain_computer_tick(
         // earlier stop already put the Worker down. Without always_on a later
         // start asks admission again; with always_on the demand never goes
         // away, so the drain stays until the periodic re-check allows it
-        // instead of retrying admission every second.
+        // instead of retrying admission every second. New Runs queued behind
+        // the drained Computer end now: no create or start will ever pick them
+        // up while the policy refuses.
+        crate::bot::run::fail_queued_runs_on_computer(server, computer, &reason).await;
         if !always_on {
             runtime.clear_draining(computer);
         }
@@ -2508,7 +2596,12 @@ async fn drain_computer_tick(
     crate::bot::run::fail_runs_on_computer(server, computer, &reason).await;
     match supervised(computer, "stop", runtime.stop_worker(computer)).await {
         Ok(()) => {
-            runtime.clear_draining(computer);
+            // An `always_on` Computer keeps the drain after its Worker stops:
+            // clearing it here would let the next tick retry admission every
+            // second. The periodic recovery check owns that wake instead.
+            if !always_on {
+                runtime.clear_draining(computer);
+            }
             ComputerTickOutcome {
                 computer,
                 provisioned,
@@ -3111,9 +3204,65 @@ mod tests {
         WorkerConfig, WorkerPhase, WorkerRuntime, build_http_client, computer_active, snapshot,
         stop_space_workers, workspace_path,
     };
+    use crate::computer_link::ComputerLinks;
     use crate::screens::Screens;
     use crate::state::SharedRuntime;
     use crate::state::State;
+
+    #[test]
+    fn a_drain_change_notifies_viewers_and_subscribed_clients() {
+        let config = WorkerConfig::for_test(
+            "http://127.0.0.1:9",
+            "secret",
+            false,
+            Duration::from_secs(1),
+        );
+        let runtime = WorkerRuntime::new(config).unwrap();
+        let links = Arc::new(ComputerLinks::new());
+        runtime.set_link_table(Arc::downgrade(&links));
+        let mut clients = links.changes();
+        let mut viewers = runtime.drain_changes();
+        let computer = Id::new();
+
+        runtime.mark_draining(computer, "the Hosted Compute credit is exhausted");
+        assert_eq!(clients.try_recv(), Ok(computer));
+        assert!(
+            viewers.has_changed().unwrap_or(false),
+            "a viewer waiting for the Computer must wake on its drain"
+        );
+        viewers.borrow_and_update();
+
+        // A repeated refusal changes nothing a client would re-read.
+        runtime.mark_draining(computer, "the Hosted Compute credit is exhausted");
+        assert!(clients.try_recv().is_err());
+        assert!(!viewers.has_changed().unwrap_or(true));
+
+        runtime.clear_draining(computer);
+        assert_eq!(clients.try_recv(), Ok(computer));
+        assert!(
+            viewers.has_changed().unwrap_or(false),
+            "a viewer must also wake when the drain lifts"
+        );
+    }
+
+    #[test]
+    fn a_manager_drain_reason_never_carries_owner_amounts() {
+        let refusal = crate::billing::ComputeRefusal::OwnerLimitExceeded {
+            spent_micro_usd: 12_345_678,
+            limit_micro_usd: 12_000_000,
+            resets_at: neha::time::Timestamp::now(),
+            for_owner: true,
+        };
+        let reason = super::compute_drain_reason(&refusal);
+        assert!(
+            !reason.contains('$') && !reason.contains("12,345") && !reason.contains("12.34"),
+            "a manager drain reason leaked owner amounts: {reason}"
+        );
+        assert!(
+            reason.contains("owner's monthly"),
+            "the non-owner wording should explain whose limit stopped the Computer: {reason}"
+        );
+    }
 
     #[tokio::test]
     async fn a_hosted_worker_names_its_space() {

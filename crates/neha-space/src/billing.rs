@@ -25,7 +25,7 @@ use neha::usage::{
     UsageCallKind, UsageKindFilter, format_micro_usd,
 };
 
-use crate::server::DelegatedModels;
+use crate::server::{DelegatedModels, HostedComputePricing};
 use crate::state::State;
 use crate::store::Store;
 
@@ -795,12 +795,24 @@ async fn evaluate_quota(
         let Some((delegated, space_id)) = ctx.delegated_models.zip(ctx.space_id) else {
             return Err(QuotaRefusal::DeploymentPaused);
         };
-        let mut reconciled = false;
-        if has_space_unsynced(space_id) {
-            reconcile_unsynced_deployment_usage(ctx.store, delegated, space_id).await;
-            reconciled = true;
+        let pending = ctx
+            .store
+            .unsynced_deployment_pending()
+            .await
+            .map_err(|error| {
+                tracing::warn!(
+                    target: "neha::billing",
+                    event = "billing.unsynced_pending_read_failed",
+                    %space_id,
+                    error = %error,
+                    "failing closed because local pending Deployment debits could not be read"
+                );
+                QuotaRefusal::StoreUnavailable
+            })?;
+        if pending || has_space_unsynced(space_id) {
+            reconcile_all_unsynced_deployment_usage(ctx.store, delegated, space_id).await;
         }
-        let mut unsynced = ctx
+        let unsynced = ctx
             .store
             .unsynced_deployment_spend_micro_usd()
             .await
@@ -814,23 +826,6 @@ async fn evaluate_quota(
                 );
                 QuotaRefusal::StoreUnavailable
             })?;
-        if unsynced > 0 && !reconciled {
-            reconcile_unsynced_deployment_usage(ctx.store, delegated, space_id).await;
-            unsynced = ctx
-                .store
-                .unsynced_deployment_spend_micro_usd()
-                .await
-                .map_err(|error| {
-                    tracing::warn!(
-                        target: "neha::billing",
-                        event = "billing.unsynced_spend_read_failed",
-                        %space_id,
-                        error = %error,
-                        "failing closed because local unsynced Deployment spend could not be read"
-                    );
-                    QuotaRefusal::StoreUnavailable
-                })?;
-        }
         let credit = match delegated.space_credit(space_id).await {
             Ok(Some(credit)) => credit,
             Ok(None) => {
@@ -950,6 +945,10 @@ pub struct ComputeCheckContext<'a> {
     pub now: Timestamp,
     /// Fixed policy for a deployment with no Control Plane seam.
     pub fixed_policy: ComputePolicy,
+    /// Control Plane pricing seam of a single-Space deployment, which reads the
+    /// same `host_deployment_config` as a delegated deployment but has no credit
+    /// balance seam.
+    pub pricing: Option<&'a dyn HostedComputePricing>,
 }
 
 /// Checks whether a worker-backed Hosted Computer may wake or keep running.
@@ -976,7 +975,22 @@ pub async fn check_compute_allowed(ctx: ComputeCheckContext<'_>) -> Result<(), C
                 }
             }
         }
-        None => ctx.fixed_policy,
+        None => match ctx.pricing.zip(ctx.space_id) {
+            Some((pricing, space_id)) => match pricing.compute_policy(space_id).await {
+                Ok(policy) => policy,
+                Err(error) => {
+                    tracing::warn!(
+                        target: "neha::billing",
+                        event = "billing.compute_policy_read_failed",
+                        %space_id,
+                        error = %error,
+                        "failing closed because the Control Plane Hosted Compute policy could not be read"
+                    );
+                    return Err(ComputeRefusal::StoreUnavailable);
+                }
+            },
+            None => ctx.fixed_policy,
+        },
     };
     if policy.paused {
         return Err(ComputeRefusal::Paused);
@@ -1064,10 +1078,43 @@ pub async fn check_compute_allowed(ctx: ComputeCheckContext<'_>) -> Result<(), C
     let Some(space_id) = ctx.space_id else {
         return Err(ComputeRefusal::StoreUnavailable);
     };
-    if has_space_unsynced(space_id) {
-        reconcile_unsynced_deployment_usage(ctx.store, delegated, space_id).await;
+    let pending = ctx
+        .store
+        .unsynced_deployment_pending()
+        .await
+        .map_err(|error| {
+            tracing::warn!(
+                target: "neha::billing",
+                event = "billing.unsynced_pending_read_failed",
+                %space_id,
+                error = %error,
+                "failing closed because local pending Deployment debits could not be read"
+            );
+            ComputeRefusal::StoreUnavailable
+        })?;
+    if pending || has_space_unsynced(space_id) {
+        reconcile_all_unsynced_deployment_usage(ctx.store, delegated, space_id).await;
+        // The replay may be the debit that exhausts the balance, so the
+        // admission decision must read the credit after reconciliation rather
+        // than trusting the snapshot taken before it.
+        credit = match delegated.space_credit(space_id).await {
+            Ok(value) => value,
+            Err(error) => {
+                tracing::warn!(
+                    target: "neha::billing",
+                    event = "billing.space_credit_check_failed",
+                    %space_id,
+                    error = %error,
+                    "failing closed because Control Plane Deployment credit could not be read"
+                );
+                return Err(ComputeRefusal::StoreUnavailable);
+            }
+        };
+        if credit.as_ref().is_some_and(|summary| summary.suspended) {
+            return Err(ComputeRefusal::SpaceSuspended);
+        }
     }
-    let mut unsynced = ctx
+    let unsynced = ctx
         .store
         .unsynced_deployment_spend_micro_usd()
         .await
@@ -1081,23 +1128,6 @@ pub async fn check_compute_allowed(ctx: ComputeCheckContext<'_>) -> Result<(), C
             );
             ComputeRefusal::StoreUnavailable
         })?;
-    if unsynced > 0 {
-        reconcile_unsynced_compute_usage(ctx.store, delegated, space_id).await;
-        unsynced = ctx
-            .store
-            .unsynced_deployment_spend_micro_usd()
-            .await
-            .map_err(|error| {
-                tracing::warn!(
-                    target: "neha::billing",
-                    event = "billing.unsynced_spend_read_failed",
-                    %space_id,
-                    error = %error,
-                    "failing closed because local unsynced Deployment spend could not be read"
-                );
-                ComputeRefusal::StoreUnavailable
-            })?;
-    }
     let Some(credit) = credit else {
         // A Deployment that governs Hosted Compute prices has an
         // authoritative zero balance until credit is granted.
@@ -1200,6 +1230,36 @@ pub fn compute_totals_by_member(
         }
     }
     totals
+}
+
+/// Builds the Model-only period totals consumed by [`build_member_usage_rows`].
+///
+/// `month_spend_by_member` already counts Hosted Compute (it is the Member
+/// quota authority for both families), while the row builder adds the Compute
+/// total back to the period figure. Subtracting the Compute share here keeps
+/// each Member's reported period spend equal to Model + Compute.
+#[must_use]
+pub fn model_period_spend_by_member(
+    month_spend_by_member: &HashMap<Id, u64>,
+    compute_by_member: &HashMap<Id, MemberComputeTotals>,
+) -> HashMap<Id, (u64, u64, u64, Usage, u64, u64)> {
+    month_spend_by_member
+        .iter()
+        .map(|(user, spent)| {
+            let compute = compute_by_member.get(user).copied().unwrap_or_default();
+            (
+                *user,
+                (
+                    spent.saturating_sub(compute.cost_micro_usd),
+                    0,
+                    0,
+                    Usage::default(),
+                    0,
+                    0,
+                ),
+            )
+        })
+        .collect()
 }
 
 /// Aggregates ledger rows into a `UsageSummaryResult`.
@@ -1442,6 +1502,7 @@ pub fn aggregate_usage_summary(
     struct ComputerAggregate {
         name: String,
         snapshot_created_at: i64,
+        owner_user_id: Id,
         is_default: bool,
         sessions: HashSet<String>,
         seconds: u64,
@@ -1485,6 +1546,7 @@ pub fn aggregate_usage_summary(
             .or_insert_with(|| ComputerAggregate {
                 name: row.computer_name.clone(),
                 snapshot_created_at: row.created_at,
+                owner_user_id: row.owner_user_id,
                 is_default: row.is_default,
                 sessions: HashSet::new(),
                 seconds: 0,
@@ -1492,6 +1554,7 @@ pub fn aggregate_usage_summary(
             });
         if row.created_at >= computer.snapshot_created_at {
             computer.name.clone_from(&row.computer_name);
+            computer.owner_user_id = row.owner_user_id;
             computer.snapshot_created_at = row.created_at;
         }
         computer.is_default = computer.is_default || row.is_default;
@@ -1509,6 +1572,12 @@ pub fn aggregate_usage_summary(
         .into_iter()
         .map(|(computer_id, agg)| {
             let view = state.computers.get(&computer_id);
+            // Only a Space-wide view needs to attribute a Computer to its
+            // owner; the caller's own usage already identifies them.
+            let owner = (scope == UsageQueryScope::Space)
+                .then(|| state.users.get(&agg.owner_user_id))
+                .flatten()
+                .map(|user| (user.id, user.display_name.clone()));
             ComputerUsageRow {
                 computer_id: view.is_some().then_some(computer_id),
                 computer_name: view.map_or(agg.name, |view| view.name.clone()),
@@ -1517,6 +1586,8 @@ pub fn aggregate_usage_summary(
                 sessions: agg.sessions.len() as u64,
                 seconds: agg.seconds,
                 cost_micro_usd: agg.cost_micro_usd,
+                owner_user_id: owner.as_ref().map(|(user, _)| *user),
+                owner_name: owner.map(|(_, name)| name),
             }
         })
         .collect();
@@ -2021,13 +2092,11 @@ impl UsageMeter for RunUsageMeter {
                     Err(error) => {
                         mark_space_unsynced(space_id);
                         // The local row still counts against the owner's
-                        // monthly limit even though the credit debit is
-                        // deferred.
+                        // monthly limit and the shared credit, so every
+                        // running Hosted Computer re-checks rather than waiting
+                        // for its next slice.
                         if persisted {
-                            crate::workers::notify_owner_demand_for_space(
-                                space_id,
-                                self.acting_user_id,
-                            );
+                            crate::workers::notify_demand_for_space(space_id);
                         }
                         tracing::warn!(
                             target: "neha::billing",
@@ -2043,6 +2112,21 @@ impl UsageMeter for RunUsageMeter {
             }
         })
     }
+}
+
+/// Replays every deferred Deployment debit for one Space: both the Model usage
+/// ledger and the Hosted Compute usage ledger.
+///
+/// A Space restarts with its in-memory deferred markers empty, so each seam
+/// (Model quota admission, Hosted Compute admission) must replay whichever
+/// family it did not write itself. Both replays are idempotent.
+pub async fn reconcile_all_unsynced_deployment_usage(
+    store: &Store,
+    delegated: &Arc<dyn DelegatedModels>,
+    space_id: Id,
+) {
+    reconcile_unsynced_deployment_usage(store, delegated, space_id).await;
+    reconcile_unsynced_compute_usage(store, delegated, space_id).await;
 }
 
 /// Replays any Deployment usage ledger rows whose Control Plane debit had to be deferred.
@@ -2423,9 +2507,13 @@ mod tests {
 
     struct StubDelegatedModels {
         credit: Mutex<Result<Option<SpaceCreditSummary>, String>>,
+        /// The credit this seam reports after one Hosted Compute debit lands.
+        credit_after_compute_debit: Mutex<Option<SpaceCreditSummary>>,
+        compute_policy: Mutex<ComputePolicy>,
         debit_ok: Mutex<bool>,
         catalog: Mutex<crate::server::DeploymentModelCatalog>,
         recorded_debits: Mutex<Vec<crate::server::DeploymentUsageDebit>>,
+        recorded_compute_debits: Mutex<Vec<crate::server::ComputeUsageDebit>>,
     }
 
     impl DelegatedModels for StubDelegatedModels {
@@ -2467,6 +2555,29 @@ mod tests {
                 Box::pin(async { Ok(()) })
             } else {
                 Box::pin(async { Err("host db unreachable".to_owned()) })
+            }
+        }
+
+        fn compute_policy(
+            &self,
+            _space_id: Id,
+        ) -> crate::server::BoxFuture<'_, Result<ComputePolicy, String>> {
+            let policy = *self.compute_policy.lock().unwrap();
+            Box::pin(async move { Ok(policy) })
+        }
+
+        fn record_compute_debit(
+            &self,
+            debit: crate::server::ComputeUsageDebit,
+        ) -> crate::server::BoxFuture<'_, Result<SpaceCreditSummary, String>> {
+            self.recorded_compute_debits.lock().unwrap().push(debit);
+            let updated = self.credit_after_compute_debit.lock().unwrap().clone();
+            match updated {
+                Some(summary) => {
+                    *self.credit.lock().unwrap() = Ok(Some(summary.clone()));
+                    Box::pin(async move { Ok(summary) })
+                }
+                None => Box::pin(async { Err("host db unreachable".to_owned()) }),
             }
         }
     }
@@ -2513,9 +2624,12 @@ mod tests {
         };
         let stub = Arc::new(StubDelegatedModels {
             credit: Mutex::new(Ok(Some(build_credit_summary(1_000_000, 0, false, false)))),
+            credit_after_compute_debit: Mutex::new(None),
+            compute_policy: Mutex::new(ComputePolicy::free()),
             debit_ok: Mutex::new(false),
             catalog: Mutex::new(catalog),
             recorded_debits: Mutex::new(Vec::new()),
+            recorded_compute_debits: Mutex::new(Vec::new()),
         });
         let delegated: Arc<dyn DelegatedModels> = stub.clone();
 
@@ -2602,6 +2716,189 @@ mod tests {
         assert_eq!(debits[0].model_id, Some(model_id));
     }
 
+    fn app_credit(granted_micro_usd: u64, spent_micro_usd: u64) -> SpaceCreditSummary {
+        build_credit_summary(granted_micro_usd, spent_micro_usd, false, false)
+    }
+
+    #[tokio::test]
+    async fn compute_admission_reconciles_both_ledgers_and_rereads_credit() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::open(dir.path()).unwrap();
+        let store = Arc::new(crate::store::Store::open(&home).await.unwrap());
+        let space_id = Id::new();
+        let owner = Id::new();
+        let now = Timestamp::now();
+        let unsynced_compute = || ComputeUsageRecordRow {
+            id: Id::new(),
+            idempotency_key: format!("compute:{space_id}:{}", Id::new()),
+            created_at: now.as_microseconds(),
+            month_key: now.utc_month_key(),
+            day_key: now.date(),
+            owner_user_id: owner,
+            computer_id: Id::new(),
+            computer_name: "Computer".to_owned(),
+            is_default: true,
+            session_id: "session".to_owned(),
+            slice_index: 0,
+            duration_seconds: 60,
+            billing_scope: ComputeBillingScope::Deployment,
+            rate_micro_usd_per_hour: 60_000,
+            cost_micro_usd: 60_000,
+            deployment_synced: false,
+        };
+        store
+            .record_compute_usage(unsynced_compute())
+            .await
+            .unwrap();
+        assert!(store.unsynced_deployment_pending().await.unwrap());
+
+        let stub = Arc::new(StubDelegatedModels {
+            credit: Mutex::new(Ok(Some(app_credit(1_000_000, 0)))),
+            // The replay itself exhausts the balance: a stale pre-reconcile
+            // snapshot would still admit the Computer owner.
+            credit_after_compute_debit: Mutex::new(Some(app_credit(1_000_000, 1_000_000))),
+            compute_policy: Mutex::new(ComputePolicy {
+                rate_micro_usd_per_hour: 60_000,
+                paused: false,
+            }),
+            debit_ok: Mutex::new(true),
+            catalog: Mutex::new(crate::server::DeploymentModelCatalog::default()),
+            recorded_debits: Mutex::new(Vec::new()),
+            recorded_compute_debits: Mutex::new(Vec::new()),
+        });
+        let delegated: Arc<dyn DelegatedModels> = stub.clone();
+        let compute_ctx = || ComputeCheckContext {
+            store: store.as_ref(),
+            delegated_models: Some(&delegated),
+            space_id: Some(space_id),
+            owner,
+            acting_user: owner,
+            now,
+            fixed_policy: ComputePolicy::free(),
+            pricing: None,
+        };
+        let refusal = check_compute_allowed(compute_ctx()).await.unwrap_err();
+        assert_eq!(
+            refusal,
+            ComputeRefusal::SpaceCreditExhausted {
+                granted_micro_usd: 1_000_000,
+                spent_micro_usd: 1_000_000,
+            },
+            "admission must read the credit after the replayed debit lands"
+        );
+        assert_eq!(stub.recorded_compute_debits.lock().unwrap().len(), 1);
+        assert!(
+            store.unsynced_compute_usage().await.unwrap().is_empty(),
+            "reconciled Compute rows are marked synced"
+        );
+
+        // The reverse direction: a Model quota check replays a deferred Compute
+        // row it did not write itself.
+        *stub.credit.lock().unwrap() = Ok(Some(app_credit(2_000_000, 0)));
+        *stub.credit_after_compute_debit.lock().unwrap() = Some(app_credit(2_000_000, 60_000));
+        store
+            .record_compute_usage(unsynced_compute())
+            .await
+            .unwrap();
+        check_quota_allowed(QuotaCheckContext {
+            store: store.as_ref(),
+            delegated_models: Some(&delegated),
+            space_id: Some(space_id),
+            reservations: None,
+            scope: ProviderScope::Deployment,
+            model_name: "hosted-pro",
+            model_priced: true,
+            acting_user: owner,
+            now,
+        })
+        .await
+        .expect("a funded Space admits the Model call");
+        assert!(
+            store.unsynced_compute_usage().await.unwrap().is_empty(),
+            "evaluate_quota must replay deferred Compute slices"
+        );
+
+        // And the Compute admission seam replays a deferred Model row.
+        store
+            .record_usage(&UsageRecordRow {
+                id: Id::new(),
+                idempotency_key: format!("{space_id}:run:chat:0"),
+                created_at: now.as_microseconds(),
+                month_key: now.utc_month_key(),
+                day_key: now.date(),
+                acting_user_id: owner,
+                bot_id: None,
+                bot_name: None,
+                run_id: None,
+                call_kind: UsageCallKind::Chat,
+                provider_scope: ProviderScope::Deployment,
+                provider_id: Id::new(),
+                provider_name: "Hosted".to_owned(),
+                model_name: "hosted-pro".to_owned(),
+                usage: Usage::default(),
+                cost_micro_usd: 1_000,
+                cache_savings_micro_usd: 0,
+                pricing_status: PricingStatus::Priced,
+                deployment_synced: false,
+            })
+            .await
+            .unwrap();
+        *stub.credit.lock().unwrap() = Ok(Some(app_credit(2_000_000, 0)));
+        check_compute_allowed(compute_ctx())
+            .await
+            .expect("the funded Space admits the Computer");
+        assert_eq!(stub.recorded_debits.lock().unwrap().len(), 1);
+        assert_eq!(
+            store.unsynced_deployment_spend_micro_usd().await.unwrap(),
+            0,
+            "check_compute_allowed must replay deferred Model rows"
+        );
+    }
+
+    #[test]
+    fn model_only_period_spend_does_not_double_count_compute() {
+        let user = Id::new();
+        // The quota authority counts Model + Hosted Compute together.
+        let month_spend = HashMap::from([(user, 400_000)]);
+        let compute = HashMap::from([(
+            user,
+            MemberComputeTotals {
+                cost_micro_usd: 100_000,
+                seconds: 3_600,
+                sessions: 1,
+            },
+        )]);
+        let period = model_period_spend_by_member(&month_spend, &compute);
+        assert_eq!(period[&user].0, 300_000);
+
+        let mut state = State::default();
+        state.users.insert(
+            user,
+            crate::state::UserView {
+                id: user,
+                display_name: "Member".to_owned(),
+                role: Role::Member,
+                authenticator: false,
+            },
+        );
+        let rows = build_member_usage_rows(
+            &state,
+            &StoredQuotaPolicy::default(),
+            &[],
+            &month_spend,
+            &compute,
+            &period,
+            Timestamp::now(),
+        );
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            rows[0].period_spent_micro_usd, rows[0].month_spent_micro_usd,
+            "reported period spend must equal the quota month spend"
+        );
+        assert_eq!(rows[0].period_spent_micro_usd, 400_000);
+        assert_eq!(rows[0].compute_cost_micro_usd, 100_000);
+    }
+
     #[tokio::test]
     async fn concurrent_quota_reservations_admit_one_block_second_and_release_on_drop() {
         let dir = tempfile::tempdir().unwrap();
@@ -2662,9 +2959,12 @@ mod tests {
         let space_id = Id::new();
         let stub = Arc::new(StubDelegatedModels {
             credit: Mutex::new(Ok(Some(build_credit_summary(150_000, 0, false, false)))),
+            credit_after_compute_debit: Mutex::new(None),
+            compute_policy: Mutex::new(ComputePolicy::free()),
             debit_ok: Mutex::new(true),
             catalog: Mutex::new(crate::server::DeploymentModelCatalog::default()),
             recorded_debits: Mutex::new(Vec::new()),
+            recorded_compute_debits: Mutex::new(Vec::new()),
         });
         let delegated: Arc<dyn DelegatedModels> = stub;
         store

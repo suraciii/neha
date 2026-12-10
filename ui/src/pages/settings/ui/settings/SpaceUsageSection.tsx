@@ -1,6 +1,7 @@
 import { createEffect, createSignal, For, Show } from "solid-js";
 import type {
   Account,
+  ComputerUsageRow,
   MemberQuotaMode,
   MemberUsageRow,
   SpaceQuotaGetResult,
@@ -42,6 +43,8 @@ export default function SpaceUsageSection(props: {
   quotaStatus: SettingsReadStatus;
   /** Whether this Space runs worker-backed Hosted Computers. */
   computeSupported: boolean;
+  /** A Local Deployment bills no Hosted Compute, so no price or cost is shown. */
+  isLocalDeployment?: boolean;
   busy: boolean;
   onPeriod: (period: UsagePeriod) => Promise<void>;
   onRefresh: () => Promise<void>;
@@ -69,6 +72,23 @@ export default function SpaceUsageSection(props: {
   );
 
   const credit = () => props.quota?.deployment_credit ?? props.summary?.deployment_credit ?? null;
+  // The Control Plane now names a Computer's owner; an older answer omits the
+  // field, so the row still reads from the Member list when it can.
+  type ComputerRow = ComputerUsageRow & {
+    owner_name?: string | null;
+    owner_user_id?: string | null;
+  };
+  const memberNames = () =>
+    Object.fromEntries(
+      (props.summary?.by_member ?? []).map((row) => [row.user_id, row.display_name]),
+    );
+  const ownerOf = (row: ComputerRow): string => {
+    const named = row.owner_name?.trim();
+    if (named) return named;
+    const id = row.owner_user_id;
+    if (!id) return "—";
+    return memberNames()[id] ?? id;
+  };
   // Compute stays out of a Space that neither runs Hosted Computers nor holds
   // any Compute history, so an empty block never implies a charge.
   const hasCompute = () => {
@@ -329,7 +349,7 @@ export default function SpaceUsageSection(props: {
                     style={{ width: `${pct()}%` }}
                   />
                 </div>
-                <Show when={hasCompute()}>
+                <Show when={hasCompute() && !props.isLocalDeployment}>
                   <p class="panel__note">
                     {t("settings.spaceUsage.credit.split", {
                       models: formatMicroUsd(c().model_spent_micro_usd ?? 0),
@@ -382,10 +402,15 @@ export default function SpaceUsageSection(props: {
                     })}
                   </span>
                   <span class="usage-kpi__sub">
-                    {t("settings.spaceUsage.kpi.computeSplit", {
-                      computers: formatMicroUsd(computeCost()),
-                      runtime: formatComputeDuration(computeSeconds()),
-                    })}
+                    {t(
+                      props.isLocalDeployment
+                        ? "settings.spaceUsage.kpi.computeRuntime"
+                        : "settings.spaceUsage.kpi.computeSplit",
+                      {
+                        computers: formatMicroUsd(computeCost()),
+                        runtime: formatComputeDuration(computeSeconds()),
+                      },
+                    )}
                   </span>
                 </Show>
               </div>
@@ -550,7 +575,13 @@ export default function SpaceUsageSection(props: {
                               </span>
                             </Show>
                           </td>
-                          <td class="usage-num">{formatMicroUsd(row.period_spent_micro_usd)}</td>
+                          <td class="usage-num">
+                            {formatCostCoverage(
+                              row.period_spent_micro_usd,
+                              row.unpriced_calls,
+                              row.calls,
+                            )}
+                          </td>
                         </Show>
                         {limitCell(row)}
                         {memberActionsCell(row)}
@@ -614,12 +645,15 @@ export default function SpaceUsageSection(props: {
                 <thead>
                   <tr>
                     <th scope="col">{t("settings.usage.col.computer")}</th>
+                    <th scope="col">{t("settings.usage.col.owner")}</th>
                     <th scope="col" class="usage-num">
                       {t("settings.usage.col.runtime")}
                     </th>
-                    <th scope="col" class="usage-num">
-                      {t("settings.usage.col.cost")}
-                    </th>
+                    <Show when={!props.isLocalDeployment}>
+                      <th scope="col" class="usage-num">
+                        {t("settings.usage.col.cost")}
+                      </th>
+                    </Show>
                   </tr>
                 </thead>
                 <tbody>
@@ -643,8 +677,11 @@ export default function SpaceUsageSection(props: {
                             </Show>
                           </Show>
                         </td>
+                        <td data-label={t("settings.usage.col.owner")}>{ownerOf(row)}</td>
                         <td class="usage-num">{formatComputeDuration(row.seconds)}</td>
-                        <td class="usage-num">{formatMicroUsd(row.cost_micro_usd)}</td>
+                        <Show when={!props.isLocalDeployment}>
+                          <td class="usage-num">{formatMicroUsd(row.cost_micro_usd)}</td>
+                        </Show>
                       </tr>
                     )}
                   </For>

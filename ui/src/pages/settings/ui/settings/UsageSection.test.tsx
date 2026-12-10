@@ -63,6 +63,7 @@ function renderSection(options: {
   summary?: UsageSummaryResult;
   computeSupported?: boolean;
   kind?: "all" | "model" | "compute";
+  isLocalDeployment?: boolean;
 }) {
   const onPeriod = vi.fn(async () => {});
   const onKind = vi.fn(async () => {});
@@ -75,6 +76,7 @@ function renderSection(options: {
       summary={options.summary ?? summary()}
       status="ready"
       computeSupported={options.computeSupported ?? true}
+      isLocalDeployment={options.isLocalDeployment}
       onPeriod={onPeriod}
       onKind={onKind}
       onRefresh={onRefresh}
@@ -110,6 +112,30 @@ describe("UsageSection Hosted Compute", () => {
     expect(view.onKind).toHaveBeenCalledWith("model");
   });
 
+  it("keeps unpriced Model calls marked in the daily tooltip", () => {
+    const view = renderSection({
+      summary: summary({
+        daily: [
+          {
+            day: "2026-12-10",
+            cost_micro_usd: 1_400_000,
+            personal_cost_micro_usd: 0,
+            space_cost_micro_usd: 0,
+            deployment_cost_micro_usd: 1_400_000,
+            compute_cost_micro_usd: 400_000,
+            compute_seconds: 600,
+            tokens: 10,
+            calls: 2,
+            unpriced_calls: 1,
+          },
+        ],
+      }),
+    });
+    const track = view.container.querySelector(".usage-chart__track");
+    expect(track?.getAttribute("title")).toContain("$1.40+");
+    expect(track?.getAttribute("title")).toContain("Models $1.00+");
+  });
+
   it("hides Compute blocks without a worker and without Compute history", () => {
     const view = renderSection({
       computeSupported: false,
@@ -127,5 +153,52 @@ describe("UsageSection Hosted Compute", () => {
     expect(view.queryByRole("button", { name: "Computers" })).toBeNull();
     expect(view.queryByText("By Computer")).toBeNull();
     expect(view.queryByText(/Models \+ Computers/)).toBeNull();
+  });
+
+  it("keeps the family filter reachable after choosing Models without Compute history", () => {
+    // Switching to Models must not remove the only control that returns to All.
+    const view = renderSection({
+      computeSupported: false,
+      kind: "model",
+      summary: summary({
+        compute_cost_micro_usd: 0,
+        compute_seconds: 0,
+        compute_sessions: 0,
+        compute_rate_micro_usd_per_hour: 0,
+        by_computer: [],
+      }),
+    });
+    const all = view.getByRole("button", { name: "All" });
+    expect(all.getAttribute("aria-pressed")).toBe("false");
+    expect(view.getByRole("button", { name: "Models" }).getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(all);
+    expect(view.onKind).toHaveBeenCalledWith("all");
+  });
+
+  it("hides Model-only blocks when the read is Computers", () => {
+    const view = renderSection({ kind: "compute" });
+    expect(view.queryByText("Cache savings")).toBeNull();
+    expect(view.queryByText("Tokens")).toBeNull();
+    expect(view.queryByText("Runs")).toBeNull();
+    expect(view.queryByText("Personal")).toBeNull();
+    expect(view.getByText("Hosted Compute")).toBeTruthy();
+    expect(view.getByText("By Computer")).toBeTruthy();
+  });
+
+  it("hides the Compute card and legend when the read is Models", () => {
+    const view = renderSection({ kind: "model" });
+    expect(view.queryByText("Hosted Compute")).toBeNull();
+    expect(view.queryByText("By Computer")).toBeNull();
+    expect(view.container.querySelector(".usage-swatch--compute")).toBeNull();
+    expect(view.getByText("Cache savings")).toBeTruthy();
+  });
+
+  it("keeps runtime but hides Compute prices in a Local Deployment", () => {
+    const view = renderSection({ isLocalDeployment: true });
+    expect(view.queryByText("Models $14.20 · Computers $4.20")).toBeNull();
+    expect(view.queryByText("Hosted Compute: $0.06/hr")).toBeNull();
+    expect(view.queryByRole("columnheader", { name: "Cost" })).toBeNull();
+    expect(view.getByText("By Computer")).toBeTruthy();
+    expect(view.getAllByText("12h 35m").length).toBeGreaterThan(0);
   });
 });

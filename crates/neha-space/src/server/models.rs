@@ -94,6 +94,17 @@ pub struct ComputeUsageDebit {
     pub day_key: String,
 }
 
+/// The Control Plane's authoritative Hosted Compute policy for one Space.
+///
+/// A Hosting process reads the same `host_deployment_config` row for a
+/// single-Space and a multi-Space deployment; the Space's meter asks this seam
+/// instead of guessing from a local environment value, so an Operator's rate
+/// change and global pause reach every Hosted Computer the same way.
+pub trait HostedComputePricing: Send + Sync {
+    /// Returns this Space's effective hourly rate and global pause state.
+    fn compute_policy(&self, space_id: Id) -> BoxFuture<'_, Result<ComputePolicy, String>>;
+}
+
 /// Control Plane seam for Deployment hosted Models and Space credit balances.
 pub trait DelegatedModels: Send + Sync {
     /// Returns published Deployment Providers, Models, and the recommended default.

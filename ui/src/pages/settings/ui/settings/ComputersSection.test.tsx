@@ -755,3 +755,78 @@ describe("ComputersSection confirmations", () => {
     ).toBe(false);
   });
 });
+
+// A Hosted Computer its owner created bills like the Default Computer, and its
+// Wake/Stop controls belong to the worker, not to whether it offers a Screen.
+describe("ComputersSection Hosted Compute rows", () => {
+  const computeCapability: DesktopCapability = {
+    ...capability,
+    desktops: false,
+    compute_supported: true,
+    compute_rate_micro_usd_per_hour: 60_000,
+    compute_paused: false,
+  };
+
+  it("shows the rate, awake time, and Stop for a self-built Hosted Computer without a screen", () => {
+    const awakeSince = new Date(Date.now() - 14 * 60_000).toISOString();
+    const view = renderSection({
+      computers: [
+        makeComputer({
+          id: "c1",
+          name: "Work",
+          screen: false,
+          awake_since: awakeSince,
+          draining_reason: "Space credit exhausted",
+        }),
+      ],
+      computersCapability: computeCapability,
+    });
+    const row = view.container.querySelector<HTMLElement>(".computer-rows .row");
+    expect(row?.textContent).toContain("Hosted Computer");
+    expect(row?.textContent).toContain("Awake · 14m");
+    expect(row?.textContent).toContain("Hosted Compute: $0.06/hr");
+    expect(row?.textContent).toContain("Draining: Space credit exhausted");
+
+    rowMenu(view, "Work");
+    const menu = document.querySelector<HTMLElement>(".action-menu");
+    if (!menu) throw new Error("no actions menu for Work");
+    expect(within(menu).getByRole("menuitem", { name: "Stop Work" })).toBeTruthy();
+  });
+
+  it("hides the compute price in a Local Deployment but keeps the runtime", () => {
+    const awakeSince = new Date(Date.now() - 3 * 60_000).toISOString();
+    const view = renderSection({
+      computers: [makeComputer({ id: "c1", name: "Work", screen: false, awake_since: awakeSince })],
+      computersCapability: computeCapability,
+      isLocalDeployment: true,
+    });
+    const row = view.container.querySelector<HTMLElement>(".computer-rows .row");
+    expect(row?.textContent).toContain("Awake · 3m");
+    expect(row?.textContent).not.toContain("Hosted Compute:");
+  });
+
+  it("keeps Awake time current with one interval", () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2026-12-10T10:14:00Z"));
+      const view = renderSection({
+        computers: [
+          makeComputer({
+            id: "c1",
+            name: "Work",
+            screen: false,
+            awake_since: "2026-12-10T10:00:00Z",
+          }),
+        ],
+        computersCapability: computeCapability,
+      });
+      const row = () => view.container.querySelector<HTMLElement>(".computer-rows .row");
+      expect(row()?.textContent).toContain("Awake · 14m");
+      vi.advanceTimersByTime(60_000);
+      flush();
+      expect(row()?.textContent).toContain("Awake · 15m");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

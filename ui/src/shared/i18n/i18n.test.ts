@@ -566,7 +566,7 @@ describe("i18n", () => {
     expect(t("settings.group.space")).toBe("Space");
     expect(t("settings.section.general")).toBe("常规");
     expect(t("settings.section.computers")).toBe("个人计算机");
-    expect(t("settings.section.space-computers")).toBe("空间计算机");
+    expect(t("settings.section.space-computers")).toBe("Space 计算机");
   });
 
   it("names whether the User or the Space reached the Desktop limit", () => {

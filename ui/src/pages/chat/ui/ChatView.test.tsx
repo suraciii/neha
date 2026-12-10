@@ -1496,6 +1496,54 @@ describe("ChatView", () => {
     if (dismiss) fireEvent.click(dismiss);
     await waitFor(() => expect(screen.container.querySelector(".chat__quota-banner")).toBeNull());
   });
+
+  it("warns about paused Hosted Compute even when the Bot runs a Personal Model", async () => {
+    // Personal Models bypass Space quota, but a billed Hosted Computer does
+    // not: its pause stops the Chat whatever Model answers the Step.
+    const commands = {
+      command: vi.fn(async (name: string) => {
+        if (name === "quota_status") {
+          return {
+            member: {
+              month_key: "2026-12",
+              spent_micro_usd: 0,
+              limit_micro_usd: 10_000_000,
+              mode: "default",
+              resets_at: "2027-01-01T00:00:00Z",
+              low_quota: false,
+              exhausted: false,
+            },
+            allow_personal_providers: true,
+            hosted_compute_paused: true,
+          };
+        }
+        if (name === "computer_capabilities") {
+          return {
+            desktops: true,
+            limit: 3,
+            used: 1,
+            space_limit: 5,
+            space_used: 1,
+            always_on: false,
+            compute_supported: true,
+            compute_rate_micro_usd_per_hour: 60_000,
+            compute_paused: true,
+          };
+        }
+        return {};
+      }),
+    } as unknown as Commands;
+    const screen = view({
+      commands,
+      models: [{ ...chatModel("m1", "GPT-5", true), scope: "personal" }],
+      computer: { ...computer, kind: "hosted", space: true },
+    });
+    await waitFor(() =>
+      expect(screen.container.querySelector(".chat__quota-banner")?.textContent).toContain(
+        "Hosted Compute is paused",
+      ),
+    );
+  });
 });
 
 // A Group with, or without, a shared Canvas. A list entry carries no body; it

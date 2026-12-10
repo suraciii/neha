@@ -187,6 +187,25 @@ async fn attach_viewer(
         let _ = write_viewer(&mut sink, Message::Text(text.into())).await;
         return;
     }
+    let worker_backed = !is_local && server.hosted_backend().is_worker();
+    // A Worker whose Computer is draining must not accept a new watch: the
+    // Space is about to stop it, so the viewer would see a desktop that
+    // vanishes instead of the refusal that explains why.
+    if worker_backed
+        && server.links.online(computer)
+        && let Some(workers) = &server.worker_runtime
+        && let Some(reason) = workers.draining_reason(computer)
+    {
+        drop(_assignment);
+        let (mut sink, _) = socket.split();
+        let text = serde_json::json!({
+            "error": reason,
+            "code": "quota_exceeded",
+        })
+        .to_string();
+        let _ = write_viewer(&mut sink, Message::Text(text.into())).await;
+        return;
+    }
     // Hosted Compute is checked before the watch registers and before the
     // Worker manager is told this screen is demand: a watch that cannot be
     // billed must not wake a Worker or open a screen session.
@@ -208,6 +227,16 @@ async fn attach_viewer(
         .to_string();
         let _ = write_viewer(&mut sink, Message::Text(text.into())).await;
         return;
+    }
+    // The watch is demand. A drained Computer whose policy now admits it
+    // lifts its drain here, exactly like an explicit Wake, instead of leaving
+    // the viewer to wait out the attach limit for a Worker the periodic
+    // re-check would only start much later.
+    if worker_backed
+        && !server.links.online(computer)
+        && let Some(workers) = &server.worker_runtime
+    {
+        workers.clear_draining(computer);
     }
     // The watch's start is recorded before it registers: a manager task that
     // observes the new watcher can record a pull failure before the wait
@@ -337,6 +366,19 @@ async fn serve_viewer(
     .await
     {
         LinkWait::Linked(link) => link,
+        LinkWait::Draining(reason) => {
+            // The Worker will not start while the policy refuses it: say why
+            // now instead of reporting the Computer as merely offline after
+            // the attach limit.
+            let text = serde_json::json!({
+                "error": reason,
+                "code": "quota_exceeded",
+            })
+            .to_string();
+            let _ = write_viewer(&mut sink, Message::Text(text.into())).await;
+            end_session(&server, &session).await;
+            return;
+        }
         LinkWait::Removed => {
             refuse_viewer(&mut sink, "this session was removed", Some("unauthorized")).await;
             end_session(&server, &session).await;
@@ -1014,10 +1056,20 @@ async fn wait_for_link(
     let mut pull_changes = worker_runtime
         .as_ref()
         .map(|runtime| runtime.pull_changes());
+    // A drain that starts while the watch waits is a refusal, not a slow
+    // start: subscribe before the first read so it cannot land in between.
+    let mut drain_changes = worker_runtime
+        .as_ref()
+        .map(|runtime| runtime.drain_changes());
     let started = tokio::time::Instant::now();
     let mut window = WaitWindow::new(started, limit, pull_limit);
     let mut told_pulling = false;
     loop {
+        if let Some(runtime) = &worker_runtime
+            && let Some(reason) = runtime.draining_reason(computer)
+        {
+            return LinkWait::Draining(reason);
+        }
         if let Some(link) = server.links.link(computer) {
             return LinkWait::Linked(link);
         }
@@ -1070,6 +1122,8 @@ async fn wait_for_link(
             // A pull starts and finishes on a manager pass, not on a link
             // change; the runtime bumps this signal on every transition.
             _ = wait_pull_change(&mut pull_changes) => {}
+            // A drain change re-reads the reason at the top of the loop.
+            _ = wait_drain_change(&mut drain_changes) => {}
             // The viewer may close the panel while the Computer is offline:
             // read its half of the socket so the watch does not outlive it.
             // Frames it sent first are buffered for the watch loop.
@@ -1104,6 +1158,16 @@ async fn wait_for_link(
 
 /// Resolves when any pull-state transition is recorded.
 async fn wait_pull_change(changes: &mut Option<tokio::sync::watch::Receiver<u64>>) {
+    match changes {
+        Some(changes) => {
+            let _ = changes.changed().await;
+        }
+        None => std::future::pending::<()>().await,
+    }
+}
+
+/// Resolves when any drain-state transition is recorded.
+async fn wait_drain_change(changes: &mut Option<tokio::sync::watch::Receiver<u64>>) {
     match changes {
         Some(changes) => {
             let _ = changes.changed().await;
@@ -1168,6 +1232,8 @@ impl WaitWindow {
 enum LinkWait {
     /// The channel is there.
     Linked(Arc<crate::computer_link::ComputerLink>),
+    /// Hosted Compute refused the Computer while the watch waited.
+    Draining(String),
     /// The sign-in that opened the watch ended.
     Removed,
     /// The Worker image pull failed before the channel could come.

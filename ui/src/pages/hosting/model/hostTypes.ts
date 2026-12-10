@@ -1,6 +1,14 @@
 //! The Host App shapes shared by its API client and dialogs.
 
-import type { DeploymentConfig, HostAccount, ModelPricing, ProviderProtocol } from "@/shared/api";
+import type {
+  DeploymentConfig,
+  HostAccount,
+  ModelPricing,
+  ProviderProtocol,
+  Usage,
+  UsageKindFilter,
+  UsagePeriod,
+} from "@/shared/api";
 
 export type Config = DeploymentConfig;
 
@@ -100,6 +108,66 @@ export interface AdminCreditsOverview {
   /** Whether this Deployment has the multi-Space Control Plane billing policy. */
   compute_supported: boolean;
   spaces: AdminSpaceCreditRow[];
+}
+
+//! The Operator's Deployment-wide hosted usage read (`GET /api/host/admin/usage`).
+
+export interface AdminUsagePoint {
+  day: string;
+  cost_micro_usd: number;
+  compute_cost_micro_usd: number;
+  compute_seconds: number;
+  tokens: number;
+  calls: number;
+}
+
+export interface AdminSpaceUsageRow {
+  space_id: string;
+  space_name: string;
+  space_address: string;
+  calls: number;
+  usage: Usage;
+  cost_micro_usd: number;
+  compute_cost_micro_usd: number;
+  compute_seconds: number;
+  remaining_micro_usd: number;
+}
+
+export interface AdminComputerUsageRow {
+  space_id: string;
+  computer_id: string;
+  sessions: number;
+  seconds: number;
+  cost_micro_usd: number;
+}
+
+export interface AdminModelUsageRow {
+  provider_id: string;
+  provider_name: string;
+  model_name: string;
+  calls: number;
+  usage: Usage;
+  cost_micro_usd: number;
+  cache_savings_micro_usd: number;
+}
+
+export interface AdminUsageSummary {
+  period: UsagePeriod;
+  /** The usage families the Host aggregated; absent on a Host before this field. */
+  kind?: UsageKindFilter;
+  total_cost_micro_usd: number;
+  model_cost_micro_usd: number;
+  compute_cost_micro_usd: number;
+  compute_seconds: number;
+  compute_sessions: number;
+  cache_savings_micro_usd: number;
+  active_remaining_exposure_micro_usd: number;
+  usage: Usage;
+  calls: number;
+  daily: AdminUsagePoint[];
+  by_space: AdminSpaceUsageRow[];
+  by_computer: AdminComputerUsageRow[];
+  by_model: AdminModelUsageRow[];
 }
 
 export interface HostSpaceCreditGrant {

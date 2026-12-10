@@ -109,6 +109,7 @@ impl TestSpace {
             directory: Arc::new(crate::server::test_support::TestSpaceDirectory),
             space_id: Id::new().to_string(),
             models: None,
+            hosted_compute: None,
             quota_reservations: Arc::new(crate::billing::QuotaReservations::default()),
             browser_host: "neha-test.localhost".to_owned(),
             public_url: Some("http://neha-test.localhost:8080".to_owned()),

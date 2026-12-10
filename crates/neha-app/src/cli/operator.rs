@@ -1107,7 +1107,8 @@ async fn operator_usage(
         Some(target) => Some(space_target(&credential, target).await?),
         None => None,
     };
-    let summary = host::admin_usage(&credential, period, space_id.as_deref()).await?;
+    let summary =
+        host::admin_usage(&credential, period, space_id.as_deref(), kind.as_query()).await?;
     if json {
         println!("{}", serde_json::to_string_pretty(&summary)?);
         return Ok(());
@@ -1657,6 +1658,15 @@ mod tests {
         assert!(text.contains("Total runtime: 12h 35m"), "{text}");
         assert!(text.contains("work"), "{text}");
         assert!(text.contains("12h 35m"), "{text}");
+
+        // `operator compute show` keeps a sub-cent rate's own precision.
+        let mut precise = overview;
+        precise["config"]["hosted_compute_rate_micro_usd_per_hour"] = json!(65_000);
+        assert!(
+            hosted_compute_text(&precise).contains("Hosted Compute: $0.065/hr"),
+            "{}",
+            hosted_compute_text(&precise)
+        );
     }
 
     #[test]

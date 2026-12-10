@@ -68,11 +68,32 @@ pub(super) fn format_compute_price(rate_micro_usd_per_hour: u64) -> String {
     if rate_micro_usd_per_hour == 0 {
         "Free ($0/hr)".to_owned()
     } else {
-        format!(
-            "{}/hr",
-            neha::usage::format_micro_usd(rate_micro_usd_per_hour)
-        )
+        format!("{}/hr", format_hourly_rate(rate_micro_usd_per_hour))
     }
+}
+
+/// Formats one hourly rate with the precision it needs, as the client's
+/// `formatHourlyRate` does: two decimals normally, up to four for a sub-cent
+/// rate, and a bound rather than rounding a chargeable rate down to `$0.00`.
+fn format_hourly_rate(rate_micro_usd_per_hour: u64) -> String {
+    if rate_micro_usd_per_hour == 0 {
+        return "$0.00".to_owned();
+    }
+    if rate_micro_usd_per_hour < 100 {
+        return "<$0.0001".to_owned();
+    }
+    let mut whole = rate_micro_usd_per_hour / 1_000_000;
+    // Round to four decimals, then trim trailing zeros but keep at least two.
+    let mut fraction = (rate_micro_usd_per_hour % 1_000_000 + 50) / 100;
+    if fraction == 10_000 {
+        whole += 1;
+        fraction = 0;
+    }
+    let mut fraction = format!("{fraction:04}");
+    while fraction.len() > 2 && fraction.ends_with('0') {
+        fraction.pop();
+    }
+    format!("${whole}.{fraction}")
 }
 
 /// Formats the body of a Hosted Compute line: the runtime, the session count
@@ -150,6 +171,12 @@ mod tests {
     fn a_compute_price_names_free_and_billed_rates() {
         assert_eq!(format_compute_price(0), "Free ($0/hr)");
         assert_eq!(format_compute_price(60_000), "$0.06/hr");
+        // A rate below a cent keeps the digits it charges, instead of
+        // rounding $0.065 up to $0.07.
+        assert_eq!(format_compute_price(65_000), "$0.065/hr");
+        assert_eq!(format_compute_price(5_000), "$0.005/hr");
+        assert_eq!(format_compute_price(100), "$0.0001/hr");
+        assert_eq!(format_compute_price(1), "<$0.0001/hr");
         assert_eq!(format_compute_price(2_500_000), "$2.50/hr");
     }
 

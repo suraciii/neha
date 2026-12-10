@@ -294,6 +294,12 @@ pub(crate) async fn finish_quiet_run(
         return finish_quiet_terminal(store, state, &pending, runs, false, &exceeded.message())
             .await;
     }
+    // Hosted Compute may have drained this Computer since the quiet check was
+    // selected. The Worker behind it is going away, so the check ends here
+    // instead of dispatching the one action it would be interrupted under.
+    if let Some(reason) = log.draining_refusal() {
+        return finish_quiet_terminal(store, state, &pending, runs, false, &reason).await;
+    }
     let action = approval
         .as_ref()
         .map(|approval| approval.action)
@@ -341,7 +347,10 @@ pub(crate) async fn finish_quiet_run(
     if let Some(budget) = log.budget_exceeded() {
         return finish_quiet_terminal(store, state, &pending, runs, false, &budget.message()).await;
     }
-    recorder
+    // The gate re-checks the Computer's drain state at the dispatch itself: a
+    // refusal there ends the quiet check instead of reaching the pump as a
+    // record error.
+    match recorder
         .action_started(
             1,
             action,
@@ -351,7 +360,13 @@ pub(crate) async fn finish_quiet_run(
             &[],
         )
         .await
-        .map_err(quiet_error)?;
+    {
+        Ok(()) => {}
+        Err(LoopError::Refused(reason)) => {
+            return finish_quiet_terminal(store, state, &pending, runs, false, &reason).await;
+        }
+        Err(error) => return Err(quiet_error(error)),
+    }
     let result = match refused {
         Some(reason) => neha_computer::ActionResult::failed(reason),
         None => match parsed {
@@ -575,9 +590,14 @@ pub(crate) async fn finish_run(deps: &RunDeps, pending: PendingRun) -> Result<Fi
         },
         history_cursors: history_cursors.clone(),
     };
-    let budget = || match log.budget_exceeded() {
-        Some(budget) => Err(budget.message()),
-        None => Ok(()),
+    let budget = || match log.draining_refusal() {
+        // A drained Computer pays for no more Model work: the compaction
+        // before the first step ends the Run with the drain reason instead.
+        Some(reason) => Err(reason),
+        None => match log.budget_exceeded() {
+            Some(budget) => Err(budget.message()),
+            None => Ok(()),
+        },
     };
     let meter = build_run_usage_meter(deps, &pending);
     let compactor = Compactor::new(model, &pending, provider_protocol(&pending.provider)?)

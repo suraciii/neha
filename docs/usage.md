@@ -43,15 +43,17 @@ Each Space has a single dollar credit balance (`granted`, `spent`, `remaining`) 
 
 A worker-backed Hosted Computer runs on the deployment's infrastructure and is billed for the time it is awake. A Local Computer and a process-local Hosted Computer are never billed.
 
-On a Hosted deployment, the Operator sets one hourly rate, and a rate of `$0` means Free. The effective rate appears in **Settings → Space → Computers**, in **Settings → Personal → Computers**, and in the Chat's Computer panel.
+On a Hosted deployment, the Operator sets one hourly rate for every Space, and a rate of `$0` means Free. A single-Space deployment sets it with `neha operator compute price`; a multi-Space deployment sets it in `/admin → Credits` or with the same command. `NEHA_HOSTED_COMPUTE_RATE_USD_PER_HOUR` supplies the default when the Control Plane names no rate.
+
+The effective rate appears in **Settings → Space → Computers**, in **Settings → Personal → Computers**, and in the Chat's Computer panel. A Local Deployment shows runtime without a rate.
 
 Billing starts when the Computer wakes and stops when it sleeps. Awake time includes Runs, Automations, Watch, Take control, and the idle countdown; image downloads and cold-start failures are not billed. Usage settles every minute at the rate in force.
 
 Open **Settings → Personal → Computers** or the Chat's Computer panel and choose **Stop** to stop paying for a Computer you are not using. A Space Owner or Admin can also stop any Hosted Computer in **Settings → Space → Computers**.
 
-One Deployment credit balance per Space and one monthly limit per Member cover Models and Hosted Computers together. When either runs out, the Computer refuses new work and stops within 60 seconds, and its Workspace and files stay. Add credit or raise the limit, then send a Message to wake it again.
+On a multi-Space deployment, one Deployment credit balance per Space and one monthly limit per Member cover Models and Hosted Computers together. A single-Space Hosted deployment keeps no credit balance, so the Member limit alone bounds it. When either runs out, the Computer refuses new work and stops within 60 seconds, and its Workspace and files stay. Add credit or raise the limit, then send a Message to wake it again.
 
-A paused deployment stops every Hosted Computer the same way. When the Space has no credit, a Local Computer and a Bot with its own model key still work.
+Pausing Hosted Compute stops every Hosted Computer the same way. Pausing Deployment hosted Models is a separate switch: it refuses Model calls and leaves Computers running. When the Space has no credit, a Local Computer and a Bot with its own model key still work.
 
 ## Run limits
 

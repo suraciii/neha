@@ -519,15 +519,18 @@ const app = {
   "chat.queue.waiting.many": "Waiting behind {count} requests",
   "chat.queue.waiting.one": "Waiting behind 1 request",
   "chat.quotaBanner.creditExhausted":
-    "Space Deployment credit is exhausted. Ask your deployment Operator for more credit or switch to a Space Model.",
+    "Space Deployment credit is exhausted. Hosted Models and billed Hosted Computers stop until your deployment Operator adds credit.",
   "chat.quotaBanner.creditLow":
-    "Space Deployment credit is low: {remaining} remaining of {granted}.",
+    "Space Deployment credit is low: {remaining} remaining of {granted}. Hosted Models and billed Hosted Computers stop at zero.",
   "chat.quotaBanner.creditPaused":
-    "Deployment hosted Models are paused by the deployment Operator.",
+    "Deployment hosted Models and Hosted Computers are paused by the deployment Operator.",
+  "chat.quotaBanner.computePaused":
+    "Hosted Compute is paused by the deployment Operator. This Computer cannot wake until it resumes.",
   "chat.quotaBanner.dismiss": "Dismiss",
   "chat.quotaBanner.memberExhausted":
-    "Monthly Space quota reached ({spent} of {limit}). Use a Personal Model or ask a Space Admin.",
-  "chat.quotaBanner.memberLow": "Monthly Space quota is low: {spent} of {limit} used ({month}).",
+    "Monthly Space quota reached ({spent} of {limit}). Models and Hosted Computers stop; ask a Space Admin for more room.",
+  "chat.quotaBanner.memberLow":
+    "Monthly Space quota is low: {spent} of {limit} used ({month}). Models and Hosted Computers stop at the limit.",
   "chat.screen": "Screen",
   "chat.screen.hide": "Hide the screen",
   "chat.screen.hideReadOnly": "Hide read-only screen",
@@ -596,6 +599,8 @@ const app = {
   "computer.panel.details": "Details",
   "computer.panel.draining":
     "Usage ran out. This Computer sleeps within 60 seconds; its files stay saved.",
+  "computer.panel.drainingReason":
+    "{reason}. This Computer sleeps within 60 seconds; its files stay saved.",
   "computer.panel.localNoScreen": "The local screen is unavailable.",
   "computer.panel.localScreen": "This Computer reports a local screen.",
   "computer.panel.localScreenHere": "This computer's screen stays on this device.",
@@ -1402,6 +1407,7 @@ const app = {
   "settings.computers.admin.title": "Hosted Computers",
   "settings.computers.bots.none": "No Bot works here",
   "settings.computers.compute.free": "Hosted Compute: Free ($0/hr)",
+  "settings.computers.compute.draining": "Draining: {reason}",
   "settings.computers.compute.paused": "Hosted Compute: Paused",
   "settings.computers.compute.rate": "Hosted Compute: {rate}",
   "settings.computers.connect.action": "Connect this computer",
@@ -1755,8 +1761,9 @@ const app = {
   "settings.spaceUsage.defaultLimit.saved": "Default monthly limit saved",
   "settings.spaceUsage.defaultLimit.title": "Default monthly Member limit",
   "settings.spaceUsage.hint":
-    "Space-provided Model spend, hosted credit balance, and UTC monthly Member limits. Personal Providers are never shown here.",
+    "Space-provided Model and Hosted Computer spend, hosted credit balance, and UTC monthly Member limits. Personal Providers are never shown here.",
   "settings.spaceUsage.kpi.computeSplit": "Hosted Computers {computers} · {runtime}",
+  "settings.spaceUsage.kpi.computeRuntime": "Hosted Computers {runtime}",
   "settings.spaceUsage.kpi.modelSplit": "Deployment Models {deployment} · Space Models {space}",
   "settings.spaceUsage.memberSaved": "Member limit saved",
   "settings.spaceUsage.members.computers": "Computers",
@@ -1785,6 +1792,7 @@ const app = {
   "settings.usage.col.computer": "Computer",
   "settings.usage.col.cost": "Cost",
   "settings.usage.col.model": "Model",
+  "settings.usage.col.owner": "Owner",
   "settings.usage.col.runs": "Runs",
   "settings.usage.col.runtime": "Runtime",
   "settings.usage.col.scope": "Source",
@@ -1798,9 +1806,11 @@ const app = {
   "settings.usage.daily.empty": "No recorded usage in this period.",
   "settings.usage.daily.title": "Daily spend",
   "settings.usage.daily.tooltip": "{day}: {total} · Models {models} · Computers {computers}",
+  "settings.usage.daily.computeTooltip": "{day}: Computers {computers} · {runtime}",
   "settings.usage.deletedBot": "{name} (deleted)",
   "settings.usage.deletedComputer": "{name} (deleted)",
-  "settings.usage.hint": "Your recorded Model usage, estimated costs, and Space monthly quota.",
+  "settings.usage.hint":
+    "Your recorded Model usage, Hosted Computer running time, estimated costs, and Space monthly quota.",
   "settings.usage.kind.all": "All",
   "settings.usage.kind.compute": "Computers",
   "settings.usage.kind.model": "Models",

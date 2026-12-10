@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 
-use axum::extract::{Path as AxumPath, Query, State};
+use axum::extract::{Path as AxumPath, Query, RawQuery, State};
 use axum::http::{
     HeaderMap, StatusCode,
     header::{COOKIE, ORIGIN},
@@ -273,6 +273,7 @@ fn host_router(host: Host) -> Router {
             patch(host_set_account_disabled),
         )
         .route("/api/host/admin/spaces", get(host_admin_spaces))
+        .route("/api/host/admin/usage", get(host_admin_usage))
         .route(
             "/api/host/admin/spaces/{id}",
             patch(host_set_space_disabled),
@@ -454,6 +455,37 @@ async fn host_admin_spaces(State(host): State<Host>, headers: HeaderMap) -> Resp
             .collect::<Vec<_>>(),
     }))
     .into_response()
+}
+
+/// Answers the Operator usage report, filtered by `kind` the way the real
+/// Deployment does, and records the request it was asked with.
+async fn host_admin_usage(State(host): State<Host>, RawQuery(query): RawQuery) -> Json<Value> {
+    let query = query.unwrap_or_default();
+    host.record_admin_request("GET", &format!("/api/host/admin/usage?{query}"))
+        .await;
+    let kind = query
+        .split('&')
+        .find_map(|pair| pair.strip_prefix("kind="))
+        .unwrap_or("all");
+    let (model, compute, seconds, sessions) = match kind {
+        "model" => (1_000_000, 0, 0, 0),
+        "compute" => (0, 4_200_000, 45_300, 8),
+        _ => (1_000_000, 4_200_000, 45_300, 8),
+    };
+    Json(json!({
+        "period": "month",
+        "total_cost_micro_usd": model + compute,
+        "model_cost_micro_usd": model,
+        "compute_cost_micro_usd": compute,
+        "compute_seconds": seconds,
+        "compute_sessions": sessions,
+        "cache_savings_micro_usd": 0,
+        "calls": 2,
+        "active_remaining_exposure_micro_usd": 0,
+        "by_space": [],
+        "by_computer": [],
+        "by_model": [],
+    }))
 }
 
 async fn host_set_space_disabled(
@@ -2148,6 +2180,75 @@ async fn operators_list_and_freeze_accounts_and_spaces() {
         String::from_utf8_lossy(&missing.stderr).contains("no such reserved Space address"),
         "{missing:?}"
     );
+}
+
+/// `neha operator usage --kind` asks the Deployment for that family, so the
+/// text report and `--json` describe the same filtered usage.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn operator_usage_passes_the_family_to_the_deployment() {
+    let admin_requests = Arc::new(Mutex::new(Vec::new()));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a host listener");
+    let address = listener.local_addr().expect("an address");
+    let server = format!("http://{address}");
+    tokio::spawn(
+        axum::serve(
+            listener,
+            host_router(Host {
+                spaces: Arc::new(Mutex::new(Vec::new())),
+                space_base: "http://127.0.0.1:9".to_owned(),
+                origin: server.clone(),
+                invitations: Arc::new(Mutex::new(Vec::new())),
+                accounts: Arc::new(Mutex::new(Vec::new())),
+                admin_requests: Arc::clone(&admin_requests),
+                sealed_addresses: Arc::new(Mutex::new(Vec::new())),
+            }),
+        )
+        .into_future(),
+    );
+
+    let directory = tempfile::tempdir().expect("an operator directory");
+    let credential = directory.path().join("credential.json");
+    let login = cli(
+        &credential,
+        &["login", "--url", &server, "--name", "owner@example.com"],
+        None,
+    );
+    assert!(login.status.success(), "{login:?}");
+    take_admin_requests(&admin_requests).await;
+
+    let compute = cli(
+        &credential,
+        &["operator", "usage", "--kind", "compute"],
+        None,
+    );
+    assert!(compute.status.success(), "{compute:?}");
+    assert_eq!(
+        take_admin_requests(&admin_requests).await,
+        vec!["GET /api/host/admin/usage?period=month&kind=compute".to_owned()]
+    );
+    let stdout = String::from_utf8_lossy(&compute.stdout);
+    assert!(
+        stdout.contains("Total cost:                $4.20"),
+        "{stdout}"
+    );
+    assert!(!stdout.contains("Models $"), "{stdout}");
+    assert!(!stdout.contains("Calls:"), "{stdout}");
+
+    let model = cli(
+        &credential,
+        &["operator", "usage", "--kind", "model", "--json"],
+        None,
+    );
+    assert!(model.status.success(), "{model:?}");
+    assert_eq!(
+        take_admin_requests(&admin_requests).await,
+        vec!["GET /api/host/admin/usage?period=month&kind=model".to_owned()]
+    );
+    let summary: Value = serde_json::from_slice(&model.stdout).expect("the filtered JSON summary");
+    assert_eq!(summary["model_cost_micro_usd"], json!(1_000_000));
+    assert_eq!(summary["compute_cost_micro_usd"], json!(0));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -3,6 +3,7 @@
 
 use neha::id::Id;
 use neha::time::Timestamp;
+use sqlx::Row as _;
 use sqlx::SqliteConnection;
 
 use super::{HostError, SqliteHostStore};
@@ -21,6 +22,7 @@ pub(super) async fn ensure_deployment_billing_schema(
             config_key TEXT PRIMARY KEY, \
             managed_models_paused INTEGER NOT NULL DEFAULT 0, \
             hosted_compute_rate_micro_usd_per_hour INTEGER NOT NULL DEFAULT 0, \
+            hosted_compute_rate_configured INTEGER NOT NULL DEFAULT 0, \
             hosted_compute_paused INTEGER NOT NULL DEFAULT 0, \
             default_initial_credit_micro_usd INTEGER NOT NULL DEFAULT 0, \
             default_model_id TEXT, \
@@ -119,6 +121,27 @@ pub(super) async fn ensure_deployment_billing_schema(
         .execute(&mut *connection)
         .await?;
     }
+    if !config_columns
+        .iter()
+        .any(|col| col == "hosted_compute_rate_configured")
+    {
+        sqlx::query(
+            "ALTER TABLE host_deployment_config \
+             ADD COLUMN hosted_compute_rate_configured INTEGER NOT NULL DEFAULT 0",
+        )
+        .execute(&mut *connection)
+        .await?;
+    }
+    // A rate persisted by a build that predates the explicit-setting marker was
+    // itself the operator's choice, so it stays authoritative over the
+    // environment default.
+    sqlx::query(
+        "UPDATE host_deployment_config SET hosted_compute_rate_configured = 1 \
+         WHERE hosted_compute_rate_micro_usd_per_hour > 0 \
+           AND hosted_compute_rate_configured = 0",
+    )
+    .execute(&mut *connection)
+    .await?;
     let credit_columns: Vec<String> =
         sqlx::query_scalar("SELECT name FROM pragma_table_info('host_space_credits')")
             .fetch_all(&mut *connection)
@@ -166,15 +189,16 @@ impl SqliteHostStore {
         let row = sqlx::query(
             "SELECT managed_models_paused, default_initial_credit_micro_usd, \
                     default_model_id, registration_mode, default_space_quota, updated_at, \
-                    hosted_compute_rate_micro_usd_per_hour, hosted_compute_paused \
+                    hosted_compute_rate_micro_usd_per_hour, hosted_compute_rate_configured, \
+                    hosted_compute_paused \
              FROM host_deployment_config WHERE config_key = 'default'",
         )
         .fetch_optional(&self.pool)
         .await?;
         let Some(row) = row else {
-            return Ok(HostDeploymentConfig::default());
+            return Ok(HostDeploymentConfig::default().with_environment_rate_default());
         };
-        deployment_config_from_row(&row)
+        Ok(deployment_config_from_row(&row)?.with_environment_rate_default())
     }
 
     pub async fn set_deployment_config(
@@ -185,8 +209,9 @@ impl SqliteHostStore {
             "INSERT INTO host_deployment_config \
              (config_key, managed_models_paused, default_initial_credit_micro_usd, \
               default_model_id, registration_mode, default_space_quota, updated_at, \
-              hosted_compute_rate_micro_usd_per_hour, hosted_compute_paused) \
-             VALUES ('default', ?, ?, ?, ?, ?, ?, ?, ?) \
+              hosted_compute_rate_micro_usd_per_hour, hosted_compute_rate_configured, \
+              hosted_compute_paused) \
+             VALUES ('default', ?, ?, ?, ?, ?, ?, ?, ?, ?) \
              ON CONFLICT(config_key) DO UPDATE SET \
                 managed_models_paused = excluded.managed_models_paused, \
                 default_initial_credit_micro_usd = excluded.default_initial_credit_micro_usd, \
@@ -196,6 +221,7 @@ impl SqliteHostStore {
                 updated_at = excluded.updated_at, \
                 hosted_compute_rate_micro_usd_per_hour = \
                     excluded.hosted_compute_rate_micro_usd_per_hour, \
+                hosted_compute_rate_configured = excluded.hosted_compute_rate_configured, \
                 hosted_compute_paused = excluded.hosted_compute_paused",
         )
         .bind(i64::from(config.managed_models_paused))
@@ -205,6 +231,7 @@ impl SqliteHostStore {
         .bind(config.default_space_quota.map(i64::from))
         .bind(config.updated_at)
         .bind(i64::try_from(config.hosted_compute_rate_micro_usd_per_hour).unwrap_or(i64::MAX))
+        .bind(i64::from(config.hosted_compute_rate_configured))
         .bind(i64::from(config.hosted_compute_paused))
         .execute(&self.pool)
         .await?;
@@ -883,7 +910,10 @@ impl SqliteHostStore {
         .execute(&mut *transaction)
         .await?;
         let space_str = debit.space_id.to_string();
-        if inserted.rows_affected() > 0 {
+        // A Free (`$0/hr`) slice never needs a credit row: inserting an empty
+        // one would turn the Space's absent balance into a false "exhausted
+        // $0/$0" summary. A paid slice still debits only when it inserted.
+        if inserted.rows_affected() > 0 && debit.cost_micro_usd > 0 {
             let cost = i64::try_from(debit.cost_micro_usd).unwrap_or(i64::MAX);
             sqlx::query(
                 "INSERT INTO host_space_credits \
@@ -902,20 +932,6 @@ impl SqliteHostStore {
             .bind(debit.created_at)
             .execute(&mut *transaction)
             .await?;
-        } else {
-            // Keep the readback below total even for a replay that arrives
-            // after the balance row was removed outside this API.
-            sqlx::query(
-                "INSERT INTO host_space_credits \
-                 (space_id, granted_micro_usd, spent_micro_usd, \
-                  compute_spent_micro_usd, suspended, updated_at) \
-                 VALUES (?, 0, 0, 0, 0, ?) \
-                 ON CONFLICT(space_id) DO NOTHING",
-            )
-            .bind(&space_str)
-            .bind(debit.created_at)
-            .execute(&mut *transaction)
-            .await?;
         }
         let row = sqlx::query(
             "SELECT space_id, granted_micro_usd, spent_micro_usd, \
@@ -923,9 +939,15 @@ impl SqliteHostStore {
              FROM host_space_credits WHERE space_id = ?",
         )
         .bind(&space_str)
-        .fetch_one(&mut *transaction)
+        .fetch_optional(&mut *transaction)
         .await?;
-        let record = credit_from_row(&row)?;
+        let record = match row {
+            Some(row) => credit_from_row(&row)?,
+            None => HostSpaceCreditRecord {
+                space_id: debit.space_id,
+                ..HostSpaceCreditRecord::default()
+            },
+        };
         transaction.commit().await?;
         Ok(record)
     }
@@ -959,6 +981,34 @@ impl SqliteHostStore {
         rows.iter()
             .map(compute_usage_from_row)
             .collect::<Result<Vec<_>, _>>()
+            .map_err(Into::into)
+    }
+
+    /// Sums billed Hosted Compute seconds per Space without loading the ledger rows.
+    pub async fn list_host_compute_seconds(
+        &self,
+        space_id: Option<Id>,
+    ) -> Result<Vec<(Id, u64)>, HostError> {
+        let mut sql = String::from(
+            "SELECT space_id, COALESCE(SUM(duration_seconds), 0) AS seconds \
+             FROM host_deployment_compute_usage WHERE 1=1",
+        );
+        if space_id.is_some() {
+            sql.push_str(" AND space_id = ?");
+        }
+        sql.push_str(" GROUP BY space_id");
+        let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
+        if let Some(space_id) = space_id {
+            query = query.bind(space_id.to_string());
+        }
+        let rows = query.fetch_all(&self.pool).await?;
+        rows.iter()
+            .map(|row| {
+                let space_id = parse_id_col(row.try_get("space_id")?)?;
+                let seconds: i64 = row.try_get("seconds")?;
+                Ok((space_id, u64::try_from(seconds.max(0)).unwrap_or(0)))
+            })
+            .collect::<Result<Vec<_>, sqlx::Error>>()
             .map_err(Into::into)
     }
 }

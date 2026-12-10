@@ -742,6 +742,10 @@ async fn hosted_compute_policy_debits_and_admin_breakdown() {
         priced["config"]["hosted_compute_rate_micro_usd_per_hour"],
         json!(60_000)
     );
+    assert_eq!(
+        priced["config"]["hosted_compute_rate_configured"],
+        json!(true)
+    );
     assert_eq!(priced["config"]["hosted_compute_paused"], json!(true));
     assert_eq!(
         hosting.compute_policy(space_id).await.unwrap(),
@@ -905,7 +909,11 @@ async fn hosted_compute_policy_debits_and_admin_breakdown() {
         .expect("today's daily point");
     assert_eq!(day["compute_cost_micro_usd"], json!(60_000));
     assert_eq!(day["compute_seconds"], json!(3600));
-    assert_eq!(day["cost_micro_usd"], json!(3_000_000));
+    assert_eq!(
+        day["cost_micro_usd"],
+        json!(3_060_000),
+        "a day's total covers Model and Hosted Compute together"
+    );
     let space_row = usage["by_space"]
         .as_array()
         .unwrap()
@@ -914,6 +922,106 @@ async fn hosted_compute_policy_debits_and_admin_breakdown() {
         .expect("Space usage row");
     assert_eq!(space_row["compute_cost_micro_usd"], json!(60_000));
     assert_eq!(space_row["compute_seconds"], json!(3600));
+
+    // 7b. `kind` selects one usage family server-side, so `neha operator
+    // usage --kind` reports the same filtered values in text and JSON.
+    let models_only = fixture
+        .get(
+            "/api/host/admin/usage?period=month&kind=model",
+            DOMAIN,
+            Some(&root_cookie),
+        )
+        .await
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(models_only["total_cost_micro_usd"], json!(3_000_000));
+    assert_eq!(models_only["model_cost_micro_usd"], json!(3_000_000));
+    assert_eq!(models_only["compute_cost_micro_usd"], json!(0));
+    assert_eq!(models_only["compute_seconds"], json!(0));
+    assert!(
+        models_only["by_computer"].as_array().unwrap().is_empty(),
+        "a Models-only report omits Computers"
+    );
+    let model_day = models_only["daily"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|point| point["day"] == json!(now.date()))
+        .expect("today's Model point");
+    assert_eq!(model_day["cost_micro_usd"], json!(3_000_000));
+
+    let compute_only = fixture
+        .get(
+            "/api/host/admin/usage?period=month&kind=compute",
+            DOMAIN,
+            Some(&root_cookie),
+        )
+        .await
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(compute_only["total_cost_micro_usd"], json!(60_000));
+    assert_eq!(compute_only["model_cost_micro_usd"], json!(0));
+    assert_eq!(compute_only["compute_cost_micro_usd"], json!(60_000));
+    assert_eq!(compute_only["calls"], json!(0));
+    assert!(
+        compute_only["by_model"].as_array().unwrap().is_empty(),
+        "a Computers-only report omits Models"
+    );
+    let compute_day = compute_only["daily"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|point| point["day"] == json!(now.date()))
+        .expect("today's Compute point");
+    assert_eq!(compute_day["cost_micro_usd"], json!(60_000));
+
+    let invalid_kind = fixture
+        .get(
+            "/api/host/admin/usage?period=month&kind=banana",
+            DOMAIN,
+            Some(&root_cookie),
+        )
+        .await;
+    assert_eq!(invalid_kind.status(), StatusCode::BAD_REQUEST);
+
+    // 7c. A Free (`$0/hr`) slice records usage without fabricating a credit
+    //     balance that would render as an exhausted `$0/$0` pool.
+    let unpriced = fixture
+        .patch(
+            "/api/host/admin/billing/config",
+            DOMAIN,
+            Some(&root_cookie),
+            json!({
+                "hosted_compute_rate_micro_usd_per_hour": 0,
+                "hosted_compute_paused": false,
+            }),
+        )
+        .await;
+    assert_eq!(unpriced.status(), StatusCode::OK);
+    let free_space = Id::new();
+    let free_slice = hosting
+        .record_compute_debit(ComputeUsageDebit {
+            idempotency_key: format!("compute:{free_space}:free:0"),
+            space_id: free_space,
+            computer_id: Id::new(),
+            session_id: "free".to_owned(),
+            slice_index: 0,
+            duration_seconds: 60,
+            rate_micro_usd_per_hour: 0,
+            cost_micro_usd: 0,
+            created_at: now.as_microseconds(),
+            month_key: now.utc_month_key(),
+            day_key: now.date(),
+        })
+        .await
+        .expect("a Free slice debits nothing");
+    assert_eq!(free_slice.spent_micro_usd, 0);
+    assert!(
+        hosting.space_credit(free_space).await.unwrap().is_none(),
+        "a $0 slice must leave an absent balance absent"
+    );
 
     // 8. Overspending past the grant reports zero remaining and exhausted.
     let overdraft = hosting

@@ -813,9 +813,18 @@ impl ComputerLinks {
         (available, declared.permissions)
     }
 
+    /// Tells subscribed clients that one Computer's runtime facts changed.
+    ///
+    /// The record cannot hold process-local observations such as
+    /// `awake_since` or a drain reason, so a connection or lifecycle change
+    /// that the projection did not record has to invalidate live views itself.
+    pub(crate) fn notify_change(&self, computer: Id) {
+        let _ = self.changes.send(computer);
+    }
+
     pub(crate) fn local_viewer<'a>(&'a self, link: &'a ComputerLink) -> LocalViewer<'a> {
         link.local_viewers.fetch_add(1, Ordering::Relaxed);
-        let _ = self.changes.send(link.computer);
+        self.notify_change(link.computer);
         LocalViewer {
             link,
             changes: &self.changes,
@@ -851,7 +860,7 @@ impl ComputerLinks {
                 .link(link.computer)
                 .is_some_and(|current| Arc::ptr_eq(&current, link))
         {
-            let _ = self.changes.send(link.computer);
+            self.notify_change(link.computer);
         }
     }
 
@@ -990,7 +999,7 @@ impl ComputerLinks {
         if let Some(replaced) = replaced {
             replaced.close();
         }
-        let _ = self.changes.send(computer);
+        self.notify_change(computer);
         link
     }
 
@@ -1011,7 +1020,7 @@ impl ComputerLinks {
         };
         link.close();
         if current {
-            let _ = self.changes.send(link.computer);
+            self.notify_change(link.computer);
         }
         current
     }
@@ -1065,7 +1074,7 @@ impl ComputerLinks {
         let Some(link) = link else {
             return true;
         };
-        let _ = self.changes.send(computer);
+        self.notify_change(computer);
         let mut stopped = link.writer_stopped_signal();
         link.close();
         if tokio::time::timeout(FRAME_TIMEOUT, stopped.wait_for(|stopped| *stopped))

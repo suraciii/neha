@@ -6,13 +6,13 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use neha::id::Id;
 use neha::surface::{SpaceCreditSummary, UsagePeriod};
 use neha::time::Timestamp;
-use neha::usage::{ComputePolicy, Usage};
+use neha::usage::{ComputePolicy, Usage, UsageKindFilter};
 use serde::{Deserialize, Serialize};
 
-use crate::billing::{build_credit_summary, period_start_micros};
+use crate::billing::{build_credit_summary_with_compute, period_start_micros};
 use crate::server::{
     BoxFuture, ComputeUsageDebit, DelegatedModels, DeploymentModelCatalog, DeploymentModelRuntime,
-    DeploymentUsageDebit,
+    DeploymentUsageDebit, HostedComputePricing,
 };
 
 use super::store::{HostDeploymentConfig, HostError, HostSpaceCreditGrant, HostSpaceCreditRecord};
@@ -146,6 +146,10 @@ pub struct AdminModelUsageRow {
 
 impl Hosting {
     /// Updates global Deployment billing configuration (pause kill switch, initial credit, default model).
+    ///
+    /// A single-Space deployment accepts the Hosted Compute rate and pause
+    /// switches: they price the one Space its Operator already owns. Every
+    /// other field configures the multi-Space directory and stays refused.
     pub async fn admin_update_billing_config(
         &self,
         operator: &HostAccount,
@@ -153,8 +157,20 @@ impl Hosting {
     ) -> Result<HostDeploymentConfig, HostingError> {
         self.require_fresh_operator(operator, "only an Operator manages Deployment billing")
             .await?;
-        self.reject_single_origin_mutation()?;
+        let compute_only = patch.managed_models_paused.is_none()
+            && patch.default_initial_credit_micro_usd.is_none()
+            && patch.default_model_id.is_none();
+        if !compute_only {
+            self.reject_single_origin_mutation()?;
+        }
         let mut config = self.store.deployment_config().await?;
+        // The read applies the environment default to an unconfigured rate.
+        // Persisting that default would freeze it as if the Operator chose it,
+        // so only an explicit patch writes a rate.
+        if !config.hosted_compute_rate_configured {
+            config.hosted_compute_rate_micro_usd_per_hour = 0;
+        }
+        let mut compute_policy_changed = false;
         if let Some(paused) = patch.managed_models_paused {
             config.managed_models_paused = paused;
         }
@@ -164,9 +180,12 @@ impl Hosting {
                     "hosted compute rate is too large".to_owned(),
                 ));
             }
+            compute_policy_changed |= rate != config.hosted_compute_rate_micro_usd_per_hour;
             config.hosted_compute_rate_micro_usd_per_hour = rate;
+            config.hosted_compute_rate_configured = true;
         }
         if let Some(paused) = patch.hosted_compute_paused {
+            compute_policy_changed |= paused != config.hosted_compute_paused;
             config.hosted_compute_paused = paused;
         }
         if let Some(initial) = patch.default_initial_credit_micro_usd {
@@ -190,7 +209,15 @@ impl Hosting {
         }
         config.updated_at = Timestamp::now().as_microseconds();
         self.store.set_deployment_config(&config).await?;
-        Ok(config)
+        if compute_policy_changed {
+            // A price or pause change alters admission for every running Space,
+            // so wake each worker manager instead of waiting for its next slice.
+            for space in self.store.all_space_rows().await? {
+                crate::workers::notify_demand_for_space(space.id);
+            }
+        }
+        // Answer with the effective policy, including an environment default.
+        Ok(self.store.deployment_config().await?)
     }
 
     /// Lists all Spaces and their Deployment credit balances with committed exposure totals.
@@ -211,13 +238,17 @@ impl Hosting {
             .into_iter()
             .map(|c| (c.space_id, c))
             .collect();
-        let mut total_compute_seconds = 0u64;
-        let mut compute_seconds_by_space: HashMap<Id, u64> = HashMap::new();
-        for row in self.store.list_host_compute_usage(None, None).await? {
-            total_compute_seconds = total_compute_seconds.saturating_add(row.duration_seconds);
-            let seconds = compute_seconds_by_space.entry(row.space_id).or_default();
-            *seconds = seconds.saturating_add(row.duration_seconds);
-        }
+        // One grouped aggregate serves both the per-Space column and the total;
+        // the full slice history never enters memory.
+        let compute_seconds_by_space: HashMap<Id, u64> = self
+            .store
+            .list_host_compute_seconds(None)
+            .await?
+            .into_iter()
+            .collect();
+        let total_compute_seconds = compute_seconds_by_space
+            .values()
+            .fold(0u64, |total, seconds| total.saturating_add(*seconds));
 
         let mut total_granted = 0u64;
         let mut total_spent = 0u64;
@@ -318,10 +349,10 @@ impl Hosting {
             .saturating_sub(credit.spent_micro_usd);
         let compute_seconds = self
             .store
-            .list_host_compute_usage(None, Some(space_id))
+            .list_host_compute_seconds(Some(space_id))
             .await?
             .into_iter()
-            .map(|row| row.duration_seconds)
+            .map(|(_, seconds)| seconds)
             .fold(0u64, u64::saturating_add);
         let grants = self.store.list_space_credit_grants(space_id).await?;
         Ok(AdminSpaceCreditDetail {
@@ -366,10 +397,13 @@ impl Hosting {
             ));
         }
         let note = note.map(str::trim).filter(|n| !n.is_empty());
-        Ok(self
+        let record = self
             .store
             .grant_space_credit(space_id, amount_micro_usd, note, operator.id)
-            .await?)
+            .await?;
+        // A granted balance can immediately re-admit a paused Worker.
+        crate::workers::notify_demand_for_space(space_id);
+        Ok(record)
     }
 
     /// Revokes remaining Deployment credit from one Space (Operator only).
@@ -389,10 +423,13 @@ impl Hosting {
             .await?
             .ok_or(HostingError::NotFound("no such Space"))?;
         let note = note.map(str::trim).filter(|n| !n.is_empty());
-        Ok(self
+        let record = self
             .store
             .revoke_space_credit(space_id, amount_micro_usd, note, operator.id)
-            .await?)
+            .await?;
+        // A revoked balance can exhaust the Space mid-slice.
+        crate::workers::notify_demand_for_space(space_id);
+        Ok(record)
     }
 
     /// Suspends or resumes one Space's access to Deployment hosted Models (Operator only).
@@ -409,32 +446,45 @@ impl Hosting {
             .space(space_id)
             .await?
             .ok_or(HostingError::NotFound("no such Space"))?;
-        Ok(self
+        let record = self
             .store
             .set_space_credit_suspended(space_id, suspended)
-            .await?)
+            .await?;
+        // Suspending stops and resuming re-admits without waiting for the next slice.
+        crate::workers::notify_demand_for_space(space_id);
+        Ok(record)
     }
 
-    /// Returns Deployment hosted Model usage analytics across Spaces (Operator only).
-    /// Contains only Deployment Model metrics — never Space/Personal spend or chat content.
+    /// Returns Deployment hosted usage analytics across Spaces (Operator only).
+    ///
+    /// `kind` selects Model calls, Hosted Compute slices, or both. The result
+    /// contains only Deployment metrics — never Space/Personal spend or chat
+    /// content.
     pub async fn admin_deployment_usage(
         &self,
         operator: &HostAccount,
         period: UsagePeriod,
         space_filter: Option<Id>,
+        kind: UsageKindFilter,
     ) -> Result<AdminUsageSummary, HostingError> {
         self.require_fresh_operator(operator, "only an Operator views Deployment usage")
             .await?;
         let now = Timestamp::now();
         let since = period_start_micros(period, now);
-        let rows = self
-            .store
-            .list_deployment_usage(since, space_filter)
-            .await?;
-        let compute_rows = self
-            .store
-            .list_host_compute_usage(since, space_filter)
-            .await?;
+        let rows = if kind.includes_model() {
+            self.store
+                .list_deployment_usage(since, space_filter)
+                .await?
+        } else {
+            Vec::new()
+        };
+        let compute_rows = if kind.includes_compute() {
+            self.store
+                .list_host_compute_usage(since, space_filter)
+                .await?
+        } else {
+            Vec::new()
+        };
         let spaces: HashMap<Id, (String, String, bool)> = self
             .store
             .all_space_rows()
@@ -552,6 +602,9 @@ impl Hosting {
                 .compute_cost_micro_usd
                 .saturating_add(row.cost_micro_usd);
             day.compute_seconds = day.compute_seconds.saturating_add(row.duration_seconds);
+            // The day's total covers both families, matching the summary total
+            // and the Space-level `DailyUsagePoint`.
+            day.cost_micro_usd = day.cost_micro_usd.saturating_add(row.cost_micro_usd);
         }
 
         let mut by_space: Vec<AdminSpaceUsageRow> = space_map
@@ -666,8 +719,12 @@ impl DelegatedModels for Hosting {
                 .space_credit(space_id)
                 .await
                 .map_err(|error| error.to_string())?;
-            let hosted_compute_configured =
-                config.hosted_compute_rate_micro_usd_per_hour > 0 || config.hosted_compute_paused;
+            // A single-Space deployment has no Deployment credit balance: its
+            // Operator is the Space Owner, so a priced Computer must not
+            // fabricate a zero balance that would render as an exhausted pool.
+            let hosted_compute_configured = !self.single_origin()
+                && (config.hosted_compute_rate_micro_usd_per_hour > 0
+                    || config.hosted_compute_paused);
             if credit.is_none() && !config.managed_models_paused && !hosted_compute_configured {
                 let has_published = self
                     .store
@@ -688,17 +745,8 @@ impl DelegatedModels for Hosting {
         })
     }
 
-    fn compute_policy(&self, _space_id: Id) -> BoxFuture<'_, Result<ComputePolicy, String>> {
-        Box::pin(async move {
-            self.store
-                .deployment_config()
-                .await
-                .map(|config| ComputePolicy {
-                    rate_micro_usd_per_hour: config.hosted_compute_rate_micro_usd_per_hour,
-                    paused: config.hosted_compute_paused,
-                })
-                .map_err(|error| error.to_string())
-        })
+    fn compute_policy(&self, space_id: Id) -> BoxFuture<'_, Result<ComputePolicy, String>> {
+        Box::pin(self.hosted_compute_policy(space_id))
     }
 
     fn record_debit(&self, debit: DeploymentUsageDebit) -> BoxFuture<'_, Result<(), String>> {
@@ -734,20 +782,38 @@ impl DelegatedModels for Hosting {
     }
 }
 
+impl HostedComputePricing for Hosting {
+    fn compute_policy(&self, space_id: Id) -> BoxFuture<'_, Result<ComputePolicy, String>> {
+        Box::pin(self.hosted_compute_policy(space_id))
+    }
+}
+
+impl Hosting {
+    /// Reads the one authoritative Hosted Compute policy: the Control Plane
+    /// `host_deployment_config`, with the startup environment value standing in
+    /// only until an Operator configures the rate explicitly.
+    async fn hosted_compute_policy(&self, _space_id: Id) -> Result<ComputePolicy, String> {
+        self.store
+            .deployment_config()
+            .await
+            .map(|config| ComputePolicy {
+                rate_micro_usd_per_hour: config.hosted_compute_rate_micro_usd_per_hour,
+                paused: config.hosted_compute_paused,
+            })
+            .map_err(|error| error.to_string())
+    }
+}
+
 /// Builds a `SpaceCreditSummary` that keeps Model and Hosted Compute spend apart.
 fn credit_summary(
     record: &HostSpaceCreditRecord,
     config: &HostDeploymentConfig,
 ) -> SpaceCreditSummary {
-    let mut summary = build_credit_summary(
+    build_credit_summary_with_compute(
         record.granted_micro_usd,
         record.spent_micro_usd,
+        record.compute_spent_micro_usd,
         record.suspended,
         config.managed_models_paused,
-    );
-    summary.compute_spent_micro_usd = record.compute_spent_micro_usd;
-    summary.model_spent_micro_usd = record
-        .spent_micro_usd
-        .saturating_sub(record.compute_spent_micro_usd);
-    summary
+    )
 }

@@ -171,7 +171,10 @@ export default function HostApp() {
     selectAdminTab(tab);
     adminBilling.disarmBilling();
     if (tab === "models") void adminBilling.loadAdminModels();
-    if (tab === "credits") void adminBilling.loadAdminCredits();
+    if (tab === "credits") {
+      void adminBilling.loadAdminCredits();
+      void adminBilling.loadAdminUsage();
+    }
   }
 
   async function saveAdmission(mode: RegistrationMode, defaultSpaceQuota: number): Promise<void> {

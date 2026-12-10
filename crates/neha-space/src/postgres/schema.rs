@@ -300,7 +300,7 @@ const HOST_SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS host_authenticators (account_id TEXT PRIMARY KEY, sealed_seed BYTEA NOT NULL, confirmed BIGINT NOT NULL DEFAULT 0, last_step BIGINT, updated_at BIGINT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS host_device_logins (device_id TEXT PRIMARY KEY, code_hash BYTEA NOT NULL UNIQUE, poll_hash BYTEA NOT NULL, token_hash BYTEA NOT NULL, client_name TEXT NOT NULL, status TEXT NOT NULL, account_id TEXT, expires_at BIGINT NOT NULL, created_at BIGINT NOT NULL)",
     "CREATE INDEX IF NOT EXISTS host_device_logins_code_hash ON host_device_logins(code_hash)",
-    "CREATE TABLE IF NOT EXISTS host_deployment_config (config_key TEXT PRIMARY KEY, managed_models_paused BIGINT NOT NULL DEFAULT 0, hosted_compute_rate_micro_usd_per_hour BIGINT NOT NULL DEFAULT 0, hosted_compute_paused BIGINT NOT NULL DEFAULT 0, default_initial_credit_micro_usd BIGINT NOT NULL DEFAULT 0, default_model_id TEXT, registration_mode TEXT, default_space_quota BIGINT, updated_at BIGINT NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS host_deployment_config (config_key TEXT PRIMARY KEY, managed_models_paused BIGINT NOT NULL DEFAULT 0, hosted_compute_rate_micro_usd_per_hour BIGINT NOT NULL DEFAULT 0, hosted_compute_rate_configured BIGINT NOT NULL DEFAULT 0, hosted_compute_paused BIGINT NOT NULL DEFAULT 0, default_initial_credit_micro_usd BIGINT NOT NULL DEFAULT 0, default_model_id TEXT, registration_mode TEXT, default_space_quota BIGINT, updated_at BIGINT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS host_providers (id TEXT PRIMARY KEY, name TEXT NOT NULL, protocol TEXT NOT NULL, base_url TEXT NOT NULL, vendor TEXT, sealed_api_key BYTEA NOT NULL, enabled BIGINT NOT NULL DEFAULT 1, created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS host_models (id TEXT PRIMARY KEY, provider_id TEXT NOT NULL, name TEXT NOT NULL, display_name TEXT, context_limit BIGINT NOT NULL, max_output BIGINT NOT NULL, reads_images BIGINT NOT NULL, tools BIGINT NOT NULL, thinking_json TEXT, pricing_json TEXT, published BIGINT NOT NULL DEFAULT 0, created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL)",
     "CREATE UNIQUE INDEX IF NOT EXISTS host_models_provider_name ON host_models(provider_id, name)",
@@ -340,7 +340,7 @@ const HOST_V12_DIRECTORY_INDEXES: [&str; 2] = [
 ];
 
 /// Additive Host schema 12 security and Deployment billing tables applied to an expanded v11 baseline.
-const HOST_V12_SCHEMA: [&str; 30] = [
+const HOST_V12_SCHEMA: [&str; 32] = [
     "CREATE TABLE IF NOT EXISTS host_passkeys (credential_id BYTEA PRIMARY KEY, account_id TEXT NOT NULL, passkey_json TEXT NOT NULL, name TEXT, created_at BIGINT NOT NULL)",
     "CREATE INDEX IF NOT EXISTS host_passkeys_account ON host_passkeys(account_id)",
     "CREATE TABLE IF NOT EXISTS host_authenticators (account_id TEXT PRIMARY KEY, sealed_seed BYTEA NOT NULL, confirmed BIGINT NOT NULL DEFAULT 0, last_step BIGINT, updated_at BIGINT NOT NULL)",
@@ -350,7 +350,9 @@ const HOST_V12_SCHEMA: [&str; 30] = [
     "ALTER TABLE host_deployment_config ADD COLUMN IF NOT EXISTS registration_mode TEXT",
     "ALTER TABLE host_deployment_config ADD COLUMN IF NOT EXISTS default_space_quota BIGINT",
     "ALTER TABLE host_deployment_config ADD COLUMN IF NOT EXISTS hosted_compute_rate_micro_usd_per_hour BIGINT NOT NULL DEFAULT 0",
+    "ALTER TABLE host_deployment_config ADD COLUMN IF NOT EXISTS hosted_compute_rate_configured BIGINT NOT NULL DEFAULT 0",
     "ALTER TABLE host_deployment_config ADD COLUMN IF NOT EXISTS hosted_compute_paused BIGINT NOT NULL DEFAULT 0",
+    "UPDATE host_deployment_config SET hosted_compute_rate_configured = 1 WHERE hosted_compute_rate_micro_usd_per_hour > 0",
     "ALTER TABLE space_invitations ADD COLUMN IF NOT EXISTS max_uses BIGINT NOT NULL DEFAULT 1",
     "ALTER TABLE space_invitations ADD COLUMN IF NOT EXISTS use_count BIGINT NOT NULL DEFAULT 0",
     "ALTER TABLE host_spaces ADD COLUMN IF NOT EXISTS directory_synced_seq BIGINT",
@@ -1001,13 +1003,36 @@ pub(super) async fn ensure_v40_schema(connection: &mut PgConnection) -> Result<(
     // An unshipped draft of schema 40 created these columns as `INTEGER`.
     // Widening them is idempotent and keeps a database expanded by that draft
     // from silently clamping the immutable amounts once this build writes i64.
-    for statement in [
-        "ALTER TABLE compute_usage_records ALTER COLUMN slice_index TYPE BIGINT",
-        "ALTER TABLE compute_usage_records ALTER COLUMN duration_seconds TYPE BIGINT",
-        "ALTER TABLE compute_usage_records ALTER COLUMN rate_micro_usd_per_hour TYPE BIGINT",
-        "ALTER TABLE compute_usage_records ALTER COLUMN cost_micro_usd TYPE BIGINT",
+    //
+    // Probe the type first: a bare `ALTER ... TYPE` takes an ACCESS EXCLUSIVE
+    // lock even when the column is already BIGINT, which would stall every
+    // rolling restart of an already-widened database.
+    for column in [
+        "slice_index",
+        "duration_seconds",
+        "rate_micro_usd_per_hour",
+        "cost_micro_usd",
     ] {
-        sqlx::query(statement).execute(&mut *connection).await?;
+        let data_type: Option<String> = sqlx::query_scalar(
+            "SELECT data_type FROM information_schema.columns \
+             WHERE table_schema = current_schema() \
+               AND table_name = 'compute_usage_records' \
+               AND column_name = $1",
+        )
+        .bind(column)
+        .fetch_optional(&mut *connection)
+        .await?;
+        if data_type
+            .as_deref()
+            .is_none_or(|data_type| data_type == "bigint")
+        {
+            continue;
+        }
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "ALTER TABLE compute_usage_records ALTER COLUMN {column} TYPE BIGINT"
+        )))
+        .execute(&mut *connection)
+        .await?;
     }
     Ok(())
 }

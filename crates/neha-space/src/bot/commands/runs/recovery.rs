@@ -91,7 +91,7 @@ pub(crate) async fn resume_run(
     }
     if run.quiet {
         let record = store.record();
-        let pending = resume_pending_with_billing(
+        let pending = match resume_pending_with_billing(
             Some(record.as_ref()),
             state,
             secrets,
@@ -101,7 +101,26 @@ pub(crate) async fn resume_run(
             deps.plane.expiry.clock().now(),
             run,
         )
-        .await?;
+        .await
+        {
+            Ok(pending) => pending,
+            // A quiet check that cannot resume (a drained Computer, an
+            // exhausted credit, or a Model it can no longer resolve) ends as a
+            // failed Run. Letting the error leave this pump would stop the
+            // Watcher for good and strand every later trigger behind it.
+            Err(error) => {
+                let events = fail_run(
+                    store,
+                    state,
+                    run,
+                    &format!("I could not continue my run: {error}"),
+                    &error.to_string(),
+                    runs,
+                )
+                .await?;
+                return Ok(Finished::Completed(events));
+            }
+        };
         return finish_quiet_run(deps, pending).await;
     }
     let resume_kind = {
@@ -538,5 +557,82 @@ impl RunRecoveryPlanner for CommandRecovery {
         pictures: &'a HashMap<String, neha_computer::Picture>,
     ) -> futures_util::future::BoxFuture<'a, Result<RecoveryPlan, String>> {
         Box::pin(async move { prepare_recovery(store, state, run, mcp, pictures).await })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use neha::id::Id;
+
+    use super::*;
+
+    /// A quiet Watcher check whose approval was answered while Compute no
+    /// longer admits it ends as a failed Run. `resume_run` returning the error
+    /// would end the Bot's pump, so every later Watcher trigger would be
+    /// stranded behind it.
+    #[tokio::test]
+    async fn a_quiet_resume_that_cannot_start_ends_the_run_instead_of_the_pump() {
+        let space = crate::commands::fixtures::TestSpace::open().await;
+        let owner = Id::new();
+        let mut bot = crate::commands::fixtures::bot_view();
+        bot.owner = owner;
+        let chat = crate::state::ChatView {
+            id: Id::new(),
+            owner,
+            bot: bot.id,
+            status: crate::state::ChatStatus::Idle,
+            active_run: None,
+            plan: None,
+            waiting: None,
+            background: None,
+        };
+        bot.chat = chat.id;
+        let mut run = crate::commands::fixtures::run_view(None);
+        run.bot = bot.id;
+        run.chat = chat.id;
+        run.acting = owner;
+        run.quiet = true;
+        // The quiet check owns no client command to settle.
+        run.settles_command = false;
+        run.status = crate::state::RunStatus::Waiting;
+        {
+            let mut state = space.state.write().unwrap();
+            state.bots.insert(bot.id, bot);
+            state.chats.insert(chat.id, chat);
+            state.runs.insert(run.id, run.clone());
+        }
+
+        // The Space has no Model the quiet check could continue with, which
+        // is exactly the start-time refusal the old code propagated.
+        let finished = resume_run(space.deps(), &run, false)
+            .await
+            .expect("a quiet resume that cannot start must not stop the pump");
+
+        assert!(
+            matches!(finished, Finished::Completed(ref events) if !events.is_empty()),
+            "the Run ends with its failure events"
+        );
+        // A terminal Run leaves Hot State for the projected record.
+        let stored = space
+            .plane
+            .store
+            .reader()
+            .run_by_id(run.id)
+            .await
+            .unwrap()
+            .expect("the Run stays in the record");
+        assert_eq!(stored.status, crate::state::RunStatus::Failed);
+        assert!(
+            stored
+                .error
+                .as_deref()
+                .is_some_and(|error| error.contains("default Model")),
+            "the failure names why the check could not start: {:?}",
+            stored.error
+        );
+        assert!(
+            space.state.read().unwrap().messages.is_empty(),
+            "a quiet check never posts its failure to the Chat"
+        );
     }
 }

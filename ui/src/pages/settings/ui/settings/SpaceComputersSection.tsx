@@ -23,6 +23,8 @@ export default function SpaceComputersSection(props: {
   capability: DesktopCapability;
   adminComputers: AdminComputer[];
   status: SettingsReadStatus;
+  /** A Local Deployment bills no Hosted Compute, so no rate is shown. */
+  isLocalDeployment?: boolean;
   onRefresh: () => Promise<void>;
   busy: boolean;
   onSetDesktopQuotas: (perUser: number, perSpace: number) => Promise<boolean>;
@@ -195,6 +197,7 @@ export default function SpaceComputersSection(props: {
   // The rate a Hosted Computer's running time is billed at. A paused deployment
   // says so first; a Free rate says Free rather than `$0.00`.
   function computeLabel(): string | null {
+    if (props.isLocalDeployment) return null;
     if (!computerComputeSupported(props.capability)) return null;
     if (props.capability.compute_paused === true) return t("settings.computers.compute.paused");
     const rate = props.capability.compute_rate_micro_usd_per_hour ?? 0;

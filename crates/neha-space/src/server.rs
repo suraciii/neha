@@ -78,7 +78,7 @@ use guard::lock_order_root;
 use guard::{guard, matched_route, trace_request};
 pub(crate) use models::{
     ComputeUsageDebit, DelegatedModels, DeploymentModelCatalog, DeploymentModelRuntime,
-    DeploymentUsageDebit,
+    DeploymentUsageDebit, HostedComputePricing,
 };
 #[cfg(any(test, feature = "test-support"))]
 use pairing::MAX_PAIRING_FIELD_BYTES;
@@ -590,8 +590,8 @@ pub mod test_support {
     use tokio::sync::Notify;
 
     use super::{
-        ApiError, BoxFuture, DelegatedIdentity, PairingAttempts, Running, ServerError, SpaceServer,
-        StreamError,
+        ApiError, BoxFuture, DelegatedIdentity, HostedComputePricing, PairingAttempts, Running,
+        ServerError, SpaceServer, StreamError,
     };
     use crate::bot::run::RunQueue;
     use crate::catalog::CatalogStore;
@@ -1188,6 +1188,12 @@ pub mod test_support {
     /// Returns the runtime's Hosted Compute meter.
     pub fn compute_meter(server: &SpaceServer) -> Option<Arc<crate::compute_meter::ComputeMeter>> {
         server.compute_meter().cloned()
+    }
+
+    /// Returns the Control Plane Hosted Compute pricing seam this deployment
+    /// injected, when it has one.
+    pub fn hosted_compute(server: &SpaceServer) -> Option<Arc<dyn HostedComputePricing>> {
+        server.plane.hosted_compute.clone()
     }
 
     /// Sets the connected-browser gauge for a passivation boundary test.

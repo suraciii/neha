@@ -345,9 +345,13 @@ pub(super) async fn run(command: ComputerCommand) -> Result<()> {
             let capabilities =
                 client::command(&credential, CommandCall::ComputerCapabilities).await?;
             let rate = compute_rate(&capabilities);
+            // A process-local Space runs its Hosted Computers inside this
+            // process, so they have no Worker to be asleep, starting, or
+            // awake; only a worker-backed Space shows a Worker phase.
+            let worker_backed = worker_backed(&capabilities);
             let now = Timestamp::now().as_microseconds();
             for computer in result.as_array().context("no Computers in the answer")? {
-                println!("{}", computer_row(computer, rate, now)?);
+                println!("{}", computer_row(computer, rate, now, worker_backed)?);
             }
             if let Some(footer) = hosted_compute_footer(&capabilities) {
                 println!("{footer}");
@@ -358,18 +362,21 @@ pub(super) async fn run(command: ComputerCommand) -> Result<()> {
     Ok(())
 }
 
+/// Returns whether this Space runs worker-backed Hosted Computers, whose rows
+/// carry a Worker phase.
+fn worker_backed(capabilities: &Value) -> bool {
+    capabilities["compute_supported"].as_bool().unwrap_or(false)
+        || capabilities["desktops"].as_bool().unwrap_or(false)
+}
+
 /// Returns the rate every row shows, when this Space runs worker-backed
 /// Hosted Computers that can be priced.
 fn compute_rate(capabilities: &Value) -> Option<u64> {
-    let desktops = capabilities["desktops"].as_bool().unwrap_or(false);
-    capabilities["compute_supported"]
-        .as_bool()
-        .unwrap_or(desktops)
-        .then(|| {
-            capabilities["compute_rate_micro_usd_per_hour"]
-                .as_u64()
-                .unwrap_or(0)
-        })
+    worker_backed(capabilities).then(|| {
+        capabilities["compute_rate_micro_usd_per_hour"]
+            .as_u64()
+            .unwrap_or(0)
+    })
 }
 
 /// Returns the footer naming what Hosted Compute costs in this Space.
@@ -386,10 +393,18 @@ fn hosted_compute_footer(capabilities: &Value) -> Option<String> {
 }
 
 /// Renders one `computer list` row.
-fn computer_row(view: &Value, rate: Option<u64>, now_micros: i64) -> Result<String> {
+fn computer_row(
+    view: &Value,
+    rate: Option<u64>,
+    now_micros: i64,
+    worker_backed: bool,
+) -> Result<String> {
     let id = id_of(view, "id")?;
     let mut name = text_of(view, "name")?.to_owned();
-    if view["space"].as_bool().unwrap_or(false) {
+    // Only a worker-backed Space has a Default Computer to point at: it is the
+    // one the Space wakes and bills. A process-local Space Computer runs in
+    // this process and names no Worker.
+    if worker_backed && view["space"].as_bool().unwrap_or(false) {
         name.push_str(" [default]");
     }
     let kind = text_of(view, "kind")?;
@@ -404,19 +419,33 @@ fn computer_row(view: &Value, rate: Option<u64>, now_micros: i64) -> Result<Stri
     Ok(format!(
         "{id}  {}  {kind}  {sharing}  {}{rate}  {}",
         escape_text(&name),
-        computer_state(view, now_micros),
+        computer_state(view, now_micros, worker_backed),
         escape_text(text_of(view, "workspace")?)
     ))
 }
 
-/// Returns the state a row shows: a Local Computer is online or offline, and
-/// a Hosted Computer is asleep, starting, or awake with its runtime.
-fn computer_state(view: &Value, now_micros: i64) -> String {
-    let phase = computer_phase(view);
-    match awake_seconds(view, now_micros) {
-        Some(seconds) if phase == "awake" => format!("Awake {}", format_duration(seconds)),
-        _ => phase.to_owned(),
+/// Returns the state a row shows.
+///
+/// A worker-backed Hosted Computer names its Worker phase in lower case, with
+/// the time it has been awake and a drain it is serving. Every other Computer
+/// has no Worker phase: it is simply online while its channel is up.
+fn computer_state(view: &Value, now_micros: i64, worker_backed: bool) -> String {
+    if !worker_backed || view["kind"].as_str() != Some("hosted") {
+        return if view["online"].as_bool().unwrap_or(false) {
+            "online".to_owned()
+        } else {
+            "offline".to_owned()
+        };
     }
+    let phase = computer_phase(view);
+    let mut state = match awake_seconds(view, now_micros) {
+        Some(seconds) if phase == "awake" => format!("awake {}", format_duration(seconds)),
+        _ => phase.to_owned(),
+    };
+    if view["draining_reason"].as_str().is_some() {
+        state.push_str(" · draining");
+    }
+    state
 }
 
 /// Returns the state word a row or a wake/stop answer names.
@@ -479,26 +508,56 @@ mod tests {
     }
 
     #[test]
-    fn a_default_hosted_row_names_its_runtime_and_rate() {
-        let row = computer_row(&hosted(false, false, Some(14 * 60)), Some(60_000), NOW)
-            .expect("a Computer row");
+    fn a_default_worker_hosted_row_names_its_runtime_and_rate() {
+        let row = computer_row(
+            &hosted(false, false, Some(14 * 60)),
+            Some(60_000),
+            NOW,
+            true,
+        )
+        .expect("a Computer row");
 
         assert!(row.contains("Space Computer [default]"), "{row}");
         assert!(row.contains("  hosted  shared  "), "{row}");
-        assert!(row.contains("Awake 14m"), "{row}");
+        assert!(row.contains("  awake 14m  "), "{row}");
         assert!(row.contains("$0.06/hr"), "{row}");
     }
 
     #[test]
-    fn a_hosted_row_names_each_worker_phase() {
-        let asleep = computer_row(&hosted(true, false, None), None, NOW).expect("a row");
+    fn a_worker_hosted_row_names_each_phase() {
+        let asleep = computer_row(&hosted(true, false, None), None, NOW, true).expect("a row");
         assert!(asleep.contains("  asleep  "), "{asleep}");
 
-        let starting = computer_row(&hosted(false, true, None), None, NOW).expect("a row");
+        let starting = computer_row(&hosted(false, true, None), None, NOW, true).expect("a row");
         assert!(starting.contains("  starting  "), "{starting}");
 
-        let awake = computer_row(&hosted(false, false, None), None, NOW).expect("a row");
+        let awake = computer_row(&hosted(false, false, None), None, NOW, true).expect("a row");
         assert!(awake.contains("  awake  "), "{awake}");
+    }
+
+    #[test]
+    fn a_draining_worker_says_it_is_draining() {
+        let mut view = hosted(false, false, Some(60));
+        view["draining_reason"] = json!("monthly limit reached");
+
+        let row = computer_row(&view, None, NOW, true).expect("a row");
+        assert!(row.contains("  awake 1m · draining  "), "{row}");
+    }
+
+    #[test]
+    fn a_process_local_hosted_row_is_online_without_a_default_marker() {
+        // A process-local Space Computer has no Worker to be awake or asleep,
+        // and no Default Computer marker that would suggest one.
+        let row = computer_row(&hosted(false, false, None), None, NOW, false).expect("a row");
+        assert!(row.contains("  online  "), "{row}");
+        assert!(!row.contains("[default]"), "{row}");
+        assert!(!row.contains("awake"), "{row}");
+        assert!(!row.contains("asleep"), "{row}");
+
+        let mut offline = hosted(false, false, None);
+        offline["online"] = json!(false);
+        let row = computer_row(&offline, None, NOW, false).expect("a row");
+        assert!(row.contains("  offline  "), "{row}");
     }
 
     #[test]
@@ -513,14 +572,14 @@ mod tests {
             "workspace": "/home/ada/neha",
         });
 
-        let row = computer_row(&view, Some(60_000), NOW).expect("a Computer row");
+        let row = computer_row(&view, Some(60_000), NOW, true).expect("a Computer row");
         assert!(row.contains("  online  "), "{row}");
         assert!(!row.contains("$0.06/hr"), "{row}");
         assert!(!row.contains("[default]"), "{row}");
 
         let mut offline = view.clone();
         offline["online"] = json!(false);
-        let row = computer_row(&offline, None, NOW).expect("a Computer row");
+        let row = computer_row(&offline, None, NOW, true).expect("a Computer row");
         assert!(row.contains("  offline  "), "{row}");
     }
 

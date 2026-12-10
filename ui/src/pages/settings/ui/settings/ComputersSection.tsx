@@ -7,7 +7,12 @@ import {
 } from "@/shared/api";
 import { spacePageBridge } from "@/shared/desktop";
 import { permissionSummary, t } from "@/shared/i18n";
-import { computeAwakeSeconds, formatComputeDuration, formatHourlyRate } from "@/shared/lib/usage";
+import {
+  computeAwakeSeconds,
+  computeDrainingReason,
+  formatComputeDuration,
+  formatHourlyRate,
+} from "@/shared/lib/usage";
 import ActionMenu from "@/shared/ui/ActionMenu";
 import Icon from "@/shared/ui/Icon";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
@@ -51,6 +56,8 @@ export default function ComputersSection(
     computers: Computer[];
     bots: Bot[];
     computersCapability: DesktopCapability;
+    /** A Local Deployment hides the priced Hosted Compute surfaces. */
+    isLocalDeployment?: boolean;
     status: SettingsReadStatus;
     onRefresh: () => Promise<void>;
     busy: boolean;
@@ -90,6 +97,18 @@ export default function ComputersSection(
   // reader sees it first and can stop the charge. A Space that runs no worker
   // keeps the Default Computer out of this list: there is nothing to control.
   const computeSupported = () => computerComputeSupported(props.computersCapability);
+  // A billed Computer's `Awake · Xm` moves on its own; every row shares one
+  // interval, and it only runs while some Computer reports a start.
+  const [now, setNow] = createSignal(Date.now());
+  createEffect(
+    () => props.computers.some((computer) => computer.awake_since != null),
+    (awake) => {
+      if (!awake) return;
+      setNow(Date.now());
+      const timer = setInterval(() => setNow(Date.now()), 30_000);
+      return () => clearInterval(timer);
+    },
+  );
   const managed = createMemo(() => {
     const others = props.computers.filter((computer) => !computer.space);
     if (!computeSupported()) return others;
@@ -101,13 +120,12 @@ export default function ComputersSection(
   // The Default Computer is a worker-backed Hosted Computer even when it offers
   // no Screen, so its row names the worker phase and the time it has been awake.
   const stateWithRuntime = (computer: Computer): string => {
-    if (!computeSupported() || (!computer.space && !computerOffersScreen(computer))) {
-      return stateOf(computer);
-    }
+    const workerBacked = computeSupported() && computer.kind === "hosted";
+    if (!workerBacked && !computerOffersScreen(computer)) return stateOf(computer);
     if (computer.starting) return t("computer.state.starting");
     if (computer.asleep) return t("computer.state.asleep");
     const awake = t("computer.state.awake");
-    const seconds = computeAwakeSeconds(computer);
+    const seconds = computeAwakeSeconds(computer, now());
     return seconds === null ? awake : `${awake} · ${formatComputeDuration(seconds)}`;
   };
   const computeRate = () => props.computersCapability.compute_rate_micro_usd_per_hour ?? 0;
@@ -119,6 +137,16 @@ export default function ComputersSection(
   // Space may reset. The Default Computer (the Space Computer) is shared and
   // offers no reset, and a Local Computer belongs to its machine.
   const resettable = (computer: Computer) => computer.kind === "hosted" && !computer.space;
+  // A worker-backed Hosted Computer is controlled by its billing state, not by
+  // whether it offers a Screen.
+  const canWake = (computer: Computer) =>
+    computer.kind === "hosted" && computeSupported() && computer.asleep === true;
+  const canStop = (computer: Computer) =>
+    computer.kind === "hosted" &&
+    computeSupported() &&
+    computer.asleep !== true &&
+    (computer.online || computer.starting) &&
+    !props.computersCapability.always_on;
   // A Computer whose daemon serves no fence runs the Bot's shell with the
   // machine user's own rights: the folders the Bot names are ones the daemon
   // would have to honor, and this one honors none of them. So the summary says
@@ -465,7 +493,16 @@ export default function ComputersSection(
                     <span class="row__meta">
                       {kindOf(computer)} · {sharingOf(computer)} · {stateWithRuntime(computer)}
                     </span>
-                    <Show when={computer.space && computeRate() > 0}>
+                    {/* A billed Hosted Computer shows its rate whether the
+                        Space created it or its owner did. */}
+                    <Show
+                      when={
+                        !props.isLocalDeployment &&
+                        computer.kind === "hosted" &&
+                        computeSupported() &&
+                        computeRate() > 0
+                      }
+                    >
                       <span class="row__meta">
                         {t("settings.computers.compute.rate", {
                           rate: formatHourlyRate(computeRate()),
@@ -473,9 +510,21 @@ export default function ComputersSection(
                       </span>
                     </Show>
                     <Show
-                      when={computer.space && props.computersCapability.compute_paused === true}
+                      when={
+                        !props.isLocalDeployment &&
+                        computer.kind === "hosted" &&
+                        computeSupported() &&
+                        props.computersCapability.compute_paused === true
+                      }
                     >
                       <span class="row__meta">{t("settings.computers.compute.paused")}</span>
+                    </Show>
+                    <Show when={computeDrainingReason(computer)}>
+                      {(reason) => (
+                        <span class="row__meta">
+                          {t("settings.computers.compute.draining", { reason: reason() })}
+                        </span>
+                      )}
                     </Show>
                     <span class="row__meta mono">{computer.workspace}</span>
                     <Show when={computer.kind === "local"}>
@@ -591,7 +640,10 @@ export default function ComputersSection(
                         class="btn btn--quiet"
                         type="button"
                         data-rename-trigger
-                        aria-label={rowActionLabel(t("settings.computers.rename"), computer.name)}
+                        aria-label={rowActionLabel(
+                          t("settings.computers.rename"),
+                          displayName(computer),
+                        )}
                         disabled={props.busy}
                         onClick={() => beginRename(computer)}
                       >
@@ -600,7 +652,7 @@ export default function ComputersSection(
                       </button>
                     </Show>
                     <ActionMenu
-                      label={t("notify.rowMenu", { name: computer.name })}
+                      label={t("notify.rowMenu", { name: displayName(computer) })}
                       disabled={props.busy || renaming() === computer.id}
                       onTrigger={(element) => menuTriggers.set(computer.id, element)}
                       items={[
@@ -612,20 +664,20 @@ export default function ComputersSection(
                                 label: t("settings.computers.share"),
                                 ariaLabel: rowActionLabel(
                                   t("settings.computers.share"),
-                                  computer.name,
+                                  displayName(computer),
                                 ),
                                 disabled: props.busy,
                                 onSelect: () => void shareComputer(computer.id),
                               },
                             ]
                           : []),
-                        ...(computerOffersScreen(computer) && computer.asleep
+                        ...(canWake(computer)
                           ? [
                               {
                                 label: t("settings.computers.desktop.wake"),
                                 ariaLabel: rowActionLabel(
                                   t("settings.computers.desktop.wake"),
-                                  computer.name,
+                                  displayName(computer),
                                 ),
                                 disabled: props.busy,
                                 onSelect: () => void props.onWake(computer.id),
@@ -638,7 +690,7 @@ export default function ComputersSection(
                                 label: t("settings.computers.revoke"),
                                 ariaLabel: rowActionLabel(
                                   t("settings.computers.revoke"),
-                                  computer.name,
+                                  displayName(computer),
                                 ),
                                 disabled: props.busy,
                                 danger: true,
@@ -646,16 +698,13 @@ export default function ComputersSection(
                               },
                             ]
                           : []),
-                        ...(computerOffersScreen(computer) &&
-                        !computer.asleep &&
-                        (computer.online || computer.starting) &&
-                        !props.computersCapability.always_on
+                        ...(canStop(computer)
                           ? [
                               {
                                 label: t("settings.computers.desktop.stop"),
                                 ariaLabel: rowActionLabel(
                                   t("settings.computers.desktop.stop"),
-                                  computer.name,
+                                  displayName(computer),
                                 ),
                                 disabled: props.busy,
                                 onSelect: () => setArmedDesktopStop(computer.id),
@@ -666,7 +715,10 @@ export default function ComputersSection(
                           ? [
                               {
                                 label: t("bot.computer.reset"),
-                                ariaLabel: rowActionLabel(t("bot.computer.reset"), computer.name),
+                                ariaLabel: rowActionLabel(
+                                  t("bot.computer.reset"),
+                                  displayName(computer),
+                                ),
                                 disabled: props.busy,
                                 onSelect: () => setArmedReset(computer.id),
                               },
@@ -680,7 +732,7 @@ export default function ComputersSection(
                                 label: t("settings.computers.desktop.delete"),
                                 ariaLabel: rowActionLabel(
                                   t("settings.computers.desktop.delete"),
-                                  computer.name,
+                                  displayName(computer),
                                 ),
                                 disabled: props.busy,
                                 danger: true,
@@ -694,7 +746,9 @@ export default function ComputersSection(
                       <InlineConfirm
                         armed={armedComputerRevoke() === computer.id}
                         label={t("settings.computers.revoke")}
-                        confirmLabel={t("settings.computers.revoke.armed", { name: computer.name })}
+                        confirmLabel={t("settings.computers.revoke.armed", {
+                          name: displayName(computer),
+                        })}
                         hint={t("settings.computers.revoke.hint")}
                         hiddenTrigger
                         disabled={props.busy}
@@ -704,19 +758,12 @@ export default function ComputersSection(
                         onConfirm={() => revokeComputer(computer.id)}
                       />
                     </Show>
-                    <Show
-                      when={
-                        computerOffersScreen(computer) &&
-                        !computer.asleep &&
-                        (computer.online || computer.starting) &&
-                        !props.computersCapability.always_on
-                      }
-                    >
+                    <Show when={canStop(computer)}>
                       <InlineConfirm
                         armed={armedDesktopStop() === computer.id}
                         label={t("settings.computers.desktop.stop")}
                         confirmLabel={t("settings.computers.desktop.stop.confirm", {
-                          name: computer.name,
+                          name: displayName(computer),
                         })}
                         hint={t("settings.computers.desktop.stop.hint")}
                         hiddenTrigger
@@ -739,7 +786,7 @@ export default function ComputersSection(
                         armed={armedDesktopDelete() === computer.id}
                         label={t("settings.computers.desktop.delete")}
                         confirmLabel={t("settings.computers.desktop.delete.armed", {
-                          name: computer.name,
+                          name: displayName(computer),
                         })}
                         hint={t("settings.computers.desktop.delete.hint")}
                         hiddenTrigger
@@ -755,7 +802,7 @@ export default function ComputersSection(
                         armed={armedReset() === computer.id}
                         label={t("bot.computer.reset")}
                         confirmLabel={t("settings.computers.reset.confirm", {
-                          name: computer.name,
+                          name: displayName(computer),
                         })}
                         hint={t("settings.computers.reset.hint")}
                         hiddenTrigger

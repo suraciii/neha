@@ -279,6 +279,11 @@ async fn single_origin_routes_pages_and_apis_and_shares_the_host_cookie_without_
     assert_eq!(config["initialized"], json!(true));
     assert_eq!(config["ux_mode"], json!("single"));
     assert_eq!(config["address_mode"], json!("single_origin"));
+    assert_eq!(
+        config["mode"],
+        json!("local"),
+        "the client hides Hosted Compute billing on a Local deployment"
+    );
     let space_id: Id =
         serde_json::from_value(config["default_space_id"].clone()).expect("a Space id");
     let space = fixture
@@ -1868,6 +1873,13 @@ async fn postgres_concurrent_cold_creates_keep_the_control_pool_available() {
 async fn hosted_single_origin_setup_uses_email_and_the_same_shared_cookie() {
     let fixture = SingleFixture::start(crate::config::DeploymentMode::Standalone, true).await;
     let cookie = fixture.set_up(true).await;
+    let config = fixture
+        .get("/api/host/config", Some(&cookie))
+        .await
+        .json::<Value>()
+        .await
+        .expect("the config");
+    assert_eq!(config["mode"], json!("hosted"));
     let me = fixture.get("/api/me", Some(&cookie)).await;
     assert_eq!(me.status(), StatusCode::OK);
     let me = me.json::<Value>().await.expect("the Space Account");
@@ -3096,4 +3108,90 @@ async fn indexed_subject_lookup_resolves_directory_and_backfills_legacy_null_sub
         .expect("concurrent revoke_all")
         .expect("revoke_all must never falsely miss when another task wins backfill");
     assert!(revoked.contains(&race_session.id));
+}
+
+#[tokio::test]
+async fn a_single_space_operator_prices_hosted_compute_but_cannot_edit_directory_billing() {
+    let fixture = SingleFixture::start(crate::config::DeploymentMode::Standalone, true).await;
+    let cookie = fixture.set_up(true).await;
+    use crate::server::DelegatedModels as _;
+    let space_id = fixture
+        ._running
+        .hosting
+        .default_space_id()
+        .await
+        .expect("the default Space lookup")
+        .expect("the default Space");
+
+    // Hosted Compute prices the one Space its Operator already owns, so both
+    // compute switches are accepted on a single-Space deployment.
+    let priced = fixture
+        .patch(
+            "/api/host/admin/billing/config",
+            &cookie,
+            json!({
+                "hosted_compute_rate_micro_usd_per_hour": 65_000,
+                "hosted_compute_paused": true,
+            }),
+        )
+        .await;
+    assert_eq!(priced.status(), StatusCode::OK);
+    let priced: Value = priced.json().await.expect("the priced config");
+    assert_eq!(
+        priced["config"]["hosted_compute_rate_micro_usd_per_hour"],
+        json!(65_000)
+    );
+    assert_eq!(
+        priced["config"]["hosted_compute_rate_configured"],
+        json!(true)
+    );
+    assert_eq!(priced["config"]["hosted_compute_paused"], json!(true));
+    assert!(
+        fixture
+            ._running
+            .hosting
+            .space_credit(space_id)
+            .await
+            .unwrap()
+            .is_none(),
+        "a priced single-Space deployment must not fabricate an exhausted credit pool"
+    );
+
+    // An explicit $0 is Free and stays authoritative over any environment
+    // default, and the pause clears independently.
+    let free = fixture
+        .patch(
+            "/api/host/admin/billing/config",
+            &cookie,
+            json!({
+                "hosted_compute_rate_micro_usd_per_hour": 0,
+                "hosted_compute_paused": false,
+            }),
+        )
+        .await;
+    assert_eq!(free.status(), StatusCode::OK);
+    let free: Value = free.json().await.expect("the free config");
+    assert_eq!(
+        free["config"]["hosted_compute_rate_micro_usd_per_hour"],
+        json!(0)
+    );
+    assert_eq!(
+        free["config"]["hosted_compute_rate_configured"],
+        json!(true)
+    );
+    assert_eq!(free["config"]["hosted_compute_paused"], json!(false));
+
+    // Directory-wide billing still belongs to a multi-Space deployment.
+    let rejected = fixture
+        .patch(
+            "/api/host/admin/billing/config",
+            &cookie,
+            json!({ "default_initial_credit_micro_usd": 5_000 }),
+        )
+        .await;
+    assert_eq!(rejected.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        rejected.json::<Value>().await.expect("the refusal")["message"],
+        json!("a single-Space deployment hosts its default Space only")
+    );
 }

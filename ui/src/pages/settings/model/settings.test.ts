@@ -62,10 +62,16 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function harness(viewer: Account = account, deploymentConfig: DeploymentConfig = config) {
+function harness(
+  viewer: Account = account,
+  deploymentConfig: DeploymentConfig = config,
+  answer?: (name: string, args: unknown) => unknown,
+) {
   const hostConfig = vi.spyOn(api, "deploymentConfig").mockResolvedValue(deploymentConfig);
   const [state, setState] = createStore(emptySettingsState());
-  const command = vi.fn(async (name: string): Promise<unknown> => {
+  const command = vi.fn(async (name: string, args?: unknown): Promise<unknown> => {
+    const handled = answer?.(name, args);
+    if (handled !== undefined) return handled;
     if (name === "space_settings") {
       return {
         your_spaces_url: null,
@@ -105,6 +111,45 @@ function harness(viewer: Account = account, deploymentConfig: DeploymentConfig =
   disposers.push(dispose);
   return { settings, state, setState, command, hostConfig };
 }
+
+describe("Personal usage reads", () => {
+  it("leaves the family off an All read but sends the chosen one", async () => {
+    const seen: unknown[] = [];
+    const { settings } = harness(account, config, (name, args) => {
+      if (name !== "usage_summary") return undefined;
+      seen.push(args);
+      return {
+        scope: "me",
+        period: "month",
+        total_cost_micro_usd: 0,
+        model_cost_micro_usd: 0,
+        compute_cost_micro_usd: 0,
+        compute_seconds: 0,
+        compute_sessions: 0,
+        compute_rate_micro_usd_per_hour: 0,
+        hosted_compute_paused: false,
+        cache_savings_micro_usd: 0,
+        usage: { uncached_input: 0, cache_read: 0, cache_write: 0, output: 0, reasoning: 0 },
+        run_count: 0,
+        call_count: 0,
+        unpriced_calls: 0,
+        space_provided_cost_micro_usd: 0,
+        space_owned_cost_micro_usd: 0,
+        deployment_cost_micro_usd: 0,
+        personal_cost_micro_usd: 0,
+        daily: [],
+        by_model: [],
+        by_bot: [],
+        by_origin: [],
+        by_computer: [],
+      };
+    });
+    await settings.refreshMyUsage("month", "all");
+    expect(seen.at(-1)).toEqual({ scope: "me", period: "month" });
+    await settings.refreshMyUsage("month", "compute");
+    expect(seen.at(-1)).toEqual({ scope: "me", period: "month", kind: "compute" });
+  });
+});
 
 describe("Space Settings requests", () => {
   it("reads Members from the Space endpoint and maps local identities", async () => {

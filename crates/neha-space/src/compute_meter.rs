@@ -13,8 +13,8 @@
 //! Worker runtime can mark them draining.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use neha::id::Id;
@@ -25,7 +25,7 @@ use crate::billing::{
     ComputeBillingScope, ComputeCheckContext, ComputeRefusal, ComputeUsageRecordRow,
     check_compute_allowed, reconcile_unsynced_compute_usage,
 };
-use crate::server::{ComputeUsageDebit, DelegatedModels};
+use crate::server::{ComputeUsageDebit, DelegatedModels, HostedComputePricing};
 use crate::state::SharedState;
 use crate::store::Store;
 
@@ -97,6 +97,10 @@ pub struct ComputeMeter {
     state: SharedState,
     space_id: Option<Id>,
     delegated: Option<Arc<dyn DelegatedModels>>,
+    /// The Control Plane seam that owns this deployment's Hosted Compute rate
+    /// and pause state. A Hosting process answers for a single-Space and a
+    /// multi-Space deployment from the same configuration row.
+    pricing: Option<Arc<dyn HostedComputePricing>>,
     fixed_policy: ComputePolicy,
     /// The last policy read from the Control Plane, retained across a failed
     /// read so a transient error never turns a paid slice into a Free one.
@@ -105,11 +109,19 @@ pub struct ComputeMeter {
     sessions: Mutex<HashMap<Id, ActiveSession>>,
     /// Serializes connection replacement for one Computer, so two
     /// simultaneous reconnects cannot both read and replace the same session.
-    connections: Mutex<HashMap<Id, Arc<tokio::sync::Mutex<()>>>>,
+    connections: Mutex<HashMap<Id, Weak<tokio::sync::Mutex<()>>>>,
     /// Final slices whose rate was unknown at disconnect. They are written
     /// once the Control Plane answers, so an outage never silently drops a long
     /// session.
     pending_final: Mutex<Vec<PendingFinalSlice>>,
+    /// Settled slices whose local ledger write failed while their session was
+    /// being closed. They are replayed by the next tick so a store outage never
+    /// drops billed time.
+    pending_local: Mutex<Vec<ComputeUsageRecordRow>>,
+    /// Whether this process may have Compute rows the Control Plane has not
+    /// seen. It starts true so the first tick replays a restart's leftovers,
+    /// and every deferred debit sets it again.
+    unsynced_dirty: AtomicBool,
     /// Serializes settlement so two ticks cannot bill the same elapsed time.
     settlement: tokio::sync::Mutex<()>,
 }
@@ -143,6 +155,9 @@ pub struct ConnectedSession {
 /// The most unverified final slices one Space keeps in memory.
 const MAX_PENDING_FINAL_SLICES: usize = 64;
 
+/// The most settled local rows one Space keeps retrying after a store outage.
+const MAX_PENDING_LOCAL_ROWS: usize = 64;
+
 impl ComputeMeter {
     /// Builds a meter with the production 60-second slice interval.
     #[must_use]
@@ -151,6 +166,7 @@ impl ComputeMeter {
         state: SharedState,
         space_id: Option<Id>,
         delegated: Option<Arc<dyn DelegatedModels>>,
+        pricing: Option<Arc<dyn HostedComputePricing>>,
         fixed_policy: ComputePolicy,
     ) -> Arc<Self> {
         Self::new_with_settle_interval(
@@ -158,6 +174,7 @@ impl ComputeMeter {
             state,
             space_id,
             delegated,
+            pricing,
             fixed_policy,
             DEFAULT_SETTLE_INTERVAL,
         )
@@ -170,6 +187,7 @@ impl ComputeMeter {
         state: SharedState,
         space_id: Option<Id>,
         delegated: Option<Arc<dyn DelegatedModels>>,
+        pricing: Option<Arc<dyn HostedComputePricing>>,
         fixed_policy: ComputePolicy,
         settle_interval: Duration,
     ) -> Arc<Self> {
@@ -178,6 +196,7 @@ impl ComputeMeter {
             state,
             space_id,
             delegated,
+            pricing,
             fixed_policy,
             last_policy: Mutex::new(None),
             settle_interval_micros: AtomicU64::new(
@@ -186,6 +205,8 @@ impl ComputeMeter {
             sessions: Mutex::new(HashMap::new()),
             connections: Mutex::new(HashMap::new()),
             pending_final: Mutex::new(Vec::new()),
+            pending_local: Mutex::new(Vec::new()),
+            unsynced_dirty: AtomicBool::new(true),
             settlement: tokio::sync::Mutex::new(()),
         })
     }
@@ -197,7 +218,18 @@ impl ComputeMeter {
                 .connections
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            Arc::clone(connections.entry(computer).or_default())
+            // A deleted Computer leaves only a dead entry behind; prune those
+            // so a long-lived process does not grow one per Computer ever
+            // connected.
+            connections.retain(|_, lock| lock.strong_count() > 0);
+            match connections.get(&computer).and_then(Weak::upgrade) {
+                Some(lock) => lock,
+                None => {
+                    let lock = Arc::new(tokio::sync::Mutex::new(()));
+                    connections.insert(computer, Arc::downgrade(&lock));
+                    lock
+                }
+            }
         };
         lock.lock_owned().await
     }
@@ -219,16 +251,29 @@ impl ComputeMeter {
     /// cannot answer. Settlement uses this and retries instead of billing at
     /// a guessed rate.
     async fn policy_result(&self) -> Result<ComputePolicy, String> {
-        let Some(delegated) = &self.delegated else {
+        if self.pricing.is_none() && self.delegated.is_none() {
             return Ok(self.fixed_policy);
-        };
+        }
         let Some(space_id) = self.space_id else {
             return Err("a delegated Hosted Compute seam has no Space id".to_owned());
         };
-        let policy = delegated
-            .compute_policy(space_id)
-            .await
-            .map_err(|error| error.to_string())?;
+        // A Hosting process owns one authoritative configuration row for every
+        // Hosted deployment, so the pricing seam answers first. It is the only
+        // source that also works for a single-Space deployment, whose
+        // DelegatedModels seam is absent because it has no credit balance.
+        let policy = if let Some(pricing) = &self.pricing {
+            pricing
+                .compute_policy(space_id)
+                .await
+                .map_err(|error| error.to_string())?
+        } else if let Some(delegated) = &self.delegated {
+            delegated
+                .compute_policy(space_id)
+                .await
+                .map_err(|error| error.to_string())?
+        } else {
+            unreachable!("the check above returned when both seams were absent");
+        };
         *self
             .last_policy
             .lock()
@@ -274,6 +319,7 @@ impl ComputeMeter {
             store: &self.store,
             delegated_models: self.delegated.as_ref(),
             space_id: self.space_id,
+            pricing: self.pricing.as_deref(),
             owner,
             acting_user: acting,
             now: Timestamp::now(),
@@ -291,13 +337,20 @@ impl ComputeMeter {
     /// segment at the authoritative rate. The returned refusal, if any, makes
     /// a Worker that reconnects while paused or out of credit stop now instead
     /// of running until the next settlement.
+    ///
+    /// `still_current` says whether the channel that is connecting is still
+    /// the Computer's current link. A reconnect can replace an older channel
+    /// before the older one finishes its handshake; that stale channel must
+    /// leave the surviving session alone, so this returns `None` without
+    /// touching it.
     pub async fn on_connected(
         &self,
         computer: Id,
         owner: Id,
         computer_name: String,
         is_default: bool,
-    ) -> ConnectedSession {
+        still_current: impl Fn() -> bool + Send,
+    ) -> Option<ConnectedSession> {
         // The channel is already live when the socket calls this; capture the
         // connection time before any policy await so a slow Control Plane
         // never leaves the first seconds unbilled.
@@ -305,6 +358,12 @@ impl ComputeMeter {
         // One reconnect owns one Computer at a time: a second connection must
         // wait, not race the first one's replacement.
         let _connection = self.lock_connection(computer).await;
+        if !still_current() {
+            // The channel that reached here was replaced while it waited for
+            // the connection lock. Settling or replacing the session now would
+            // close the live channel's billing, so this handshake is a no-op.
+            return None;
+        }
         // Settle the replaced channel at once, before a slow policy read: the
         // old session must not stay eligible for another slice while this
         // channel is already live. Its span ends at this connection's time, so
@@ -378,10 +437,10 @@ impl ComputeMeter {
             .await
             .err()
             .map(ComputeRefusal::privacy_safe);
-        ConnectedSession {
+        Some(ConnectedSession {
             session_id,
             refusal,
-        }
+        })
     }
 
     /// Settles the final slice and closes the session when its channel drops.
@@ -454,8 +513,16 @@ impl ComputeMeter {
         // The tick's instant is fixed before any wait: a slow pending flush
         // must not extend an old channel's slice past a replacement.
         let now = Timestamp::now().as_microseconds();
+        // A deferred debit from a restart or a Control Plane outage is retried
+        // here, before the settlement lock is taken: the replay can talk to
+        // the Control Plane and must not hold up a disconnect's settlement.
+        // Idle ticks read no state, so a healthy Space pays nothing.
+        if self.unsynced_dirty.load(Ordering::SeqCst) {
+            self.reconcile_unsynced().await;
+        }
         let _settlement = self.settlement.lock().await;
         self.flush_pending_final().await;
+        self.flush_pending_local().await;
         let due: Vec<Id> = {
             let sessions = self
                 .sessions
@@ -496,6 +563,7 @@ impl ComputeMeter {
             self.settle_session(computer, true, now, None).await;
         }
         self.flush_pending_final().await;
+        self.flush_pending_local().await;
         self.sessions
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -517,9 +585,17 @@ impl ComputeMeter {
     /// Replays Hosted Compute rows whose Control Plane debit was deferred.
     pub async fn reconcile_unsynced(&self) {
         let (Some(delegated), Some(space_id)) = (&self.delegated, self.space_id) else {
+            self.unsynced_dirty.store(false, Ordering::SeqCst);
             return;
         };
         reconcile_unsynced_compute_usage(&self.store, delegated, space_id).await;
+        // The replay marks each row synced; re-read to learn whether every one
+        // landed instead of assuming this attempt succeeded.
+        if let Ok(rows) = self.store.unsynced_compute_usage().await
+            && rows.is_empty()
+        {
+            self.unsynced_dirty.store(false, Ordering::SeqCst);
+        }
     }
 
     /// Settles one session and returns the refusal its settlement found.
@@ -650,8 +726,15 @@ impl ComputeMeter {
                 event = "compute.settlement_write_failed",
                 %computer,
                 error = %error,
+                force,
                 "cannot write a Hosted Compute settlement row; the next tick retries the same span"
             );
+            if force {
+                // The session is about to be removed, so this slice can no
+                // longer be retried from a boundary. Keep the finished row and
+                // replay it on the next tick instead of losing billed time.
+                self.queue_pending_local(row);
+            }
             // The slice will be retried, but eligibility may still have
             // changed: a suspended Space must drain even while its local
             // ledger write is failing.
@@ -701,9 +784,11 @@ impl ComputeMeter {
         }
         session.settled_at = settled_at;
         if let Some((delta_seconds, charge)) = charge {
-            session.boundary_at = snapshot
-                .boundary_at
-                .saturating_add(i64::try_from(delta_seconds).unwrap_or(i64::MAX) * 1_000_000);
+            session.boundary_at = snapshot.boundary_at.saturating_add(
+                i64::try_from(delta_seconds)
+                    .unwrap_or(i64::MAX)
+                    .saturating_mul(1_000_000),
+            );
             session.slice_index = snapshot.slice_index.saturating_add(1);
             session.segment_rate = charge.rate_micro_usd_per_hour;
             session.rate_known = true;
@@ -733,6 +818,7 @@ impl ComputeMeter {
         match delegated.record_compute_debit(debit).await {
             Ok(_) => {
                 if let Err(error) = self.store.mark_compute_usage_synced(row.id).await {
+                    self.unsynced_dirty.store(true, Ordering::SeqCst);
                     tracing::warn!(
                         target: "neha::compute",
                         event = "compute.settlement_mark_failed",
@@ -743,6 +829,7 @@ impl ComputeMeter {
                 }
             }
             Err(error) => {
+                self.unsynced_dirty.store(true, Ordering::SeqCst);
                 tracing::warn!(
                     target: "neha::compute",
                     event = "compute.debit_deferred",
@@ -859,6 +946,63 @@ impl ComputeMeter {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .push(entry);
+                continue;
+            }
+            if row.billing_scope == ComputeBillingScope::Deployment {
+                self.push_debit(&row).await;
+            }
+        }
+    }
+
+    /// Keeps one settled row whose local ledger write failed while its session
+    /// was closing.
+    fn queue_pending_local(&self, row: ComputeUsageRecordRow) {
+        let mut pending = self
+            .pending_local
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if pending.len() >= MAX_PENDING_LOCAL_ROWS {
+            let dropped = pending.remove(0);
+            tracing::warn!(
+                target: "neha::compute",
+                event = "compute.pending_local_dropped",
+                computer = %dropped.computer_id,
+                session_id = %dropped.session_id,
+                slice_index = dropped.slice_index,
+                duration_seconds = dropped.duration_seconds,
+                "dropping the oldest unwritten Hosted Compute settlement at the cap"
+            );
+        }
+        pending.push(row);
+    }
+
+    /// Writes the settled rows a store outage deferred, then pushes their
+    /// Control Plane debits. The idempotency key makes a replay that already
+    /// landed harmless.
+    async fn flush_pending_local(&self) {
+        let pending = {
+            let mut pending = self
+                .pending_local
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if pending.is_empty() {
+                return;
+            }
+            std::mem::take(&mut *pending)
+        };
+        for row in pending {
+            if let Err(error) = self.store.record_compute_usage(row.clone()).await {
+                tracing::warn!(
+                    target: "neha::compute",
+                    event = "compute.pending_local_write_failed",
+                    computer = %row.computer_id,
+                    error = %error,
+                    "cannot write a deferred Hosted Compute settlement; keeping it for the next tick"
+                );
+                self.pending_local
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(row);
                 continue;
             }
             if row.billing_scope == ComputeBillingScope::Deployment {
@@ -1069,13 +1213,16 @@ mod tests {
             state,
             Some(space_id),
             Some(meter),
+            None,
             ComputePolicy::free(),
             Duration::ZERO,
         );
         let owner = Id::new();
         let computer = Id::new();
         let _ = meter
-            .on_connected(computer, owner, "Default Computer".to_owned(), true)
+            .on_connected(computer, owner, "Default Computer".to_owned(), true, || {
+                true
+            })
             .await;
         assert!(meter.awake_since(computer).is_some());
         advance(&meter, computer, 90);
@@ -1146,13 +1293,16 @@ mod tests {
             state,
             Some(space_id),
             Some(meter),
+            None,
             ComputePolicy::free(),
             Duration::from_secs(3_600),
         );
         let owner = Id::new();
         let computer = Id::new();
         let _ = meter
-            .on_connected(computer, owner, "Default Computer".to_owned(), true)
+            .on_connected(computer, owner, "Default Computer".to_owned(), true, || {
+                true
+            })
             .await;
         advance(&meter, computer, 30);
         // The slice interval has not elapsed, so only the disconnect settles.
@@ -1180,6 +1330,7 @@ mod tests {
             state,
             Some(space_id),
             Some(meter),
+            None,
             ComputePolicy::free(),
         );
         let owner = Id::new();
@@ -1251,13 +1402,16 @@ mod tests {
             state,
             Some(space_id),
             Some(meter),
+            None,
             ComputePolicy::free(),
             Duration::ZERO,
         );
         let owner = Id::new();
         let computer = Id::new();
         let _ = meter
-            .on_connected(computer, owner, "Default Computer".to_owned(), true)
+            .on_connected(computer, owner, "Default Computer".to_owned(), true, || {
+                true
+            })
             .await;
         advance(&meter, computer, 90);
 
@@ -1291,12 +1445,22 @@ mod tests {
             state.clone(),
             Some(space_id),
             Some(meter),
+            None,
             ComputePolicy::free(),
         );
         let refused = meter
-            .on_connected(Id::new(), Id::new(), "Default Computer".to_owned(), true)
+            .on_connected(
+                Id::new(),
+                Id::new(),
+                "Default Computer".to_owned(),
+                true,
+                || true,
+            )
             .await;
-        assert!(refused.refusal.is_none());
+        assert!(
+            refused.is_some_and(|connected| connected.refusal.is_none()),
+            "a Free policy admits the first connection"
+        );
 
         // A pause that arrives between connections is seen at the handshake.
         let computer = Id::new();
@@ -1315,13 +1479,20 @@ mod tests {
             state,
             Some(space_id),
             Some(paused),
+            None,
             ComputePolicy::free(),
         );
         assert!(matches!(
             paused_meter
-                .on_connected(computer, Id::new(), "Default Computer".to_owned(), true)
+                .on_connected(
+                    computer,
+                    Id::new(),
+                    "Default Computer".to_owned(),
+                    true,
+                    || true
+                )
                 .await
-                .refusal,
+                .and_then(|connected| connected.refusal),
             Some(ComputeRefusal::Paused)
         ));
     }
@@ -1336,12 +1507,15 @@ mod tests {
             state,
             Some(space_id),
             Some(meter),
+            None,
             ComputePolicy::free(),
         );
         let owner = Id::new();
         let computer = Id::new();
         let _ = meter
-            .on_connected(computer, owner, "Default Computer".to_owned(), true)
+            .on_connected(computer, owner, "Default Computer".to_owned(), true, || {
+                true
+            })
             .await;
         assert!(meter.check_all_running(None).await.is_empty());
 
@@ -1366,13 +1540,20 @@ mod tests {
             state,
             Some(space_id),
             Some(meter),
+            None,
             ComputePolicy::free(),
             Duration::from_secs(3_600),
         );
         delegated.policy_ok.store(false, Ordering::SeqCst);
         let computer = Id::new();
         let _ = meter
-            .on_connected(computer, Id::new(), "Default Computer".to_owned(), true)
+            .on_connected(
+                computer,
+                Id::new(),
+                "Default Computer".to_owned(),
+                true,
+                || true,
+            )
             .await;
         advance(&meter, computer, 30);
 
@@ -1417,12 +1598,19 @@ mod tests {
             state,
             Some(space_id),
             Some(meter),
+            None,
             ComputePolicy::free(),
             Duration::ZERO,
         );
         let computer = Id::new();
         let _ = meter
-            .on_connected(computer, Id::new(), "Default Computer".to_owned(), true)
+            .on_connected(
+                computer,
+                Id::new(),
+                "Default Computer".to_owned(),
+                true,
+                || true,
+            )
             .await;
         free.suspended.store(true, Ordering::SeqCst);
         advance(&meter, computer, 60);
@@ -1442,21 +1630,28 @@ mod tests {
             state,
             Some(space_id),
             Some(meter),
+            None,
             ComputePolicy::free(),
             Duration::from_secs(3_600),
         );
         let owner = Id::new();
         let computer = Id::new();
         let first = meter
-            .on_connected(computer, owner, "Default Computer".to_owned(), true)
-            .await;
+            .on_connected(computer, owner, "Default Computer".to_owned(), true, || {
+                true
+            })
+            .await
+            .expect("the first channel is current");
         advance(&meter, computer, 30);
 
         // A second channel replaces the first; the replacement settles the
         // first session's tail and takes ownership of the Computer.
         let second = meter
-            .on_connected(computer, owner, "Default Computer".to_owned(), true)
-            .await;
+            .on_connected(computer, owner, "Default Computer".to_owned(), true, || {
+                true
+            })
+            .await
+            .expect("the second channel is current");
         assert!(meter.awake_since(computer).is_some());
         // The stale handler for the replaced channel must become a no-op.
         assert!(
@@ -1477,5 +1672,238 @@ mod tests {
                 .is_none()
         );
         assert!(meter.awake_since(computer).is_none());
+    }
+
+    /// A Control Plane pricing seam that answers with a fixed rate.
+    struct StubPricing {
+        rate: u64,
+        paused: bool,
+    }
+
+    impl HostedComputePricing for StubPricing {
+        fn compute_policy(&self, _space_id: Id) -> BoxFuture<'_, Result<ComputePolicy, String>> {
+            let policy = ComputePolicy {
+                rate_micro_usd_per_hour: self.rate,
+                paused: self.paused,
+            };
+            Box::pin(async move { Ok(policy) })
+        }
+    }
+
+    #[tokio::test]
+    async fn the_pricing_seam_outranks_the_delegated_policy() {
+        let (_dir, store, state, delegated) = fixture().await;
+        let space_id = delegated.space_id;
+        // The DelegatedModels stub would answer $0.06/hr; the Control Plane
+        // row says $0.12/hr and must win for both kinds of Hosted deployment.
+        let meter = ComputeMeter::new_with_settle_interval(
+            store.clone(),
+            state,
+            Some(space_id),
+            Some(delegated.clone() as Arc<dyn DelegatedModels>),
+            Some(Arc::new(StubPricing {
+                rate: 120_000,
+                paused: false,
+            })),
+            ComputePolicy::free(),
+            Duration::ZERO,
+        );
+        let computer = Id::new();
+        meter
+            .on_connected(
+                computer,
+                Id::new(),
+                "Default Computer".to_owned(),
+                true,
+                || true,
+            )
+            .await
+            .expect("the only channel is current");
+        advance(&meter, computer, 60);
+        assert!(meter.settle_due().await.is_empty());
+
+        let rows = store.compute_usage_records(None, None).await.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].rate_micro_usd_per_hour, 120_000);
+        assert_eq!(rows[0].cost_micro_usd, 2_000);
+    }
+
+    #[tokio::test]
+    async fn a_stale_channel_does_not_close_the_surviving_session() {
+        let (_dir, store, state, delegated) = fixture().await;
+        let space_id = delegated.space_id;
+        let meter = ComputeMeter::new_with_settle_interval(
+            store.clone(),
+            state,
+            Some(space_id),
+            Some(delegated.clone() as Arc<dyn DelegatedModels>),
+            None,
+            ComputePolicy::free(),
+            Duration::ZERO,
+        );
+        let owner = Id::new();
+        let computer = Id::new();
+        meter
+            .on_connected(computer, owner, "Default Computer".to_owned(), true, || {
+                true
+            })
+            .await
+            .expect("the first channel is current");
+        advance(&meter, computer, 30);
+
+        // The older channel reaches handshaking after it was replaced: it must
+        // be a no-op, not a replay that settles and removes the live session.
+        assert!(
+            meter
+                .on_connected(computer, owner, "Default Computer".to_owned(), true, || {
+                    false
+                })
+                .await
+                .is_none()
+        );
+        assert!(meter.awake_since(computer).is_some());
+        assert!(
+            store
+                .compute_usage_records(None, None)
+                .await
+                .unwrap()
+                .is_empty(),
+            "a stale handshake must not settle the live session"
+        );
+
+        advance(&meter, computer, 30);
+        assert!(meter.on_disconnected(computer, None).await.is_none());
+        let rows = store.compute_usage_records(None, None).await.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].duration_seconds, 60);
+    }
+
+    #[tokio::test]
+    async fn settle_due_replays_a_deferred_debit_on_the_next_tick() {
+        let (_dir, store, state, delegated) = fixture().await;
+        let space_id = delegated.space_id;
+        delegated.debit_ok.store(false, Ordering::SeqCst);
+        let meter = ComputeMeter::new_with_settle_interval(
+            store.clone(),
+            state,
+            Some(space_id),
+            Some(delegated.clone() as Arc<dyn DelegatedModels>),
+            None,
+            ComputePolicy::free(),
+            Duration::ZERO,
+        );
+        let computer = Id::new();
+        meter
+            .on_connected(
+                computer,
+                Id::new(),
+                "Default Computer".to_owned(),
+                true,
+                || true,
+            )
+            .await
+            .expect("the only channel is current");
+        advance(&meter, computer, 90);
+
+        // The first tick writes the slice but defers its debit.
+        assert!(meter.settle_due().await.is_empty());
+        let unsynced = store.unsynced_compute_spend_micro_usd().await.unwrap();
+        assert_eq!(unsynced, 1_500);
+        assert!(meter.unsynced_dirty.load(Ordering::SeqCst));
+
+        // Without a due slice, a dirty tick still replays the row: a $0 slice
+        // would otherwise never be retried while the Worker stays idle.
+        delegated.debit_ok.store(true, Ordering::SeqCst);
+        assert!(meter.settle_due().await.is_empty());
+        assert_eq!(store.unsynced_compute_spend_micro_usd().await.unwrap(), 0);
+        assert!(!meter.unsynced_dirty.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn a_settled_row_deferred_by_a_store_outage_is_written_on_the_next_tick() {
+        let (_dir, store, state, delegated) = fixture().await;
+        let space_id = delegated.space_id;
+        let meter = ComputeMeter::new_with_settle_interval(
+            store.clone(),
+            state,
+            Some(space_id),
+            Some(delegated.clone() as Arc<dyn DelegatedModels>),
+            None,
+            ComputePolicy::free(),
+            Duration::from_secs(3_600),
+        );
+        let now = Timestamp::now();
+        // The session ended at disconnect, so a retry cannot come from a
+        // boundary: only the in-memory row keeps the billed time.
+        let row = ComputeUsageRecordRow {
+            id: Id::new(),
+            idempotency_key: "compute:space:deferred:0".to_owned(),
+            created_at: now.as_microseconds(),
+            month_key: now.utc_month_key(),
+            day_key: now.date(),
+            owner_user_id: Id::new(),
+            computer_id: Id::new(),
+            computer_name: "Default Computer".to_owned(),
+            is_default: true,
+            session_id: "deferred".to_owned(),
+            slice_index: 0,
+            duration_seconds: 45,
+            billing_scope: ComputeBillingScope::Deployment,
+            rate_micro_usd_per_hour: 60_000,
+            cost_micro_usd: 750,
+            deployment_synced: false,
+        };
+        meter.queue_pending_local(row);
+        assert!(
+            store
+                .compute_usage_records(None, None)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+
+        assert!(meter.settle_due().await.is_empty());
+        let rows = store.compute_usage_records(None, None).await.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].duration_seconds, 45);
+        assert_eq!(rows[0].cost_micro_usd, 750);
+    }
+
+    #[tokio::test]
+    async fn flush_all_settles_every_open_session_before_the_store_closes() {
+        let (_dir, store, state, delegated) = fixture().await;
+        let space_id = delegated.space_id;
+        let meter = ComputeMeter::new_with_settle_interval(
+            store.clone(),
+            state,
+            Some(space_id),
+            Some(delegated.clone() as Arc<dyn DelegatedModels>),
+            None,
+            ComputePolicy::free(),
+            Duration::from_secs(3_600),
+        );
+        let first = Id::new();
+        let second = Id::new();
+        for computer in [first, second] {
+            meter
+                .on_connected(
+                    computer,
+                    Id::new(),
+                    "Default Computer".to_owned(),
+                    true,
+                    || true,
+                )
+                .await
+                .expect("the only channel is current");
+            advance(&meter, computer, 30);
+        }
+
+        meter.flush_all().await;
+        assert!(meter.awake_since(first).is_none());
+        assert!(meter.awake_since(second).is_none());
+        let rows = store.compute_usage_records(None, None).await.unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().all(|row| row.duration_seconds == 30));
+        assert!(rows.iter().all(|row| row.cost_micro_usd == 500));
     }
 }

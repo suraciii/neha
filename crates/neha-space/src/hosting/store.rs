@@ -289,6 +289,11 @@ pub struct HostDeploymentConfig {
     pub managed_models_paused: bool,
     /// Hourly rate for worker-backed Hosted Computers in micro-USD (`0` = Free).
     pub hosted_compute_rate_micro_usd_per_hour: u64,
+    /// Whether an Operator has explicitly configured the hourly rate.
+    ///
+    /// While false, `NEHA_HOSTED_COMPUTE_RATE_USD_PER_HOUR` supplies the
+    /// default rate; an explicit `0` is Free and never overridden.
+    pub hosted_compute_rate_configured: bool,
     /// Global emergency pause for new Hosted Compute sessions.
     pub hosted_compute_paused: bool,
     /// Automatic one-time initial credit per Account's first Space, in micro-USD.
@@ -301,6 +306,90 @@ pub struct HostDeploymentConfig {
     pub default_space_quota: Option<u32>,
     /// Last update timestamp in Unix microseconds.
     pub updated_at: i64,
+}
+
+impl HostDeploymentConfig {
+    /// Applies the startup environment default for the Hosted Compute rate when
+    /// the Operator has never explicitly configured one.
+    #[must_use]
+    pub fn with_environment_rate_default(self) -> Self {
+        if self.hosted_compute_rate_configured {
+            return self;
+        }
+        let raw = std::env::var("NEHA_HOSTED_COMPUTE_RATE_USD_PER_HOUR")
+            .ok()
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty());
+        self.with_rate_default(raw.as_deref())
+    }
+
+    /// Applies one raw default rate only while no rate is explicitly configured.
+    fn with_rate_default(mut self, raw: Option<&str>) -> Self {
+        if self.hosted_compute_rate_configured {
+            return self;
+        }
+        let Some(raw) = raw else {
+            return self;
+        };
+        match neha::usage::parse_usd_to_micro_usd(raw) {
+            Ok(rate) => self.hosted_compute_rate_micro_usd_per_hour = rate,
+            Err(error) => tracing::warn!(
+                target: "neha::hosting",
+                event = "hosting.compute_rate_invalid",
+                rate = %raw,
+                error = %error,
+                "ignoring an invalid NEHA_HOSTED_COMPUTE_RATE_USD_PER_HOUR; keeping the configured Hosted Compute rate"
+            ),
+        }
+        self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::HostDeploymentConfig;
+
+    #[test]
+    fn an_unconfigured_rate_takes_the_default_until_explicitly_set() {
+        let free = HostDeploymentConfig::default();
+        assert_eq!(
+            free.clone()
+                .with_rate_default(Some("0.065"))
+                .hosted_compute_rate_micro_usd_per_hour,
+            65_000,
+            "an unconfigured rate follows the deployment default"
+        );
+        assert_eq!(
+            free.clone()
+                .with_rate_default(Some("not a price"))
+                .hosted_compute_rate_micro_usd_per_hour,
+            0,
+            "a malformed default keeps Hosted Compute Free"
+        );
+        let explicitly_free = HostDeploymentConfig {
+            hosted_compute_rate_configured: true,
+            ..HostDeploymentConfig::default()
+        };
+        assert_eq!(
+            explicitly_free
+                .with_rate_default(Some("0.065"))
+                .hosted_compute_rate_micro_usd_per_hour,
+            0,
+            "an explicit $0 rate stays Free"
+        );
+        let explicitly_priced = HostDeploymentConfig {
+            hosted_compute_rate_micro_usd_per_hour: 60_000,
+            hosted_compute_rate_configured: true,
+            ..HostDeploymentConfig::default()
+        };
+        assert_eq!(
+            explicitly_priced
+                .with_rate_default(Some("0.065"))
+                .hosted_compute_rate_micro_usd_per_hour,
+            60_000,
+            "an explicit rate wins over the default"
+        );
+    }
 }
 
 /// One Operator-configured Deployment hosted Provider (key stays sealed in Control Plane DB).
@@ -1454,6 +1543,11 @@ pub trait HostBackend: Send + Sync {
         since_micros: Option<i64>,
         space_id: Option<Id>,
     ) -> BoxFuture<'_, Result<Vec<HostComputeUsageRow>, HostError>>;
+    /// Sums billed Hosted Compute seconds per Space, optionally for one Space.
+    fn list_host_compute_seconds(
+        &self,
+        space_id: Option<Id>,
+    ) -> BoxFuture<'_, Result<Vec<(Id, u64)>, HostError>>;
 }
 
 pub(crate) trait HostBackendInternal: HostBackend + Send + Sync {

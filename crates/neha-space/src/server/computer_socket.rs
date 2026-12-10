@@ -479,10 +479,14 @@ async fn handle_computer_socket(
                 .is_some_and(|view| view.kind == "hosted")
         });
         if hosted && let Some(runtime) = &server.worker_runtime {
-            if runtime.is_draining(computer) {
-                let _ = runtime.stop(computer).await;
-                runtime.notify_demand();
-            } else if let Some(meter) = server.compute_meter()
+            if let Some(reason) = runtime.draining_reason(computer) {
+                // A drained Computer's Worker is stopped and its queued Runs
+                // already ended. Admitting this channel would wake those deps
+                // and bill time the policy refuses; close it now instead.
+                refuse_reconnecting_compute(&server, runtime, &link, computer, &reason, None).await;
+                return;
+            }
+            if let Some(meter) = server.compute_meter()
                 && let Some(owner) = recorded_computer_owner(&server, computer)
             {
                 let (name, is_default) = server
@@ -495,7 +499,25 @@ async fn handle_computer_socket(
                         )
                     })
                     .unwrap_or_default();
-                let connected = meter.on_connected(computer, owner, name, is_default).await;
+                let connected = meter
+                    .on_connected(computer, owner, name, is_default, {
+                        let server = Arc::clone(&server);
+                        let link = Arc::clone(&link);
+                        move || {
+                            server
+                                .links
+                                .link(computer)
+                                .is_some_and(|current| Arc::ptr_eq(&current, &link))
+                        }
+                    })
+                    .await;
+                // A channel the Computer already replaced must not touch the
+                // live session; its own handler ends on the link's close
+                // signal, so this handshake simply stops here.
+                let Some(connected) = connected else {
+                    server.links.disconnect(&link);
+                    return;
+                };
                 compute_session = Some(connected.session_id);
                 let current_link = server
                     .links
@@ -508,10 +530,24 @@ async fn handle_computer_socket(
                     // that the Space lost eligibility, so it keeps running
                     // and the next settlement retries the check.
                     if !matches!(refusal, crate::billing::ComputeRefusal::StoreUnavailable) {
-                        runtime.mark_draining(computer, &refusal.message());
-                        let _ = runtime.stop(computer).await;
-                        runtime.notify_demand();
+                        let reason = crate::workers::compute_drain_reason(&refusal);
+                        refuse_reconnecting_compute(
+                            &server,
+                            runtime,
+                            &link,
+                            computer,
+                            &reason,
+                            compute_session.as_deref(),
+                        )
+                        .await;
+                        return;
                     }
+                }
+                if current_link {
+                    // `awake_since` was written after the link change the
+                    // handshake already broadcast; send one more so a client
+                    // that refetched early sees the billed session.
+                    server.links.notify_change(computer);
                 }
             }
         }
@@ -749,11 +785,17 @@ async fn handle_computer_socket(
     // can neither lose its last slice nor close the new session.
     if let Some(session_id) = &compute_session
         && let Some(meter) = server.compute_meter()
-        && let Some(refusal) = meter.on_disconnected(computer, Some(session_id)).await
-        && let Some(runtime) = &server.worker_runtime
     {
-        runtime.mark_draining(computer, &refusal.message());
-        runtime.notify_demand();
+        let refusal = meter.on_disconnected(computer, Some(session_id)).await;
+        // The disconnect's change event went out before this final settlement;
+        // send one more so `awake_since` clears for subscribed clients.
+        server.links.notify_change(computer);
+        if let Some(refusal) = refusal
+            && let Some(runtime) = &server.worker_runtime
+        {
+            runtime.mark_draining(computer, &crate::workers::compute_drain_reason(&refusal));
+            runtime.notify_demand();
+        }
     }
     server.runs.wake_all_deps(&server.run_deps());
     // The writer stops on the link's close signal; give it its deadline, then
@@ -767,6 +809,42 @@ async fn handle_computer_socket(
         let _ = writer.await;
     }
     link.mark_writer_stopped();
+}
+
+/// Closes one reconnecting channel whose Computer may not run.
+///
+/// The drain mark is recorded with the privacy-safe reason, queued Runs end,
+/// the channel closes at once, and the Worker stops under its lifecycle lock
+/// through `stop_worker` so an `always_on` Computer keeps its drain mark.
+/// A session that opened before the refusal settles now.
+async fn refuse_reconnecting_compute(
+    server: &Arc<SpaceServer>,
+    runtime: &Arc<crate::workers::WorkerRuntime>,
+    link: &Arc<computer_link::ComputerLink>,
+    computer: Id,
+    reason: &str,
+    session_id: Option<&str>,
+) {
+    runtime.mark_draining(computer, reason);
+    crate::bot::run::fail_queued_runs_on_computer(server, computer, reason).await;
+    // Close the channel before the stop: no Action can leave after the refusal
+    // and every pending request fails instead of waiting for a Worker that is
+    // about to go away.
+    server.links.disconnect(link);
+    link.close();
+    if let Some(session_id) = session_id
+        && let Some(meter) = server.compute_meter()
+    {
+        let _ = meter.on_disconnected(computer, Some(session_id)).await;
+        server.links.notify_change(computer);
+    }
+    // The manager may be reconciling this Computer; the drain's stop belongs
+    // after its operation. `stop_worker` leaves an `always_on` Computer's
+    // drain mark in place, so the next tick cannot retry admission.
+    let _lifecycle = runtime.lock_lifecycle(computer).await;
+    let _ = runtime.stop_worker(computer).await;
+    drop(_lifecycle);
+    runtime.notify_demand();
 }
 
 /// Tells a reconnected Computer which screens a User still holds.

@@ -300,7 +300,9 @@ On the Space's own machine it finds the startup ticket under Neha's configuratio
 
 `--ticket-file` names another file. `neha computer run` starts the machine again after a stop.
 
-`neha computer list` shows the Computers the User owns, Local and Hosted, including the Default Computer of a worker-backed Space. Its line marks the Default Computer with `[default]`, shows `asleep`, `starting`, or `awake` with the awake time, and shows the rate when it is above zero.
+`neha computer list` shows the Computers the User owns, Local and Hosted. On a worker-backed Space it includes the Default Computer, whose line carries `[default]`.
+
+A worker-backed Hosted Computer shows `awake 14m`, `asleep`, or `starting` and a `draining` mark, with the rate when it is above zero. A process-local Hosted Computer shows `online` and carries no `[default]` mark.
 
 `neha computer reset <computer>` clears a Hosted Computer's Workspace: every Bot's directory and every file inside it are deleted, and the Workspace root stays.
 
@@ -761,17 +763,17 @@ Expand MUST preserve every global and per-Space minimum reader version. The [Spa
 
 Expand MUST create the owner-owned `SECURITY DEFINER` guard that deletes an expired Space's events and grant its EXECUTE to the configured runtime role. It MUST NOT revoke that role's direct `UPDATE` or `DELETE` on `events`: the N-1 binary still purges an expired Space with a direct `DELETE` during the expanded window, and a rolled-back binary MUST keep serving.
 
-For Space schema 39, expand MUST accept Space versions 37 through 39 and Host versions 10 through 12. It MUST install any missing schema 37, schema 38, and Host schema 11 and 12 objects. It MUST preserve existing Spaces, rows, and any pre-contract retired Space tables (`space_snapshots` and the 7 retired Space-local identity tables) until contract.
+For Space schema 40, expand MUST accept Space versions 38 through 40 and Host versions 10 through 12. It MUST install any missing schema 37, schema 38, schema 40, and Host schema 11 and 12 objects. It MUST preserve existing Spaces, rows, and any pre-contract retired Space tables (`space_snapshots` and the 7 retired Space-local identity tables) until contract.
 
-| Space state before expand | `--expand` result | Schema 39 startup | Schema 38 rollback |
+| Space state before expand | `--expand` result | Schema 40 startup | Schema 39 rollback |
 | --- | --- | --- | --- |
-| 37/37, with or without schema 37/38 objects | Install missing objects; keep 37/37 | Accept only with schema 37 and schema 38 objects | Accept after expand |
-| 38/38 | Install missing objects; keep 38/38 | Accept only with schema 37 and schema 38 objects | Accept |
-| 39/39 | Install missing objects; keep 39/39 | Accept only with schema 37 and schema 38 objects | Refuse as too new |
+| 38/38, with or without schema 40 objects | Install missing objects; keep 38/38 | Accept only with schema 37, 38, and 40 objects | Accept after expand |
+| 39/39, with or without schema 40 objects | Install missing objects; keep 39/39 | Accept only with schema 37, 38, and 40 objects | Accept |
+| 40/40 | Install missing objects; keep 40/40 | Accept only with schema 37, 38, and 40 objects | Refuse as too new |
 
-A fresh PostgreSQL baseline MUST use Space version 39 and minimum reader version 39. A schema 39 Pod MUST refuse missing schema 37 or schema 38 objects and name `migrate-schema --expand`. It MUST refuse a Space baseline older than 37 or a Host baseline older than 10 without rebasing it.
+A fresh PostgreSQL baseline MUST use Space version 40 and minimum reader version 40. A schema 40 Pod MUST refuse missing schema 37, schema 38, or schema 40 objects and name `migrate-schema --expand`. It MUST refuse a Space baseline older than 38 or a Host baseline older than 10 without rebasing it.
 
-`--contract` MUST accept each dimension only in a supported expanded or contracted state with all schema 37, schema 38, and Host schema 11 and 12 objects present. It MUST refuse an older physical version, missing expanded objects, or any other minimum reader version.
+`--contract` MUST accept each dimension only in a supported expanded or contracted state with all schema 37, schema 38, schema 40, and Host schema 11 and 12 objects present. It MUST refuse an older physical version, missing expanded objects, or any other minimum reader version.
 
 For a gate refusal, the error MUST name the found Space and Host versions when either physical version is too old. For any other gate refusal, it MUST name `migrate-schema --expand` as the required phase.
 
@@ -781,7 +783,7 @@ Once its N-1 Pod gate passes, contract MUST revoke the runtime role's direct `UP
 
 Contract MUST refuse when `NEHA_PG_RUNTIME_ROLE` is missing: it cannot revoke that role's direct event privileges and MUST NOT report a finalized rollout.
 
-Because an N-1 binary shares schema 39, expand, startup, and a repeated expand MUST NOT infer finalization from the physical version or the guard alone. Finalization MUST be recorded durably and set only by a fresh baseline or contract.
+Because an N-1 binary shares the expanded physical version, expand, startup, and a repeated expand MUST NOT infer finalization from the physical version or the guard alone. Finalization MUST be recorded durably and set only by a fresh baseline or contract.
 
 After the checks pass, contract MUST drop the 7 retired Space-local identity tables (`tokens`, `sessions`, `device_logins`, `invitations`, `invitation_notices`, `authenticators`, `passkeys`) and any lingering transitional `space_snapshots` table, then advance each expanded dimension and minimum reader version to its target. It MUST align each Space's `meta.min_reader_version`. When already at target versions, contract MUST drop any remaining retired tables and succeed idempotently.
 
@@ -797,7 +799,7 @@ For a single Space, the command MUST write the source identity to `state/postgre
 
 After replay, the command MUST rebuild `space_next_wakeups` from the projected Automations, queued Automation Runs, and pending expiries. A Space with no due work MUST have no row.
 
-The target MUST be Space 39/min39 or expanded Space 38/min38 with the schema 37 and schema 38 objects. The Host dimension MUST be fresh Host 12/min12, expanded Host 11/min11 with the Host schema 12 objects, or expanded Host 10/min10 with both the Host schema 11 and 12 objects. Any other matrix MUST be refused before row migration.
+The target MUST be Space 40/min40 or expanded Space 39/min39 with the schema 37, schema 38, and schema 40 objects. The Host dimension MUST be fresh Host 12/min12, expanded Host 11/min11 with the Host schema 12 objects, or expanded Host 10/min10 with both the Host schema 11 and 12 objects. Any other matrix MUST be refused before row migration.
 
 If the source Host contains any confirmed Authenticator, the target Host MUST
 be fresh 12/12. Dry-run, migration, and resume MUST refuse an expanded Host
@@ -812,9 +814,9 @@ Migration MUST tighten an existing `secrets/master.key` to owner-only permission
 
 The command MUST skip transitional `space_snapshots`, ephemeral `space_leases`, and the 7 retired Space-local identity tables (`tokens`, `sessions`, `device_logins`, `invitations`, `invitation_notices`, `authenticators`, `passkeys`); replay rebuilds projections, runtime startup creates ownership state, and retired Space identity tables are not copied. Except for the FTS names below, it MUST reject an unknown source table instead of skipping it.
 
-The command MUST accept a Space source at schema 38, 39, or 40. A schema 37 or older source MUST be refused.
+The command MUST accept a Space source at schema 39 or 40. A schema 38 or older source MUST be refused.
 
-A schema 38, 39, or 40 source MUST copy `space_entities`, the 13 core projection tables, `proj_file_scopes`, `proj_message_cursors`, and the schema 38 and schema 40 auxiliary/billing tables when present and certified. An early schema 38 source that predates either additive projection MAY omit it; the target MUST rebuild every projection table from the copied events.
+A schema 39 or 40 source MUST copy `space_entities`, the 13 core projection tables, `proj_file_scopes`, `proj_message_cursors`, the schema 38 auxiliary/billing tables, and the schema 40 Hosted Compute ledger. A schema 39 source without the Hosted Compute ledger is accepted, and the target starts that ledger empty.
 
 The command MUST verify sorted SHA-256 checksums for `space_entities` and every projection table before commit, including `proj_file_scopes` and `proj_message_cursors`. A rebuilt projection MUST be checked against the source's replayed projection.
 
@@ -830,7 +832,9 @@ The command MUST report source and target row counts for every migrated table, e
 
 `neha usage me [--period today|7d|month|30d|all] [--kind all|model|compute] [--json]` prints the signed-in User's total cost, cache savings, tokens, Run count, and Hosted Compute runtime and sessions. The status line gives the merged monthly limit, the total splits Models and Computers, and the breakdowns cover Model, Bot, call kind, and Computer.
 
-`neha usage space [--period today|7d|month|30d|all] [--kind all|model|compute] [--json]` prints Space spend split into Deployment Models, Space Models, and Hosted Computers. It also gives the Deployment credit status, unpriced Space Model warnings, and Member and Computer breakdowns, and only an Admin MAY run it.
+`neha usage space [--period today|7d|month|30d|all] [--kind all|model|compute] [--json]` prints Space spend split into Deployment Models, Space Models, and Hosted Computers, and only an Admin MAY run it.
+
+It also gives the Deployment credit status split by Models and Computers, unpriced Space Model warnings, and Member, Model, Bot, call-kind, and Computer breakdowns; each Computer row names its owner.
 
 `--kind compute` reports Hosted Compute alone, `--kind model` reports Model usage alone, and the default `all` reports both.
 
@@ -859,6 +863,8 @@ On a multi-Space Deployment, `neha operator invite [--quota N]` makes an Account
 `neha operator credit list|show|grant|revoke|suspend|resume|default-initial|pause|unpause` manages per-Space dollar credit balances, audit notes, one-time Account initial credit, and the global hosted-Model pause switch.
 
 `neha operator compute show` prints the hourly rate, the pause state, and the Deployment's Hosted Compute spend and runtime. `neha operator compute price --per-hour <usd>` sets the rate, where `0` is Free; `neha operator compute pause|unpause` toggles the deployment-wide switch.
+
+A single-Space Hosted Deployment sets the same rate and pause with `neha operator compute`. The `NEHA_HOSTED_COMPUTE_RATE_USD_PER_HOUR` environment setting supplies the rate when the Control Plane names none.
 
 `neha operator usage [--space <space>] [--period today|7d|month|30d|all] [--kind all|model|compute] [--json]` prints Deployment hosted spend split into Models and Computers. It also reports total committed remaining exposure, and only an Operator MAY run these commands.
 

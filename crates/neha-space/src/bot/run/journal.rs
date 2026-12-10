@@ -117,6 +117,27 @@ pub(crate) trait PromptPartsSystem {
     fn system(&self, state: crate::state::StateRef<'_>) -> String;
 }
 
+/// Why the Computer a Run works on stopped admitting new work.
+///
+/// Hosted Compute can revoke a Computer's eligibility while a Run is in
+/// flight: the Deployment was paused, the credit ran out, or the owner reached
+/// their monthly limit. The Worker behind that Computer is going away, so the
+/// Run must stop at its next safe point instead of spending the drain grace on
+/// a Model step or an Action its Computer can no longer finish.
+pub(crate) fn draining_refusal(
+    worker: Option<&crate::workers::WorkerRuntime>,
+    state: crate::state::StateRef<'_>,
+    run: Id,
+) -> Option<String> {
+    let computer = {
+        let state = state.read().ok()?;
+        let run = state.runs.get(&run)?;
+        run.computer
+            .or_else(|| state.bots.get(&run.bot).map(|bot| bot.computer))?
+    };
+    worker?.draining_reason(computer)
+}
+
 /// Where one run records what it does.
 ///
 /// The log borrows the same command authority the server and the Run's pump
@@ -246,6 +267,11 @@ impl<'a> RunLog<'a> {
             self.standing().limits,
             self.expiry().clock().now(),
         )
+    }
+
+    /// Why this Run's Computer stopped admitting a new step or Action.
+    pub(crate) fn draining_refusal(&self) -> Option<String> {
+        draining_refusal(self.plane.worker_runtime.as_deref(), self.state(), self.run)
     }
 
     /// Whether the run still holds its Bot: `false` once its end is recorded.
@@ -1587,6 +1613,13 @@ impl Recorder for RunRecorder<'_> {
         dispatched: &neha_loop::Dispatched,
         skipped: &[neha::record::SkippedCall],
     ) -> Result<(), LoopError> {
+        // Hosted Compute may have drained this Run's Computer since its last
+        // step. The Worker behind it is going away, so nothing more of the Run
+        // may start: the refusal ends the Run instead of failing one Action
+        // that the next step would only retry.
+        if let Some(reason) = self.log.draining_refusal() {
+            return Err(LoopError::Refused(reason));
+        }
         if !self
             .log
             .plane
@@ -4112,6 +4145,42 @@ mod tests {
 
     use super::{BudgetExceeded, exceeded_budget};
     use crate::config::LimitsConfig;
+
+    #[test]
+    fn a_draining_computer_names_the_reason_its_run_must_stop() {
+        use crate::state::{HotControlState, RunStatus, SharedState};
+
+        let worker = crate::workers::WorkerRuntime::new(crate::workers::WorkerConfig::for_test(
+            "http://127.0.0.1:1",
+            "secret",
+            false,
+            Duration::from_secs(60),
+        ))
+        .unwrap();
+        let computer = neha::id::Id::new();
+        let mut run = crate::commands::fixtures::run_view(None);
+        run.computer = Some(computer);
+        run.status = RunStatus::Running;
+        let state = SharedState::from_state(HotControlState::default());
+        state.write().unwrap().runs.insert(run.id, run.clone());
+
+        assert_eq!(
+            super::draining_refusal(Some(worker.as_ref()), &state, run.id),
+            None,
+            "a Computer that is not draining admits its Run"
+        );
+        worker.mark_draining(computer, "Hosted Computers are paused");
+        assert_eq!(
+            super::draining_refusal(Some(worker.as_ref()), &state, run.id).as_deref(),
+            Some("Hosted Computers are paused"),
+            "the refusal the Computer entered drains every Run bound to it"
+        );
+        worker.clear_draining(computer);
+        assert_eq!(
+            super::draining_refusal(Some(worker.as_ref()), &state, run.id),
+            None
+        );
+    }
 
     #[test]
     fn an_ordinary_run_stops_at_its_action_limit_not_one_action_earlier() {

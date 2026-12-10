@@ -11,7 +11,7 @@ Owned by computer. A Computer depends on [Space](../space/product.md) to be reac
 3. A Bot does what its Computer can do.
 4. Where Neha cannot set up an isolated environment, a Space has no Hosted Computer.
 5. A worker-backed Hosted Computer MAY be asleep, and work or its User wakes it.
-6. A worker-backed Hosted Computer runs only while [Billing](../billing/product.md#admission) admits its Hosted Compute, and a refused Computer stops within 60 seconds while its Workspace stays.
+6. A worker-backed Hosted Computer runs only while [Billing](../billing/product.md#admission) admits its Hosted Compute.
 
 ## Kinds
 
@@ -103,7 +103,7 @@ A Local Space with a local Supervisor is worker-backed in every respect: its Hos
 
 The Space Owner or an Admin MAY read every Hosted Computer, including each User's Default Computer. The list shows the owner, the name, the Default Computer mark, the Worker's state, and its Bots. It is read-only: no Local Computer, Chat content, file content, delete, rename, or open.
 
-The Space Owner or an Admin MAY stop any Hosted Computer's Worker, even one with work or a Watcher. That stop is live-only and records nothing; a Space that keeps worker-backed Hosted Computers awake refuses it.
+The Space Owner or an Admin MAY stop any Hosted Computer's Worker, even one with work or a watched Screen. That stop is live-only and records nothing; a Space that keeps worker-backed Hosted Computers awake refuses it.
 
 A Run in flight then fails or becomes unknown, as a lost channel does. Queued or waiting work wakes the Hosted Computer again on the Supervisor's next tick.
 
@@ -113,7 +113,7 @@ A worker-backed Hosted Computer with a Run or a watched Screen cannot sleep, and
 
 A Wake, a Watch that opens a Screen, and a Run pass [Billing admission](../billing/product.md#admission) before the Worker starts. A refusal states why and starts no Worker.
 
-An `always_on` Hosted Computer yields to Billing: a pause, a spent balance, or a reached Member limit stops it like any other Computer. A draining Computer refuses new Runs and Steps, and it stops at once with no Action in flight and otherwise within 60 seconds.
+An `always_on` Hosted Computer yields to Billing like any other: a pause, a spent credit, or a reached Member limit drains it. [Billing](../billing/product.md#draining) owns what a drain refuses and when the Computer stops.
 
 A Computer view states when its Worker woke and, while draining, why it stops.
 

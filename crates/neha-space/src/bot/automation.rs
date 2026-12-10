@@ -768,6 +768,12 @@ impl<'a> StandingOps<'a> {
         excluded: Option<Id>,
         check_quota: bool,
     ) -> Result<Admission, ApiError> {
+        // A Group records its firings for every member to read: an owner's
+        // exact monthly amounts must not reach one through them.
+        let in_group = self
+            .state
+            .read()
+            .is_ok_and(|state| state.groups.contains_key(&work.conversation));
         let active_all = self.active_runs_for(None).await?;
         let work_has_active = active_all
             .iter()
@@ -941,7 +947,7 @@ impl<'a> StandingOps<'a> {
             {
                 return Ok(Admission::Skip(
                     StandingSkipReason::QuotaExceeded,
-                    Some(refusal.message()),
+                    Some(crate::bot::run::compute_refusal_text(refusal, in_group)),
                 ));
             }
         }

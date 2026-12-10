@@ -59,6 +59,11 @@ export type OpenRegisterResult = HostAccount & { url?: string };
 /** Deployment capabilities read from the Control Plane, never guessed by the client. */
 export interface DeploymentConfig {
   initialized: boolean;
+  /**
+   * How this Deployment runs: a Local Space on this machine, or a hosted one.
+   * Absent while an older Space does not report it.
+   */
+  mode?: "local" | "hosted" | null;
   ux_mode: "single" | "multi";
   address_mode: "single_origin" | "subdomain";
   require_email: boolean;

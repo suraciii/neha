@@ -390,6 +390,9 @@ pub(crate) struct DelegatedSpaceOptions {
     pub shared: Option<Arc<crate::hosting::SharedTransport>>,
     /// The Deployment Models seam, when the Control Plane serves Models.
     pub models: Option<Arc<dyn super::DelegatedModels>>,
+    /// The Control Plane Hosted Compute pricing seam, when this deployment
+    /// bills worker run time. Absent for a Local deployment, which is free.
+    pub hosted_compute: Option<Arc<dyn super::HostedComputePricing>>,
 }
 
 impl SpaceServer {
@@ -446,6 +449,7 @@ impl SpaceServer {
             storage_override,
             shared,
             models,
+            hosted_compute,
         ) = match delegated {
             Some(delegated) => (
                 delegated.authority,
@@ -458,6 +462,7 @@ impl SpaceServer {
                 delegated.storage,
                 delegated.shared,
                 delegated.models,
+                delegated.hosted_compute,
             ),
             None => {
                 let policy = DeploymentPolicy::resolve(
@@ -481,7 +486,7 @@ impl SpaceServer {
                 let directory: Arc<dyn super::SpaceDirectory> =
                     Arc::new(super::directory::UnavailableSpaceDirectory);
                 (
-                    authority, directory, None, policy, None, None, None, None, None, None,
+                    authority, directory, None, policy, None, None, None, None, None, None, None,
                 )
             }
         };
@@ -742,11 +747,23 @@ impl SpaceServer {
                 state.clone(),
                 space_id.parse::<Id>().ok(),
                 models.clone(),
+                hosted_compute.clone(),
                 fixed_policy,
                 compute_settle,
             )
         });
         crate::commands::migrate_installed_packages(&home, &state, &blobs).await;
+        // The Worker manager and the meter observe each other through the
+        // channel table: a drain change and a pending wake must reach clients
+        // and viewers without the manager owning the server.
+        let links = Arc::new(if worker_runtime.is_some() {
+            ComputerLinks::with_hosted_workers()
+        } else {
+            ComputerLinks::new()
+        });
+        if let Some(runtime) = &worker_runtime {
+            runtime.set_link_table(Arc::downgrade(&links));
+        }
         let server = Self {
             _home_lock: home_lock,
             ownership,
@@ -765,16 +782,13 @@ impl SpaceServer {
                 events,
                 fanout: Arc::clone(&fanout),
                 revocations,
-                links: Arc::new(if worker_runtime.is_some() {
-                    ComputerLinks::with_hosted_workers()
-                } else {
-                    ComputerLinks::new()
-                }),
+                links,
                 screens: Arc::new(crate::screens::Screens::with_state(state)),
                 presence: crate::presence::Presence::with_clock(presence_clock),
                 pairings: tokio::sync::Mutex::new(PairingAttempts::default()),
                 locks: Arc::new(crate::commands::Locks::default()),
                 worker_runtime,
+                hosted_compute,
                 compute_meter: compute_meter.clone(),
                 mcp_tools: crate::commands::McpToolsCache::default(),
                 runs,
@@ -1010,6 +1024,7 @@ impl SpaceServer {
                 storage: None,
                 shared: None,
                 models: None,
+                hosted_compute: None,
             }),
         })
         .await

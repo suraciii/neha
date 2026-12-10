@@ -660,6 +660,9 @@ impl Hosting {
                 })
                 .await
         {
+            if let Some(meter) = runtime.server.compute_meter() {
+                meter.flush_all().await;
+            }
             runtime.server.close();
             runtime.server.runs.shutdown().await;
             runtime.tasks.shutdown().await;
@@ -668,6 +671,11 @@ impl Hosting {
         }
         let runtime = self.spaces.lock().await.remove(&id);
         if let Some(runtime) = runtime {
+            // Same graceful settlement as the opening path: a stop or delete
+            // must not drop the final slices of its live Worker sessions.
+            if let Some(meter) = runtime.server.compute_meter() {
+                meter.flush_all().await;
+            }
             runtime.server.close();
             runtime.server.runs.shutdown().await;
             runtime.tasks.shutdown().await;
@@ -931,6 +939,11 @@ impl Hosting {
             .config
             .multi_space
             .then(|| Arc::clone(self) as Arc<dyn crate::server::DelegatedModels>);
+        // One Hosted Compute price for every Hosted deployment: the Control
+        // Plane's configuration row, read through this seam. A Local
+        // deployment is free and has no Control Plane row to read.
+        let hosted_compute = (self.proxy.deployment() != crate::config::DeploymentMode::Local)
+            .then(|| Arc::clone(self) as Arc<dyn crate::server::HostedComputePricing>);
         let mut options = crate::server::SpaceOptions {
             home,
             ui: self.config.ui.clone(),
@@ -952,6 +965,7 @@ impl Hosting {
                 storage: Some(storage),
                 shared: Some(Arc::clone(&self.shared_transport)),
                 models: delegated_models.clone(),
+                hosted_compute,
             }),
         };
         #[cfg(feature = "test-support")]
@@ -1376,6 +1390,11 @@ impl Hosting {
         let Some(runtime) = runtime else {
             return Ok(());
         };
+        // Sessions are process-local: settle every open slice while the store
+        // is still open, or a rolling upgrade loses up to one slice per Worker.
+        if let Some(meter) = runtime.server.compute_meter() {
+            meter.flush_all().await;
+        }
         runtime.server.close();
         runtime.server.runs.shutdown().await;
         runtime.tasks.shutdown().await;

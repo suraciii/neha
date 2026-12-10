@@ -155,7 +155,7 @@ At either per-Run limit, the Run stops before its next Action. The source Conver
 
 The Operator sets the Thread Handoff budget through `[limits].max_thread_handoffs`. [Group](../messaging/group/product.md#who-answers) owns its reset and refusal rules.
 
-A quiet Watcher check stays silent: it records the same explanation on the Run and writes no Message. It makes no Model call and meets no Model limit, and on a hosted Computer it passes [Hosted Compute admission](../billing/product.md#admission) before its command runs.
+A quiet Watcher check stays silent: it records the same explanation on the Run and writes no Message. It makes no Model call and meets no Model limit, and on a worker-backed Hosted Computer it passes [Hosted Compute admission](../billing/product.md#admission) before its command runs.
 
 At the Automation concurrency or hourly limit, the Firing is `skipped` with the reason, starts no Run, and leaves the next run time unchanged.
 
@@ -169,7 +169,7 @@ A Subagent Run uses the stricter of the global Run limit and its own. The Operat
 
 [Billing](../billing/product.md) owns the immutable usage ledgers, the Space Member monthly limit, and the Deployment credit balance. Every Model call and every Compute slice is recorded there, attributed to a User, and a historical row stays intact when a Bot, Provider, or Member is removed.
 
-[Model](../model/product.md#pricing) owns when a Model has no price and which calls it refuses. [Billing](../billing/product.md#one-wallet) states how the limit and the credit settle Model and Hosted Compute usage.
+[Model](../model/product.md#pricing) owns when a Model has no price and which calls it refuses. [Billing](../billing/product.md#credits-and-quotas) states how the limit and the credit settle Model and Hosted Compute usage.
 
 When a Space enforces Member quotas while runnable unpriced Space Models exist, Space Settings MUST warn Admins that those Models are blocked for Members with a monthly limit and link to price configuration.
 

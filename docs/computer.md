@@ -121,14 +121,14 @@ List the Computers you own:
 target/debug/neha computer list
 ```
 
-Each line gives one Computer's id, name, kind, sharing, online state, and workspace. The kind is `local` for a paired machine and `hosted` for one the Space runs; the sharing is `shared` when any of the owner's Bots may use the Computer and `exclusive` when it is limited to one Bot:
+Each line gives one Computer's id, name, kind, sharing, state, and workspace. The kind is `local` for a paired machine and `hosted` for one the Space runs; the sharing is `shared` when any of the owner's Bots may use the Computer and `exclusive` when it is limited to one Bot:
 
 ```text
 <computer-id>  Space Computer    hosted  shared  online  $NEHA_HOME/spaces/<space_id>/workspaces/<computer-id>
 <computer-id>  Computer          local   shared  offline
 ```
 
-Every User owns a Default Computer (the CLI prints its default name as `Space Computer`). It appears in this list once the Space has created it, which happens the first time a Bot needs one. The browser client's Settings → Personal → Personal Computers does not list it; Settings → Space → Space Computers shows it in the Admin's Hosted Computers list.
+Every User owns a Default Computer (the CLI prints its default name as `Space Computer`). It appears in the list once the Space has created it, which happens the first time a Bot needs one. On a worker-backed Space, the browser client's Settings → Personal → Personal Computers lists it under a Default mark and offers Wake and Stop alone; every other Space shows no such row. Settings → Space → Space Computers shows it in the Admin's Hosted Computers list.
 
 Put your Local Computer's id from the list above in `COMPUTER_ID`, and create a Bot on it:
 

@@ -1,7 +1,9 @@
 //! Operator Deployment hosted Models and Space Credits state & HTTP actions.
 
 import { createSignal } from "solid-js";
+import type { UsagePeriod } from "@/shared/api";
 import { t } from "@/shared/i18n";
+import type { UsageKind } from "@/shared/lib/usage";
 import { call } from "./hostApi";
 import type {
   AdminAddProviderInput,
@@ -14,6 +16,7 @@ import type {
   AdminSpaceCreditDetail,
   AdminSpaceCreditRow,
   AdminUpdateModelInput,
+  AdminUsageSummary,
   HostDeploymentConfig,
 } from "./hostTypes";
 
@@ -23,6 +26,15 @@ export interface AdminBillingDeps {
   setNotice: (message: string | null) => void;
   setError: (message: string | null) => void;
 }
+
+// The Host route names its periods in the wire's short form.
+const USAGE_PERIOD_QUERY: Record<UsagePeriod, string> = {
+  today: "today",
+  days7: "7d",
+  month: "month",
+  days30: "30d",
+  all: "all",
+};
 
 export function createAdminBillingActions(deps: AdminBillingDeps) {
   const [deploymentConfig, setDeploymentConfig] = createSignal<HostDeploymentConfig | null>(null);
@@ -37,6 +49,10 @@ export function createAdminBillingActions(deps: AdminBillingDeps) {
   const [loadingModels, setLoadingModels] = createSignal(false);
   const [previewingProvider, setPreviewingProvider] = createSignal(false);
   const [loadingCredits, setLoadingCredits] = createSignal(false);
+  const [adminUsage, setAdminUsage] = createSignal<AdminUsageSummary | null>(null);
+  const [loadingUsage, setLoadingUsage] = createSignal(false);
+  const [usagePeriod, setUsagePeriod] = createSignal<UsagePeriod>("month");
+  const [usageKind, setUsageKind] = createSignal<UsageKind>("all");
   const [armedGlobalPause, setArmedGlobalPause] = createSignal(false);
   const [armedComputePause, setArmedComputePause] = createSignal(false);
   const [armedRemoveProvider, setArmedRemoveProvider] = createSignal<string | null>(null);
@@ -91,6 +107,32 @@ export function createAdminBillingActions(deps: AdminBillingDeps) {
       setCreditDetails((current) => ({ ...current, [spaceId]: detail }));
     } catch (reason) {
       deps.setError(reason instanceof Error ? reason.message : t("host.error.generic"));
+    }
+  }
+
+  // Reads the Deployment's hosted usage. The selected period and family stay in
+  // the controller so the tab reopens on the Operator's last view.
+  async function loadAdminUsage(
+    period: UsagePeriod = usagePeriod(),
+    kind: UsageKind = usageKind(),
+  ): Promise<void> {
+    setUsagePeriod(period);
+    setUsageKind(kind);
+    setLoadingUsage(true);
+    try {
+      const query = new URLSearchParams({ period: USAGE_PERIOD_QUERY[period] });
+      // An `all` read leaves the family off the request, so a Host that does not
+      // know `kind` still answers.
+      if (kind !== "all") query.set("kind", kind);
+      const usage = await call<AdminUsageSummary>(
+        "GET",
+        `/api/host/admin/usage?${query.toString()}`,
+      );
+      setAdminUsage(usage);
+    } catch (reason) {
+      deps.setError(reason instanceof Error ? reason.message : t("host.error.generic"));
+    } finally {
+      setLoadingUsage(false);
     }
   }
 
@@ -297,6 +339,10 @@ export function createAdminBillingActions(deps: AdminBillingDeps) {
     setAdminProviders([]);
     setAdminModels([]);
     setCreditsOverview(null);
+    setAdminUsage(null);
+    setLoadingUsage(false);
+    setUsagePeriod("month");
+    setUsageKind("all");
     setCreditDetails({});
     setExpandedCreditSpace(null);
     disarmBilling();
@@ -308,6 +354,10 @@ export function createAdminBillingActions(deps: AdminBillingDeps) {
     adminProviders,
     adminModels,
     creditsOverview,
+    adminUsage,
+    loadingUsage,
+    usagePeriod,
+    usageKind,
     creditDetails,
     expandedCreditSpace,
     loadingModels,
@@ -323,6 +373,7 @@ export function createAdminBillingActions(deps: AdminBillingDeps) {
     setArmedSuspendCredit,
     loadAdminModels,
     loadAdminCredits,
+    loadAdminUsage,
     toggleLedger,
     toggleGlobalPause,
     saveInitialCredit,

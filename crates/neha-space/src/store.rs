@@ -890,6 +890,7 @@ pub(crate) trait RecordBackend: ReadBackend + Send + Sync {
         result: serde_json::Value,
     ) -> BoxFuture<'_, Result<Option<CommandRecord>, StoreError>>;
     fn unsynced_deployment_usage(&self) -> BoxFuture<'_, Result<Vec<UsageRecordRow>, StoreError>>;
+    fn unsynced_deployment_pending(&self) -> BoxFuture<'_, Result<bool, StoreError>>;
     fn unsynced_deployment_spend_micro_usd(&self) -> BoxFuture<'_, Result<u64, StoreError>>;
     fn mark_deployment_usage_synced(&self, id: Id) -> BoxFuture<'_, Result<(), StoreError>>;
     fn record_compute_usage(
@@ -1953,6 +1954,12 @@ impl Store {
     /// Lists Deployment ledger rows whose Control Plane debit has not yet confirmed.
     pub async fn unsynced_deployment_usage(&self) -> Result<Vec<UsageRecordRow>, StoreError> {
         self.backend.unsynced_deployment_usage().await
+    }
+
+    /// Returns whether any Model or Hosted Compute ledger row still awaits its
+    /// Control Plane debit.
+    pub async fn unsynced_deployment_pending(&self) -> Result<bool, StoreError> {
+        self.backend.unsynced_deployment_pending().await
     }
 
     /// Sums local Deployment ledger costs whose Control Plane debit has not yet confirmed.

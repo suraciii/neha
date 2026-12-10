@@ -4,7 +4,7 @@
 
 ## Authority
 
-Owned by billing. It depends on [Space](../space/design.md#storage) for the database each Space writes and on [Model](../model/design.md#pricing-and-cost-calculation) for the cost a Model call records. [Computer](../computer/design.md#lifecycle) supplies the session a Compute charge belongs to.
+Owned by billing. It depends on [Space](../space/design.md#storage) for the database each Space writes and on the Control Plane for the balance it debits. [Computer](../computer/design.md#lifecycle) supplies the session a Compute charge belongs to.
 
 ## Laws
 
@@ -45,7 +45,7 @@ A final slice whose rate cannot be read defers instead of recording a guessed on
 | `computer_id`, `computer_name`, `is_default` | The Computer, with the name snapshot a deletion keeps |
 | `duration_seconds` | Whole seconds since the previous settlement |
 | `rate_micro_usd_per_hour`, `cost_micro_usd` | The rate in effect and the slice charge |
-| `billing_scope` | `deployment` with a Control Plane seam, otherwise `space` |
+| `billing_scope` | `deployment` with a Control Plane credit seam, otherwise `space` |
 | `deployment_synced` | False until the Control Plane confirms a deployment debit |
 | `month_key`, `day_key` | UTC month and day |
 
@@ -76,19 +76,22 @@ Admission counts the unsynced deployment rows, so a Space never spends a balance
 One function decides every entrance. It reads the policy, the owner's monthly spend, and, on a multi-Space Deployment, the Space's balance through the Control Plane seam.
 
 ```text
-admit(policy, owner_spend, owner_limit, balance):
+admit(policy, owner_spend, owner_limit, credit_ledger, balance, unsynced_spend):
   if policy.paused: refuse Paused
   if balance is present and balance.suspended: refuse Suspended
   if policy.rate == 0: allow
   if owner_limit is finite and owner_spend >= owner_limit: refuse OwnerLimitExceeded
+  if not credit_ledger: allow
   if balance is absent: refuse SpaceCreditExhausted
-  if balance.remaining == 0: refuse SpaceCreditExhausted
+  if balance.remaining <= unsynced_spend: refuse SpaceCreditExhausted
   allow
 ```
 
 A failed read of the store or the seam refuses, and no entrance retries it on its own. A refusal carries the spent amount and the reset date only when the Acting User owns the Computer.
 
-The Control Plane exposes two operations on the Model delegation seam: `compute_policy(space_id)` returns the live rate and pause, and `record_compute_debit(debit)` returns the balance after the debit. A single-Space Deployment has no seam and reads one fixed rate at start; a Local Deployment's rate is zero.
+A Deployment with a credit ledger is multi-Space; a single-Space Deployment keeps no balance and admits a nonzero rate on the Member limit alone. The effective balance is the reported remaining credit minus the Deployment spend the Space has recorded but not yet synced.
+
+The Control Plane holds the live rate and pause. A Space reads them through `compute_policy(space_id)`; on a multi-Space Deployment the credit seam also exposes `record_compute_debit(debit)`, which returns the balance after the debit. A single-Space Deployment reads the same deployment configuration in-process, and a Local Deployment's rate is zero.
 
 ## Worker draining
 

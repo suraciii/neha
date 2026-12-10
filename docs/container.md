@@ -111,7 +111,7 @@ Edit `.env`:
 | `NEHA_WORKER_SHM_SIZE` | `/dev/shm` per worker; `256m` by default |
 | `NEHA_WORKER_ALWAYS_ON` | `0` to wake a worker when it has work; `1` to keep every worker running |
 | `NEHA_WORKER_IDLE_SECONDS` | How long a worker with no work stays running; the default is 600 seconds |
-| `NEHA_HOSTED_COMPUTE_RATE_USD_PER_HOUR` | The hourly rate a single-Space Hosted deployment bills for worker runtime; `0` is Free. A multi-Space deployment sets its rate on the Control Plane instead |
+| `NEHA_HOSTED_COMPUTE_RATE_USD_PER_HOUR` | The default hourly rate for worker runtime when the Control Plane names no rate; `0` is Free. `neha operator compute price` sets the rate on the Control Plane |
 | `NEHA_WORKER_EGRESS` | `auto`, `restricted`, or `open`; [Worker egress](#worker-egress) explains the tradeoff |
 | `NEHA_LOG` | The JSON diagnostics level; `info` by default, `debug` for more detail |
 | `NEHA_LOG_FORMAT` | `json` by default; `text` for a person reading the container output |

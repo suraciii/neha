@@ -718,6 +718,42 @@ async fn next_device_frame(socket: &mut Socket) -> neha_computer::channel::HostF
     serde_json::from_slice(&bytes).unwrap()
 }
 
+/// Returns the next startup phase a worker-backed watch is told.
+async fn next_viewer_phase(viewer: &mut Socket) -> String {
+    loop {
+        match viewer.next().await.unwrap().unwrap() {
+            Message::Text(text) => {
+                let value: Value = serde_json::from_str(text.as_str()).unwrap();
+                if value.get("type") == Some(&json!("phase")) {
+                    return value["phase"]
+                        .as_str()
+                        .expect("a phase frame names its phase")
+                        .to_owned();
+                }
+            }
+            Message::Binary(bytes) => panic!("a watch received a picture, not a phase: {bytes:?}"),
+            _ => continue,
+        }
+    }
+}
+
+/// Returns the next non-phase text frame a watch is sent.
+async fn next_viewer_text(viewer: &mut Socket) -> Value {
+    loop {
+        match viewer.next().await.unwrap().unwrap() {
+            Message::Text(text) => {
+                let value: Value = serde_json::from_str(text.as_str()).unwrap();
+                if value.get("type") == Some(&json!("phase")) {
+                    continue;
+                }
+                return value;
+            }
+            Message::Binary(bytes) => panic!("a watch received a picture, not words: {bytes:?}"),
+            _ => continue,
+        }
+    }
+}
+
 async fn wait_worker_online(socket: &mut Socket, computer: Id) {
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
@@ -3883,6 +3919,77 @@ async fn wait_for_drain_end(worker: &neha_space::workers::WorkerRuntime, compute
     }
 }
 
+/// A watch waiting for a drained Computer is refused at once with the reason,
+/// instead of waiting out the attach limit and reporting it offline.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_watch_waiting_for_a_draining_computer_is_refused_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let (supervisor, calls, _supervisor_task, gates) = fake_supervisor_with(false).await;
+    // The first start stays in flight, so the channel cannot come up between
+    // the watch's first frame and the drain; the wait stays in its waiting
+    // state where the drain notification can reach it.
+    gates
+        .start_blocks
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let running = start_with_worker_config(
+        worker_home(&dir),
+        0,
+        Some(WorkerConfig::for_test(
+            supervisor,
+            "supervisor-secret",
+            false,
+            Duration::from_secs(3600),
+        )),
+    )
+    .await
+    .unwrap();
+    let session = neha_space::test_support::server::sign_in(&running, "Ada").await;
+    let token = session["token"].as_str().unwrap().to_owned();
+    let mut socket = open_socket(&running.url(), &token).await;
+    let bot = command(
+        &mut socket,
+        CommandCall::BotCreate(BotCreate {
+            name: "Watcher".to_owned(),
+            computer: None,
+            thinking: None,
+            model: None,
+            picture: None,
+
+            instructions: None,
+        }),
+    )
+    .await;
+    let computer: Id = serde_json::from_value(bot["computer"]["id"].clone()).unwrap();
+    let bot: Id = serde_json::from_value(bot["bot"]["id"].clone()).unwrap();
+    wait_for_create(&calls, computer).await;
+
+    let mut request = format!("ws://{}/api/screens/{bot}", running.addr)
+        .into_client_request()
+        .unwrap();
+    request
+        .headers_mut()
+        .insert("authorization", format!("Bearer {token}").parse().unwrap());
+    let (mut viewer, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+    // The watch is accepted while the Worker is asleep; the wait is where a
+    // later drain must interrupt it.
+    assert_eq!(next_viewer_phase(&mut viewer).await, "waking");
+
+    let reason = "the Deployment Hosted Compute credit is exhausted";
+    let worker = worker_manager(&running);
+    worker.mark_draining(computer, reason);
+    worker.notify_demand();
+
+    let told = tokio::time::timeout(Duration::from_secs(5), next_viewer_text(&mut viewer))
+        .await
+        .expect("a draining watch must not wait out the attach limit");
+    assert_eq!(told["code"], json!("quota_exceeded"));
+    assert_eq!(told["error"], json!(reason));
+
+    gates.release_start.notify_one();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    running.shutdown().await;
+}
+
 /// A stale hold must not restart a Worker that Hosted Compute just stopped.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_draining_computer_stops_its_idle_worker() {
@@ -3930,6 +4037,9 @@ async fn a_draining_computer_stops_its_idle_worker() {
 
 /// A Worker that reconnects while its Computer is draining is stopped, not
 /// billed as a new session.
+///
+/// `always_on` keeps the drain after the Manager's stop, so the reconnect is
+/// refused by the drain itself rather than by a fresh admission check.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_draining_computer_stops_a_reconnecting_worker() {
     let dir = tempfile::tempdir().unwrap();
@@ -3937,7 +4047,7 @@ async fn a_draining_computer_stops_a_reconnecting_worker() {
     let config = WorkerConfig::for_test(
         supervisor,
         "supervisor-secret",
-        false,
+        true,
         Duration::from_secs(3600),
     );
     let running = start_with_worker_config(worker_home(&dir), 0, Some(config))
@@ -3962,9 +4072,27 @@ async fn a_draining_computer_stops_a_reconnecting_worker() {
         computer,
         "Hosted Computers are paused by the Deployment Operator",
     );
-    let device = connect_worker_channel(&running, &token, computer).await;
-    wait_for_actions(&calls, computer, "stop", 1).await;
+    let mut device = connect_worker_channel(&running, &token, computer).await;
+    // The refusal belongs after the manager's operation: the channel waits for
+    // the Computer's lifecycle lock before it stops the Worker.
     drop(lifecycle);
+    wait_for_actions(&calls, computer, "stop", 1).await;
+    // The refused channel is closed now instead of being left for the Worker
+    // to discover on its next frame. The greeting was queued before the link
+    // published, so drain it first.
+    let closed = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match device.next().await {
+                None | Some(Err(_)) | Some(Ok(Message::Close(_))) => break,
+                Some(Ok(_)) => continue,
+            }
+        }
+    })
+    .await;
+    assert!(
+        closed.is_ok(),
+        "a refused reconnecting channel was not closed"
+    );
     drop(device);
 
     // The refused channel opened no billing session, so nothing was billed.
@@ -4007,8 +4135,134 @@ async fn an_always_on_computer_still_drains() {
     worker.notify_demand();
 
     wait_for_actions(&calls, computer, "stop", 1).await;
-    wait_for_drain_end(&worker, computer).await;
+    // `always_on` demand never goes away, so the drain stays: clearing it here
+    // would retry admission on every manager pass.
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert!(
+        worker.is_draining(computer),
+        "an always_on Computer cleared its drain without a policy recovery"
+    );
+    assert_eq!(
+        actions_for(&calls, computer, "start"),
+        1,
+        "an always_on drained Computer retried its start"
+    );
 
+    running.shutdown().await;
+}
+
+/// A Run queued on a drained, asleep `always_on` Computer ends now instead of
+/// waiting forever behind a Worker the policy refuses.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_drained_always_on_computer_fails_new_queued_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    let (supervisor, calls, _supervisor_task, _gates) = fake_supervisor_with(false).await;
+    let (provider, provider_task) = fake_tool_provider().await;
+    let config = WorkerConfig::for_test(
+        supervisor,
+        "supervisor-secret",
+        true,
+        Duration::from_secs(3600),
+    );
+    let (running, mut socket) = worker_owner_with_config(&dir, config).await;
+    command(
+        &mut socket,
+        CommandCall::ProviderAdd(neha::surface::ProviderAdd {
+            name: None,
+            selected_models: Vec::new(),
+            declarations: Vec::new(),
+            metadata_vendor: None,
+            protocol: neha::surface::ProviderProtocol::ChatCompletions,
+            base_url: provider,
+            api_key: "sk-test".to_owned(),
+            models: vec![neha::surface::ModelSpec {
+                name: "test-model".to_owned(),
+                context_limit: 128_000,
+                max_output: 8_192,
+                reads_images: false,
+                thinks: false,
+                tools: true,
+                thinking: None,
+                thinking_levels: Vec::new(),
+            }],
+            default_model: Some("test-model".to_owned()),
+            thinking: None,
+            vendor: None,
+            discover: false,
+            personal: false,
+        }),
+    )
+    .await;
+    let bot = command(
+        &mut socket,
+        CommandCall::BotCreate(BotCreate {
+            name: "Scout".to_owned(),
+            computer: None,
+            thinking: None,
+            model: None,
+            picture: None,
+
+            instructions: None,
+        }),
+    )
+    .await;
+    let computer: Id = serde_json::from_value(bot["computer"]["id"].clone()).unwrap();
+    let chat: Id = serde_json::from_value(bot["chat"]["id"].clone()).unwrap();
+    // `always_on` starts the Worker with no demand and no channel.
+    wait_for_actions(&calls, computer, "start", 1).await;
+
+    let worker = worker_manager(&running);
+    let reason = "the Deployment Hosted Compute credit is exhausted";
+    worker.mark_draining(computer, reason);
+    worker.notify_demand();
+    wait_for_actions(&calls, computer, "stop", 1).await;
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert!(
+        worker.is_draining(computer),
+        "the drained always_on Computer lost its drain after the stop"
+    );
+
+    let sent = command(
+        &mut socket,
+        CommandCall::MessageSend(MessageSend {
+            chat,
+            text: "work".to_owned(),
+            file: None,
+            cwd: None,
+            cwd_writable: None,
+            mentions: Vec::new(),
+            all_bots: false,
+            reply_to: None,
+            in_flight_mode: None,
+            app_context: Vec::new(),
+        }),
+    )
+    .await;
+    let run: Id = serde_json::from_value(sent["targets"][0]["run"].clone()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let shown = loop {
+        let shown = command(&mut socket, CommandCall::RunShow { run }).await;
+        if shown["status"] == json!("failed") {
+            break shown;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the queued Run stayed {:?} on a drained Computer",
+            shown["status"]
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    };
+    assert!(
+        shown["error"]
+            .as_str()
+            .is_some_and(|error| error.contains(reason) || error.contains("credit")),
+        "the failed Run did not name the drain: {shown:?}"
+    );
+    // The Computer must not have started a Worker to pick the Run up.
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert_eq!(actions_for(&calls, computer, "start"), 1);
+
+    provider_task.abort();
     running.shutdown().await;
 }
 
@@ -4069,6 +4323,7 @@ async fn a_draining_computer_waits_for_its_pending_action() {
     )
     .await;
     let computer: Id = serde_json::from_value(bot["computer"]["id"].clone()).unwrap();
+    let bot_id: Id = serde_json::from_value(bot["bot"]["id"].clone()).unwrap();
     let chat: Id = serde_json::from_value(bot["chat"]["id"].clone()).unwrap();
     let created = wait_for_create(&calls, computer).await;
     let token = created.body.as_ref().unwrap()["token"]
@@ -4077,7 +4332,7 @@ async fn a_draining_computer_waits_for_its_pending_action() {
         .to_owned();
     let mut device = connect_worker_channel(&running, &token, computer).await;
     wait_worker_online(&mut socket, computer).await;
-    command(
+    let sent = command(
         &mut socket,
         CommandCall::MessageSend(MessageSend {
             chat,
@@ -4093,6 +4348,7 @@ async fn a_draining_computer_waits_for_its_pending_action() {
         }),
     )
     .await;
+    let run: Id = serde_json::from_value(sent["targets"][0]["run"].clone()).unwrap();
     // The Action reaches the channel and stays unanswered: the Space owes the
     // Worker one result while the test decides what happens next.
     let action = loop {
@@ -4126,13 +4382,65 @@ async fn a_draining_computer_waits_for_its_pending_action() {
         listed[0]["awake_since"].is_string(),
         "an awake billed Computer reports when its session opened"
     );
+    // The Chat view reads the same facts through `bot_show`; a missing meter
+    // there hides the awake banner and the drain reason from the main flow.
+    let shown_bot = command(&mut socket, CommandCall::BotShow { bot: bot_id }).await;
+    assert_eq!(shown_bot["computer"]["draining_reason"], json!(reason));
+    assert!(
+        shown_bot["computer"]["awake_since"].is_string(),
+        "`bot_show` lost the meter's awake session: {shown_bot:?}"
+    );
 
-    // The channel going away answers the request; the next pass stops the
-    // Worker and clears the drain.
-    device.close(None).await.ok();
+    // The Action's result reaches the Space through the channel. The draining
+    // Run must not start another Step or Action: replying is not a licence to
+    // keep burning model and compute time during the grace window.
+    let reply = neha_computer::channel::DeviceFrame::Result {
+        id: action,
+        status: neha_computer::ActionStatus::Succeeded,
+        output: neha_computer::ToolOutput::full("dispatched"),
+        picture: None,
+    };
+    device
+        .send(Message::Text(serde_json::to_string(&reply).unwrap().into()))
+        .await
+        .unwrap();
+    let until = Instant::now() + Duration::from_secs(1);
+    while Instant::now() < until {
+        let left = until.saturating_duration_since(Instant::now());
+        match tokio::time::timeout(left, next_device_frame(&mut device)).await {
+            Ok(neha_computer::channel::HostFrame::Action { .. }) => {
+                panic!("a draining Computer dispatched a second Action")
+            }
+            // Notices and heartbeats are not work; keep looking for an Action
+            // until the observation window closes.
+            Ok(_) => {}
+            Err(_) => break,
+        }
+    }
+    // The downstream Run ends with the drain instead of waiting out the grace,
+    // so the Worker stops as soon as its last Action is answered.
     wait_for_actions(&calls, computer, "stop", 1).await;
+    let shown = command(&mut socket, CommandCall::RunShow { run }).await;
+    assert_eq!(
+        shown["status"], "failed",
+        "the drained Run did not fail: {shown:?}"
+    );
     wait_for_drain_end(&worker, computer).await;
-    let listed = command(&mut socket, CommandCall::ComputerList).await;
+    device.close(None).await.ok();
+    // The close reaches the socket handler asynchronously: poll until the
+    // final slice settled and `awake_since` cleared.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let listed = loop {
+        let listed = command(&mut socket, CommandCall::ComputerList).await;
+        if listed[0].get("awake_since").is_none() && listed[0].get("draining_reason").is_none() {
+            break listed;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the closed session never settled: {listed:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    };
     assert!(listed[0].get("draining_reason").is_none());
     assert!(listed[0].get("awake_since").is_none());
 

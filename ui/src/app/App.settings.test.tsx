@@ -290,6 +290,41 @@ describe("the Settings dialog", () => {
     expect(element(view, ".settings__item").textContent?.trim()).toBe("Preferences");
   });
 
+  it("keeps the Personal Usage family filter after choosing Models or Computers", async () => {
+    // The read state owns `myUsageKind`; the dialog must receive it, or every
+    // press falls back to `all` and the chosen chip never activates.
+    space.computersCapability.compute_supported = true;
+    space.computersCapability.compute_rate_micro_usd_per_hour = 60_000;
+    const view = renderApp();
+    await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
+    await openSettingsSurface(view);
+    flush(() => fireEvent.click(settingsSection(view, "Usage", "usage")));
+    const chip = (label: string) => {
+      const group = view.container.querySelector<HTMLElement>('[aria-label="Usage family"]');
+      const found = [...(group?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find(
+        (button) => button.textContent?.trim() === label,
+      );
+      if (!found) throw new Error(`no ${label} usage chip`);
+      return found;
+    };
+    // The first Usage read may still hold the chips disabled; press once it
+    // accepts the choice, and let the retry cover a read that lands first.
+    await waitFor(() => {
+      const computers = chip("Computers");
+      expect(computers.disabled).toBe(false);
+      flush(() => fireEvent.click(computers));
+      expect(chip("Computers").getAttribute("aria-pressed")).toBe("true");
+    });
+    expect(chip("All").getAttribute("aria-pressed")).toBe("false");
+    await waitFor(() => {
+      const models = chip("Models");
+      expect(models.disabled).toBe(false);
+      flush(() => fireEvent.click(models));
+      expect(chip("Models").getAttribute("aria-pressed")).toBe("true");
+    });
+    expect(chip("Computers").getAttribute("aria-pressed")).toBe("false");
+  });
+
   it("leaves Space Computers and Invitations out of a Member's list", async () => {
     space.account.is_admin = false;
     space.account.role = "member";
