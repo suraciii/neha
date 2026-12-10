@@ -315,9 +315,11 @@ class ReleaseWorkflowTests(unittest.TestCase):
     def test_one_tag_drives_stable_and_beta_releases(self) -> None:
         self.assertIn("'v[0-9]+.[0-9]+.[0-9]+'", self.workflow)
         self.assertIn("'v[0-9]+.[0-9]+.[0-9]+-beta.[0-9]+'", self.workflow)
-        self.assertIn("Existing Stable or Beta tag to rebuild", self.workflow)
+        self.assertIn("whose draft release to rebuild", self.workflow)
         self.assertIn('--prerelease="$PRERELEASE"', self.workflow)
         self.assertIn("isPrerelease", self.workflow)
+        # A rebuilt old Beta must not move :beta backwards.
+        self.assertIn("--include-prerelease", self.workflow)
 
     def test_linux_and_container_assets_are_built_before_publish(self) -> None:
         for job in ("  linux:\n", "  containers:\n", "  android:\n", "  windows:\n"):
@@ -335,6 +337,14 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertIn('ghcr.io/suraciii/${image}:${VERSION}', self.workflow)
         self.assertIn("docker/bake-action@", self.workflow)
         self.assertIn("deploy/docker-bake.hcl", self.workflow)
+        self.assertIn("targets: release", self.workflow)
+        bake = (ROOT / "docker-bake.hcl").read_text(encoding="utf-8")
+        release_group = re.search(
+            r'group "release"\s*\{\s*targets = \[(.*?)\]\s*\}', bake, re.DOTALL
+        )
+        self.assertIsNotNone(release_group, "the release group must exist")
+        for target in ("space", "supervisor", "worker", "supervisor-k8s"):
+            self.assertIn(f'"{target}"', release_group.group(1))
 
     def test_an_attested_job_never_adds_a_mutable_rust_cache(self) -> None:
         # zizmor runs in CI; a cache action in an attestation job is the exact

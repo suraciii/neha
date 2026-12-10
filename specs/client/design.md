@@ -100,7 +100,7 @@ Android MUST receive the same workspace version as `versionName`. Its `versionCo
 
 The formula stays strictly increasing through `N = 999` and `K = 98`, and every Beta code stays below its Stable code.
 
-The release workflow MUST validate the tag and workspace version before it creates a draft. It MUST keep the release draft until both platform jobs succeed and every required asset is present.
+The release workflow MUST validate the tag and workspace version before it creates a draft. It MUST keep the release draft until every platform job succeeds and every required asset is present.
 
 | Platform | Required release assets |
 | --- | --- |

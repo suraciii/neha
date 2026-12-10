@@ -357,8 +357,14 @@ async function withBrowser(options, mock, home, username, password) {
   const page = await context.newPage();
   const consoleErrors = [];
   page.on("pageerror", (error) => consoleErrors.push(String(error)));
-  try {
+  const serves = [];
+  const startServe = async () => {
     const serve = await new Serve(options.binary, home, options.ui).start();
+    serves.push(serve);
+    return serve;
+  };
+  try {
+    const serve = await startServe();
     if (!serve.setupUrl) fail("the first serve did not print a Setup URL");
     log(`owner registration at ${serve.origin}`);
     await page.goto(serve.setupUrl, { waitUntil: "networkidle" });
@@ -383,7 +389,11 @@ async function withBrowser(options, mock, home, username, password) {
     await page.locator('input[name="api_key"]').fill("smoke-key");
     await page.getByRole("button", { name: /enter model ids manually/i }).click();
     await page.locator('[name="model"]').fill("smoke-model");
-    await page.getByRole("button", { name: /connect provider/i }).click();
+    // The submit label changes with the selection count ("Connect the 1
+    // selected Models"), so the form's submit button is the stable selector.
+    const submitProvider = () =>
+      page.locator('form.provider-connect button[type="submit"]').first().click();
+    await submitProvider();
     const alert = page.locator('[role="alert"], .field__error, .form__error').first();
     await alert.waitFor({ timeout: 20_000 });
     const message = (await alert.textContent())?.trim() ?? "";
@@ -396,7 +406,7 @@ async function withBrowser(options, mock, home, username, password) {
     await page.getByRole("button", { name: /fetch available models/i }).click();
     await page.locator('input[name="discover_smoke-model"]').waitFor({ timeout: 20_000 });
     await page.locator('input[name="discover_smoke-model"]').check();
-    await page.getByRole("button", { name: /connect provider/i }).click();
+    await submitProvider();
     // The first Bot is the User's own work; the release smoke creates it and
     // lands in its Chat, the same path a first-run User takes.
     await page.getByRole("button", { name: /^new$/i }).click();
@@ -425,8 +435,19 @@ async function withBrowser(options, mock, home, username, password) {
 
     log("restarting neha serve; the Chat must survive");
     await serve.stop();
-    const restarted = await new Serve(options.binary, home, options.ui).start();
-    await page.goto(chatUrl, { waitUntil: "networkidle" });
+    const restarted = await startServe();
+    // The restart binds a new loopback port, so keep the Chat's own path on
+    // the restarted origin instead of the old origin captured before.
+    const chat = new URL(chatUrl);
+    await page.goto(`${restarted.origin}${chat.pathname}${chat.search}${chat.hash}`, {
+      waitUntil: "networkidle",
+    });
+    if (new URL(page.url()).origin !== restarted.origin) {
+      fail(`the restarted Chat left its origin: ${page.url()}`);
+    }
+    if (new URL(page.url()).pathname !== chat.pathname) {
+      fail(`the restarted Chat changed its path: ${page.url()}`);
+    }
     await page.getByText(/I wrote smoke\.txt in the workspace/i).first().waitFor({ timeout: 30_000 });
     log("the Chat survived the restart");
 
@@ -434,7 +455,7 @@ async function withBrowser(options, mock, home, username, password) {
     const backup = `${home}-snapshot`;
     rmSync(backup, { recursive: true, force: true });
     await backupVerifyRestore(options.binary, home, backup);
-    const restored = await new Serve(options.binary, home, options.ui).start();
+    const restored = await startServe();
     if (!restored.origin) fail("the restored deployment did not start");
     await page.goto(restored.origin, { waitUntil: "networkidle" });
     await page.locator('input[name="identifier"]').fill(username);
@@ -445,12 +466,29 @@ async function withBrowser(options, mock, home, username, password) {
     await restored.stop();
     if (consoleErrors.length > 0) fail(`the page reported errors: ${consoleErrors.join("; ")}`);
   } finally {
+    // A failed step must not leave a serve process behind for the next gate.
+    for (const serve of serves) {
+      try {
+        await serve.stop();
+      } catch {
+        // The process may already be gone.
+      }
+    }
     await browser.close();
   }
 }
 
 async function serverOnly(options, home, username, password) {
   let serve = await new Serve(options.binary, home, options.ui).start();
+  try {
+    return await serverOnlyRun(options, serve, home, username, password);
+  } finally {
+    await serve.stop();
+  }
+}
+
+async function serverOnlyRun(options, firstServe, home, username, password) {
+  let serve = firstServe;
   if (!serve.setupUrl) fail("the first serve did not print a Setup URL");
   const { account } = await ownerSetup(serve.origin, serve.setupUrl, username, password);
   log(`owner registered through the real HTTP API (${account.id})`);
@@ -466,10 +504,13 @@ async function serverOnly(options, home, username, password) {
   await backupVerifyRestore(options.binary, home, backup);
   log("deployment backup, verify, and restore completed");
 
-  serve = await new Serve(options.binary, home, options.ui).start();
-  await accountSurvives(serve, username, password, account.id);
-  log("the restored deployment signs in with the same account");
-  await serve.stop();
+  const restarted = await new Serve(options.binary, home, options.ui).start();
+  try {
+    await accountSurvives(restarted, username, password, account.id);
+    log("the restored deployment signs in with the same account");
+  } finally {
+    await restarted.stop();
+  }
 }
 
 async function main() {

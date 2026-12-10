@@ -40,6 +40,10 @@ group "k8s" {
   targets = ["space", "worker", "supervisor-k8s"]
 }
 
+group "release" {
+  targets = ["space", "supervisor", "worker", "supervisor-k8s"]
+}
+
 target "space" {
   context    = "."
   dockerfile = "deploy/space.Dockerfile"

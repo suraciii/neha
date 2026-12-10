@@ -50,7 +50,7 @@ The `supervisor` target skips the browser client build and runs `neha supervisor
 
 Every target builds for `linux/amd64` and `linux/arm64`; the bake file requests both by default and the release workflow pushes them under one manifest. `docker build` on an Apple Silicon Mac produces an arm64 image. The worker's `uv` download selects its architecture from BuildKit's `TARGETARCH`, falling back to `dpkg --print-architecture` when BuildKit does not set it, and refuses any architecture other than `amd64` or `arm64`.
 
-The tags are local names. A release can publish the same images under registry names and change `NEHA_WORKER_IMAGE` and the `build:` entries in `deploy/compose.yml`; this guide uses local images.
+The default `REGISTRY` is the release registry, so a plain bake tags `ghcr.io/suraciii/neha-*`; set `REGISTRY=` to use the local `neha-space:dev` names in this guide. A release publishes the same images under the registry names and changes `NEHA_WORKER_IMAGE` and the `build:` entries in `deploy/compose.yml`; this guide uses local images.
 
 ## Configure the deployment
 

@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing Stable or Beta tag to rebuild
+        description: Existing Stable or Beta tag whose draft release to rebuild
         required: true
         type: string
 
@@ -465,6 +465,8 @@ jobs:
           test -s "dist/${artifact}"
           test -s "dist/${artifact}.sha256"
 
+      # Pull-request CI skips Playwright and the release build; this job is
+      # where the real-entry browser path runs. See scripts/e2e/README.md.
       - name: Smoke the real neha serve entry point
         env:
           NEHA_SMOKE_BINARY: target/release/neha
@@ -521,9 +523,12 @@ jobs:
             --jq '.[] | select(.draft == false) | .tag_name')"
           extras=""
           if [ "$PRERELEASE" = "true" ]; then
-            extras="beta"
+            # A rebuilt old Beta must not move :beta back below a newer
+            # published Beta or Stable release.
+            overall="$(printf '%s\n' "$released" | python3 scripts/android_release.py latest --version "$VERSION" --include-prerelease)"
+            if [ "$overall" = "true" ]; then extras="beta"; fi
             echo "latest=false" >> "$GITHUB_OUTPUT"
-            echo "beta=true" >> "$GITHUB_OUTPUT"
+            echo "beta=$overall" >> "$GITHUB_OUTPUT"
           else
             latest="$(printf '%s\n' "$released" | python3 scripts/android_release.py latest --version "$VERSION")"
             beta="$(printf '%s\n' "$released" | python3 scripts/android_release.py latest --version "$VERSION" --include-prerelease)"
@@ -557,6 +562,7 @@ jobs:
           PLATFORMS: linux/amd64,linux/arm64
         with:
           files: deploy/docker-bake.hcl
+          targets: release
           push: true
           provenance: true
 
