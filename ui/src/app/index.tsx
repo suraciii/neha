@@ -2,6 +2,7 @@
 import "@/shared/styles/base.css";
 import "./styles.css";
 import { render } from "@solidjs/web";
+import { useCatalogs } from "@/shared/i18n";
 import { registerServiceWorker, restoreShellRoute } from "@/shared/lib/pwa";
 import App from "./App";
 
@@ -51,8 +52,12 @@ function start(): void {
   (window as Window & { __nehaBootDone?: () => void }).__nehaBootDone?.();
 }
 
-if (document.querySelector('link[data-neha-style][href^="/assets/"]')) {
-  void activateStyles().then(start, start);
-} else {
-  start();
-}
+// The main client renders the Chat, Settings, and Host surfaces, so it reads
+// those catalogs in the reader's language before the first paint.
+void useCatalogs("core", "app", "host").then(() => {
+  if (document.querySelector('link[data-neha-style][href^="/assets/"]')) {
+    void activateStyles().then(start, start);
+  } else {
+    start();
+  }
+}, start);
