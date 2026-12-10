@@ -2262,7 +2262,7 @@ async fn read_standing_prompt_source(
         space_id,
         "SELECT data, acting FROM events WHERE space_id = $1 AND kind IN ($2, $3) \
          AND (data::jsonb ->> 'work') = $4 \
-         AND (kind = $3 OR (data::jsonb ->> 'prompt') IS NOT NULL) \
+         AND (data::jsonb ->> 'prompt') IS NOT NULL \
          ORDER BY seq DESC LIMIT 1",
     )
     .bind(*space_id.as_uuid())

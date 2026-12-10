@@ -403,14 +403,12 @@ async fn review_context(log: &RunLog<'_>) -> Option<(String, String, String)> {
         let state = log.state.read().ok()?;
         let run = state.runs.get(&log.run)?;
         let bot = state.bots.get(&run.bot)?;
-        let automation = (run.origin == neha::record::RunOrigin::StandingWork)
-            .then(|| {
-                run.standing_work
-                    .and_then(|work| state.standing_work.get(&work))
-                    .filter(|work| work.creator == run.acting)
-                    .map(|work| (work.work, work.creator))
-            })
-            .flatten();
+        let automation = (run.origin == neha::record::RunOrigin::StandingWork).then(|| {
+            run.standing_work
+                .and_then(|work| state.standing_work.get(&work))
+                .filter(|work| work.creator == run.acting)
+                .map(|work| (work.work, work.creator))
+        });
         (
             run.chat,
             run.message,
@@ -423,7 +421,8 @@ async fn review_context(log: &RunLog<'_>) -> Option<(String, String, String)> {
     // An Automation Run has a synthetic Message id; its User-authored prompt
     // lives on the Standing Work. A deleted work has no verifiable creator, so
     // it fails closed rather than trusting a replay-only instruction.
-    if let Some((work, creator)) = automation {
+    if let Some(work_creator) = automation {
+        let (work, creator) = work_creator?;
         let (prompt, author) = log
             .store
             .reader()

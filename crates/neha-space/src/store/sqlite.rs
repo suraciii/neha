@@ -2541,13 +2541,12 @@ async fn read_standing_prompt_source(
     let row: Option<(String, Option<String>)> = sqlx::query_as(
         "SELECT data, acting FROM events WHERE kind IN (?, ?) \
          AND json_extract(data, '$.work') = ? \
-         AND (kind = ? OR json_extract(data, '$.prompt') IS NOT NULL) \
+         AND json_extract(data, '$.prompt') IS NOT NULL \
          ORDER BY seq DESC LIMIT 1",
     )
     .bind(neha::record::EventKind::StandingWorkAdded.as_str())
     .bind(neha::record::EventKind::StandingWorkUpdated.as_str())
     .bind(work.to_string())
-    .bind(neha::record::EventKind::StandingWorkUpdated.as_str())
     .fetch_optional(&mut *connection)
     .await?;
     let Some((data, acting)) = row else {

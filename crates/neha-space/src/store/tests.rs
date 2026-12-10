@@ -1958,6 +1958,43 @@ async fn a_standing_prompt_author_is_found_beyond_the_first_event_page() {
         )
         .acting(owner),
     );
+    // A rename after the prompt edit names no prompt; it must not hide the
+    // prompt event or become the prompt author.
+    drafts.push(
+        EventDraft::new(
+            EventKind::StandingWorkUpdated,
+            Author::Bot(Id::new()),
+            serde_json::json!({"work": second, "name": "renamed"}),
+        )
+        .acting(owner),
+    );
+    let third = Id::new();
+    let bot = Id::new();
+    drafts.push(
+        EventDraft::new(
+            EventKind::StandingWorkAdded,
+            Author::Bot(bot),
+            serde_json::json!({
+                "work": third,
+                "bot": bot,
+                "conversation": Id::new(),
+                "creator": creator,
+                "name": "created",
+                "trigger": {"kind": "schedule", "every_seconds": 300},
+                "prompt": "creation prompt",
+                "time_zone": "UTC",
+            }),
+        )
+        .acting(creator),
+    );
+    drafts.push(
+        EventDraft::new(
+            EventKind::StandingWorkUpdated,
+            Author::Bot(bot),
+            serde_json::json!({"work": third, "name": "renamed again"}),
+        )
+        .acting(owner),
+    );
     store.append(request(drafts)).await.unwrap();
 
     assert_eq!(
@@ -1968,5 +2005,10 @@ async fn a_standing_prompt_author_is_found_beyond_the_first_event_page() {
     assert_eq!(
         store.reader().standing_prompt_source(second).await.unwrap(),
         Some(("owner edit".to_owned(), owner))
+    );
+    assert_eq!(
+        store.reader().standing_prompt_source(third).await.unwrap(),
+        Some(("creation prompt".to_owned(), creator)),
+        "a later rename does not replace the creation prompt"
     );
 }
