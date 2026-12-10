@@ -399,6 +399,7 @@ async fn a_screen_act_batch_runs_in_order_and_returns_a_trailing_picture() {
                 {"kind": "left_click", "x": 10, "y": 20},
                 {"kind": "type", "text": "hello"},
                 {"kind": "key", "keys": "Return"},
+                {"kind": "cursor_position"},
             ]}),
         ),
         text("done"),
@@ -443,6 +444,16 @@ async fn a_screen_act_batch_runs_in_order_and_returns_a_trailing_picture() {
         ),
         "the batch presses the key third: {key:?}"
     );
+    let cursor = answer_screen_text(&mut device, "120, 40").await;
+    assert!(
+        matches!(
+            cursor,
+            WireAction::Screen {
+                command: neha_computer::screen_driver::ScreenCommand::CursorPosition,
+            }
+        ),
+        "the batch reads the pointer last: {cursor:?}"
+    );
     // The trailing look is the batch's own screenshot, after every action.
     let shot = answer_screen_picture(&mut device).await;
     assert!(
@@ -473,6 +484,12 @@ async fn a_screen_act_batch_runs_in_order_and_returns_a_trailing_picture() {
     assert!(
         finished.data["image"].is_string(),
         "the trailing picture is recorded with the batch: {finished:?}"
+    );
+    assert!(
+        finished.data["output"]
+            .as_str()
+            .is_some_and(|text| text.contains("cursor_position: 120, 40")),
+        "a read-only command's answer reaches the Model: {finished:?}"
     );
 
     // The reading Model receives that picture with the batch's result.
@@ -562,16 +579,13 @@ async fn a_failed_screen_act_stops_without_a_trailing_picture() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_screen_act_batch_stops_when_a_user_takes_the_screen_between_commands() {
+async fn a_screen_act_batch_takes_no_trailing_screenshot_after_a_takeover() {
     let (_dir, running, invite, tokens, supervisor_task) = worker_running().await;
     let (mut socket, owner) = admin(&running, &invite).await;
     let (base, provider_task) = scripted_provider(vec![
         tool(
             "screen_act",
-            json!({"actions": [
-                {"kind": "left_click", "x": 10, "y": 20},
-                {"kind": "type", "text": "hi"}
-            ]}),
+            json!({"actions": [{"kind": "left_click", "x": 10, "y": 20}]}),
         ),
         tool("screenshot", json!({})),
         text("done"),
@@ -581,8 +595,8 @@ async fn a_screen_act_batch_stops_when_a_user_takes_the_screen_between_commands(
     let mut viewer = open_viewer(&running, bot, &owner).await;
 
     let run = run_of(&submit(&mut socket, chat, "click and type", None).await);
-    // The batch's first command is in flight when the User claims the screen:
-    // the Space answers that command, then stops before the next one.
+    // The single command is in flight when the User claims the screen: the
+    // Space answers it, then refuses the trailing screenshot.
     let (id, action) = loop {
         match next_host_frame(&mut device).await {
             HostFrame::Action { id, action, .. } => break (id, action),
@@ -607,10 +621,29 @@ async fn a_screen_act_batch_stops_when_a_user_takes_the_screen_between_commands(
     let actions = started_actions(&running, run).await;
     assert_eq!(actions.len(), 1, "the batch is one Action: {actions:?}");
     assert_eq!(actions[0].data["tool"], json!("screen_act"));
+    let finished = run_events(&running, run, EventKind::ActionFinished).await;
+    let finished = finished
+        .iter()
+        .find(|event| event.data["tool"] == json!("screen_act"))
+        .expect("the batch's result is recorded");
+    assert_eq!(
+        finished.data["image"],
+        json!(null),
+        "a stopped batch returns no trailing picture: {finished:?}"
+    );
+    // Nothing reaches the Computer for the trailing capture either: the batch
+    // returns before it asks.
+    let screenshot = tokio::time::timeout(Duration::from_millis(300), async {
+        loop {
+            if let HostFrame::Action { .. } = next_host_frame(&mut device).await {
+                return;
+            }
+        }
+    })
+    .await;
     assert!(
-        actions[0].data.get("image").is_none(),
-        "a stopped batch returns no picture: {:?}",
-        actions[0].data
+        screenshot.is_err(),
+        "a stopped batch asks the Computer for no trailing picture"
     );
 
     // The User releases the screen: the same run resumes, observes afresh,
