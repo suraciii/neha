@@ -1297,7 +1297,10 @@ impl WorkerRuntime {
             saw_running: false,
             foreground: true,
         };
-        if let Ok(mut resets) = self.resets.lock() {
+        {
+            let mut resets = self.resets.lock().map_err(|_| {
+                ResetError::Definitive("the reset registry is unavailable; reset again".to_owned())
+            })?;
             resets.insert(op_id, tracking.clone());
         }
         // From here a cancelled caller owns recovery, not cleanup: the outer
@@ -4224,11 +4227,15 @@ mod tests {
         let computer = Id::new();
         let hold = Arc::new(tokio::sync::Notify::new());
         let held = Arc::clone(&hold);
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let posted = Arc::clone(&entered);
         let app = Router::new().route(
             "/v1/workers/{computer}/reset",
             get(|| async { Json(json!({"state": "none", "generation": 1})) }).post(move || {
                 let held = Arc::clone(&held);
+                let posted = Arc::clone(&posted);
                 async move {
+                    posted.notify_one();
                     held.notified().await;
                     (
                         axum::http::StatusCode::ACCEPTED,
@@ -4253,12 +4260,7 @@ mod tests {
             let registered = Arc::clone(&registered);
             tokio::spawn(async move { runtime.reset(computer, registered).await })
         };
-        for _ in 0..500 {
-            if registered.load(std::sync::atomic::Ordering::SeqCst) {
-                break;
-            }
-            tokio::task::yield_now().await;
-        }
+        entered.notified().await;
         assert!(
             registered.load(std::sync::atomic::Ordering::SeqCst),
             "the Supervisor tracker is registered before the posted request"
@@ -4266,7 +4268,6 @@ mod tests {
 
         task.abort();
         let _ = task.await;
-        tokio::time::sleep(Duration::from_millis(20)).await;
         let resets = runtime.resets.lock().unwrap();
         assert!(
             resets

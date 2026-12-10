@@ -1548,9 +1548,13 @@ impl ResetRun {
         self.owner = ResetOwner::Settled;
     }
 
-    /// Leaves the mark for the worker manager, which clears and wakes it.
+    /// Leaves the mark for the worker manager, and wakes now so a queued run
+    /// can be scheduled again; recovery wakes it once more after the clear.
     fn handoff(&mut self) {
         self.owner = ResetOwner::Handoff;
+        if let Some(deps) = &self.wake {
+            deps.runs.wake_all_deps(deps);
+        }
     }
 
     /// Transfers clear and wake to a non-cancellable blocking task.
