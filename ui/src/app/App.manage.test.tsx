@@ -2546,6 +2546,29 @@ describe("App management", () => {
     expect(field<HTMLInputElement>(view, "api_key").value).toBe("sk-typed");
   });
 
+  it("keeps a retryable Space-side Provider failure", async () => {
+    space.providers = [];
+    space.vendors = [openaiVendor];
+    space.refuse.provider_connect = new ProtocolError(
+      "unavailable",
+      "the Deployment's hosted Models could not be read; try again",
+    );
+    const view = await openSettings();
+    press(view, "Add Provider");
+    await waitFor(() =>
+      expect(view.container.querySelector(".provider-catalog__card")).toBeTruthy(),
+    );
+    flush(() => fireEvent.click(vendorCard(view, "OpenAI")));
+    type(view, "api_key", "sk-keep");
+    press(view, "Connect Provider");
+    await waitFor(() =>
+      expect(element(view, ".dialog__error").textContent).toContain(
+        "the Deployment's hosted Models could not be read; try again",
+      ),
+    );
+    expect(field<HTMLInputElement>(view, "api_key").value).toBe("sk-keep");
+  });
+
   it("names a Provider value the Space refused", async () => {
     space.providers = [];
     space.models = [];
