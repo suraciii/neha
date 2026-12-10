@@ -723,6 +723,9 @@ impl Desktops {
 /// test's stand-in scripts) confirms the browser is still running instead.
 async fn settle_browser(display: &str, browser: &mut Child) -> Result<(), ScreenError> {
     let started = std::time::Instant::now();
+    // One X11 connection answers every look: the wait polls every 20ms, and a
+    // fresh connection per look would open up to thirty of them.
+    let probe = crate::screen_driver::MappedWindowProbe::open(display);
     let mut unreachable_since: Option<std::time::Instant> = None;
     loop {
         match browser.try_wait() {
@@ -738,13 +741,19 @@ async fn settle_browser(display: &str, browser: &mut Child) -> Result<(), Screen
                 )));
             }
         }
-        match crate::screen_driver::has_mapped_window_on(display) {
-            Ok(true) => return Ok(()),
-            Ok(false) => unreachable_since = None,
-            // No X server answers: a unit test's stand-in desktop cannot show a
-            // window. Real X servers answer here within milliseconds, so this
-            // only bounds a machine whose display never became reachable.
-            Err(_) => {
+        // `Some(mapped)` means the display answered; `None` means this Computer
+        // could not reach it (a unit test's stand-in desktop), where a short
+        // confirmation of the browser's liveness replaces the window check.
+        let mapped = match &probe {
+            Ok(probe) => probe.check().ok(),
+            Err(_) => None,
+        };
+        match mapped {
+            Some(true) => return Ok(()),
+            Some(false) => unreachable_since = None,
+            // Real X servers answer here within milliseconds, so this only
+            // bounds a machine whose display never became reachable.
+            None => {
                 let since = *unreachable_since.get_or_insert_with(std::time::Instant::now);
                 if since.elapsed() >= BROWSER_LIVENESS {
                     return Ok(());

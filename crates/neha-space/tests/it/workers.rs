@@ -2950,10 +2950,14 @@ async fn a_demanded_computer_settles_asleep_after_an_image_pull_failure() {
     wait_for_create(&calls, computer).await;
     // Acknowledge the pull wait: the Computer is demand-held and Starting.
     drop(worker.lock_lifecycle_for_test(computer).await);
-    assert_eq!(
-        worker.phase(computer),
-        neha_space::workers::WorkerPhase::Starting
-    );
+    // The pull record leaves the phase to the manager tick, which sets
+    // Starting because the Computer is demand-held.
+    wait_for_phase(
+        &worker,
+        computer,
+        neha_space::workers::WorkerPhase::Starting,
+    )
+    .await;
 
     // Now release the failure; the next create inside the retry window
     // answers the coded 502 and the Computer settles Asleep.

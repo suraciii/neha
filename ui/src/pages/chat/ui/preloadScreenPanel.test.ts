@@ -11,6 +11,11 @@ import {
   screenAvailable,
 } from "./preloadScreenPanel";
 
+// Counts how many times a fresh chunk mock is imported: the warm-up's default
+// loader is not an injected function, so the chunk import is what a test can
+// observe the idle callback causing.
+const screenChunk = vi.hoisted(() => ({ loads: 0 }));
+
 vi.mock("./ScreenPanel", () => ({ default: () => null }));
 
 afterEach(() => {
@@ -45,17 +50,19 @@ describe("the Screen panel's chunk", () => {
     expect(warm).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
     expect(warm).toHaveBeenCalledTimes(1);
+    // A timer calls its task with no argument; the fallback keeps it that way.
+    expect(warm).toHaveBeenCalledWith();
     cancel();
     expect(vi.getTimerCount()).toBe(0);
   });
 
   it("uses the browser's idle callback where it offers one", () => {
     const warm = vi.fn();
-    let scheduled: (() => void) | undefined;
+    let scheduled: ((deadline: IdleDeadline) => void) | undefined;
     const cancelIdle = vi.fn();
     Object.defineProperty(window, "requestIdleCallback", {
       configurable: true,
-      value: (callback: () => void) => {
+      value: (callback: (deadline: IdleDeadline) => void) => {
         scheduled = callback;
         return 9;
       },
@@ -67,13 +74,47 @@ describe("the Screen panel's chunk", () => {
     try {
       const cancel = preloadScreenPanelWhenIdle(warm);
       expect(warm).not.toHaveBeenCalled();
-      scheduled?.();
+      // A browser calls an idle callback with its deadline. The warm-up takes
+      // no argument, so passing the deadline on is the regression under test.
+      scheduled?.({ didTimeout: false, timeRemaining: () => 0 });
       expect(warm).toHaveBeenCalledTimes(1);
+      expect(warm).toHaveBeenCalledWith();
       cancel();
       expect(cancelIdle).toHaveBeenCalledWith(9);
     } finally {
       Reflect.deleteProperty(window, "requestIdleCallback");
       Reflect.deleteProperty(window, "cancelIdleCallback");
+    }
+  });
+
+  it("warms the default loader from an idle deadline without throwing", async () => {
+    // A fresh module gives the default warm-up an unloaded chunk to load. The
+    // file's own mock factory ran on the first import, so this import gets a
+    // fresh one that counts.
+    vi.resetModules();
+    vi.doMock("./ScreenPanel", () => {
+      screenChunk.loads += 1;
+      return { default: () => null };
+    });
+    const fresh = await import("./preloadScreenPanel");
+    const loadsBefore = screenChunk.loads;
+    let scheduled: ((deadline: IdleDeadline) => void) | undefined;
+    Object.defineProperty(window, "requestIdleCallback", {
+      configurable: true,
+      value: (callback: (deadline: IdleDeadline) => void) => {
+        scheduled = callback;
+        return 4;
+      },
+    });
+    try {
+      const cancel = fresh.preloadScreenPanelWhenIdle();
+      // The default warm-up takes a loader with a default, so an IdleDeadline
+      // becoming its first argument used to throw `load is not a function`.
+      expect(() => scheduled?.({ didTimeout: false, timeRemaining: () => 0 })).not.toThrow();
+      await vi.waitFor(() => expect(screenChunk.loads).toBe(loadsBefore + 1));
+      cancel();
+    } finally {
+      Reflect.deleteProperty(window, "requestIdleCallback");
     }
   });
 });

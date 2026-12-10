@@ -1195,30 +1195,57 @@ fn has_mapped_window(
     Ok(false)
 }
 
-/// Whether a display currently shows a viewable client window.
+/// One X11 connection that answers whether a display shows a mapped window.
 ///
-/// The desktop's settle loop reuses this: a browser whose window is already
-/// mapped is served at once instead of after a fixed sleep. A display that
-/// cannot be opened reports an error rather than "no window".
+/// The desktop's settle loop asks repeatedly: a browser whose window is
+/// already mapped is served at once instead of after a fixed sleep. Opening
+/// one connection and reusing it keeps a 600ms wait from opening up to thirty.
 #[cfg(target_os = "linux")]
-pub(crate) fn has_mapped_window_on(display: &str) -> Result<bool, DriverError> {
-    let (connection, screen) = x11rb::connect(Some(display))
-        .map_err(|error| DriverError::Unavailable(format!("{display}: {error}")))?;
-    let root = connection
-        .setup()
-        .roots
-        .get(screen)
-        .map(|root| root.root)
-        .ok_or_else(|| DriverError::Unavailable(format!("{display} has no screen")))?;
-    has_mapped_window(&connection, root)
+pub(crate) struct MappedWindowProbe {
+    connection: x11rb::rust_connection::RustConnection,
+    root: x11rb::protocol::xproto::Window,
+}
+
+#[cfg(target_os = "linux")]
+impl MappedWindowProbe {
+    /// Opens the display once; every [`Self::check`] reuses this connection.
+    pub(crate) fn open(display: &str) -> Result<Self, DriverError> {
+        let (connection, screen) = x11rb::connect(Some(display))
+            .map_err(|error| DriverError::Unavailable(format!("{display}: {error}")))?;
+        let root = connection
+            .setup()
+            .roots
+            .get(screen)
+            .map(|root| root.root)
+            .ok_or_else(|| DriverError::Unavailable(format!("{display} has no screen")))?;
+        Ok(Self { connection, root })
+    }
+
+    /// Whether the display currently shows a viewable client window.
+    pub(crate) fn check(&self) -> Result<bool, DriverError> {
+        has_mapped_window(&self.connection, self.root)
+    }
 }
 
 /// A machine without an X server has no window to find.
 #[cfg(not(target_os = "linux"))]
-pub(crate) fn has_mapped_window_on(_display: &str) -> Result<bool, DriverError> {
-    Err(DriverError::Unavailable(
-        "this platform has no X server".to_owned(),
-    ))
+pub(crate) struct MappedWindowProbe;
+
+#[cfg(not(target_os = "linux"))]
+impl MappedWindowProbe {
+    /// A machine without an X server cannot open a display.
+    pub(crate) fn open(_display: &str) -> Result<Self, DriverError> {
+        Err(DriverError::Unavailable(
+            "this platform has no X server".to_owned(),
+        ))
+    }
+
+    /// A machine without an X server has no window to find.
+    pub(crate) fn check(&self) -> Result<bool, DriverError> {
+        Err(DriverError::Unavailable(
+            "this platform has no X server".to_owned(),
+        ))
+    }
 }
 
 /// Converts one X image to tightly packed RGB.

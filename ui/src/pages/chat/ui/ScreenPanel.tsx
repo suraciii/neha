@@ -49,6 +49,8 @@ function errorText(message: string, code?: string): string {
       return t("screen.error.readOnly");
     case "not_started":
       return t("screen.note.failed");
+    case "image_pull_failed":
+      return t("screen.error.imagePullFailed");
     default:
       return message;
   }

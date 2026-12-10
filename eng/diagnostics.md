@@ -165,11 +165,16 @@ identifiers that connect it to the record, and no content.
 | `computer.unsandboxed` | warn | `platform`, `reason` | a Windows build runs without an OS sandbox |
 | `worker.disabled` | error or warn | `reason`, `error_kind` | the worker Supervisor cannot be built |
 | `worker.fail` | warn | `computer_id`, `operation`, `error_message` | a worker operation fails |
+| `worker.image.pull_failed` | warn | `computer_id`, `error_message` | a waiting viewer ends because the Worker image pull failed (already scrubbed by `scrub_error`) |
 | `supervisor.start` | info | `mode`, `supervisor`, and `bridge` in Local mode | the Docker Supervisor serves |
 | `supervisor.stop` | info | `mode`, `reason` | a stop signal arrives |
 | `supervisor.docker` | info | `mode`, `docker`, `api_version`, `client_api`, `engine_version` | the Docker daemon answered at startup |
 | `supervisor.space.registered` | info | — | a Local Space registers its bridge origin |
 | `supervisor.epoch` | debug | `epoch` | the Space sends a fencing epoch |
+| `supervisor.image.pull` | info | `image` | the Worker image is missing and a pull starts |
+| `supervisor.image.pulled` | info | `image`, `image_id` | the pull made the image available |
+| `supervisor.image.pulling` | debug | `image`, `elapsed_ms` | a pull for the image is already in flight |
+| `supervisor.image.pull_failed` | warn | `image`, `reason` | a background pull failed (bounded classification; never the raw registry message) |
 | `supervisor.worker.reset` | info | `computer_id`, `generation` | a Worker Workspace reset finished |
 | `supervisor.space.workers.deleted` | info | `space_id`, `keep_data` | a Space-wide Worker cleanup finished |
 | `supervisor.network.created` | info | `network`, `gateway` | the Linux Worker bridge network was created |
