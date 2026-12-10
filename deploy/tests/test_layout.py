@@ -99,17 +99,24 @@ class DeploymentLayoutTests(unittest.TestCase):
             self.assertNotIn("supervisor.py", text, path)
             self.assertNotIn("worker.Dockerfile", text, path)
 
-    def test_space_dockerfile_shares_cached_rust_build_across_targets_and_keeps_space_default(self) -> None:
+    def test_space_dockerfile_builds_one_slim_image_per_binary(self) -> None:
         dockerfile = (ROOT / "space.Dockerfile").read_text(encoding="utf-8")
         stages = re.split(r"(?m)^(?=FROM )", dockerfile)
         stage_blocks = [block for block in stages if block.startswith("FROM ")]
         stage_headers = [block.splitlines()[0] for block in stage_blocks]
-        self.assertEqual(len(stage_blocks), 5, stage_headers)
-        self.assertIn(" AS rust-build", stage_headers[0])
-        self.assertEqual(stage_headers[1], "FROM debian:bookworm-slim AS supervisor")
-        self.assertEqual(stage_headers[2], "FROM debian:bookworm-slim AS worker")
-        self.assertIn(" AS ui-build", stage_headers[3])
-        self.assertEqual(stage_headers[4], "FROM debian:bookworm-slim AS space")
+        self.assertEqual(len(stage_blocks), 7, stage_headers)
+        self.assertEqual(
+            stage_headers[:3],
+            [
+                "FROM rust:1.99.0-bookworm AS rust-build-supervisor",
+                "FROM rust:1.99.0-bookworm AS rust-build-worker",
+                "FROM rust:1.99.0-bookworm AS rust-build-space",
+            ],
+        )
+        self.assertEqual(stage_headers[3], "FROM debian:bookworm-slim AS supervisor")
+        self.assertEqual(stage_headers[4], "FROM debian:bookworm-slim AS worker")
+        self.assertIn(" AS ui-build", stage_headers[5])
+        self.assertEqual(stage_headers[6], "FROM debian:bookworm-slim AS space")
 
         cargo = tomllib.loads((REPO_ROOT / "Cargo.toml").read_text(encoding="utf-8"))
         release_fast = cargo.get("profile", {}).get("release-fast")
@@ -117,46 +124,73 @@ class DeploymentLayoutTests(unittest.TestCase):
         self.assertEqual(release_fast.get("inherits"), "release")
         self.assertIs(release_fast.get("lto"), False)
 
-        rust_stage = stage_blocks[0]
-        self.assertIn("ARG TARGETARCH", rust_stage)
-        self.assertIn("ARG CARGO_PROFILE=release", rust_stage)
-        self.assertIn("--features postgres", rust_stage)
-        self.assertNotIn("COPY apps", rust_stage)
         expected_cargo_mounts = {
             "/usr/local/cargo/registry": "neha-cargo-registry-${TARGETARCH}",
             "/usr/local/cargo/git": "neha-cargo-git-${TARGETARCH}",
             "/src/target": "neha-target-${TARGETARCH}",
         }
-        rust_mounts = cache_mounts(rust_stage)
-        for target, mount_id in expected_cargo_mounts.items():
-            self.assertIn(target, rust_mounts)
-            self.assertEqual(rust_mounts[target].get("id"), mount_id)
-            self.assertEqual(rust_mounts[target].get("sharing"), "locked")
+        rust_builds = {
+            "rust-build-supervisor": (
+                "cargo build --locked --profile \"${CARGO_PROFILE}\" "
+                "-p neha-supervisor-docker --bin neha-supervisor-docker --features bin",
+                'cp "/src/target/${profile_dir}/neha-supervisor-docker" /out/neha-supervisor-docker',
+            ),
+            "rust-build-worker": (
+                "cargo build --locked --profile \"${CARGO_PROFILE}\" "
+                "-p neha-computer --bin neha-worker --features daemon",
+                'cp "/src/target/${profile_dir}/neha-worker" /out/neha-worker',
+            ),
+            "rust-build-space": (
+                "cargo build --locked --profile \"${CARGO_PROFILE}\" "
+                "-p neha-app --bin neha --features postgres",
+                'cp "/src/target/${profile_dir}/neha" /out/neha',
+            ),
+        }
+        for stage in stage_blocks[:3]:
+            self.assertIn("ARG TARGETARCH", stage)
+            self.assertIn("ARG CARGO_PROFILE=release", stage)
+            self.assertNotIn("COPY apps", stage)
+            mounts = cache_mounts(stage)
+            for target, mount_id in expected_cargo_mounts.items():
+                self.assertIn(target, mounts)
+                self.assertEqual(mounts[target].get("id"), mount_id)
+                self.assertEqual(mounts[target].get("sharing"), "locked")
+        for index, (name, (cargo_command, copy_command)) in enumerate(rust_builds.items()):
+            self.assertIn(name, stage_headers[index])
+            self.assertIn(cargo_command, stage_blocks[index])
+            self.assertIn(copy_command, stage_blocks[index])
 
-        supervisor_stage = stage_blocks[1]
-        self.assertIn("COPY --from=rust-build /out/neha /usr/local/bin/neha", supervisor_stage)
+        supervisor_stage = stage_blocks[3]
+        self.assertIn(
+            "COPY --from=rust-build-supervisor /out/neha-supervisor-docker /usr/local/bin/neha-supervisor-docker",
+            supervisor_stage,
+        )
         self.assertIn("USER root", supervisor_stage)
-        self.assertIn('ENTRYPOINT ["neha", "supervisor", "--mode", "standalone"]', supervisor_stage)
+        self.assertIn('ENTRYPOINT ["neha-supervisor-docker", "--mode", "standalone"]', supervisor_stage)
         self.assertNotIn("ui-build", supervisor_stage)
         self.assertNotIn("/app/ui", supervisor_stage)
 
-        worker_stage = stage_blocks[2]
-        self.assertIn("COPY --from=rust-build /out/neha /usr/local/bin/neha", worker_stage)
+        worker_stage = stage_blocks[4]
+        self.assertIn(
+            "COPY --from=rust-build-worker /out/neha-worker /usr/local/bin/neha-worker",
+            worker_stage,
+        )
+        self.assertIn("ln -s /usr/local/bin/neha-worker /usr/local/bin/neha", worker_stage)
         self.assertIn("USER 10001:10001", worker_stage)
-        self.assertIn('ENTRYPOINT ["neha", "computer", "worker"]', worker_stage)
+        self.assertIn('ENTRYPOINT ["neha-worker"]', worker_stage)
         self.assertNotIn("ui-build", worker_stage)
         self.assertGreater(
-            worker_stage.index("COPY --from=rust-build /out/neha /usr/local/bin/neha"),
+            worker_stage.index("COPY --from=rust-build-worker"),
             worker_stage.index("UV_VERSION="),
             "copying the Rust binary must stay after worker OS/uv layers",
         )
 
-        ui_mounts = cache_mounts(stage_blocks[3])
+        ui_mounts = cache_mounts(stage_blocks[5])
         self.assertIn("/pnpm/store", ui_mounts)
         self.assertEqual(ui_mounts["/pnpm/store"].get("sharing"), "locked")
 
-        space_stage = stage_blocks[4]
-        self.assertIn("COPY --from=rust-build /out/neha /usr/local/bin/neha", space_stage)
+        space_stage = stage_blocks[6]
+        self.assertIn("COPY --from=rust-build-space /out/neha /usr/local/bin/neha", space_stage)
         self.assertIn("USER 10001:10001", space_stage)
         self.assertIn('ENTRYPOINT ["neha", "serve", "--port", "7337", "--ui", "/app/ui"]', space_stage)
 

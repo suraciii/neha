@@ -17,7 +17,7 @@ Neha is one Rust codebase that runs in several forms. A Deployment has one Contr
 | Worker | One process per Hosted Computer in a Docker container (Local Space with the local Supervisor, or Standalone) or Kubernetes Pod (Cluster) | An outbound Computer channel it initiates |
 | Hosted Deployment | A Control Plane and its Space runtimes on a server (Standalone) or Kubernetes cluster (Cluster) | Direct proxy (Standalone) or Deployment-aware Gateway (Cluster) |
 | Gateway | A stateless HTTP and WebSocket routing proxy in a Cluster deployment (`neha-gateway`) | Routes Control Plane traffic to stateless host handlers and Space traffic to each Space's owner Pod |
-| Supervisor | An internal control process for Docker (`neha-supervisor-docker` via `neha supervisor` for Local and Standalone deployments) or Kubernetes via `kube-rs` (Cluster) | Internal HTTP from a Space; never public |
+| Supervisor | An internal control process for Docker (the `neha-supervisor-docker` binary in the Standalone container; `neha supervisor` in the desktop app) or Kubernetes via `kube-rs` (Cluster) | Internal HTTP from a Space; never public |
 
 A Deployment runs in one of three topologies: **Local** (personal computer), **Standalone** (single host, native or Docker Compose), or **Cluster** (multi-node Kubernetes high availability). Every topology has one Control Plane and one or more Spaces.
 
@@ -138,7 +138,7 @@ crates/
   neha-gateway/   stateless Cluster HTTP and WebSocket router
   neha-supervisor-docker/  Docker Worker lifecycle Supervisor (Local and Standalone)
   neha-supervisor-k8s/     Kubernetes Worker lifecycle Supervisor
-  neha-computer/  the resident Computer
+  neha-computer/  the resident Computer; its `daemon` feature builds the `neha-worker` image binary
   neha-app/       the `neha` binary: serve, computer, supervisor, and the CLI subcommands
   neha-wire/      generates the client's TypeScript wire types
 apps/
@@ -176,7 +176,7 @@ Shared dependency versions are declared once in the root `[workspace.dependencie
 
 ## Container and Cluster deployment
 
-A Standalone Hosted Deployment can run in Docker containers on one host. A Space container keeps no bwrap and no Docker socket; the Rust Docker Supervisor (`neha-supervisor-docker` via `neha supervisor --mode standalone`) creates one Worker per Hosted Computer, and each connects out over the Computer channel. [Container deployment](container-deployment.md) states the Standalone Docker topology, trust boundaries, storage, and lifecycle.
+A Standalone Hosted Deployment can run in Docker containers on one host. A Space container keeps no bwrap and no Docker socket; the Rust Docker Supervisor creates one Worker per Hosted Computer, and each connects out over the Computer channel. Each image carries only its own binary: the Space image runs `neha`, the Supervisor image runs the `neha-supervisor-docker` binary from the `neha-supervisor-docker` crate, and a Worker image runs the `neha-worker` binary from `neha-computer`'s default-off `daemon` feature (linked as `neha` for a Bot's shell commands). The desktop app still runs one `neha` binary and reaches the same Supervisor through `neha supervisor`, which parses the same settings and runs the same stop path as the container binary. [Container deployment](container-deployment.md) states the Standalone Docker topology, trust boundaries, storage, and lifecycle.
 
 A Cluster Hosted Deployment runs its Control Plane and partitioned single-writer Space Virtual Actors behind `neha-gateway`, backed by PostgreSQL, S3, a deployment KEK, and a `kube-rs` Supervisor managing Workers in an isolated namespace. [Space](../specs/space/design.md#cluster-routing) and [Computer](../specs/computer/design.md#lifecycle) state the Cluster contracts. A Local Space may optionally pair with its own local Docker Supervisor (`neha-supervisor-docker`) to run isolated Hosted Computer Workers on the User's machine, while a Local Computer always stays outside containerized shapes.
 

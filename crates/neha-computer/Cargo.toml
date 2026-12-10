@@ -11,8 +11,35 @@ publish.workspace = true
 # turns it on; a production build does not compile it.
 test-support = []
 
+# The channel to a Space, the Worker daemon, and the `neha-worker` multicall
+# binary. It stays off by default so `neha-loop` and `neha-space` never link
+# the WebSocket/TLS client stack a daemon needs.
+daemon = [
+    "dep:anyhow",
+    "dep:futures-util",
+    "dep:json-subscriber",
+    "dep:opentelemetry",
+    "dep:opentelemetry_sdk",
+    "dep:rand",
+    "dep:reqwest",
+    "dep:rustls",
+    "dep:tokio-tungstenite",
+    "dep:tracing-opentelemetry",
+    "dep:tracing-subscriber",
+    "tokio/rt-multi-thread",
+]
+
 [dependencies]
+anyhow = { workspace = true, optional = true }
+base64.workspace = true
+futures-util = { workspace = true, optional = true }
+json-subscriber = { workspace = true, features = ["tracing-opentelemetry-0-34"], optional = true }
 neha = { path = "../neha" }
+opentelemetry = { workspace = true, optional = true }
+opentelemetry_sdk = { workspace = true, optional = true }
+rand = { workspace = true, optional = true }
+reqwest = { workspace = true, features = ["json", "query", "rustls"], optional = true }
+rustls = { workspace = true, features = ["aws-lc-rs"], optional = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 sha2.workspace = true
@@ -20,7 +47,11 @@ sysinfo = { version = "0.38.4", default-features = false, features = ["system"] 
 tempfile.workspace = true
 thiserror.workspace = true
 ts-rs.workspace = true
-tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "process", "rt", "sync", "time"] }
+tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "process", "rt", "signal", "sync", "time"] }
+tokio-tungstenite = { workspace = true, features = ["rustls-tls-native-roots"], optional = true }
+tracing.workspace = true
+tracing-opentelemetry = { workspace = true, optional = true }
+tracing-subscriber = { workspace = true, optional = true }
 
 # The screen: pixels and JPEG on every machine the desktop runs on, input only
 # on a machine with an X server to inject into.
@@ -38,14 +69,20 @@ core-graphics = { version = "0.24", features = ["elcapitan", "highsierra"] }
 screencapturekit = { version = "12.0.1", features = ["macos_14_0"] }
 
 [target.'cfg(windows)'.dependencies]
-base64.workspace = true
 scopeguard = "1"
-tracing.workspace = true
 windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Diagnostics_ToolHelp", "Win32_System_JobObjects", "Win32_System_Pipes", "Win32_System_RemoteDesktop", "Win32_System_StationsAndDesktops", "Win32_System_SystemServices", "Win32_System_Threading", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
 
 [dev-dependencies]
 base64.workspace = true
-tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
+tokio = { workspace = true, features = ["macros", "process", "rt-multi-thread", "test-util"] }
+
+# The Worker image's multicall binary: the Computer daemon and the three Bot
+# CLI commands. The daemon feature is required, so a default build stays slim.
+[[bin]]
+name = "neha-worker"
+path = "src/bin/neha-worker.rs"
+required-features = ["daemon"]
+doc = false
 
 # The integration tests live in one binary and need the `test-support` feature.
 [[test]]

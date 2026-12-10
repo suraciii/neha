@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
-use neha::cluster::valid_identifier;
+use neha::cluster::{ResetState, valid_identifier};
 use serde_json::Value;
 use tokio::sync::{
     Mutex as AsyncMutex, OwnedMutexGuard, OwnedRwLockReadGuard, OwnedRwLockWriteGuard,
@@ -39,32 +39,6 @@ use crate::workspace;
 /// failure in front of a waiting viewer while a transient registry failure can
 /// heal.
 const IMAGE_PULL_FAILURE_COOLDOWN: Duration = Duration::from_secs(30);
-
-/// The reset state the Supervisor reports for one Computer.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ResetState {
-    /// No reset has run in this process.
-    None,
-    /// A reset is clearing the Workspace.
-    Running,
-    /// The last reset finished.
-    Complete,
-    /// The last reset failed; `start` refuses until another reset succeeds.
-    Failed,
-}
-
-impl ResetState {
-    /// The stable spelling the Space reads.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::None => "none",
-            Self::Running => "running",
-            Self::Complete => "complete",
-            Self::Failed => "failed",
-        }
-    }
-}
 
 #[derive(Clone, Copy, Debug)]
 struct ResetEntry {

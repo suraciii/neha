@@ -15,6 +15,8 @@
 //! its tests run the same requests against a recorded engine.
 
 pub mod bridge;
+#[cfg(feature = "bin")]
+pub mod cli;
 pub mod config;
 pub mod docker;
 pub mod error;
@@ -27,5 +29,6 @@ pub mod workspace;
 
 pub use config::{Config, EgressMode, Resources, RuntimeMode, StandaloneConfig, StorageBackend};
 pub use error::Error;
+pub use neha::cluster::ResetState;
 pub use startup::{Running, StartupError, start};
-pub use supervisor::{ResetState, Settings, Supervisor};
+pub use supervisor::{Settings, Supervisor};

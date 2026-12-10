@@ -10,6 +10,11 @@ mod local;
 #[cfg(target_os = "linux")]
 mod screen;
 
+// The Worker binary test builds the `daemon` feature's bin and talks to a
+// local stub Space.
+#[cfg(feature = "daemon")]
+mod worker_bin;
+
 #[cfg(windows)]
 mod windows_machine;
 #[cfg(windows)]

@@ -8,13 +8,13 @@ use anyhow::{Context as _, Result, bail};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use futures_util::{SinkExt as _, StreamExt as _};
+use neha::diagnostics::scrub_error;
 use neha::file::MAX_FILE_BYTES;
 use neha::id::Id;
 use neha::surface::{
     ClientFrame, CommandCall, FileSummary, MODEL_PRICING_CAPABILITY, PROTOCOL_VERSION,
     STANDING_WORK_CAPABILITY, ServerFrame,
 };
-use neha_space::diagnostics::scrub_error;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::net::TcpStream;
@@ -1051,7 +1051,7 @@ async fn accepted_session(response: reqwest::Response) -> Result<reqwest::Respon
 /// retrying the same credential cannot help; a network failure stays what it
 /// is, because the Space may come back.
 fn session_refused(error: &anyhow::Error) -> Option<anyhow::Error> {
-    match crate::computer::http_status(error)? {
+    match neha_computer::daemon::http_status(error)? {
         status if status == tokio_tungstenite::tungstenite::http::StatusCode::UNAUTHORIZED => {
             Some(anyhow::anyhow!(SESSION_ENDED))
         }

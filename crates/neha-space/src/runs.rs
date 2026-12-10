@@ -106,7 +106,6 @@ use crate::blobs::Blobs;
 use crate::commands;
 use crate::computer_link::ComputerLinks;
 use crate::config::SpaceConfig;
-use crate::diagnostics::scrub_error;
 use crate::expiry::Expiry;
 use crate::local::{LocalPluginRoot, LocalSandboxRoot};
 use crate::model::ModelClient;
@@ -118,6 +117,7 @@ use crate::store::read::{
     DeliveryContext, DeliveryContextQuery, LaneRunQuery, LaneRuns, PendingDeliveryQuery,
 };
 use crate::store::{AppendRequest, ProjectedStore};
+use neha::diagnostics::scrub_error;
 
 /// How long a queued Run waits before retrying a failed start query.
 const START_RETRY_BACKOFF: Duration = Duration::from_secs(1);

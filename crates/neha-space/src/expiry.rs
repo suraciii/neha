@@ -16,11 +16,11 @@ use tokio::sync::broadcast::error::RecvError;
 use tokio::task::JoinHandle;
 
 use crate::clock::Clock;
-use crate::diagnostics::scrub_error;
 use crate::server::SpaceServer;
 use crate::state::waits::{ExpirableWait, ExpirableWaitMeta, WaitExpiryPolicy};
 use crate::state::{RunStatus, RunView, State};
 use crate::store::{AppendRequest, ProjectedStore};
+use neha::diagnostics::scrub_error;
 
 /// How often the expiry cycle checks for a Run whose pump disappeared.
 const STALE_SCAN_INTERVAL: Duration = Duration::from_secs(30);

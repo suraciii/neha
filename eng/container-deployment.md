@@ -158,16 +158,16 @@ supervisor   no published port; internal + workers; Docker socket; data bind mou
 workers      created by the Supervisor, not fixed Compose services
 ```
 
-The images are built from one checkout and share a single `rust-build` stage with BuildKit Cargo cache mounts in `deploy/space.Dockerfile`:
+The images are built from one checkout in `deploy/space.Dockerfile`. Three target build stages share the same BuildKit Cargo cache mounts (`neha-cargo-registry-${TARGETARCH}`, `neha-cargo-git-${TARGETARCH}`, `neha-target-${TARGETARCH}`), so a `docker buildx bake` reuses compatible Cargo artifacts across targets (a target whose feature set differs recompiles only the units that differ), while a single-target build skips the images it does not need:
 
-- `deploy/space.Dockerfile` (default `space` stage) packages the Rust binary and the browser client; the Space image runs as UID 10001.
-- `deploy/space.Dockerfile` (`--target supervisor`) packages only the `neha` binary (`neha supervisor --mode standalone`, backed by `neha-supervisor-docker`) without the browser client; it runs as `root` for Docker socket and Workspace management.
-- `deploy/space.Dockerfile` (`--target worker`) packages the same Rust binary, the worker's shell tools, and the desktop programs a screen needs (`Xvnc`, `openbox`, `chromium`, CJK fonts); the worker image runs as UID 10001.
-- `deploy/docker-bake.hcl` defines a `default` group (`space`, `supervisor`, `worker`) and a `k8s` group (`space`, `worker`, `supervisor-k8s`) so one BuildKit graph shares `rust-build`; local `:dev` tags default to `release-fast`, while direct `docker build` defaults to `release`.
+- `deploy/space.Dockerfile` (`--target space`, the default stage) builds `neha-app` with the `postgres` feature, packages `/usr/local/bin/neha`, and adds the browser client; the Space image runs as UID 10001.
+- `deploy/space.Dockerfile` (`--target supervisor`) builds `neha-supervisor-docker` with the `bin` feature, packages `/usr/local/bin/neha-supervisor-docker`, and starts `neha-supervisor-docker --mode standalone`. It links the Supervisor and the shared kernel, not the Space, the database, or the browser client; it runs as `root` for Docker socket and Workspace management.
+- `deploy/space.Dockerfile` (`--target worker`) builds `neha-computer` with the `daemon` feature, packages `/usr/local/bin/neha-worker`, links `/usr/local/bin/neha` to it, and adds the worker's shell tools and the desktop programs a screen needs (`Xvnc`, `openbox`, `chromium`, CJK fonts). The Worker binary is a multicall: with no command (the image's entry point) it runs the Computer daemon, and as `neha` it serves a Bot's `file get`, `chat send --file`, and `page save` commands. The worker image runs as UID 10001.
+- `deploy/docker-bake.hcl` defines a `default` group (`space`, `supervisor`, `worker`) and a `k8s` group (`space`, `worker`, `supervisor-k8s`) so one BuildKit graph shares the Cargo caches; local `:dev` tags default to `release-fast`, while direct `docker build` defaults to `release`.
 
 Images are built locally for the first deployment. Publishing them to a registry is a release step; the names in `deploy/.env.example` are local tags.
 
-The Supervisor (`neha-supervisor-docker`, invoked as `neha supervisor --mode standalone`) uses `/var/run/docker.sock` with API version `v1.43` for host bind mounts and `v1.45` for shared named-volume `Subpath` mounts. It validates Computer ids, requires a Workspace path under the deployment data directory, and returns only after Docker accepted the operation. Docker reset clears the Workspace synchronously: `POST /v1/workers/{id}/reset` returns `202` with the reset generation after the clear, and `GET /v1/workers/{id}/reset` reports `complete`.
+The Supervisor (`neha-supervisor-docker --mode standalone` in the container; the desktop app's `neha supervisor` command parses the same settings and runs the same stop path) uses `/var/run/docker.sock` with API version `v1.43` for host bind mounts and `v1.45` for shared named-volume `Subpath` mounts. It validates Computer ids, requires a Workspace path under the deployment data directory, and returns only after Docker accepted the operation. Docker reset clears the Workspace synchronously: `POST /v1/workers/{id}/reset` returns `202` with the reset generation after the clear, and `GET /v1/workers/{id}/reset` reports `complete`.
 
 ## Non-goals
 

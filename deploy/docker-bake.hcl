@@ -1,5 +1,5 @@
-# Build local container images in one BuildKit graph so `rust-build` runs once
-# across Space, Standalone Supervisor, and Worker.
+# Build local container images in one BuildKit graph so the three target Rust
+# builds share one Cargo cache across Space, Standalone Supervisor, and Worker.
 #
 # Run from the repository root:
 #   docker buildx bake -f deploy/docker-bake.hcl

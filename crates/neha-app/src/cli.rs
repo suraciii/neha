@@ -8,8 +8,9 @@ use neha::id::Id;
 use neha::surface::{CommandCall, ThinkingLevel};
 use serde_json::Value;
 
+use crate::client;
 use crate::client::Credential;
-use crate::{client, diag};
+use neha_computer::daemon::diag;
 
 mod account;
 mod approvals;

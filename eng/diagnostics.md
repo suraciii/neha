@@ -76,7 +76,7 @@ Event fields follow these types:
 - a classification is a bounded enum such as `outcome`, `status`, `reason`,
   `error_kind`, `phase`, or `storage_kind`;
 - an error is a fixed `error_kind` and, where a message is safe, an
-  `error_message` from [`scrub_error`](../crates/neha-space/src/diagnostics.rs)
+  `error_message` from [`scrub_error`](../crates/neha/src/diagnostics.rs)
   that is at most 1024 characters; the scrubber removes credentials, quoted
   values, URLs' private parts, and absolute paths;
 - a user-controlled value comes from `sanitize_value`, which removes control
@@ -168,6 +168,7 @@ identifiers that connect it to the record, and no content.
 | `worker.image.pull_failed` | warn | `computer_id`, `error_message` | a waiting viewer ends because the Worker image pull failed (already scrubbed by `scrub_error`) |
 | `supervisor.start` | info | `mode`, `supervisor`, and `bridge` in Local mode | the Docker Supervisor serves |
 | `supervisor.stop` | info | `mode`, `reason` | a stop signal arrives |
+| `supervisor.start.failed` | error | `error_kind` | the Supervisor refuses its settings or cannot start |
 | `supervisor.docker` | info | `mode`, `docker`, `api_version`, `client_api`, `engine_version` | the Docker daemon answered at startup |
 | `supervisor.space.registered` | info | — | a Local Space registers its bridge origin |
 | `supervisor.epoch` | debug | `epoch` | the Space sends a fencing epoch |

@@ -34,7 +34,7 @@ use super::approvals::{
 use super::standing_work::{
     StandingWorkCommand, standing_local_time, standing_skip_reason_text, standing_when_to_run,
 };
-use super::{CleanupStyle, bot::BotMcpCommand, bot::BotSkillCommand, cleanup_notice, supervisor};
+use super::{CleanupStyle, bot::BotMcpCommand, bot::BotSkillCommand, cleanup_notice};
 
 #[test]
 fn unified_login_and_join_parse_the_control_plane_flags() {
@@ -2963,7 +2963,7 @@ fn supervisor_parses_its_settings_and_refuses_an_unsafe_bind() {
     ]) else {
         panic!("expected the supervisor command");
     };
-    let config = supervisor::config(*command).unwrap();
+    let config = neha_supervisor_docker::cli::config(*command).unwrap();
     assert_eq!(config.token, "secret");
     assert_eq!(config.bind, "127.0.0.1:8787".parse().unwrap());
     assert_eq!(config.bridge_bind, Some("127.0.0.1".parse().unwrap()));
@@ -2980,12 +2980,12 @@ fn supervisor_parses_its_settings_and_refuses_an_unsafe_bind() {
     let Top::Supervisor(command) = parse(&["supervisor", "--bind", "0.0.0.0:8787"]) else {
         panic!("expected the supervisor command");
     };
-    assert!(supervisor::config(*command).is_err());
+    assert!(neha_supervisor_docker::cli::config(*command).is_err());
 
     let Top::Supervisor(command) = parse(&["supervisor", "--pids", "0"]) else {
         panic!("expected the supervisor command");
     };
-    assert!(supervisor::config(*command).is_err());
+    assert!(neha_supervisor_docker::cli::config(*command).is_err());
 }
 
 #[test]
@@ -3011,7 +3011,7 @@ fn supervisor_parses_standalone_bind_and_volume_settings() {
     ]) else {
         panic!("expected the supervisor command");
     };
-    let config = supervisor::config(*command).unwrap();
+    let config = neha_supervisor_docker::cli::config(*command).unwrap();
     assert_eq!(config.mode, RuntimeMode::Standalone);
     assert_eq!(config.bind, "0.0.0.0:9001".parse().unwrap());
     assert_eq!(config.image, "neha-worker:dev");
@@ -3040,7 +3040,7 @@ fn supervisor_parses_standalone_bind_and_volume_settings() {
     ]) else {
         panic!("expected the supervisor command");
     };
-    let config = supervisor::config(*command).unwrap();
+    let config = neha_supervisor_docker::cli::config(*command).unwrap();
     assert!(config.pull_missing);
     assert!(matches!(
         config.storage,
@@ -3077,6 +3077,9 @@ fn supervisor_parses_standalone_bind_and_volume_settings() {
         let Top::Supervisor(command) = parse(bad) else {
             panic!("expected the supervisor command");
         };
-        assert!(supervisor::config(*command).is_err(), "{bad:?} must fail");
+        assert!(
+            neha_supervisor_docker::cli::config(*command).is_err(),
+            "{bad:?} must fail"
+        );
     }
 }
