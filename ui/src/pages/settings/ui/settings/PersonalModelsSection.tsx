@@ -8,10 +8,12 @@ import type {
   Provider,
   ProviderPreviewResult,
   ProviderProtocol,
+  ProviderTestResult,
   ThinkingLevel,
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { modelEnabled } from "@/shared/lib/modelPresentation";
+import FilterChip from "@/shared/ui/FilterChip";
 import Icon from "@/shared/ui/Icon";
 import ProviderConnectForm, { type CustomProviderInput } from "@/shared/ui/ProviderConnectForm";
 import type { SettingsReadStatus } from "../../model/store";
@@ -38,10 +40,21 @@ export default function PersonalModelsSection(props: {
     baseUrl: string | null;
     protocol: ProviderProtocol | null;
     thinking: ThinkingLevel | null;
+    name?: string;
     personal?: boolean;
   }) => Promise<boolean>;
   onProvider: (input: CustomProviderInput) => Promise<boolean>;
-  onRefresh: (provider: string) => Promise<boolean>;
+  onRefresh: (provider: string) => Promise<"endpoint" | "metadata" | false>;
+  onTest: (provider: string) => Promise<ProviderTestResult>;
+  onTestProvider?: (input: {
+    baseUrl: string;
+    apiKey: string;
+    protocol: ProviderProtocol;
+    model?: string;
+  }) => Promise<ProviderTestResult>;
+  onAddModels: (provider: string, names: string[]) => Promise<boolean>;
+  onRemoveModel: (provider: string, model: string) => Promise<boolean>;
+  onSetModelsEnabled: (provider: string, models: string[], enabled: boolean) => Promise<boolean>;
   onReplaceKey: (provider: string, apiKey: string) => Promise<boolean>;
   onEdit: (
     provider: string,
@@ -50,21 +63,19 @@ export default function PersonalModelsSection(props: {
   onRemove: (provider: string) => Promise<boolean>;
   onSet: (model: string, overrides: ModelOverrides) => Promise<boolean>;
   onReset: (model: string, fields: ModelOverrideField[]) => Promise<boolean>;
-  onPreviewCatalog: (
-    vendor: string,
-    protocol: ProviderProtocol | null,
-  ) => Promise<CatalogPreview | null>;
+  onPreviewCatalog: (vendor: string, protocol: ProviderProtocol | null) => Promise<CatalogPreview>;
   onPreviewProvider: (input: {
     baseUrl: string;
     apiKey: string;
     protocol: ProviderProtocol;
     metadataVendor: string | null;
-  }) => Promise<ProviderPreviewResult | null>;
+  }) => Promise<ProviderPreviewResult>;
 }) {
   const [adding, setAdding] = createSignal(false);
   const [armedRemove, setArmedRemove] = createSignal<string | null>(null);
   const [openProvider, setOpenProvider] = createSignal<string | null>(null);
   const [note, setNote] = createSignal<string | null>(null);
+  const [onlyEnabled, setOnlyEnabled] = createSignal(false);
 
   const personalProviders = createMemo(() =>
     props.providers.filter((provider) => provider.scope === "personal"),
@@ -73,9 +84,12 @@ export default function PersonalModelsSection(props: {
     props.models.filter((model) => model.provider === providerId);
 
   async function refresh(providerId: string) {
-    if (props.busy) return;
+    if (props.busy) return false;
     setNote(null);
-    if (await props.onRefresh(providerId)) setNote(t("settings.providers.refreshed"));
+    const outcome = await props.onRefresh(providerId);
+    if (outcome === "endpoint") setNote(t("settings.providers.refreshed"));
+    else if (outcome === "metadata") setNote(t("settings.providers.refreshed.metadata"));
+    return outcome;
   }
 
   async function remove(providerId: string) {
@@ -132,6 +146,24 @@ export default function PersonalModelsSection(props: {
             </Show>
           }
         >
+          <fieldset class="model-filter" aria-label={t("settings.models.filter")}>
+            <FilterChip active={!onlyEnabled()} onClick={() => setOnlyEnabled(false)}>
+              {t("settings.models.filter.allCount", {
+                count: props.models.filter((model) =>
+                  personalProviders().some((provider) => provider.id === model.provider),
+                ).length,
+              })}
+            </FilterChip>
+            <FilterChip active={onlyEnabled()} onClick={() => setOnlyEnabled(true)}>
+              {t("settings.models.filter.enabledCount", {
+                count: props.models.filter(
+                  (model) =>
+                    modelEnabled(model) &&
+                    personalProviders().some((provider) => provider.id === model.provider),
+                ).length,
+              })}
+            </FilterChip>
+          </fieldset>
           <ConnectedProviderCards
             providers={personalProviders()}
             vendors={props.vendors}
@@ -145,13 +177,20 @@ export default function PersonalModelsSection(props: {
             onCancelRemove={() => setArmedRemove(null)}
             onRemove={remove}
             onRefresh={refresh}
+            onTest={props.onTest}
+            onAddModels={props.onAddModels}
+            onRemoveModel={props.onRemoveModel}
+            onSetModelsEnabled={props.onSetModelsEnabled}
             onReplaceKey={props.onReplaceKey}
             onEdit={props.onEdit}
             onSet={props.onSet}
             onReset={props.onReset}
-            modelsFor={(id) => modelsOf(id)}
+            modelsFor={(id) =>
+              onlyEnabled() ? modelsOf(id).filter((model) => modelEnabled(model)) : modelsOf(id)
+            }
             totalFor={(id) => modelsOf(id).length}
             enabledFor={(id) => modelsOf(id).filter((model) => modelEnabled(model)).length}
+            onlyEnabled={onlyEnabled()}
           />
         </Show>
 
@@ -199,6 +238,7 @@ export default function PersonalModelsSection(props: {
                 }}
                 onPreviewCatalog={props.onPreviewCatalog}
                 onPreviewProvider={props.onPreviewProvider}
+                onTestProvider={props.onTestProvider}
                 onCancel={() => setAdding(false)}
                 submitLabel={t("setup.connect")}
               />

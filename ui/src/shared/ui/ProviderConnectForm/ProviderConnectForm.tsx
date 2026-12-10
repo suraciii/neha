@@ -8,10 +8,13 @@ import type {
   ProviderAdd,
   ProviderPreviewResult,
   ProviderProtocol,
+  ProviderTestResult,
   ThinkingLevel,
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { deprecated, metadataUnavailable } from "@/shared/lib/domain";
+import { messageFor, providerWriteError } from "@/shared/lib/errors";
+import { providerTestMessage } from "@/shared/lib/providerTest";
 import Icon from "@/shared/ui/Icon";
 import ProviderMark from "@/shared/ui/ProviderMark";
 import "./ProviderConnectForm.css";
@@ -40,6 +43,7 @@ export interface ProviderConnectInput {
   baseUrl: string | null;
   protocol: ProviderProtocol | null;
   thinking: ThinkingLevel | null;
+  name?: string;
   personal?: boolean;
 }
 
@@ -48,6 +52,7 @@ export interface CustomProviderInput {
   apiKey: string;
   protocol: ProviderProtocol;
   metadataVendor: string | null;
+  name?: string;
   // A manual Model keeps its name and only the fields the Admin changed.
   model: string;
   // A manual entry may name several Models at once; the first is the default.
@@ -70,6 +75,7 @@ export function customProviderArguments(input: CustomProviderInput): ProviderAdd
     models: [],
   };
   if (input.personal) args.personal = true;
+  if (input.name && input.name.trim() !== "") args.name = input.name.trim();
   if (input.metadataVendor) args.metadata_vendor = input.metadataVendor;
   if (input.selectedModels && input.selectedModels.length > 0) {
     args.discover = true;
@@ -98,16 +104,21 @@ export interface ProviderConnectFormProps {
   // already knows them. The form shows them instead of a generic sentence.
   failure?: string | null;
   // Previews are read-only. First run omits them; Settings supplies both.
-  onPreviewCatalog?: (
-    vendor: string,
-    protocol: ProviderProtocol | null,
-  ) => Promise<CatalogPreview | null>;
+  onPreviewCatalog?: (vendor: string, protocol: ProviderProtocol | null) => Promise<CatalogPreview>;
   onPreviewProvider?: (input: {
     baseUrl: string;
     apiKey: string;
     protocol: ProviderProtocol;
     metadataVendor: string | null;
-  }) => Promise<ProviderPreviewResult | null>;
+  }) => Promise<ProviderPreviewResult>;
+  // Probes the draft before it spends a key on a connection. The answer is
+  // structured, so an unsupported /models endpoint is a non-blocking warning.
+  onTestProvider?: (input: {
+    baseUrl: string;
+    apiKey: string;
+    protocol: ProviderProtocol;
+    model?: string;
+  }) => Promise<ProviderTestResult>;
   onCancel: () => void;
   cancelInCustom?: boolean;
   submitLabel: string;
@@ -199,6 +210,7 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
   const [vendorQuery, setVendorQuery] = createSignal("");
   const [browseAll, setBrowseAll] = createSignal(false);
   const [apiKey, setApiKey] = createSignal("");
+  const [providerName, setProviderName] = createSignal("");
   const [showKey, setShowKey] = createSignal(false);
   const [catalogAdvanced, setCatalogAdvanced] = createSignal(false);
   const [catalogBaseUrl, setCatalogBaseUrl] = createSignal("");
@@ -216,12 +228,17 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
   const [manualOverrides, setManualOverrides] = createSignal<ModelOverrides>({});
   const [error, setError] = createSignal<string | null>(null);
   const [failed, setFailed] = createSignal(false);
+  // Which field the current error belongs to. Only that control turns red; a
+  // missing Model must not paint the API key as invalid.
+  const [errorField, setErrorField] = createSignal<"api_key" | "base_url" | "model" | null>(null);
   const [catalogPreview, setCatalogPreview] = createSignal<CatalogPreview | null>(null);
   const [catalogPreviewLoading, setCatalogPreviewLoading] = createSignal(false);
-  const [catalogPreviewError, setCatalogPreviewError] = createSignal(false);
+  const [catalogPreviewError, setCatalogPreviewError] = createSignal<string | null>(null);
   const [discovery, setDiscovery] = createSignal<ProviderPreviewResult | null>(null);
   const [discoveryLoading, setDiscoveryLoading] = createSignal(false);
-  const [discoveryError, setDiscoveryError] = createSignal(false);
+  const [discoveryError, setDiscoveryError] = createSignal<string | null>(null);
+  const [testing, setTesting] = createSignal(false);
+  const [testResult, setTestResult] = createSignal<ProviderTestResult | null>(null);
   const [discoveryQuery, setDiscoveryQuery] = createSignal("");
   const [picked, setPicked] = createSignal<Set<string>>(new Set());
 
@@ -331,6 +348,7 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
       setApiKey("");
       setVendor("");
       setError(null);
+      setErrorField(null);
       setFailed(false);
       if (modeChanged) clearCatalog();
       else clearCatalogOverrides();
@@ -365,11 +383,13 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
           setChosenMode("custom");
           setApiKey("");
           setError(null);
+          setErrorField(null);
           setFailed(false);
         } else if (state.initialMode === "catalog" && state.mode !== "catalog") {
           setChosenMode("catalog");
           setApiKey("");
           setError(null);
+          setErrorField(null);
           setFailed(false);
           clearCatalog();
         }
@@ -385,6 +405,7 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
           setPreviewOpen(false);
           clearCatalogOverrides();
           setError(null);
+          setErrorField(null);
           setFailed(false);
         } else {
           const entry = state.listed.find((known) => known.id === state.initialVendor);
@@ -396,6 +417,7 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
             setPreviewOpen(false);
             clearCatalogOverrides();
             setError(null);
+            setErrorField(null);
             setFailed(false);
           }
         }
@@ -430,6 +452,7 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
     // fields that were being answered.
     setApiKey("");
     setError(null);
+    setErrorField(null);
     setFailed(false);
     if (next === "catalog") clearCatalog();
   }
@@ -442,6 +465,7 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
     setPreviewOpen(false);
     clearCatalogOverrides();
     setError(null);
+    setErrorField(null);
     setFailed(false);
   }
 
@@ -452,6 +476,7 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
     setPreviewOpen(false);
     clearCatalogOverrides();
     setError(null);
+    setErrorField(null);
     setFailed(false);
   }
 
@@ -459,7 +484,7 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
     discoveryRequest += 1;
     setDiscovery(null);
     setDiscoveryLoading(false);
-    setDiscoveryError(false);
+    setDiscoveryError(null);
     setDiscoveryQuery("");
     setPicked(new Set<string>());
   }
@@ -469,6 +494,7 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
     clearCatalog();
     invalidateCustomPreview();
     setError(null);
+    setErrorField(null);
     setFailed(false);
     // First run's Cancel chooses the other way to connect. Settings supplies
     // an onCancel that closes its add form instead.
@@ -479,17 +505,25 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
   async function loadCatalogPreview(currentVendor: string, protocol: ProviderProtocol | null) {
     const request = ++catalogPreviewRequest;
     setCatalogPreview(null);
-    setCatalogPreviewError(false);
+    setCatalogPreviewError(null);
     setPreviewOpen(false);
     if (currentVendor === "" || !props.onPreviewCatalog) {
       setCatalogPreviewLoading(false);
       return;
     }
     setCatalogPreviewLoading(true);
-    const preview = await props.onPreviewCatalog(currentVendor, protocol);
+    let preview: CatalogPreview;
+    try {
+      preview = await props.onPreviewCatalog(currentVendor, protocol);
+    } catch (reason) {
+      if (request !== catalogPreviewRequest) return;
+      setCatalogPreviewLoading(false);
+      setCatalogPreviewError(messageFor(providerWriteError(reason)));
+      return;
+    }
     if (request !== catalogPreviewRequest) return;
     setCatalogPreview(preview);
-    setCatalogPreviewError(preview === null);
+    setCatalogPreviewError(null);
     setCatalogPreviewLoading(false);
   }
 
@@ -507,7 +541,7 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
       } else {
         catalogPreviewRequest += 1;
         setCatalogPreview(null);
-        setCatalogPreviewError(false);
+        setCatalogPreviewError(null);
         setCatalogPreviewLoading(false);
       }
     },
@@ -517,30 +551,73 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
     if (props.busy || !props.onPreviewProvider) return;
     if (customBaseUrl().trim() === "" || apiKey().trim() === "") {
       setFailed(false);
+      setErrorField(customBaseUrl().trim() === "" ? "base_url" : "api_key");
       setError(t("settings.models.preview.required"));
       return;
     }
     const request = ++discoveryRequest;
     setError(null);
+    setErrorField(null);
     setFailed(false);
-    setDiscoveryError(false);
+    setDiscoveryError(null);
     setDiscoveryLoading(true);
     setDiscovery(null);
     setPicked(new Set<string>());
     setDiscoveryQuery("");
-    const preview = await props.onPreviewProvider({
-      baseUrl: customBaseUrl().trim(),
-      apiKey: apiKey(),
-      protocol: customProtocol(),
-      metadataVendor: metadataVendor() === "" ? null : metadataVendor(),
-    });
+    let preview: ProviderPreviewResult;
+    try {
+      preview = await props.onPreviewProvider({
+        baseUrl: customBaseUrl().trim(),
+        apiKey: apiKey(),
+        protocol: customProtocol(),
+        metadataVendor: metadataVendor() === "" ? null : metadataVendor(),
+      });
+    } catch (reason) {
+      if (request !== discoveryRequest) return;
+      setDiscoveryLoading(false);
+      setDiscoveryError(messageFor(providerWriteError(reason)));
+      setManualOpen(true);
+      return;
+    }
     if (request !== discoveryRequest) return;
     setDiscovery(preview);
     setDiscoveryLoading(false);
-    setDiscoveryError(preview === null);
+    setDiscoveryError(null);
     // An endpoint without /models leaves the manual Model path as the way
     // forward, so it opens where the reader is looking.
-    if (preview === null) setManualOpen(true);
+    if (preview.models.length === 0) setManualOpen(true);
+  }
+
+  // Probes the draft without saving anything. A failed probe keeps every
+  // field, including the key the reader typed.
+  async function testConnection() {
+    if (props.busy || !props.onTestProvider) return;
+    if (customBaseUrl().trim() === "") {
+      setErrorField("base_url");
+      setError(t("settings.models.preview.required"));
+      return;
+    }
+    setError(null);
+    setErrorField(null);
+    setErrorField(null);
+    setFailed(false);
+    setTestResult(null);
+    setTesting(true);
+    try {
+      const result = await props.onTestProvider({
+        baseUrl: customBaseUrl().trim(),
+        apiKey: apiKey(),
+        protocol: customProtocol(),
+        model: manualNames()[0],
+      });
+      setTestResult(result);
+    } catch (reason) {
+      setTestResult(null);
+      setError(messageFor(providerWriteError(reason)));
+      setErrorField("base_url");
+    } finally {
+      setTesting(false);
+    }
   }
 
   function togglePicked(name: string, checked: boolean) {
@@ -566,25 +643,36 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
     const current = mode();
     const chosenModels = pickedNames();
     if (current === "catalog") {
-      if (
-        vendor() === "" ||
-        !connectable().some((entry) => entry.id === vendor()) ||
-        apiKey().trim() === ""
-      ) {
+      if (vendor() === "" || !connectable().some((entry) => entry.id === vendor())) {
         setFailed(false);
+        setErrorField(null);
         setError(t("settings.providers.connect.required"));
         return;
       }
-    } else if (
-      customBaseUrl().trim() === "" ||
-      apiKey().trim() === "" ||
-      (chosenModels.length === 0 && manualNames().length === 0)
-    ) {
+      if (apiKey().trim() === "") {
+        setFailed(false);
+        setErrorField("api_key");
+        setError(t("settings.providers.connect.required"));
+        return;
+      }
+    } else if (customBaseUrl().trim() === "") {
       setFailed(false);
+      setErrorField("base_url");
+      setError(t("setup.provider.required"));
+      return;
+    } else if (apiKey().trim() === "") {
+      setFailed(false);
+      setErrorField("api_key");
+      setError(t("setup.provider.required"));
+      return;
+    } else if (chosenModels.length === 0 && manualNames().length === 0) {
+      setFailed(false);
+      setErrorField("model");
       setError(t("setup.provider.required"));
       return;
     }
     setError(null);
+    setErrorField(null);
     setFailed(false);
     const done =
       current === "catalog"
@@ -598,12 +686,14 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
                 ? (catalogProtocol() as ProviderProtocol)
                 : null,
             thinking: catalogAdvanced() && thinking() !== "" ? (thinking() as ThinkingLevel) : null,
+            name: providerName().trim() === "" ? undefined : providerName().trim(),
           })
         : await props.onProvider({
             baseUrl: customBaseUrl().trim(),
             apiKey: apiKey(),
             protocol: customProtocol(),
             metadataVendor: metadataVendor() === "" ? null : metadataVendor(),
+            name: providerName().trim() === "" ? undefined : providerName().trim(),
             model: chosenModels[0] ?? manualNames()[0] ?? "",
             overrides: manualOverrides(),
             ...(chosenModels.length === 0
@@ -618,10 +708,12 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
       // above already knows the Space's refusal, its words beat the generic
       // sentence the form would otherwise repeat.
       setFailed(true);
+      setErrorField(null);
       setError(props.failure ?? t("settings.providers.connect.invalid"));
       return;
     }
     setApiKey("");
+    setProviderName("");
     if (current === "catalog") {
       setCatalogBaseUrl("");
       clearCatalog();
@@ -661,6 +753,20 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
         <p class="caption provider-connect__mode-hint">{t("settings.providers.addHint")}</p>
       </Show>
 
+      <label class="field">
+        <span class="field__label">{t("settings.providers.name")}</span>
+        <input
+          class="input"
+          name="provider_name"
+          type="text"
+          autocomplete="off"
+          placeholder={t("settings.providers.rename.placeholder")}
+          value={providerName()}
+          onInput={(event) => setProviderName(event.currentTarget.value)}
+        />
+        <span class="field__hint">{t("settings.providers.name.hint")}</span>
+      </label>
+
       <Show
         when={mode() === "catalog"}
         fallback={
@@ -674,6 +780,7 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
                   inputmode="url"
                   placeholder="http://127.0.0.1:8000/v1"
                   required
+                  aria-invalid={errorField() === "base_url" ? "true" : "false"}
                   value={customBaseUrl()}
                   onInput={(event) => {
                     touchCustom();
@@ -872,7 +979,7 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
               type={showKey() ? "text" : "password"}
               autocomplete="off"
               required={mode() === "custom"}
-              aria-invalid={error() !== null ? "true" : "false"}
+              aria-invalid={errorField() === "api_key" ? "true" : "false"}
               value={apiKey()}
               onInput={(event) => {
                 if (mode() === "custom") touchCustom();
@@ -950,14 +1057,24 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
         </Show>
         <Show when={catalogPreviewError()}>
           <p class="field__error" role="alert">
-            {t("settings.models.preview.catalogError")}
+            {catalogPreviewError()}
           </p>
         </Show>
       </Show>
 
       <Show when={mode() === "custom"}>
-        <Show when={props.onPreviewProvider}>
-          <div class="provider-model-entry">
+        <div class="provider-model-entry">
+          <Show when={props.onTestProvider}>
+            <button
+              class="btn btn--quiet"
+              type="button"
+              disabled={props.busy || testing()}
+              onClick={() => void testConnection()}
+            >
+              {testing() ? t("settings.providers.testing") : t("settings.providers.test")}
+            </button>
+          </Show>
+          <Show when={props.onPreviewProvider}>
             <button
               class="btn btn--quiet provider-model-entry__fetch"
               type="button"
@@ -968,7 +1085,38 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
                 ? t("settings.models.preview.fetching")
                 : t("settings.models.preview.fetch")}
             </button>
-          </div>
+          </Show>
+        </div>
+        <Show when={testResult()}>
+          {(result) => (
+            <div
+              class={
+                result().ok
+                  ? "provider-test provider-test--ok"
+                  : "provider-test provider-test--warn"
+              }
+              role="status"
+            >
+              <p class="provider-test__line">{providerTestMessage(result())}</p>
+              <Show when={result().suggested_base_url}>
+                {(suggested) => (
+                  <button
+                    class="link-btn"
+                    type="button"
+                    onClick={() => {
+                      setCustomBaseUrl(suggested());
+                      invalidateCustomPreview();
+                    }}
+                  >
+                    {t("settings.providers.test.useSuggested", { url: suggested() })}
+                  </button>
+                )}
+              </Show>
+              <Show when={result().status === "unsupported_listing"}>
+                <p class="caption">{t("settings.providers.test.unsupported")}</p>
+              </Show>
+            </div>
+          )}
         </Show>
         <Show when={discoveryLoading()}>
           <p class="caption" role="status">
@@ -977,7 +1125,7 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
         </Show>
         <Show when={discoveryError()}>
           <p class="field__error" role="alert">
-            {t("settings.models.preview.error")}
+            {discoveryError()}
           </p>
           <p class="caption">{t("settings.providers.retryHint")}</p>
         </Show>
@@ -1084,6 +1232,7 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
                 name="model"
                 rows={2}
                 placeholder="example-chat"
+                aria-invalid={errorField() === "model" ? "true" : "false"}
                 value={model()}
                 onInput={(event) => {
                   touchCustom();

@@ -85,7 +85,11 @@ pub(super) async fn chat_completions(
         max_tokens: request.max_output,
         reasoning_effort: reasoning.effort(),
     };
-    let response = send(client.post(&url)?.bearer_auth(request.api_key).json(&body)).await?;
+    let response = send(
+        client.post(&url)?.bearer_auth(request.api_key).json(&body),
+        request,
+    )
+    .await?;
 
     let mut events = response.bytes_stream().eventsource();
     let mut text = String::new();
@@ -97,7 +101,7 @@ pub(super) async fn chat_completions(
     let mut finished = false;
     let mut finish_failure: Option<ModelError> = None;
     while let Some(event) = events.next().await {
-        let event = event.map_err(|_| ModelError::Transport)?;
+        let event = event.map_err(super::stream_transport_error)?;
         if event.event == "error" {
             if serde_json::from_str::<Value>(event.data.trim())
                 .is_ok_and(|value| says_input_too_long(&value))

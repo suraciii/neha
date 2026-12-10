@@ -10,6 +10,7 @@ import type {
 import { type MessageKey, t } from "@/shared/i18n";
 import { tokenCount } from "@/shared/lib/format";
 import {
+  formatCostCoverage,
   formatMicroUsd,
   microUsdToInput,
   parseUsdInputToMicroUsd,
@@ -238,7 +239,11 @@ export default function SpaceUsageSection(props: {
               <div class="usage-kpi">
                 <span class="usage-kpi__label">{t("settings.usage.kpi.cost")}</span>
                 <span class="usage-kpi__value">
-                  {formatMicroUsd(summary().total_cost_micro_usd)}
+                  {formatCostCoverage(
+                    summary().total_cost_micro_usd,
+                    summary().unpriced_calls,
+                    summary().call_count,
+                  )}
                 </span>
                 <span class="usage-kpi__sub">
                   {t("settings.usage.scope.deployment")}{" "}
@@ -354,7 +359,13 @@ export default function SpaceUsageSection(props: {
                           <span>{row.display_name}</span>{" "}
                           <span class="badge">{t(roleLabel(row.role))}</span>
                         </td>
-                        <td class="usage-num">{formatMicroUsd(row.period_spent_micro_usd)}</td>
+                        <td class="usage-num">
+                          {formatCostCoverage(
+                            row.period_spent_micro_usd,
+                            row.unpriced_calls,
+                            row.calls,
+                          )}
+                        </td>
                         <td class="usage-num">{formatMicroUsd(row.month_spent_micro_usd)}</td>
                         <td class="usage-num">
                           <Show

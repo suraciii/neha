@@ -24,6 +24,9 @@ interface ActivityCardProps {
   // A Group holds several Bots' Runs, so each activity row names its own Bot.
   showBot?: boolean;
   onOpenRun?: (run: string, trigger: HTMLElement) => void;
+  // A failed Run that looks like a Model or Provider problem offers the
+  // Settings → Models shortcut beside its reason.
+  onOpenSettingsModels?: () => void;
 }
 
 // How one action ended, in the reader's language.
@@ -81,6 +84,14 @@ export default function ActivityCard(props: ActivityCardProps) {
   };
   // Why the Run failed: its own reason, else the last action that failed.
   const reason = () => runFailure(props.activity);
+  // Only a failure that names the Model or Provider layer sends the reader to
+  // Settings → Models; a failed tool has its own explanation here.
+  const needsModelsSettings = () => {
+    const text = (reason() ?? "").toLowerCase();
+    return ["provider", "model", "api key", "credential", "unauthorized", "base url", "/v1"].some(
+      (marker) => text.includes(marker),
+    );
+  };
   const usage = () => (hasUsage(props.activity.usage) ? props.activity.usage : null);
 
   return (
@@ -212,6 +223,15 @@ export default function ActivityCard(props: ActivityCardProps) {
         </Show>
         <Show when={reason()}>
           {(why) => <p class="activity__reason">{t("chat.activity.reason", { reason: why() })}</p>}
+        </Show>
+        <Show when={props.failed && needsModelsSettings() && props.onOpenSettingsModels}>
+          <button
+            class="activity__details"
+            type="button"
+            onClick={() => props.onOpenSettingsModels?.()}
+          >
+            {t("runDetails.openModels")}
+          </button>
         </Show>
         <Show when={props.onOpenRun}>
           <button

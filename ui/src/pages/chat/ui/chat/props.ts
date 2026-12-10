@@ -189,6 +189,9 @@ export interface ChatViewProps {
   // needs a sign-in offers the control only when the Chat was given one.
   onOpenPlugins?: () => void;
   onOpenBoards?: () => void;
+  // Opens Settings → Models. A Run that failed on a Model or Provider offers
+  // this shortcut beside its reason.
+  onOpenModelsSettings?: () => void;
   onOpenTask?: (task: TaskView) => void;
   onGroupAction?: (action: GroupAction) => Promise<string | null>;
   notificationBusy?: (scope: NotificationScope) => boolean;

@@ -1829,7 +1829,7 @@ describe("App management", () => {
   it("replaces a Provider's key and never shows it again", async () => {
     space.models = [thinker];
     const view = await openSettings();
-    providerAction(view, "provider", "Replace");
+    providerAction(view, "provider", "Edit provider");
     await waitFor(() => expect(field<HTMLInputElement>(view, "replace_api_key")).toBeTruthy());
     // The primary says what it still needs instead of reading as broken.
     expect(button(view, "Save").disabled).toBe(true);

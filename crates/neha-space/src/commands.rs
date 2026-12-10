@@ -204,8 +204,8 @@ use plugins::{
     plugin_preview, plugin_preview_index, plugin_remove, plugin_set_enabled,
 };
 use provider_metadata::{
-    catalog_show, model_reset, model_set, model_thinking_set, provider_add, provider_connect,
-    provider_preview, provider_refresh,
+    catalog_show, model_reset, model_set, model_set_enabled, model_thinking_set, provider_add,
+    provider_connect, provider_preview, provider_refresh, provider_test,
 };
 use providers::{
     catalog_list, catalog_refresh, catalog_status, model_default, model_list, provider_edit,
@@ -589,6 +589,9 @@ async fn execute_inner(
         CommandCall::ModelSet(set) => {
             model_set(context, account, command_id, fingerprint, set).await
         }
+        CommandCall::ModelSetEnabled(set) => {
+            model_set_enabled(context, account, command_id, fingerprint, set).await
+        }
         CommandCall::ModelReset { model, fields } => {
             model_reset(context, account, command_id, fingerprint, model, fields).await
         }
@@ -603,6 +606,7 @@ async fn execute_inner(
             }
             provider_preview(context, preview).await
         }
+        CommandCall::ProviderTest(test) => provider_test(context, account, test).await,
         CommandCall::ComputerAdd { code } => {
             computer_add(context, account, command_id, fingerprint, code).await
         }

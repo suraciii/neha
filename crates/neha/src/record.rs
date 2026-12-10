@@ -1399,6 +1399,9 @@ pub struct ProviderAdded {
     /// Absent means a Space Provider administered for every Member.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner: Option<Id>,
+    /// The friendly name the connection stated; absent uses the endpoint name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     /// The catalog vendor this Provider came from.
     #[serde(default)]
     pub vendor: Option<String>,

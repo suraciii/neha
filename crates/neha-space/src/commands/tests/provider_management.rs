@@ -67,6 +67,7 @@ async fn add_provider(
         Id::new(),
         fingerprint.to_owned(),
         ProviderAdd {
+            name: None,
             declarations: names
                 .iter()
                 .map(|name| ModelDeclaration {
@@ -108,6 +109,7 @@ async fn add_personal_provider(space: &TestSpace, admin: &Account) -> (Id, Vec<I
         Id::new(),
         "provider-add:personal".to_owned(),
         ProviderAdd {
+            name: None,
             declarations: vec![ModelDeclaration {
                 name: "mine".to_owned(),
                 overrides: ModelOverrides::default(),
@@ -233,6 +235,8 @@ async fn an_admin_renames_and_disables_a_provider_and_a_replay_keeps_both_fields
         Id::new(),
         "provider-edit:name".to_owned(),
         ProviderEdit {
+            add_models: Vec::new(),
+            remove_models: Vec::new(),
             provider: primary,
             name: Some("  Atlas  ".to_owned()),
             enabled: None,
@@ -257,6 +261,8 @@ async fn an_admin_renames_and_disables_a_provider_and_a_replay_keeps_both_fields
         Id::new(),
         "provider-edit:disable".to_owned(),
         ProviderEdit {
+            add_models: Vec::new(),
+            remove_models: Vec::new(),
             provider: second,
             name: None,
             enabled: Some(false),
@@ -326,6 +332,8 @@ async fn the_provider_or_model_holding_the_space_default_cannot_be_disabled() {
             Id::new(),
             "provider-edit:default".to_owned(),
             ProviderEdit {
+                add_models: Vec::new(),
+                remove_models: Vec::new(),
                 provider,
                 name: None,
                 enabled: Some(false),
@@ -491,6 +499,8 @@ async fn a_provider_edit_rejects_an_unknown_provider_a_member_and_an_empty_edit(
             Id::new(),
             "provider-edit:unknown".to_owned(),
             ProviderEdit {
+                add_models: Vec::new(),
+                remove_models: Vec::new(),
                 provider: Id::new(),
                 name: Some("Nowhere".to_owned()),
                 enabled: None,
@@ -510,6 +520,8 @@ async fn a_provider_edit_rejects_an_unknown_provider_a_member_and_an_empty_edit(
             Id::new(),
             "provider-edit:member".to_owned(),
             ProviderEdit {
+                add_models: Vec::new(),
+                remove_models: Vec::new(),
                 provider,
                 name: Some("Mine".to_owned()),
                 enabled: None,
@@ -529,6 +541,8 @@ async fn a_provider_edit_rejects_an_unknown_provider_a_member_and_an_empty_edit(
             Id::new(),
             "provider-edit:empty".to_owned(),
             ProviderEdit {
+                add_models: Vec::new(),
+                remove_models: Vec::new(),
                 provider,
                 name: None,
                 enabled: None,
@@ -644,6 +658,8 @@ async fn a_provider_edit_validates_its_address_and_metadata_vendor() {
     .await;
     let before = space.store.last_seq().await.unwrap();
     let edit = |base_url: Option<String>, metadata_vendor: Option<String>| ProviderEdit {
+        add_models: Vec::new(),
+        remove_models: Vec::new(),
         provider,
         name: None,
         enabled: None,
@@ -787,6 +803,8 @@ async fn a_catalog_provider_cannot_take_a_metadata_vendor() {
             Id::new(),
             "provider-edit:catalog-metadata".to_owned(),
             ProviderEdit {
+                add_models: Vec::new(),
+                remove_models: Vec::new(),
                 provider,
                 name: None,
                 enabled: None,
@@ -825,6 +843,8 @@ async fn a_personal_provider_edit_needs_no_deployment_catalog() {
         ..space.context()
     };
     let edit = |provider: Id, name: Option<String>, enabled: Option<bool>| ProviderEdit {
+        add_models: Vec::new(),
+        remove_models: Vec::new(),
         provider,
         name,
         enabled,
@@ -939,6 +959,7 @@ async fn a_provider_add_cannot_declare_a_paused_default() {
             Id::new(),
             "provider-add:paused-declaration".to_owned(),
             ProviderAdd {
+                name: None,
                 declarations: vec![ModelDeclaration {
                     name: "paused".to_owned(),
                     overrides: ModelOverrides {
@@ -989,6 +1010,7 @@ async fn connecting_a_provider_ignores_an_unresolvable_deployment_default() {
         Id::new(),
         "provider-add:deployment-default".to_owned(),
         ProviderAdd {
+            name: None,
             declarations: vec![ModelDeclaration {
                 name: "fast".to_owned(),
                 overrides: ModelOverrides::default(),
@@ -1028,6 +1050,8 @@ async fn a_protocol_edit_refuses_a_thinking_mapping_it_cannot_read() {
             Id::new(),
             "provider-edit:protocol".to_owned(),
             ProviderEdit {
+                add_models: Vec::new(),
+                remove_models: Vec::new(),
                 provider,
                 name: None,
                 enabled: None,
@@ -1053,6 +1077,7 @@ async fn add_provider_with_thinking(space: &TestSpace, admin: &Account) -> (Id, 
         Id::new(),
         "provider-add:thinking".to_owned(),
         ProviderAdd {
+            name: None,
             declarations: vec![ModelDeclaration {
                 name: "thinker".to_owned(),
                 overrides: ModelOverrides {
@@ -1271,5 +1296,352 @@ async fn an_unreadable_deployment_catalog_refuses_a_write_that_may_move_the_defa
     assert!(
         error.message().contains("try again"),
         "the refusal is retryable: {error}"
+    );
+}
+
+/// Starts a local endpoint for the Provider test, returning its base URL and a
+/// task that keeps it listening until the test ends.
+async fn provider_endpoint(app: axum::Router) -> (String, tokio::task::JoinHandle<()>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    (format!("http://{address}"), task)
+}
+
+#[tokio::test]
+async fn a_provider_test_reports_a_missing_v1_and_a_readable_listing() {
+    use axum::http::header::AUTHORIZATION;
+    use axum::routing::get;
+
+    let app = axum::Router::new()
+        .route(
+            "/v1/models",
+            get(|headers: axum::http::HeaderMap| async move {
+                if headers
+                    .get(AUTHORIZATION)
+                    .and_then(|value| value.to_str().ok())
+                    == Some("Bearer sk-test")
+                {
+                    (axum::http::StatusCode::OK, r#"{"data":[{"id":"model-a"}]}"#)
+                } else {
+                    (axum::http::StatusCode::UNAUTHORIZED, "missing key")
+                }
+            }),
+        )
+        .route(
+            "/models",
+            get(|| async { (axum::http::StatusCode::NOT_FOUND, "") }),
+        );
+    let (base, task) = provider_endpoint(app).await;
+    let space = TestSpace::open().await;
+    let (admin, _member) = seed_accounts(&space).await;
+
+    let draft = crate::commands::provider_test(
+        &space.context(),
+        &admin,
+        neha::surface::ProviderTest {
+            provider: None,
+            vendor: None,
+            base_url: Some(base.clone()),
+            protocol: Some(ProviderProtocol::ChatCompletions),
+            api_key: "sk-test".to_owned(),
+            model: Some("model-a".to_owned()),
+        },
+    )
+    .await
+    .unwrap()
+    .result;
+    assert_eq!(draft["ok"], json!(false));
+    assert_eq!(draft["status"], json!("missing_v1"));
+    assert_eq!(draft["http_status"], json!(404));
+    assert_eq!(draft["model_count"], json!(1));
+    assert_eq!(draft["model_found"], json!(true));
+    assert_eq!(
+        draft["suggested_base_url"],
+        json!(format!("{base}/v1")),
+        "the probe names the address that answered"
+    );
+
+    // The saved Provider reads its sealed key and answers with the listing.
+    let (provider, _models) = add_provider(
+        &space,
+        &admin,
+        "provider-add:test-endpoint",
+        &format!("{base}/v1"),
+        &["model-a"],
+    )
+    .await;
+    let saved = crate::commands::provider_test(
+        &space.context(),
+        &admin,
+        neha::surface::ProviderTest {
+            provider: Some(provider),
+            vendor: None,
+            base_url: None,
+            protocol: None,
+            api_key: String::new(),
+            model: None,
+        },
+    )
+    .await
+    .unwrap()
+    .result;
+    assert_eq!(saved["ok"], json!(true), "{saved}");
+    assert_eq!(saved["status"], json!("ok"));
+    assert_eq!(saved["model_count"], json!(1));
+
+    // A refused key is a structured answer, not a command failure.
+    let refused = crate::commands::provider_test(
+        &space.context(),
+        &admin,
+        neha::surface::ProviderTest {
+            provider: None,
+            vendor: None,
+            base_url: Some(format!("{base}/v1")),
+            protocol: Some(ProviderProtocol::ChatCompletions),
+            api_key: "sk-bad".to_owned(),
+            model: None,
+        },
+    )
+    .await
+    .unwrap()
+    .result;
+    assert_eq!(refused["ok"], json!(false));
+    assert_eq!(refused["status"], json!("auth_failed"));
+    assert_eq!(refused["http_status"], json!(401));
+    task.abort();
+}
+
+#[tokio::test]
+async fn a_provider_test_reports_an_unsupported_listing_as_connected() {
+    use axum::routing::get;
+
+    let app = axum::Router::new().route(
+        "/models",
+        get(|| async { (axum::http::StatusCode::OK, "this proxy has no JSON listing") }),
+    );
+    let (base, task) = provider_endpoint(app).await;
+    let space = TestSpace::open().await;
+    let (admin, _member) = seed_accounts(&space).await;
+
+    let result = crate::commands::provider_test(
+        &space.context(),
+        &admin,
+        neha::surface::ProviderTest {
+            provider: None,
+            vendor: None,
+            base_url: Some(base),
+            protocol: Some(ProviderProtocol::ChatCompletions),
+            api_key: String::new(),
+            model: None,
+        },
+    )
+    .await
+    .unwrap()
+    .result;
+    assert_eq!(result["status"], json!("unsupported_listing"));
+    assert_eq!(
+        result["ok"],
+        json!(true),
+        "an unreadable listing is a reachable endpoint, not a failed connection"
+    );
+    task.abort();
+}
+
+#[tokio::test]
+async fn a_provider_edit_adds_and_removes_models_in_one_write() {
+    let space = TestSpace::open().await;
+    let (admin, _member) = seed_accounts(&space).await;
+    let (provider, models) = add_provider(
+        &space,
+        &admin,
+        "provider-add:incremental",
+        "http://127.0.0.1:9/v1",
+        &["fast", "slow"],
+    )
+    .await;
+    let kept_before = model_of(&space, models[0]);
+
+    let outcome = provider_edit(
+        &space.context(),
+        &admin,
+        Id::new(),
+        "provider-edit:incremental".to_owned(),
+        ProviderEdit {
+            provider,
+            name: None,
+            enabled: None,
+            base_url: None,
+            protocol: None,
+            metadata_vendor: None,
+            add_models: vec![ModelDeclaration {
+                name: "fresh".to_owned(),
+                overrides: ModelOverrides::default(),
+            }],
+            remove_models: vec!["slow".to_owned()],
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        outcome.events.len(),
+        1,
+        "a Model change records one models update, not one event per Model"
+    );
+    assert_eq!(outcome.events[0].kind, EventKind::ProviderModelsUpdated);
+    let names: Vec<&str> = outcome.result["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|model| model["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, vec!["fast", "fresh"]);
+    // The kept Model keeps its identity and overrides.
+    let kept_after = model_of(&space, models[0]);
+    assert_eq!(kept_after.id, kept_before.id);
+    assert_eq!(kept_after.overrides, kept_before.overrides);
+    assert!(
+        replay(&space)
+            .await
+            .models
+            .values()
+            .all(|model| model.name != "slow"),
+        "the removal replays"
+    );
+}
+
+#[tokio::test]
+async fn a_bulk_pause_keeps_the_default_model_enabled() {
+    let space = TestSpace::open().await;
+    let (admin, _member) = seed_accounts(&space).await;
+    let (provider, models) = add_provider(
+        &space,
+        &admin,
+        "provider-add:bulk",
+        "http://127.0.0.1:9/v1",
+        &["fast", "slow", "third"],
+    )
+    .await;
+    let default = models[0];
+
+    let outcome = crate::commands::model_set_enabled(
+        &space.context(),
+        &admin,
+        Id::new(),
+        "model-set-enabled:pause".to_owned(),
+        neha::surface::ModelSetEnabled {
+            provider,
+            models: models.clone(),
+            enabled: false,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(outcome.events.len(), 1);
+    assert_eq!(outcome.events[0].kind, EventKind::ProviderModelsUpdated);
+    assert_eq!(outcome.result["skipped_default"], json!([default]));
+    assert_eq!(
+        model_of(&space, default)
+            .overrides
+            .and_then(|overrides| overrides.enabled),
+        None,
+        "the Space default Model stays enabled"
+    );
+    assert_eq!(
+        model_of(&space, models[1])
+            .overrides
+            .and_then(|overrides| overrides.enabled),
+        Some(false)
+    );
+
+    // Enabling the batch clears the pause overrides again.
+    crate::commands::model_set_enabled(
+        &space.context(),
+        &admin,
+        Id::new(),
+        "model-set-enabled:enable".to_owned(),
+        neha::surface::ModelSetEnabled {
+            provider,
+            models: models.clone(),
+            enabled: true,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        model_of(&space, models[1])
+            .overrides
+            .and_then(|overrides| overrides.enabled),
+        None
+    );
+}
+
+#[tokio::test]
+async fn a_new_provider_records_the_name_the_connection_states() {
+    let space = TestSpace::open().await;
+    let (admin, _member) = seed_accounts(&space).await;
+    let outcome = provider_add(
+        &space.context(),
+        &admin,
+        Id::new(),
+        "provider-add:named-provider".to_owned(),
+        ProviderAdd {
+            name: Some("  Atlas  ".to_owned()),
+            declarations: vec![ModelDeclaration {
+                name: "fast".to_owned(),
+                overrides: ModelOverrides::default(),
+            }],
+            metadata_vendor: None,
+            protocol: ProviderProtocol::ChatCompletions,
+            base_url: "http://127.0.0.1:9/v1".to_owned(),
+            api_key: "sk-test".to_owned(),
+            models: Vec::new(),
+            default_model: Some("fast".to_owned()),
+            thinking: None,
+            vendor: None,
+            discover: false,
+            selected_models: Vec::new(),
+            personal: false,
+        },
+    )
+    .await
+    .unwrap();
+    let provider: Id = serde_json::from_value(outcome.result["provider"].clone()).unwrap();
+    assert_eq!(outcome.result["name"], json!("Atlas"));
+    assert_eq!(
+        provider_of(&space, provider).name.as_deref(),
+        Some("Atlas"),
+        "the recorded Provider keeps the trimmed name"
+    );
+}
+
+#[tokio::test]
+async fn a_named_refresh_says_it_read_local_metadata() {
+    let space = TestSpace::open().await;
+    let (admin, _member) = seed_accounts(&space).await;
+    let (provider, _models) = add_provider(
+        &space,
+        &admin,
+        "provider-add:named-refresh",
+        "http://127.0.0.1:9/v1",
+        &["fast"],
+    )
+    .await;
+
+    let refreshed = provider_refresh(
+        &space.context(),
+        &admin,
+        Id::new(),
+        "provider-refresh:named".to_owned(),
+        provider,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        refreshed.result["refreshed_from"],
+        json!("named"),
+        "a local refresh never claims the endpoint answered"
     );
 }

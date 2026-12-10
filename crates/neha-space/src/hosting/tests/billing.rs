@@ -556,6 +556,7 @@ async fn deleted_space_model_in_automation_is_not_misclassified_as_quota_exceede
         &server,
         &owner_local,
         CommandCall::ProviderAdd(neha::surface::ProviderAdd {
+            name: None,
             declarations: vec![neha::surface::ModelDeclaration {
                 name: "ephemeral-space-model".to_owned(),
                 overrides: neha::surface::ModelOverrides {

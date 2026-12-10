@@ -15,6 +15,15 @@ use crate::model::{
     request, screenshot_call, screenshot_result, sse, sse_reply, tool_image, wire,
 };
 
+fn request_error(body: &serde_json::Value) -> ModelError {
+    let body = body.to_string();
+    ModelError::Request {
+        status: 400,
+        detail: body.clone(),
+        body,
+    }
+}
+
 fn responses_request(base_url: &str) -> ChatRequest<'static> {
     let mut request = request(base_url, "sk-test");
     request.protocol = ProviderProtocol::OpenAiResponses;
@@ -33,62 +42,44 @@ fn responses_request(base_url: &str) -> ChatRequest<'static> {
 
 #[test]
 fn summary_rejection_reads_only_protocol_error_fields() {
-    let unrelated = ModelError::Request(
-        json!({
-            "error": {"message": "invalid request"},
-            "metadata": {"detail": "summary unsupported"},
-        })
-        .to_string(),
-    );
+    let unrelated = request_error(&json!({
+        "error": {"message": "invalid request"},
+        "metadata": {"detail": "summary unsupported"},
+    }));
     assert!(!super::rejects_reasoning_summary(&unrelated));
 
-    let rejected_param = ModelError::Request(
-        json!({"error": {
-            "message": "Unsupported parameter",
-            "param": "reasoning.summary",
-        }})
-        .to_string(),
-    );
+    let rejected_param = request_error(&json!({"error": {
+        "message": "Unsupported parameter",
+        "param": "reasoning.summary",
+    }}));
     assert!(super::rejects_reasoning_summary(&rejected_param));
 
-    let coded_param = ModelError::Request(
-        json!({"error": {
-            "code": "unknown_parameter",
-            "param": "reasoning.summary",
-        }})
-        .to_string(),
-    );
+    let coded_param = request_error(&json!({"error": {
+        "code": "unknown_parameter",
+        "param": "reasoning.summary",
+    }}));
     assert!(super::rejects_reasoning_summary(&coded_param));
 
-    let sibling_param = ModelError::Request(
-        json!({"error": {
-            "code": "unknown_parameter",
-            "param": "reasoning.summary_format",
-        }})
-        .to_string(),
-    );
+    let sibling_param = request_error(&json!({"error": {
+        "code": "unknown_parameter",
+        "param": "reasoning.summary_format",
+    }}));
     assert!(
         !super::rejects_reasoning_summary(&sibling_param),
         "a different reasoning option is not the summary field"
     );
 
-    let prose_parent_and_child = ModelError::Request(
-        json!({"error": {
-            "code": "unknown_parameter",
-            "message": "Unknown field 'summary' in reasoning",
-        }})
-        .to_string(),
-    );
+    let prose_parent_and_child = request_error(&json!({"error": {
+        "code": "unknown_parameter",
+        "message": "Unknown field 'summary' in reasoning",
+    }}));
     assert!(super::rejects_reasoning_summary(&prose_parent_and_child));
 
-    let unrelated_param = ModelError::Request(
-        json!({"error": {
-            "message": "Unsupported parameter: reasoning.summary",
-            "param": "input",
-            "code": "unknown_parameter",
-        }})
-        .to_string(),
-    );
+    let unrelated_param = request_error(&json!({"error": {
+        "message": "Unsupported parameter: reasoning.summary",
+        "param": "input",
+        "code": "unknown_parameter",
+    }}));
     assert!(!super::rejects_reasoning_summary(&unrelated_param));
 }
 
@@ -118,7 +109,7 @@ async fn a_missing_param_error_naming_a_sibling_is_not_retried() {
 
     let error = client.chat(responses_request(&base)).await.unwrap_err();
 
-    assert!(matches!(error, ModelError::Request(_)), "{error:?}");
+    assert!(matches!(error, ModelError::Request { .. }), "{error:?}");
     assert_eq!(attempts.load(Ordering::SeqCst), 1);
     task.abort();
 }
@@ -206,7 +197,7 @@ async fn an_unrelated_responses_400_is_not_retried_without_summary() {
 
     let error = client.chat(responses_request(&base)).await.unwrap_err();
 
-    assert!(matches!(error, ModelError::Request(_)), "{error:?}");
+    assert!(matches!(error, ModelError::Request { .. }), "{error:?}");
     assert_eq!(attempts.load(Ordering::SeqCst), 1);
     let bodies = bodies(&recorded);
     assert_eq!(bodies.len(), 1);
@@ -244,7 +235,7 @@ async fn two_responses_400s_make_only_one_summary_fallback_request() {
 
     let error = client.chat(responses_request(&base)).await.unwrap_err();
 
-    assert!(matches!(error, ModelError::Request(_)), "{error:?}");
+    assert!(matches!(error, ModelError::Request { .. }), "{error:?}");
     assert_eq!(attempts.load(Ordering::SeqCst), 2);
     let bodies = bodies(&recorded);
     assert_eq!(bodies.len(), 2);

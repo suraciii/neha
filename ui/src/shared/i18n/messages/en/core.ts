@@ -539,6 +539,8 @@ const core = {
   "usage.counter.output": "Output",
   "usage.counter.reasoning": "Reasoning",
   "usage.counter.uncachedInput": "Uncached input",
+  "usage.cost.unknown": "Unknown",
+  "usage.cost.unpriced": "{count} unpriced",
   "usage.tokens.one": "{count} token",
   "usage.tokens.other": "{count} tokens",
 } as const;

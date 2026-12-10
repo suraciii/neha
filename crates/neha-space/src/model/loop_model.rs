@@ -103,16 +103,16 @@ fn is_safe_deployment_model_error(error: &ModelError) -> bool {
         | ModelError::QuotaExceeded(_)
         | ModelError::Thinking(_) => true,
         ModelError::Retried { source, .. } => is_safe_deployment_model_error(source),
-        ModelError::Unauthorized
+        ModelError::Unauthorized { .. }
         | ModelError::RateLimited { .. }
         | ModelError::Server { .. }
-        | ModelError::Transport
+        | ModelError::Transport { .. }
         | ModelError::StreamEnded { .. }
         | ModelError::ProviderStream { .. }
         | ModelError::Empty { .. }
         | ModelError::Protocol { .. }
         | ModelError::Provider(_)
-        | ModelError::Request(_) => false,
+        | ModelError::Request { .. } => false,
     }
 }
 
@@ -425,17 +425,27 @@ mod tests {
         assert!(is_safe_deployment_model_error(&ModelError::QuotaExceeded(
             "monthly limit reached".to_owned()
         )));
-        assert!(!is_safe_deployment_model_error(&ModelError::Unauthorized));
+        assert!(!is_safe_deployment_model_error(&ModelError::Unauthorized {
+            status: 401,
+            detail: "invalid API key".to_owned()
+        }));
         assert!(!is_safe_deployment_model_error(&ModelError::Provider(
             "Insufficient Balance".to_owned()
         )));
-        assert!(!is_safe_deployment_model_error(&ModelError::Request(
-            "invalid x-api-key: sk-secret".to_owned()
-        )));
-        assert!(!is_safe_deployment_model_error(&ModelError::RateLimited {
-            retry_after: None
+        assert!(!is_safe_deployment_model_error(&ModelError::Request {
+            status: 400,
+            detail: "invalid x-api-key".to_owned(),
+            body: "invalid x-api-key: sk-secret".to_owned(),
         }));
-        assert!(!is_safe_deployment_model_error(&ModelError::Transport));
+        assert!(!is_safe_deployment_model_error(&ModelError::RateLimited {
+            retry_after: None,
+            status: 429,
+            detail: "slow down".to_owned()
+        }));
+        assert!(!is_safe_deployment_model_error(&ModelError::Transport {
+            kind: crate::model::TransportKind::Dns,
+            detail: "dns error".to_owned()
+        }));
         assert!(!is_safe_deployment_model_error(
             &ModelError::ProviderStream {
                 message: "org-123 suspended".to_owned(),

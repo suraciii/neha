@@ -32,6 +32,7 @@ pub(super) async fn anthropic_messages(
             .header("x-api-key", request.api_key)
             .header("anthropic-version", ANTHROPIC_VERSION)
             .json(&body),
+        request,
     )
     .await?;
 
@@ -518,7 +519,7 @@ async fn read_anthropic_stream(
     let mut finished = false;
 
     while let Some(event) = events.next().await {
-        let event = event.map_err(|_| ModelError::Transport)?;
+        let event = event.map_err(super::stream_transport_error)?;
         let data = event.data.trim();
         if data.is_empty() {
             continue;

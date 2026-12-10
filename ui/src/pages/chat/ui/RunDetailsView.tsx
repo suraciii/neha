@@ -27,7 +27,7 @@ import { t } from "@/shared/i18n";
 import { holdFocusIn } from "@/shared/lib/focusTrap";
 import { dateTimeLabel, durationLabel, tokenCount } from "@/shared/lib/format";
 import { openShortcutLayer } from "@/shared/lib/shortcuts";
-import { formatMicroUsd } from "@/shared/lib/usage";
+import { formatRunCost } from "@/shared/lib/usage";
 import { createNarrowViewport } from "@/shared/lib/viewport";
 import Icon from "@/shared/ui/Icon";
 import FileLightbox from "./FileLightbox";
@@ -38,6 +38,17 @@ interface RunDetailsViewProps {
   commands: Commands;
   onClose: () => void;
   onOpenRun?: (run: string, trigger: HTMLElement) => void;
+  // Opens Settings → Models. A Run that failed on a Model or Provider uses it
+  // to reach the place its Provider is repaired.
+  onOpenSettingsModels?: () => void;
+}
+
+// Whether a Run error names the Model or Provider layer rather than a tool.
+function looksLikeModelFailure(error: string): boolean {
+  const text = error.toLowerCase();
+  return ["provider", "model", "api key", "credential", "unauthorized", "base url", "/v1"].some(
+    (marker) => text.includes(marker),
+  );
 }
 
 interface ReasoningRowProps {
@@ -624,9 +635,11 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
     parts.push(tokenCount(current.total_tokens));
     if (
       current.cost_micro_usd !== undefined &&
-      (current.cost_micro_usd > 0 || current.provider_scope !== undefined)
+      (current.cost_micro_usd > 0 ||
+        (current.unpriced_calls ?? 0) > 0 ||
+        current.provider_scope !== undefined)
     ) {
-      parts.push(formatMicroUsd(current.cost_micro_usd));
+      parts.push(formatRunCost(current.cost_micro_usd, current.unpriced_calls ?? 0));
     }
     return parts;
   };
@@ -884,10 +897,26 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
                   </Show>
                   <Show when={shown().run.error}>
                     {(error) => (
-                      <p class="run-details__run-error" role="alert">
-                        <span class="run-details__run-error-label">{t("runDetails.failed")}</span>
-                        {error()}
-                      </p>
+                      <>
+                        <p class="run-details__run-error" role="alert">
+                          <span class="run-details__run-error-label">{t("runDetails.failed")}</span>
+                          {error()}
+                        </p>
+                        <Show
+                          when={
+                            props.onOpenSettingsModels !== undefined &&
+                            looksLikeModelFailure(error())
+                          }
+                        >
+                          <button
+                            class="btn btn--quiet"
+                            type="button"
+                            onClick={() => props.onOpenSettingsModels?.()}
+                          >
+                            {t("runDetails.openModels")}
+                          </button>
+                        </Show>
+                      </>
                     )}
                   </Show>
                 </>

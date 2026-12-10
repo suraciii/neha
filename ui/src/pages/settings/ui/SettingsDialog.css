@@ -1349,3 +1349,73 @@
     }
   }
 }
+
+@layer pages {
+  /* A Provider's endpoint and protocol sit under its name: the two facts a
+     reader checks when a connection fails. The address truncates rather than
+     widening the dialog. */
+  .provider-card__address {
+    flex-wrap: wrap;
+    min-width: 0;
+  }
+
+  .provider-card__address .mono {
+    overflow: hidden;
+    max-width: 100%;
+    text-overflow: ellipsis;
+  }
+
+  .provider-card__filters {
+    flex-wrap: wrap;
+    align-items: center;
+  }
+
+  .provider-card__batch {
+    display: inline-flex;
+    flex-wrap: wrap;
+    gap: var(--sp-2);
+    margin-left: auto;
+  }
+
+  /* The one in-place edit form: identity on the left of the reading rhythm and
+     the optional key at the end. */
+  .provider-edit {
+    display: grid;
+    gap: var(--sp-3);
+    padding: 2px 0 var(--sp-2);
+  }
+
+  .provider-edit__actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: var(--sp-2);
+  }
+
+  .provider-add-model {
+    display: grid;
+    gap: var(--sp-2);
+    padding: var(--sp-2) 0;
+  }
+
+  /* A probe answer is a status line, not a dialog: it stays beside the action
+     that asked and never blocks the form. */
+  .provider-test {
+    display: grid;
+    gap: 4px;
+    padding: var(--sp-2) var(--sp-3);
+    border: 1px solid var(--line);
+    border-left: 2px solid var(--success);
+    border-radius: var(--r-sm);
+    background: var(--sunken);
+  }
+
+  .provider-test--warn {
+    border-left-color: var(--ink-3);
+  }
+
+  .provider-test__line {
+    margin: 0;
+    font-size: var(--text-sm);
+  }
+}

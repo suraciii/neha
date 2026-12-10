@@ -22,28 +22,36 @@ pub(super) async fn openai_responses(
 ) -> Result<ChatReply, ModelError> {
     let url = format!("{}/responses", request.base_url.trim_end_matches('/'));
     let body = responses_body(request, reasoning, true);
-    let response =
-        match send_response(client.post(&url)?.bearer_auth(request.api_key).json(&body)).await {
-            Ok(response) => response,
-            Err((Some(status), error))
-                if status == reqwest::StatusCode::BAD_REQUEST
-                    && reasoning.effort().is_some()
-                    && rejects_reasoning_summary(&error) =>
-            {
-                // The successful stream has not been touched. Retry this same
-                // request once without the optional summary control.
-                let body = responses_body(request, reasoning, false);
-                send(client.post(&url)?.bearer_auth(request.api_key).json(&body)).await?
-            }
-            Err((_, error)) => return Err(error),
-        };
+    let response = match send_response(
+        client.post(&url)?.bearer_auth(request.api_key).json(&body),
+        request,
+    )
+    .await
+    {
+        Ok(response) => response,
+        Err((Some(status), error))
+            if status == reqwest::StatusCode::BAD_REQUEST
+                && reasoning.effort().is_some()
+                && rejects_reasoning_summary(&error) =>
+        {
+            // The successful stream has not been touched. Retry this same
+            // request once without the optional summary control.
+            let body = responses_body(request, reasoning, false);
+            send(
+                client.post(&url)?.bearer_auth(request.api_key).json(&body),
+                request,
+            )
+            .await?
+        }
+        Err((_, error)) => return Err(error),
+    };
 
     read_responses_stream(response, request).await
 }
 
 /// Whether a 400 response rejects the optional reasoning summary field.
 fn rejects_reasoning_summary(error: &ModelError) -> bool {
-    let ModelError::Request(body) = error else {
+    let ModelError::Request { body, .. } = error else {
         return false;
     };
     if let Ok(value) = serde_json::from_str::<Value>(body) {
@@ -379,7 +387,7 @@ async fn read_responses_stream(
     let mut output: Option<Vec<Value>> = None;
 
     while let Some(event) = events.next().await {
-        let event = event.map_err(|_| ModelError::Transport)?;
+        let event = event.map_err(super::stream_transport_error)?;
         let data = event.data.trim();
         if data.is_empty() {
             continue;

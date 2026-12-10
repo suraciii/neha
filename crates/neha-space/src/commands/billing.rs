@@ -190,9 +190,9 @@ async fn build_space_quota_result(
         .all_members_month_space_spend(&month_key)
         .await
         .map_err(store_error)?;
-    let period_map: HashMap<Id, (u64, u64, u64, neha::usage::Usage, u64)> = month_spend
+    let period_map: HashMap<Id, (u64, u64, u64, neha::usage::Usage, u64, u64)> = month_spend
         .iter()
-        .map(|(uid, spent)| (*uid, (*spent, 0, 0, neha::usage::Usage::default(), 0)))
+        .map(|(uid, spent)| (*uid, (*spent, 0, 0, neha::usage::Usage::default(), 0, 0)))
         .collect();
     let deployment_credit = load_space_credit(context).await;
     let (members, unpriced) = {

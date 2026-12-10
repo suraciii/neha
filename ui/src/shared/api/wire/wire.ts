@@ -325,6 +325,28 @@ export interface ProviderPreviewResult {
   default_model: string | null;
 }
 
+// What `provider_test` answers. A probe is a read: a failed status is still a
+// successful command, so the client shows the reason instead of an error.
+export type ProviderTestStatus =
+  | "ok"
+  | "auth_failed"
+  | "missing_v1"
+  | "not_found"
+  | "unreachable"
+  | "server_error"
+  | "unsupported_listing";
+
+export interface ProviderTestResult {
+  ok: boolean;
+  status: ProviderTestStatus;
+  http_status?: number;
+  latency_ms?: number;
+  model_count?: number;
+  model_found?: boolean;
+  suggested_base_url?: string;
+  message?: string;
+}
+
 // The Space settings the client reads for policy rows and for the thinking
 // level a Bot actually runs at when it follows the Space default.
 export interface SpaceSettings {

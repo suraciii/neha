@@ -354,6 +354,8 @@ fn provider_edit_and_model_state_parse() {
                 base_url,
                 protocol,
                 metadata_vendor,
+                add_models,
+                remove_models,
             },
     } = parse(&[
         "provider",
@@ -379,23 +381,25 @@ fn provider_edit_and_model_state_parse() {
         Some(neha::surface::ProviderProtocol::OpenAiResponses)
     );
     assert_eq!(metadata_vendor.as_deref(), Some(""));
+    assert!(add_models.is_empty());
+    assert!(remove_models.is_empty());
 
     let model = Id::new();
     let Top::Model {
-        command: providers::ModelCommand::Enable { model: enabled },
+        command: providers::ModelCommand::Enable { models: enabled },
     } = parse(&["model", "enable", &model.to_string()])
     else {
         panic!("expected model enable");
     };
-    assert_eq!(enabled, model.to_string());
+    assert_eq!(enabled, vec![model.to_string()]);
 
     let Top::Model {
-        command: providers::ModelCommand::Disable { model: disabled },
+        command: providers::ModelCommand::Disable { models: disabled },
     } = parse(&["model", "disable", &model.to_string()])
     else {
         panic!("expected model disable");
     };
-    assert_eq!(disabled, model.to_string());
+    assert_eq!(disabled, vec![model.to_string()]);
 }
 
 #[test]

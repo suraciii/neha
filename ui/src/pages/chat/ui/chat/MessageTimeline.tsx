@@ -76,6 +76,7 @@ type MessageTimelineProps = Pick<
   | "onEdit"
   | "onOpenRun"
   | "onOpenPlugins"
+  | "onOpenModelsSettings"
   | "conversationId"
 > & {
   identity: ChatIdentity;
@@ -793,6 +794,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
               failed={false}
               stopped={true}
               showBot={!!props.group}
+              onOpenSettingsModels={props.onOpenModelsSettings}
               onOpenRun={
                 runDetailsEnabled() && canReadRun(props.messages, props.account.id, stopped().run)
                   ? props.onOpenRun
@@ -812,6 +814,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
               failed={status.failed()}
               stopped={false}
               showBot={false}
+              onOpenSettingsModels={props.onOpenModelsSettings}
               onOpenRun={
                 runDetailsEnabled() && canReadRun(props.messages, props.account.id, activity().run)
                   ? props.onOpenRun
@@ -833,6 +836,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                   failed={status.failed()}
                   stopped={false}
                   showBot={true}
+                  onOpenSettingsModels={props.onOpenModelsSettings}
                   onOpenRun={
                     runDetailsEnabled() &&
                     canReadRun(props.messages, props.account.id, activity.run)

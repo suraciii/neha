@@ -251,6 +251,7 @@ fn a_control_release_round_trips() {
 #[test]
 fn provider_add_carries_its_models() {
     let command = CommandCall::ProviderAdd(ProviderAdd {
+        name: None,
         selected_models: Vec::new(),
         protocol: ProviderProtocol::ChatCompletions,
         base_url: "http://127.0.0.1:9000/v1".to_owned(),
@@ -282,6 +283,7 @@ fn provider_add_carries_its_models() {
 #[test]
 fn provider_connect_names_its_vendor_and_overrides() {
     let command = CommandCall::ProviderConnect(ProviderConnect {
+        name: None,
         vendor: "openai".to_owned(),
         api_key: "secret".to_owned(),
         base_url: Some("http://127.0.0.1:9000/v1".to_owned()),

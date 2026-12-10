@@ -170,6 +170,8 @@ export interface ChatPageProps {
   onOpenRun?: (run: string, trigger: HTMLElement) => void;
   /** Opens the Plugins page where an app Card's server signs in. */
   onOpenPlugins?: () => void;
+  /** Opens Settings → Models from a Run that failed on its Model or Provider. */
+  onOpenModelsSettings?: () => void;
 }
 
 export default function ChatPage(props: ChatPageProps) {
@@ -488,6 +490,7 @@ export default function ChatPage(props: ChatPageProps) {
                 onOpenTask={props.onOpenTask}
                 onOpenRun={props.onOpenRun}
                 onOpenPlugins={props.onOpenPlugins}
+                onOpenModelsSettings={props.onOpenModelsSettings}
                 bot={bot()}
                 chat={openChat()}
                 group={group()}

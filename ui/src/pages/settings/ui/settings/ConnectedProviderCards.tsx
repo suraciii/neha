@@ -8,8 +8,9 @@ import type {
   ModelOverrides,
   Provider,
   ProviderProtocol,
+  ProviderTestResult,
 } from "@/shared/api";
-import ProviderCard from "./ProviderCard";
+import ProviderCard, { type ProviderRefreshOutcome } from "./ProviderCard";
 
 export default function ConnectedProviderCards(props: {
   providers: Provider[];
@@ -23,7 +24,11 @@ export default function ConnectedProviderCards(props: {
   onArmRemove: (provider: string) => void;
   onCancelRemove: () => void;
   onRemove: (provider: string) => Promise<unknown>;
-  onRefresh: (provider: string) => Promise<unknown>;
+  onRefresh: (provider: string) => Promise<ProviderRefreshOutcome>;
+  onTest: (provider: string) => Promise<ProviderTestResult>;
+  onAddModels: (provider: string, names: string[]) => Promise<boolean>;
+  onRemoveModel: (provider: string, model: string) => Promise<boolean>;
+  onSetModelsEnabled: (provider: string, models: string[], enabled: boolean) => Promise<boolean>;
   onReplaceKey: (provider: string, apiKey: string) => Promise<boolean>;
   onEdit: (
     provider: string,
@@ -67,6 +72,10 @@ export default function ConnectedProviderCards(props: {
             onCancelRemove={props.onCancelRemove}
             onRemove={props.onRemove}
             onRefresh={props.onRefresh}
+            onTest={props.onTest}
+            onAddModels={props.onAddModels}
+            onRemoveModel={props.onRemoveModel}
+            onSetModelsEnabled={props.onSetModelsEnabled}
             onReplaceKey={props.onReplaceKey}
             onEdit={props.onEdit}
             onSet={props.onSet}
