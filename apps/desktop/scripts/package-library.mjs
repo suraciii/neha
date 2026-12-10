@@ -1,19 +1,30 @@
 import fs from "node:fs";
 
-// Stable versions are CalVer YYYY.M.N with no leading zero in any component.
-const calver = /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/;
+// Release versions are CalVer YYYY.M.N or YYYY.M.N-beta.K with no leading zero
+// in any component.
+const calver =
+  /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-beta\.(0|[1-9][0-9]*))?$/;
 const nightlyRun = /^[1-9][0-9]*$/;
 const commitSha = /^[0-9A-Fa-f]{7,40}$/;
 const MAX_NIGHTLY_RUN = 65535;
 
 export function parseCalVer(value, label = "version") {
   const match = calver.exec(String(value));
-  if (!match) throw new Error(`${label} is not CalVer YYYY.M.N: ${value}`);
-  const [year, month, release] = match.slice(1).map(Number);
-  if (year < 2026 || year > 21474 || month < 1 || month > 12 || release < 1 || release > 999) {
-    throw new Error(`${label} is outside CalVer YYYY.M.N: ${value}`);
+  if (!match) throw new Error(`${label} is not CalVer YYYY.M.N or YYYY.M.N-beta.K: ${value}`);
+  const [year, month, release] = match.slice(1, 4).map(Number);
+  const beta = match[4] === undefined ? null : Number(match[4]);
+  if (year < 2026 || year > 2214 || month < 1 || month > 12 || release < 0 || release > 999) {
+    throw new Error(`${label} is outside CalVer YYYY.M.N or YYYY.M.N-beta.K: ${value}`);
   }
-  return [year, month, release];
+  if (beta !== null && (beta < 1 || beta > 98)) {
+    throw new Error(`${label} is outside CalVer YYYY.M.N-beta.K: ${value}`);
+  }
+  return [year, month, release, beta];
+}
+
+/** Whether a release version is a Beta. */
+export function isPrerelease(value) {
+  return parseCalVer(value)[3] !== null;
 }
 
 export function parseWorkspaceVersion(manifest) {
@@ -59,6 +70,7 @@ export function resolveNightlyVersion(env = process.env) {
 export function releaseChannel(env = process.env) {
   const channel = env.NEHA_DESKTOP_UPDATE_CHANNEL ?? env.UPDATE_CHANNEL;
   if (channel === undefined || channel === "" || channel === "stable") return "stable";
+  if (channel === "beta") return "beta";
   if (channel === "nightly") return "nightly";
   throw new Error(`unknown NEHA_DESKTOP_UPDATE_CHANNEL: ${channel}`);
 }
@@ -72,11 +84,10 @@ export function releaseChannel(env = process.env) {
  * as Stable.
  */
 export function resolvePackageVersion(workspaceVersion, env = process.env) {
-  if (releaseChannel(env) === "stable") {
-    parseCalVer(workspaceVersion, "workspace version");
-    return workspaceVersion;
-  }
-  return resolveNightlyVersion(env).version;
+  const channel = releaseChannel(env);
+  if (channel === "nightly") return resolveNightlyVersion(env).version;
+  parseCalVer(workspaceVersion, "workspace version");
+  return workspaceVersion;
 }
 
 export function packageVersion(manifestPath, env = process.env) {

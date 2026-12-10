@@ -61,6 +61,8 @@ export default function DesktopUpdateFooter() {
     switch (current.status) {
       case "checking":
         return t("desktop.update.checking");
+      case "available":
+        return t("desktop.update.available", { version: current.availableVersion ?? "" });
       case "downloading":
         return t("desktop.update.downloading", {
           version: current.availableVersion ?? "",
@@ -102,7 +104,13 @@ export default function DesktopUpdateFooter() {
   }
 
   function errorText(current: DesktopUpdateState): string | null {
-    if (current.status !== "error" && current.status !== "ready") return null;
+    if (
+      current.status !== "error" &&
+      current.status !== "ready" &&
+      current.status !== "available"
+    ) {
+      return null;
+    }
     if (!current.error) return null;
     return reasonText(current.reason) ?? t("desktop.update.failed");
   }
@@ -159,6 +167,28 @@ export default function DesktopUpdateFooter() {
       if (!result.ok) setActionError(t("desktop.update.releaseNotesFailed"));
     } catch {
       setActionError(t("desktop.update.releaseNotesFailed"));
+    }
+  }
+
+  async function download() {
+    setActionError(null);
+    try {
+      const result = await api.download();
+      if (!result.ok) {
+        setActionError(reasonText(result.reason) ?? t("desktop.update.error.downloadFailed"));
+      }
+    } catch {
+      setActionError(t("desktop.update.error.downloadFailed"));
+    }
+  }
+
+  async function preferBeta(enabled: boolean) {
+    setActionError(null);
+    try {
+      const result = await api.setReceiveBeta(enabled);
+      if (!result.ok) setActionError(t("desktop.update.failed"));
+    } catch {
+      setActionError(t("desktop.update.failed"));
     }
   }
 
@@ -233,7 +263,36 @@ export default function DesktopUpdateFooter() {
                 {t("desktop.update.releaseNotes")}
               </button>
             </Show>
+            <Show when={current().status === "available"}>
+              <button
+                class="link-btn desktop-update__action"
+                type="button"
+                onClick={() => void download()}
+              >
+                {t("desktop.update.download", { version: current().availableVersion ?? "" })}
+              </button>
+              <button
+                class="link-btn desktop-update__action"
+                type="button"
+                onClick={() => void releaseNotes()}
+              >
+                {t("desktop.update.releaseNotes")}
+              </button>
+            </Show>
           </div>
+          <Show when={current().supported}>
+            <div class="desktop-update__channel">
+              <label class="desktop-update__toggle">
+                <input
+                  type="checkbox"
+                  checked={current().receiveBeta}
+                  onChange={(event) => void preferBeta(event.currentTarget.checked)}
+                />
+                <span>{t("desktop.update.beta")}</span>
+              </label>
+              <p class="desktop-update__hint">{t("desktop.update.betaHint")}</p>
+            </div>
+          </Show>
         </footer>
       )}
     </Show>

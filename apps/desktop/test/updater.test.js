@@ -162,14 +162,21 @@ function harness(t, options = {}) {
   };
 }
 
-test("strict SemVer comparison accepts only ordered stable versions", () => {
+test("strict SemVer comparison orders Betas below their Stable release", () => {
   assert.equal(compareVersions("0.2.1", "0.2.0"), 1);
   assert.equal(compareVersions("0.10.0", "0.9.9"), 1);
   assert.equal(compareVersions("1.0.0", "0.99.99"), 1);
   assert.equal(compareVersions("0.2.10", "0.2.9"), 1);
   assert.equal(compareVersions("v0.2.1", "0.2.1"), 0);
+  assert.equal(compareVersions("0.2.1-beta.1", "0.2.1-beta.2"), -1);
+  assert.equal(compareVersions("0.2.1-beta.2", "0.2.1-beta.1"), 1);
+  assert.equal(compareVersions("0.2.1-beta.98", "0.2.1"), -1);
+  assert.equal(compareVersions("0.2.1", "0.2.1-beta.1"), 1);
+  assert.equal(compareVersions("2027.1.0-beta.1", "2026.12.0"), 1);
   assert.equal(isNewerVersion("0.2.0", "0.2.0"), false);
   assert.equal(isNewerVersion("0.1.9", "0.2.0"), false);
+  assert.equal(isNewerVersion("0.2.1-beta.1", "0.2.0"), true);
+  assert.equal(isNewerVersion("0.2.0", "0.2.0-beta.1"), true);
   for (const invalid of ["0.2", "0.2.1-nightly.1", "0.2.1+build", "00.2.1", "latest"]) {
     assert.equal(compareVersions(invalid, "0.2.0"), null, invalid);
   }
@@ -306,6 +313,58 @@ test("dismissal survives restart and a newer ready version clears it", async (t)
   await newer.updater.check({ manual: true });
   assert.equal(newer.updater.getState().dismissedVersion, null);
   assert.equal(JSON.parse(fs.readFileSync(file, "utf8")).dismissedVersion, null);
+});
+
+test("the Beta preference persists and a Beta waits for the User to download it", async (t) => {
+  const h = harness(t, { currentVersion: "2026.11.0" });
+  const { updater, fake } = h.make("2026.12.0-beta.1");
+  assert.equal(updater.getState().receiveBeta, false);
+
+  assert.deepEqual(updater.setReceiveBeta(true), { ok: true, receiveBeta: true });
+  assert.equal(fake.api.allowPrerelease, true);
+  assert.equal(fake.api.allowDowngrade, false);
+  assert.equal(fake.api.autoDownload, false);
+  const file = path.join(h.userData, "desktop-update.json");
+  assert.equal(JSON.parse(fs.readFileSync(file, "utf8")).receiveBeta, true);
+
+  const answer = await updater.check({ manual: true });
+  assert.equal(answer.ok, true);
+  assert.equal(updater.getState().status, STATUS.AVAILABLE);
+  assert.equal(updater.getState().availableVersion, "2026.12.0-beta.1");
+  assert.deepEqual(fake.calls, ["check"]);
+
+  // A dismissed Beta survives a restart, and the choice before it does too.
+  assert.equal(updater.dismiss().ok, true);
+  const restarted = h.make("2026.12.0-beta.1");
+  assert.equal(restarted.updater.getState().dismissedVersion, "2026.12.0-beta.1");
+  assert.equal(restarted.updater.getState().receiveBeta, true);
+
+  // Turning Beta off withdraws only the Beta offer; nothing is downgraded.
+  assert.deepEqual(updater.setReceiveBeta(false), { ok: true, receiveBeta: false });
+  assert.equal(updater.getState().status, STATUS.IDLE);
+  assert.equal(updater.getState().availableVersion, null);
+  assert.equal(fake.api.allowPrerelease, false);
+});
+
+test("a Beta downloads only when the User accepts it", async (t) => {
+  const h = harness(t, { currentVersion: "2026.11.0" });
+  const { updater, fake } = h.make("2026.12.0-beta.1");
+  updater.setReceiveBeta(true);
+  await updater.check({ manual: true });
+  assert.equal(updater.getState().status, STATUS.AVAILABLE);
+  assert.deepEqual(fake.calls, ["check"]);
+
+  const download = await updater.download();
+  assert.equal(download.ok, true);
+  assert.deepEqual(fake.calls, ["check", "download"]);
+  assert.equal(updater.getState().status, STATUS.READY);
+  assert.equal(updater.getState().availableVersion, "2026.12.0-beta.1");
+
+  // A Beta installer starts on the Beta track by default.
+  const beta = harness(t, { currentVersion: "2026.12.0-beta.1", appVersion: "2026.12.0-beta.1" });
+  const betaBuild = beta.make("2026.12.0-beta.2");
+  assert.equal(betaBuild.updater.getState().receiveBeta, true);
+  assert.equal(betaBuild.fake.api.allowPrerelease, true);
 });
 
 test("install waits for cleanup, backs up only the three database files, then quits", async (t) => {
@@ -614,7 +673,7 @@ test("reads one desktop channel variable and refuses unknown channels", async (t
   for (const [env, reason] of [
     [{ UPDATE_CHANNEL: "nightly" }, "nightly"],
     [{ NEHA_DESKTOP_UPDATE_CHANNEL: "nightly" }, "nightly"],
-    [{ NEHA_DESKTOP_UPDATE_CHANNEL: "beta" }, "unsupported"],
+    [{ NEHA_DESKTOP_UPDATE_CHANNEL: "canary" }, "unsupported"],
     [{ NEHA_DESKTOP_UPDATE_CHANNEL: "nightly", GITHUB_RUN_NUMBER: "4" }, "nightly"],
   ]) {
     const h = harness(t, { env });
@@ -624,9 +683,15 @@ test("reads one desktop channel variable and refuses unknown channels", async (t
     assert.equal(updater.getState().supported, false, JSON.stringify(env));
     assert.equal(updater.getState().reason, reason, JSON.stringify(env));
     if (reason === "unsupported") {
-      assert.match(h.logs.join("\n"), /beta/, "the refused channel is recorded");
+      assert.match(h.logs.join("\n"), /canary/, "the refused channel is recorded");
     }
   }
+
+  const betaChannel = harness(t, { env: { NEHA_DESKTOP_UPDATE_CHANNEL: "beta" } });
+  const { updater: betaUpdater } = betaChannel.make();
+  betaUpdater.start();
+  assert.deepEqual(betaChannel.clock.pending(), [FIRST_CHECK_MS]);
+  assert.equal(betaUpdater.getState().supported, true);
 
   // The old NEHA_ prefix is no longer a channel switch.
   const legacy = harness(t, { env: { NEHA_UPDATE_CHANNEL: "nightly" } });

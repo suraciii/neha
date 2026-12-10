@@ -3,6 +3,7 @@
 export type DesktopUpdateStatus =
   | "idle"
   | "checking"
+  | "available"
   | "downloading"
   | "ready"
   | "installing"
@@ -33,6 +34,8 @@ export interface DesktopUpdateState {
   releaseUrl: string;
   supported: boolean;
   reason: DesktopUpdateReason;
+  /** The persisted choice from the shell; Beta builds default to true. */
+  receiveBeta: boolean;
 }
 
 export interface DesktopUpdateResult {
@@ -50,6 +53,9 @@ export interface DesktopUpdateResult {
 export interface DesktopUpdaterBridge {
   state(): Promise<DesktopUpdateState>;
   check(): Promise<DesktopUpdateResult>;
+  // A Beta is offered first; the User chooses when to download it.
+  download(): Promise<DesktopUpdateResult>;
+  setReceiveBeta(enabled: boolean): Promise<DesktopUpdateResult>;
   // The first press can ask for confirmation when local services are running.
   install(confirmed?: boolean): Promise<DesktopUpdateResult>;
   dismiss(): Promise<DesktopUpdateResult>;

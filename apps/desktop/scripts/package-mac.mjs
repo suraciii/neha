@@ -4,7 +4,13 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { parseCalVer, parseWorkspaceVersion, releaseChannel, resolvePackageVersion } from "./package-library.mjs";
+import {
+  isPrerelease,
+  parseCalVer,
+  parseWorkspaceVersion,
+  releaseChannel,
+  resolvePackageVersion,
+} from "./package-library.mjs";
 
 const desktop = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const repo = path.resolve(desktop, "../..");
@@ -83,7 +89,7 @@ export function resolveMacVersion(workspaceVersion, options, signing, env = proc
   const channel = releaseChannel(env);
   if (options.version) {
     if (channel === "nightly") {
-      throw new Error("a Nightly build cannot use an explicit Stable --version");
+      throw new Error("a Nightly build cannot use an explicit release --version");
     }
     parseCalVer(options.version, "version");
     return options.version;
@@ -222,6 +228,11 @@ export function assertPublishable(publish, signing, version, workspaceVersion, e
     parseCalVer(workspaceVersion, "workspace version");
     parseCalVer(version, "published version");
   } catch {
+    throw new Error(
+      `publishing a macOS release requires Stable YYYY.M.N versions, got ${version} for workspace ${workspaceVersion}`,
+    );
+  }
+  if (isPrerelease(version) || isPrerelease(workspaceVersion)) {
     throw new Error(
       `publishing a macOS release requires Stable YYYY.M.N versions, got ${version} for workspace ${workspaceVersion}`,
     );
