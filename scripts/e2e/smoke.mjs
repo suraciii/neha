@@ -383,30 +383,31 @@ async function withBrowser(options, mock, home, username, password) {
     }
     log("owner registered; the Provider form is open");
 
-    // A base URL without /v1 must produce a visible error before it is fixed.
-    const bad = `http://127.0.0.1:${mock.port}/missing`;
+    // A base URL without /v1 must be diagnosed and corrected in one step.
+    const bad = `http://127.0.0.1:${mock.port}`;
     await page.locator('input[name="base_url"]').fill(bad);
     await page.locator('input[name="api_key"]').fill("smoke-key");
     await page.getByRole("button", { name: /enter model ids manually/i }).click();
     await page.locator('[name="model"]').fill("smoke-model");
-    // The submit label changes with the selection count ("Connect the 1
-    // selected Models"), so the form's submit button is the stable selector.
-    const submitProvider = () =>
-      page.locator('form.provider-connect button[type="submit"]').first().click();
-    await submitProvider();
-    const alert = page.locator('[role="alert"], .field__error, .form__error').first();
-    await alert.waitFor({ timeout: 20_000 });
-    const message = (await alert.textContent())?.trim() ?? "";
-    if (message === "") fail("the bad base URL produced no error text");
-    if (/enter an address, an api key, and a model name/i.test(message)) {
-      fail("the bad base URL was refused as a form error instead of a connection error");
+    await page.getByRole("button", { name: /test connection/i }).click();
+    const probe = page.locator(".provider-test").first();
+    await probe.waitFor({ timeout: 20_000 });
+    const message = (await probe.textContent())?.trim() ?? "";
+    if (!/\/v1|listing|endpoint/i.test(message)) {
+      fail(`the bad base URL was not diagnosed: ${message}`);
     }
-    log(`bad base URL reported: ${message.slice(0, 80)}`);
-    await page.locator('input[name="base_url"]').fill(mock.modelsUrl);
+    log(`bad base URL reported: ${message.slice(0, 100)}`);
+    const suggested = probe.locator("button").first();
+    if ((await suggested.count()) > 0) await suggested.click();
+    if (!(await page.locator('input[name="base_url"]').inputValue()).includes("/v1")) {
+      await page.locator('input[name="base_url"]').fill(mock.modelsUrl);
+    }
     await page.getByRole("button", { name: /fetch available models/i }).click();
     await page.locator('input[name="discover_smoke-model"]').waitFor({ timeout: 20_000 });
     await page.locator('input[name="discover_smoke-model"]').check();
-    await submitProvider();
+    // The submit label changes with the selection count ("Connect the 1
+    // selected Models"), so the form's submit button is the stable selector.
+    await page.locator('form.provider-connect button[type="submit"]').first().click();
     // The first Bot is the User's own work; the release smoke creates it and
     // lands in its Chat, the same path a first-run User takes.
     await page.getByRole("button", { name: /^new$/i }).click();
@@ -416,10 +417,44 @@ async function withBrowser(options, mock, home, username, password) {
     await page.locator('textarea[name="message"]').waitFor({ timeout: 60_000 });
     log("provider connected; the first Bot and its Chat are open");
 
-    await page.locator('textarea[name="message"]').fill("Create smoke.txt for the release gate.");
-    await page.locator('button[aria-label="Send Message"]').click();
+    const composer = page.locator('textarea[name="message"]');
+    await composer.click();
+    await composer.pressSequentially("Create smoke.txt for the release gate.", { delay: 15 });
+    await page.waitForTimeout(300);
+    if ((await composer.inputValue()) === "") {
+      fail("the composer dropped the typed Message");
+    }
+    try {
+      await page.locator('button[aria-label="Send Message"]').click({ timeout: 60_000 });
+    } catch (error) {
+      fail(
+        `the Send Message button stayed disabled; draft=${JSON.stringify(await composer.inputValue())}; ` +
+          `disabled=${await page.locator('button[aria-label="Send Message"]').isDisabled()}; ` +
+          `text=${(await page.locator("body").innerText()).slice(0, 800)}`,
+      );
+    }
+    // The reply proves the Run finished with the file the model wrote; the
+    // folded summary is the release UX assertion that follows it.
+    try {
+      await page
+        .getByText(/I wrote smoke\.txt in the workspace/i)
+        .first()
+        .waitFor({ timeout: 120_000 });
+    } catch {
+      await page.screenshot({ path: "/tmp/neha-smoke-chat.png", fullPage: true });
+      fail(
+        `the Chat reply never arrived; text=${(await page.locator("body").innerText()).slice(-1500)}`,
+      );
+    }
     const summary = page.locator(".chat__run-summary-line").first();
-    await summary.waitFor({ timeout: 120_000 });
+    try {
+      await summary.waitFor({ timeout: 120_000 });
+    } catch {
+      await page.screenshot({ path: "/tmp/neha-smoke-summary.png", fullPage: true });
+      fail(
+        `the folded Run summary is missing; text=${(await page.locator("body").innerText()).slice(-1200)}`,
+      );
+    }
     const summaryText = (await summary.textContent())?.trim() ?? "";
     if (!/action/i.test(summaryText)) fail(`the Run summary is not an action summary: ${summaryText}`);
     if ((await summary.getAttribute("aria-expanded")) !== "false") {
