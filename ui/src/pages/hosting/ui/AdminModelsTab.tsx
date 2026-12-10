@@ -1,12 +1,13 @@
 //! Operator Deployment hosted Providers & Models management tab.
 
 import { createSignal, For, Show } from "solid-js";
-import type { ModelPricing, ProviderProtocol } from "@/shared/api";
+import type { ProviderProtocol } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import { formatModelRate, microUsdToInput, parseUsdInputToMicroUsd } from "@/shared/lib/usage";
+import { formatModelRate } from "@/shared/lib/usage";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import type { AdminBillingController } from "../model/adminBillingActions";
-import type { AdminModelView } from "../model/hostTypes";
+import type { AdminModelView, AdminPreviewModel, AdminUpdateModelInput } from "../model/hostTypes";
+import AdminModelConfigDialog from "./AdminModelConfigDialog";
 
 interface AdminModelsTabProps {
   billing: AdminBillingController;
@@ -21,15 +22,13 @@ export default function AdminModelsTab(props: AdminModelsTabProps) {
   const [baseUrl, setBaseUrl] = createSignal("");
   const [apiKey, setApiKey] = createSignal("");
   const [customModels, setCustomModels] = createSignal("");
-  const [discoverModels, setDiscoverModels] = createSignal(false);
+  const [discoveredModels, setDiscoveredModels] = createSignal<AdminPreviewModel[]>([]);
+  const [selectedModels, setSelectedModels] = createSignal<string[]>([]);
+  const [modelFilter, setModelFilter] = createSignal("");
+  const [discoveryError, setDiscoveryError] = createSignal<string | null>(null);
   const [formError, setFormError] = createSignal<string | null>(null);
 
-  const [editingModelId, setEditingModelId] = createSignal<string | null>(null);
-  const [priceInput, setPriceInput] = createSignal("");
-  const [priceOutput, setPriceOutput] = createSignal("");
-  const [priceCacheRead, setPriceCacheRead] = createSignal("");
-  const [priceCacheWrite, setPriceCacheWrite] = createSignal("");
-  const [priceError, setPriceError] = createSignal<string | null>(null);
+  const [configuringModel, setConfiguringModel] = createSignal<AdminModelView | null>(null);
 
   const paused = () => props.billing.deploymentConfig()?.managed_models_paused === true;
 
@@ -37,6 +36,73 @@ export default function AdminModelsTab(props: AdminModelsTabProps) {
     const chosen = vendor().trim();
     if (chosen !== "") return chosen;
     return props.billing.catalogVendors()[0]?.id ?? "";
+  }
+
+  let discoveryGeneration = 0;
+
+  function resetDiscovery() {
+    discoveryGeneration += 1;
+    setDiscoveredModels([]);
+    setSelectedModels([]);
+    setModelFilter("");
+    setDiscoveryError(null);
+  }
+
+  function filteredModels(): AdminPreviewModel[] {
+    const query = modelFilter().trim().toLowerCase();
+    if (query === "") return discoveredModels();
+    return discoveredModels().filter(
+      (model) =>
+        model.name.toLowerCase().includes(query) ||
+        (model.display_name ?? "").toLowerCase().includes(query),
+    );
+  }
+
+  function toggleModelSelection(name: string) {
+    setSelectedModels((current) =>
+      current.includes(name) ? current.filter((entry) => entry !== name) : [...current, name],
+    );
+  }
+
+  function selectFilteredModels() {
+    setSelectedModels((current) => [
+      ...new Set([...current, ...filteredModels().map((model) => model.name)]),
+    ]);
+  }
+
+  async function fetchAvailableModels() {
+    setFormError(null);
+    setDiscoveryError(null);
+    const url = baseUrl().trim();
+    if (url === "") {
+      setDiscoveryError(t("host.admin.models.discoverUrlRequired"));
+      return;
+    }
+    const generation = discoveryGeneration;
+    try {
+      const models = await props.billing.previewProviderModels({
+        base_url: url,
+        protocol: protocol(),
+        ...(apiKey().trim() === "" ? {} : { api_key: apiKey().trim() }),
+      });
+      if (generation !== discoveryGeneration) return;
+      setDiscoveredModels(models);
+      setSelectedModels([]);
+      setModelFilter("");
+      if (models.length === 0) setDiscoveryError(t("host.admin.models.discoverEmpty"));
+    } catch (reason) {
+      if (generation !== discoveryGeneration) return;
+      resetDiscovery();
+      setDiscoveryError(reason instanceof Error ? reason.message : t("host.error.generic"));
+    }
+  }
+
+  function clearCustomForm() {
+    setApiKey("");
+    setProviderName("");
+    setBaseUrl("");
+    setCustomModels("");
+    resetDiscovery();
   }
 
   async function submitProvider(event: SubmitEvent) {
@@ -65,70 +131,40 @@ export default function AdminModelsTab(props: AdminModelsTabProps) {
       .split(",")
       .map((entry) => entry.trim())
       .filter((entry) => entry !== "");
-    if (url === "" || (!discoverModels() && modelNames.length === 0)) return;
+    if (url === "") {
+      setFormError(t("host.admin.models.providerUrlRequired"));
+      return;
+    }
+    const selected = selectedModels();
+    if (selected.length > 0) {
+      const ok = await props.billing.addProvider({
+        ...(providerName().trim() === "" ? {} : { name: providerName().trim() }),
+        protocol: protocol(),
+        base_url: url,
+        api_key: key,
+        discover: true,
+        selected_models: selected,
+      });
+      if (ok) clearCustomForm();
+      return;
+    }
+    if (modelNames.length === 0) {
+      setFormError(t("host.admin.models.modelsRequired"));
+      return;
+    }
     const ok = await props.billing.addProvider({
       ...(providerName().trim() === "" ? {} : { name: providerName().trim() }),
       protocol: protocol(),
       base_url: url,
       api_key: key,
-      discover: discoverModels(),
-      ...(discoverModels() ? {} : { models: modelNames.map((name) => ({ name })) }),
+      discover: false,
+      models: modelNames.map((name) => ({ name })),
     });
-    if (ok) {
-      setApiKey("");
-      setProviderName("");
-      setBaseUrl("");
-      setCustomModels("");
-      setDiscoverModels(false);
-    }
+    if (ok) clearCustomForm();
   }
 
-  function startPricingEdit(model: AdminModelView) {
-    setEditingModelId(model.id);
-    setPriceError(null);
-    setPriceInput(model.pricing ? microUsdToInput(model.pricing.input) : "");
-    setPriceOutput(model.pricing ? microUsdToInput(model.pricing.output) : "");
-    setPriceCacheRead(
-      model.pricing?.cache_read !== undefined ? microUsdToInput(model.pricing.cache_read) : "",
-    );
-    setPriceCacheWrite(
-      model.pricing?.cache_write !== undefined ? microUsdToInput(model.pricing.cache_write) : "",
-    );
-  }
-
-  function setFreePrice() {
-    setPriceInput("0");
-    setPriceOutput("0");
-    setPriceCacheRead("");
-    setPriceCacheWrite("");
-    setPriceError(null);
-  }
-
-  async function savePricing(modelId: string) {
-    setPriceError(null);
-    const input = parseUsdInputToMicroUsd(priceInput());
-    const output = parseUsdInputToMicroUsd(priceOutput());
-    const cacheReadRaw = priceCacheRead().trim();
-    const cacheWriteRaw = priceCacheWrite().trim();
-    const cacheRead = cacheReadRaw === "" ? undefined : parseUsdInputToMicroUsd(cacheReadRaw);
-    const cacheWrite = cacheWriteRaw === "" ? undefined : parseUsdInputToMicroUsd(cacheWriteRaw);
-    if (
-      input === null ||
-      output === null ||
-      (cacheReadRaw !== "" && cacheRead === null) ||
-      (cacheWriteRaw !== "" && cacheWrite === null)
-    ) {
-      setPriceError(t("settings.models.pricing.invalid"));
-      return;
-    }
-    const pricing: ModelPricing = {
-      input,
-      output,
-      ...(cacheRead !== undefined && cacheRead !== null ? { cache_read: cacheRead } : {}),
-      ...(cacheWrite !== undefined && cacheWrite !== null ? { cache_write: cacheWrite } : {}),
-    };
-    const ok = await props.billing.updateModel(modelId, { pricing });
-    if (ok) setEditingModelId(null);
+  function saveModelConfig(modelId: string, patch: AdminUpdateModelInput): Promise<boolean> {
+    return props.billing.updateModel(modelId, patch);
   }
 
   return (
@@ -182,6 +218,8 @@ export default function AdminModelsTab(props: AdminModelsTabProps) {
               onClick={() => {
                 setProviderMode("catalog");
                 setApiKey("");
+                setFormError(null);
+                resetDiscovery();
               }}
             >
               {t("host.admin.models.providerMode.catalog")}
@@ -193,6 +231,8 @@ export default function AdminModelsTab(props: AdminModelsTabProps) {
               onClick={() => {
                 setProviderMode("custom");
                 setApiKey("");
+                setFormError(null);
+                resetDiscovery();
               }}
             >
               {t("host.admin.models.providerMode.custom")}
@@ -203,87 +243,178 @@ export default function AdminModelsTab(props: AdminModelsTabProps) {
             <Show
               when={providerMode() === "catalog"}
               fallback={
-                <div class="host__billing-grid">
-                  <label class="field">
-                    <span class="field__label">{t("host.admin.models.providerName")}</span>
-                    <input
-                      class="input"
-                      type="text"
-                      name="deployment_provider_name"
-                      value={providerName()}
-                      disabled={props.busy}
-                      onInput={(event) => setProviderName(event.currentTarget.value)}
-                    />
-                  </label>
-                  <label class="field">
-                    <span class="field__label">{t("host.admin.models.providerProtocol")}</span>
-                    <select
-                      class="input"
-                      name="deployment_provider_protocol"
-                      value={protocol()}
-                      disabled={props.busy}
-                      onChange={(event) =>
-                        setProtocol(event.currentTarget.value as ProviderProtocol)
-                      }
-                    >
-                      <option value="chat_completions">OpenAI Chat Completions</option>
-                      <option value="openai_responses">OpenAI Responses</option>
-                      <option value="anthropic_messages">Anthropic Messages</option>
-                    </select>
-                  </label>
-                  <label class="field">
-                    <span class="field__label">{t("host.admin.models.providerUrl")}</span>
-                    <input
-                      class="input"
-                      type="url"
-                      name="deployment_provider_url"
-                      required
-                      value={baseUrl()}
-                      disabled={props.busy}
-                      onInput={(event) => setBaseUrl(event.currentTarget.value)}
-                    />
-                  </label>
-                  <label class="field">
-                    <span class="field__label">{t("host.admin.models.providerKey")}</span>
-                    <input
-                      class="input"
-                      type="password"
-                      name="deployment_provider_key"
-                      required
-                      autocomplete="off"
-                      value={apiKey()}
-                      disabled={props.busy}
-                      onInput={(event) => setApiKey(event.currentTarget.value)}
-                    />
-                  </label>
-                  <label class="field host__billing-grid-full">
-                    <span class="field__label">
+                <>
+                  <div class="host__billing-grid">
+                    <label class="field">
+                      <span class="field__label">{t("host.admin.models.providerName")}</span>
                       <input
-                        type="checkbox"
-                        name="deployment_provider_discover"
-                        checked={discoverModels()}
+                        class="input"
+                        type="text"
+                        name="deployment_provider_name"
+                        value={providerName()}
                         disabled={props.busy}
-                        onChange={(event) => setDiscoverModels(event.currentTarget.checked)}
-                      />{" "}
-                      {t("host.admin.models.discover")}
-                    </span>
-                    <Show
-                      when={!discoverModels()}
-                      fallback={<p class="host__muted">{t("host.admin.models.discoverHint")}</p>}
+                        onInput={(event) => setProviderName(event.currentTarget.value)}
+                      />
+                    </label>
+                    <label class="field">
+                      <span class="field__label">{t("host.admin.models.providerProtocol")}</span>
+                      <select
+                        class="input"
+                        name="deployment_provider_protocol"
+                        value={protocol()}
+                        disabled={props.busy}
+                        onChange={(event) => {
+                          setProtocol(event.currentTarget.value as ProviderProtocol);
+                          resetDiscovery();
+                        }}
+                      >
+                        <option value="chat_completions">OpenAI Chat Completions</option>
+                        <option value="openai_responses">OpenAI Responses</option>
+                        <option value="anthropic_messages">Anthropic Messages</option>
+                      </select>
+                    </label>
+                    <label class="field">
+                      <span class="field__label">{t("host.admin.models.providerUrl")}</span>
+                      <input
+                        class="input"
+                        type="url"
+                        name="deployment_provider_url"
+                        required
+                        value={baseUrl()}
+                        disabled={props.busy}
+                        onInput={(event) => {
+                          setBaseUrl(event.currentTarget.value);
+                          resetDiscovery();
+                        }}
+                      />
+                    </label>
+                    <label class="field">
+                      <span class="field__label">{t("host.admin.models.providerKey")}</span>
+                      <input
+                        class="input"
+                        type="password"
+                        name="deployment_provider_key"
+                        required
+                        autocomplete="off"
+                        value={apiKey()}
+                        disabled={props.busy}
+                        onInput={(event) => {
+                          setApiKey(event.currentTarget.value);
+                          resetDiscovery();
+                        }}
+                      />
+                    </label>
+                  </div>
+
+                  <div class="host__billing-actions">
+                    <button
+                      class="btn btn--quiet"
+                      type="button"
+                      disabled={props.busy || props.billing.previewingProvider()}
+                      onClick={() => void fetchAvailableModels()}
                     >
+                      {t(
+                        props.billing.previewingProvider()
+                          ? "common.loading"
+                          : "host.admin.models.discover",
+                      )}
+                    </button>
+                  </div>
+
+                  <Show when={discoveryError()}>
+                    {(message) => (
+                      <p class="field__error" role="alert">
+                        {message()}
+                      </p>
+                    )}
+                  </Show>
+
+                  <Show when={discoveredModels().length > 0}>
+                    <fieldset class="host__billing-discovery">
+                      <legend>{t("host.admin.models.discovered")}</legend>
+                      <div class="host__billing-discovery-tools">
+                        <input
+                          class="input"
+                          type="search"
+                          aria-label={t("host.admin.models.searchModels")}
+                          placeholder={t("host.admin.models.searchModels")}
+                          value={modelFilter()}
+                          disabled={props.busy}
+                          onInput={(event) => setModelFilter(event.currentTarget.value)}
+                        />
+                        <button
+                          class="btn btn--quiet"
+                          type="button"
+                          disabled={props.busy}
+                          onClick={selectFilteredModels}
+                        >
+                          {t("host.admin.models.selectAll")}
+                        </button>
+                        <button
+                          class="btn btn--quiet"
+                          type="button"
+                          disabled={props.busy}
+                          onClick={() => setSelectedModels([])}
+                        >
+                          {t("host.admin.models.clearSelection")}
+                        </button>
+                        <span class="host__muted">
+                          {t("host.admin.models.selectedCount", {
+                            selected: selectedModels().length,
+                            total: discoveredModels().length,
+                          })}
+                        </span>
+                      </div>
+                      <Show when={filteredModels().length > 0}>
+                        <ul class="host__billing-model-options">
+                          <For each={filteredModels()}>
+                            {(model) => (
+                              <li>
+                                <label class="host__billing-model-option">
+                                  <input
+                                    type="checkbox"
+                                    aria-label={model.name}
+                                    checked={selectedModels().includes(model.name)}
+                                    disabled={props.busy}
+                                    onChange={() => toggleModelSelection(model.name)}
+                                  />
+                                  <span>{model.display_name ?? model.name}</span>
+                                  <Show
+                                    when={
+                                      model.display_name !== null &&
+                                      model.display_name !== model.name
+                                    }
+                                  >
+                                    <code class="host__id">{model.name}</code>
+                                  </Show>
+                                </label>
+                              </li>
+                            )}
+                          </For>
+                        </ul>
+                      </Show>
+                      <Show when={filteredModels().length === 0}>
+                        <p class="host__muted">{t("host.admin.models.noMatch")}</p>
+                      </Show>
+                    </fieldset>
+                  </Show>
+
+                  <details class="host__billing-manual">
+                    <summary>{t("host.admin.models.manualModels")}</summary>
+                    <label class="field">
+                      <span class="field__label">{t("host.admin.models.providerModels")}</span>
                       <input
                         class="input mono"
                         type="text"
                         name="deployment_provider_models"
-                        required
                         placeholder="gpt-4o-mini, claude-sonnet-4-5"
                         value={customModels()}
                         disabled={props.busy}
                         onInput={(event) => setCustomModels(event.currentTarget.value)}
                       />
-                    </Show>
-                  </label>
-                </div>
+                    </label>
+                  </details>
+                </>
               }
             >
               <div class="host__billing-grid">
@@ -331,7 +462,10 @@ export default function AdminModelsTab(props: AdminModelsTabProps) {
                     autocomplete="off"
                     value={apiKey()}
                     disabled={props.busy}
-                    onInput={(event) => setApiKey(event.currentTarget.value)}
+                    onInput={(event) => {
+                      setApiKey(event.currentTarget.value);
+                      resetDiscovery();
+                    }}
                   />
                 </label>
                 <label class="field">
@@ -367,7 +501,11 @@ export default function AdminModelsTab(props: AdminModelsTabProps) {
               )}
             </Show>
             <div class="host__billing-actions">
-              <button class="btn btn--primary" type="submit" disabled={props.busy}>
+              <button
+                class="btn btn--primary"
+                type="submit"
+                disabled={props.busy || props.billing.previewingProvider()}
+              >
                 {t("host.admin.models.providerConnect")}
               </button>
             </div>
@@ -437,7 +575,6 @@ export default function AdminModelsTab(props: AdminModelsTabProps) {
                 <For each={props.billing.adminModels()}>
                   {(model) => {
                     const rate = () => formatModelRate(model.pricing);
-                    const editing = () => editingModelId() === model.id;
                     return (
                       <tr>
                         <td data-label={t("host.admin.tabs.models")}>
@@ -448,108 +585,19 @@ export default function AdminModelsTab(props: AdminModelsTabProps) {
                           </div>
                         </td>
                         <td data-label={t("settings.models.pricing.title")}>
-                          <Show
-                            when={editing()}
-                            fallback={
-                              <div class="host__billing-price-view">
-                                <span class="mono">
-                                  {rate() ?? t("settings.models.pricing.unpriced")}
-                                </span>
-                                <button
-                                  class="btn btn--quiet"
-                                  type="button"
-                                  disabled={props.busy}
-                                  onClick={() => startPricingEdit(model)}
-                                >
-                                  {t("settings.models.edit")}
-                                </button>
-                              </div>
-                            }
-                          >
-                            <div class="host__billing-price-form">
-                              <div class="host__billing-price-inputs">
-                                <label class="field">
-                                  <span class="field__label">
-                                    {t("settings.models.pricing.input")}
-                                  </span>
-                                  <input
-                                    class="input mono"
-                                    type="text"
-                                    inputmode="decimal"
-                                    value={priceInput()}
-                                    onInput={(event) => setPriceInput(event.currentTarget.value)}
-                                  />
-                                </label>
-                                <label class="field">
-                                  <span class="field__label">
-                                    {t("settings.models.pricing.output")}
-                                  </span>
-                                  <input
-                                    class="input mono"
-                                    type="text"
-                                    inputmode="decimal"
-                                    value={priceOutput()}
-                                    onInput={(event) => setPriceOutput(event.currentTarget.value)}
-                                  />
-                                </label>
-                                <label class="field">
-                                  <span class="field__label">
-                                    {t("settings.models.pricing.cacheRead")}
-                                  </span>
-                                  <input
-                                    class="input mono"
-                                    type="text"
-                                    inputmode="decimal"
-                                    value={priceCacheRead()}
-                                    onInput={(event) =>
-                                      setPriceCacheRead(event.currentTarget.value)
-                                    }
-                                  />
-                                </label>
-                                <label class="field">
-                                  <span class="field__label">
-                                    {t("settings.models.pricing.cacheWrite")}
-                                  </span>
-                                  <input
-                                    class="input mono"
-                                    type="text"
-                                    inputmode="decimal"
-                                    value={priceCacheWrite()}
-                                    onInput={(event) =>
-                                      setPriceCacheWrite(event.currentTarget.value)
-                                    }
-                                  />
-                                </label>
-                              </div>
-                              <Show when={priceError()}>
-                                {(message) => (
-                                  <p class="field__error" role="alert">
-                                    {message()}
-                                  </p>
-                                )}
-                              </Show>
-                              <div class="host__billing-actions">
-                                <button class="btn btn--quiet" type="button" onClick={setFreePrice}>
-                                  {t("settings.models.pricing.free")}
-                                </button>
-                                <button
-                                  class="btn btn--quiet"
-                                  type="button"
-                                  onClick={() => setEditingModelId(null)}
-                                >
-                                  {t("common.cancel")}
-                                </button>
-                                <button
-                                  class="btn btn--primary"
-                                  type="button"
-                                  disabled={props.busy}
-                                  onClick={() => void savePricing(model.id)}
-                                >
-                                  {t("common.save")}
-                                </button>
-                              </div>
-                            </div>
-                          </Show>
+                          <div class="host__billing-price-view">
+                            <span class="mono">
+                              {rate() ?? t("settings.models.pricing.unpriced")}
+                            </span>
+                            <button
+                              class="btn btn--quiet"
+                              type="button"
+                              disabled={props.busy}
+                              onClick={() => setConfiguringModel(model)}
+                            >
+                              {t("settings.models.edit")}
+                            </button>
+                          </div>
                         </td>
                         <td data-label={t("host.admin.credits.col.status")}>
                           <div class="host__billing-badges">
@@ -613,6 +661,17 @@ export default function AdminModelsTab(props: AdminModelsTabProps) {
           </div>
         </Show>
       </section>
+
+      <Show when={configuringModel()} keyed>
+        {(model) => (
+          <AdminModelConfigDialog
+            model={model}
+            busy={props.busy}
+            onSave={saveModelConfig}
+            onClose={() => setConfiguringModel(null)}
+          />
+        )}
+      </Show>
     </div>
   );
 }

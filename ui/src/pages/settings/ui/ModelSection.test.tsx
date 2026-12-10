@@ -478,8 +478,16 @@ describe("connected Providers", () => {
     const input = card.querySelector<HTMLInputElement>('input[name="provider_name"]');
     if (!input) throw new Error("no name field");
     flush(() => fireEvent.input(input, { target: { value: "Renamed" } }));
+    const key = card.querySelector<HTMLInputElement>('input[name="replace_api_key"]');
+    if (!key) throw new Error("no replacement key field");
+    flush(() => fireEvent.input(key, { target: { value: "sk-new" } }));
     flush(() => fireEvent.click(within(card).getByRole("button", { name: "Save" })));
-    await waitFor(() => expect(onProviderEdit).toHaveBeenCalledWith("p2", { name: "Renamed" }));
+    await waitFor(() =>
+      expect(onProviderEdit).toHaveBeenCalledWith("p2", {
+        name: "Renamed",
+        api_key: "sk-new",
+      }),
+    );
     expect(onReplaceKey).not.toHaveBeenCalled();
   });
 

@@ -1973,6 +1973,10 @@ protocol?: ProviderProtocol | null,
  */
 metadata_vendor?: string | null, 
 /**
+ * A replacement API key; absent keeps the saved one.
+ */
+api_key?: string | null, 
+/**
  * Models to add to a custom Provider, keeping every Model it already has.
  */
 add_models?: Array<ModelDeclaration>, 

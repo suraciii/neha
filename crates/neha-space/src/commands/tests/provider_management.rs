@@ -238,6 +238,7 @@ async fn an_admin_renames_and_disables_a_provider_and_a_replay_keeps_both_fields
         Id::new(),
         "provider-edit:name".to_owned(),
         ProviderEdit {
+            api_key: None,
             add_models: Vec::new(),
             remove_models: Vec::new(),
             provider: primary,
@@ -264,6 +265,7 @@ async fn an_admin_renames_and_disables_a_provider_and_a_replay_keeps_both_fields
         Id::new(),
         "provider-edit:disable".to_owned(),
         ProviderEdit {
+            api_key: None,
             add_models: Vec::new(),
             remove_models: Vec::new(),
             provider: second,
@@ -335,6 +337,7 @@ async fn the_provider_or_model_holding_the_space_default_cannot_be_disabled() {
             Id::new(),
             "provider-edit:default".to_owned(),
             ProviderEdit {
+                api_key: None,
                 add_models: Vec::new(),
                 remove_models: Vec::new(),
                 provider,
@@ -502,6 +505,7 @@ async fn a_provider_edit_rejects_an_unknown_provider_a_member_and_an_empty_edit(
             Id::new(),
             "provider-edit:unknown".to_owned(),
             ProviderEdit {
+                api_key: None,
                 add_models: Vec::new(),
                 remove_models: Vec::new(),
                 provider: Id::new(),
@@ -523,6 +527,7 @@ async fn a_provider_edit_rejects_an_unknown_provider_a_member_and_an_empty_edit(
             Id::new(),
             "provider-edit:member".to_owned(),
             ProviderEdit {
+                api_key: None,
                 add_models: Vec::new(),
                 remove_models: Vec::new(),
                 provider,
@@ -544,6 +549,7 @@ async fn a_provider_edit_rejects_an_unknown_provider_a_member_and_an_empty_edit(
             Id::new(),
             "provider-edit:empty".to_owned(),
             ProviderEdit {
+                api_key: None,
                 add_models: Vec::new(),
                 remove_models: Vec::new(),
                 provider,
@@ -661,6 +667,7 @@ async fn a_provider_edit_validates_its_address_and_metadata_vendor() {
     .await;
     let before = space.plane.store.last_seq().await.unwrap();
     let edit = |base_url: Option<String>, metadata_vendor: Option<String>| ProviderEdit {
+        api_key: None,
         add_models: Vec::new(),
         remove_models: Vec::new(),
         provider,
@@ -806,6 +813,7 @@ async fn a_catalog_provider_cannot_take_a_metadata_vendor() {
             Id::new(),
             "provider-edit:catalog-metadata".to_owned(),
             ProviderEdit {
+                api_key: None,
                 add_models: Vec::new(),
                 remove_models: Vec::new(),
                 provider,
@@ -846,6 +854,7 @@ async fn a_personal_provider_edit_needs_no_deployment_catalog() {
         ..space.context()
     };
     let edit = |provider: Id, name: Option<String>, enabled: Option<bool>| ProviderEdit {
+        api_key: None,
         add_models: Vec::new(),
         remove_models: Vec::new(),
         provider,
@@ -1054,6 +1063,7 @@ async fn a_protocol_edit_refuses_a_thinking_mapping_it_cannot_read() {
             Id::new(),
             "provider-edit:protocol".to_owned(),
             ProviderEdit {
+                api_key: None,
                 add_models: Vec::new(),
                 remove_models: Vec::new(),
                 provider,
@@ -1318,6 +1328,213 @@ async fn provider_endpoint(app: axum::Router) -> (String, tokio::task::JoinHandl
 }
 
 #[tokio::test]
+async fn an_address_and_key_edit_commit_together() {
+    let space = TestSpace::open().await;
+    let admin = account(true);
+    let (provider, _models) = add_provider(
+        &space,
+        &admin,
+        "provider-add:atomic-address-key",
+        "http://127.0.0.1:9/v1",
+        &["fast"],
+    )
+    .await;
+
+    let outcome = provider_edit(
+        &space.context(),
+        &admin,
+        Id::new(),
+        "provider-edit:atomic-address-key".to_owned(),
+        ProviderEdit {
+            api_key: Some("sk-atomic".to_owned()),
+            provider,
+            name: None,
+            enabled: None,
+            base_url: Some("http://127.0.0.1:10/v1".to_owned()),
+            protocol: None,
+            metadata_vendor: None,
+            add_models: Vec::new(),
+            remove_models: Vec::new(),
+        },
+    )
+    .await
+    .expect("the address and key commit together");
+
+    assert_eq!(outcome.events.len(), 2);
+    for event in &outcome.events {
+        assert!(!event.data.to_string().contains("sk-atomic"));
+    }
+    assert_eq!(
+        space.plane.secrets.provider_key(provider).await.unwrap(),
+        "sk-atomic"
+    );
+    assert_eq!(
+        provider_of(&space, provider).base_url,
+        "http://127.0.0.1:10/v1"
+    );
+}
+
+#[tokio::test]
+async fn adding_a_tool_model_repairs_a_text_only_provider() {
+    let space = TestSpace::open().await;
+    let admin = account(true);
+    let (personal, models) = add_personal_provider(&space, &admin).await;
+    model_set(
+        &space.context(),
+        &admin,
+        Id::new(),
+        "model-set:text-only-before-add".to_owned(),
+        ModelSet {
+            model: models[0],
+            overrides: ModelOverrides {
+                tools: Some(false),
+                ..ModelOverrides::default()
+            },
+        },
+    )
+    .await
+    .expect("the only Model becomes text only");
+
+    let outcome = provider_edit(
+        &space.context(),
+        &admin,
+        Id::new(),
+        "provider-edit:repair-tools".to_owned(),
+        ProviderEdit {
+            api_key: None,
+            provider: personal,
+            name: None,
+            enabled: None,
+            base_url: None,
+            protocol: None,
+            metadata_vendor: None,
+            add_models: vec![ModelDeclaration {
+                name: "tool".to_owned(),
+                overrides: ModelOverrides::default(),
+            }],
+            remove_models: Vec::new(),
+        },
+    )
+    .await
+    .expect("a tool Model can repair the list");
+    let models = outcome.result["models"].as_array().unwrap();
+    assert!(
+        models
+            .iter()
+            .any(|model| model["name"] == json!("tool") && model["tools"] == json!(true))
+    );
+}
+
+#[tokio::test]
+async fn a_key_only_edit_records_a_key_replacement() {
+    let space = TestSpace::open().await;
+    let admin = account(true);
+    let (provider, _models) = add_provider(
+        &space,
+        &admin,
+        "provider-add:key-only",
+        "http://127.0.0.1:9/v1",
+        &["fast"],
+    )
+    .await;
+
+    let outcome = provider_edit(
+        &space.context(),
+        &admin,
+        Id::new(),
+        "provider-edit:key-only".to_owned(),
+        ProviderEdit {
+            api_key: Some("sk-key-only".to_owned()),
+            provider,
+            name: None,
+            enabled: None,
+            base_url: None,
+            protocol: None,
+            metadata_vendor: None,
+            add_models: Vec::new(),
+            remove_models: Vec::new(),
+        },
+    )
+    .await
+    .expect("a key-only edit commits");
+
+    assert_eq!(outcome.events.len(), 1);
+    assert_eq!(outcome.events[0].kind, EventKind::ProviderKeyReplaced);
+    assert!(!outcome.events[0].data.to_string().contains("sk-key-only"));
+    assert_eq!(
+        space.plane.secrets.provider_key(provider).await.unwrap(),
+        "sk-key-only"
+    );
+}
+
+#[tokio::test]
+async fn a_model_edit_keeps_a_model_that_can_call_tools() {
+    let space = TestSpace::open().await;
+    let admin = account(true);
+    let (personal, models) = add_personal_provider(&space, &admin).await;
+    let text_only = models[0];
+    provider_edit(
+        &space.context(),
+        &admin,
+        Id::new(),
+        "provider-edit:add-tool".to_owned(),
+        ProviderEdit {
+            api_key: None,
+            provider: personal,
+            name: None,
+            enabled: None,
+            base_url: None,
+            protocol: None,
+            metadata_vendor: None,
+            add_models: vec![ModelDeclaration {
+                name: "tool".to_owned(),
+                overrides: ModelOverrides::default(),
+            }],
+            remove_models: Vec::new(),
+        },
+    )
+    .await
+    .expect("the tool Model is added");
+    model_set(
+        &space.context(),
+        &admin,
+        Id::new(),
+        "model-set:text-only".to_owned(),
+        ModelSet {
+            model: text_only,
+            overrides: ModelOverrides {
+                tools: Some(false),
+                ..ModelOverrides::default()
+            },
+        },
+    )
+    .await
+    .expect("the non-default Model becomes text only");
+    let error = error_of(
+        provider_edit(
+            &space.context(),
+            &admin,
+            Id::new(),
+            "provider-edit:remove-tool".to_owned(),
+            ProviderEdit {
+                api_key: None,
+                provider: personal,
+                name: None,
+                enabled: None,
+                base_url: None,
+                protocol: None,
+                metadata_vendor: None,
+                add_models: Vec::new(),
+                remove_models: vec!["tool".to_owned()],
+            },
+        )
+        .await,
+    );
+    assert_eq!(error.code(), ErrorCode::InvalidArgument);
+    assert!(error.message().contains("tools"));
+}
+
+#[tokio::test]
 async fn a_provider_test_reports_a_missing_v1_and_a_readable_listing() {
     use axum::http::header::AUTHORIZATION;
     use axum::routing::get;
@@ -1505,6 +1722,7 @@ async fn a_provider_edit_adds_and_removes_models_in_one_write() {
         Id::new(),
         "provider-edit:incremental".to_owned(),
         ProviderEdit {
+            api_key: None,
             provider,
             name: None,
             enabled: None,
@@ -1784,6 +2002,7 @@ async fn a_provider_edit_keeps_the_default_and_at_least_one_model() {
             Id::new(),
             "provider-edit:guards".to_owned(),
             ProviderEdit {
+                api_key: None,
                 provider,
                 name: None,
                 enabled: None,

@@ -9,7 +9,7 @@ use neha::time::Timestamp;
 use neha::usage::{ModelPricing, ProviderScope};
 use serde::{Deserialize, Serialize};
 
-use crate::model::discover_models;
+use crate::model::{discover_models, discover_models_with_timeout};
 use crate::net::destination_is_allowed;
 use crate::server::{DeploymentModelCatalog, DeploymentModelRuntime};
 use crate::state::{ModelView, ProviderView, legacy_thinking_levels};
@@ -52,9 +52,30 @@ pub struct AdminAddProviderRequest {
     /// Explicitly declared Models for custom endpoints.
     #[serde(default)]
     pub models: Vec<AdminModelDeclaration>,
+    /// Discovered Model names to keep, when `discover` is set. An absent list
+    /// keeps every Model the endpoint lists.
+    #[serde(default)]
+    pub selected_models: Option<Vec<String>>,
     /// Model names to publish immediately (only allowed for Models with pricing).
     #[serde(default)]
     pub publish_models: Vec<String>,
+}
+
+/// Request payload for previewing the Models an endpoint lists.
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct AdminPreviewProviderRequest {
+    /// Endpoint base URL (required for custom providers; optional override for catalog).
+    #[serde(default)]
+    pub base_url: Option<String>,
+    /// Protocol (`chat_completions`, `openai_responses`, `anthropic_messages`).
+    #[serde(default)]
+    pub protocol: Option<ProviderProtocol>,
+    /// Upstream API key used only to list Models; never stored or returned.
+    #[serde(default)]
+    pub api_key: Option<String>,
+    /// Catalog vendor id to resolve the protocol and base URL from.
+    #[serde(default)]
+    pub vendor: Option<String>,
 }
 
 /// One Model declared when adding a custom Deployment Provider.
@@ -130,6 +151,18 @@ pub struct AdminModelView {
     pub is_default: bool,
     pub created_at: i64,
     pub updated_at: i64,
+}
+
+/// One Model an endpoint listed in a read-only preview (never persisted).
+#[derive(Clone, Debug, Serialize)]
+pub struct AdminPreviewModelView {
+    pub name: String,
+    pub display_name: Option<String>,
+    pub context_limit: Option<u32>,
+    pub max_output: Option<u32>,
+    pub reads_images: bool,
+    pub tools: bool,
+    pub pricing: Option<ModelPricing>,
 }
 
 /// Summary of one catalog vendor available when connecting a Deployment Provider.
@@ -319,6 +352,11 @@ impl Hosting {
                 "a Deployment Provider API key cannot be empty".to_owned(),
             ));
         }
+        if request.selected_models.is_some() && (!request.discover || request.vendor.is_some()) {
+            return Err(HostingError::Message(
+                "selected_models only apply to a discovered custom Deployment Provider".to_owned(),
+            ));
+        }
 
         let now = Timestamp::now().as_microseconds();
         let provider_id = Id::new();
@@ -430,10 +468,30 @@ impl Hosting {
                 .unwrap_or_else(|| base_url.clone());
 
             let models = if request.discover {
-                let discovered =
+                let mut discovered =
                     discover_models(&base_url, &request.api_key, protocol, self.policy.security)
                         .await
                         .map_err(|error| HostingError::Message(error.to_string()))?;
+                if let Some(selected) = request.selected_models.as_deref() {
+                    if selected.is_empty() {
+                        return Err(HostingError::Message(
+                            "selected_models must name at least one Model".to_owned(),
+                        ));
+                    }
+                    let missing: Vec<&str> = selected
+                        .iter()
+                        .map(String::as_str)
+                        .filter(|name| !discovered.iter().any(|model| model.name == *name))
+                        .collect();
+                    if !missing.is_empty() {
+                        return Err(HostingError::Message(format!(
+                            "the endpoint does not list {}",
+                            missing.join(", ")
+                        )));
+                    }
+                    let keep: HashSet<&str> = selected.iter().map(String::as_str).collect();
+                    discovered.retain(|model| keep.contains(model.name.as_str()));
+                }
                 if discovered.is_empty() {
                     return Err(HostingError::Message(
                         "the endpoint discovered no Models".to_owned(),
@@ -571,6 +629,110 @@ impl Hosting {
             })
             .collect();
         Ok((provider_view, model_views))
+    }
+
+    /// Lists the Models an endpoint reports without writing anything (Operator only).
+    pub async fn admin_preview_deployment_models(
+        &self,
+        operator: &HostAccount,
+        request: AdminPreviewProviderRequest,
+    ) -> Result<Vec<AdminPreviewModelView>, HostingError> {
+        self.require_fresh_operator(operator, "only an Operator manages Deployment Providers")
+            .await?;
+        let vendor = request
+            .vendor
+            .as_deref()
+            .map(str::trim)
+            .filter(|vendor| !vendor.is_empty());
+        let (protocol, base_url) = if let Some(vendor_id) = vendor {
+            let catalog = self
+                .catalog
+                .catalog()
+                .await
+                .map_err(|error| HostingError::Message(error.to_string()))?;
+            let entry = catalog.provider(vendor_id).ok_or_else(|| {
+                HostingError::Message(format!("the catalog has no vendor {vendor_id:?}"))
+            })?;
+            let protocol = request
+                .protocol
+                .or_else(|| entry.protocol())
+                .ok_or_else(|| {
+                    HostingError::Message(format!(
+                        "the catalog vendor {vendor_id:?} speaks no protocol Neha implements"
+                    ))
+                })?;
+            let base_url = request
+                .base_url
+                .as_deref()
+                .map(str::trim)
+                .filter(|url| !url.is_empty())
+                .map(str::to_owned)
+                .or_else(|| entry.base_url())
+                .ok_or_else(|| {
+                    HostingError::Message(format!(
+                        "the catalog vendor {vendor_id:?} names no usable base URL; pass base_url"
+                    ))
+                })?;
+            (protocol, base_url)
+        } else {
+            let protocol = request.protocol.ok_or_else(|| {
+                HostingError::Message(
+                    "a custom Deployment Provider requires protocol (chat_completions, openai_responses, or anthropic_messages)".to_owned(),
+                )
+            })?;
+            let base_url = request
+                .base_url
+                .as_deref()
+                .map(str::trim)
+                .filter(|url| !url.is_empty())
+                .ok_or_else(|| {
+                    HostingError::Message(
+                        "a custom Deployment Provider requires base_url".to_owned(),
+                    )
+                })?
+                .to_owned();
+            (protocol, base_url)
+        };
+        self.validate_deployment_provider_url(&base_url)?;
+        let api_key = request.api_key.unwrap_or_default();
+        let discovered = discover_models_with_timeout(
+            &base_url,
+            api_key.trim(),
+            protocol,
+            self.policy.security,
+            std::time::Duration::from_secs(10),
+        )
+        .await
+        .map_err(|error| HostingError::Message(error.to_string()))?;
+        if !api_key.trim().is_empty()
+            && discovered.iter().any(|model| {
+                model.name.contains(api_key.trim())
+                    || model
+                        .display_name
+                        .as_deref()
+                        .is_some_and(|name| name.contains(api_key.trim()))
+            })
+        {
+            return Err(HostingError::Message(
+                "the endpoint echoed the credential in its Model list; check it before trusting the address"
+                    .to_owned(),
+            ));
+        }
+        Ok(discovered
+            .into_iter()
+            .take(500)
+            .map(|model| AdminPreviewModelView {
+                name: model.name,
+                display_name: model.display_name,
+                context_limit: model.context_limit,
+                max_output: model.max_output,
+                // Discovery discloses names and capacities only; a later add
+                // applies these same connection defaults.
+                reads_images: false,
+                tools: true,
+                pricing: None,
+            })
+            .collect())
     }
 
     /// Deletes one Deployment Provider and its Models (Operator only).
