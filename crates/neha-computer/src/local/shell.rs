@@ -17,6 +17,7 @@ use std::io::{Seek as _, SeekFrom};
 use tokio::process::Command;
 
 use crate::action::ActionResult;
+use crate::sandbox::resolver_mount_args;
 #[cfg(windows)]
 use crate::win32::JobObject;
 
@@ -458,7 +459,9 @@ impl LocalRuntime {
                 &self.root,
                 self.cwd.as_deref(),
                 self.cli_dir.as_deref(),
-            );
+                &self.hidden,
+            )
+            .map_err(ActionResult::failed)?;
             mount_script(&mut arguments, script);
             #[cfg(target_os = "linux")]
             let command = match script {
@@ -1072,7 +1075,10 @@ pub(super) fn resolve_probe_shell() -> Option<String> {
 pub fn probe_hosted(bwrap: &Path, workspace: &Path) -> Result<(), RuntimeError> {
     check_bwrap_version(bwrap).map_err(RuntimeError::NoSandbox)?;
     let output = std::process::Command::new(bwrap)
-        .args(hosted_sandbox_args(bwrap, workspace, None, None))
+        .args(
+            hosted_sandbox_args(bwrap, workspace, None, None, &[])
+                .map_err(RuntimeError::NoSandbox)?,
+        )
         .arg("/usr/bin/sh")
         .arg("-c")
         .arg("true")
@@ -1203,6 +1209,14 @@ pub(super) fn validate_hosted_mounts(
             ));
         }
     }
+    // The resolver is the one host file the sandbox binds by itself. Refuse a
+    // layout whose `/etc/resolv.conf` is not a regular file, or resolves into
+    // a hidden root, before a shell is ever built.
+    resolver_mount_args(hidden, &[]).map_err(|error| {
+        RuntimeError::NoSandbox(format!(
+            "the Hosted sandbox cannot see the host's resolver: {error}"
+        ))
+    })?;
 
     Ok(())
 }
@@ -1224,13 +1238,19 @@ pub(super) fn validate_hosted_mounts(
 /// skill's `neha` commands work in the shell; the mount is skipped when the
 /// caller has no CLI directory. `_bwrap` is the binary that will run these
 /// arguments; they are the same for every bwrap path.
+///
+/// `hidden` are the roots the sandbox must not expose. They take part only in
+/// the resolver check: a host `/etc/resolv.conf` that resolves inside the
+/// Space's own state is refused rather than mounted.
 fn hosted_sandbox_args(
     _bwrap: &Path,
     workspace: &Path,
     cwd: Option<&Path>,
     cli_dir: Option<&Path>,
-) -> Vec<OsString> {
+    hidden: &[PathBuf],
+) -> Result<Vec<OsString>, String> {
     let mut arguments = Vec::new();
+    let mut system_mounts = Vec::new();
     // A system directory that does not exist is skipped, so the same rootfs
     // works on a distribution where it is missing.
     for directory in ["/usr", "/bin", "/lib", "/lib64", "/etc"] {
@@ -1238,8 +1258,18 @@ fn hosted_sandbox_args(
             arguments.push(OsString::from("--ro-bind"));
             arguments.push(OsString::from(directory));
             arguments.push(OsString::from(directory));
+            system_mounts.push(PathBuf::from(directory));
         }
     }
+    // A resolver configuration that names a file outside those mounts — the
+    // systemd-resolved, NetworkManager, or NixOS layout — is bound as that one
+    // file, so the sandbox resolves names instead of seeing a dangling
+    // symlink. The whole `/run` is never mounted.
+    arguments.extend(
+        resolver_mount_args(hidden, &system_mounts).map_err(|error| {
+            format!("the Hosted sandbox cannot see the host's resolver: {error}")
+        })?,
+    );
     arguments.extend(
         [
             "--dev",
@@ -1279,7 +1309,7 @@ fn hosted_sandbox_args(
     arguments.push(start.into_os_string());
     arguments.push(OsString::from("--"));
 
-    arguments
+    Ok(arguments)
 }
 
 /// The one-digit descriptor the shell mounts as the Bot's folder.
