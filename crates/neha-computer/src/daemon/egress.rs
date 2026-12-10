@@ -22,9 +22,10 @@
 //! the daemon starts. The Supervisor treats a Worker that exited straight
 //! after start as a failed start and removes it.
 
-use std::io::{self, Write as _};
+use std::io::{self, Read as _, Write as _};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, ToSocketAddrs as _};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, bail};
 
@@ -33,6 +34,17 @@ pub const GUARD_ENV: &str = "NEHA_WORKER_EGRESS_GUARD";
 
 /// The nftables table the guard owns.
 const TABLE: &str = "neha_worker_egress";
+
+/// How long one `nft` invocation may run before the guard kills it.
+///
+/// Installing one table takes milliseconds; a hung `nft` must not leave a
+/// Worker container running without a daemon (and therefore without a
+/// service) forever. A timeout exits the guard, so the Supervisor can treat
+/// the start as failed.
+const NFT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How often the guard checks whether `nft` finished.
+const NFT_POLL_INTERVAL: Duration = Duration::from_millis(10);
 
 /// The unprivileged user and group the Worker image runs as.
 ///
@@ -219,13 +231,34 @@ fn ipv4_gateway(routes: &str) -> Option<Ipv4Addr> {
     })
 }
 
-/// Applies one ruleset to the current network namespace.
-fn apply_nft(rules: &str) -> Result<()> {
-    let mut child = Command::new("nft")
+/// The `nft` command for one ruleset.
+///
+/// The child starts from an empty environment: it needs `PATH` to be found
+/// and nothing else, and in particular it must not inherit the Worker's
+/// token, Space URL, or credential variables. `nft` is a system tool; a
+/// compromised ruleset can do no more than the guard already may.
+fn nft_command() -> Command {
+    let path = std::env::var_os("PATH").unwrap_or_else(|| {
+        std::ffi::OsString::from("/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
+    });
+    let mut command = Command::new("nft");
+    command
+        .env_clear()
+        .env("PATH", path)
         .args(["-f", "-"])
         .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    command
+}
+
+/// Applies one ruleset to the current network namespace.
+///
+/// The write and the wait are bounded: `nft` that never answers is killed and
+/// fails the guard, so a hung ruleset cannot leave an unguarded or a
+/// daemon-less Worker running.
+fn apply_nft(rules: &str) -> Result<()> {
+    let mut child = nft_command()
         .spawn()
         .context("nft is not installed in the Worker image")?;
     let mut stdin = child
@@ -236,15 +269,38 @@ fn apply_nft(rules: &str) -> Result<()> {
         .write_all(rules.as_bytes())
         .context("the egress ruleset could not be written to nft")?;
     drop(stdin);
-    let output = child.wait_with_output().context("nft did not answer")?;
-    if !output.status.success() {
+    let status = wait_bounded(&mut child, NFT_TIMEOUT)?;
+    let mut stderr = String::new();
+    if let Some(mut pipe) = child.stderr.take() {
+        let _ = pipe.read_to_string(&mut stderr);
+    }
+    if !status.success() {
         bail!(
             "nft rejected the egress ruleset ({}): {}",
-            output.status,
-            String::from_utf8_lossy(&output.stderr).trim()
+            status,
+            stderr.trim()
         );
     }
     Ok(())
+}
+
+/// Waits for one child until its deadline, killing and reaping it after.
+///
+/// A process that hangs in a system call cannot answer; the guard kills it
+/// and returns the error the caller reports before it exits without serving.
+fn wait_bounded(child: &mut Child, timeout: Duration) -> Result<ExitStatus> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if let Some(status) = child.try_wait().context("cannot poll nft")? {
+            return Ok(status);
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            bail!("nft did not answer within {}s", timeout.as_secs());
+        }
+        std::thread::sleep(NFT_POLL_INTERVAL);
+    }
 }
 
 /// Drops root, every capability, and every capability the process could
@@ -349,9 +405,12 @@ fn drop_privileges() -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{DROPPED_IPV4, DROPPED_IPV6, EgressPolicy, enforce, ipv4_gateway};
+    use super::{
+        DROPPED_IPV4, DROPPED_IPV6, EgressPolicy, enforce, ipv4_gateway, nft_command, wait_bounded,
+    };
     use std::cell::Cell;
     use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+    use std::time::Duration;
 
     fn policy() -> EgressPolicy {
         EgressPolicy {
@@ -443,6 +502,66 @@ eth0\t000011AC\t00000000\t0001\t0\t0\t0\t0000FFFF\t0\t0\t0
             None,
             "a default route without a gateway names no host address"
         );
+    }
+
+    /// The guard never hands the Worker's credential or Space URL to a child
+    /// process: `nft` needs only `PATH`.
+    #[test]
+    fn the_nft_child_gets_a_clean_environment() {
+        let command = nft_command();
+        let names: Vec<String> = command
+            .get_envs()
+            .map(|(name, _)| name.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            names,
+            ["PATH"],
+            "nft inherits no Worker variable: {names:?}"
+        );
+        assert!(
+            !names.iter().any(|name| name.contains("NEHA_WORKER")),
+            "the Worker token or Space URL must never reach nft: {names:?}"
+        );
+    }
+
+    /// A hung `nft` is killed at the deadline and reported as a failed guard;
+    /// the caller then exits before the daemon can start.
+    #[cfg(unix)]
+    #[test]
+    fn a_hung_nft_is_killed_and_fails_the_guard() {
+        let mut child = std::process::Command::new("sleep")
+            .arg("60")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("a shell to hang");
+        let started = std::time::Instant::now();
+        let error = wait_bounded(&mut child, Duration::from_millis(100))
+            .expect_err("a hung nft must fail the guard");
+        assert!(error.to_string().contains("did not answer"), "{error}");
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "the guard waited for the hung child"
+        );
+        assert!(
+            child.try_wait().expect("a reaped child").is_some(),
+            "the hung nft must be reaped"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_finished_nft_answers_before_the_deadline() {
+        let mut child = std::process::Command::new("true")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("a shell to exit");
+        let status =
+            wait_bounded(&mut child, Duration::from_secs(2)).expect("a finished nft answers");
+        assert!(status.success());
     }
 
     #[test]
