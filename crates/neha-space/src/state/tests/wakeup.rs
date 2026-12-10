@@ -15,7 +15,7 @@ use crate::state::WakeupState;
 fn assert_wakeup_matches(state: &State, wakeup: &WakeupState, now: Timestamp) {
     assert_eq!(
         wakeup.next_wakeup_at(state, now),
-        crate::standing::next_wakeup_at(state, now),
+        crate::bot::automation::next_wakeup_at(state, now),
         "wakeup differs at {now}"
     );
 }

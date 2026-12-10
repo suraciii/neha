@@ -7,19 +7,18 @@ use serde_json::json;
 
 use crate::identity::Account;
 use crate::server::{ApiError, SpaceServer, identity_error};
-use crate::state::RunStatus;
 
 use super::{
     CommandContext, append, append_confirming, append_with_secrets,
-    bots::bot_delete_inner,
     computers::{computer_delete_for_member_leave, computer_revoke},
     mcp::mcp_remove,
     page::page_delete,
     providers::provider_remove,
-    standing::remove as standing_remove,
     stop_end_events,
     vault::vault_remove,
 };
+use crate::bot::automation::commands::remove as standing_remove;
+use crate::bot::commands::bots::bot_delete_inner;
 
 #[cfg(feature = "test-support")]
 type TestPause = (
@@ -753,10 +752,7 @@ async fn stop_runs(
                         .bots
                         .get(&run.bot)
                         .is_some_and(|bot| bot.owner == account))
-                    && matches!(
-                        run.status,
-                        RunStatus::Queued | RunStatus::Running | RunStatus::Waiting
-                    )
+                    && run.status.is_active()
             })
             .map(|run| run.bot)
             .collect::<Vec<_>>();
@@ -790,10 +786,7 @@ async fn stop_runs(
                         .get(&run.bot)
                         .is_some_and(|bot| bot.owner == account))
                     && bots.contains(&run.bot)
-                    && matches!(
-                        run.status,
-                        RunStatus::Queued | RunStatus::Running | RunStatus::Waiting
-                    )
+                    && run.status.is_active()
             })
             .cloned()
             .collect::<Vec<_>>();

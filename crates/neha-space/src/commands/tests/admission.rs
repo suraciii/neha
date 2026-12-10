@@ -123,7 +123,7 @@ async fn a_pending_legacy_import_refuses_a_write_but_keeps_reads() {
     let space = TestSpace::open().await;
     let acting = Id::new();
     let context = space.context();
-    space.secrets.mark_legacy_import_pending();
+    space.plane.secrets.mark_legacy_import_pending();
 
     let refused = admit_write_gate(&context, acting, true, false)
         .await

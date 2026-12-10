@@ -109,10 +109,10 @@ where
     let next_due = match &data.trigger {
         StandingTrigger::Schedule(schedule) => match schedule.at {
             Some(at) => Some(at),
-            None => crate::standing::next_due(&data.trigger, event.at, &data.time_zone),
+            None => crate::bot::automation::next_due(&data.trigger, event.at, &data.time_zone),
         },
         StandingTrigger::Watch(_) => {
-            crate::standing::next_due(&data.trigger, event.at, &data.time_zone)
+            crate::bot::automation::next_due(&data.trigger, event.at, &data.time_zone)
         }
     };
     state.insert_standing_work(
@@ -186,7 +186,7 @@ impl StandingWorkView {
         if next.paused || next.done {
             next.next_due = None;
         } else if trigger_changed || data.paused == Some(false) {
-            next.next_due = crate::standing::next_due(&next.trigger, at, &next.time_zone);
+            next.next_due = crate::bot::automation::next_due(&next.trigger, at, &next.time_zone);
         }
         next
     }
@@ -317,7 +317,7 @@ where
         work.next_due = None;
     } else {
         work.next_due =
-            crate::standing::next_due(&work.trigger, data.scheduled_at, &work.time_zone);
+            crate::bot::automation::next_due(&work.trigger, data.scheduled_at, &work.time_zone);
     }
     Ok(())
 }
@@ -406,10 +406,8 @@ where
     if matches!(
         &work.trigger,
         StandingTrigger::Schedule(schedule) if schedule.at.is_some()
-    ) && matches!(
-        status,
-        RunStatus::Succeeded | RunStatus::Failed | RunStatus::Cancelled
-    ) {
+    ) && status.is_terminal()
+    {
         work.done = true;
         work.paused = false;
         work.next_due = None;
@@ -513,13 +511,7 @@ impl State {
         let mut runs: Vec<&super::RunView> = self
             .runs
             .values()
-            .filter(|run| {
-                run.standing_work == Some(work)
-                    && matches!(
-                        run.status,
-                        RunStatus::Queued | RunStatus::Running | RunStatus::Waiting
-                    )
-            })
+            .filter(|run| run.standing_work == Some(work) && run.status.is_active())
             .collect();
         runs.sort_by_key(|run| run.seq);
         runs
@@ -531,11 +523,7 @@ impl State {
         self.runs
             .values()
             .filter(|run| {
-                run.origin == neha::record::RunOrigin::StandingWork
-                    && matches!(
-                        run.status,
-                        RunStatus::Queued | RunStatus::Running | RunStatus::Waiting
-                    )
+                run.origin == neha::record::RunOrigin::StandingWork && run.status.is_active()
             })
             .count()
     }

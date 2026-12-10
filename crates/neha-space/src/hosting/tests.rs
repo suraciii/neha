@@ -1648,7 +1648,7 @@ async fn member_departure_disposes_resources_and_replays_the_same_state(owner_re
             .await
             .expect("the personal credential");
 
-        let standing = crate::standing::StandingOps {
+        let standing = crate::bot::automation::StandingOps {
             store: &server.store,
             state: &server.state,
             events: &server.events,

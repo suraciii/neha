@@ -6,12 +6,12 @@
 //! truth, and every change enters it as an event whose sequence number is the
 //! cursor a reader resumes from.
 
-mod approvals;
 mod audience;
 pub mod auth_state;
 pub mod authenticator;
 pub mod billing;
 pub mod blobs;
+pub(crate) mod bot;
 pub mod builtin_plugins;
 pub(crate) mod clock;
 pub mod commands;
@@ -26,7 +26,6 @@ pub mod diagnostics;
 mod dispatch;
 mod entities;
 mod error;
-mod expiry;
 pub mod home;
 pub mod hosting;
 pub mod identity;
@@ -34,7 +33,6 @@ pub mod kek;
 mod legacy;
 mod local;
 pub mod mcp;
-mod memory;
 pub mod metrics;
 pub mod model;
 pub(crate) mod net;
@@ -51,8 +49,6 @@ mod projection;
 mod proxy;
 mod push;
 pub mod remote;
-mod run;
-pub mod runs;
 pub mod schema;
 pub mod screens;
 mod search;
@@ -61,7 +57,7 @@ pub mod server;
 pub mod skills;
 mod space;
 mod space_backend;
-pub mod standing;
+mod space_tasks;
 pub mod state;
 pub mod stdio;
 pub mod store;
@@ -112,11 +108,11 @@ pub use store::{AppendRequest, AppendResult, EventPage, Projection, Store, Store
 #[doc(hidden)]
 pub mod test_support {
     pub use super::authenticator::test_support as authenticator;
+    pub use super::bot::automation::pause_check_handoff_for_test;
     pub use super::commands::test_support as commands;
     pub use super::hosting::test_support as hosting;
     pub use super::identity::test_support as identity;
     pub use super::server::test_support as server;
-    pub use super::standing::pause_check_handoff_for_test;
 
     /// The entity/projection writer manifest a current Space signs.
     ///

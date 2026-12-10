@@ -33,7 +33,7 @@ use super::{
 };
 
 /// Creates a Group and its initial membership in one transaction.
-pub(super) async fn group_create(
+pub(crate) async fn group_create(
     context: &CommandContext<'_>,
     account: &Account,
     command_id: Id,
@@ -146,7 +146,7 @@ pub(super) async fn group_create(
 }
 
 /// Adds one User or Bot to a Group.
-pub(super) async fn group_member_add(
+pub(crate) async fn group_member_add(
     context: &CommandContext<'_>,
     account: &Account,
     command_id: Id,
@@ -243,7 +243,7 @@ pub(super) async fn group_member_add(
 }
 
 /// Removes one Group member and ends the work that member held in the Group.
-pub(super) async fn group_member_remove(
+pub(crate) async fn group_member_remove(
     context: &CommandContext<'_>,
     account: &Account,
     command_id: Id,
@@ -264,7 +264,7 @@ pub(super) async fn group_member_remove(
 }
 
 /// Leaves a Group and ends only the caller's work there.
-pub(super) async fn group_leave(
+pub(crate) async fn group_leave(
     context: &CommandContext<'_>,
     account: &Account,
     command_id: Id,
@@ -521,7 +521,7 @@ async fn remove_group_member(
 }
 
 /// Deletes a Group and ends every Run and waiting request in it.
-pub(super) async fn group_delete(
+pub(crate) async fn group_delete(
     context: &CommandContext<'_>,
     account: &Account,
     command_id: Id,
@@ -638,7 +638,7 @@ pub(super) async fn group_delete(
 ///
 /// Only a User the Bot allows may open one. A Chat the record already holds is
 /// answered as it is, so the command is idempotent across retries.
-pub(super) async fn chat_open(
+pub(crate) async fn chat_open(
     context: &CommandContext<'_>,
     account: &Account,
     command_id: Id,
@@ -903,7 +903,7 @@ fn require_file_post(state: &State, owner: Id, chat: Id) -> Result<(), ApiError>
 }
 
 /// Lists every Chat the caller owns, with its Bot's current identity.
-pub(super) fn chat_list(
+pub(crate) fn chat_list(
     context: &CommandContext<'_>,
     account: &Account,
 ) -> Result<Outcome, ApiError> {
@@ -937,7 +937,7 @@ pub(super) fn chat_list(
 }
 
 /// Lists the caller's Chats and Groups as Conversations.
-pub(super) fn conversation_list(
+pub(crate) fn conversation_list(
     context: &CommandContext<'_>,
     account: &Account,
 ) -> Result<Outcome, ApiError> {
@@ -962,7 +962,7 @@ pub(super) fn conversation_list(
 }
 
 /// Lists the Groups the caller may read.
-pub(super) fn group_list(
+pub(crate) fn group_list(
     context: &CommandContext<'_>,
     account: &Account,
 ) -> Result<Outcome, ApiError> {
@@ -988,7 +988,7 @@ pub(super) fn group_list(
 /// Canvas object, revision, writer, and time belong to `group_show` and to
 /// live save events. An empty Canvas reads as absent here, as it has nothing
 /// to open.
-pub(super) fn listed_group(mut group: GroupView) -> GroupView {
+pub(crate) fn listed_group(mut group: GroupView) -> GroupView {
     group.canvas_present = Some(
         group
             .canvas
@@ -1000,7 +1000,7 @@ pub(super) fn listed_group(mut group: GroupView) -> GroupView {
 }
 
 /// Reads one Group the caller may see.
-pub(super) fn group_show(
+pub(crate) fn group_show(
     context: &CommandContext<'_>,
     account: &Account,
     group: Id,
@@ -1030,7 +1030,7 @@ pub(super) fn group_show(
 /// save must name exactly the next one. A save that lost the race is refused
 /// with a Conflict that names the current revision and who wrote it, so the
 /// client reloads and retries instead of overwriting the other writer.
-pub(super) async fn group_canvas_save(
+pub(crate) async fn group_canvas_save(
     context: &CommandContext<'_>,
     account: &Account,
     command_id: Id,
@@ -1136,7 +1136,7 @@ pub(super) async fn group_canvas_save(
 }
 
 /// Sets one principal's role in a Group.
-pub(super) async fn group_grant_set(
+pub(crate) async fn group_grant_set(
     context: &CommandContext<'_>,
     account: &Account,
     command_id: Id,
@@ -1292,7 +1292,7 @@ pub(super) async fn group_grant_set(
 }
 
 /// Revokes one principal's role in a Group.
-pub(super) async fn group_grant_revoke(
+pub(crate) async fn group_grant_revoke(
     context: &CommandContext<'_>,
     account: &Account,
     command_id: Id,
@@ -1439,7 +1439,7 @@ async fn revoke_everyone(
 }
 
 /// Sets how one Bot answers new Messages in a Group.
-pub(super) async fn group_bot_subscribe(
+pub(crate) async fn group_bot_subscribe(
     context: &CommandContext<'_>,
     account: &Account,
     command_id: Id,
@@ -1510,7 +1510,7 @@ pub(super) async fn group_bot_subscribe(
 }
 
 /// Lists a Group's Threads, most recently active first.
-pub(super) async fn group_threads_list(
+pub(crate) async fn group_threads_list(
     context: &CommandContext<'_>,
     account: &Account,
     group: Id,
@@ -1542,7 +1542,7 @@ pub(super) async fn group_threads_list(
 }
 
 /// Lists the Files in a Conversation the caller may read.
-pub(super) async fn file_list(
+pub(crate) async fn file_list(
     context: &CommandContext<'_>,
     account: &Account,
     chat: Id,
@@ -1564,7 +1564,7 @@ pub(super) async fn file_list(
 }
 
 /// Reads a Chat's Messages after the caller's cursor.
-pub(super) async fn chat_read(
+pub(crate) async fn chat_read(
     context: &CommandContext<'_>,
     account: &Account,
     chat: Id,
@@ -1595,7 +1595,7 @@ pub(super) async fn chat_read(
 }
 
 /// Reads a Conversation's Messages after the caller's cursor.
-pub(super) async fn conversation_read(
+pub(crate) async fn conversation_read(
     context: &CommandContext<'_>,
     account: &Account,
     conversation: Id,

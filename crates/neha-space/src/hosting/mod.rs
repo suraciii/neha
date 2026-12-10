@@ -479,7 +479,7 @@ static UNFREEZE_DONE: std::sync::Mutex<Option<HashMap<Id, Arc<tokio::sync::Notif
 struct SpaceRuntime {
     server: Arc<SpaceServer>,
     router: Router,
-    tasks: Vec<JoinHandle<()>>,
+    tasks: crate::space_tasks::SpaceTasks,
 }
 
 impl SpaceRuntime {
@@ -491,9 +491,7 @@ impl SpaceRuntime {
 impl Drop for SpaceRuntime {
     fn drop(&mut self) {
         self.server.close();
-        for task in &self.tasks {
-            task.abort();
-        }
+        self.tasks.abort_all();
     }
 }
 

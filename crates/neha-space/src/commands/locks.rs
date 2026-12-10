@@ -480,7 +480,7 @@ mod tests {
     #[tokio::test]
     async fn the_documented_nestings_pass() {
         let locks = Locks::default();
-        let runs = crate::runs::RunQueue::new();
+        let runs = crate::bot::run::RunQueue::new();
         let bot = Id::new();
         command_root(async {
             // approval_decide: approvals -> groups -> admit -> gate -> assignments.
@@ -550,7 +550,7 @@ mod tests {
 
     #[tokio::test]
     async fn entity_locks_taken_in_id_order_pass() {
-        let runs = crate::runs::RunQueue::new();
+        let runs = crate::bot::run::RunQueue::new();
         let (low, high) = ordered_ids();
         command_root(async {
             let _first = runs.admit(low).await;
@@ -565,7 +565,7 @@ mod tests {
     #[tokio::test]
     #[should_panic(expected = "lock order violation in a Command task")]
     async fn entity_locks_taken_out_of_id_order_panic() {
-        let runs = crate::runs::RunQueue::new();
+        let runs = crate::bot::run::RunQueue::new();
         let (low, high) = ordered_ids();
         command_root(async {
             let _first = runs.admit(high).await;
@@ -590,7 +590,7 @@ mod tests {
     #[tokio::test]
     #[should_panic(expected = "lock order violation in a Command task")]
     async fn taking_one_entity_twice_panics() {
-        let runs = crate::runs::RunQueue::new();
+        let runs = crate::bot::run::RunQueue::new();
         let bot = Id::new();
         command_root(async {
             let _first = runs.admit(bot).await;
@@ -615,7 +615,7 @@ mod tests {
     #[tokio::test]
     #[should_panic(expected = "lock order violation in a Pump task")]
     async fn a_pump_inversion_names_the_pump() {
-        let runs = crate::runs::RunQueue::new();
+        let runs = crate::bot::run::RunQueue::new();
         let bot = Id::new();
         pump_root(async {
             let _gate = runs.gate(bot).await;
@@ -799,7 +799,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn moving_a_guard_to_another_task_keeps_both_stacks_intact() {
         let locks = Arc::new(Locks::default());
-        let runs = Arc::new(crate::runs::RunQueue::new());
+        let runs = Arc::new(crate::bot::run::RunQueue::new());
         let bot = Id::new();
         let (guard_tx, guard_rx) = tokio::sync::oneshot::channel();
         let (dropped_tx, dropped_rx) = tokio::sync::oneshot::channel();
@@ -860,14 +860,14 @@ mod tests {
     #[test]
     fn the_run_side_duplicates_are_gone() {
         for (name, source) in [
-            ("runs/recorder.rs", include_str!("../runs/recorder.rs")),
+            ("bot/run/journal.rs", include_str!("../bot/run/journal.rs")),
             (
-                "commands/runs/execution.rs",
-                include_str!("../commands/runs/execution.rs"),
+                "bot/commands/runs/execution.rs",
+                include_str!("../bot/commands/runs/execution.rs"),
             ),
             (
-                "commands/runs/recovery.rs",
-                include_str!("../commands/runs/recovery.rs"),
+                "bot/commands/runs/recovery.rs",
+                include_str!("../bot/commands/runs/recovery.rs"),
             ),
         ] {
             assert!(
@@ -875,12 +875,12 @@ mod tests {
                 "{name} still carries a command-plane lock reference"
             );
         }
-        let run_deps = include_str!("../runs.rs");
+        let run_deps = include_str!("../bot/run/queue.rs");
         let deps = run_deps
             .split("pub(crate) struct RunDeps")
             .nth(1)
             .and_then(|rest| rest.split("impl RunDeps").next())
-            .expect("RunDeps is declared in runs.rs");
+            .expect("RunDeps is declared in bot/run/queue.rs");
         assert!(
             !deps.contains("Mutex<()>"),
             "RunDeps duplicates a command-plane lock instead of holding Locks"

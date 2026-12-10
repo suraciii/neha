@@ -19,7 +19,7 @@ use serde_json::Value;
 
 use crate::blobs::{BlobStream, Blobs};
 use crate::commands::{self, hot_is_newer};
-use crate::state::{RunStatus, RunView};
+use crate::state::RunView;
 
 use super::{ApiError, Authed, SpaceServer, bearer};
 
@@ -256,12 +256,9 @@ pub(super) async fn run_action_image(
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         !state.runs.contains_key(&run)
-            && projected.as_ref().is_some_and(|snapshot| {
-                matches!(
-                    snapshot.status,
-                    RunStatus::Queued | RunStatus::Running | RunStatus::Waiting
-                )
-            })
+            && projected
+                .as_ref()
+                .is_some_and(|snapshot| snapshot.status.is_active())
     };
     if reread {
         projected = server
@@ -289,17 +286,14 @@ pub(super) async fn run_action_image(
             }
             let digest = picture_for_action(hot, action)
                 .ok_or_else(|| ApiError::not_found("no such picture"))?;
-            (digest, (!is_active_run(hot)).then_some(hot.chat))
+            (digest, (!hot.status.is_active()).then_some(hot.chat))
         } else {
             let projected = projected
                 .as_ref()
                 .ok_or_else(|| ApiError::not_found("no such picture"))?;
             if projected.run != run
                 || projected.acting != account.id
-                || !matches!(
-                    projected.status,
-                    RunStatus::Succeeded | RunStatus::Failed | RunStatus::Cancelled
-                )
+                || !projected.status.is_terminal()
             {
                 return Err(ApiError::not_found("no such picture"));
             }
@@ -322,13 +316,6 @@ pub(super) async fn run_action_image(
         }
     }
     blob_response(&server.blobs, &headers, &digest, "image/jpeg", None).await
-}
-
-fn is_active_run(run: &RunView) -> bool {
-    matches!(
-        run.status,
-        RunStatus::Queued | RunStatus::Running | RunStatus::Waiting
-    )
 }
 
 fn picture_for_action(run: &RunView, action: Id) -> Option<String> {

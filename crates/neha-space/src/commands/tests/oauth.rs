@@ -66,6 +66,7 @@ async fn a_user_connects_their_own_credential_to_a_server() {
     );
     assert_eq!(
         space
+            .plane
             .secrets
             .mcp_credential(server, Some(user.id))
             .await
@@ -74,16 +75,22 @@ async fn a_user_connects_their_own_credential_to_a_server() {
         Some("user-token")
     );
     assert_eq!(
-        space.secrets.mcp_credential(server, None).await.unwrap(),
+        space
+            .plane
+            .secrets
+            .mcp_credential(server, None)
+            .await
+            .unwrap(),
         None,
         "a User's credential is not the Space's"
     );
     assert_eq!(
-        space.state.read().unwrap().mcps.len(),
+        space.plane.state.read().unwrap().mcps.len(),
         1,
         "a connection is not a second server"
     );
     let updates: Vec<Value> = space
+        .plane
         .store
         .events_from(Seq::ZERO, 100)
         .await
@@ -105,14 +112,14 @@ async fn a_user_connects_their_own_credential_to_a_server() {
     // The projection keeps the server the Space connected: the event's
     // scope describes the credential change, not the server.
     {
-        let state = space.state.read().unwrap();
+        let state = space.plane.state.read().unwrap();
         let view = state.mcp(server).unwrap();
         assert_eq!(view.scope, neha::record::McpScope::Space);
         assert_eq!(view.user, None);
     }
 
     // A retry replays the recorded answer and writes nothing.
-    let cursor = space.store.last_seq().await.unwrap();
+    let cursor = space.plane.store.last_seq().await.unwrap();
     let replayed = super::super::mcp_connect(
         &context,
         &user,
@@ -125,7 +132,7 @@ async fn a_user_connects_their_own_credential_to_a_server() {
     .unwrap();
     assert_eq!(replayed.result, connected.result);
     assert!(replayed.events.is_empty(), "a replay appends nothing");
-    assert_eq!(space.store.last_seq().await.unwrap(), cursor);
+    assert_eq!(space.plane.store.last_seq().await.unwrap(), cursor);
 
     // An empty token connects nothing.
     let error = refused(
@@ -142,6 +149,7 @@ async fn a_user_connects_their_own_credential_to_a_server() {
     assert_eq!(error.code(), ErrorCode::InvalidArgument);
     assert_eq!(
         space
+            .plane
             .secrets
             .mcp_credential(server, Some(user.id))
             .await
@@ -214,6 +222,7 @@ async fn a_user_connects_their_own_credential_to_a_server() {
     assert_eq!(own.result["server"], json!(theirs));
     assert_eq!(
         space
+            .plane
             .secrets
             .mcp_credential(theirs, Some(user.id))
             .await
@@ -266,6 +275,7 @@ async fn a_personal_sign_in_to_a_space_server_stays_the_members_own() {
     );
     assert_eq!(
         space
+            .plane
             .secrets
             .mcp_credential(server, Some(user.id))
             .await
@@ -274,14 +284,19 @@ async fn a_personal_sign_in_to_a_space_server_stays_the_members_own() {
         Some("user-token")
     );
     assert_eq!(
-        space.secrets.mcp_credential(server, None).await.unwrap(),
+        space
+            .plane
+            .secrets
+            .mcp_credential(server, None)
+            .await
+            .unwrap(),
         None,
         "a Member's sign-in never writes the Space's credential slot"
     );
     // The projection keeps the Space's server: the event's scope describes
     // the credential change and cannot change the server's own scope.
     {
-        let state = space.state.read().unwrap();
+        let state = space.plane.state.read().unwrap();
         let view = state.mcp(server).unwrap();
         assert_eq!(view.scope, neha::record::McpScope::Space);
         assert_eq!(view.user, None);
@@ -319,7 +334,7 @@ async fn a_personal_sign_in_to_a_space_server_stays_the_members_own() {
         "the Space's credential change is every member's"
     );
     {
-        let state = space.state.read().unwrap();
+        let state = space.plane.state.read().unwrap();
         let view = state.mcp(server).unwrap();
         assert_eq!(view.scope, neha::record::McpScope::Space);
         assert_eq!(view.user, None);
@@ -336,6 +351,7 @@ async fn a_failed_connect_keeps_the_working_credential() {
         fake_mcp_server_with_delay(Some(std::time::Duration::from_millis(200))).await;
     let server = space.connect_server(admin.id, "docs", &url).await;
     space
+        .plane
         .secrets
         .store_mcp_credential(server, Some(user.id), "old-token")
         .await
@@ -352,6 +368,7 @@ async fn a_failed_connect_keeps_the_working_credential() {
         }
         assert_eq!(
             space
+                .plane
                 .secrets
                 .mcp_credential(server, Some(user.id))
                 .await
@@ -395,6 +412,7 @@ async fn a_failed_connect_keeps_the_working_credential() {
     assert_eq!(error.code(), ErrorCode::IdempotencyConflict);
     assert_eq!(
         space
+            .plane
             .secrets
             .mcp_credential(server, Some(user.id))
             .await
@@ -451,6 +469,7 @@ async fn a_failed_connect_keeps_the_working_credential() {
     assert!(replayed.events.is_empty());
     assert_eq!(
         space
+            .plane
             .secrets
             .mcp_credential(server, Some(user.id))
             .await
@@ -461,8 +480,9 @@ async fn a_failed_connect_keeps_the_working_credential() {
     );
 
     // `complete_sign_in` rolls back BOTH Event and secret when append fails.
-    let before_seq = space.store.last_seq().await.unwrap();
+    let before_seq = space.plane.store.last_seq().await.unwrap();
     space
+        .plane
         .store
         .refuse_next_append_before_commit_for_test("mcp-sign-in");
     let pending = super::super::PendingExchange {
@@ -486,9 +506,10 @@ async fn a_failed_connect_keeps_the_working_credential() {
             .await
             .is_err()
     );
-    assert_eq!(space.store.last_seq().await.unwrap(), before_seq);
+    assert_eq!(space.plane.store.last_seq().await.unwrap(), before_seq);
     assert_eq!(
         space
+            .plane
             .secrets
             .mcp_credential(server, Some(user.id))
             .await
@@ -529,6 +550,7 @@ async fn a_server_row_names_its_package_owner_and_credential_slots() {
     let context = space.context();
     let view = || {
         space
+            .plane
             .state
             .read()
             .unwrap()
@@ -550,6 +572,7 @@ async fn a_server_row_names_its_package_owner_and_credential_slots() {
 
     // The Space's credential is the fallback for every signed-in User.
     space
+        .plane
         .secrets
         .store_mcp_credential(server, None, "space-token")
         .await
@@ -562,6 +585,7 @@ async fn a_server_row_names_its_package_owner_and_credential_slots() {
 
     // A personal credential wins over it and names both slots.
     space
+        .plane
         .secrets
         .store_mcp_credential(server, Some(user.id), "user-token")
         .await
@@ -584,7 +608,7 @@ async fn a_server_row_names_its_package_owner_and_credential_slots() {
     // A package's server names the package.
     let (plugin, _digest, packaged) = space.install_package_with_server(admin.id, "reports").await;
     let packaged_view = {
-        let state = space.state.read().unwrap();
+        let state = space.plane.state.read().unwrap();
         state.mcp(packaged).cloned().unwrap()
     };
     let row = super::super::mcp_view(&context, packaged_view, admin.id)
@@ -603,7 +627,7 @@ async fn only_the_account_that_started_a_sign_in_reads_it() {
     let server = space.connect_server(admin.id, "docs", &url).await;
     let sign_in = Id::new();
     {
-        let mut signins = space.signins.lock().await;
+        let mut signins = space.plane.signins.lock().await;
         signins.insert(sign_in, pending_sign_in(user.id, Some(server), &url));
     }
     let context = space.context();
@@ -623,12 +647,13 @@ async fn only_the_account_that_started_a_sign_in_reads_it() {
     // A finished sign-in is connected when a call by the account would
     // reach the server with the credential it would send.
     space
+        .plane
         .secrets
         .store_mcp_credential(server, Some(user.id), "user-token")
         .await
         .unwrap();
     {
-        let mut signins = space.signins.lock().await;
+        let mut signins = space.plane.signins.lock().await;
         signins.get_mut(&sign_in).unwrap().status = SignInStatus::Finished { server };
     }
     let finished = super::super::mcp_sign_in_status(&context, &user, sign_in)
@@ -651,7 +676,7 @@ async fn only_the_account_that_started_a_sign_in_reads_it() {
 
     // One that outlived its TTL is failed, not pending.
     {
-        let mut signins = space.signins.lock().await;
+        let mut signins = space.plane.signins.lock().await;
         let pending = signins.get_mut(&sign_in).unwrap();
         pending.created_at = std::time::Instant::now() - crate::commands::SIGN_IN_TTL;
         pending.status = SignInStatus::Pending;
@@ -679,7 +704,7 @@ async fn a_command_line_sign_in_finishes_only_for_its_owner_and_state() {
     let user = account(false);
     let sign_in = Id::new();
     {
-        let mut signins = space.signins.lock().await;
+        let mut signins = space.plane.signins.lock().await;
         let mut pending = pending_sign_in(user.id, None, "https://example.com/mcp");
         pending.name = Some("docs".to_owned());
         pending.cli = true;
@@ -748,7 +773,7 @@ async fn a_command_line_sign_in_finishes_only_for_its_owner_and_state() {
     // A browser sign-in finishes in its callback, not from a command line.
     let browser = Id::new();
     {
-        let mut signins = space.signins.lock().await;
+        let mut signins = space.plane.signins.lock().await;
         let mut pending = pending_sign_in(user.id, None, "https://example.com/mcp");
         pending.name = Some("docs".to_owned());
         pending.cli = false;
@@ -769,6 +794,7 @@ async fn a_command_line_sign_in_finishes_only_for_its_owner_and_state() {
     assert_eq!(error.code(), ErrorCode::InvalidArgument);
     assert!(
         !space
+            .plane
             .store
             .events_from(Seq::ZERO, 100)
             .await
@@ -778,7 +804,7 @@ async fn a_command_line_sign_in_finishes_only_for_its_owner_and_state() {
             .any(|event| event.kind == EventKind::McpServerAdded),
         "a refused finish records nothing"
     );
-    assert!(space.signins.lock().await.contains_key(&browser));
+    assert!(space.plane.signins.lock().await.contains_key(&browser));
 }
 
 #[tokio::test]
@@ -790,6 +816,7 @@ async fn a_command_line_finish_must_name_the_loopback_path_of_its_redirect() {
     let (token_base, token_requests, token_task) = fake_token_endpoint().await;
     let server = space.connect_server(admin.id, "docs", &url).await;
     space
+        .plane
         .secrets
         .store_mcp_credential(server, None, "old-token")
         .await
@@ -800,7 +827,7 @@ async fn a_command_line_finish_must_name_the_loopback_path_of_its_redirect() {
     // `/callback` appended; the receiver gets the path tail.
     let received_path = format!("/{}/callback", crate::oauth::issuer_key(issuer));
     {
-        let mut signins = space.signins.lock().await;
+        let mut signins = space.plane.signins.lock().await;
         let mut pending = pending_sign_in(user.id, Some(server), &url);
         pending.cli = true;
         pending.plan.token_endpoint = reqwest::Url::parse(&format!("{token_base}/token")).unwrap();
@@ -808,7 +835,7 @@ async fn a_command_line_finish_must_name_the_loopback_path_of_its_redirect() {
         signins.insert(sign_in, pending);
     }
     let context = space.context();
-    let cursor = space.store.last_seq().await.unwrap();
+    let cursor = space.plane.store.last_seq().await.unwrap();
 
     // A code that arrived on another issuer's path belongs to another
     // flow. It is refused before the token request, and neither the Vault
@@ -842,12 +869,13 @@ async fn a_command_line_finish_must_name_the_loopback_path_of_its_redirect() {
             "a wrong path exchanges no code"
         );
         assert_eq!(
-            space.store.last_seq().await.unwrap(),
+            space.plane.store.last_seq().await.unwrap(),
             cursor,
             "a wrong path appends no event"
         );
         assert_eq!(
             space
+                .plane
                 .secrets
                 .mcp_credential(server, None)
                 .await
@@ -885,6 +913,7 @@ async fn a_command_line_finish_must_name_the_loopback_path_of_its_redirect() {
     );
     assert_eq!(
         space
+            .plane
             .secrets
             .mcp_credential(server, None)
             .await
@@ -895,6 +924,7 @@ async fn a_command_line_finish_must_name_the_loopback_path_of_its_redirect() {
     );
     assert_eq!(
         space
+            .plane
             .store
             .events_from(Seq::ZERO, 100)
             .await
@@ -988,6 +1018,7 @@ async fn a_redelivered_sign_in_start_replays_its_recorded_answer() {
         "user": user.id,
     });
     space
+        .plane
         .store
         .record_command_result(command, fingerprint.clone(), stored)
         .await
@@ -1017,7 +1048,7 @@ async fn a_redelivered_sign_in_start_replays_its_recorded_answer() {
     );
     assert!(replayed.events.is_empty(), "a replay appends nothing");
     assert!(
-        space.signins.lock().await.is_empty(),
+        space.plane.signins.lock().await.is_empty(),
         "a replay allocates no pending sign-in"
     );
 }

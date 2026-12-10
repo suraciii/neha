@@ -3080,7 +3080,7 @@ fn a_resumed_run_rebuilds_its_taint_from_its_finished_actions() {
             .unwrap();
         seq += 2;
         assert_eq!(
-            crate::runs::auto_review::run_tainted(&state, state.runs.get(&run).unwrap()),
+            crate::bot::run::auto_review::run_tainted(&state, state.runs.get(&run).unwrap()),
             index == 1,
             "{tool}"
         );
@@ -3126,7 +3126,7 @@ fn a_resumed_run_rebuilds_its_canvas_taint() {
             6,
         ))
         .unwrap();
-    assert!(crate::runs::auto_review::run_tainted(
+    assert!(crate::bot::run::auto_review::run_tainted(
         &state,
         state.runs.get(&run).unwrap()
     ));

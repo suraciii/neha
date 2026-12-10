@@ -2377,15 +2377,11 @@ fn computer_active(
         return true;
     }
     state.runs.values().any(|run| {
-        matches!(
-            run.status,
-            crate::state::RunStatus::Queued
-                | crate::state::RunStatus::Running
-                | crate::state::RunStatus::Waiting
-        ) && run
-            .computer
-            .or_else(|| state.bots.get(&run.bot).map(|bot| bot.computer))
-            == Some(computer)
+        run.status.is_active()
+            && run
+                .computer
+                .or_else(|| state.bots.get(&run.bot).map(|bot| bot.computer))
+                == Some(computer)
     })
 }
 

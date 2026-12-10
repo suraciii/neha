@@ -2355,7 +2355,7 @@ mod tests {
         )
         .await
         .unwrap();
-        let cursor = space.store.last_seq().await.unwrap();
+        let cursor = space.plane.store.last_seq().await.unwrap();
         let Err(error) = install_read(
             &context,
             &admin,
@@ -2371,8 +2371,8 @@ mod tests {
         };
 
         assert_eq!(error.code(), neha::error::ErrorCode::InvalidArgument);
-        assert_eq!(space.store.last_seq().await.unwrap(), cursor);
-        let state = space.state.read().unwrap();
+        assert_eq!(space.plane.store.last_seq().await.unwrap(), cursor);
+        let state = space.plane.state.read().unwrap();
         assert_eq!(state.plugins.len(), 1);
         assert_eq!(state.plugins[0].digest, first.result["digest"]);
         assert_eq!(state.plugins[0].version.as_deref(), Some("1.0.0"));

@@ -38,6 +38,9 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::blobs::Blobs;
+pub(crate) use crate::bot::memory::{memory_entry_json, memory_limits_json, memory_used_json};
+#[cfg(test)]
+use crate::bot::run::{MAX_TOOL_NAME_BYTES, mcp_call_identity_matches, plan_credential_request};
 use crate::catalog::CatalogStore;
 use crate::computer_link::ComputerLinks;
 use crate::config::SpaceConfig;
@@ -46,20 +49,16 @@ use crate::dispatch::send::message_send;
 pub(crate) use crate::dispatch::send::{HandoffDeps, HandoffRequest, bot_handoff_message};
 use crate::identity::{Account, Identity};
 use crate::local::{LocalPluginRoot, LocalSandboxRoot};
-pub(crate) use crate::memory::{memory_entry_json, memory_limits_json, memory_used_json};
 #[cfg(test)]
 use crate::model::ModelClient;
-#[cfg(test)]
-use crate::runs::{MAX_TOOL_NAME_BYTES, mcp_call_identity_matches, plan_credential_request};
-use neha::diagnostics::scrub_error;
 
 #[cfg(feature = "test-support")]
-pub(crate) use crate::runs::memory_pause;
+pub(crate) use crate::bot::run::memory_pause;
 
 use crate::secrets::Secrets;
 use crate::server::{ApiError, PairingAttempts};
 use crate::state::{
-    BotView, ComputerView, ModelView, ProviderView, RuleView, RunStatus, SharedRuntime, State,
+    BotView, ComputerView, ModelView, ProviderView, RuleView, SharedRuntime, State,
 };
 use crate::store::{CommandRecord, ProjectedStore, Store};
 use crate::workers::WorkerRuntime;
@@ -69,17 +68,17 @@ pub(crate) use crate::commit::{
     store_error,
 };
 pub(crate) use board::{
-    BoardRun, schedule_group, task_state_draft_for_run, task_transition_for_run,
+    BoardRun, BoardWrite, TaskTransition, create_from_bot, list_from_bot, schedule_group,
+    settle_from_bot, task_drafts_on_run_finished, task_state_draft_for_run,
+    task_transition_for_run,
 };
 
 use neha_computer::LocalRuntime;
 
 mod accounts;
 mod admission;
-mod approvals;
 mod billing;
 mod board;
-mod bots;
 mod chats;
 mod computers;
 mod locks;
@@ -87,17 +86,30 @@ mod mcp;
 mod mcp_app;
 mod mcp_tools;
 pub(crate) mod member_leave;
-mod memory;
 mod notifications;
 mod oauth_sign_in;
 pub mod plane;
-pub(crate) mod space_management;
+#[cfg(test)]
+use crate::bot::commands::runs::offered_tools;
 pub(crate) use admission::{admit_write_gate, spec};
+#[cfg(test)]
+pub(crate) use computers::computer_delete_for_member_leave;
 pub use locks::OwnedLockGuard;
 #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
 pub(crate) use locks::in_lock_order_root;
 pub(crate) use locks::{GroupLocks, LockGuard, LockKey, Locks, Rank, command_root, pump_root};
+pub(crate) use mcp::{STDIO_CALL_TIMEOUT, StdioDeadline, selected_mcp_credential, stdio_spec};
 pub use plane::CommandPlane;
+// The Bot command handlers that moved under `bot/` use these Group and
+// Computer helpers too; each name stays owned by its private module.
+pub(crate) use chats::{
+    group_bot_subscribe, group_create, group_grant_revoke, group_grant_set, group_member_add,
+    group_member_remove,
+};
+pub(crate) use computers::{
+    bots_on, computer_reset, discard_hosted_workspace, ensure_space_computer, fresh_hosted,
+    hosted_workspace, local_computer, viewed_computer, viewed_computer_for,
+};
 // The tests drive the delegated check and the unkeyed fingerprint on their
 // own, so the module keeps both reachable without exporting them to callers.
 #[cfg(any(test, feature = "test-support"))]
@@ -108,71 +120,126 @@ mod preferences;
 mod provider_metadata;
 mod providers;
 pub(crate) use providers::{effective_space_default_model_id, load_deployment_catalog};
-mod questions;
-mod runs;
 mod search;
 mod skill;
-mod standing;
-pub(crate) mod subagents;
 mod vault;
+use crate::bot::automation::commands::{
+    history as standing_history, list as standing_list, remove as standing_remove,
+    run_now as standing_run, update as standing_update,
+};
+pub(crate) use crate::bot::commands::approvals::claim_takeover_drafts;
+use crate::bot::commands::approvals::{
+    RuleInput, approval_cards_in, approval_decide, control_release, rule_add, rule_remove,
+    takeover_decide,
+};
+pub(crate) use crate::bot::commands::bots::ensure_primary_bot;
+use crate::bot::commands::bots::{
+    bot_create, bot_delete, bot_list, bot_move, bot_sharing, bot_show, bot_update,
+    user_primary_bot_set,
+};
+use crate::bot::commands::memory::{memory_list, memory_remove, memory_save};
+use crate::bot::commands::questions::question_decide;
+#[cfg(any(test, feature = "test-support"))]
+use crate::bot::commands::runs::RunRuntime;
 #[cfg(test)]
-use crate::plugins::PackageView;
+use crate::bot::commands::runs::ScriptCall;
 #[cfg(test)]
-use crate::runs::ExposedMcpTool;
-pub use crate::runs::Finished;
-pub(crate) use crate::runs::McpCatalog;
+use crate::bot::commands::runs::finish_completion;
+pub(crate) use crate::bot::commands::runs::hot_is_newer;
 #[cfg(test)]
-use crate::runs::RunLog;
+use crate::bot::commands::runs::may_stop_run;
+pub(crate) use crate::bot::commands::runs::prepare_recovery;
 #[cfg(test)]
-use crate::runs::RunRecorder;
+use crate::bot::commands::runs::prepare_resume;
 #[cfg(test)]
-pub(crate) use crate::runs::allows_silent;
-pub(crate) use crate::runs::known_usage;
-pub(crate) use crate::runs::maybe_settle_legacy_command;
+pub(crate) use crate::bot::commands::runs::reasoning_row;
+pub(crate) use crate::bot::commands::runs::stop_end_events;
 #[cfg(test)]
-use crate::runs::{Compactor, PromptParts};
-pub use crate::runs::{ContinuePlan, PendingRun, RecoveryPlan, fail_denied_run, fail_queued_run};
+use crate::bot::commands::runs::{
+    MAX_MCP_DESCRIPTION_BYTES, MAX_MCP_SCHEMA_BYTES, mcp_declaration_fits, screens_offered_in,
+};
 #[cfg(test)]
-use crate::runs::{
+use crate::bot::commands::runs::{McpCallClient, VaultSelection};
+#[cfg(test)]
+use crate::bot::commands::runs::{
+    MemoryWrite, ambiguous_path, ambiguous_path_at, grant_folder, lasting_rule_path, lasting_scope,
+    path_matches, path_matches_at, path_parent, plan_memory, resolve_action_path, rule_matches,
+    rule_matches_at, under_root,
+};
+#[cfg(test)]
+use crate::bot::commands::runs::{RedactingRuntime, VaultReasoningRedactor};
+#[cfg(any(test, feature = "test-support"))]
+use crate::bot::commands::runs::{Scrubbed, redacted_result};
+#[cfg(test)]
+use crate::bot::commands::runs::{UnreadableSecret, VaultValueRef, secret_environment};
+#[cfg(test)]
+use crate::bot::commands::runs::{
+    VaultRead, read_selected_vault_value, read_selected_vault_value_bounded, recorded_pictures,
+};
+#[cfg(test)]
+use crate::bot::commands::runs::{compaction_span, history_messages_for_run, model_message};
+#[cfg(test)]
+use crate::bot::commands::runs::{content_carries_vault, scrubbed_app_card, serialized_redacted};
+#[cfg(test)]
+use crate::bot::commands::runs::{distinct_forms, percent_encoded, redaction_spans};
+use crate::bot::commands::runs::{
+    fill_run_summaries, run_item_detail, run_list, run_show, run_stop, run_trace,
+};
+pub(crate) use crate::bot::commands::runs::{finish_quiet_run, finish_run, resume_run};
+#[cfg(test)]
+use crate::bot::commands::runs::{history_messages, memory_prompt, system_prompt};
+#[cfg(test)]
+use crate::bot::commands::runs::{lasting_rule_path_at, path_covers, persistable_grant};
+#[cfg(any(test, feature = "test-support"))]
+use crate::bot::commands::runs::{load_resume_continuation, verify_recovered_action};
+#[cfg(test)]
+use crate::bot::commands::runs::{record_recovered_action, run_access, unrecoverable_action_reply};
+#[cfg(test)]
+use crate::bot::run::ExposedMcpTool;
+pub use crate::bot::run::Finished;
+pub(crate) use crate::bot::run::McpCatalog;
+#[cfg(test)]
+use crate::bot::run::RunLog;
+#[cfg(test)]
+use crate::bot::run::RunRecorder;
+#[cfg(test)]
+pub(crate) use crate::bot::run::allows_silent;
+pub(crate) use crate::bot::run::known_usage;
+pub(crate) use crate::bot::run::maybe_settle_legacy_command;
+#[cfg(test)]
+use crate::bot::run::{Compactor, PromptParts};
+pub use crate::bot::run::{
+    ContinuePlan, PendingRun, RecoveryPlan, fail_denied_run, fail_queued_run,
+};
+#[cfg(test)]
+use crate::bot::run::{
     REPLAYED_MEMORY_RESULT, a_write_can_be_verified, append_replay, is_memory_call, is_plan_call,
     recorded_model_name,
 };
 #[cfg(test)]
-use crate::runs::{pinned_access, resumed_access};
+use crate::bot::run::{pinned_access, resumed_access};
+#[cfg(test)]
+use crate::plugins::PackageView;
 use accounts::{
     space_quotas_update, space_settings, space_update, user_list, user_set_role, user_transfer,
 };
-pub(crate) use approvals::claim_takeover_drafts;
-use approvals::{
-    RuleInput, approval_cards_in, approval_decide, control_release, rule_add, rule_remove,
-    takeover_decide,
-};
-pub(crate) use bots::ensure_primary_bot;
-use bots::{
-    bot_create, bot_delete, bot_list, bot_move, bot_sharing, bot_show, bot_update,
-    user_primary_bot_set,
-};
 use chats::{
-    chat_list, chat_open, chat_read, conversation_list, conversation_read, file_list,
-    group_bot_subscribe, group_create, group_delete, group_grant_revoke, group_grant_set,
-    group_leave, group_list, group_member_add, group_member_remove, group_show, group_threads_list,
+    chat_list, chat_open, chat_read, conversation_list, conversation_read, file_list, group_delete,
+    group_leave, group_list, group_show, group_threads_list,
 };
 pub(crate) use chats::{prepare_file, record_prepared_file};
 use computers::{
     DesktopUsage, computer_add, computer_admin_inventory, computer_admin_stop, computer_create,
-    computer_delete, computer_rename, computer_reset, computer_revoke, computer_stop,
-    computer_update, computer_wake, desktop_usage, list_computers,
+    computer_delete, computer_rename, computer_revoke, computer_stop, computer_update,
+    computer_wake, desktop_usage, list_computers,
 };
 #[cfg(test)]
 use mcp::mcp_view;
 #[cfg(test)]
 use mcp::recorded_working_directory;
-#[cfg(test)]
-use mcp::{StdioDeadline, selected_mcp_credential, stdio_spec};
 use mcp::{bot_mcp, mcp_add, mcp_connect, mcp_list, mcp_reader_reachable, mcp_remove};
 pub(crate) use mcp_tools::McpToolsCache;
 use mcp_tools::mcp_tools;
-use memory::{memory_list, memory_remove, memory_save};
 #[cfg(test)]
 use neha_loop::RunOutcome;
 #[cfg(test)]
@@ -211,67 +278,8 @@ use providers::{
     catalog_list, catalog_refresh, catalog_status, model_default, model_list, provider_edit,
     provider_list, provider_remove, provider_update,
 };
-use questions::question_decide;
-#[cfg(any(test, feature = "test-support"))]
-use runs::RunRuntime;
-#[cfg(test)]
-use runs::ScriptCall;
-#[cfg(test)]
-use runs::finish_completion;
-pub(crate) use runs::hot_is_newer;
-#[cfg(test)]
-use runs::may_stop_run;
-use runs::offered_tools;
-pub(crate) use runs::prepare_recovery;
-#[cfg(test)]
-use runs::prepare_resume;
-#[cfg(test)]
-pub(crate) use runs::reasoning_row;
-pub(crate) use runs::stop_end_events;
-#[cfg(test)]
-use runs::{
-    MAX_MCP_DESCRIPTION_BYTES, MAX_MCP_SCHEMA_BYTES, mcp_declaration_fits, screens_offered_in,
-};
-#[cfg(test)]
-use runs::{McpCallClient, VaultSelection};
-#[cfg(test)]
-use runs::{
-    MemoryWrite, ambiguous_path, ambiguous_path_at, grant_folder, lasting_rule_path, lasting_scope,
-    path_matches, path_matches_at, path_parent, plan_memory, resolve_action_path, rule_matches,
-    rule_matches_at, under_root,
-};
-#[cfg(test)]
-use runs::{RedactingRuntime, VaultReasoningRedactor};
-#[cfg(any(test, feature = "test-support"))]
-use runs::{Scrubbed, redacted_result};
-#[cfg(test)]
-use runs::{UnreadableSecret, VaultValueRef, secret_environment};
-#[cfg(test)]
-use runs::{
-    VaultRead, read_selected_vault_value, read_selected_vault_value_bounded, recorded_pictures,
-};
-#[cfg(test)]
-use runs::{compaction_span, history_messages_for_run, model_message};
-#[cfg(test)]
-use runs::{content_carries_vault, scrubbed_app_card, serialized_redacted};
-#[cfg(test)]
-use runs::{distinct_forms, percent_encoded, redaction_spans};
-use runs::{fill_run_summaries, run_item_detail, run_list, run_show, run_stop, run_trace};
-pub(crate) use runs::{finish_quiet_run, finish_run, resume_run};
-#[cfg(test)]
-use runs::{history_messages, memory_prompt, system_prompt};
-#[cfg(test)]
-use runs::{lasting_rule_path_at, path_covers, persistable_grant};
-#[cfg(any(test, feature = "test-support"))]
-use runs::{load_resume_continuation, verify_recovered_action};
-#[cfg(test)]
-use runs::{record_recovered_action, run_access, unrecoverable_action_reply};
 use search::search;
 use skill::{bot_skill, skill_add, skill_detail, skill_remove, skill_update, skills_list};
-use standing::{
-    history as standing_history, list as standing_list, remove as standing_remove,
-    run_now as standing_run, update as standing_update,
-};
 #[cfg(test)]
 use vault::vault_entry_readable;
 use vault::{
@@ -299,13 +307,13 @@ pub(crate) fn ensure_result_size(result: &Value, message: &str) -> Result<(), Ap
 ///
 /// The same sentence covers every shape that can hide it (an image's bytes, a
 /// resource's decoded blob), so a caller cannot tell which block did it.
-const MCP_CREDENTIAL_REFUSAL: &str =
+pub(crate) const MCP_CREDENTIAL_REFUSAL: &str =
     "the MCP server's answer carried its credential, so nothing was recorded";
 /// The answer one MCP call gives when its content hides a Vault value.
 ///
 /// A binary payload cannot be redacted, so an answer that carries one is
 /// refused whole instead of being staged with a Card that could publish it.
-const MCP_VAULT_REFUSAL: &str =
+pub(crate) const MCP_VAULT_REFUSAL: &str =
     "the MCP server's answer carried a Vault value, so nothing was recorded";
 /// The note a guarded action's successful result carries when its output is
 /// withheld.
@@ -313,12 +321,12 @@ const MCP_VAULT_REFUSAL: &str =
 /// The text is deliberately neutral: the Model reads it, and a Vault diagnosis
 /// would tell a Bot which entry became unreadable and invite it to probe. The
 /// status still says what happened to the action.
-const VAULT_WITHHELD_SUCCESS: &str = "the action ran, but its output was withheld";
+pub(crate) const VAULT_WITHHELD_SUCCESS: &str = "the action ran, but its output was withheld";
 /// The failure a guarded action records when its output is withheld.
 ///
 /// Neutral for the same reason as [`VAULT_WITHHELD_SUCCESS`]: no Vault
 /// diagnosis reaches the Model.
-const VAULT_WITHHELD_FAILURE: &str = "the action failed, and its output was withheld";
+pub(crate) const VAULT_WITHHELD_FAILURE: &str = "the action failed, and its output was withheld";
 /// What a command wrote and whether work follows.
 pub struct Outcome {
     /// The cursor of the command's last event.
@@ -389,16 +397,16 @@ pub struct CommandContext<'a> {
     /// admit lock, so its read and its event cannot interleave with a run
     /// start's read and event: the record's order then decides which access a
     /// run pins.
-    pub runs: &'a crate::runs::RunQueue,
+    pub runs: &'a crate::bot::run::RunQueue,
     /// The pump handles a reset wakes once its mark is gone.
     ///
     /// Only the HTTP server's context carries them: a reset command always
     /// enters there, and the handles are a cheap clone of the pump's own.
-    pub(crate) run_wake: Option<Arc<crate::runs::RunDeps>>,
+    pub(crate) run_wake: Option<Arc<crate::bot::run::RunDeps>>,
     /// The clock and limit for unattended waiting requests.
-    pub expiry: crate::expiry::Expiry,
+    pub expiry: crate::bot::expiry::Expiry,
     /// Standing Work limits and serialized firing decisions.
-    pub(crate) standing: &'a crate::standing::StandingControl,
+    pub(crate) standing: &'a crate::bot::automation::StandingControl,
     /// The live event stream a command may broadcast on.
     pub events: &'a tokio::sync::broadcast::Sender<Event>,
     /// Tells the sockets a command ended their session.
@@ -446,11 +454,11 @@ impl<'a> CommandContext<'a> {
 /// Every handler that records an event takes these four together, so they
 /// travel as one value instead of four arguments that end in the same order
 /// everywhere.
-struct CommandEnvelope<'a> {
-    context: &'a CommandContext<'a>,
-    account: &'a Account,
-    command_id: Id,
-    fingerprint: String,
+pub(crate) struct CommandEnvelope<'a> {
+    pub(crate) context: &'a CommandContext<'a>,
+    pub(crate) account: &'a Account,
+    pub(crate) command_id: Id,
+    pub(crate) fingerprint: String,
 }
 
 impl From<crate::conversation::Error> for ApiError {
@@ -529,10 +537,21 @@ async fn execute_inner(
             conversation,
         } => presence_report(context, account, active, conversation),
         CommandCall::StandingWorkList { bot } => standing_list(context, account.id, bot),
-        CommandCall::SubagentList { chat } => subagents::list(context, account, chat).await,
-        CommandCall::SubagentShow { subagent } => subagents::show(context, account, subagent).await,
+        CommandCall::SubagentList { chat } => {
+            crate::bot::commands::subagents::list(context, account, chat).await
+        }
+        CommandCall::SubagentShow { subagent } => {
+            crate::bot::commands::subagents::show(context, account, subagent).await
+        }
         CommandCall::SubagentStop { subagent } => {
-            subagents::stop(context, account, command_id, fingerprint, subagent).await
+            crate::bot::commands::subagents::stop(
+                context,
+                account,
+                command_id,
+                fingerprint,
+                subagent,
+            )
+            .await
         }
         CommandCall::StandingWorkUpdate(arguments) => {
             standing_update(context, account, command_id, fingerprint, arguments).await
@@ -1392,7 +1411,10 @@ fn require_still_administers(
 /// grant removed, and a whole list the owner sends. The CLI normalizes the raw
 /// path where the owner typed it, so the value that crosses the wire keeps its
 /// component names exactly (a last component may end in a space).
-fn checked_grant(grant: &str, style: neha::folder::PathStyle) -> Result<String, ApiError> {
+pub(crate) fn checked_grant(
+    grant: &str,
+    style: neha::folder::PathStyle,
+) -> Result<String, ApiError> {
     neha::folder::normalize_recorded_for(grant, style)
         .map_err(|error| ApiError::invalid_argument(format!("a grant {}", error.reason())))
 }
@@ -1404,7 +1426,10 @@ fn checked_grant(grant: &str, style: neha::folder::PathStyle) -> Result<String, 
 /// names themselves are kept exactly: trimming a last component that ends in a
 /// space would compare — and record — another folder. A value that cannot be
 /// normalized at all is left as recorded, so a write never silently drops it.
-fn normalized_grants_for(grants: &[String], style: neha::folder::PathStyle) -> Vec<String> {
+pub(crate) fn normalized_grants_for(
+    grants: &[String],
+    style: neha::folder::PathStyle,
+) -> Vec<String> {
     let mut grants: Vec<String> = grants
         .iter()
         .map(|grant| {
@@ -1434,7 +1459,7 @@ fn grant_key(grant: &str, style: neha::folder::PathStyle) -> String {
 /// A folder no grant may carry is refused here, before the answer records
 /// anything: a lasting answer that cannot widen access must not report that it
 /// did.
-fn grants_with_for(
+pub(crate) fn grants_with_for(
     grants: &[String],
     folder: &str,
     style: neha::folder::PathStyle,
@@ -1458,7 +1483,7 @@ fn grants_with(grants: &[String], folder: &str) -> Result<Vec<String>, ApiError>
 }
 
 /// Refuses a command for a Bot the account may not use now.
-fn can_use_bot_or_not_found(
+pub(crate) fn can_use_bot_or_not_found(
     context: &CommandContext<'_>,
     bot: Id,
     account: Id,
@@ -1879,7 +1904,7 @@ pub(crate) fn pause_after_screen_check_for_test(bot: Id) -> ScreenCheckPause {
 /// Waits after a run's screen-input generation check, when a test installed a
 /// pause.
 #[cfg(any(test, feature = "test-support"))]
-async fn pause_after_screen_check(bot: Id) {
+pub(crate) async fn pause_after_screen_check(bot: Id) {
     let pause = SCREEN_CHECK_PAUSES
         .lock()
         .expect("screen check pause lock")
@@ -1950,12 +1975,12 @@ pub(crate) fn message_bot(
         .ok_or_else(|| ApiError::internal("the Chat has no Bot"))
 }
 
-fn provider_protocol(provider: &ProviderView) -> Result<ProviderProtocol, ApiError> {
+pub(crate) fn provider_protocol(provider: &ProviderView) -> Result<ProviderProtocol, ApiError> {
     serde_json::from_value(serde_json::Value::String(provider.protocol.clone()))
         .map_err(|_| ApiError::internal("the Provider records an unknown protocol"))
 }
 
-fn read(
+pub(crate) fn read(
     state: crate::state::StateRef<'_>,
     read: impl FnOnce(&State) -> Result<Value, ApiError>,
 ) -> Result<Outcome, ApiError> {
@@ -2083,7 +2108,7 @@ pub(crate) async fn existing_outcome(
 }
 
 /// Returns a recorded command's outcome, but only to the User who ran it.
-async fn replay_owned(
+pub(crate) async fn replay_owned(
     store: &Store,
     command_id: Id,
     fingerprint: &str,
@@ -2164,7 +2189,7 @@ pub(crate) fn json_error(error: serde_json::Error) -> ApiError {
 }
 
 #[cfg(test)]
-mod fixtures;
+pub(crate) mod fixtures;
 #[cfg(test)]
 mod tests;
 
@@ -2232,7 +2257,7 @@ pub(crate) fn pause_release_before_resume_for_test(computer: Id) -> ReleasePause
 /// Waits before a release records the waits it read, when a test installed a
 /// pause.
 #[cfg(any(test, feature = "test-support"))]
-async fn pause_release_before_resume(computer: Id) {
+pub(crate) async fn pause_release_before_resume(computer: Id) {
     let pause = RELEASE_PAUSES
         .lock()
         .expect("release pause lock")
@@ -2273,7 +2298,7 @@ pub(crate) fn pause_withdraw_before_answer_for_test(computer: Id) -> WithdrawPau
 /// Waits before a withdrawal records its answer, when a test installed a
 /// pause.
 #[cfg(any(test, feature = "test-support"))]
-async fn pause_withdraw_before_answer(computer: Id) {
+pub(crate) async fn pause_withdraw_before_answer(computer: Id) {
     let pause = WITHDRAW_PAUSES
         .lock()
         .expect("withdraw pause lock")
@@ -2295,14 +2320,14 @@ type WaitPause = (
 /// returns (reached, release).
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) fn pause_wait_before_record_for_test(bot: Id) -> WaitPause {
-    crate::runs::pause_wait_before_record_for_test(bot)
+    crate::bot::run::pause_wait_before_record_for_test(bot)
 }
 
 /// Installs a pause after a recovered final answer is planned and before its
 /// gated end is written; returns (reached, release).
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) fn pause_recovered_final_for_test(bot: Id) -> WaitPause {
-    crate::runs::pause_recovered_final_for_test(bot)
+    crate::bot::run::pause_recovered_final_for_test(bot)
 }
 
 #[cfg(test)]
@@ -2731,9 +2756,9 @@ mod prompt_tests {
                 9,
             ),
         ];
-        let listed: serde_json::Value = serde_json::from_str(&crate::memory::list_memories_output(
-            &state, bot, member, group, owner,
-        ))
+        let listed: serde_json::Value = serde_json::from_str(
+            &crate::bot::memory::list_memories_output(&state, bot, member, group, owner),
+        )
         .unwrap();
         let texts = listed["entries"]
             .as_array()
@@ -2746,7 +2771,7 @@ mod prompt_tests {
         assert!(!texts.contains(&"private"));
         assert!(!texts.contains(&"extra owner rule"));
         assert!(!texts.contains(&"owner note"));
-        let prompt = crate::runs::memory_prompt_for(
+        let prompt = crate::bot::run::memory_prompt_for(
             &crate::state::SharedState::from_state(state),
             bot,
             group,
@@ -2797,7 +2822,7 @@ pub mod test_support {
         std::sync::Arc<tokio::sync::Notify>,
         std::sync::Arc<tokio::sync::Notify>,
     ) {
-        super::runs::pause_run_show_after_snapshot_for_test(run)
+        crate::bot::commands::runs::pause_run_show_after_snapshot_for_test(run)
     }
 
     /// Pauses one RunStop after its SQL identity read and before its Hot read.
@@ -2807,7 +2832,7 @@ pub mod test_support {
         std::sync::Arc<tokio::sync::Notify>,
         std::sync::Arc<tokio::sync::Notify>,
     ) {
-        super::runs::pause_run_stop_after_identity_for_test(run)
+        crate::bot::commands::runs::pause_run_stop_after_identity_for_test(run)
     }
 
     /// Applies test fixture events through the same projection as a command.

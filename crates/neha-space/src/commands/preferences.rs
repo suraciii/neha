@@ -31,7 +31,7 @@ pub(super) async fn preference_list(
     let provider = {
         let configured = context.config.approvals.review_model.as_deref();
         match context.state.read() {
-            Ok(state) => crate::runs::auto_review::review_provider(&state, configured),
+            Ok(state) => crate::bot::run::auto_review::review_provider(&state, configured),
             Err(_) => None,
         }
     };

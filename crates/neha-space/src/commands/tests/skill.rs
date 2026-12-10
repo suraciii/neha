@@ -56,9 +56,19 @@ async fn recorded_skill(
     script: (&str, &str),
 ) -> Id {
     let skill = Id::new();
-    let sha256 = space.blobs.put_slice(script.1.as_bytes()).await.unwrap();
-    let reference = space.blobs.put_slice(b"Reference text.").await.unwrap();
-    let asset = space.blobs.put_slice(b"<svg/>").await.unwrap();
+    let sha256 = space
+        .plane
+        .blobs
+        .put_slice(script.1.as_bytes())
+        .await
+        .unwrap();
+    let reference = space
+        .plane
+        .blobs
+        .put_slice(b"Reference text.")
+        .await
+        .unwrap();
+    let asset = space.plane.blobs.put_slice(b"<svg/>").await.unwrap();
     space
         .record(
             Id::new(),
@@ -155,6 +165,7 @@ async fn skill_detail_refuses_bytes_that_do_not_match_the_record() {
     let skill = Id::new();
     let expected = crate::blobs::digest(b"expected");
     space
+        .plane
         .blobs
         .put_unchecked(&expected, b"tampered")
         .await
@@ -193,7 +204,12 @@ async fn skill_detail_rejects_an_oversized_script_in_summary_and_by_name() {
     let content = "x".repeat(neha::record::MAX_SKILL_BODY_BYTES + 1);
     assert_eq!(content.len(), 65_537);
     assert!(std::str::from_utf8(content.as_bytes()).is_ok());
-    let sha256 = space.blobs.put_slice(content.as_bytes()).await.unwrap();
+    let sha256 = space
+        .plane
+        .blobs
+        .put_slice(content.as_bytes())
+        .await
+        .unwrap();
     assert_eq!(sha256, crate::blobs::digest(content.as_bytes()));
     space
         .record(
@@ -230,7 +246,12 @@ async fn skill_detail_keeps_metadata_and_reads_large_scripts_on_demand() {
     let owner = account(true);
     let skill = Id::new();
     let content = "x".repeat(neha::record::MAX_SKILL_BODY_BYTES);
-    let sha256 = space.blobs.put_slice(content.as_bytes()).await.unwrap();
+    let sha256 = space
+        .plane
+        .blobs
+        .put_slice(content.as_bytes())
+        .await
+        .unwrap();
     let scripts: Vec<Value> = (0..20)
         .map(|index| json!({"name": format!("run-{index}.sh"), "sha256": sha256}))
         .collect();
@@ -323,7 +344,7 @@ async fn skill_update_preserves_bindings_and_scripts_have_three_states() {
         .await;
     let rule = ask(neha_loop::tools::RUN_SKILL_SCRIPT, None, None);
     {
-        let mut state = space.state.write().unwrap();
+        let mut state = space.plane.state.write().unwrap();
         let mut rule = rule;
         rule.bot = bot;
         rule.skill = Some(skill);
@@ -357,7 +378,7 @@ async fn skill_update_preserves_bindings_and_scripts_have_three_states() {
     assert_eq!(shown.result["bot"], json!(bot));
     assert!(shown.result["plugin"].is_null());
     assert!(
-        space.state.read().unwrap().bots[&bot]
+        space.plane.state.read().unwrap().bots[&bot]
             .skills
             .contains(&skill)
     );
@@ -400,7 +421,7 @@ async fn skill_update_preserves_bindings_and_scripts_have_three_states() {
         json!(crate::blobs::digest(b"printf new"))
     );
     {
-        let state = space.state.read().unwrap();
+        let state = space.plane.state.read().unwrap();
         assert!(state.bots[&bot].skills.contains(&skill));
         assert!(
             state
@@ -411,7 +432,7 @@ async fn skill_update_preserves_bindings_and_scripts_have_three_states() {
     }
 
     // The same command replays its recorded answer and writes no second event.
-    let cursor = space.store.last_seq().await.unwrap();
+    let cursor = space.plane.store.last_seq().await.unwrap();
     let replayed = super::super::skill_update(
         &context,
         &owner,
@@ -423,10 +444,11 @@ async fn skill_update_preserves_bindings_and_scripts_have_three_states() {
     .unwrap();
     assert_eq!(replayed.result, changed.result);
     assert!(replayed.events.is_empty());
-    assert_eq!(space.store.last_seq().await.unwrap(), cursor);
+    assert_eq!(space.plane.store.last_seq().await.unwrap(), cursor);
 
     // A fresh projection sees the same final skill and Bot enablement.
     let events = space
+        .plane
         .store
         .events_from(Seq::ZERO, 100)
         .await

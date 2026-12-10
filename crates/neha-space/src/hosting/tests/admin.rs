@@ -423,7 +423,7 @@ async fn disabling_an_account_stops_its_queued_run_before_sessions_return() {
         .expect("the frozen Firing");
     assert!(matches!(
         fired,
-        crate::standing::FireResult::Fired(neha::record::StandingOutcome::Skipped {
+        crate::bot::automation::FireResult::Fired(neha::record::StandingOutcome::Skipped {
             reason: neha::record::StandingSkipReason::AccountDisabled,
             ..
         })

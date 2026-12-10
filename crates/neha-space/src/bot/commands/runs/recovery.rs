@@ -1,0 +1,539 @@
+//! Resuming and recovering a Run after a wait or an interruption.
+//!
+//! The record holds everything a Run needs to continue: the reply, the call
+//! identifiers, and the actions that finished. Planning is a pure read of the
+//! record ([`prepare_resume`] and [`prepare_recovery`]); the execution itself
+//! is [`super::execution`]'s.
+
+use std::collections::HashMap;
+use std::sync::atomic::AtomicBool;
+
+#[cfg(test)]
+use neha::record::ActionStatus as RecordedActionStatus;
+use neha::record::Event;
+use neha_computer::Picture;
+use neha_loop::Resume;
+
+use crate::blobs::Blobs;
+#[cfg(test)]
+use crate::bot::run::PendingRun;
+use crate::bot::run::RunDeps;
+#[cfg(test)]
+use crate::bot::run::plan_recovery;
+#[cfg(test)]
+use crate::bot::run::record_recovered_action as record_recovered_action_with;
+use crate::bot::run::{
+    ContinuePlan, Finished, McpCatalog, RecordedToolNames, RecoveryInput, RecoveryPlan, RunQueue,
+    RunRecoveryPlanner, fail_resume, fail_run, finish_recovered_final,
+    history_messages_from_snapshot, load_history_snapshot, load_resume_continuation, plan_resume,
+    prepare_recovery_snapshot, replay_pictures, resume_pending_with_billing, screens_offered,
+    subagent_history_from_snapshot,
+};
+use crate::commands::store_error;
+use crate::computer_link::ComputerLinks;
+use crate::local::LocalPluginRoot;
+use crate::secrets::Secrets;
+use crate::server::ApiError;
+#[cfg(test)]
+use crate::server::FanoutRouter;
+use crate::state::State;
+use crate::state::waits::ResumeKind;
+use crate::store::ProjectedStore;
+#[cfg(test)]
+use crate::store::read::HistoryRequest;
+use crate::store::read::HistorySnapshot;
+use neha::diagnostics::scrub_error;
+
+use super::execution::{FinishInput, finish_quiet_run, finish_run_with, offered_tools};
+#[cfg(test)]
+use super::redaction::Scrubbed;
+
+/// Continues a run ready to resume after a settled wait (Approval, Question,
+/// Credential request, or screen control) or crash recovery.
+///
+/// The reply, the call identifiers, and the completed actions come from the
+/// record, so the Model continues where it stopped and no recorded action runs
+/// again. A structure the record cannot resume fails the run instead of
+/// guessing.
+pub(crate) async fn resume_run(
+    deps: &RunDeps,
+    run: &crate::state::RunView,
+    recovered_at_takeover: bool,
+) -> Result<Finished, ApiError> {
+    let plane = &deps.plane;
+    let store: &ProjectedStore = &plane.store;
+    let state: crate::state::StateRef<'_> = &plane.state;
+    let blobs: &Blobs = &plane.blobs;
+    let local_plugins: Option<&LocalPluginRoot> = plane.local_plugins.as_ref();
+    let instructions_only: bool = plane.config.skills.instructions_only;
+    let secrets: &Secrets = &plane.secrets;
+    let events: &tokio::sync::broadcast::Sender<Event> = &plane.events;
+    let links: &ComputerLinks = &plane.links;
+    let locks: &crate::commands::Locks = &plane.locks;
+    let runs: &RunQueue = &plane.runs;
+    if !plane.delegated_member_active(run.acting).await? {
+        return Err(ApiError::forbidden(
+            "the acting User is no longer a Member of this Space",
+        ));
+    }
+    let owner = state
+        .read()
+        .map_err(|_| ApiError::internal("state lock"))?
+        .bots
+        .get(&run.bot)
+        .map(|bot| bot.owner);
+    if let Some(owner) = owner.filter(|owner| *owner != run.acting)
+        && !plane.delegated_member_active(owner).await?
+    {
+        return Err(ApiError::forbidden(
+            "the Bot owner's Account is disabled or has left the Space",
+        ));
+    }
+    if run.quiet {
+        let record = store.record();
+        let pending = resume_pending_with_billing(
+            Some(record.as_ref()),
+            state,
+            secrets,
+            plane.delegated_models(),
+            Some(&plane.quota_reservations),
+            deps.plane.expiry.clock().now(),
+            run,
+        )
+        .await?;
+        return finish_quiet_run(deps, pending).await;
+    }
+    let resume_kind = {
+        let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
+        state.resume_kind(run)
+    };
+    if matches!(resume_kind, Some(ResumeKind::Resumable(_))) {
+        // The run's Model is resolved once, before its tools are chosen: the
+        // offer and the adapter must name the same Model.
+        let pending = {
+            let _commit = locks.provider_commit().await;
+            let record = store.record();
+            resume_pending_with_billing(
+                Some(record.as_ref()),
+                state,
+                secrets,
+                plane.delegated_models(),
+                Some(&plane.quota_reservations),
+                deps.plane.expiry.clock().now(),
+                run,
+            )
+            .await
+        };
+        let pending = match pending {
+            Ok(pending) => pending,
+            Err(error) => {
+                let events = fail_run(
+                    store,
+                    state,
+                    run,
+                    &format!("I could not continue my run: {error}"),
+                    &error.to_string(),
+                    runs,
+                )
+                .await?;
+                return Ok(Finished::Completed(events));
+            }
+        };
+        let screens_for_run = screens_offered(state, &pending, links);
+        let mut offered = offered_tools(
+            state,
+            local_plugins,
+            blobs,
+            plane.config.policy.security,
+            secrets,
+            run.bot,
+            run.acting,
+            instructions_only,
+            screens_for_run,
+            Some(run.chat),
+        )
+        .await;
+        super::execution::offer_subagent_tools(&mut offered, run.subagent, run.origin);
+        // The Model adapter decides whether a replayed picture may reach the
+        // Provider, for live and recovered results alike.
+        let pictures = replay_pictures(blobs, run).await;
+        let (history, history_cursors, resume, base_usage) =
+            match prepare_resume(store, state, run, &offered.mcp, &pictures).await {
+                Ok(plan) => plan,
+                Err(error) => {
+                    eprintln!("neha: cannot resume run {}: {error}", run.id);
+                    let events = fail_resume(store, state, run, runs).await?;
+                    return Ok(Finished::Completed(events));
+                }
+            };
+        let mut resume = Some(resume);
+        load_resume_continuation(store, run.id, &mut resume).await?;
+        let Some(resume) = resume else {
+            return Err(ApiError::internal("the resumed step is missing"));
+        };
+        return finish_run_with(
+            deps,
+            FinishInput {
+                pending,
+                history,
+                history_cursors,
+                continuation: None,
+                resume: Some(resume),
+                base_usage,
+                recovery: None,
+                attempted: std::sync::Arc::new(AtomicBool::new(false)),
+                offered,
+                meter: None,
+            },
+        )
+        .await;
+    }
+    let recovering = matches!(resume_kind, Some(ResumeKind::Recovering)) || recovered_at_takeover;
+    if !recovering {
+        tracing::warn!(
+            target: "neha::runs",
+            event = "run.resume.failed",
+            run_id = %run.id,
+            reason = "not_resumable",
+            "run is not resumable"
+        );
+        let events = fail_resume(store, state, run, runs).await?;
+        return Ok(Finished::Completed(events));
+    }
+    // A run whose final answer the record already holds finishes without a
+    // Model, so a missing Model is only an error for a run that continues.
+    let pending = {
+        let _commit = locks.provider_commit().await;
+        let record = store.record();
+        resume_pending_with_billing(
+            Some(record.as_ref()),
+            state,
+            secrets,
+            plane.delegated_models(),
+            Some(&plane.quota_reservations),
+            deps.plane.expiry.clock().now(),
+            run,
+        )
+        .await
+    };
+    let screens_for_run = pending
+        .as_ref()
+        .map_or(crate::bot::run::ScreenOffer::None, |pending| {
+            screens_offered(state, pending, links)
+        });
+    let mut recovered_offered = offered_tools(
+        state,
+        local_plugins,
+        blobs,
+        plane.config.policy.security,
+        secrets,
+        run.bot,
+        run.acting,
+        instructions_only,
+        screens_for_run,
+        Some(run.chat),
+    )
+    .await;
+    super::execution::offer_subagent_tools(&mut recovered_offered, run.subagent, run.origin);
+    let pictures = replay_pictures(blobs, run).await;
+    let mut recovery =
+        match prepare_recovery(store, state, run, &recovered_offered.mcp, &pictures).await {
+            Ok(plan) => plan,
+            Err(error) => {
+                tracing::warn!(
+                    target: "neha::runs",
+                    event = "run.recover.failed",
+                    run_id = %run.id,
+                    error_message = scrub_error(&error.to_string()).as_str(),
+                    "cannot recover run"
+                );
+                let events = fail_run(
+                    store,
+                    state,
+                    run,
+                    &format!("I could not continue after the interruption: {error}"),
+                    &error,
+                    runs,
+                )
+                .await?;
+                return Ok(Finished::Completed(events));
+            }
+        };
+    loop {
+        match recovery {
+            RecoveryPlan::Final {
+                text,
+                succeeded,
+                usage,
+                record_step,
+                reply_usage,
+            } => {
+                #[cfg(any(test, feature = "test-support"))]
+                crate::bot::run::pause_recovered_final(run.bot).await;
+                match finish_recovered_final(
+                    store,
+                    state,
+                    events,
+                    &plane.fanout,
+                    run,
+                    text,
+                    succeeded,
+                    usage,
+                    record_step,
+                    reply_usage,
+                    runs,
+                )
+                .await?
+                {
+                    Finished::SteersPending => {
+                        // A steer landed after the plan was made. Replan from the
+                        // record under the new state: the answer is a completed
+                        // step now, and the Run continues to read the Message.
+                        let current = state
+                            .read()
+                            .map_err(|_| ApiError::internal("state lock"))?
+                            .runs
+                            .get(&run.id)
+                            .cloned()
+                            .ok_or_else(|| ApiError::internal("the run is gone"))?;
+                        let pictures = replay_pictures(blobs, &current).await;
+                        recovery = match prepare_recovery(
+                            store,
+                            state,
+                            &current,
+                            &recovered_offered.mcp,
+                            &pictures,
+                        )
+                        .await
+                        {
+                            Ok(RecoveryPlan::Continue(plan)) => RecoveryPlan::Continue(plan),
+                            Ok(_) => {
+                                return Err(ApiError::internal(
+                                    "a steered recovered run was planned as final",
+                                ));
+                            }
+                            Err(error) => {
+                                let events = fail_run(
+                                    store,
+                                    state,
+                                    &current,
+                                    &format!(
+                                        "I could not continue after the interruption: {error}"
+                                    ),
+                                    &error,
+                                    runs,
+                                )
+                                .await?;
+                                return Ok(Finished::Completed(events));
+                            }
+                        };
+                        continue;
+                    }
+                    finished => return Ok(finished),
+                }
+            }
+            RecoveryPlan::Continue(plan) => {
+                let ContinuePlan {
+                    next_step,
+                    history,
+                    history_cursors,
+                    mut resume,
+                    base_usage,
+                    unknown,
+                } = *plan;
+                let mut continuation = None;
+                if let Some(waiting) = resume.as_mut() {
+                    if let Some(state) = store
+                        .continuation(run.id, waiting.step)
+                        .await
+                        .map_err(store_error)?
+                    {
+                        waiting.continuation = Some(state);
+                    }
+                } else if unknown.is_none()
+                    && next_step > 1
+                    && let Some(state) = store
+                        .continuation(run.id, next_step - 1)
+                        .await
+                        .map_err(store_error)?
+                {
+                    continuation = Some(state);
+                }
+                let pending = match pending {
+                    Ok(pending) => pending,
+                    Err(error) => {
+                        let events = fail_run(
+                            store,
+                            state,
+                            run,
+                            &format!("I could not continue my run: {error}"),
+                            &error.to_string(),
+                            runs,
+                        )
+                        .await?;
+                        return Ok(Finished::Completed(events));
+                    }
+                };
+                return finish_run_with(
+                    deps,
+                    FinishInput {
+                        pending,
+                        history,
+                        history_cursors,
+                        continuation,
+                        resume,
+                        base_usage,
+                        recovery: Some((next_step, unknown)),
+                        attempted: std::sync::Arc::new(AtomicBool::new(false)),
+                        // The plan named every call with this catalog; the
+                        // resumed loop uses the same one instead of discovering
+                        // again.
+                        offered: recovered_offered,
+                        meter: None,
+                    },
+                )
+                .await;
+            }
+        }
+    }
+}
+
+/// Builds recovery history from the rows in its projected snapshot.
+fn recovery_input_from_snapshot<'a>(
+    snapshot: HistorySnapshot,
+    state: &State,
+    run: &crate::state::RunView,
+    mcp: &'a dyn RecordedToolNames,
+) -> RecoveryInput<'a> {
+    let (history, history_cursors) = if run.subagent.is_some() {
+        (subagent_history_from_snapshot(&snapshot, run), Vec::new())
+    } else {
+        (
+            history_messages_from_snapshot(&snapshot, state, Some(run.message)),
+            crate::bot::run::history_cursors_from_snapshot(&snapshot, Some(run.message)),
+        )
+    };
+    RecoveryInput {
+        history,
+        history_cursors,
+        snapshot,
+        mcp,
+    }
+}
+
+/// Rebuilds the Messages and the [`Resume`] one waiting run continues from.
+pub(crate) async fn prepare_resume(
+    store: &ProjectedStore,
+    state: crate::state::StateRef<'_>,
+    run: &crate::state::RunView,
+    mcp: &McpCatalog,
+    pictures: &HashMap<String, Picture>,
+) -> Result<
+    (
+        Vec<neha_loop::Message>,
+        Vec<crate::bot::run::HistoryCursor>,
+        Resume,
+        neha::usage::Usage,
+    ),
+    ApiError,
+> {
+    let (snapshot, state) = load_history_snapshot(store, state, run.id).await?;
+    let run = state
+        .runs
+        .get(&run.id)
+        .cloned()
+        .ok_or_else(|| ApiError::internal("the Run is gone"))?;
+    let input = recovery_input_from_snapshot(snapshot, &state, &run, mcp);
+    plan_resume(&state, &run, input, pictures)
+}
+
+/// Plans how one run this Space start found interrupted continues.
+pub(crate) async fn prepare_recovery(
+    store: &ProjectedStore,
+    state: crate::state::StateRef<'_>,
+    run: &crate::state::RunView,
+    mcp: &McpCatalog,
+    pictures: &HashMap<String, Picture>,
+) -> Result<RecoveryPlan, String> {
+    prepare_recovery_snapshot(store, state, run, mcp, pictures).await
+}
+
+#[cfg(test)]
+pub(crate) fn recovery_input<'a>(
+    state: &State,
+    run: &crate::state::RunView,
+    mcp: &'a dyn RecordedToolNames,
+) -> RecoveryInput<'a> {
+    let snapshot = HistorySnapshot::from_state(HistoryRequest::for_run(run, state), state);
+    recovery_input_from_snapshot(snapshot, state, run, mcp)
+}
+
+#[cfg(test)]
+pub(crate) fn prepare_resume_for_test(
+    state: crate::state::StateRef<'_>,
+    run: &crate::state::RunView,
+    mcp: &McpCatalog,
+    pictures: &HashMap<String, Picture>,
+) -> Result<
+    (
+        Vec<neha_loop::Message>,
+        Vec<crate::bot::run::HistoryCursor>,
+        Resume,
+        neha::usage::Usage,
+    ),
+    ApiError,
+> {
+    let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
+    let snapshot = HistorySnapshot::from_state(HistoryRequest::for_run(run, &state), &state);
+    let input = recovery_input_from_snapshot(snapshot, &state, run, mcp);
+    plan_resume(&state, run, input, pictures)
+}
+
+#[cfg(test)]
+pub(crate) fn prepare_recovery_for_test(
+    state: crate::state::StateRef<'_>,
+    run: &crate::state::RunView,
+    mcp: &McpCatalog,
+    pictures: &HashMap<String, Picture>,
+) -> Result<RecoveryPlan, String> {
+    let state = state.read().map_err(|_| "the state is locked".to_owned())?;
+    let snapshot = HistorySnapshot::from_state(HistoryRequest::for_run(run, &state), &state);
+    let input = recovery_input_from_snapshot(snapshot, &state, run, mcp);
+    plan_recovery(&state, run, input, pictures)
+}
+
+/// Records a recovered action with the command-side runtime's scrubber.
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn record_recovered_action(
+    store: &ProjectedStore,
+    state: crate::state::StateRef<'_>,
+    events: &tokio::sync::broadcast::Sender<Event>,
+    fanout: &FanoutRouter,
+    pending: &PendingRun,
+    action: &crate::state::ActionView,
+    output: String,
+    error: Option<String>,
+    status: RecordedActionStatus,
+    scrubbed: Scrubbed,
+) -> Result<(), ApiError> {
+    record_recovered_action_with(
+        store, state, events, fanout, pending, action, output, error, status, scrubbed,
+    )
+    .await
+}
+
+pub(crate) struct CommandRecovery;
+
+impl RunRecoveryPlanner for CommandRecovery {
+    fn prepare_recovery<'a>(
+        &'a self,
+        store: &'a ProjectedStore,
+        state: crate::state::StateRef<'a>,
+        run: &'a crate::state::RunView,
+        mcp: &'a McpCatalog,
+        pictures: &'a HashMap<String, neha_computer::Picture>,
+    ) -> futures_util::future::BoxFuture<'a, Result<RecoveryPlan, String>> {
+        Box::pin(async move { prepare_recovery(store, state, run, mcp, pictures).await })
+    }
+}
