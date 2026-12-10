@@ -529,7 +529,7 @@ impl LocalRuntime {
     pub fn probe_sandbox_with_hidden(hidden: &[PathBuf]) -> Result<(), RuntimeError> {
         let report = Self::windows_probe_report(hidden)?;
         Self::log_windows_probe(report);
-        Self::windows_grant_containment(hidden)?;
+        Self::windows_grant_containment()?;
         Ok(())
     }
 
@@ -542,14 +542,16 @@ impl LocalRuntime {
     /// exists to close. A clean sibling folder must still be accepted, so the
     /// refusal is about the protected store and not about all grants.
     #[cfg(windows)]
-    fn windows_grant_containment(hidden: &[PathBuf]) -> Result<(), RuntimeError> {
+    fn windows_grant_containment() -> Result<(), RuntimeError> {
         let directory = tempfile::tempdir().map_err(RuntimeError::Io)?;
         let home = directory.path().join("home");
         std::fs::create_dir_all(home.join(".ssh")).map_err(RuntimeError::Io)?;
         std::fs::write(home.join(".ssh/id_ed25519"), b"probe").map_err(RuntimeError::Io)?;
         std::fs::create_dir_all(home.join("project")).map_err(RuntimeError::Io)?;
         std::fs::write(home.join("project/notes.txt"), b"readable").map_err(RuntimeError::Io)?;
-        let runtime = Self::machine_with_hidden(&home.join("project"), hidden.to_vec())?
+        // The probe's temporary layout needs no configuration roots: the rule
+        // under test is the protected store, which the isolation names.
+        let runtime = Self::machine_with_hidden(&home.join("project"), Vec::new())?
             .with_read_isolation(ReadIsolation::for_home(&home));
         let home_text = home.to_string_lossy().into_owned();
         let refused = runtime
